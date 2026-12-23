@@ -1,0 +1,330 @@
+# End-lang: from parser to native binaries
+
+Goal: finish (and shrink) the type checker, add a Dada-style ownership model instead of
+a GC, and compile to native binaries through LLVM.
+
+Written 2026-12-23. Everything under "Where we are" was measured by running the
+compiler. The design sections are proposals; nothing in them is implemented.
+Section 3 lists the choices that need the language author's decision.
+
+## 1. Where we are
+
+The parser covers most declarations, the module loader works, and all 156 unit tests pass.
+But the checker accepts most wrong programs, and the two main example files do not work:
+
+| Input | Result |
+|---|---|
+| `examples/syntax_complete.alg` | Parse error at line 9 (`3.14159`), never reaches the checker |
+| `examples/syntax.alg` | Type checking fails (`variable not found: N` in `mmul`), although `CLAUDE.md` says it passes |
+| `examples/module_system` | Passes |
+| Any failing single file | Process still exits 0 (directory mode does exit 1) |
+
+Small probe programs:
+
+| Program | Expected | Actual |
+|---|---|---|
+| `def f() -> i32 = "hello"` | reject | **accepted**: bodies are inferred but never compared to the return type |
+| `P(x="no", bogus=1)` | reject | **accepted**: constructor arguments are ignored |
+| `a + "x"` with `a: i32` | reject | **accepted**: becomes `Unknown`, which is compatible with everything |
+| `a = "str"`, or assigning an undefined name | reject | **accepted** |
+| Calling a 2-argument function with 3 arguments | reject | **accepted**: tuples are zipped, extras dropped |
+| Non-exhaustive `match` | reject | **accepted** |
+| `open Show^A` / `close Show^A` with no methods | reject | **accepted** |
+| `Point[f64].x` returned as `i32` | reject | **accepted** |
+| `P` with fields x, y, z passed as `{x: i32, y: i32}` | accept | **rejected** |
+| Two types implementing the same trait method | accept | **rejected**: methods share one global namespace |
+| `return b` | accept | **rejected**: `return` is not a keyword |
+| Floats, `&&`, unary `-`, `a.inc().inc()`, `p.x = 3` | accept | parse error |
+| `(a + 1) * 2` | accept | reports a parse error, then "Type checking completed successfully" |
+| `let a = g` then `(a)` on the next line | two statements | one call, `g(a)`: newlines are not tokens |
+
+### Why the checker should be replaced, not patched
+
+`checker.rs` has about 3,300 lines of non-test code. The problems are structural:
+
+- **Failure is a panic.** Subtyping backtracks with `catch_unwind`, so there are no spans in
+  errors and a compiler bug is indistinguishable from a type error.
+- **Intersections are binary trees.** `A^B^C` has many shapes, so there are special cases per
+  shape, and results depend on order.
+- **`Unknown` is both top and bottom.** Every unhandled case silently succeeds.
+- **Names are guessed.** Type parameters are matched by letter (`T`→0, `U`→1, `E`→1), and
+  method lookup returns true if *any* type has a method with that name.
+- **Wrong algorithm for the language.** The ordered-context algorithm (Dunfield & Krishnaswami)
+  solves inference for higher-rank polymorphism. End requires annotated signatures, so it does
+  not need it, and the algorithm does not cover intersections or records.
+
+`checker2.rs`, `ref_checker.rs` and `types.rs` are not compiled (no `mod` declaration).
+
+## 2. How the language is supposed to work
+
+My reading of the examples and notes:
+
+1. A type is a set of facts: *nominal tags*, *fields*, *traits*. `def type Person = {name: String}`
+   gives `Person ^ {name: String}`.
+2. `A <: B` when every fact B asks for is provided by A.
+3. `open Trait^Type ... close` supplies the implementation. It holds globally, so `Type` gains the
+   trait everywhere, including before the block.
+4. Signatures are fully annotated. Inference is local to a body.
+5. `for T: Bound` is bounded generics, where a bound can mix nominals, fields and traits.
+
+## 3. Decisions needed
+
+The sources contradict each other or are silent here. I recommend the first option in each.
+
+**D1. Does a type name in a signature mean the name, or just its structure?**
+The rule in section 2 says `FullEntity` is *not* a `NamedEntity`: it lacks the tag.
+`syntax_complete.alg` says it is ("Chain of structural subtyping"), and also passes `Point3D[f64]`
+as `Point[f64]`. The current checker rejects both.
+
+- *(a) Recommended: strict subtyping plus an implicit conversion.* When a value is passed, returned
+  or bound, a struct whose fields cover the target converts to it. The result *is* a `NamedEntity`
+  and uses `NamedEntity`'s methods. All examples work, method lookup stays unambiguous, and it
+  matches code generation (section 5). It does not apply inside generics: `Vec[FullEntity]` is not
+  a `Vec[NamedEntity]`.
+- *(b) Names are strict.* Simplest. Those functions must ask for `{name: String}`; the examples change.
+- *(c) Fully structural subtyping.* `FullEntity` would then inherit every trait of every type it
+  happens to cover, with ambiguous implementations. This contradicts "explicit implementation
+  required" in `lang-design-summary.md`.
+
+**D2. Do traits propagate through structure automatically?** The design summary says implementing
+`Add` for `i32` "automatically implements Add for all structural types containing i32 fields".
+`syntax_complete.alg` only shows generic code *using* a field's `Add`. **Recommend no automatic
+implementation**: it conflicts with explicit implementation, and `Person + Person` has no obvious
+meaning. An opt-in `derive` can come later.
+
+**D3. Permission syntax.** Dada uses `x!`, but `x!=y` then becomes ambiguous here. **Recommend postfix
+words**: `x.mut`, `x.give`, `x.share`, and in types `mut Person`, `given Person`, `shared Person`,
+`ref[x] Person`. These words then cannot be field names.
+
+**D4. Is `String` immutable?** **Recommend yes**: immutable, reference counted, freely copyable, with
+a separate builder for mutation. Then `def getName(p: ...) -> String = p.name` works unannotated.
+
+**D5. Does `return x` move a local out?** Dada requires `x.give`. **Recommend implicit** for `return`
+and tail expressions, since the local dies there anyway. Moves elsewhere stay explicit.
+
+**D6. Is `def type Point2D = Point[f64]` an alias or a new type?** **Recommend a new type**, like every
+other `def type`. `Point2D` is then a `Point[f64]`; the reverse uses D1's conversion.
+
+Example code that is wrong under any choice: `"age=" + p.age` adds a `String` and an `i32` (use
+`.toString()`, or add interpolation); `times(a: T, b: T) for T: type = a * b` needs a `Multiply`
+bound; `syntax.alg` uses undefined names (`j`, `False`, `Vec.new`) and duplicate definitions, so it
+cannot be a passing test as written.
+
+## 4. Type checker design
+
+**Normalized types.** Replace the binary intersection tree with one flat form:
+
+```
+Ty   = Prim | Tuple | Func | Param(id) | Meta(id) | Meet
+Meet = { nominals: {TypeId -> args}, fields: {name -> Ty}, traits: {TraitId -> args} }
+```
+
+`A^B` merges two meets, so order and nesting vanish. A field in both sides gets the meet of its
+types, and two different primitives are an error. Nominals are ids resolved up front and expand to
+their fields on demand, so recursive types terminate.
+
+**Subtyping** checks each required fact on the right against the left. There is no backtracking and
+it returns `Result` with a reason. `T: Trait` is a lookup in an implementation table keyed by
+(trait, type). That gives retroactive traits without rewriting any types.
+
+**Bidirectional checking** keeps the two modes, with these main rules:
+
+- `check(expr, expected)` is used wherever a type is known: bodies against return types, arguments,
+  annotated `let`, branches, constructor fields.
+- An object literal *checked* against a nominal type constructs it, requiring exactly its fields.
+  An object literal *inferred* is a plain record.
+- Generic calls create metavariables solved by unification, first from the expected type, then from
+  arguments left to right. Unsolved at the end of the body is an error asking for an annotation.
+- Unconstrained integer literals become `i32`, floats `f64`.
+- `x.m(args)`: field, then inherent method, then trait implementation, then bounds of a type
+  parameter. More than one match at a level is an error.
+- `error` is a separate type that only suppresses follow-on errors. `Unknown` goes away.
+
+Output is a **typed tree** with every name, method, conversion and type argument resolved. Today the
+checker returns `()`, so there is nothing for a backend to consume.
+
+**Front end.** Floats, `return`, parentheses, logical and unary operators, postfix chains, place
+assignment, permissions and newlines touch the whole expression grammar and the lexer. I recommend a
+hand-written indentation-aware lexer and recursive-descent/Pratt parser, keeping the AST shape and
+the parser tests. That also removes the `# dummy` line preprocessing.
+
+## 5. Memory model
+
+### What Dada provides
+
+Sources: the [blog series](https://smallcultfollowing.com/babysteps/series/dada/) (five posts,
+February 2026) and [dada-model](https://github.com/dada-lang/dada-model), the formal model.
+
+| Permission | Meaning | Copyable | Rust analogue |
+|---|---|---|---|
+| `given T` | unique owner | no, moves | `T` |
+| `shared T` | shared owner, immutable | yes | `Arc<T>` |
+| `ref[x] T` | read access borrowed from `x` | yes | `&T` |
+| `mut[x] T` | exclusive access borrowed from `x` | no | `&mut T` |
+
+- Naming a variable gives a `ref`; moving and mutating are explicit.
+- Borrows name *places*, not lifetimes. Changing `x` is an error only while something borrowed from
+  `x` is still *live*.
+- Permissions propagate: a field of a `shared` object is `shared`.
+- **A `ref` is a shallow copy, not a pointer.** Moving the owner therefore does not break it, which is
+  what permits structs whose fields borrow from each other. Only `mut` is a pointer.
+
+Two cautions. The blog says the compiler does not really work, and dada-model's September 2026
+soundness review records open holes (loans during construction, block exit, branches). Its v2
+rewrite does not yet cover borrowing. We should take the core ideas, start with a conservative
+subset, and use those known holes as our own regression tests.
+
+### Proposed version for End
+
+**Layout.** Structs are flat values. Only variable-size or recursive data is on the heap, as a buffer
+with a reference count in its header. Recursive type definitions are boxed automatically.
+
+**Simplification over Dada: no runtime ownership flags.** Dada tags handles as given/shared/borrowed
+because one compiled function serves all permissions. If we specialize generics per type (needed
+anyway) and treat the permission as part of the type, ownership is always known statically:
+
+| Operation | Generated code |
+|---|---|
+| move `given`; `.share`; make a `ref` | copy the words, no count change |
+| copy `shared`, or read a `shared` value out of something | copy the words, increment counts |
+| drop `given` or `shared` | decrement; at zero, drop contents and free |
+| drop `ref` or `mut` | nothing |
+
+`given` and `shared` drop identically, since a unique owner is just a count of one. Without interior
+mutability, cycles cannot be built, so counting does not leak. This part is my own reasoning, not
+taken from Dada, so milestone 4 tests it under a leak checker before more is built on it.
+
+**Structural types fit this well.** Converting `FullEntity` to `{name: String}` (D1) copies a subset
+of fields, which is what a shallow-copy `ref` does already. The exception is `mut`, which must point at
+the original: a structural `mut` parameter is compiled as a generic, specialized per caller type.
+
+**Defaults, chosen so ordinary code needs no annotations:**
+
+| Position | Default |
+|---|---|
+| parameter `p: Person` | readable; the caller keeps ownership |
+| parameter `x: T` (type variable) | whatever the caller's `T` is, passed by move |
+| return type, field type | owned |
+| `let q = p` | `ref[p]` |
+| numbers, `bool`, `String` | copyable |
+
+```python
+def birthday(p: mut Person) -> () =
+    p.age = p.age + 1
+
+def main() -> i32 =
+    let p: Person = {name="Alice", age=30, address="123 Main St"}
+    birthday(p.mut)
+    let q = p.share      # q can be copied freely, p is moved
+    let n = q.name       # String: count incremented, not copied
+    return q.age
+```
+
+In `syntax_complete.alg`, the one signature I found that needs a permission is `unwrapOrDefault`: it
+returns the payload of its argument, so it takes `opt: given Option[T]`. More may turn up once the
+checker runs on it.
+
+**Checking** runs after type checking, on a small control-flow graph whose operations are explicit
+(`move`, `copy`, `borrow`, `drop` on places like `p.address.city`):
+
+1. Forward pass: which places are initialized, to catch use after move and to insert drops.
+2. Backward pass: which places are live.
+3. At each access, compare with the borrows held by live values. Reads conflict with `mut`; writes,
+   moves of a part, and drops conflict with both.
+
+Initially moving a borrowed owner is an error, as in Rust. Following the move, and borrows between
+fields, are a later step.
+
+**Not in the first version:** threads, user destructors, interior mutability, permission generics,
+closures that capture borrows, stored trait objects.
+
+## 6. Compiling through LLVM
+
+```
+source -> tokens -> AST -> typed tree -> CFG -> permission check, insert drops
+       -> specialize generics -> LLVM IR text -> clang -> binary
+```
+
+**Emit textual IR and call `clang`**, rather than bind to LLVM with `inkwell`. I tried both here: `clang`
+18 built and ran a hand-written `.ll`, while `inkwell` failed to build because the LLVM headers are not
+installed. Text needs no Rust dependency, works across LLVM versions with opaque pointers, and is
+easy to inspect.
+
+- **Runtime**: a small C file for allocate, release, string operations, print, and panic.
+- **Generics**: one copy per combination of types; trait calls become direct calls.
+- **Enums**: tag plus payload.
+- **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
+
+## 7. Tasks
+
+Each milestone ends with something runnable. The new checker is built beside the old one, which is
+deleted once the module example passes on the new one.
+
+### M0. Honest baseline
+- [ ] Turn the section 1 probes into `tests/pass` and `tests/fail`, with expected errors for `fail`
+- [ ] Non-zero exit on single-file errors; do not check a program that failed to parse; debug traces behind a flag
+- [ ] Delete the three uncompiled files; correct the status claims in `CLAUDE.md`
+- [ ] Settle D1-D6; fix the example files accordingly
+
+*Done when:* the suite reports today's real failures.
+
+### M1. Front end
+- [ ] Indentation-aware lexer: newline/indent tokens, floats, string escapes, comments
+- [ ] Parser: precedence, parentheses, unary and logical operators, postfix chains, `return`,
+      place assignment, nested patterns, permission syntax, spans on every node
+
+*Done when:* `syntax_complete.alg` and the module example parse with no errors.
+
+### M2. Type checker
+- [ ] Name resolution to ids, across modules, with full import-cycle detection
+- [ ] Normalized types, meet, subtyping, with direct unit tests
+- [ ] Declarations: kinds, implementation table, orphan rule, trait completeness, duplicates
+- [ ] Expressions and statements in both modes, conversions (D1), metavariables
+- [ ] Method resolution, bounded generics, operators through traits
+- [ ] Pattern typing and exhaustiveness
+- [ ] Typed tree output; errors with spans; delete the old checker
+
+*Done when:* `syntax_complete.alg` and the module example pass, and every `tests/fail` case fails for
+the expected reason.
+
+### M3. First binaries
+- [ ] CFG construction from the typed tree
+- [ ] Specialization, LLVM text, `clang` driver, `end build` and `end run`
+- [ ] Numbers, functions, control flow, structs, enums, `match`, generics, traits, `print`
+
+*Done when:* programs without heap data compile, run, and match expected output.
+
+### M4. Ownership and the heap
+- [ ] Permissions in types, with the defaults in section 5
+- [ ] Move checking and drop insertion, including partial moves and branches
+- [ ] Heap buffers, `String`, automatic boxing of recursive types, `.share`
+
+*Done when:* string and tree programs run with no leaks or invalid accesses under valgrind.
+
+### M5. Borrowing
+- [ ] Liveness and conflict checks for `ref` and `mut`
+- [ ] `-> ref[p] T` across calls; reject borrows that outlive their owner
+- [ ] Tests from the dada-model soundness review
+
+*Done when:* the known Dada counterexamples are rejected, and `syntax_complete.alg` runs as a binary.
+
+### M6. Usable language
+- [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O
+- [ ] Module system example as a binary
+
+### M7. Beyond Rust
+- [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
+- [ ] Closures, size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
+
+M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
+the ownership work can then be checked by running programs instead of only by reading traces.
+
+## 8. Main risks
+
+- **Borrowing plus structural types is unexplored.** Dada has no structural subtyping. The rule that
+  conversions copy, and never happen behind `mut` or inside a generic, is what keeps them apart.
+- **Soundness of the borrow rules.** Dada's own model is unfinished, hence the conservative subset.
+- **`ref` as a shallow copy** is costly for large structs. The compiler can pass a pointer when the
+  callee does not store the value; measure before optimizing.
+- **Code size** from specializing on types and permissions. Owned/borrowed is the only distinction
+  drops need, so copies can be merged later.
