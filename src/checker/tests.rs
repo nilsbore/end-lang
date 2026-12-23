@@ -710,6 +710,56 @@ def f(t: given Tree, v: given Vec[i32], job: Job) -> () =
     rejects(&with(&["let c = channel()"]), "cannot tell what `T` of `channel` is here");
 }
 
+#[test]
+fn mut_parameters_of_function_types() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree = {{n: i32, kids: Vec[Tree]}}
+def leaf(n: i32) -> Tree = {{n = n, kids = []}}
+def on(t: mut Tree, f: (mut Tree) -> U) -> U for U: type = f(t.mut)
+def first(t: mut Tree) -> Option[ref Tree] = t.kids.first()
+def keep(refs: mut Vec[ref Tree], t: Tree) -> () = refs.mut.push(t.ref)
+def through(f: (mut Vec[ref Tree], Tree) -> (), refs: mut Vec[ref Tree], t: Tree) -> () = f(refs.mut, t)
+def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
+    let m = Mutex.new([leaf(1)])
+    let n = 0
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts(&with(&["on(t.mut, fn(x) => x.n = 2)", "print(on(t.mut, fn(x) => x.share).n)"]));
+    accepts(&with(&["let f = fn(a: mut Vec[i32], (b, _): mut (i32, bool)) => a.mut.push(b)", "let p = (1, true)", "f(v.mut, p.mut)"]));
+    accepts(&with(&["v.mut.parallelEach(fn(x) => x = x + n)", "m.change(fn(ts) => ts.mut.push(t.share))", "print(m.get().len())"]));
+    accepts(&with(&["through(keep, refs.mut, t)", "print(refs.len())", "t.n = 1"]));
+
+    // While it can be changed, nothing else uses it.
+    rejects(&with(&["v.mut.parallelEach(fn(x) => x = v.len())"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["let q = t.kids", "on(t.mut, fn(x) => x.kids = [])", "print(q.len())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(a: mut Vec[i32], b: mut Vec[i32]) => a.mut.push(1)", "f(v.mut, v.mut)"]), "`v` is passed as `mut` twice in one call");
+    rejects(&with(&["let f = fn(a: mut Vec[i32], b: Vec[i32]) => a.mut.push(1)", "f(v.mut, v)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(a: mut Vec[i32]) => a.mut.push(1)", "f(v)"]), "it must be passed as `x.mut`");
+
+    // It does not leave the function.
+    let lent = "is only lent to this function while it runs, so the result cannot borrow from it";
+    rejects(&with(&["let r = on(t.mut, fn(x) => x.ref)"]), lent);
+    rejects(&with(&["let r = m.change(fn(ts) => ts.first())"]), lent);
+    rejects(&with(&["let r = on(t.mut, fn(x) =>", "    fn() => x.kids.len())"]), lent);
+    rejects(&with(&["let r = on(t.mut, fn(x) => x)"]), "`x` belongs to the caller, so it cannot be moved");
+    rejects(&with(&["let r = on(t.mut, first)"]), "the result of `first` can borrow from what it changes");
+    rejects(&with(&["let f = fn(r: mut Vec[ref Tree], x: Tree) => r.mut.push(x.ref)"]), "`x` is only lent to this function while it runs, so it cannot be kept");
+
+    // What it puts into a parameter is known to the caller.
+    rejects(&with(&["through(keep, refs.mut, t)", "t.n = 1", "print(refs.len())"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(r: mut Vec[ref Tree]) => r.mut.push(t.ref)", "f(refs.mut)", "t.n = 1", "print(refs.len())"]), "`t.n` cannot be changed while it is borrowed");
+
+    rejects(&with(&["v.mut.parallelEach(fn(x) => n = x)"]), "this function changes `n`");
+    rejects(&with(&["let f = fn(x: i32) => print(x)", "v.mut.parallelEach(f)"]), "expected `(mut i32) -> ()`, found `(i32) -> ()`");
+    rejects("def f(g: () -> mut i32) -> () = ()", "`mut` cannot be used inside another type yet");
+    rejects("def f(g: (mut (i32) -> i32) -> ()) -> () = ()", "`mut` cannot be used inside another type yet");
+}
+
 const TENSORS: &str = "
 def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
 def tensor[T, M, N].build(f: mut (i32, i32) -> T) -> tensor[T, M, N] for T: type, M: size, N: size =
@@ -1108,7 +1158,7 @@ def f(a: mut P, b: given P, c: T, d: mut T) -> () for T: P =
     rejects(&with("def f(a: mut S) -> () = bump(a.mut)"), "must have exactly the type");
     rejects(&with("def f(a: mut P) -> P = a.mut"), "`.mut` is for arguments, results and variables");
     rejects(&with("def f(a: mut P) -> i32 =\n    let b: mut P = a\n    1"), "its value must be written as `x.mut`");
-    rejects(&with("def f() -> (P) -> () = bump"), "cannot be used as a value yet");
+    rejects(&with("def f() -> (P) -> () = bump"), "expected `(P) -> ()`, found `(mut P) -> ()`");
     rejects(&with("def f(a: mut P) -> mut P = a"), "the result can be changed by the caller, so it must be a variable with `.mut`");
 }
 

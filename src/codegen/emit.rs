@@ -8,7 +8,7 @@ use super::layout::{Kind, Layout, Layouts};
 use super::{Generated, Program};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
-use crate::checker::permissions::{is_mut, passing, Passing};
+use crate::checker::permissions::{is_mut, passing, value_passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::*;
@@ -201,6 +201,7 @@ impl<'a> ModuleWriter<'a> {
             Ty::Tuple(items) => format!("({})", list(items)),
             Ty::Func(params, result) => format!("({})->{}", list(params), self.type_symbol(result)),
             Ty::Named(id, args) => named(id, args),
+            Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.type_symbol(ty)),
             Ty::Meet(meet) => {
                 let names = meet.named.iter().map(|(id, args)| named(id, args));
                 let fields = meet.fields.iter().map(|(name, ty)| format!("{}:{}", name, self.type_symbol(ty)));
@@ -276,16 +277,25 @@ impl<'a> ModuleWriter<'a> {
             }
             Instance::Borrowing(id, args) => {
                 let mut signature = self.signature(&Instance::Func(*id, args.clone()));
-                signature.params.iter_mut().for_each(|(_, passing)| *passing = Passing::Borrow);
+                signature.params.iter_mut().for_each(|(_, passing)| {
+                    // It still changes what it changes.
+                    if *passing == Passing::Own {
+                        *passing = Passing::Borrow;
+                    }
+                });
                 signature.is_value = true;
                 signature
             }
             Instance::Closure(id, args) => {
                 let graph = id.graph(self.program);
                 let ty = |local: &LocalDef| local.ty.subst(args).erased();
+                let passing = |local: &LocalDef| match local.kind {
+                    LocalKind::Pointer => Passing::Mut,
+                    _ => Passing::Borrow,
+                };
                 let params = graph.locals[..graph.params].iter();
                 Signature {
-                    params: params.map(|local| (ty(local), Passing::Borrow)).collect(),
+                    params: params.map(|local| (ty(local), passing(local))).collect(),
                     result: ty(&graph.locals[graph.result()]),
                     gives_mut: false,
                     is_value: true,
@@ -522,14 +532,18 @@ impl<'a> ModuleWriter<'a> {
         let mut locals: Vec<_> = signature
             .params
             .iter()
-            .map(|(ty, _)| LocalDef::new(ty.clone(), LocalKind::Borrowed))
+            .map(|(ty, passing)| {
+                let kind = if *passing == Passing::Mut { LocalKind::Pointer } else { LocalKind::Borrowed };
+                LocalDef::new(ty.clone(), kind)
+            })
             .collect();
         let params = locals.len();
         let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
         locals.push(LocalDef::new(signature.result.clone(), kind));
-        let pass = |(local, (_, passing)): (usize, &(Ty, Passing))| {
-            let mode = if *passing == Passing::Own { Mode::Copy } else { Mode::Borrow };
-            Argument::Value(Operand::Place(Place::local(local), mode))
+        let pass = |(local, (_, passing)): (usize, &(Ty, Passing))| match passing {
+            Passing::Own => Argument::Value(Operand::Place(Place::local(local), Mode::Copy)),
+            Passing::Borrow => Argument::Value(Operand::Place(Place::local(local), Mode::Borrow)),
+            Passing::Mut => Argument::Mut(Place::local(local)),
         };
         let passed = owning.params.iter().enumerate().map(pass).collect();
         let call = Statement::Assign {
@@ -1127,7 +1141,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     /// Do something for every number below `times`.
     fn repeat(
         &mut self,
-        times: u64,
+        times: impl std::fmt::Display,
         each: impl FnOnce(&mut Self, &str) -> Result<(), String>,
     ) -> Result<(), String> {
         let (counter, label) = (self.fresh(), self.fresh()[1..].to_string());
@@ -1558,7 +1572,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let Some(Ty::Func(params, result)) = plain.map(|ty| ty.erased()) else {
                     unreachable!("{:?} is not a function", ty)
                 };
-                let params = params.into_iter().map(|ty| (ty, Passing::Borrow)).collect();
+                let params = params.iter().map(|ty| (ty.as_param().0.clone(), value_passing(ty))).collect();
                 let signature = Signature { params, result: *result, gives_mut: false, is_value: true };
                 return Ok((self.scalar(operand)?, signature));
             }
@@ -1929,6 +1943,36 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.module.runtime(&format!("ptr @{}({}, ptr)", function, param));
                 let handle = self.value(format!("call ptr @{}({} %p0, ptr {})", function, param, release));
                 self.line(format!("ret ptr {}", handle));
+                return Ok(());
+            }
+            // Calls a function for some elements without making sure that the `Vec` has one owner. The
+            // caller did that, and no two threads get the same elements.
+            ("changeElements", _) => {
+                let (Ty::Named(..), Kind::Vec(element)) = (&signature.params[0].0, &self.layout(&signature.params[0].0)?.kind)
+                else {
+                    unreachable!("{:?}", signature)
+                };
+                let size = self.layout(element)?.size;
+                let elements = self.offset("%p0", VEC_ELEMENTS);
+                let (first, end) = (self.value("sext i32 %p1 to i64"), self.value("sext i32 %p2 to i64"));
+                let count = self.value(format!("sub i64 {}, {}", end, first));
+                let slot = self.offset("%p3", CLOSURE_CODE);
+                let code = self.value(format!("load ptr, ptr {}, align 8", slot));
+                self.repeat(count, |writer, index| {
+                    let position = writer.value(format!("add i64 {}, {}", first, index));
+                    let offset = writer.value(format!("mul i64 {}, {}", position, size));
+                    let address = writer.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", elements, offset));
+                    writer.line(format!("call void {}(ptr {}, ptr %p3)", code, address));
+                    Ok(())
+                })?;
+                self.line("ret void");
+                return Ok(());
+            }
+            ("ownElements", _) => {
+                let layout = self.layout(&signature.params[0].0)?;
+                let Kind::Vec(element) = &layout.kind else { unreachable!("{:?}", signature) };
+                self.own_vec("%p0", element)?;
+                self.line("ret void");
                 return Ok(());
             }
             // An `Array` without elements, which has no bytes that could be filled in.

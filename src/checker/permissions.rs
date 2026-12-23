@@ -43,6 +43,11 @@ pub fn member_passing(param: &ParamDef) -> Passing {
     }
 }
 
+/// For a function that is called through a value. Its type only tells what it changes.
+pub fn value_passing(param: &Ty) -> Passing {
+    if param.as_param().1 { Passing::Mut } else { Passing::Borrow }
+}
+
 pub fn passing(func: &FuncDef, param: &ParamDef) -> Passing {
     match (&param.permission, &param.ty) {
         // `x: T` takes whatever `T` is, unless it is the receiver or a trait decides.
@@ -335,9 +340,11 @@ impl<'a> Checker<'a> {
             ExprKind::Const(_) => Mode::Shared,
             ExprKind::Func(id, _) => {
                 let func = self.env.func(*id);
-                if func.params.iter().any(|param| passing(func, param) == Passing::Mut) {
+                let borrows = matches!(written(&func.result_permission), Some(PermissionKind::Ref | PermissionKind::Mut))
+                    || self.env.is_borrowing(&func.result);
+                if borrows && func.params.iter().any(|param| passing(func, param) == Passing::Mut) {
                     let message = format!(
-                        "`{}` has a `mut` parameter, so it cannot be used as a value yet",
+                        "the result of `{}` can borrow from what it changes, so it cannot be used as a value",
                         func.name
                     );
                     self.fail(message, &expr.span);
@@ -640,7 +647,7 @@ impl<'a> Checker<'a> {
             Some(Hold::Ref) => Mode::Borrowed,
             Some(Hold::Shared) => Mode::Shared,
             // Nothing is reached through a function.
-            Some(Hold::Mut) | None => self.modes[path.root],
+            Some(Hold::Mut | Hold::MutParam) | None => self.modes[path.root],
         }
     }
 
@@ -769,7 +776,7 @@ impl<'a> Checker<'a> {
             }
             Callee::Value(function) => {
                 self.expr(function, Need::Read);
-                (vec![Passing::Borrow; args.len()], &None)
+                (function.ty.function_params().iter().map(value_passing).collect(), &None)
             }
         };
         let mut changed: Vec<(Path, &Span)> = Vec::new();
@@ -967,7 +974,7 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
-            Pattern::Held(Hold::Ref | Hold::Mut, inner) => self.bind(inner, Mode::Borrowed, &None),
+            Pattern::Held(Hold::Ref | Hold::Mut | Hold::MutParam, inner) => self.bind(inner, Mode::Borrowed, &None),
             Pattern::Held(Hold::Shared, inner) => self.bind(inner, Mode::Shared, &None),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));

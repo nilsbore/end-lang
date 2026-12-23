@@ -423,15 +423,15 @@ Choices made on the way, all open to change:
 - [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
 - [x] Functions that change what they capture, with the type `mut (A) -> B`
 - [x] Size parameters (`tensor[T, M, N]`), and `Array[T, N]`
-- [x] Threads: `parallelMap`, `both`, tasks and channels
+- [x] Threads: `parallelMap`, `parallelEach`, `both`, tasks, channels and `Mutex`
+- [x] `mut` parameters in function types: `(mut T) -> ()`
 - [ ] Destructors: a separate design
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
 #### Threads
 
-**Decided (2026-12-23): parallel functions, tasks and channels.** Shared variables with locks were left out. They would
-allow values that own each other in a circle, which counting owners never releases.
+**Decided (2026-12-23): parallel functions, tasks and channels,** and then also `Mutex` and `parallelEach`.
 
 Two things that the language already had do most of the work:
 
@@ -466,9 +466,20 @@ race in the end. It does find them if counts are not atomic.
 
 What could be better:
 
-- Changing the elements of a `Vec` on several threads. `parallelMap` makes a new one instead.
+- A mutex or channel whose value has the mutex or channel itself in it is never released.
 - Waiting for a file or a line of input keeps a core busy in the eyes of the runtime.
 - Waiting for one of several channels, and waiting with a time limit.
+
+How `mut` parameters in function types work:
+
+- The caller follows the rules of any `mut` argument, since the type says what the function changes. The function knows
+  nothing about the caller's variable, so it cannot move it away.
+- The result never borrows from a `mut` parameter. `Mutex` depends on that: a reference that leaves `change` could be used
+  while another task changes the value.
+- `Mutex` is a channel with room for one value, written in End. Taking the value out locks it. Using a mutex inside of its
+  own `change` waits for itself, which stops the program with a message.
+- `parallelEach` does something that the borrow checker cannot check, because it counts all elements of a `Vec` as one
+  place. So it is trusted, like the functions of the library that are `builtin`. It was 3.7 times as fast with 4 cores.
 
 How sizes work, all open to change:
 

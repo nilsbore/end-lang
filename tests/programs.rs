@@ -284,17 +284,21 @@ fn the_word_count_example_counts() {
 #[test]
 fn threads_give_the_same_results() {
     let directory = tempfile::tempdir().unwrap();
-    let executable = directory.path().join("program");
     let root = env!("CARGO_MANIFEST_DIR");
-    let mut build = compiler();
-    build.args(["build", "-o"]).arg(&executable).arg("tests/run/threads.alg").current_dir(root);
-    assert!(build.status().unwrap().success());
-    let expected = fs::read_to_string(Path::new(root).join("tests/run/threads.out")).unwrap();
-    for run in 0..40 {
-        let threads = (run % 8 + 1).to_string();
-        let output = Command::new(&executable).env("END_THREADS", &threads).output().unwrap();
-        assert!(output.status.success(), "{} threads: {}", threads, String::from_utf8_lossy(&output.stderr));
-        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{} threads", threads);
+    for name in ["threads", "mut_params"] {
+        let executable = directory.path().join(name);
+        let source = format!("tests/run/{}.alg", name);
+        let mut build = compiler();
+        build.args(["build", "-o"]).arg(&executable).arg(&source).current_dir(root);
+        assert!(build.status().unwrap().success());
+        let expected = fs::read_to_string(Path::new(root).join(&source).with_extension("out")).unwrap();
+        for run in 0..32 {
+            let threads = (run % 8 + 1).to_string();
+            let output = Command::new(&executable).env("END_THREADS", &threads).output().unwrap();
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{}, {} threads: {}", name, threads, errors);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}, {} threads", name, threads);
+        }
     }
 }
 

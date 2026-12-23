@@ -173,7 +173,7 @@ impl<'a> Infer<'a> {
         let ty = self.resolve(ty);
         let fits = match kind {
             // These can only be used directly, and not by code that knows nothing about them.
-            Kind::Any if ty.any(&mut |part| part.is_changing()) => false,
+            Kind::Any if ty.any(&mut |part| part.is_changing()) || ty.as_param().1 => false,
             Kind::Any => !ty.any(&mut |part| *part == Ty::Meta(index)),
             Kind::Int => matches!(ty, Ty::Prim(prim) if prim.is_number()),
             Kind::Float => matches!(ty, Ty::Prim(Prim::Float(_))),

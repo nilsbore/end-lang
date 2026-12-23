@@ -3,6 +3,7 @@
 //! In a typed tree all conversions are explicit, so everywhere else types must simply be equal.
 //! A violation is a bug in the compiler. This runs in debug builds.
 
+use super::permissions::{is_mut, passing, Passing};
 use super::infer::Infer;
 use super::typed::*;
 use super::types::*;
@@ -100,6 +101,12 @@ impl<'a> Verifier<'a> {
             ExprKind::Const(id) => self.equal(&env.const_(*id).ty, ty),
             ExprKind::Func(id, args) => {
                 let (params, result) = self.signature(*id, args);
+                let func = env.func(*id);
+                let written = |(ty, param): (Ty, &ParamDef)| match passing(func, param) {
+                    Passing::Mut => Ty::held(Hold::MutParam, ty),
+                    _ => ty,
+                };
+                let params = params.into_iter().zip(&func.params).map(written).collect();
                 self.equal(&Ty::Func(params, Box::new(result)), ty);
             }
             ExprKind::Closure(closure) => {
@@ -108,7 +115,10 @@ impl<'a> Verifier<'a> {
                     self.expr(place);
                     self.gives(place, &locals[*id].ty);
                 }
-                let params = locals[..closure.params].iter().map(|local| local.ty.clone());
+                let params = locals[..closure.params].iter().map(|local| match is_mut(&local.permission) {
+                    true => Ty::held(Hold::MutParam, local.ty.clone()),
+                    false => local.ty.clone(),
+                });
                 let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
                 let changes = closure.captures.iter().any(|capture| capture.changes);
                 self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
@@ -305,14 +315,13 @@ impl<'a> Verifier<'a> {
             }
             Callee::Value(function) => {
                 self.expr(function);
-                match &function.ty {
-                    Ty::Held(Hold::Mut, ty) => match &**ty {
-                        Ty::Func(params, result) => (params.clone(), (**result).clone()),
-                        _ => panic!("{:?} is not a function", function),
-                    },
-                    Ty::Func(params, result) => (params.clone(), (**result).clone()),
-                    _ => panic!("{:?} is not a function", function),
+                let ty = if let Ty::Held(Hold::Mut, ty) = &function.ty { ty } else { &function.ty };
+                let Ty::Func(params, result) = ty else { panic!("{:?} is not a function", function) };
+                for (index, arg) in args {
+                    let is_mut = matches!(arg.kind, ExprKind::Access(AccessOp::Mut, _) | ExprKind::Call(..));
+                    assert!(is_mut || !params[*index].as_param().1, "{:?}", arg);
                 }
+                (params.iter().map(|param| param.as_param().0.clone()).collect(), (**result).clone())
             }
         };
         let mut indices: Vec<_> = args.iter().map(|(index, _)| *index).collect();

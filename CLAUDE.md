@@ -135,6 +135,20 @@ def main() -> () =
 - While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
 - Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
 
+A function type can also have `mut` parameters, as in `(mut T) -> ()`. They work like those of other functions:
+
+```python
+def twice(x: mut T, f: (mut T) -> ()) -> () for T: type =
+    f(x.mut)
+    f(x.mut)
+
+def main() -> () =
+    let n = 1
+    twice(n.mut, fn(x) => x = x * 2)
+```
+
+- The result cannot borrow from a `mut` parameter. A function whose signature allows that cannot be used as a value
+
 ### Threads
 
 ```python
@@ -151,6 +165,10 @@ def main() -> () =
 
 - Only functions that change nothing outside can run on other threads, which their type `(A) -> B` says. So there are no
   data races, and every type can be sent
+- `v.mut.parallelEach(fn(x) => x = x * 2)` changes the elements in place, on several threads
+- `Mutex.new(value)` is for something that several tasks change. `m.change(fn(value) => ...)` is the only way to it, so
+  it is always unlocked again, and nothing can keep a reference to it. `m.get()` is a copy. Only one task can use it at
+  a time, so it is for tasks that do most of their work without it
 - `both(f, g)` calls two functions at the same time. `boundedChannel(n)` makes senders wait when `n` values are on the way
 - A `Task`, `Sender` or `Receiver` can be copied, and all copies mean the same one
 - The program waits for all tasks before it ends. A `panic` in a task stops it. So does a state where all threads wait
@@ -347,6 +365,8 @@ Rules that are easy to miss:
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
+- A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
+  such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
@@ -397,6 +417,8 @@ Rules that are easy to miss:
 - `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
   wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
 - A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
+- `changeElements` of the library is trusted: it changes elements without checking that the `Vec` has one owner.
+  `parallelEach` makes sure of that first, and gives each thread other elements
 - The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the

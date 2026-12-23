@@ -726,6 +726,23 @@ export def Vec[T].parallelMap(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, 
     for part in parts.give: result.mut.append(part.wait())
     result
 
+# Changes every element, on several threads.
+export def Vec[T].parallelEach(self: mut Vec[T], f: (mut T) -> ()) -> () for T: type =
+    # From here on, nobody else can see the elements, and each thread gets others.
+    ownElements(self.mut)
+    let size = self.len() / (threads() * 8) + 1
+    let parts: given Vec[Task[()]] = []
+    let start = 0
+    while start < self.len():
+        let first = start
+        let end = min(start + size, self.len())
+        parts.mut.push(spawn(fn() => changeElements(self, first, end, f)))
+        start = end
+    for part in parts: part.wait()
+
+def ownElements(vec: mut Vec[T]) -> () for T: type = builtin
+def changeElements(vec: Vec[T], first: i32, end: i32, f: (mut T) -> ()) -> () for T: type = builtin
+
 # How many threads work at the same time. That is the number of cores, or `END_THREADS`.
 export def threads() -> i32 = threadCount()
 def threadCount() -> i32 = builtin
@@ -762,6 +779,26 @@ export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
     value.mut.pop()
 
 def Iterate[T]^Receiver[T].next(self: mut Receiver[T]) -> Option[T] for T: type = self.get()
+
+# A value that several tasks can change, one after the other. All copies of a mutex mean the same one.
+export def type Mutex for T: type = {value: Receiver[T], back: Sender[T]}
+
+export def Mutex[T].new(value: given T) -> Mutex[T] for T: type =
+    let (back, taken) = boundedChannel(1)
+    back.put(value.give)
+    {value = taken, back = back}
+
+# Waits until nobody else uses the value, and lets the function change it. What the function gives is the
+# result, which cannot borrow from the value.
+export def Mutex[T].change(self: Mutex[T], f: mut (mut T) -> U) -> U for T: type, U: type =
+    # Whoever takes the value out of the channel is the only one that has it.
+    let taken: given Vec[T] = channelGet(self.value)
+    let result = f(taken[0].mut)
+    channelPut(self.back, taken.give)
+    result
+
+# The value as it is now.
+export def Mutex[T].get(self: Mutex[T]) -> T for T: type = self.change(fn(value) => value.share)
 
 def channelPut(sender: Sender[T], value: given Vec[T]) -> () for T: type = builtin
 def channelIsOpen(sender: Sender[T]) -> bool for T: type = builtin

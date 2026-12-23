@@ -680,20 +680,26 @@ impl Parser {
             }
             Token::Def => return self.error("functions cannot be defined inside other functions"),
             Token::Indent => return self.error("unexpected indentation"),
-            _ => match self.block_or_expression()? {
-                AssignExpr::Expr(target) if self.at(&Token::Assign) => {
-                    if !is_place(&target.0) {
-                        return Err(Diagnostic::new(
-                            "only a variable or a field can be assigned to",
-                            target.1,
-                        ));
-                    }
-                    self.advance();
-                    let value = Box::new(self.block_or_expression()?);
-                    Statement::Assign(Box::new(Assign { target: *target, value }))
+            _ => {
+                let expr = self.block_or_expression()?;
+                return self.assignment(expr, start);
+            }
+        };
+        Ok((statement, self.span_from(start)))
+    }
+
+    /// What was just parsed is the target if a `=` follows, and otherwise the whole statement.
+    fn assignment(&mut self, expr: AssignExpr, start: usize) -> Parse<Spanned<Statement>> {
+        let statement = match expr {
+            AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+                if !is_place(&target.0) {
+                    return Err(Diagnostic::new("only a variable or a field can be assigned to", target.1));
                 }
-                expr => Statement::Expr(Box::new(expr)),
-            },
+                self.advance();
+                let value = Box::new(self.block_or_expression()?);
+                Statement::Assign(Box::new(Assign { target: *target, value }))
+            }
+            expr => Statement::Expr(Box::new(expr)),
         };
         Ok((statement, self.span_from(start)))
     }
@@ -1018,7 +1024,14 @@ impl Parser {
                 };
                 let result = if self.eat(&Token::Arrow) { Some(self.type_()?) } else { None };
                 self.expect(Token::FatArrow)?;
-                let body = self.block_or_expression()?;
+                let start = self.span().start;
+                let mut body = self.block_or_expression()?;
+                if let (AssignExpr::Expr(_), Token::Assign) = (&body, self.peek()) {
+                    // `fn(x) => x = 1`
+                    let assign = self.assignment(body, start)?;
+                    let span = assign.1.clone();
+                    body = AssignExpr::BlockExpr(Box::new(BlockExpr::Block(Block { body: vec![assign] })), span);
+                }
                 Expr::Closure(Box::new(Closure { params, result, body }))
             }
             _ => return self.unexpected("an expression"),
@@ -1486,6 +1499,10 @@ def localHelper() -> i32 = 42
         }
         let statements = body(&["let f = fn(x) =>", "    let y = x", "    y", "f(1)"]);
         assert_eq!(statements.len(), 2);
+        for source in ["let f = fn(x) => x = 1", "f(fn(x: mut A) => x.y[0] = x + 1, 2)", "let g: (mut A, B) -> C = f"] {
+            assert_eq!(body(&[source, "z"]).len(), 2, "{}", source);
+        }
+        assert_eq!(error("def f() -> i32 = g(fn(x) => 1 = 2)"), "only a variable or a field can be assigned to @ 1");
         for next in ["(1, 2)", "[1]", "-1"] {
             assert_eq!(body(&["let f = fn(x) =>", "    x", next]).len(), 2, "{}", next);
         }

@@ -505,7 +505,14 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         };
+        let value_params = match callee {
+            Callee::Value(function) => function.ty.function_params(),
+            _ => &[],
+        };
         let is_mut = |index: usize| {
+            if value_params.get(index).map_or(false, |ty| ty.as_param().1) {
+                return true;
+            }
             let permission = params.get(index).and_then(|param| param.permission.as_ref());
             permission.map_or(false, |permission| permission.kind == PermissionKind::Mut)
         };
@@ -548,7 +555,9 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let others = held.iter().filter(|(other, _)| other != index);
-            let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::Held)).collect();
+            let mut others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::Held)).collect();
+            // Also what a function value captured.
+            others.extend(function.map(Source::HeldToRead));
             if let (ExprKind::Access(_, place), false) = (&arg.kind, others.is_empty()) {
                 if let Some(path) = Path::of(place) {
                     self.extend(path.root, others, span);
@@ -556,8 +565,13 @@ impl<'a> Builder<'a> {
             }
         }
         let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
-        let changing_args: Vec<usize> =
-            args.iter().filter(|(_, arg)| arg.ty.is_changing()).map(|(index, _)| *index).collect();
+        // These cannot be in the result.
+        let is_value = matches!(callee, Callee::Value(_));
+        let changing_args: Vec<usize> = args
+            .iter()
+            .filter(|(index, arg)| arg.ty.is_changing() || is_value && is_mut(*index))
+            .map(|(index, _)| *index)
+            .collect();
         let from: Vec<_> = held
             .iter()
             .filter(|(index, _)| origins.as_ref().map_or(true, |origins| origins.contains(index)))
@@ -1031,8 +1045,10 @@ impl<'a> Solver<'a> {
         if self.locals.get(root).map_or(false, |local| !local.is_param && local.holding == Holding::Pointer) {
             return true;
         }
-        // The next call of a function without a name can change this.
-        let is_changed = |local: &Local| local.is_captured && local.holding == Holding::Pointer;
+        // The next call of a function without a name can change this, and so can its caller.
+        let is_changed = |local: &Local| {
+            (local.is_captured || self.is_closure && local.is_param) && local.holding == Holding::Pointer
+        };
         if !loan.is_outside && self.locals.get(root).map_or(false, is_changed) {
             return false;
         }
@@ -1117,6 +1133,11 @@ impl<'a> Solver<'a> {
         let message = match leaving {
             Leaving::Variable(allowed) => self.other_origin(&path, allowed),
             Leaving::Result(Some(allowed)) if belongs_to_caller => self.other_origin(&path, allowed),
+            Leaving::Result(_)
+                if self.is_closure && self.locals.get(loan.path.root).map_or(false, |local| !local.is_captured) =>
+            {
+                format!("`{}` is only lent to this function while it runs, so the result cannot borrow from it", path)
+            }
             _ if self.locals.get(loan.path.root).map_or(false, |local| local.is_captured) => {
                 format!("this borrows from `{}`, which this function can change when it is called again", path)
             }

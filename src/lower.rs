@@ -2,7 +2,7 @@
 
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
-use crate::checker::permissions::{is_mut, member_passing, passing, Passing};
+use crate::checker::permissions::{is_mut, member_passing, passing, value_passing, Passing};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -24,7 +24,11 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
 
 /// Whoever calls a function without a name does not know which one it is, so it owns nothing.
 fn lower_closure(env: &Env, closure: &typed::Closure) -> Function {
-    let params = vec![LocalKind::Borrowed; closure.params];
+    let kind = |local: &typed::Local| match is_mut(&local.permission) {
+        true => LocalKind::Pointer,
+        false => LocalKind::Borrowed,
+    };
+    let params = closure.body.locals[..closure.params].iter().map(kind).collect();
     let captures = closure.captures.iter().map(|capture| (capture.id, capture.changes)).collect();
     lower_body(env, params, captures, false, &closure.result, &closure.body)
 }
@@ -570,8 +574,9 @@ impl<'a> Lowering<'a> {
                 (callee, params.iter().map(member_passing).collect())
             }
             typed::Callee::Value(function) => {
-                let function = self.operand(function, Mode::Borrow, &all);
-                (Callee::Value(function), vec![Passing::Borrow; args.len()])
+                let passed = function.ty.function_params().iter().map(value_passing).collect();
+                let value = self.operand(function, Mode::Borrow, &all);
+                (Callee::Value(value), passed)
             }
         };
         // Evaluated in the order they are written, passed in the order of the parameters.

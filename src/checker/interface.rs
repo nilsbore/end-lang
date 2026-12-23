@@ -116,6 +116,21 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A parameter of a function type, which can be `mut`.
+    pub fn function_param(&mut self, ty: &Spanned<Type>) -> Ty {
+        match &ty.0 {
+            Type::Permission(permission, inner)
+                if permission.kind == PermissionKind::Mut && !matches!(inner.0, Type::Func(..)) =>
+            {
+                if let Some((_, span)) = permission.origins.first() {
+                    self.error("only a result can say what it borrows from", span);
+                }
+                Ty::held(Hold::MutParam, self.value(inner))
+            }
+            _ => self.value(ty),
+        }
+    }
+
     /// A permission inside another type.
     fn held(&mut self, permission: &Permission, ty: &Spanned<Type>, span: &Span) -> Ty {
         let ty = self.value(ty);
@@ -218,7 +233,7 @@ impl<'a> Resolver<'a> {
                 self.set_base(parts, Ty::Tuple(items), span);
             }
             Type::Func(params, result) => {
-                let params = params.iter().map(|ty| self.value(ty)).collect();
+                let params = params.iter().map(|ty| self.function_param(ty)).collect();
                 let result = Box::new(self.value(result));
                 self.set_base(parts, Ty::Func(params, result), span);
             }

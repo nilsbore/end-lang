@@ -114,6 +114,9 @@ pub enum Hold {
     /// Only for functions, which can change what they captured. There is never a second one that
     /// changes the same, so it cannot be copied, or be inside of another type.
     Mut,
+    /// Only for the parameters of a function type, as in `(mut Vec[i32]) -> ()`. The function gets a
+    /// pointer to a variable of the caller, which makes a difference also when a program runs.
+    MutParam,
 }
 
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
@@ -133,6 +136,9 @@ impl Ty {
     }
 
     pub fn held(hold: Hold, ty: Ty) -> Ty {
+        if hold == Hold::MutParam {
+            return Ty::Held(hold, Box::new(ty));
+        }
         match ty {
             // These can always be copied, and nothing is borrowed twice.
             Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
@@ -149,9 +155,18 @@ impl Ty {
         }
     }
 
+    /// For a parameter of a function type: its type, and whether the function changes it.
+    pub fn as_param(&self) -> (&Ty, bool) {
+        match self {
+            Ty::Held(Hold::MutParam, ty) => (ty, true),
+            ty => (ty, false),
+        }
+    }
+
     /// Without any `ref` and `shared`, which make no difference when a program runs.
     pub fn erased(&self) -> Ty {
         self.map(&mut |ty| match ty {
+            Ty::Held(Hold::MutParam, inner) => Some(Ty::held(Hold::MutParam, inner.erased())),
             Ty::Held(_, inner) => Some(inner.erased()),
             _ => None,
         })
@@ -212,6 +227,15 @@ impl Ty {
     /// A function that can change what it captured.
     pub fn is_changing(&self) -> bool {
         matches!(self, Ty::Held(Hold::Mut, _))
+    }
+
+    /// The parameters of a function type, also if the function can change what it captured.
+    pub fn function_params(&self) -> &[Ty] {
+        match self {
+            Ty::Func(params, _) => params,
+            Ty::Held(_, ty) => ty.function_params(),
+            _ => &[],
+        }
     }
 
     pub fn has_hold(&self) -> bool {
@@ -556,7 +580,7 @@ impl Env {
             }
             Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
             Ty::Held(Hold::Shared, ty) => format!("shared {}", self.show(ty)),
-            Ty::Held(Hold::Mut, ty) => format!("mut {}", self.show(ty)),
+            Ty::Held(Hold::Mut | Hold::MutParam, ty) => format!("mut {}", self.show(ty)),
             Ty::Meta(_) => "_".to_string(),
             Ty::Never => "no value".to_string(),
             Ty::Error => "unknown".to_string(),

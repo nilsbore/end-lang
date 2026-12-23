@@ -154,7 +154,10 @@ fn check_closures(
     let param = |local: &Local| ParamDef {
         name: Some(local.name.clone()),
         ty: local.ty.clone(),
-        permission: Some(borrowed.clone()),
+        permission: match permissions::is_mut(&local.permission) {
+            true => local.permission.clone(),
+            false => Some(borrowed.clone()),
+        },
     };
     let func = FuncDef {
         name: String::new(),
@@ -907,10 +910,17 @@ impl<'a> BodyChecker<'a> {
             }
             _ => (vec![None; closure.params.len()], None),
         };
-        let mut params = Vec::new();
+        let mut params: Vec<Ty> = Vec::new();
         for ((pattern, written), expected) in closure.params.iter().zip(expected) {
+            let expected: Option<Ty> = expected.map(|ty| self.infer.shallow(&ty));
             let ty = match (written, expected) {
-                (Some(ty), _) => self.annotation(ty),
+                (Some(ty), _) => match self.permitted_annotation(ty) {
+                    (ty, Some(permission)) if permission.kind == ast::PermissionKind::Mut => {
+                        Ty::held(Hold::MutParam, ty)
+                    }
+                    (_, Some(_)) => self.annotation(ty),
+                    (ty, None) => ty,
+                },
                 (None, Some(ty)) => ty,
                 (None, None) => self.infer.fresh_any(),
             };
@@ -939,16 +949,25 @@ impl<'a> BodyChecker<'a> {
             if !name.is_empty() && self.frame.find(&name).is_some() {
                 self.error(format!("parameter `{}` is repeated", name), pattern.span());
             }
+            let (ty, is_mut) = ty.as_param();
             let id = self.declare(name.clone(), ty.clone());
             self.frame.locals[id].is_param = true;
+            if is_mut {
+                let kind = ast::PermissionKind::Mut;
+                self.frame.locals[id].permission = Some(Permission { kind, origins: Vec::new() });
+            }
             if name.is_empty() {
-                taken_apart.push((id, pattern, ty));
+                taken_apart.push((id, pattern, ty, is_mut));
             }
         }
         let mut items = Vec::new();
-        for (id, pattern, ty) in taken_apart {
+        for (id, pattern, ty, is_mut) in taken_apart {
             let span = pattern.span();
-            let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            let mut value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            if is_mut {
+                let kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(value));
+                value = Expr { kind, ty: ty.clone(), span: span.clone() };
+            }
             items.push(self.destructure(pattern, value, span));
         }
         let mut value = self.assigned(&closure.body, Want::Type(result.clone()));
@@ -1326,7 +1345,11 @@ impl<'a> BodyChecker<'a> {
                         return self.failed(message, span);
                     }
                     let args = self.type_args(text, &def.generics, &name.type_args, span);
-                    let params = def.params.iter().map(|param| param.ty.subst(&args)).collect();
+                    let params = def.params.iter().map(|param| match permissions::passing(def, param) {
+                        permissions::Passing::Mut => Ty::held(Hold::MutParam, param.ty.subst(&args)),
+                        _ => param.ty.subst(&args),
+                    });
+                    let params = params.collect();
                     let ty = Ty::Func(params, Box::new(def.result.subst(&args)));
                     return Expr { kind: ExprKind::Func(id, args), ty, span: span.clone() };
                 }
@@ -1490,7 +1513,7 @@ impl<'a> BodyChecker<'a> {
         let ty = Ty::Func(params.clone(), result.clone());
         let function = if function.ty.is_changing() { function } else { self.fit(function, &ty) };
         let function = Box::new(function);
-        let params: Vec<_> = params.into_iter().map(|ty| (None, ty)).collect();
+        let params: Vec<_> = params.iter().map(|ty| (None, ty.as_param().0.clone())).collect();
         let args = self.args("this function", &params, args, span);
         Expr { kind: ExprKind::Call(Callee::Value(function), args), ty: *result, span: span.clone() }
     }
