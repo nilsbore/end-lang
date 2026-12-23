@@ -259,7 +259,64 @@ easy to inspect.
 - **Enums**: tag plus payload.
 - **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
 
-## 7. Tasks
+## 7. Compiling modules in parallel
+
+**Principle: a function body never affects anything outside itself.** Signatures are fully annotated,
+so once every module's definitions are collected, every body can be compiled independently.
+
+### What exists
+
+The definition-collecting step is already there, in two forms: `collect_module_symbols`
+(`checker.rs`, everything in a file) and `extract_exports` (`main.rs`, what other modules see).
+Neither looks at bodies, which is exactly the right split. What is missing:
+
+- `extract_exports` drops exported traits, generic parameters, and the methods in an `open` block,
+  so importers cannot see them. The two versions also disagree on the type of a function with no
+  parameters. They should become one step that produces one interface.
+- Every phase runs serially.
+- `topological_levels` puts all modules that have any dependency in one level, even when they depend on
+  each other. With the design below, levels are not needed.
+- Two modules that import each other are rejected; longer cycles are not detected.
+
+### Pipeline
+
+| Step | Runs | Needs |
+|---|---|---|
+| 1. Parse, collect definition names | parallel per module | own source |
+| 2. Resolve signatures, types, trait implementations into an *interface* | parallel per module | names from step 1 |
+| 3. Merge: duplicate implementations, recursive type layout | serial, small | all interfaces |
+| 4. Check bodies, permissions, generate code | parallel per module (or function) | interfaces only |
+| 5. `clang -c` | parallel per module | own LLVM file |
+| 6. Link | once | object files |
+
+Step 4 does not wait for dependencies, so a long import chain costs nothing, and modules may import each
+other. Existing modules keep working unchanged.
+
+### Rules this places on the language
+
+- **An interface contains everything a caller may depend on**: signatures with permissions, trait
+  implementations, the layout of types (including private types used inside exported ones), and the
+  bodies of generic functions, because those are specialized where they are used.
+- **Private things stay private to the checker.** Using a private name from another module is an error
+  even though layout information crosses the boundary.
+- **Trait implementations are always global**, whether or not the `open` is exported. Otherwise a type's
+  traits would depend on who is asking. The orphan rule keeps this manageable: an implementation must
+  live in the module of the trait or of the type, so those are the only places to look.
+- **Methods without a trait** (`def Person.greet`) must be in the type's own module.
+- **Constants are compile-time expressions** at first, so there is no initialization order between modules.
+
+### Implementation
+
+- Merged interfaces are read-only during step 4. Metavariables, errors and other mutable state belong to
+  one body. The current checker already passes its state explicitly, so there are no globals to undo.
+- Errors are sorted by module and position, so output does not depend on thread timing.
+- Each module emits the specializations it uses as `linkonce_odr`, and the linker keeps one copy. I tested
+  this with two modules sharing a function, compiled in parallel: they linked, ran, and kept one copy.
+  The cost is some repeated work.
+- **Incremental builds** follow from the same split: a module is rebuilt only when its source or an
+  interface it uses changes. Editing a non-generic body rebuilds one module.
+
+## 8. Tasks
 
 Each milestone ends with something runnable. The new checker is built beside the old one, which is
 deleted once the module example passes on the new one.
@@ -280,7 +337,10 @@ deleted once the module example passes on the new one.
 *Done when:* `syntax_complete.alg` and the module example parse with no errors.
 
 ### M2. Type checker
-- [ ] Name resolution to ids, across modules, with full import-cycle detection
+- [ ] One interface step replacing `collect_module_symbols` and `extract_exports`, covering traits,
+      generics and implementations
+- [ ] Name resolution to (module, name) ids, allowing modules to import each other
+- [ ] Interface merge, then body checking against read-only interfaces, run on a thread pool
 - [ ] Normalized types, meet, subtyping, with direct unit tests
 - [ ] Declarations: kinds, implementation table, orphan rule, trait completeness, duplicates
 - [ ] Expressions and statements in both modes, structural narrowing, metavariables
@@ -288,12 +348,12 @@ deleted once the module example passes on the new one.
 - [ ] Pattern typing and exhaustiveness
 - [ ] Typed tree output; errors with spans; delete the old checker
 
-*Done when:* `syntax_complete.alg` and the module example pass, and every `tests/fail` case fails for
-the expected reason.
+*Done when:* `syntax_complete.alg` and the module example pass, every `tests/fail` case fails for
+the expected reason, and output is identical with 1 and N threads.
 
 ### M3. First binaries
 - [ ] CFG construction from the typed tree
-- [ ] Specialization, LLVM text, `clang` driver, `end build` and `end run`
+- [ ] Specialization, one LLVM file per module, parallel `clang` driver, `end build` and `end run`
 - [ ] Numbers, functions, control flow, structs, enums, `match`, generics, traits, `print`
 
 *Done when:* programs without heap data compile, run, and match expected output.
@@ -315,6 +375,7 @@ the expected reason.
 ### M6. Usable language
 - [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O
 - [ ] Module system example as a binary
+- [ ] Incremental builds from interface hashes
 
 ### M7. Beyond Rust
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
@@ -323,12 +384,13 @@ the expected reason.
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
 the ownership work can then be checked by running programs instead of only by reading traces.
 
-## 8. Main risks
+## 9. Main risks
 
 - **Borrowing plus structural types is unexplored.** Dada has no structural subtyping. The rule that
   narrowing to fewer fields copies, and never happens behind `mut` or inside a generic, is what keeps them apart.
 - **Soundness of the borrow rules.** Dada's own model is unfinished, hence the conservative subset.
 - **`ref` as a shallow copy** is costly for large structs. The compiler can pass a pointer when the
   callee does not store the value; measure before optimizing.
+- **Repeated specialization** across modules can slow builds that use many generics. Measure first.
 - **Code size** from specializing on types and permissions. Owned/borrowed is the only distinction
   drops need, so copies can be merged later.
