@@ -421,6 +421,7 @@ Choices made on the way, all open to change:
 ### M7. Beyond Rust
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
 - [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
+- [ ] Functions that change what they capture. Designs below, not decided
 - [ ] Size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [ ] A hash map, which is easy once there is a trait for hashing
@@ -441,11 +442,66 @@ How functions without a name work, all open to change:
   changed or moved while the function may still be called.
 - A function value has a count of owners and keeps what it captured, so it can be returned or stored, also
   when it captured a `Vec` that belongs to the function that made it.
-- It cannot change or move what it captured. That needs a second kind of function type, for functions that
-  can only be called through a `mut`.
+- It cannot change or move what it captured. See the designs below.
 - Its parameters are borrowed, like those of every function that is called through a value.
 - It cannot call itself, since its name is only known after it is made.
 - One that captures nothing needs no memory. The others are one allocation each.
+
+#### Functions that change what they capture: designs
+
+```python
+let total = 0
+v.each(fn(x) =>
+    total = total + x)
+print(total)
+```
+
+The problem is copying. A function value can be copied, stored and returned. If two copies could change the same
+`Vec`, one could change it while the other has borrowed an element, and memory safety would be gone.
+
+**Design A: a second function type, `mut (A) -> B` (recommended).** A function that changes `total` is to `total`
+what `total.mut` is. It gets the same rules, instead of new ones:
+
+- `def each(self: Vec[T], f: mut (T) -> ())` accepts it, and also every plain function. A parameter of the type
+  `(A) -> B` does not accept it, and the message names what the function changes.
+- It can be given to a variable and passed on to another `mut (A) -> B`. It cannot be copied, stored in another type,
+  used as a type argument, or captured by a plain function. In the first version it cannot be returned either.
+- Creating it is a change of what it captures. While it may still be called, nothing else can read or change that.
+- Calling it is a change of the function itself. So it cannot be passed to itself, or be running twice at once.
+- Whether a function changes something follows from its own body, and is not written. Signatures still say
+  everything, so modules can be checked in parallel as before.
+- A plain `(A) -> B` stays a promise that calling it changes nothing outside. That is what running a `map` on
+  several threads will need.
+- It does not outlive the variables it changes, so it can be on the stack, without an allocation or a count.
+
+This was tried with `.mut` in the place of such functions: the borrow checker of today already accepts and rejects
+the right programs. Two things are needed beyond the type:
+
+- Capturing has to be by field. `self.items.each(fn(x) => self.seen.mut.push(x))` is fine only if `self.seen` is
+  captured, and not all of `self`. This also makes plain functions borrow less.
+- `f: mut (A) -> B` means today that the variable `f` can get another function. It would get the new meaning, since a
+  function that was only lent must not end up in a variable that lives longer.
+
+**Design B: no second type; parameters cannot keep functions unless they say so,** as in Swift. `f: (A) -> B` would
+accept both, and one that keeps `f` needs `f: given (A) -> B`. Nothing has to be written in the common case. But a
+signature no longer says whether something may change, `adder` and `compose` have to change, and an own rule has to
+prevent passing a function to itself.
+
+**Design C: functions own what they change, and copies are independent,** like those of a `Vec`. That suits counters
+and generators. But `total` above would not change, only the copy of it in the function, so it does not solve the
+main case. A type with a method `next` already does this. It could be added to A later, for functions that
+are returned.
+
+**Design D: a trait for each kind of function, as in Rust,** with `for F: ChangingCall[A, B]`. It is the most general and
+avoids calls through pointers. But every function that takes one becomes generic, and code gets larger.
+
+Open questions for A:
+
+1. Is a call written `f(x)`, or `f.mut(x)` like other changes? Suggestion: `f(x)`. What changes is not visible from
+   there anyway, and the signature says that it can.
+2. Which functions of the library take a `mut (A) -> B`? Suggestion: all that only call it (`map`, `filter`, `fold`, `any`,
+   `all`, `sortBy`, and a new `each`), because they accept plain functions as before.
+3. Is what it only reads, and is copyable, copied when it is created? Suggestion: yes, as for plain functions.
 
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
 the ownership work can then be checked by running programs instead of only by reading traces.
