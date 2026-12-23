@@ -40,7 +40,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
    - `verify.rs` re-checks every typed tree in debug builds
-   - `prelude.alg` declares what every module can use: `print`, `range`, `sqrt`, `ToString`, `pass`
+   - `prelude.alg` is the library that every module can use. Mostly written in End, except what is `builtin`
 
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
@@ -81,6 +81,19 @@ def main() -> () =
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
+
+### Library
+
+`src/checker/prelude.alg` is short and readable, and lists everything. The main parts:
+
+- `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`, ...
+- `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
+- `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
+- `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`
+
+A definition of the program with the same name hides the one of the library.
 
 ## Module System Architecture
 
@@ -163,6 +176,7 @@ cargo build                    # Build the project
 cargo run <file.alg>           # Check a single source file
 cargo run <directory>          # Check all modules in a directory
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
+cargo run -- run <path> -- a b # Pass arguments to the program
 cargo run -- build -o x <path> # Compile to the executable x
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
 cargo run -- --parse-only <p>  # Stop after parsing
@@ -196,7 +210,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 ### Example Files
 The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
-- `syntax.alg` - More syntax. Uses functions that no library defines yet
+- `syntax.alg` - More syntax
+- `word_count.alg` - A small program that reads files
 - `simplified.alg` - A sketch of an older syntax. Does not parse
 - `types.alg`, `struct.alg`, `enum.alg` - Type system examples
 - `trait.alg` - Trait definition and implementation examples
@@ -242,7 +257,9 @@ Rules that are easy to miss:
 
 - Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
 - `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
-  `divide` and `remainder`
+  `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
+- The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
+- All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
   block lasts until the end of the file
@@ -257,7 +274,7 @@ Rules that are easy to miss:
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter
 - `match x.mut` binds variables that change parts of `x`
-- That only matters for types that contain themselves, such as lists and trees, and for type parameters. All
+- That only matters for a `Vec`, types that contain themselves such as trees, and type parameters. All
   other types are copyable, also with strings in them
 - Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
   and in trait implementations. `x: ref T` borrows
@@ -270,15 +287,16 @@ Rules that are easy to miss:
 
 - Values larger than a register are passed as pointers. The caller releases what it passes to a borrowed
   parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
-- Strings, and types that contain themselves, are on the heap behind a count of their owners. Constants have a
+- Strings, a `Vec`, and types that contain themselves are on the heap behind a count of their owners. Constants have a
   count of zero, which never changes
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
-- Before writing into a box with other owners, a program copies it. So changes are only visible through the
+- Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
 - Variables release what they hold after their last use, not at the end of their block
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - Constants are computed when first used
+- Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
 
 ### Error Reporting
@@ -298,11 +316,10 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 ## Status
 
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
-M3 (first binaries), M4 (ownership and the heap) and M5 (borrowing) are done. M6, a library, is next.
+M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-**Not supported yet**, and reported as errors: `for` over anything but `range(...)`, sizes as type parameters
-(`tensor[T, M, N]`), traits with several type parameters, `mut` inside other types,
-`==` on structs and enums.
+**Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`), functions without a name,
+`for` over types of your own, traits with several type parameters, and `mut` inside other types.
 
 ## Contributor Guidelines
 

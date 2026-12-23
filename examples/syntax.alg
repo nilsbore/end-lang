@@ -6,20 +6,12 @@
 
 def answer: i32 = 42
 
-# Forward declarations for undefined types
-def type tensor for T: type, M: size, N: size = pass
-def type Vec for T: type = pass
-def type size = pass
-
 def times(a: T, b: T) -> T for T: Multiply = a.multiply(b)
 
 #def times_lambda: (T, T) -> T for T: type = fn(a, b) => a*b
 
-def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size =
-    let C: tensor[T, M, L] = tensor[T, M, L].zeros()
-    for i in range(0, N):
-        ()  # TODO: needs indexing
-    return C
+# TODO: sizes as type parameters
+#def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size
 
 def type Person = {
     name: String,
@@ -32,6 +24,10 @@ def type Vec3 for T: type = {
     y: T,
     z: T,
 }
+
+# A function of a type, called like Vec3[f32].filled(1)
+def Vec3[T].filled(value: T) -> Vec3[T] for T: type =
+    {x = value.share, y = value.share, z = value.give}
 
 #def enum Option for T: type =
 def type Option for T: type = # trying comments
@@ -106,9 +102,9 @@ close Add^i32
 # type of i32 is now i32^Add, so it is a subtype of i32 and Add
 
 def Add^Vec[T].add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
-    let c = Vec[T].new()
+    let c: given Vec[T] = []
     for i in range(0, a.len()):
-        c.mut.push(a.get(i).add(b.get(i)))
+        c.mut.push(a[i].add(b[i]))
     return c
 
 # is equivalent to
@@ -136,8 +132,10 @@ def let_examples() -> () =
     let i = 2 # let g = fn(x: i32) => x + 1
     let i = 3
     
-    let l: (i32, i32, i32, i32, i32) = (1, 2, 3, 4, 5)
-    # TODO: let l: (i32, i32, i32, i32, i32) = [2*i for i in range(0, 9) if i != 5]
+    let t: (i32, String) = (1, "one")
+    let (number, word) = t
+    let l: Vec[i32] = [1, 2, 3, 4, 5]
+    # TODO: let l: Vec[i32] = [2*i for i in range(0, 9) if i != 5]
     
     let p = Person(name="joe", address="Main str 1", age=42)
     let p2: Person = {
@@ -146,5 +144,5 @@ def let_examples() -> () =
         age=42,
     }
     p.mut.changeAddress("High road 2")
-    let one = Vec3[f32].ones()
+    let one = Vec3[f32].filled(1)
 

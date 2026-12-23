@@ -32,6 +32,7 @@ commands:
 options:
   -o FILE                 with `build`: where to put the executable
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --no-cache              compile all modules again, also those that did not change
   --opt=N                 how much LLVM optimizes, from 0 to 3 (the default is 2)
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads
@@ -52,6 +53,7 @@ struct Options {
     arguments: Vec<String>,
     output: Option<PathBuf>,
     emit_llvm: Option<PathBuf>,
+    use_cache: bool,
     optimize: u8,
     parse_only: bool,
     error_format: ErrorFormat,
@@ -77,6 +79,7 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
         arguments: Vec::new(),
         output: None,
         emit_llvm: None,
+        use_cache: true,
         optimize: 2,
         parse_only: false,
         error_format: ErrorFormat::Pretty,
@@ -92,6 +95,7 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
             ("--", None) if options.action == Action::Run => options.arguments = args.by_ref().collect(),
             ("--parse-only", None) => options.parse_only = true,
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
+            ("--no-cache", None) => options.use_cache = false,
             ("--trace", None) => options.trace = true,
             ("--threads", Some(value)) => {
                 let threads = value.parse().ok().filter(|threads| *threads > 0);
@@ -187,17 +191,18 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
     if let Some(directory) = &options.emit_llvm {
         link::write_modules(directory, &modules)?;
     }
+    let cache = if options.use_cache { link::Cache::open() } else { None };
     if options.action == Action::Build {
         let output = match &options.output {
             Some(output) => output.clone(),
             None => default_output(&options.path)?,
         };
-        link::build(&modules, &output, options.optimize, options.threads)?;
+        link::build(&modules, &output, options.optimize, options.threads, cache.as_ref())?;
         return Ok(ExitCode::SUCCESS);
     }
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let program = directory.path().join("program");
-    link::build(&modules, &program, options.optimize, options.threads)?;
+    link::build(&modules, &program, options.optimize, options.threads, cache.as_ref())?;
     let status = Command::new(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // The system only keeps the last 8 bits.

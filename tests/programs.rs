@@ -18,13 +18,20 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The compiler, with a cache that is only for the tests.
+fn compiler() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_alg-lang"));
+    command.env("END_CACHE", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"));
+    command
+}
+
 struct Outcome {
     code: Option<i32>,
     stderr: String,
 }
 
 fn compile(path: &Path, extra: &[&str]) -> Outcome {
-    let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+    let output = compiler()
         // First, because they can start with a command.
         .args(extra)
         .arg("--error-format=short")
@@ -101,7 +108,7 @@ fn check_run(path: &Path) -> Result<(), String> {
     let expected = fs::read_to_string(root.join(path.with_extension("out"))).unwrap();
     let code = directives(path, "exit").pop().map_or(0, |code| code.parse().unwrap());
     for optimize in ["--opt=0", "--opt=2"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_alg-lang"));
+        let mut command = compiler();
         command.args(["run", "--error-format=short", optimize]).arg(path).arg("--").current_dir(root);
         let output = run_with_input(command, path);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -263,11 +270,20 @@ fn the_module_example_runs() {
 }
 
 #[test]
+fn the_word_count_example_counts() {
+    let mut command = compiler();
+    command.args(["run", "examples/word_count.alg"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"b a c a\n  a b\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3 a\n2 b\n1 c\n");
+}
+
+#[test]
 fn examples() {
     // An early sketch of a different syntax, kept for reference.
     const OLD_SYNTAX: &str = "simplified.alg";
-    // Uses a library that does not exist yet: `Vec`, `tensor` and sizes as type parameters.
-    const NEEDS_LIBRARY: &str = "syntax.alg";
 
     for path in programs("examples") {
         let name = path.file_name().unwrap().to_str().unwrap();
@@ -278,8 +294,7 @@ fn examples() {
         assert_eq!(parsed.code, Some(0), "{}: {}", path.display(), parsed.stderr);
 
         let checked = compile(&path, &[]);
-        let expected = if name == NEEDS_LIBRARY { 1 } else { 0 };
-        assert_eq!(checked.code, Some(expected), "{}: {}", path.display(), checked.stderr);
+        assert_eq!(checked.code, Some(0), "{}: {}", path.display(), checked.stderr);
     }
 }
 
@@ -295,7 +310,7 @@ fn bad_command_lines_are_errors() {
 fn threads_do_not_change_the_output() {
     for path in ["examples/module_system", "examples/syntax_complete.alg", "examples/syntax.alg"] {
         let outputs = ["--threads=1", "--threads=2", "--threads=8"].map(|threads| {
-            let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+            let output = compiler()
                 .args(["check", "--trace", threads, path])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .output()
@@ -327,4 +342,39 @@ fn threads_do_not_change_the_code() {
         files.iter().map(|path| fs::read_to_string(path).unwrap()).collect::<Vec<_>>()
     });
     assert!(code[0] == code[1]);
+}
+
+#[test]
+fn only_changed_modules_are_compiled_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path().join("cache");
+    let program = directory.path().join("program");
+    fs::create_dir(&program).unwrap();
+    let write = |name: &str, text: &str| fs::write(program.join(name), text).unwrap();
+    // Builds, runs, and tells how many files are in the cache.
+    let build = |extra: &[&str], expected: &str| {
+        let executable = directory.path().join("executable");
+        let mut command = compiler();
+        command.env("END_CACHE", &cache).args(["build", "-o"]).arg(&executable).args(extra).arg(&program);
+        let built = command.output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let output = Command::new(&executable).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        fs::read_dir(&cache).map_or(0, |files| files.count())
+    };
+    write("main.alg", "from a import f\nfrom b import g\ndef main() -> () = print(f() + g())\n");
+    write("a.alg", "export def f() -> i32 = 1\n");
+    write("b.alg", "export def g() -> i32 = 10\n");
+    assert_eq!(build(&["--no-cache"], "11\n"), 0);
+    // Three modules, the prelude and the runtime.
+    assert_eq!(build(&[], "11\n"), 5);
+    assert_eq!(build(&[], "11\n"), 5);
+    write("a.alg", "export def f() -> i32 = 2\n");
+    assert_eq!(build(&[], "12\n"), 6);
+    // A generic function is part of the modules that use it.
+    write("a.alg", "export def f() -> i32 = 2\nexport def h(x: T) -> T for T: type = x\n");
+    assert_eq!(build(&[], "12\n"), 6);
+    write("b.alg", "from a import h\nexport def g() -> i32 = h(20)\n");
+    assert_eq!(build(&[], "22\n"), 7);
+    assert_eq!(build(&["--opt=0"], "22\n"), 12);
 }

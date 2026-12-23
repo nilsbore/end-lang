@@ -4,7 +4,7 @@ Goal: finish (and shrink) the type checker, add a Dada-style ownership model ins
 a GC, and compile to native binaries through LLVM.
 
 Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0 to M5 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is built
+M0 to M6 (section 8) are done: sections 4, 6 and 7 are built. Section 5 is built
 with the differences listed under M4 and M5.
 Section 3 records the language decisions.
 
@@ -346,7 +346,6 @@ Choices made on the way, all open to change:
 - Capitalized names in patterns must be variants, so that a typo does not match everything.
 - Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
 - A small prelude declares `print`, `range`, `sqrt`, `toString` and `pass`.
-- `examples/syntax.alg` still fails: it needs `Vec` (M6) and size parameters (M7).
 
 ### M3. First binaries (done)
 - [x] Control-flow graph from the typed tree
@@ -361,7 +360,6 @@ Choices made on the way, all open to change:
 - A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
 - `main` gives `i32`, the exit code, or `()`.
 - Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
-- There are no conversions between number types yet, which M6 should add.
 
 ### M4. Ownership and the heap (done)
 - [x] Permissions on parameters, results and variables, with the defaults in section 5
@@ -405,14 +403,26 @@ What could be better:
 - Borrows from `x: mut T` last as long as the result of the call is used, even if that is only read.
 - `mut` inside other types.
 
-### M6. Usable language
-- [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O
-- [ ] Conversions between number types, taking tuples apart
-- [ ] Incremental builds from interface hashes
+### M6. Usable language (done)
+- [x] `Vec` with literals, indexing, and loops, which can also change the elements
+- [x] Conversions between number types, taking tuples apart
+- [x] A library for `Vec`, `Option`, `Result`, `String`, comparison, sorting, files, input and arguments
+- [x] Builds only compile modules whose code changed
+
+Choices made on the way, all open to change:
+
+- There is no separate `Array`. `Vec` is built in, and most of its methods are written in End.
+- Lengths and indices are `i32`, like undecided literals. A `Vec` can have 2147483647 elements.
+- Compiled modules are found by a hash of their LLVM code, not of the interfaces they use. That cannot go
+  stale, but checking and generating code still happen for all modules.
+- `==` and `<` on types of a program go through the traits `Equal` and `Order`.
+- Borrowing one element borrows all of them.
 
 ### M7. Beyond Rust
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
 - [ ] Closures, size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
+- [ ] Traits with several type parameters, which loops over types of a program need
+- [ ] A hash map, which is easy once there is a trait for hashing
 
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
 the ownership work can then be checked by running programs instead of only by reading traces.

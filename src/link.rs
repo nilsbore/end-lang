@@ -2,9 +2,12 @@
 
 use crate::codegen::RUNTIME;
 use crate::parallel;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 /// Write each module, given as name and code, to `name.ll`.
 pub fn write_modules(directory: &Path, modules: &[(String, &str)]) -> Result<Vec<PathBuf>, String> {
@@ -25,6 +28,7 @@ pub fn build(
     output: &Path,
     optimize: u8,
     threads: usize,
+    cache: Option<&Cache>,
 ) -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     // Modules cannot be named like this, so it does not replace one.
@@ -33,18 +37,92 @@ pub fn build(
     let mut inputs = write_modules(directory.path(), modules)?;
     inputs.push(runtime);
 
-    let results = parallel::map(threads, &inputs, |input| {
-        let object = input.with_extension("o");
-        let mut command = clang();
-        command.arg(format!("-O{}", optimize)).args(["-c", "-ffunction-sections", "-fdata-sections"]);
-        // The code does not say for which machine it is, which means this one.
-        command.arg("-Wno-override-module").arg(input).arg("-o").arg(&object);
-        run(command).map(|()| object)
+    let mut version = clang();
+    version.arg("--version");
+    let version = run(version)?;
+    let options = [&format!("-O{}", optimize), "-c", "-ffunction-sections", "-fdata-sections"];
+    let codes = modules.iter().map(|(_, code)| *code).chain([RUNTIME]);
+    let work: Vec<_> = inputs.iter().zip(codes).collect();
+    let results = parallel::map(threads, &work, |(input, code)| {
+        let compile = |object: &Path| {
+            let mut command = clang();
+            // The code does not say for which machine it is, which means this one.
+            command.args(options).arg("-Wno-override-module").arg(input).arg("-o").arg(object);
+            run(command).map(|_| ())
+        };
+        let is_c = input.extension().map_or(false, |extension| extension == "c");
+        let options = options.join(" ");
+        let parts: [&str; 4] = [&version, &options, if is_c { "c" } else { "ll" }, code];
+        match cache {
+            Some(cache) => cache.object(&parts, compile),
+            None => {
+                let object = input.with_extension("o");
+                compile(&object).map(|()| object)
+            }
+        }
     });
     let objects = results.into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut command = clang();
     command.args(&objects).args(["-lm", "-Wl,--gc-sections", "-o"]).arg(output);
-    run(command)
+    run(command).map(|_| ())
+}
+
+/// Keeps compiled modules for later builds, by a hash of everything they depend on.
+pub struct Cache {
+    directory: PathBuf,
+}
+
+/// Files that were not used for this long are removed.
+const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+impl Cache {
+    /// In `END_CACHE`, or where the system wants caches. `None` if there is no such place, which
+    /// is not an error.
+    pub fn open() -> Option<Cache> {
+        let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let directory = variable("END_CACHE")
+            .or_else(|| Some(variable("XDG_CACHE_HOME")?.join("end-lang")))
+            .or_else(|| Some(variable("HOME")?.join(".cache/end-lang")))?;
+        fs::create_dir_all(&directory).ok()?;
+        let cache = Cache { directory };
+        cache.clean();
+        Some(cache)
+    }
+
+    /// The object file for these parts, made by `compile` if it is not there yet.
+    fn object(
+        &self,
+        parts: &[&str],
+        compile: impl Fn(&Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        let hash = |seed: u8| {
+            let mut hasher = DefaultHasher::new();
+            (seed, parts).hash(&mut hasher);
+            hasher.finish()
+        };
+        let path = self.directory.join(format!("{:016x}{:016x}.o", hash(0), hash(1)));
+        if let Ok(file) = fs::File::options().append(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+            return Ok(path);
+        }
+        // Another build may be making the same file, so only a finished one gets the name.
+        let new = tempfile::Builder::new().suffix(".new").tempfile_in(&self.directory);
+        let new = new.map_err(|error| error.to_string())?.into_temp_path();
+        compile(&new)?;
+        new.persist(&path).map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
+    fn clean(&self) {
+        for entry in fs::read_dir(&self.directory).into_iter().flatten().flatten() {
+            let is_ours = entry.path().extension().map_or(false, |extension| extension == "o" || extension == "new");
+            let modified = entry.metadata().and_then(|metadata| metadata.modified());
+            let age = modified.ok().and_then(|modified| modified.elapsed().ok());
+            if is_ours && age.map_or(false, |age| age > KEEP) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// The `CLANG` variable can name another one.
@@ -52,14 +130,17 @@ fn clang() -> Command {
     Command::new(std::env::var_os("CLANG").unwrap_or_else(|| "clang".into()))
 }
 
-fn run(mut command: Command) -> Result<(), String> {
+/// Gives what the command printed.
+fn run(mut command: Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     match command.output() {
         Err(error) => Err(format!(
             "cannot run `{}`: {}. Compiling needs clang 15 or later",
             program, error
         )),
-        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) if output.status.success() => {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
         Ok(output) => {
             let message = String::from_utf8_lossy(&output.stderr).into_owned();
             Err(format!("`{}` failed:\n{}", program, message.trim_end()))
