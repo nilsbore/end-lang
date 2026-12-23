@@ -1,2 +1,2 @@
-def times(a: list[int64], b: int64) -> int64 =
-    1 * 2
+def times(a: i64, b: i64) -> i64 =
+    a * b

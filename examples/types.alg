@@ -1,1 +1,1 @@
-(dict[str, list[int]])
+def type Pair = (String, (i32, i32))

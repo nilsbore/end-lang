@@ -11,7 +11,8 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Structural typing with nominal anchoring**: Types are compared structurally but retain nominal identity
 - **Intersection types**: The `^` operator creates intersections like `i32^Add` (a type that is both i32 AND has the Add trait)
 - **Retroactive trait implementation**: Types can gain new capabilities after definition through open/close blocks
-- **Compositional type propagation**: When a base type implements a trait, structural types containing that base type automatically leverage that implementation
+- **Strict names**: A type name in a signature asks for that name. A function that only needs fields asks for them: `p: {name: String}`
+- **No automatic trait propagation**: Generic code can use a field's trait implementation, but the containing type does not implement the trait itself
 - **Full type annotations at function boundaries**: All function parameters and return types must be explicitly annotated - no type inference across function boundaries
 - **Complete type information at module boundaries**: All top-level definitions (types, functions, constants, traits) require explicit type annotations, enabling a fully-typed module registry that supports forward references and retroactive trait implementation
 - **Tuple-first collection literals**: `[1, 2, 3]` creates tuple expressions using square bracket syntax - there are no built-in list types
@@ -20,13 +21,13 @@ This is **end-lang**, an experimental programming language that combines structu
 
 ### Core Components
 
-1. **Lexer** (`src/lexer.rs`): Two-stage lexer that first creates token trees, then flattens them into a token stream
-   - Handles delimited expressions (parentheses, brackets, braces, blocks)
-   - Creates proper token hierarchy before parsing
+1. **Lexer** (`src/lexer.rs`): Hand-written and indentation-aware
+   - Emits `Newline`, `Indent` and `Dedent` tokens, except inside brackets and after an operator or comma
+   - Spans count characters, not bytes
 
-2. **Parser** (`src/parser.rs`): Recursive descent parser using the `chumsky` crate
-   - Builds AST from flattened token stream
-   - Handles complex syntax like qualified types, generics, and open/close blocks
+2. **Parser** (`src/parser.rs`): Hand-written recursive descent. `parse_program(source)` is the only entry point
+   - An error abandons its definition and parsing resumes at the next one
+   - There is no partial tree: a program with syntax errors is never type checked
 
 3. **AST** (`src/ast.rs`): Abstract Syntax Tree definitions
    - Contains all language constructs: expressions, statements, types, traits
@@ -42,9 +43,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - Uses ordered context for existential types and constraint solving
    - Works with enhanced types from the fully-populated registry
 
-6. **Types** (`src/types.rs`): Core type system definitions
-   - Basic types (Bool, Nat, Int, Real, Char, Str)
-   - Composite types (Object, List, Dict, Tuple, Func)
+6. **Diagnostics** (`src/diagnostics.rs`): Spans, error printing, and the `trace!` macro
 
 7. **Module System** (`src/module_system.rs`): Complete multi-module compilation system
    - Module discovery and parsing from directory structures
@@ -171,20 +170,14 @@ The module system uses a three-phase compilation architecture:
 
 ### Important Implementation Details
 
-**Preprocessing Consistency**:
-- Both single-file and multi-module parsing use the same `preprocess_src()` function
-- Located in `src/utils.rs` and applied consistently in `src/main.rs` and `src/module_system.rs`
-- Critical for let statements in function bodies and proper block syntax handling
-
 **Parser Features**:
-- **Chained member access**: `r.end.value` fully supported through recursive parsing
+- **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
+- **Permission words**: `mut`, `give`, `given`, `share`, `shared` and `ref` are reserved, so they cannot be names
 - **Tuple syntax**: Square brackets `[]` for expressions, parentheses `()` for types
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
-- Complete end-to-end module system testing with `examples/module_system/`
-- All 8 modules parse and type check successfully
-- Complex features: imports, exports, chained member access, let statements in function bodies
+- `examples/module_system/` has 8 modules that parse and type check
 
 ## Development Commands
 
@@ -193,12 +186,14 @@ The module system uses a three-phase compilation architecture:
 cargo build                    # Build the project
 cargo run <file.alg>           # Parse and analyze a single source file
 cargo run <directory>          # Parse and analyze a module collection
+cargo run -- --parse-only <p>  # Stop after parsing
+cargo run -- --trace <p>       # Also print the syntax tree and type checker steps
 ```
 
 ### Module System Examples
 ```bash
 # Single file mode
-cargo run examples/syntax.alg
+cargo run examples/struct.alg
 
 # Module collection mode
 cargo run examples/module_system    # Complete module system with 8 modules
@@ -210,9 +205,16 @@ cargo test           # Run all tests
 cargo check          # Fast syntax/type checking
 ```
 
+Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
+- A `tests/fail` program lists its expected errors as `# error: line: text`
+- `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
+- `cargo test --test programs -- --nocapture` lists the known failures
+
 ### Example Files
 The `examples/` directory contains various language examples:
-- `syntax.alg` - Main syntax examples (most up-to-date single file)
+- `syntax_complete.alg` - The reference for the language's syntax
+- `syntax.alg` - More syntax. Uses functions that no library defines yet
+- `simplified.alg` - A sketch of an older syntax. Does not parse
 - `types.alg`, `struct.alg`, `enum.alg` - Type system examples
 - `trait.alg` - Trait definition and implementation examples
 - `generic_*.alg` - Generic programming examples
@@ -240,21 +242,14 @@ End-lang enforces a clear distinction between **module boundaries** and **local 
 
 **Rationale**: This design enables the fully-typed module registry while maintaining ergonomic local programming. Module boundaries require complete type information to support forward references, retroactive trait implementation, and cross-module imports.
 
-### Parser Architecture
-The parser uses a two-stage approach:
-1. **Lexing**: Creates token trees with proper delimiter matching
-2. **Parsing**: Flattens token trees and builds AST using recursive descent
-
 ### Type System Implementation
 - **Bidirectional typing**: Uses contexts for constraint-based type inference
 - **Structural subtyping**: Types are compared by structure while maintaining nominal identity
 - **Intersection handling**: The `^` operator creates complex subtyping relationships
 
 ### Error Reporting
-Uses the `ariadne` crate for rich error reporting with:
-- Colored output and span highlighting
-- Detailed error messages for parsing failures
-- Recovery parsing to continue after errors
+Syntax errors have spans and are printed with the `ariadne` crate, or as `path:line:column: error: message`
+with `--error-format=short`. Type errors do not have locations yet. Any error exits with status 1.
 
 ## Registry Architecture and Type Information
 
@@ -342,343 +337,41 @@ This design makes end-lang's intersection type system both **powerful** (retroac
 
 ## Key Files to Understand
 
+- `PLAN.md` - Language decisions, designs for the new type checker and backend, and the task list
 - `lang-design-summary.md` - Comprehensive language design document
-- `examples/syntax.alg` - Most current syntax examples
+- `examples/syntax_complete.alg` - Most current syntax examples
 - `src/main.rs` - Entry point showing parsing pipeline
 - `src/ast.rs` - Complete AST definitions
-- `src/parser.rs` - Parser implementation using chumsky
+- `src/parser.rs` - Parser implementation
 - `src/checker.rs` - Bidirectional type checker
 
-## Type Checker Implementation Status
+## Status
 
-### Current Working Features ✅
-- **Bidirectional type checking** with synthesis and checking modes
-- **Basic types**: literals (Nat, Bool, Str), built-in types (i32, f64, bool, String, etc.)
-- **Binary operations**: arithmetic (+, -, *, /) and comparisons (==, <, >, etc.) with proper type synthesis
-- **Variable resolution**: function parameters and local variables
-- **Intersection types**: `A^B` with proper subtyping rules (`A^B <: A` and `A^B <: B`)
-- **Complete intersection-first type system**: ALL types are intersections internally ✅
-  - **Parser desugaring**: `{x: i32, y: i32}` parses to `{x: i32}^{y: i32}` field intersections
-  - **Automatic nominal intersections**: `def type Person = {name: String, age: i32}` creates `Person^{name: String}^{age: i32}`
-  - **Field constraint subtyping**: Object literals `{name = "Alice", age = 30}` work with nominal types
-  - **Complete field validation**: Missing or mismatched fields are properly caught
-- **Complete module symbol registry**: Collects ALL module symbols (types, functions, constants, traits)
-- **Forward reference support**: Variables and functions can reference later-defined types within same module
-- **Retroactive trait implementation**: `open Add^Counter` makes ALL existing `Counter` variables become `Counter^{value: i32}^Add`
-- **In-place type enhancement**: Enhancement registry directly modifies type definitions for true global transformation
-- **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections with correct timing
-- **Enhanced type resolution**: Type checker uses complete registry for all lookups from start
-- **Structural typing with nominal anchoring**: `Person^{name: String, age: i32}`
-- **Generic functions**: basic support for `def func(x: T) -> T for T: type`
-- **Function type checking**: parameters are properly added to context
-- **Subtyping**: Nat literals can subtype to integer types (i32, u32, i64, etc.)
-- **Member access**: Full field lookup for structs, intersection types, and nominal types (`person.name`, `obj.field`)
-- **Object literals**: Complete synthesis working seamlessly with nominal types
-- **Function calls**: Comprehensive support for nullary `func()`, single-argument `func(x)`, and multi-argument `func(a, b)` calls using tuple-based approach
-- **Real-world program support**: Successfully type checks `examples/syntax.alg` with complex features
+`PLAN.md` has the milestones. M0 (tests and tooling) and M1 (lexer and parser) are done. M2 replaces
+`src/checker.rs`, so prefer that over patching it.
 
-### Key Entry Points for Type Checker Work
+**Works**: parsing the whole language, the module loader, and type checking simple programs, including
+`examples/module_system`.
 
-If you want to work on the type checker, start here:
+**The current type checker is unreliable.** It accepts many wrong programs, for example
+`def f() -> i32 = "hello"`, wrong constructor arguments, extra arguments and non-exhaustive matches. It
+rejects `return`, unary and logical operators, permissions, `f64` literals, passing a type with extra
+fields, and `examples/syntax_complete.alg`. The confirmed cases are the known failures in `tests/`. A
+successful type check is therefore weak evidence.
 
-1. **Main entry point**: `check_program()` in `src/checker.rs:1521`
-   - This is called from `main.rs` and processes entire programs
-   - **Three-phase approach**: 
-     - Phase 1: Complete module symbol collection (`collect_module_symbols()`)
-     - Phase 1.5: In-place retroactive enhancement (`symbols.apply_all_enhancements()`)
-     - Phase 2: Enhanced type checking with complete registry
+**Not started**: ownership checking and code generation.
 
-2. **Module Symbol Registry**: `ModuleSymbolTable` struct at `src/checker.rs:154`
-   - **Complete registry**: Collects ALL module symbols (types, functions, constants, traits)
-   - **Two-pass collection**: Pass 1 collects type/trait names, Pass 2 processes definitions
-   - **Enhancement registry**: Tracks trait implementations from open/close blocks
-   - **Orphan rule validation**: Prevents implementation of foreign type intersections
+### Working on the current checker
 
-3. **Core bidirectional functions**:
-   - `synthesizes_to()` at `src/checker.rs:672` - infers types from expressions
-   - `checks_against()` at `src/checker.rs:178` - checks expressions against expected types
-   - `subtype()` at `src/checker.rs:494` - establishes subtyping relationships
-
-4. **Context management**: `Context` struct at `src/checker.rs:31`
-   - Ordered context with existentials, type variables, and solved types
-   - Enhanced with complete registry information from Phase 1
-   - Critical for constraint-based type inference
-
-### Priority Areas for Development
-
-The type checker now has **comprehensive support for intersection types with retroactive trait implementation**. The remaining development areas focus on advanced language constructs:
-
-1. **Method Dispatch Through Enhanced Intersection Types** (Phase 4)
-   - Method calls on enhanced types: `counter.add(counter)` where `counter: Counter^Add`
-   - Trait method resolution using registry information
-   - Integration with existing function call infrastructure
-
-2. **Cross-Module Registry Support** (Phase 4)
-   - Export/import complete module registries between modules
-   - Cross-module type checking with enhanced intersection types
-   - Module-scoped enhancement validation and propagation
-
-3. **Let Expressions** (`TODO` at `src/checker.rs:732`)
-   - AST support exists but type checker implementation needed
-   - Local variable binding with type inference: `let x = expr in body`
-   - Requires context management for locally scoped variables
-
-4. **Control Flow Expressions**
-   - If/else expressions with type checking for both branches
-   - Match expressions with exhaustiveness checking for sum types
-   - Loop expressions (for, while) with proper type analysis
-
-5. **Named Function Arguments** (`TODO` at `src/checker.rs:907`)
-   - Function calls with named parameters: `func(x: value, y: other)`
-   - Parameter name validation and reordering
-   - Integration with current tuple-based multi-argument system
-
-6. **Advanced Generic Constraints**
-   - Beyond basic `for T: type` constraints
-   - Trait bounds: `for T: Trait` constraint checking
-   - Higher-kinded types and complex generic relationships
-   - Generic function instantiation with constraint solving
-
-7. **Pattern Matching and Destructuring**
-   - Tuple destructuring: `let (a, b) = tuple`
-   - Struct destructuring: `let {name, age} = person`
-   - Enum pattern matching with exhaustiveness checking
-
-8. **Parser Enhancements**
-   - Floating point literal support for `examples/syntax_complete.alg`
-   - Complex control flow syntax parsing
-   - Advanced pattern matching syntax
-
-### Implementation Architecture
-
-The type checker follows the **Complete and Easy Bidirectional Typechecking** paper:
-
-**Reference**: Dunfield & Krishnaswami, "Complete and Easy Bidirectional Typechecking for Higher-Rank Polymorphism" (2019)
-- arXiv: https://arxiv.org/abs/1908.05839
-- Implements algorithmic bidirectional typing with existential types
-
-**Key concepts implemented**:
-- **Synthesis mode**: `expr ⇒ type` (infer type from expression)
-- **Checking mode**: `expr ⇐ type` (check expression against expected type)  
-- **Subtyping**: `type <: type` with constraint solving
-- **Context**: ordered list of type variables, existentials, and solved types
-- **Existential instantiation**: `instantiate_l()` and `instantiate_r()` functions
-
-**Critical Design Decision**: End-lang requires **full type annotations at function boundaries**. This means:
-- All function parameters must have explicit type annotations: `def func(x: i32, y: String) -> bool`
-- All function return types must be explicitly declared  
-- No type inference occurs across function calls - the type checker uses the declared types
-- This simplifies the implementation significantly and provides clear interface contracts
-- Local variables within functions can still use type inference
-
-### Understanding Type Checker Output
-
-When running `cargo run examples/syntax.alg`, you'll see debug output like:
-```
-check    Literal(Nat(42)) | i32    [context...]    Sub
-synth    Literal(Nat(42)) |        [context...]    1I=>  
-subtype  Nat | i32                 [context...]    <:NatToInt
-```
-
-This shows:
-- **check**: Checking expression against expected type (checking mode)
-- **synth**: Synthesizing type from expression (synthesis mode)
-- **subtype**: Establishing subtyping relationship
-- **Context**: `[...]` shows current typing context
-- **Rules**: `Sub`, `1I=>`, `<:NatToInt` are type checking rules applied
-
-### Debugging Tips
-
-1. **Enable detailed output**: The checker already prints debug traces
-2. **Context inspection**: Look at the `[context...]` to see available variables/types
-3. **Rule tracing**: Each rule application is logged (e.g., `Binary`, `Var`, `Sub`)
-4. **Panic locations**: Check the line numbers in `src/checker.rs` for unimplemented cases
-
-### Testing the Type Checker
-
-The type checker includes comprehensive test coverage. Run tests with:
-
-```bash
-cargo test           # Run all built-in tests (52+ test cases)
-cargo run examples/syntax.alg         # ✅ Real-world end-lang program (type checks successfully)
-cargo run examples/syntax_complete.alg # ❌ Has parsing issues with float literals (3.14159)
-```
-
-**Test Results**:
-- **Unit tests**: 52+ test cases covering intersection types, retroactive enhancement, forward references, orphan rule validation
-- **Real-world programs**: `examples/syntax.alg` with complex features type checks successfully
-- **Integration tests**: Complete module registry, enhancement application, and type resolution working
-
-**Implemented Test Cases Cover:**
-- ✅ **Basic constants**: `def answer: i32 = 42`
-- ✅ **Binary operations**: `def result: i32 = 2 + 3`, `def isEqual: bool = 5 == 3`
-- ✅ **Struct definitions**: `def type Person = { name: String, age: i32 }`
-- ✅ **Member access**: `def getName(p: Person) -> String = p.name`
-- ✅ **Object literals**: `def person: PersonType = { name = "Alice", age = 30 }`
-- ✅ **Function calls**: `def result: i32 = add(5, 3)` (multi-argument support)
-- ✅ **Generic functions**: `def times(a: T, b: T) -> T for T: type = a * b`
-- ✅ **Intersection types**: Nominal types get proper `Person^{fields}` intersection types
-- ✅ **Complete module registry**: All symbols (types, functions, constants, traits) collected
-- ✅ **Forward references**: `useCounter(c: Counter) -> i32` works before `Counter` is defined
-- ✅ **Retroactive trait implementation**: `open Add^Counter` enhances ALL existing `Counter` variables
-- ✅ **In-place type enhancement**: Registry directly modifies type definitions
-- ✅ **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections
-- ✅ **Enhanced type resolution**: Context uses complete registry information
-- ✅ **Real-world program support**: `examples/syntax.alg` with complex features type checks successfully
-- ✅ **Trait definitions and open/close blocks**: Full support for retroactive trait implementation
-- ✅ **Multiple enhancements**: Types can have multiple traits like `Counter^Add^Display`
-- ✅ **Subtyping**: Nat literals subtype to integer types (`42` → `i32`)
-- ✅ **Error handling**: Proper failures for missing fields, type mismatches, orphan rule violations
-- ✅ **Field intersection parsing**: `{x: i32, y: i32}` creates field constraint intersections
-- ✅ **Automatic nominal intersections**: All type definitions become intersections internally
-- ✅ **Field constraint validation**: Complete checking of field requirements and types
-- ✅ **Object literal → nominal subtybing**: `{name = "Alice"}: Person` type checking works
-- ✅ **Error detection**: Field mismatches, missing fields, and orphan rule violations properly caught
-
-**Example Working Programs:**
-```rust
-// Multi-parameter functions with tuple arguments
-def add(x: i32, y: i32) -> i32 = x + y
-def result: i32 = add(5, 3)
-
-// Object literals with computed expressions  
-def computedObject: ComputedType = {
-    sum = 5 + 3,
-    comparison = 10 > 5,
-    value = 42,
-}
-
-// Member access on intersection types
-def type Address = { street: String, city: String }
-def type Person = { name: String, address: Address }
-def getCity(p: Person) -> String = p.address.city
-```
-
-### Related Academic Work
-
-- **MLsub**: Stephen Dolan's work on algebraic subtyping
-- **Effekt**: Effects system with structural typing
-- **TypeScript**: Structural typing in practice
-- **OCaml**: Nominal typing with structural comparison
-- **Rust traits**: Retroactive implementation concepts
-
-## Dependencies
-
-- `chumsky` - Parser combinator library
-- `ariadne` - Error reporting and diagnostics  
-- `internment` - String interning (partially used)
-
-The type checker now provides **comprehensive support for end-lang's intersection-first type system**. **Major milestone achieved**: intersection types are now the fundamental primitive throughout the parser and type checker. 
-
-## Current Implementation Status (2024)
-
-### Phase 1-3 Complete ✅ - Major Milestone Achieved
-
-The type checker has achieved a **major milestone** with complete intersection-first type system and retroactive trait implementation:
-
-**Key achievements:**
-- **Complete module symbol registry**: ALL symbols (types, functions, constants, traits) collected with forward reference support
-- **Retroactive trait implementation**: `open Add^Counter` makes ALL existing `Counter` variables become `Counter^{value: i32}^Add`
-- **In-place type enhancement**: Registry directly modifies type definitions for true global transformation
-- **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections with correct timing
-- **Enhanced type resolution**: Type checker uses complete registry for all lookups from start
-- **Real-world program support**: Successfully type checks `examples/syntax.alg` with complex features
-- **52+ passing tests**: Full coverage of intersection types, retroactive enhancement, and forward references
-
-### Technical Evidence
-
-**Debug Output from `examples/syntax.alg`**:
-```
-Type definitions: ["Vec3", "Option", "Person"]
-Enhancement registry: {"ScreenPrint": ["T"], "i32": ["Add"], "Vec": ["Add"]...}
-Applying retroactive enhancements...
-[Vec3: Vec3^{z: T}^{y: T}^{x: T}, Person: Person^{age: u8}^{address: String}^{name: String}, ...]
-Type checking completed successfully!
-```
-
-This shows the complete intersection-first type system working with:
-- Complete registry collecting all module symbols
-- Enhancement registry tracking trait implementations  
-- In-place retroactive enhancement applied
-- Enhanced intersection types throughout the context
-- Successful type checking of complex real-world programs
-
-### Architecture Achievement
-
-The implementation demonstrates that **intersection types can serve as the core primitive** for a practical programming language while maintaining ergonomic syntax. The type checker successfully handles:
-- Complex structural typing scenarios with proper bidirectional inference
-- Retroactive trait implementation across entire module scope
-- Forward references within modules
-- Orphan rule compliance preventing conflicting implementations
-- Real-world program complexity with multiple types, traits, and enhancements
-
-### Phase 4 Complete ✅ - Multi-Module System Achieved
-
-The compiler has achieved **complete multi-module compilation** with full intersection type system support:
-
-**Phase 4 achievements:**
-- **Complete module system**: 8-module examples/module_system fully working
-- **Three-phase compilation**: Interface Collection → Dependency Resolution → Implementation Compilation
-- **Cross-module type checking**: Full intersection types work across module boundaries
-- **Export/import resolution**: Python-style `from module import item` syntax fully implemented
-- **Enhanced type propagation**: Retroactive trait implementations apply globally across modules
-- **Directory-based module discovery**: Automatic module path resolution from filesystem
-- **Preprocessing consistency**: Single-file and multi-module parsing use identical preprocessing
-- **Parser enhancements**: Chained member access (`r.end.value`) and correct tuple syntax
-- **End-to-end validation**: All parsing, type checking, and compilation phases working
-
-**Technical Evidence from `examples/module_system`**:
-```
-Module collection mode: parsing directory "examples/module_system"
-Found 8 modules
-Successfully parsed 8 modules
-=== Phase 1: Interface Collection ===
-Phase 1 complete: Collected 8 module interfaces
-=== Phase 2: Dependency Resolution ===
-Phase 2 complete: Resolved dependencies for 8 modules
-=== Phase 3: Implementation Compilation ===
-Phase 3 complete: All modules compiled successfully
-Module collection compiled successfully!
-```
-
-**Current Status**: End-lang now has a **complete multi-module intersection type system** with full parsing, type checking, and compilation support. The implementation successfully demonstrates intersection types as a practical foundation for a modern programming language with advanced module system capabilities.
-
-**Next priorities**: Method dispatch through enhanced intersection types, advanced pattern matching, and performance optimizations.
+- Entry points: `check_program()` and `check_program_with_imports()`
+- `collect_module_symbols()` collects every definition of a module before any body is checked
+- `synthesizes_to()` infers, `checks_against()` checks, `subtype()` compares types
+- Type errors are panics, turned into error messages at the entry points
 
 ## Contributor Guidelines
 
-### Module System Development
-
-**Critical Implementation Details for Contributors**:
-
-1. **Preprocessing Consistency**: Any changes to parsing logic MUST maintain consistency between single-file and multi-module modes:
-   - Single file: `parse()` in `src/main.rs` uses `preprocess_src()` from `src/utils.rs`
-   - Multi-module: `parse_module_source()` in `src/module_system.rs` uses the same `preprocess_src()`
-   - **Never** modify parsing without ensuring both paths use identical preprocessing
-
-2. **Tuple Syntax Rules**:
-   - **Type definitions**: Always use parentheses `(T, U, V)` for tuple types
-   - **Expressions**: Always use square brackets `[value1, value2, value3]` for tuple values
-   - **Parser mapping**: `[...]` → `Expr::Tuple`, `(...)` → `Type::Tuple`
-
-3. **Member Access Parsing**:
-   - Chained access like `obj.field.subfield` is supported through recursive `.repeated()` parsing
-   - Located in `src/parser.rs` around lines 107-125
-   - Avoid breaking the chain by ensuring left-recursion is handled properly
-
-4. **Module System Architecture**:
-   - **Three phases must remain separate**: Interface Collection, Dependency Resolution, Implementation Compilation
-   - **Cross-module types**: Enhanced intersection types from one module affect all importing modules
-   - **Registry consistency**: `ModuleSymbolTable` must contain complete type information for cross-module resolution
-
-5. **Testing Requirements**:
-   - Any parser changes must pass both `cargo run examples/syntax.alg` (single file) and `cargo run examples/module_system` (multi-module)
-   - New language features should be tested in both modes
-   - Module system tests are integration tests - they validate the entire compilation pipeline
-
-### Common Pitfalls
-
-- **Forgetting preprocessing**: Adding new parsing logic without applying `preprocess_src()` will break let statements in function bodies
-- **Mixing tuple syntax**: Using `[T, U, V]` in type definitions or `(value1, value2, value3)` in expressions will fail parsing
-- **Breaking member access chains**: Modifying member access parsing without considering recursion will break `obj.field.subfield` syntax
-- **Incomplete registry information**: The module system requires complete type information at module boundaries - partial type information will break cross-module resolution
+- **Tuple syntax**: `(T, U)` for types, `[a, b]` for values. `(a, b)` as a value is a syntax error
+- **Module phases stay separate**: interface collection, dependency resolution, compilation. Modules will be
+  compiled in parallel, so nothing may depend on another module's bodies
+- **New syntax** needs parser tests and, once the checker handles it, a program in `tests/pass`
+- Run `cargo test` before committing. It covers the examples, single files and module collections

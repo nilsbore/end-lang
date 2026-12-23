@@ -3,11 +3,11 @@
 Goal: finish (and shrink) the type checker, add a Dada-style ownership model instead of
 a GC, and compile to native binaries through LLVM.
 
-Written 2026-12-23. Everything under "Where we are" was measured by running the
-compiler. The design sections are proposals; nothing in them is implemented.
-Section 3 lists the choices that need the language author's decision.
+Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
+M0 and M1 (section 8) are done; the designs in sections 4 to 7 are not implemented yet.
+Section 3 records the language decisions.
 
-## 1. Where we are
+## 1. Where we started
 
 The parser covers most declarations, the module loader works, and all 156 unit tests pass.
 But the checker accepts most wrong programs, and the two main example files do not work:
@@ -53,7 +53,7 @@ Small probe programs:
   solves inference for higher-rank polymorphism. End requires annotated signatures, so it does
   not need it, and the algorithm does not cover intersections or records.
 
-`checker2.rs`, `ref_checker.rs` and `types.rs` are not compiled (no `mod` declaration).
+`checker2.rs`, `ref_checker.rs` and `types.rs` were not compiled (no `mod` declaration), and are now deleted.
 
 ## 2. How the language is supposed to work
 
@@ -67,10 +67,9 @@ My reading of the examples and notes:
 4. Signatures are fully annotated. Inference is local to a body.
 5. `for T: Bound` is bounded generics, where a bound can mix nominals, fields and traits.
 
-## 3. Decisions needed
+## 3. Decisions
 
-The sources contradict each other or are silent here. D1 is decided; D2-D6 are open, each with a
-recommendation.
+The sources contradicted each other or were silent here. All six were settled on 2026-12-23.
 
 **D1. Does a type name in a signature mean the name, or just its structure? Decided: the name.**
 (Author's decision, 2026-12-23.) Asking for `NamedEntity` requires the `NamedEntity` tag, so a
@@ -83,34 +82,26 @@ def processNamed(entity: NamedEntity) -> String = entity.name      # rejects Ful
 ```
 
 An object literal still constructs a named type when one is expected (`let p: Person = {...}`).
-`syntax_complete.alg` assumes the opposite in two places, which must change to structural
-parameters: `distance2D` (called with a `Point3D[f64]`), and `processNamed` /
-`processTimestamped` (called with a `FullEntity`).
+`syntax_complete.alg` assumed the opposite in `distance2D`, `processNamed` and
+`processTimestamped`, which now take structural parameters.
 
-**D2. Do traits propagate through structure automatically?** The design summary says implementing
-`Add` for `i32` "automatically implements Add for all structural types containing i32 fields".
-`syntax_complete.alg` only shows generic code *using* a field's `Add`. **Recommend no automatic
-implementation**: it conflicts with explicit implementation, and `Person + Person` has no obvious
-meaning. An opt-in `derive` can come later.
+**D2. Do traits propagate through structure automatically? Decided: no.** Implementing `Add` for
+`i32` does not implement it for types with `i32` fields. Generic code can *use* a field's `Add`.
+Automatic implementation would conflict with explicit implementation, and `Person + Person` has no
+obvious meaning. An opt-in `derive` can come later.
 
-**D3. Permission syntax.** Dada uses `x!`, but `x!=y` then becomes ambiguous here. **Recommend postfix
-words**: `x.mut`, `x.give`, `x.share`, and in types `mut Person`, `given Person`, `shared Person`,
-`ref[x] Person`. These words then cannot be field names.
+**D3. Permission syntax. Decided: postfix words.** `x.mut`, `x.give`, `x.share`, and in types
+`mut Person`, `given Person`, `shared Person`, `ref[x] Person`. Dada's `x!` would make `x!=y`
+ambiguous. These words are reserved, so they cannot be field names.
 
-**D4. Is `String` immutable?** **Recommend yes**: immutable, reference counted, freely copyable, with
-a separate builder for mutation. Then `def getName(p: ...) -> String = p.name` works unannotated.
+**D4. Is `String` immutable? Decided: yes.** It is reference counted and freely copyable, with a
+separate builder for mutation. So `def getName(p: ...) -> String = p.name` works unannotated.
 
-**D5. Does `return x` move a local out?** Dada requires `x.give`. **Recommend implicit** for `return`
-and tail expressions, since the local dies there anyway. Moves elsewhere stay explicit.
+**D5. Does `return x` move a local out? Decided: yes**, and so does a tail expression, since the
+local dies there anyway. Moves elsewhere are written `x.give`.
 
-**D6. Is `def type Point2D = Point[f64]` an alias or a new type?** **Recommend a new type**, like every
-other `def type`. `Point2D` is then a `Point[f64]`, but with strict names a `Point[f64]` is not a
-`Point2D`. If you want the two interchangeable, choose alias.
-
-Example code that is wrong under any choice: `"age=" + p.age` adds a `String` and an `i32` (use
-`.toString()`, or add interpolation); `times(a: T, b: T) for T: type = a * b` needs a `Multiply`
-bound; `syntax.alg` uses undefined names (`j`, `False`, `Vec.new`) and duplicate definitions, so it
-cannot be a passing test as written.
+**D6. Is `def type Point2D = Point[f64]` an alias? Decided: no, a new type**, like every other
+`def type`. A `Point2D` is a `Point[f64]`, but a `Point[f64]` is not a `Point2D`.
 
 ## 4. Type checker design
 
@@ -145,10 +136,8 @@ it returns `Result` with a reason. `T: Trait` is a lookup in an implementation t
 Output is a **typed tree** with every name, method, structural narrowing and type argument resolved. Today the
 checker returns `()`, so there is nothing for a backend to consume.
 
-**Front end.** Floats, `return`, parentheses, logical and unary operators, postfix chains, place
-assignment, permissions and newlines touch the whole expression grammar and the lexer. I recommend a
-hand-written indentation-aware lexer and recursive-descent/Pratt parser, keeping the AST shape and
-the parser tests. That also removes the `# dummy` line preprocessing.
+**Front end (built in M1).** A hand-written indentation-aware lexer and recursive-descent parser, which
+replaced `chumsky` and the `# dummy` line preprocessing. The syntax tree kept its shape.
 
 ## 5. Memory model
 
@@ -321,20 +310,19 @@ other. Existing modules keep working unchanged.
 Each milestone ends with something runnable. The new checker is built beside the old one, which is
 deleted once the module example passes on the new one.
 
-### M0. Honest baseline
-- [ ] Turn the section 1 probes into `tests/pass` and `tests/fail`, with expected errors for `fail`
-- [ ] Non-zero exit on single-file errors; do not check a program that failed to parse; debug traces behind a flag
-- [ ] Delete the three uncompiled files; correct the status claims in `CLAUDE.md`
-- [ ] Settle D2-D6; fix the example files accordingly
+### M0. Honest baseline (done)
+- [x] Probes became `tests/pass` and `tests/fail`; cases the checker gets wrong are marked `known-failure`
+- [x] Non-zero exit on errors; nothing is checked after a parse error; traces need `--trace`
+- [x] Uncompiled files deleted; status claims in `CLAUDE.md` corrected
+- [x] D2-D6 settled; examples fixed accordingly
 
-*Done when:* the suite reports today's real failures.
+### M1. Front end (done)
+- [x] Indentation-aware lexer: newline/indent tokens, floats, string escapes, comments
+- [x] Parser: precedence, parentheses, unary and logical operators, postfix chains, `return`,
+      field assignment, nested patterns, permission syntax, spans on statements, names and expressions
 
-### M1. Front end
-- [ ] Indentation-aware lexer: newline/indent tokens, floats, string escapes, comments
-- [ ] Parser: precedence, parentheses, unary and logical operators, postfix chains, `return`,
-      place assignment, nested patterns, permission syntax, spans on every node
-
-*Done when:* `syntax_complete.alg` and the module example parse with no errors.
+Every example parses except `simplified.alg`, a sketch of an older syntax. The current checker does
+not handle the new syntax: it rejects `return`, unary operators and permissions. M2 replaces it.
 
 ### M2. Type checker
 - [ ] One interface step replacing `collect_module_symbols` and `extract_exports`, covering traits,

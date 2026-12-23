@@ -1,10 +1,10 @@
 use std::fmt;
 
 use crate::ast::*;
-use crate::utils::{Span, Spanned};
+use crate::diagnostics::{Span, Spanned};
+use crate::trace;
 use std::iter::zip;
 use std::collections::{HashMap, HashSet};
-// use crate::utils::*;
 
 #[derive(Debug, Clone, PartialEq)]
 enum ContextElement {
@@ -254,7 +254,7 @@ impl ResolvedRegistry {
         // Add imported items to registry - this should be called after validation
         // For now, we're just tracking that items were imported
         // The actual import resolution happens in resolve_module_imports
-        println!("Adding imports from {}: {:?}", source_module.to_string(), imported_items);
+        trace!("Adding imports from {}: {:?}", source_module.to_string(), imported_items);
         Ok(())
     }
 }
@@ -828,7 +828,7 @@ fn literal_checks_against(literal: &Literal, type_: &LiteralType) -> bool {
 }
 
 fn print_helper(fun: &str, c1: String, c2: String, context: &Context) {
-    print!(
+    trace!(
         "{:<15} {:<85}| {:<25} {:<88}",
         fun,
         c1,
@@ -838,7 +838,7 @@ fn print_helper(fun: &str, c1: String, c2: String, context: &Context) {
 }
 
 fn print_rule(rule: &str) {
-    println!("{:>20}", rule);
+    trace!("{:>20}", rule);
 }
 
 /// Figure 11.
@@ -953,7 +953,7 @@ fn occurs_in(alpha: &str, a: &Type) -> bool {
         Type::Struct(items) => items
             .iter()
             .fold(false, |a, b| a || occurs_in(alpha, &b.ty.0)),
-        Type::FieldConstraint(_, ty) => occurs_in(alpha, &ty.0),
+        Type::FieldConstraint(_, ty) | Type::Permission(_, ty) => occurs_in(alpha, &ty.0),
         Type::Enum(variants) => variants.iter().fold(false, |a, b| {
             a || b.values.iter().fold(false, |_c, d| occurs_in(alpha, &d.0))
         }),
@@ -1554,6 +1554,8 @@ fn synthesizes_to(state: &mut State, context: &Context, expr: &Expr) -> (Type, C
             panic!("variable not found: {}", x.path[0].0);
         }
         //Anno
+        Expr::Unary(..) => panic!("unary operators are not supported by the type checker yet"),
+        Expr::Access(..) => panic!("permissions are not supported by the type checker yet"),
         Expr::Annotation(e, annotation) => {
             print_rule("Anno");
             if is_well_formed(context, annotation) {
@@ -2195,6 +2197,10 @@ fn synthesize_multi_argument_call(
 /// Substitution is written in the paper as [α^/α]A which means, α is replaced with α^ in all occurrences in A
 fn substitution(a: &Type, alpha: &str, b: &Type) -> Type {
     match a {
+        Type::Permission(permission, ty) => Type::Permission(
+            permission.clone(),
+            Box::new((substitution(&ty.0, alpha, b), ty.1.clone())),
+        ),
         Type::Literal(_) => a.clone(),
         Type::Ident(var) => {
             if var.path[0].0 == alpha {
@@ -2235,6 +2241,7 @@ fn substitution(a: &Type, alpha: &str, b: &Type) -> Type {
             items
                 .iter()
                 .map(|a| Item {
+                    name_span: Span::default(),
                     name: a.name.clone(),
                     ty: (substitution(&a.ty.0, alpha, b), a.ty.1.clone()),
                 })
@@ -2713,7 +2720,7 @@ fn checks_against_block(state: &mut State, context: &Context, block: &Block, exp
     for (i, statement) in block.body.iter().enumerate() {
         let is_last = i == block.body.len() - 1;
 
-        match statement {
+        match &statement.0 {
             Statement::Expr(assign_expr) => {
                 if is_last {
                     // Last expression must check against expected type
@@ -2746,8 +2753,8 @@ fn checks_against_block(state: &mut State, context: &Context, block: &Block, exp
                 // TODO: Implement assignment type checking
                 current_context = current_context.clone();
             }
-            Statement::Error => {
-                panic!("Error statement in block");
+            Statement::Return(_) => {
+                panic!("`return` is not supported by the type checker yet");
             }
         }
     }
@@ -2766,7 +2773,7 @@ fn checks_against_block(state: &mut State, context: &Context, block: &Block, exp
 /// Type checking for assign expressions against expected type
 fn checks_against_assign_expr(state: &mut State, context: &Context, assign_expr: &AssignExpr, expected_type: &Type) -> Context {
     match assign_expr {
-        AssignExpr::BlockExpr(block_expr) => {
+        AssignExpr::BlockExpr(block_expr, _) => {
             match &**block_expr {
                 BlockExpr::If(if_expr) => checks_against_if_expr(state, context, if_expr, expected_type),
                 BlockExpr::Match(match_expr) => checks_against_match_expr(state, context, match_expr, expected_type),
@@ -2876,7 +2883,7 @@ fn synthesizes_to_block(state: &mut State, context: &Context, block: &Block) -> 
     let mut last_type = Type::Tuple(vec![]); // Default to unit type
     
     for statement in &block.body {
-        match statement {
+        match &statement.0 {
             Statement::Expr(assign_expr) => {
                 let (stmt_type, delta) = synthesizes_to_assign_expr(state, &current_context, assign_expr);
                 last_type = stmt_type;
@@ -2909,8 +2916,8 @@ fn synthesizes_to_block(state: &mut State, context: &Context, block: &Block) -> 
                 last_type = assign_type;
                 current_context = delta;
             }
-            Statement::Error => {
-                panic!("Error statement in block");
+            Statement::Return(_) => {
+                panic!("`return` is not supported by the type checker yet");
             }
         }
     }
@@ -2924,13 +2931,15 @@ fn synthesizes_to_block(state: &mut State, context: &Context, block: &Block) -> 
 fn synthesizes_to_assign_expr(state: &mut State, context: &Context, assign_expr: &AssignExpr) -> (Type, Context) {
     match assign_expr {
         AssignExpr::Expr(expr) => synthesizes_to(state, context, &expr.0),
-        AssignExpr::BlockExpr(block_expr) => synthesizes_to_block_expr(state, context, block_expr),
+        AssignExpr::BlockExpr(block_expr, _) => synthesizes_to_block_expr(state, context, block_expr),
     }
 }
 
 /// Figure 7
 fn is_well_formed(context: &Context, type_: &Type) -> bool {
     match type_ {
+        // The permission is not checked yet.
+        Type::Permission(_, ty) => is_well_formed(context, &ty.0),
         Type::Literal(_) => true,
         Type::UniverseType => true,
         Type::Error => true,
@@ -2985,6 +2994,9 @@ fn is_well_formed(context: &Context, type_: &Type) -> bool {
 /// Figure 8
 fn apply_context(a: Type, context: &Context) -> Type {
     match a {
+        Type::Permission(permission, ty) => {
+            Type::Permission(permission, Box::new((apply_context(ty.0, context), ty.1)))
+        }
         Type::Literal(_) => a,
         Type::Ident(ident) => Type::Ident(QualifiedType {
             path: ident.path,
@@ -3030,6 +3042,7 @@ fn apply_context(a: Type, context: &Context) -> Type {
             items
                 .into_iter()
                 .map(|a| Item {
+                    name_span: Span::default(),
                     name: a.name,
                     ty: (apply_context(a.ty.0, context), a.ty.1),
                 })
@@ -3055,6 +3068,17 @@ fn apply_context(a: Type, context: &Context) -> Type {
     }
 }
 
+/// The type checker reports type errors by panicking. Recover the message.
+fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    match panic.downcast::<String>() {
+        Ok(message) => *message,
+        Err(panic) => match panic.downcast::<&str>() {
+            Ok(message) => message.to_string(),
+            Err(_) => "unknown type error".to_string(),
+        },
+    }
+}
+
 /// Public interface for type checking a complete program
 /// Check a program with imported symbols from other modules
 pub fn check_program_with_imports(program: &Program, resolved_registry: &ResolvedRegistry) -> Result<(), String> {
@@ -3066,16 +3090,16 @@ pub fn check_program_with_imports(program: &Program, resolved_registry: &Resolve
     // Phase 1.5: Merge imported symbols from resolved registry
     merge_imported_symbols(&mut symbols, resolved_registry)?;
 
-    println!("Type definitions (before enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
-    println!("Function signatures: {:?}", symbols.function_signatures.keys().collect::<Vec<_>>());
-    println!("Constants: {:?}", symbols.constants.keys().collect::<Vec<_>>());
-    println!("Enhancement registry: {:?}", symbols.enhancements);
+    trace!("Type definitions (before enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
+    trace!("Function signatures: {:?}", symbols.function_signatures.keys().collect::<Vec<_>>());
+    trace!("Constants: {:?}", symbols.constants.keys().collect::<Vec<_>>());
+    trace!("Enhancement registry: {:?}", symbols.enhancements);
 
     // Phase 2: Apply retroactive enhancements - transforms type definitions in-place
     symbols.apply_all_enhancements();
 
-    println!("Applying retroactive enhancements...");
-    println!("Type definitions (after enhancement): {:?}",
+    trace!("Applying retroactive enhancements...");
+    trace!("Type definitions (after enhancement): {:?}",
         symbols.type_definitions.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>());
 
     // Create state with symbols for type checking
@@ -3142,17 +3166,17 @@ pub fn check_program(program: &Program) -> Result<(), String> {
     // Phase 1: Collect all module symbols including enhancements from open blocks
     let mut symbols = collect_module_symbols(program)?;
     
-    println!("Type definitions (before enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
-    println!("Function signatures: {:?}", symbols.function_signatures.keys().collect::<Vec<_>>());
-    println!("Constants: {:?}", symbols.constants.keys().collect::<Vec<_>>());
-    println!("Traits: {:?}", symbols.traits.keys().collect::<Vec<_>>());
-    println!("Enhancement registry: {:?}", symbols.enhancements);
-    println!("Trait methods: {:?}", symbols.trait_methods.keys().collect::<Vec<_>>());
+    trace!("Type definitions (before enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
+    trace!("Function signatures: {:?}", symbols.function_signatures.keys().collect::<Vec<_>>());
+    trace!("Constants: {:?}", symbols.constants.keys().collect::<Vec<_>>());
+    trace!("Traits: {:?}", symbols.traits.keys().collect::<Vec<_>>());
+    trace!("Enhancement registry: {:?}", symbols.enhancements);
+    trace!("Trait methods: {:?}", symbols.trait_methods.keys().collect::<Vec<_>>());
     
     // Phase 1.5: Apply all enhancements in-place to create retroactive type enhancement
-    println!("Applying retroactive enhancements...");
+    trace!("Applying retroactive enhancements...");
     symbols.apply_all_enhancements();
-    println!("Type definitions (after enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
+    trace!("Type definitions (after enhancement): {:?}", symbols.type_definitions.keys().collect::<Vec<_>>());
     
     // Phase 2: Create state with symbols and build context from enhanced registry
     let mut state = State {
@@ -3227,14 +3251,14 @@ pub fn check_program(program: &Program) -> Result<(), String> {
                             synthesizes_to(&mut state.clone(), &func_context, &expr.0)
                         })) {
                             Ok((inferred_type, _)) => {
-                                println!("Function {} has type: {}", func.ident, inferred_type);
+                                trace!("Function {} has type: {}", func.ident, inferred_type);
                             }
-                            Err(_) => {
-                                return Err(format!("Type checking failed for function {}", func.ident));
+                            Err(panic) => {
+                                return Err(format!("Type checking failed for function {}: {}", func.ident, panic_message(panic)));
                             }
                         }
                     }
-                    AssignExpr::BlockExpr(block_expr) => {
+                    AssignExpr::BlockExpr(block_expr, _) => {
                         // Create context with generic parameters and function parameters  
                         let mut func_context = context.clone();
                         
@@ -3271,10 +3295,10 @@ pub fn check_program(program: &Program) -> Result<(), String> {
                             synthesizes_to_block_expr(&mut state.clone(), &func_context, &block_expr)
                         })) {
                             Ok((inferred_type, _)) => {
-                                println!("Function {} with block body has type: {}", func.ident, inferred_type);
+                                trace!("Function {} with block body has type: {}", func.ident, inferred_type);
                             }
-                            Err(_) => {
-                                return Err(format!("Type checking failed for function {} with block body", func.ident));
+                            Err(panic) => {
+                                return Err(format!("Type checking failed for function {} with block body: {}", func.ident, panic_message(panic)));
                             }
                         }
                     }
@@ -3286,10 +3310,10 @@ pub fn check_program(program: &Program) -> Result<(), String> {
                     checks_against(&mut state.clone(), &context, &const_def.value.0, &const_def.ty.0)
                 })) {
                     Ok(_) => {
-                        println!("Constant {} type checks successfully", const_def.name.0);
+                        trace!("Constant {} type checks successfully", const_def.name.0);
                     }
-                    Err(_) => {
-                        return Err(format!("Type checking failed for constant {}", const_def.name.0));
+                    Err(panic) => {
+                        return Err(format!("Type checking failed for constant {}: {}", const_def.name.0, panic_message(panic)));
                     }
                 }
             }
@@ -3305,22 +3329,11 @@ pub fn check_program(program: &Program) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::{lexer, tts_to_stream};
-    use crate::parser::program_parser;
-    use chumsky::Parser;
+    use crate::parser::parse_program;
 
     fn parse_and_check(source: &str) -> Result<(), String> {
         // Parse tokens
-        let (tts, _errs) = lexer().parse_recovery(source);
-        let tts = tts.ok_or("Failed to parse tokens")?;
-        
-        // Flatten to token stream
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        
-        // Parse AST
-        let (ast, _parse_errs) = program_parser().parse_recovery(token_stream);
-        let ast = ast.ok_or("Failed to parse AST")?;
+        let ast = parse_program(source).expect("test program should parse");
         
         // Type check
         check_program(&ast)
@@ -3454,7 +3467,7 @@ def getBadField(p: Person) -> String = p.nonexistent
     #[test]
     fn test_built_in_types_recognition() {
         // Test that built-in type names are recognized as well-formed
-        use crate::utils::Span;
+        use crate::diagnostics::Span;
         
         let context = Context::initial();
         let i32_type = Type::Ident(QualifiedType {
@@ -3478,10 +3491,11 @@ def getBadField(p: Person) -> String = p.nonexistent
     // Helper function tests for type system internals
     #[test]
     fn test_find_field_in_struct() {
-        use crate::utils::Span;
+        use crate::diagnostics::Span;
         
         let items = vec![
             Item {
+                name_span: Span::default(),
                 name: "name".to_string(),
                 ty: (Type::Ident(QualifiedType {
                     path: vec![("String".to_string(), Span::default())],
@@ -3489,6 +3503,7 @@ def getBadField(p: Person) -> String = p.nonexistent
                 }), Span::default()),
             },
             Item {
+                name_span: Span::default(),
                 name: "age".to_string(), 
                 ty: (Type::Ident(QualifiedType {
                     path: vec![("i32".to_string(), Span::default())],
@@ -3509,11 +3524,12 @@ def getBadField(p: Person) -> String = p.nonexistent
 
     #[test]
     fn test_intersection_type_field_lookup() {
-        use crate::utils::Span;
+        use crate::diagnostics::Span;
         
         // Create a struct type
         let struct_items = vec![
             Item {
+                name_span: Span::default(),
                 name: "name".to_string(),
                 ty: (Type::Ident(QualifiedType {
                     path: vec![("String".to_string(), Span::default())],
@@ -3946,8 +3962,6 @@ def extendedObj: Extended = {
     
     #[test]
     fn test_method_call_transformation() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def type Person = { name: String }
@@ -3961,17 +3975,7 @@ def test_method_call() -> String =
     person.greet()
 "#;
 
-        // Parse the source code
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method call transformation test result: {:?}", result);
@@ -3980,8 +3984,6 @@ def test_method_call() -> String =
 
     #[test]
     fn test_comprehensive_method_transformation() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def trait Greet for T: type = {
@@ -3999,17 +4001,7 @@ def test_method_with_args() -> String =
     p.greet("Hello World")
 "#;
 
-        // Parse the source code
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Comprehensive method transformation test result: {:?}", result);
@@ -4190,9 +4182,6 @@ close Display^MyCounter
     #[test]
     fn test_enhancement_registry_population() {
         // Test that enhancement registry is populated correctly from open blocks
-        use crate::lexer::{lexer, tts_to_stream};
-        use crate::parser::program_parser;
-        use chumsky::Parser;
         
         let source = r#"
 def type Person = { name: String }
@@ -4203,13 +4192,7 @@ def add(a: Person, b: Person) -> Person = a
 close Add^Person
 "#;
         
-        // Parse tokens and AST
-        let (tts, _) = lexer().parse_recovery(source);
-        let tts = tts.expect("Failed to parse tokens");
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (ast, _) = program_parser().parse_recovery(token_stream);
-        let ast = ast.expect("Failed to parse AST");
+        let ast = parse_program(source).expect("test program should parse");
         
         // Test symbol collection directly
         let symbols = collect_module_symbols(&ast).unwrap();
@@ -4255,9 +4238,6 @@ close Display^Person
         assert!(result.is_ok(), "Should parse successfully: {:?}", result.err());
         
         // Now test the registry directly with a simpler approach
-        use crate::lexer::{lexer, tts_to_stream};
-        use crate::parser::program_parser;
-        use chumsky::Parser;
         
         let simple_source = r#"
 def type Counter = { value: i32 }
@@ -4267,12 +4247,7 @@ def add(a: Counter, b: Counter) -> Counter = a
 close Add^Counter
 "#;
         
-        let (tts, _) = lexer().parse_recovery(simple_source);
-        let tts = tts.expect("Failed to parse tokens");
-        let eoi = 0..simple_source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (ast, _) = program_parser().parse_recovery(token_stream);
-        let ast = ast.expect("Failed to parse AST");
+        let ast = parse_program(simple_source).expect("test program should parse");
         
         let symbols = collect_module_symbols(&ast).unwrap();
         
@@ -4400,9 +4375,6 @@ def trait Add for T: type = {
     #[test]
     fn test_retroactive_enhancement_comprehensive() {
         // Test comprehensive retroactive enhancement with debug output
-        use crate::lexer::{lexer, tts_to_stream};
-        use crate::parser::program_parser;
-        use chumsky::Parser;
         
         let source = r#"
 # Declare variables BEFORE enhancement
@@ -4423,11 +4395,7 @@ def type Person = { name: String }
 def trait Display for T: type = { show: (T) -> String }
 "#;
         
-        let (tts, _) = lexer().parse_recovery(source);
-        let tts = tts.expect("Failed to parse tokens");
-        let token_stream = tts_to_stream(0..source.len(), tts);
-        let (ast, _) = program_parser().parse_recovery(token_stream);
-        let ast = ast.expect("Failed to parse AST");
+        let ast = parse_program(source).expect("test program should parse");
         
         // Test the full enhancement pipeline
         let result = check_program(&ast);
@@ -4439,9 +4407,6 @@ def trait Display for T: type = { show: (T) -> String }
     #[test]
     fn test_in_place_enhancement_with_debug_output() {
         // Test with detailed inspection of the enhancement process
-        use crate::lexer::{lexer, tts_to_stream};
-        use crate::parser::program_parser;
-        use chumsky::Parser;
         
         let source = r#"
 def type Person = { name: String }
@@ -4452,12 +4417,7 @@ def show(p: Person) -> String = p.name
 close Display^Person
 "#;
         
-        let (tts, _) = lexer().parse_recovery(source);
-        let tts = tts.expect("Failed to parse tokens");
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (ast, _) = program_parser().parse_recovery(token_stream);
-        let ast = ast.expect("Failed to parse AST");
+        let ast = parse_program(source).expect("test program should parse");
         
         let mut symbols = collect_module_symbols(&ast).unwrap();
         
@@ -4682,7 +4642,7 @@ def testBlock() -> i32 =
         // Test that all major expression types can be type-checked
         let source = r#"
 def testAllExprs() -> i32 =
-    let tuple = (1, 2, 3)          # Expr::Tuple
+    let tuple = [1, 2, 3]          # Expr::Tuple
     let obj = {x = 5, y = 10}      # Expr::Object  
     let sum = obj.x + obj.y        # Expr::Member + Expr::Binary
     let result = add(sum, 42)      # Expr::Call
@@ -4728,7 +4688,7 @@ def testNestedIf(x: i32, y: i32) -> i32 =
     fn test_if_with_complex_conditions() {
         let source = r#"
 def testComplexCondition(x: i32, y: i32, z: i32) -> bool =
-    if x > 0 == y > 0:
+    if (x > 0) == (y > 0):
         true
     else:
         false
@@ -5640,15 +5600,18 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
             defs: vec![
                 // Import statement (will be processed during import resolution)
                 Def::Import(ImportStatement::From(FromImport {
+                    span: Span::default(),
                     module_path: vec!["math".to_string()],
                     items: vec!["Number".to_string(), "add".to_string()],
                 })),
                 // Function that uses imported types
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "useImported".to_string(),
                     args: vec![
                         Item {
+                            name_span: Span::default(),
                             name: "x".to_string(),
                             ty: (Type::Ident(QualifiedType {
                                 path: vec![("Number".to_string(), 0..6)],
@@ -5656,6 +5619,7 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
                             }), 0..6),
                         },
                         Item {
+                            name_span: Span::default(),
                             name: "y".to_string(),
                             ty: (Type::Ident(QualifiedType {
                                 path: vec![("Number".to_string(), 0..6)],
@@ -5754,10 +5718,12 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
                     exported: true,
                 }),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "create".to_string(),
                     args: vec![
                         Item {
+                            name_span: Span::default(),
                             name: "val".to_string(),
                             ty: (Type::Literal(LiteralType::Int), 0..3),
                         },
@@ -5789,10 +5755,12 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
         let app_program = Program {
             defs: vec![
                 Def::Import(ImportStatement::From(FromImport {
+                    span: Span::default(),
                     module_path: vec!["lib".to_string()],
                     items: vec!["Number".to_string(), "create".to_string()],
                 })),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "main".to_string(),
                     args: vec![],
@@ -5883,10 +5851,12 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
                     exported: true,
                 }),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "add".to_string(),
                     args: vec![
                         Item {
+                            name_span: Span::default(),
                             name: "self".to_string(),
                             ty: (Type::Ident(QualifiedType {
                                 path: vec![("Counter".to_string(), 0..7)],
@@ -5894,6 +5864,7 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
                             }), 0..7),
                         },
                         Item {
+                            name_span: Span::default(),
                             name: "other".to_string(),
                             ty: (Type::Ident(QualifiedType {
                                 path: vec![("Counter".to_string(), 0..7)],
@@ -5933,10 +5904,12 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
         let app_program = Program {
             defs: vec![
                 Def::Import(ImportStatement::From(FromImport {
+                    span: Span::default(),
                     module_path: vec!["lib".to_string()],
                     items: vec!["Counter".to_string(), "add".to_string()],
                 })),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "main".to_string(),
                     args: vec![],
@@ -6003,8 +5976,6 @@ def testNestedMultiParam(p: Pair[Pair[i32, bool], String]) -> i32 =
 
     #[test]
     fn test_method_dispatch_with_no_arguments() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def type Counter = { value: i32 }
@@ -6018,16 +5989,7 @@ def test() -> i32 =
     c.getCount()
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch with no arguments test result: {:?}", result);
@@ -6036,8 +5998,6 @@ def test() -> i32 =
 
     #[test]
     fn test_method_dispatch_with_multiple_arguments() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def trait Calculator for T: type = {
@@ -6055,16 +6015,7 @@ def test() -> i32 =
     calc.calculate(10, 20, 30)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch with multiple arguments test result: {:?}", result);
@@ -6073,8 +6024,6 @@ def test() -> i32 =
 
     #[test]
     fn test_method_dispatch_with_complex_intersection_types() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def trait Add for T: type = {
@@ -6100,16 +6049,7 @@ def test() -> Number =
     sum.multiply(b)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch with complex intersection types test result: {:?}", result);
@@ -6118,8 +6058,6 @@ def test() -> Number =
 
     #[test]
     fn test_method_dispatch_chained_calls() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def trait Fluent for T: type = {
@@ -6140,16 +6078,7 @@ def test() -> i32 =
     updated.getValue()
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch chained calls test result: {:?}", result);
@@ -6158,8 +6087,6 @@ def test() -> i32 =
 
     #[test]
     fn test_method_dispatch_fallback_to_function_call() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def type Simple = { value: i32 }
@@ -6171,16 +6098,7 @@ def test() -> String =
     s.process("hello")
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch fallback test result: {:?}", result);
@@ -6189,8 +6107,6 @@ def test() -> String =
 
     #[test]
     fn test_method_dispatch_with_structural_compatibility() {
-        use crate::parser::program_parser;
-        use crate::lexer::{lexer, tts_to_stream};
 
         let source = r#"
 def trait Display for T: type = {
@@ -6208,16 +6124,7 @@ def test() -> String =
     obj.show()
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some(), "Lexer should succeed");
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser should succeed: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Method dispatch structural compatibility test result: {:?}", result);
@@ -6248,16 +6155,7 @@ def test() -> Number =
     sum(n1, n2)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Basic trait bound test result: {:?}", result);
@@ -6296,16 +6194,7 @@ def test() -> String =
     processAndDisplay(n1, n2)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Multiple trait bounds test result: {:?}", result);
@@ -6328,16 +6217,7 @@ def sum(x: T, y: T) -> T for T: Add = x.add(y)
 def test() -> i32 = sum(5, 3)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Trait bound with builtin types test result: {:?}", result);
@@ -6377,16 +6257,7 @@ def test() -> Number =
     compute(n1, n2)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Nested generic with constraints test result: {:?}", result);
@@ -6417,16 +6288,7 @@ def test() -> Number =
     sum(id, n)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Unconstrained vs constrained test result: {:?}", result);
@@ -6454,16 +6316,7 @@ def test() -> Counter =
     double(c)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Constraint with enhanced types test result: {:?}", result);
@@ -6531,16 +6384,7 @@ def test() -> Number =
     combine(n1, n2)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Multiple generic parameters with constraints test result: {:?}", result);
@@ -6584,16 +6428,7 @@ def test() -> Number =
     multiplyAndAdd(n1, n2)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Constraint inheritance test result: {:?}", result);
@@ -6625,16 +6460,7 @@ def test() -> Number =
     quadruple(n)
 "#;
 
-        let (tts, _) = lexer().parse_recovery(source);
-        assert!(tts.is_some());
-
-        let tts = tts.unwrap();
-        let eoi = 0..source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-        let (result, errs) = program_parser().parse_recovery(token_stream);
-
-        assert!(errs.is_empty(), "Parser errors: {:?}", errs);
-        let ast = result.unwrap();
+        let ast = parse_program(source).expect("test program should parse");
 
         let result = check_program(&ast);
         println!("Chained constrained calls test result: {:?}", result);

@@ -60,7 +60,7 @@ def trait Comparable for T: type = {
 open Printable^Person
 
 def toString(p: Person) -> String =
-    "Person(name=" + p.name + ", age=" + p.age + ")"
+    "Person(name=" + p.name + ", age=" + p.age.toString() + ")"
 
 close Printable^Person
 
@@ -85,7 +85,7 @@ def type Point for T: type = {
     y: T,
 }
 
-# Specialized types
+# A new type that is also a Point[f64]. A Point[f64] is not a Point2D.
 def type Point2D = Point[f64]
 def type Point3D for T: type = {
     x: T,
@@ -93,13 +93,14 @@ def type Point3D for T: type = {
     z: T,
 }
 
-# Point3D^T is a subtype of Point[T] due to structural subtyping
-def distance2D(p: Point[f64]) -> f64 =
+# Naming a type asks for that type: `p: Point[f64]` would reject a Point3D.
+# Asking for the fields accepts anything that has them.
+def distance2D(p: {x: f64, y: f64}) -> f64 =
     sqrt(p.x * p.x + p.y * p.y)
 
 def example2() -> f64 =
     let p3d: Point3D[f64] = {x=3.0, y=4.0, z=5.0}
-    return distance2D(p3d)  # Point3D[f64] <: Point[f64]
+    return distance2D(p3d)  # Point3D[f64] <: {x: f64, y: f64}
 
 # ============================================================================
 # INTERSECTION TYPES WITH MULTIPLE TRAITS
@@ -144,7 +145,8 @@ def type Result for T: type, E: type =
     | Err(E)
 
 # Pattern matching with intersection types
-def unwrapOrDefault(opt: Option[T], default: T) -> T for T: type =
+# `given` takes ownership, so that the value can be moved out
+def unwrapOrDefault(opt: given Option[T], default: T) -> T for T: type =
     match opt:
     | None => default
     | Some(value) => value
@@ -153,7 +155,7 @@ def unwrapOrDefault(opt: Option[T], default: T) -> T for T: type =
 # COMPLEX STRUCTURAL SUBTYPING
 # ============================================================================
 
-# Define a type that extends another structurally
+# Types that share some fields
 def type NamedEntity = {
     name: String,
 }
@@ -170,11 +172,12 @@ def type FullEntity = {
     metadata: String,
 }
 
-# Chain of structural subtyping:
-# FullEntity <: TimestampedEntity <: NamedEntity
+# These are three unrelated names, so a FullEntity is not a NamedEntity.
+# It does have the fields of both others:
+# FullEntity <: {name: String, created_at: i64} <: {name: String}
 
-def processNamed(entity: NamedEntity) -> String = entity.name
-def processTimestamped(entity: TimestampedEntity) -> i64 = entity.created_at
+def processNamed(entity: {name: String}) -> String = entity.name
+def processTimestamped(entity: {created_at: i64}) -> i64 = entity.created_at
 
 def example3() -> i64 =
     let full: FullEntity = {
@@ -185,8 +188,8 @@ def example3() -> i64 =
     }
     
     # All of these work due to structural subtyping
-    let name = processNamed(full)           # FullEntity <: NamedEntity  
-    let timestamp = processTimestamped(full) # FullEntity <: TimestampedEntity
+    let name = processNamed(full)           # FullEntity <: {name: String}
+    let timestamp = processTimestamped(full) # FullEntity <: {created_at: i64}
     
     return timestamp
 
@@ -196,7 +199,7 @@ def example3() -> i64 =
 
 # Method syntax is sugar for open/close blocks
 def Person.getDisplayName(self: Person) -> String =
-    self.name + " (" + self.age + " years old)"
+    self.name + " (" + self.age.toString() + " years old)"
 
 # Equivalent to:
 # open Person
@@ -208,18 +211,18 @@ def Person.greet(self: T) -> String for T: Person^Printable =
     "Hello, I am " + self.toString()
 
 # ============================================================================
-# COMPOSITIONAL TYPE PROPAGATION
+# USING THE TRAITS OF A FIELD
 # ============================================================================
 
-# When a base type implements a trait, structural types containing 
-# that base automatically benefit
+# Code that is generic over a field's type can use that type's traits.
+# The containing type does not implement the trait itself.
 
 def type Wrapper for T: type = {
     value: T,
     id: i32,
 }
 
-# If T implements Add, then Wrapper[T] can leverage that implementation
+# If T implements Add, then methods of Wrapper[T] can add values
 def Wrapper[T].addValues(self: Wrapper[T], other: Wrapper[T]) -> T for T: Add =
     self.value.add(other.value)
 
@@ -227,7 +230,7 @@ def example4() -> f64 =
     let w1: Wrapper[f64] = {value=3.14, id=1}
     let w2: Wrapper[f64] = {value=2.71, id=2}
     
-    # This works because f64 implements Add, and Wrapper[f64] can use that
+    # This works because f64 implements Add
     return w1.addValues(w2)
 
 # ============================================================================

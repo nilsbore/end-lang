@@ -1,140 +1,23 @@
-use ariadne::{Color, Fmt, Label, Report, ReportKind, Source};
-use chumsky::prelude::*;
-// use chumsky::stream::Stream;
-use std::{env, fs};
-use std::path::Path;
 use std::collections::HashMap;
+use std::path::Path;
+use std::process::ExitCode;
+use std::{env, fs};
 
 mod ast;
 mod checker;
+mod diagnostics;
 mod lexer;
-mod parser;
-mod utils;
 mod module_system;
-use crate::lexer::{lexer, tts_to_stream};
-use crate::parser::program_parser;
-use crate::checker::{check_program, check_program_with_imports, ResolvedRegistry, ModulePath, ExportRegistry, ImportRequirements, ModuleInterface};
-use crate::module_system::{ModuleDiscovery, ModuleCollection};
-use crate::ast::{Program, Def, Type, Func};
-use crate::utils::preprocess_src;
+mod parser;
 
-
-fn parse(src: &str) -> Option<ast::Program> {
-    let src_with_newline = preprocess_src(src);
-
-    //println!("=== Preprocessed Source ===");
-    //println!("{}", src_with_newline);
-    //println!("=== End Preprocessed Source ===");
-
-    let (tts, errs) = lexer().parse_recovery(src_with_newline.as_str());
-
-    let (ast, parse_errs) = if let Some(tts) = tts {
-        //println!("--- Token Trees ---\n{:#?}", tts);
-
-        // Next, flatten
-        let eoi = 0..src_with_newline.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-
-        // At this point, we have a token stream that can be fed into the main parser! Because this is just an example,
-        // we're instead going to just collect the token stream into a vector and print it.
-
-        //let flattened_trees = token_stream.fetch_tokens().collect::<Vec<_>>();
-
-        //println!("--- Flattened Token Trees ---\n{:?}", flattened_trees);
-
-        //let len = src.chars().count();
-        let (ast, parse_errs) = program_parser().parse_recovery(token_stream);
-        println!("{:#?}", ast);
-        (ast, parse_errs)
-    } else {
-        (None, Vec::new())
-    };
-
-    errs.into_iter()
-        .map(|e| e.map(|c| c.to_string()))
-        .chain(parse_errs.into_iter().map(|e| e.map(|tok| tok.to_string())))
-        .for_each(|e| {
-            let report = Report::build(ReportKind::Error, (), e.span().start);
-
-            let report = match e.reason() {
-                chumsky::error::SimpleReason::Unclosed { span, delimiter } => report
-                    .with_message(format!(
-                        "Unclosed delimiter {}",
-                        delimiter.fg(Color::Yellow)
-                    ))
-                    .with_label(
-                        Label::new(span.clone())
-                            .with_message(format!(
-                                "Unclosed delimiter {}",
-                                delimiter.fg(Color::Yellow)
-                            ))
-                            .with_color(Color::Yellow),
-                    )
-                    .with_label(
-                        Label::new(e.span())
-                            .with_message(format!(
-                                "Must be closed before this {}",
-                                e.found()
-                                    .unwrap_or(&"end of file".to_string())
-                                    .fg(Color::Red)
-                            ))
-                            .with_color(Color::Red),
-                    ),
-                chumsky::error::SimpleReason::Unexpected => report
-                    .with_message(format!(
-                        "{}, expected {}",
-                        if e.found().is_some() {
-                            "Unexpected token in input"
-                        } else {
-                            "Unexpected end of input"
-                        },
-                        if e.expected().len() == 0 {
-                            "something else".to_string()
-                        } else {
-                            e.expected()
-                                .map(|expected| match expected {
-                                    Some(expected) => expected.to_string(),
-                                    None => "end of input".to_string(),
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        }
-                    ))
-                    .with_label(
-                        Label::new(e.span())
-                            .with_message(format!(
-                                "Unexpected token {}",
-                                e.found()
-                                    .unwrap_or(&"end of file".to_string())
-                                    .fg(Color::Red)
-                            ))
-                            .with_color(Color::Red),
-                    ),
-                chumsky::error::SimpleReason::Custom(msg) => report.with_message(msg).with_label(
-                    Label::new(e.span())
-                        .with_message(format!("{}", msg.fg(Color::Red)))
-                        .with_color(Color::Red),
-                ),
-            };
-
-            report.finish().print(Source::from(&src)).unwrap();
-        });
-
-    ast
-}
-
-fn check(ast: ast::Program) -> Option<ast::Program> {
-    match check_program(&ast) {
-        Ok(()) => {
-            println!("Type checking completed successfully!");
-            Some(ast)
-        }
-        Err(error) => {
-            eprintln!("Type checking failed: {}", error);
-            None
-        }
-    }
-}
+use crate::ast::{Def, Func, Program, Type};
+use crate::checker::{
+    check_program, check_program_with_imports, ExportRegistry, ImportRequirements, ModuleInterface,
+    ModulePath, ResolvedRegistry,
+};
+use crate::diagnostics::{report, ErrorFormat};
+use crate::module_system::{ModuleCollection, ModuleDiscovery};
+use crate::parser::parse_program;
 
 /// Dependency graph for module compilation
 #[derive(Debug)]
@@ -233,71 +116,35 @@ struct DependencyLevel {
 
 
 
-/// Parse an entire module collection from a directory
-fn parse_module_collection<P: AsRef<Path>>(root_path: P) -> Result<ModuleCollection, String> {
-    println!("Discovering modules in {:?}...", root_path.as_ref());
-
-    // Step 1: Discover all modules in the directory
-    let discovery = ModuleDiscovery::new(root_path);
-    let discovered_modules = discovery.discover_modules()
-        .map_err(|e| format!("Module discovery failed: {}", e))?;
-
-    println!("Found {} modules", discovered_modules.len());
-    for module in &discovered_modules {
-        println!("  {} -> {:?}", module.module_path.to_string(), module.file_path);
-    }
-
-    // Step 2: Parse all discovered modules
-    println!("Parsing modules...");
-    let collection = ModuleCollection::from_discovered_modules(discovered_modules)
-        .map_err(|errors| {
-            let mut error_message = format!("Failed to parse {} modules:\n", errors.len());
-            for error in errors {
-                error_message.push_str(&format!(
-                    "  Module {}: {} errors\n",
-                    error.module_path.to_string(),
-                    error.errors.len()
-                ));
-                for err in &error.errors {
-                    error_message.push_str(&format!("    - {}\n", err));
-                }
-            }
-            error_message
-        })?;
-
-    println!("Successfully parsed {} modules", collection.modules.len());
-    Ok(collection)
-}
-
 /// Three-phase compilation architecture for module collections
 fn compile_module_collection(collection: &ModuleCollection) -> Result<(), String> {
-    println!("=== Phase 1: Interface Collection ===");
+    trace!("=== Phase 1: Interface Collection ===");
 
     // Phase 1: Collect module interfaces from all modules (fully parallel in principle)
     let mut module_interfaces = HashMap::new();
     for (module_path, program) in &collection.modules {
-        println!("Collecting interface for module: {}", module_path.to_string());
+        trace!("Collecting interface for module: {}", module_path.to_string());
 
         let interface = collect_module_interface(module_path.clone(), program)?;
         module_interfaces.insert(module_path.clone(), interface);
     }
 
-    println!("Phase 1 complete: Collected {} module interfaces", module_interfaces.len());
+    trace!("Phase 1 complete: Collected {} module interfaces", module_interfaces.len());
 
-    println!("=== Phase 2: Dependency Resolution ===");
+    trace!("=== Phase 2: Dependency Resolution ===");
 
     // Phase 2: Build dependency graph and validate imports
     let dependency_graph = build_dependency_graph(&module_interfaces)?;
     let resolved_registries = resolve_all_imports(&module_interfaces, &dependency_graph)?;
 
-    println!("Phase 2 complete: Resolved dependencies for {} modules", resolved_registries.len());
+    trace!("Phase 2 complete: Resolved dependencies for {} modules", resolved_registries.len());
 
-    println!("=== Phase 3: Implementation Compilation ===");
+    trace!("=== Phase 3: Implementation Compilation ===");
 
     // Phase 3: Type check implementations with resolved registries
     // (parallel by dependency level in principle)
     for level in dependency_graph.topological_levels() {
-        println!("Compiling dependency level {} with {} modules", level.level, level.modules.len());
+        trace!("Compiling dependency level {} with {} modules", level.level, level.modules.len());
 
         for module_path in &level.modules {
             let program = collection.modules.get(module_path)
@@ -305,12 +152,12 @@ fn compile_module_collection(collection: &ModuleCollection) -> Result<(), String
             let registry = resolved_registries.get(module_path)
                 .ok_or_else(|| format!("Registry not found: {}", module_path.to_string()))?;
 
-            println!("Type checking module: {}", module_path.to_string());
+            trace!("Type checking module: {}", module_path.to_string());
             compile_module_implementation(program, registry)?;
         }
     }
 
-    println!("Phase 3 complete: All modules compiled successfully");
+    trace!("Phase 3 complete: All modules compiled successfully");
     Ok(())
 }
 
@@ -573,7 +420,8 @@ fn is_directory_mode(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Program, Def, DefType, Func, Type, Item};
+    use crate::ast::{Def, DefType, Func, Item, Program, Type};
+    use crate::diagnostics::Span;
     use std::collections::HashMap;
 
     #[test]
@@ -585,6 +433,7 @@ mod tests {
         let main_program = Program {
             defs: vec![
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "main".to_string(),
                     args: vec![],
@@ -627,6 +476,7 @@ mod tests {
                     exported: true,
                 }),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "testFunc".to_string(),
                     args: vec![],
@@ -723,10 +573,12 @@ mod tests {
     fn test_function_signature_extraction() {
         // Test function signature extraction
         let func = Func {
+            ident_span: Span::default(),
             ty: None,
             ident: "testFunc".to_string(),
             args: vec![
                 Item {
+                    name_span: Span::default(),
                     name: "x".to_string(),
                     ty: (Type::Ident(crate::ast::QualifiedType {
                         path: vec![("i32".to_string(), 0..3)],
@@ -772,6 +624,7 @@ mod tests {
                     generics: None,
                     ty: (Type::Struct(vec![
                         Item {
+                            name_span: Span::default(),
                             name: "value".to_string(),
                             ty: (Type::Ident(crate::ast::QualifiedType {
                                 path: vec![("i32".to_string(), 0..3)],
@@ -782,10 +635,12 @@ mod tests {
                     exported: true,
                 }),
                 Def::Func(Func {
+                    ident_span: Span::default(),
                     ty: None,
                     ident: "add".to_string(),
                     args: vec![
                         Item {
+                            name_span: Span::default(),
                             name: "x".to_string(),
                             ty: (Type::Ident(crate::ast::QualifiedType {
                                 path: vec![("Number".to_string(), 0..6)],
@@ -821,41 +676,109 @@ mod tests {
     }
 }
 
-fn main() {
-    let path_str = env::args().nth(1).expect("Expected file or directory argument");
-    let path = Path::new(&path_str);
+const USAGE: &str = "\
+usage: alg-lang [options] <file.alg | directory>
 
+options:
+  --parse-only            stop after parsing
+  --error-format=short    print errors as path:line:column: error: message
+  --trace                 print the syntax tree and the type checker's steps";
+
+struct Options {
+    path: String,
+    parse_only: bool,
+    error_format: ErrorFormat,
+}
+
+fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut path = None;
+    let mut parse_only = false;
+    let mut error_format = ErrorFormat::Pretty;
+    for arg in args {
+        match arg.as_str() {
+            "--parse-only" => parse_only = true,
+            "--error-format=short" => error_format = ErrorFormat::Short,
+            "--trace" => diagnostics::set_trace(true),
+            _ if arg.starts_with('-') => return Err(format!("unknown option `{}`", arg)),
+            _ if path.is_some() => return Err("expected only one path".to_string()),
+            _ => path = Some(arg),
+        }
+    }
+    Ok(Options {
+        path: path.ok_or("expected a file or a directory")?,
+        parse_only,
+        error_format,
+    })
+}
+
+/// Errors with a location are printed here. Any other error is returned.
+fn run(options: &Options) -> Result<bool, String> {
+    let path = Path::new(&options.path);
     if is_directory_mode(path) {
-        // Module collection mode - parse entire directory
-        println!("Module collection mode: parsing directory {:?}", path);
-
-        match parse_module_collection(path) {
-            Ok(collection) => {
-                println!("Module collection parsed successfully!");
-                println!("Modules: {:?}", collection.get_module_paths());
-
-                // Three-phase compilation
-                match compile_module_collection(&collection) {
-                    Ok(_) => println!("Module collection compiled successfully!"),
-                    Err(error) => {
-                        eprintln!("Module compilation failed:\n{}", error);
-                        std::process::exit(1);
+        let discovered = ModuleDiscovery::new(path).discover_modules()?;
+        if discovered.is_empty() {
+            return Err(format!("no .alg files in {}", options.path));
+        }
+        let collection = match ModuleCollection::from_discovered_modules(discovered) {
+            Ok(collection) => collection,
+            Err(mut modules) => {
+                modules.sort_by(|a, b| a.file_path.cmp(&b.file_path));
+                for module in &modules {
+                    for error in &module.errors {
+                        let path = module.file_path.to_string_lossy();
+                        report(error, &path, &module.source_code, options.error_format);
                     }
                 }
+                return Ok(false);
             }
-            Err(error) => {
-                eprintln!("Module collection parsing failed:\n{}", error);
-                std::process::exit(1);
-            }
+        };
+        if !options.parse_only {
+            compile_module_collection(&collection)?;
         }
-    } else {
-        // Single file mode - existing behavior
-        println!("Single file mode: parsing {:?}", path);
+        return Ok(true);
+    }
 
-        let src = fs::read_to_string(path)
-            .expect("Failed to read file");
-        let ast = parse(&src);
-        let Some(ast) = ast else { return };
-        check(ast);
+    let source =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", options.path, e))?;
+    let program = match parse_program(&source) {
+        Ok(program) => program,
+        Err(errors) => {
+            for error in &errors {
+                report(error, &options.path, &source, options.error_format);
+            }
+            return Ok(false);
+        }
+    };
+    trace!("{:#?}", program);
+    if !options.parse_only {
+        check_program(&program)?;
+    }
+    Ok(true)
+}
+
+fn main() -> ExitCode {
+    let options = match parse_arguments(env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("error: {}\n\n{}", error, USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    // The type checker still signals type errors by panicking, and tries alternatives by
+    // catching those panics. The messages that matter are returned as errors.
+    if !diagnostics::trace_enabled() {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
+    match std::panic::catch_unwind(|| run(&options)) {
+        Ok(Ok(true)) => ExitCode::SUCCESS,
+        Ok(Ok(false)) => ExitCode::FAILURE,
+        Ok(Err(error)) => {
+            eprintln!("error: {}", error);
+            ExitCode::FAILURE
+        }
+        Err(_) => {
+            eprintln!("error: the compiler crashed, run it again with --trace for details");
+            ExitCode::from(101)
+        }
     }
 }

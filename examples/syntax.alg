@@ -1,5 +1,5 @@
-# import a library
-#import file
+# import from another module
+#import math.Number
 
 # ends with close statement or end of file
 #open Examples1
@@ -11,18 +11,15 @@ def type tensor for T: type, M: size, N: size, L: size = pass
 def type Vec for T: type = pass
 def type size = pass
 
-# Forward declarations for undefined functions (with stub implementations)
-def range(start: i32, end: i32) -> Vec[i32] = [42]  # Stub: return single-element tuple
-def pass() -> () = 42                               # Stub: return unit-ish value
-
-def times(a: T, b: T) -> T for T: type = a * b
+def times(a: T, b: T) -> T for T: Multiply = a.multiply(b)
 
 #def times_lambda: (T, T) -> T for T: type = fn(a, b) => a*b
 
 def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size =
-    let C : tensor[T, M, L] = tensor[T, M, L].zeros()
+    let C: tensor[T, M, L] = tensor[T, M, L].zeros()
     for i in range(0, N):
-        pass
+        ()  # TODO: needs indexing
+    return C
 
 def type Person = {
     name: String,
@@ -42,13 +39,14 @@ def type Option for T: type = # trying comments
     | Some(T)
 
 def isEmpty(v: Option[i32]) -> bool = match v:
-    | None => False
-    | Some(val) => True
+    | None => true
+    | Some(val) => false
 
-def isEmpty(v: Option[i32]) -> bool =
+# The match can also go on its own line
+def isPresent(v: Option[i32]) -> bool =
     match v:
-    | None => False
-    | Some(val) => True
+    | None => false
+    | Some(val) => true
 
 def ifTest(val: String) -> () =
     if val == "one":
@@ -91,8 +89,12 @@ def trait Add for T: type = {
     add: (T, T) -> T,
 }
 
+def trait Multiply for T: type = {
+    multiply: (T, T) -> T,
+}
+
 def double(a: T) -> T for T: Add =
-    return add(a, a)
+    return a.add(a)
 
 open Add^i32
 
@@ -104,33 +106,25 @@ close Add^i32
 # type of i32 is now i32^Add, so it is a subtype of i32 and Add
 
 def Add^Vec[T].add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
-    let c = Vec.new()
-    for i in zip(a, b):
-        c.append(i+j)
+    let c = Vec[T].new()
+    for i in range(0, a.len()):
+        c.mut.push(a.get(i).add(b.get(i)))
     return c
 
-# equivalent to
-open Add^Vec[T] for T: Add
+# is equivalent to
+#
+# open Add^Vec[T] for T: Add
+# def add(a: Vec[T], b: Vec[T]) -> Vec[T] = ...
+# close Add^Vec[T]
 
-def add(a: Vec[T], b: Vec[T]) -> Vec[T] =
-    let c = Vec.new()
-    for i in zip(a, b):
-        c.append(i+j)
-    return c
+def Person.changeAddress(self: mut Person, address: String) -> () =
+    self.address = address
 
-close Add^Vec[T]
-
-def Person.changeAddress(self: Person, address: String) -> () =
-    pass
-
-# equivalent to
-open Person
-
-def changeAddress(self: Person, address: String) -> () =
-    #self.address = address
-    pass
-
-close Person
+# is equivalent to
+#
+# open Person
+# def changeAddress(self: mut Person, address: String) -> () = ...
+# close Person
 
 def let_examples() -> () =
 
@@ -151,6 +145,6 @@ def let_examples() -> () =
         address="Main str 1",
         age=42,
     }
-    #p.changeAddress("High road 2")
+    p.mut.changeAddress("High road 2")
     let one = Vec3[f32].ones()
 

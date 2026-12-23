@@ -1,348 +1,675 @@
-use crate::utils::*;
-use chumsky::{prelude::*, BoxStream, Flat};
+//! Turns source text into tokens.
+//!
+//! Layout matters in End, so line structure is part of the token stream: `Newline` ends a
+//! logical line, and `Indent`/`Dedent` surround an indented block. None of the three is
+//! produced inside brackets, or after a token that cannot end a line, such as `+`.
+
+use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
 
-// Represents the different kinds of delimiters we care about
-#[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
-pub enum Delim {
-    Paren,
-    SquareBrackets,
-    CurlyBrackets,
-    Block,
-}
-
-impl fmt::Display for Delim {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Delim::Paren => write!(f, "()"),
-            Delim::SquareBrackets => write!(f, "[]"),
-            Delim::CurlyBrackets => write!(f, "{{}}"),
-            Delim::Block => write!(f, "--"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Hash, Eq, PartialEq)]
-pub enum Op {
-    // Sum
-    Add,
-    Sub,
-    // Product
-    Mul,
-    Div,
-    Rem,
-    // Equality
-    Eq,
-    NotEq,
-    // Comparison
-    Less,
-    LessEq,
-    More,
-    MoreEq,
-    // Logical
-    Not,
-    And,
-    Or,
-    Xor,
-    // Lists
-    Dot,
-    RArrow,
-    Hat,
-}
-
-impl fmt::Display for Op {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Op::Add => write!(f, "+"),
-            Op::Sub => write!(f, "-"),
-            Op::Mul => write!(f, "*"),
-            Op::Div => write!(f, "/"),
-            Op::Rem => write!(f, "%"),
-            Op::Eq => write!(f, "=="),
-            Op::NotEq => write!(f, "!="),
-            Op::Less => write!(f, "<"),
-            Op::LessEq => write!(f, "<="),
-            Op::More => write!(f, ">"),
-            Op::MoreEq => write!(f, ">="),
-            Op::Not => write!(f, "!"),
-            Op::And => write!(f, "&&"),
-            Op::Or => write!(f, "||"),
-            Op::Xor => write!(f, "|"),
-            Op::Dot => write!(f, "."),
-            Op::RArrow => write!(f, "->"),
-            Op::Hat => write!(f, "^"),
-        }
-    }
-}
-
-// An 'atomic' token (i.e: it has no child tokens)
-#[derive(Clone, Debug, Hash, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Token {
-    Assign,
-    Comma,
-    Colon,
-    DoubleColon,
-    Pipe,
+    // Literals and names
     Int(u64),
-    Ident(String),
-    Op(Op),
-    Open(Delim),
-    Close(Delim),
+    Float(f64),
     Str(String),
+    Char(char),
     Bool(bool),
+    Ident(String),
+
+    // Layout
+    Newline,
+    Indent,
+    Dedent,
+    Eof,
+
+    // Keywords
+    Def,
+    Type,
+    Trait,
+    Export,
+    From,
+    Import,
+    Open,
+    Close,
+    Let,
+    Return,
+    If,
+    Elif,
+    Else,
+    While,
+    For,
+    In,
+    Match,
+    /// Reserved for closures.
+    Fn,
+
+    // Permissions
+    Given,
+    Give,
+    Shared,
+    Share,
+    Ref,
+    Mut,
+
+    // Built-in type names
     BoolType,
     IntType,
     NatType,
     RealType,
     CharType,
     StrType,
-    Fn,
-    Def,
-    Export,
-    From,
-    Import,
-    Trait,
-    Let,
-    Of,
-    For,
-    In,
-    If,
-    Else,
-    Elif,
-    While,
-    Match,
-    // Impl,
-    Begin,
-    End,
-    // Namespace,
-    // Struct,
-    // Enum,
-    Type,
-    Block,
+
+    // Punctuation
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    Comma,
+    Colon,
+    DoubleColon,
+    Pipe,
+    Assign,
+    FatArrow,
+    Arrow,
+    Dot,
+    Hat,
     Wildcard,
-    RFlow,
+
+    // Operators
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    EqEq,
+    NotEq,
+    Less,
+    LessEq,
+    Greater,
+    GreaterEq,
+    AndAnd,
+    OrOr,
+    Not,
 }
 
+fn keyword(word: &str) -> Option<Token> {
+    Some(match word {
+        "true" => Token::Bool(true),
+        "false" => Token::Bool(false),
+        "def" => Token::Def,
+        "type" => Token::Type,
+        "trait" => Token::Trait,
+        "export" => Token::Export,
+        "from" => Token::From,
+        "import" => Token::Import,
+        "open" => Token::Open,
+        "close" => Token::Close,
+        "let" => Token::Let,
+        "return" => Token::Return,
+        "if" => Token::If,
+        "elif" => Token::Elif,
+        "else" => Token::Else,
+        "while" => Token::While,
+        "for" => Token::For,
+        "in" => Token::In,
+        "match" => Token::Match,
+        "fn" => Token::Fn,
+        "given" => Token::Given,
+        "give" => Token::Give,
+        "shared" => Token::Shared,
+        "share" => Token::Share,
+        "ref" => Token::Ref,
+        "mut" => Token::Mut,
+        "bool" => Token::BoolType,
+        "int" => Token::IntType,
+        "nat" => Token::NatType,
+        "real" => Token::RealType,
+        "char" => Token::CharType,
+        "str" => Token::StrType,
+        "_" => Token::Wildcard,
+        _ => return None,
+    })
+}
+
+/// How a token appears in error messages.
 impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Token::Assign => write!(f, "="),
-            Token::Comma => write!(f, ","),
-            Token::Colon => write!(f, ":"),
-            Token::DoubleColon => write!(f, "::"),
-            Token::Pipe => write!(f, "|"),
-            Token::Int(n) => write!(f, "{}", n),
-            Token::Ident(s) => write!(f, "{}", s),
-            Token::Op(s) => write!(f, "{}", s),
-            Token::Open(d) => write!(f, "Open {}", d),
-            Token::Close(d) => write!(f, "Close {}", d),
-            Token::Str(s) => write!(f, "{}", s),
-            Token::Bool(x) => write!(f, "{}", x),
-            Token::BoolType => write!(f, "bool"),
-            Token::IntType => write!(f, "int"),
-            Token::NatType => write!(f, "nat"),
-            Token::CharType => write!(f, "char"),
-            Token::StrType => write!(f, "str"),
-            Token::RealType => write!(f, "real"),
-            Token::Fn => write!(f, "fn"),
-            Token::Def => write!(f, "def"),
-            Token::Export => write!(f, "export"),
-            Token::From => write!(f, "from"),
-            Token::Import => write!(f, "import"),
-            Token::Trait => write!(f, "trait"),
-            Token::Let => write!(f, "let"),
-            Token::Of => write!(f, "of"),
-            Token::For => write!(f, "for"),
-            Token::In => write!(f, "in"),
-            Token::If => write!(f, "if"),
-            Token::Elif => write!(f, "elif"),
-            Token::Else => write!(f, "else"),
-            Token::While => write!(f, "while"),
-            Token::Match => write!(f, "match"),
-            // Token::Impl => write!(f, "impl"),
-            Token::Begin => write!(f, "begin"),
-            Token::End => write!(f, "end"),
-            // Token::Namespace => write!(f, "namespace"),
-            // Token::Struct => write!(f, "struct"),
-            // Token::Enum => write!(f, "enum"),
-            Token::Type => write!(f, "type"),
-            Token::Block => write!(f, "block"),
-            Token::Wildcard => write!(f, "_"),
-            Token::RFlow => write!(f, "=>"),
+        let text = match self {
+            Token::Int(n) => return write!(f, "`{}`", n),
+            Token::Float(x) => return write!(f, "`{:?}`", x),
+            Token::Bool(b) => return write!(f, "`{}`", b),
+            Token::Ident(name) => return write!(f, "`{}`", name),
+            Token::Str(_) => return write!(f, "string"),
+            Token::Char(_) => return write!(f, "character"),
+            Token::Newline => return write!(f, "end of line"),
+            Token::Indent => return write!(f, "indented block"),
+            Token::Dedent => return write!(f, "end of block"),
+            Token::Eof => return write!(f, "end of file"),
+            Token::Def => "def",
+            Token::Type => "type",
+            Token::Trait => "trait",
+            Token::Export => "export",
+            Token::From => "from",
+            Token::Import => "import",
+            Token::Open => "open",
+            Token::Close => "close",
+            Token::Let => "let",
+            Token::Return => "return",
+            Token::If => "if",
+            Token::Elif => "elif",
+            Token::Else => "else",
+            Token::While => "while",
+            Token::For => "for",
+            Token::In => "in",
+            Token::Match => "match",
+            Token::Fn => "fn",
+            Token::Given => "given",
+            Token::Give => "give",
+            Token::Shared => "shared",
+            Token::Share => "share",
+            Token::Ref => "ref",
+            Token::Mut => "mut",
+            Token::BoolType => "bool",
+            Token::IntType => "int",
+            Token::NatType => "nat",
+            Token::RealType => "real",
+            Token::CharType => "char",
+            Token::StrType => "str",
+            Token::LParen => "(",
+            Token::RParen => ")",
+            Token::LBracket => "[",
+            Token::RBracket => "]",
+            Token::LBrace => "{",
+            Token::RBrace => "}",
+            Token::Comma => ",",
+            Token::Colon => ":",
+            Token::DoubleColon => "::",
+            Token::Pipe => "|",
+            Token::Assign => "=",
+            Token::FatArrow => "=>",
+            Token::Arrow => "->",
+            Token::Dot => ".",
+            Token::Hat => "^",
+            Token::Wildcard => "_",
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Slash => "/",
+            Token::Percent => "%",
+            Token::EqEq => "==",
+            Token::NotEq => "!=",
+            Token::Less => "<",
+            Token::LessEq => "<=",
+            Token::Greater => ">",
+            Token::GreaterEq => ">=",
+            Token::AndAnd => "&&",
+            Token::OrOr => "||",
+            Token::Not => "!",
+        };
+        write!(f, "`{}`", text)
+    }
+}
+
+impl Token {
+    /// A line ending in one of these continues on the next line.
+    fn continues_line(&self) -> bool {
+        matches!(
+            self,
+            Token::Plus
+                | Token::Minus
+                | Token::Star
+                | Token::Slash
+                | Token::Percent
+                | Token::EqEq
+                | Token::NotEq
+                | Token::Less
+                | Token::LessEq
+                | Token::Greater
+                | Token::GreaterEq
+                | Token::AndAnd
+                | Token::OrOr
+                | Token::Not
+                | Token::Dot
+                | Token::Hat
+                | Token::Arrow
+                | Token::Comma
+        )
+    }
+}
+
+/// The result always ends with `Eof`, and every `Indent` has a matching `Dedent`.
+pub fn lex(source: &str) -> Result<Vec<Spanned<Token>>, Vec<Diagnostic>> {
+    let mut lexer = Lexer {
+        chars: source.chars().collect(),
+        pos: 0,
+        tokens: Vec::new(),
+        errors: Vec::new(),
+        indents: Vec::new(),
+        brackets: Vec::new(),
+    };
+    lexer.run();
+    if lexer.errors.is_empty() {
+        Ok(lexer.tokens)
+    } else {
+        Err(lexer.errors)
+    }
+}
+
+struct Lexer {
+    chars: Vec<char>,
+    pos: usize,
+    tokens: Vec<Spanned<Token>>,
+    errors: Vec<Diagnostic>,
+    /// Open indentation levels. The first is the indentation of the first line.
+    indents: Vec<usize>,
+    /// Brackets that have not been closed yet.
+    brackets: Vec<(char, Span)>,
+}
+
+impl Lexer {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.pos + offset).copied()
+    }
+
+    fn push(&mut self, token: Token, span: Span) {
+        self.tokens.push((token, span));
+    }
+
+    fn error(&mut self, message: impl Into<String>, span: Span) {
+        self.errors.push(Diagnostic::new(message, span));
+    }
+
+    fn run(&mut self) {
+        self.start_line();
+        while let Some(c) = self.peek() {
+            match c {
+                '\n' => {
+                    let start = self.pos;
+                    self.pos += 1;
+                    self.end_line(start);
+                }
+                ' ' | '\t' | '\r' => self.pos += 1,
+                '#' => self.skip_comment(),
+                _ => self.token(c),
+            }
+        }
+
+        if let Some((bracket, span)) = self.brackets.first().cloned() {
+            self.error(format!("unclosed `{}`", bracket), span);
+        }
+
+        let end = self.chars.len();
+        if !matches!(self.tokens.last(), None | Some((Token::Newline, _))) {
+            self.push(Token::Newline, end..end);
+        }
+        for _ in 1..self.indents.len() {
+            self.push(Token::Dedent, end..end);
+        }
+        self.push(Token::Eof, end..end);
+    }
+
+    fn skip_comment(&mut self) {
+        while self.peek().map_or(false, |c| c != '\n') {
+            self.pos += 1;
+        }
+    }
+
+    fn end_line(&mut self, newline_at: usize) {
+        if !self.brackets.is_empty() {
+            return;
+        }
+        match self.tokens.last() {
+            Some((token, _)) if token.continues_line() => return,
+            Some(_) => self.push(Token::Newline, newline_at..newline_at),
+            None => {}
+        }
+        self.start_line();
+    }
+
+    /// Measure the indentation of the next line that has code on it.
+    fn start_line(&mut self) {
+        let mut line_start = self.pos;
+        let mut tab = None;
+        loop {
+            match self.peek() {
+                Some('\n') => {
+                    self.pos += 1;
+                    line_start = self.pos;
+                    tab = None;
+                }
+                Some('\t') => {
+                    tab = Some(self.pos);
+                    self.pos += 1;
+                }
+                Some(' ') | Some('\r') => self.pos += 1,
+                Some('#') => self.skip_comment(),
+                Some(_) => break,
+                None => return,
+            }
+        }
+        if let Some(tab) = tab {
+            self.error("tabs cannot be used for indentation, use spaces", tab..tab + 1);
+        }
+
+        let width = self.pos - line_start;
+        let here = self.pos..self.pos;
+        let Some(&current) = self.indents.last() else {
+            self.indents.push(width);
+            return;
+        };
+        if width > current {
+            self.indents.push(width);
+            self.push(Token::Indent, here);
+        } else {
+            while self.indents.len() > 1 && width < *self.indents.last().unwrap() {
+                self.indents.pop();
+                self.push(Token::Dedent, here.clone());
+            }
+            if width != *self.indents.last().unwrap() {
+                self.error("this line's indentation does not match any open block", here);
+            }
+        }
+    }
+
+    fn token(&mut self, c: char) {
+        if c.is_alphabetic() || c == '_' {
+            self.word();
+        } else if c.is_ascii_digit() {
+            self.number();
+        } else if c == '"' {
+            self.string();
+        } else if c == '\'' {
+            self.character();
+        } else {
+            self.symbol(c);
+        }
+    }
+
+    fn take_while(&mut self, accept: impl Fn(char) -> bool) -> String {
+        let start = self.pos;
+        while self.peek().map_or(false, &accept) {
+            self.pos += 1;
+        }
+        self.chars[start..self.pos].iter().collect()
+    }
+
+    fn word(&mut self) {
+        let start = self.pos;
+        let word = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        let token = keyword(&word).unwrap_or(Token::Ident(word));
+        self.push(token, start..self.pos);
+    }
+
+    fn number(&mut self) {
+        let start = self.pos;
+        let digits = |c: char| c.is_ascii_digit() || c == '_';
+        let mut is_float = false;
+        self.take_while(digits);
+        // `1.5` is a number, `1.abs()` is a method call.
+        if self.peek() == Some('.') && self.peek_at(1).map_or(false, |c| c.is_ascii_digit()) {
+            is_float = true;
+            self.pos += 1;
+            self.take_while(digits);
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            let sign = matches!(self.peek_at(1), Some('+' | '-')) as usize;
+            if self.peek_at(1 + sign).map_or(false, |c| c.is_ascii_digit()) {
+                is_float = true;
+                self.pos += 1 + sign;
+                self.take_while(digits);
+            }
+        }
+
+        let number_end = self.pos;
+        let suffix = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        let span = start..self.pos;
+        if !suffix.is_empty() {
+            self.error(format!("unexpected `{}` after a number", suffix), span);
+            return;
+        }
+        let text: String = self.chars[start..number_end].iter().filter(|c| **c != '_').collect();
+        if is_float {
+            match text.parse::<f64>() {
+                Ok(value) if value.is_finite() => self.push(Token::Float(value), span),
+                _ => self.error("number is too large", span),
+            }
+        } else {
+            match text.parse() {
+                Ok(value) => self.push(Token::Int(value), span),
+                Err(_) => self.error("number is too large", span),
+            }
+        }
+    }
+
+    /// One character of a string or character literal. `None` after reporting an error.
+    fn escaped(&mut self) -> Option<char> {
+        let start = self.pos;
+        let c = self.peek()?;
+        self.pos += 1;
+        if c != '\\' {
+            return Some(c);
+        }
+        let escape = self.peek();
+        if escape.map_or(false, |c| c != '\n') {
+            self.pos += 1;
+        }
+        let value = match escape {
+            Some('n') => Some('\n'),
+            Some('t') => Some('\t'),
+            Some('r') => Some('\r'),
+            Some('0') => Some('\0'),
+            Some(c @ ('\\' | '"' | '\'')) => Some(c),
+            Some('u') if self.peek() == Some('{') => {
+                self.pos += 1;
+                let digits = self.take_while(|c| c.is_ascii_hexdigit());
+                let closed = self.peek() == Some('}');
+                self.pos += closed as usize;
+                u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .filter(|_| closed)
+                    .and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if value.is_none() {
+            self.error("unknown escape sequence", start..self.pos);
+        }
+        value
+    }
+
+    fn string(&mut self) {
+        let start = self.pos;
+        self.pos += 1;
+        let mut text = String::new();
+        loop {
+            match self.peek() {
+                Some('"') => {
+                    self.pos += 1;
+                    self.push(Token::Str(text), start..self.pos);
+                    return;
+                }
+                None | Some('\n') => {
+                    self.error("unterminated string", start..self.pos);
+                    return;
+                }
+                Some(_) => text.extend(self.escaped()),
+            }
+        }
+    }
+
+    fn character(&mut self) {
+        let start = self.pos;
+        self.pos += 1;
+        let value = match self.peek() {
+            None | Some('\n') | Some('\'') => None,
+            Some(_) => self.escaped(),
+        };
+        if self.peek() == Some('\'') {
+            self.pos += 1;
+            if let Some(value) = value {
+                self.push(Token::Char(value), start..self.pos);
+                return;
+            }
+        }
+        self.error("a character literal must contain one character", start..self.pos);
+    }
+
+    fn symbol(&mut self, c: char) {
+        let start = self.pos;
+        let (token, len) = match (c, self.peek_at(1)) {
+            ('=', Some('>')) => (Token::FatArrow, 2),
+            ('=', Some('=')) => (Token::EqEq, 2),
+            ('-', Some('>')) => (Token::Arrow, 2),
+            ('!', Some('=')) => (Token::NotEq, 2),
+            ('<', Some('=')) => (Token::LessEq, 2),
+            ('>', Some('=')) => (Token::GreaterEq, 2),
+            ('&', Some('&')) => (Token::AndAnd, 2),
+            ('|', Some('|')) => (Token::OrOr, 2),
+            (':', Some(':')) => (Token::DoubleColon, 2),
+            ('(', _) => (Token::LParen, 1),
+            (')', _) => (Token::RParen, 1),
+            ('[', _) => (Token::LBracket, 1),
+            (']', _) => (Token::RBracket, 1),
+            ('{', _) => (Token::LBrace, 1),
+            ('}', _) => (Token::RBrace, 1),
+            (',', _) => (Token::Comma, 1),
+            (':', _) => (Token::Colon, 1),
+            ('|', _) => (Token::Pipe, 1),
+            ('=', _) => (Token::Assign, 1),
+            ('.', _) => (Token::Dot, 1),
+            ('^', _) => (Token::Hat, 1),
+            ('+', _) => (Token::Plus, 1),
+            ('-', _) => (Token::Minus, 1),
+            ('*', _) => (Token::Star, 1),
+            ('/', _) => (Token::Slash, 1),
+            ('%', _) => (Token::Percent, 1),
+            ('<', _) => (Token::Less, 1),
+            ('>', _) => (Token::Greater, 1),
+            ('!', _) => (Token::Not, 1),
+            _ => {
+                self.pos += 1;
+                self.error(format!("unexpected character `{}`", c), start..self.pos);
+                return;
+            }
+        };
+        self.pos += len;
+        let span = start..self.pos;
+        match c {
+            '(' | '[' | '{' => self.brackets.push((c, span.clone())),
+            ')' | ']' | '}' => self.close_bracket(c, span.clone()),
+            _ => {}
+        }
+        self.push(token, span);
+    }
+
+    fn close_bracket(&mut self, close: char, span: Span) {
+        let expected = match self.brackets.pop() {
+            Some(('(', _)) => ')',
+            Some(('[', _)) => ']',
+            Some(_) => '}',
+            None => {
+                self.error(format!("`{}` has no matching opening bracket", close), span);
+                return;
+            }
+        };
+        if close != expected {
+            self.error(format!("expected `{}`, found `{}`", expected, close), span);
         }
     }
 }
 
-// The output of the lexer: a recursive tree of nested tokens
-#[derive(Debug)]
-pub enum TokenTree {
-    Token(Token),
-    Tree(Delim, Vec<Spanned<TokenTree>>),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// A parser that turns pythonic code with semantic whitespace into a token tree
-pub fn lexer() -> impl Parser<char, Vec<Spanned<TokenTree>>, Error = Simple<char>> {
-    let comments = just("#")
-        .padded()
-        .then(
-            take_until(just("\n"))
-                .then(just("\n").padded().repeated())
-                .then(just("#").padded())
-                .repeated(),
-        )
-        .then(none_of("\n").repeated());
-    let tt = recursive(|tt| {
-        // Define some atomic tokens
-        let int = text::int(10).from_str().unwrapped().map(Token::Int);
+    fn tokens(source: &str) -> Vec<Token> {
+        lex(source).unwrap().into_iter().map(|(t, _)| t).collect()
+    }
 
-        let str_ = just('"')
-            .ignore_then(filter(|c| *c != '"').repeated())
-            .then_ignore(just('"'))
-            .collect::<String>()
-            .map(Token::Str);
+    fn error(source: &str) -> (String, Span) {
+        let error = lex(source).unwrap_err().remove(0);
+        (error.message, error.span)
+    }
 
-        // A parser for identifiers and keywords
-        let ident = text::ident().map(|ident: String| match ident.as_str() {
-            "fn" => Token::Fn,
-            "let" => Token::Let,
-            "def" => Token::Def,
-            "export" => Token::Export,
-            "from" => Token::From,
-            "import" => Token::Import,
-            "if" => Token::If,
-            "elif" => Token::Elif,
-            "else" => Token::Else,
-            "for" => Token::For,
-            "in" => Token::In,
-            "of" => Token::Of,
-            "while" => Token::While,
-            "match" => Token::Match,
-            "block" => Token::Block,
-            "true" => Token::Bool(true),
-            "false" => Token::Bool(false),
-            "bool" => Token::BoolType,
-            "nat" => Token::NatType,
-            "int" => Token::IntType,
-            "real" => Token::RealType,
-            "str" => Token::StrType,
-            "char" => Token::CharType,
-            // "struct" => Token::Struct,
-            // "enum" => Token::Enum,
-            "type" => Token::Type,
-            "trait" => Token::Trait,
-            // "impl" => Token::Impl,
-            "open" => Token::Begin,
-            "close" => Token::End,
-            // "namespace" => Token::Namespace,
-            "_" => Token::Wildcard,
-            _ => Token::Ident(ident),
-        });
+    fn id(name: &str) -> Token {
+        Token::Ident(name.to_string())
+    }
 
-        let ctrl = choice((
-            just("=>").to(Token::RFlow),
-            just(',').to(Token::Comma),
-            just("::").to(Token::DoubleColon),
-            just(':').to(Token::Colon),
-            just('|').to(Token::Pipe),
-            just('=').to(Token::Assign),
-        ));
+    use Token::{Assign, Dedent, Dot, Eof, Float, Indent, Int, Minus, Newline, Plus, Str};
 
-        /*
-        let op = one_of("!+-*<>/=.%")
-            .repeated()
-            .at_least(1)
-            .collect()
-            .map(Token::Op);
-        */
+    #[test]
+    fn numbers() {
+        assert_eq!(
+            tokens("3.14 1e3 2.5e-1 1_000 7"),
+            vec![Float(3.14), Float(1000.0), Float(0.25), Int(1000), Int(7), Newline, Eof]
+        );
+        assert_eq!(tokens("1.abs"), vec![Int(1), Dot, id("abs"), Newline, Eof]);
+        assert_eq!(error("0x10").0, "unexpected `x10` after a number");
+        assert_eq!(error("99999999999999999999").0, "number is too large");
+    }
 
-        let op = choice((
-            just("==").to(Op::Eq),
-            just('.').to(Op::Dot),
-            just("!=").to(Op::NotEq),
-            just('!').to(Op::Not),
-            just("<=").to(Op::LessEq),
-            just('<').to(Op::Less),
-            just(">=").to(Op::MoreEq),
-            just('>').to(Op::More),
-            just("&&").to(Op::And),
-            just("||").to(Op::Or),
-            just('+').to(Op::Add),
-            just("->").to(Op::RArrow),
-            just("^").to(Op::Hat),
-            just('-').to(Op::Sub),
-            just('*').to(Op::Mul),
-            just('/').to(Op::Div),
-            just('%').to(Op::Rem),
-        ))
-        .map(Token::Op);
+    #[test]
+    fn strings_and_characters() {
+        assert_eq!(tokens(r#""a\n\"b\u{e9}""#)[0], Str("a\n\"b\u{e9}".into()));
+        assert_eq!(tokens(r"'x' '\''")[..2], [Token::Char('x'), Token::Char('\'')]);
+        assert_eq!(tokens(r##""# not a comment""##)[0], Str("# not a comment".into()));
+        assert_eq!(error("\"abc\ndef").0, "unterminated string");
+        assert_eq!(error(r#""a\qb""#), ("unknown escape sequence".into(), 2..4));
+        assert!(error("'ab'").0.contains("one character"));
+    }
 
-        let single_token = int.or(str_).or(op).or(ctrl).or(ident).map(TokenTree::Token);
+    #[test]
+    fn blocks() {
+        assert_eq!(
+            tokens("a\n    b\n        c\nd"),
+            vec![
+                id("a"), Newline, Indent, id("b"), Newline, Indent, id("c"), Newline, Dedent,
+                Dedent, id("d"), Newline, Eof
+            ]
+        );
+    }
 
-        // Tokens surrounded by parentheses get turned into parenthesised token trees
-        let parens_token_tree = tt
-            .clone()
-            .padded()
-            .repeated()
-            .delimited_by(just('('), just(')'))
-            .map(|tts| TokenTree::Tree(Delim::Paren, tts));
+    #[test]
+    fn blank_and_comment_lines_do_not_affect_blocks() {
+        assert_eq!(
+            tokens("a # x\n\n# y\n    b\n\n  # z\n\n    c\n# end"),
+            vec![id("a"), Newline, Indent, id("b"), Newline, id("c"), Newline, Dedent, Eof]
+        );
+    }
 
-        let brackets_token_tree = tt
-            .clone()
-            .padded()
-            .repeated()
-            .delimited_by(just('['), just(']'))
-            .map(|tts| TokenTree::Tree(Delim::SquareBrackets, tts));
+    #[test]
+    fn first_line_sets_the_base_indentation() {
+        assert_eq!(tokens("\n    a\n    b\n  "), vec![id("a"), Newline, id("b"), Newline, Eof]);
+    }
 
-        let curly_token_tree = tt
-            .clone()
-            .padded()
-            .repeated()
-            .delimited_by(just('{'), just('}'))
-            .map(|tts| TokenTree::Tree(Delim::CurlyBrackets, tts));
+    #[test]
+    fn brackets_and_operators_continue_a_line() {
+        assert!(!tokens("f(\n  a,\n      b\n)")[..6].contains(&Newline));
+        assert_eq!(tokens("a +\n    b"), vec![id("a"), Plus, id("b"), Newline, Eof]);
+        assert_eq!(tokens("a\n-b"), vec![id("a"), Newline, Minus, id("b"), Newline, Eof]);
+        // `=` starts a block instead.
+        assert_eq!(tokens("a =\n  b")[..4], [id("a"), Assign, Newline, Indent]);
+    }
 
-        // let line_comment = just(" ")
-        //     .repeated()
-        //     .then(just("#"))
-        //     .then(take_until(just("\n")));
-        //.padded();
-        //let comment = just("#").then(take_until(just('\n'))).padded();
+    #[test]
+    fn layout_errors() {
+        assert!(error("a\n    b\n  c").0.contains("does not match any open block"));
+        assert!(error("a\n\tb").0.contains("tabs"));
+        assert_eq!(error("f(\n a"), ("unclosed `(`".into(), 1..2));
+        assert_eq!(error("(]").0, "expected `)`, found `]`");
+        assert!(error("a)").0.contains("no matching"));
+    }
 
-        single_token
-            .or(parens_token_tree)
-            //.or(token_tree2)
-            .or(brackets_token_tree)
-            .or(curly_token_tree)
-            .then_ignore(comments.clone().or_not())
-            //.padded()
-            //.repeated()
-            .map_with_span(|tt, span| (tt, span))
-    });
-
-    // Whitespace indentation creates code block token trees
-    comments
-        .clone()
-        .or_not()
-        .ignore_then(text::semantic_indentation(tt, |tts, span| {
-            (TokenTree::Tree(Delim::Block, tts), span)
-        }))
-        .then_ignore(end())
-}
-
-/// Flatten a series of token trees into a single token stream, ready for feeding into the main parser
-pub fn tts_to_stream(
-    eoi: Span,
-    token_trees: Vec<Spanned<TokenTree>>,
-) -> BoxStream<'static, Token, Span> {
-    use std::iter::once;
-
-    BoxStream::from_nested(eoi, token_trees.into_iter(), |(tt, span)| match tt {
-        // Single tokens remain unchanged
-        TokenTree::Token(token) => Flat::Single((token, span)),
-        // Nested token trees get flattened into their inner contents, surrounded by `Open` and `Close` tokens
-        TokenTree::Tree(delim, tree) => Flat::Many(
-            once((TokenTree::Token(Token::Open(delim)), span.clone()))
-                .chain(tree.into_iter())
-                .chain(once((TokenTree::Token(Token::Close(delim)), span))),
-        ),
-    })
+    #[test]
+    fn spans_count_characters() {
+        let tokens = lex("\"é\" x").unwrap();
+        assert_eq!(tokens[1].1, 4..5);
+    }
 }

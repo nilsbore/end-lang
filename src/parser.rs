@@ -1,1195 +1,949 @@
+//! Recursive descent parser: tokens to syntax tree.
+//!
+//! An error abandons the definition it is in. Parsing resumes at the next top-level
+//! definition, so one run can report several errors.
+
 use crate::ast::*;
-use crate::lexer::*;
-use crate::utils::*;
-use chumsky::prelude::*; //{prelude::*, BoxStream, Flat};
+use crate::diagnostics::{Diagnostic, Span, Spanned};
+use crate::lexer::{lex, Token};
 
-pub fn expr_parser() -> impl Parser<Token, Spanned<Expr>, Error = Simple<Token>> + Clone {
-    recursive(|expr| {
-        let ident = filter_map(|span, tok| match tok {
-            Token::Ident(ident) => Ok(ident.clone()),
-            _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-        });
+/// Limits recursion, so that absurdly nested input is an error and not a stack overflow.
+const MAX_NESTING: usize = 100;
 
-        let literal = select! {
-            //Token::Null => Expr::Value(Value::Null),
-            Token::Bool(x) => Expr::Literal(Literal::Bool(x)),
-            Token::Int(n) => Expr::Literal(Literal::Nat(n)),
-            Token::Str(s) => Expr::Literal(Literal::Str(s)),
+pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        nesting: 0,
+    };
+    let mut defs = Vec::new();
+    let mut errors = Vec::new();
+    while !parser.at(&Token::Eof) {
+        match parser.definition() {
+            Ok(def) => defs.push(def),
+            Err(error) => {
+                errors.push(error);
+                parser.skip_to_next_definition();
+            }
         }
-        .labelled("value");
+    }
+    if errors.is_empty() {
+        Ok(Program { defs })
+    } else {
+        Err(errors)
+    }
+}
 
-        let qualified_ident =
-            qualified_type_parser().map(|(ident, span)| (Expr::QualifiedIdent(ident), span));
+type Parse<T> = Result<T, Diagnostic>;
 
-        let items = expr
-            .clone()
-            .separated_by(just(Token::Comma))
-            .allow_trailing();
+struct Parser {
+    /// Always ends with `Eof`.
+    tokens: Vec<Spanned<Token>>,
+    pos: usize,
+    nesting: usize,
+}
 
-        let call_items = ident
-            .map_with_span(|name, span| (name, span))
-            .labelled("keyword arg")
-            .then_ignore(just(Token::Assign))
-            .or_not()
-            .then(expr.clone())
-            .separated_by(just(Token::Comma))
-            .allow_trailing();
+// Token access
+impl Parser {
+    fn peek(&self) -> &Token {
+        self.peek_at(0)
+    }
 
-        let object_items = ident
-            .map_with_span(|name, span| (name, span))
-            .then_ignore(just(Token::Assign))
-            .then(expr.clone())
-            .separated_by(just(Token::Comma))
-            .allow_trailing();
+    fn peek_at(&self, offset: usize) -> &Token {
+        let index = (self.pos + offset).min(self.tokens.len() - 1);
+        &self.tokens[index].0
+    }
 
-        //let ident = select! { Token::Ident(ident) => ident.clone() }.labelled("identifier");
-        //let atom = literal.map_with_span(|expr, span: Span| (expr, span));
-        let list = items
-            .clone()
-            .delimited_by(
-                just(Token::Open(Delim::SquareBrackets)),
-                just(Token::Close(Delim::SquareBrackets)),
-            )
-            .map(|items: Vec<(_, Span)>| {
-                let span: Span = items.first().unwrap().1.start..items.last().unwrap().1.end;
-                (Expr::Tuple(items), span)
-            });
+    fn at(&self, token: &Token) -> bool {
+        self.peek() == token
+    }
 
-        let object = object_items
-            .clone()
-            .delimited_by(
-                just(Token::Open(Delim::CurlyBrackets)),
-                just(Token::Close(Delim::CurlyBrackets)),
-            )
-            .map(|args| Expr::Object(args))
-            .map_with_span(|val, span| (val, span));
+    /// Where the next token is.
+    fn span(&self) -> Span {
+        self.tokens[self.pos].1.clone()
+    }
 
-        let atom = literal
-            .map_with_span(|expr, span: Span| (expr, span))
-            .or(qualified_ident)
-            .or(list)
-            .or(object)
-            // .or(
-            //     expr.clone()
-            //         .delimited_by(just(Token::Open(Delim::Paren)), just(Token::Close(Delim::Paren)))
-            // )
-            // Attempt to recover anything that looks like a parenthesised expression but contains errors
-            .recover_with(nested_delimiters(
-                Token::Open(Delim::Paren),
-                Token::Close(Delim::Paren),
-                [
-                    (
-                        Token::Open(Delim::SquareBrackets),
-                        Token::Close(Delim::SquareBrackets),
-                    ),
-                    (
-                        Token::Open(Delim::CurlyBrackets),
-                        Token::Close(Delim::CurlyBrackets),
-                    ),
-                ],
-                |span| (Expr::Error, span),
-            ))
-            // Attempt to recover anything that looks like a list but contains errors
-            .recover_with(nested_delimiters(
-                Token::Open(Delim::SquareBrackets),
-                Token::Close(Delim::SquareBrackets),
-                [
-                    (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-                    (
-                        Token::Open(Delim::CurlyBrackets),
-                        Token::Close(Delim::CurlyBrackets),
-                    ),
-                ],
-                |span| (Expr::Error, span),
-            ));
+    fn previous(&self) -> Option<&Spanned<Token>> {
+        self.pos.checked_sub(1).map(|index| &self.tokens[index])
+    }
 
-        //let member = atom.then_ignore(just(Token::Op(Op::Dot))).then(ident)
-        // Support chained member access: atom.field.subfield.etc
-        let access = atom
-            .clone()
-            .then(
-                just(Token::Op(Op::Dot))
-                    .ignore_then(
-                        ident
-                            .map_with_span(|name, span| (name, span))
-                            .labelled("member name")
-                    )
-                    .repeated()
-                    .at_least(1)
-            )
-            .map_with_span(|(expr, members), span| {
-                // Chain member accesses: a.b.c becomes Member(Member(a, b), c)
-                members.into_iter().fold(expr, |acc, member| {
-                    (Expr::Member(Box::new(acc), member), span.clone())
+    /// From `start` to the end of the last token that has any text.
+    fn span_from(&self, start: usize) -> Span {
+        let end = self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|(token, _)| !matches!(token, Token::Newline | Token::Indent | Token::Dedent))
+            .map_or(start, |(_, span)| span.end);
+        start..end.max(start)
+    }
+
+    fn advance(&mut self) -> Token {
+        let token = self.peek().clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn eat(&mut self, token: &Token) -> bool {
+        let found = self.at(token);
+        if found {
+            self.advance();
+        }
+        found
+    }
+
+    fn expect(&mut self, token: Token) -> Parse<()> {
+        if self.eat(&token) {
+            Ok(())
+        } else {
+            self.unexpected(&token.to_string())
+        }
+    }
+
+    fn unexpected<T>(&self, expected: &str) -> Parse<T> {
+        self.error(format!("expected {}, found {}", expected, self.peek()))
+    }
+
+    fn error<T>(&self, message: impl Into<String>) -> Parse<T> {
+        Err(Diagnostic::new(message, self.span()))
+    }
+
+    fn name(&mut self, what: &str) -> Parse<Spanned<String>> {
+        let span = self.span();
+        if let Token::Ident(name) = self.peek() {
+            let name = name.clone();
+            self.advance();
+            return Ok((name, span));
+        }
+        let is_word = self.peek().to_string().trim_matches('`').starts_with(char::is_alphabetic);
+        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::Char(_)) {
+            return self.error(format!("expected {}, but {} is a reserved word", what, self.peek()));
+        }
+        self.unexpected(what)
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
+        if self.nesting == MAX_NESTING {
+            return self.error("code is nested too deeply");
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    /// `item, item, item` up to `close`, which is consumed. A trailing comma is allowed.
+    fn list<T>(&mut self, close: Token, mut item: impl FnMut(&mut Self) -> Parse<T>) -> Parse<Vec<T>> {
+        let mut items = Vec::new();
+        while !self.eat(&close) {
+            items.push(item(self)?);
+            if !self.eat(&Token::Comma) && !self.at(&close) {
+                return self.unexpected(&format!("`,` or {}", close));
+            }
+        }
+        Ok(items)
+    }
+
+    /// A line is over, or an indented block just ended it.
+    fn end_of_line(&mut self) -> Parse<()> {
+        let after_block = matches!(self.previous(), Some((Token::Dedent, _)));
+        if after_block || self.eat(&Token::Newline) || matches!(self.peek(), Token::Dedent | Token::Eof) {
+            Ok(())
+        } else {
+            self.unexpected("end of line")
+        }
+    }
+
+    fn eat_block_start(&mut self) -> bool {
+        let found = self.at(&Token::Newline) && *self.peek_at(1) == Token::Indent;
+        if found {
+            self.pos += 2;
+        }
+        found
+    }
+
+    /// Something on the same line, or alone in an indented block.
+    fn maybe_indented<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
+        if !self.eat_block_start() {
+            return parse(self);
+        }
+        let value = parse(self)?;
+        self.end_of_line()?;
+        self.expect(Token::Dedent)?;
+        Ok(value)
+    }
+
+    fn skip_to_next_definition(&mut self) {
+        self.nesting = 0;
+        let mut depth = 0usize;
+        for (token, _) in &self.tokens[..self.pos] {
+            match token {
+                Token::Indent => depth += 1,
+                Token::Dedent => depth -= 1,
+                _ => {}
+            }
+        }
+        while !self.at(&Token::Eof) {
+            let token = self.advance();
+            match token {
+                Token::Indent => depth += 1,
+                Token::Dedent => depth -= 1,
+                _ => {}
+            }
+            let starts_line = matches!(token, Token::Newline | Token::Dedent);
+            if depth == 0 && starts_line && !self.at(&Token::Indent) {
+                return;
+            }
+        }
+    }
+}
+
+// Definitions
+impl Parser {
+    fn definition(&mut self) -> Parse<Def> {
+        let start = self.span().start;
+        let exported = self.eat(&Token::Export);
+        let mut def = match self.peek() {
+            Token::Def => match self.peek_at(1) {
+                Token::Type => Def::Type(self.type_definition()?),
+                Token::Trait => Def::Trait(self.trait_definition()?),
+                _ => self.function_or_constant()?,
+            },
+            Token::Open => {
+                self.advance();
+                Def::Open(Open {
+                    ty: self.intersection_type()?,
+                    generics: self.optional_generics()?,
+                    exported: false,
                 })
+            }
+            _ if exported => return self.unexpected("`def` or `open` after `export`"),
+            Token::Close => {
+                self.advance();
+                Def::Close(Close {
+                    ty: self.intersection_type()?,
+                })
+            }
+            Token::From => {
+                self.advance();
+                let module_path = self.module_path()?;
+                self.expect(Token::Import)?;
+                let items = self.imported_items()?;
+                let span = self.span_from(start);
+                Def::Import(ImportStatement::From(FromImport { module_path, items, span }))
+            }
+            Token::Import => {
+                self.advance();
+                let mut module_path = self.module_path()?;
+                let item = module_path.pop().expect("a path has at least one part");
+                if module_path.is_empty() {
+                    return Err(Diagnostic::new(
+                        format!("import an item with `import {}.name`", item),
+                        self.span_from(start),
+                    ));
+                }
+                let span = self.span_from(start);
+                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, span }))
+            }
+            Token::Indent => return self.error("unexpected indentation"),
+            _ => return self.unexpected("a definition"),
+        };
+        self.end_of_line()?;
+        match &mut def {
+            Def::Func(def) => def.exported = exported,
+            Def::Type(def) => def.exported = exported,
+            Def::Trait(def) => def.exported = exported,
+            Def::Const(def) => def.exported = exported,
+            Def::Open(def) => def.exported = exported,
+            Def::Close(_) | Def::Import(_) => {}
+        }
+        Ok(def)
+    }
+
+    fn module_path(&mut self) -> Parse<Vec<String>> {
+        let mut path = vec![self.name("a module name")?.0];
+        while self.eat(&Token::Dot) {
+            path.push(self.name("a name")?.0);
+        }
+        Ok(path)
+    }
+
+    fn imported_items(&mut self) -> Parse<Vec<String>> {
+        let mut items = Vec::new();
+        loop {
+            let name = self.name("a name to import")?.0;
+            // `Add^Number` is stored with the type first.
+            items.push(if self.eat(&Token::Hat) {
+                format!("{}^{}", self.name("a type name")?.0, name)
+            } else {
+                name
             });
+            if !self.eat(&Token::Comma) {
+                return Ok(items);
+            }
+        }
+    }
 
-        let call = access
-            .clone()
-            .or(atom.clone())
-            .then(
-                call_items.delimited_by(
-                    just(Token::Open(Delim::Paren)),
-                    just(Token::Close(Delim::Paren)),
-                ), //.map_with_span(|args, span: Span| (args, span)),
-                   //.or_not(),
-            )
-            //.map(|(expr, args): (_, Option<Vec<(_, Span)>>)| match args {
-            .map(|(expr, args)| {
-                // TODO: note that args may be empty
-                //let call_span: Span = expr.1.start..args.last().unwrap().1.end;
-                Expr::Call(Box::new(expr), args)
-            })
-            .map_with_span(|val, span| (val, span));
-        // Expr::Call(Box::new(expr), args));
-        // .foldl(|f, args| {
-        //     let span = f.1.start..args.1.end;
-        //     (Expr::Call(Box::new(f), args.0), span)
-        // });
+    fn type_definition(&mut self) -> Parse<DefType> {
+        self.advance();
+        self.advance();
+        let name = self.name("a type name")?;
+        let generics = self.optional_generics()?;
+        self.expect(Token::Assign)?;
+        let ty = self.maybe_indented(|parser| {
+            if parser.at(&Token::Pipe) {
+                parser.enum_type()
+            } else {
+                parser.type_()
+            }
+        })?;
+        Ok(DefType {
+            name,
+            generics,
+            ty,
+            exported: false,
+        })
+    }
 
-        let val = call.or(access).or(atom);
+    /// `| None | Some(T)`, on one line or with a variant per line.
+    fn enum_type(&mut self) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        let mut variants = Vec::new();
+        while self.eat(&Token::Pipe) {
+            let name = self.name("a variant name")?;
+            let values = if self.eat(&Token::LParen) {
+                self.list(Token::RParen, Self::type_)?
+            } else {
+                Vec::new()
+            };
+            variants.push(EnumVariant { name, values });
+            if self.at(&Token::Newline) && *self.peek_at(1) == Token::Pipe {
+                self.advance();
+            }
+        }
+        Ok((Type::Enum(variants), self.span_from(start)))
+    }
 
-        // Product ops (multiply and divide) have equal precedence
-        let op = just(Token::Op(Op::Mul))
-            .to(BinaryOp::Mul)
-            .or(just(Token::Op(Op::Div)).to(BinaryOp::Div));
-        let product = val
-            .clone()
-            .then(op.then(val).repeated())
-            .foldl(|a, (op, b)| {
-                let span = a.1.start..b.1.end;
-                (Expr::Binary(Box::new(a), op, Box::new(b)), span)
-            });
-
-        // Sum ops (add and subtract) have equal precedence
-        let op = just(Token::Op(Op::Add))
-            .to(BinaryOp::Add)
-            .or(just(Token::Op(Op::Sub)).to(BinaryOp::Sub));
-        let sum = product
-            .clone()
-            .then(op.then(product).repeated())
-            .foldl(|a, (op, b)| {
-                let span = a.1.start..b.1.end;
-                (Expr::Binary(Box::new(a), op, Box::new(b)), span)
-            });
-
-        // Comparison ops (equal, not-equal) have equal precedence
-        let op = just(Token::Op(Op::Eq))
-            .to(BinaryOp::Eq)
-            .or(just(Token::Op(Op::Less)).to(BinaryOp::Less))
-            .or(just(Token::Op(Op::LessEq)).to(BinaryOp::LessEq))
-            .or(just(Token::Op(Op::More)).to(BinaryOp::Greater))
-            .or(just(Token::Op(Op::MoreEq)).to(BinaryOp::GreaterEq))
-            .or(just(Token::Op(Op::NotEq)).to(BinaryOp::NotEq));
-
-        let compare = sum
-            .clone()
-            .then(op.then(sum).repeated())
-            .foldl(|a, (op, b)| {
-                let span = a.1.start..b.1.end;
-                (Expr::Binary(Box::new(a), op, Box::new(b)), span)
-            });
-
-        compare
-    })
-}
-
-pub fn generics_parser() -> impl Parser<Token, Generics, Error = Simple<Token>> + Clone {
-    // for T: type, N: uint64
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let item = ident
-        .clone()
-        .then_ignore(just(Token::Colon))
-        .then(type_parser())
-        .map(|(name, ty)| Item { name, ty });
-
-    let generics = just(Token::For)
-        .ignore_then(
-            item.clone()
-                .separated_by(just(Token::Comma))
-                .allow_trailing(),
-        )
-        .map(|args| Generics { args });
-
-    generics
-}
-
-pub fn struct_parser(
-    type_: impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, Spanned<Vec<Item>>, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let item = ident
-        .clone()
-        .then_ignore(just(Token::Colon))
-        .then(type_)
-        .map(|(name, ty)| Item { name, ty });
-
-    item.separated_by(just(Token::Comma))
-        .allow_trailing()
-        // .delimited_by(
-        //     just(Token::Open(Delim::Block)),
-        //     just(Token::Close(Delim::Block)),
-        // )
-        .delimited_by(
-            just(Token::Open(Delim::CurlyBrackets)),
-            just(Token::Close(Delim::CurlyBrackets)),
-        )
-        .map_with_span(|items, span| (items, span))
-    /*
-    .recover_with(nested_delimiters(
-        Token::Open(Delim::Block),
-        Token::Close(Delim::Block),
-        [
-            (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-            (Token::Open(Delim::SquareBrackets), Token::Close(Delim::SquareBrackets)),
-            (Token::Open(Delim::CurlyBrackets), Token::Close(Delim::CurlyBrackets)),
-        ],
-        |span| (Expr::Error, span),
-    )),
-    */
-}
-
-pub fn trait_parser() -> impl Parser<Token, Trait, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let item = ident
-        .clone()
-        .then_ignore(just(Token::Colon))
-        .then(type_parser())
-        .map(|(name, ty)| Item { name, ty });
-
-    let trait_ = just(Token::Def)
-        .ignore_then(just(Token::Trait))
-        .ignore_then(
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("trait name"),
-        )
-        .then(generics_parser())
-        .then_ignore(just(Token::Assign))
-        //.then(just(Token::Assign)) //.padded()
-        //.then(item.repeated())
-        .then(
-            item.separated_by(just(Token::Comma))
-                .allow_trailing()
-                // .delimited_by(
-                //     just(Token::Open(Delim::Block)),
-                //     just(Token::Close(Delim::Block)),
-                // )
-                .delimited_by(
-                    just(Token::Open(Delim::CurlyBrackets)),
-                    just(Token::Close(Delim::CurlyBrackets)),
-                ), //     repeated().delimited_by(
-                   //     just(Token::Open(Delim::Block)),
-                   //     just(Token::Close(Delim::Block)),
-                   // ),
-                   /*
-                   .recover_with(nested_delimiters(
-                       Token::Open(Delim::Block),
-                       Token::Close(Delim::Block),
-                       [
-                           (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-                           (Token::Open(Delim::SquareBrackets), Token::Close(Delim::SquareBrackets)),
-                           (Token::Open(Delim::CurlyBrackets), Token::Close(Delim::CurlyBrackets)),
-                       ],
-                       |span| (Expr::Error, span),
-                   )),
-                   */
-        )
-        .map(|((name, generics), members)| Trait {
+    fn trait_definition(&mut self) -> Parse<Trait> {
+        self.advance();
+        self.advance();
+        let name = self.name("a trait name")?;
+        let Some(generics) = self.optional_generics()? else {
+            return self.error("a trait needs a type parameter, such as `for T: type`");
+        };
+        self.expect(Token::Assign)?;
+        let members = self.maybe_indented(|parser| {
+            parser.expect(Token::LBrace)?;
+            parser.list(Token::RBrace, |parser| parser.typed_name("a member name"))
+        })?;
+        Ok(Trait {
             name,
             generics,
             members,
             exported: false,
         })
-        .labelled("trait");
+    }
 
-    trait_
+    fn function_or_constant(&mut self) -> Parse<Def> {
+        self.advance();
+        // A name directly followed by `:` or `(` stands alone. Anything else is the type
+        // that a method belongs to: `def Person.greet(...)`.
+        if let Token::Ident(_) = self.peek() {
+            match self.peek_at(1) {
+                Token::Colon => return Ok(Def::Const(self.constant()?)),
+                Token::LParen => return Ok(Def::Func(self.function(None)?)),
+                Token::Dot | Token::DoubleColon | Token::Hat | Token::LBracket => {}
+                _ => {
+                    self.advance();
+                    return self.unexpected("`(` or `:` after the name");
+                }
+            }
+        }
+        if !matches!(self.peek(), Token::Ident(_)) && !is_builtin_type(self.peek()) {
+            self.name("a name")?;
+        }
+        let owner = self.intersection_type()?;
+        self.expect(Token::Dot)?;
+        Ok(Def::Func(self.function(Some(owner))?))
+    }
+
+    fn constant(&mut self) -> Parse<Const> {
+        let name = self.name("a constant name")?;
+        self.expect(Token::Colon)?;
+        let ty = self.type_()?;
+        let generics = self.optional_generics()?;
+        self.expect(Token::Assign)?;
+        let value = Box::new(self.maybe_indented(Self::expression)?);
+        Ok(Const {
+            name,
+            ty,
+            generics,
+            value,
+            exported: false,
+        })
+    }
+
+    fn function(&mut self, ty: Option<Spanned<Type>>) -> Parse<Func> {
+        let (ident, ident_span) = self.name("a function name")?;
+        self.expect(Token::LParen)?;
+        let args = self.list(Token::RParen, |parser| parser.typed_name("a parameter name"))?;
+        self.expect(Token::Arrow)?;
+        let rtn = self.type_()?;
+        let generics = self.optional_generics()?;
+        self.expect(Token::Assign)?;
+        let body = Box::new(self.block_or_expression()?);
+        Ok(Func {
+            ty,
+            ident,
+            ident_span,
+            args,
+            rtn,
+            generics,
+            body,
+            exported: false,
+        })
+    }
+
+    /// `for T: type, U: Add`
+    fn optional_generics(&mut self) -> Parse<Option<Generics>> {
+        if !self.eat(&Token::For) {
+            return Ok(None);
+        }
+        let mut args = vec![self.typed_name("a type parameter")?];
+        while self.eat(&Token::Comma) {
+            args.push(self.typed_name("a type parameter")?);
+        }
+        Ok(Some(Generics { args }))
+    }
+
+    /// `name: Type`
+    fn typed_name(&mut self, what: &str) -> Parse<Item> {
+        let (name, name_span) = self.name(what)?;
+        self.expect(Token::Colon)?;
+        let ty = self.type_()?;
+        Ok(Item { name, name_span, ty })
+    }
 }
 
-// pub fn impl_parser() -> impl Parser<Token, Impl, Error = Simple<Token>> + Clone {
-//     let ident = filter_map(|span, tok| match tok {
-//         Token::Ident(ident) => Ok(ident.clone()),
-//         _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-//     });
-
-//     let impl_ = just(Token::Def)
-//         .ignore_then(just(Token::Impl))
-//         .ignore_then(
-//             ident
-//                 .map_with_span(|name, span| (name, span))
-//                 .labelled("trait impl name"),
-//         )
-//         .then_ignore(just(Token::For))
-//         .then(
-//             type_parser()
-//                 .separated_by(just(Token::Comma))
-//                 .allow_trailing(),
-//         )
-//         .then_ignore(just(Token::Assign))
-//         //.then(just(Token::Assign)) //.padded()
-//         //.then(item.repeated())
-//         .then(funcs_parser().repeated().delimited_by(
-//             just(Token::Open(Delim::Block)),
-//             just(Token::Close(Delim::Block)),
-//         ))
-//         .map(|((name, generic_args), funcs)| Impl {
-//             name,
-//             generic_args,
-//             funcs,
-//         })
-//         .labelled("trait impl");
-
-//     impl_
-// }
-
-pub fn def_type_parser() -> impl Parser<Token, DefType, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let deftype = just(Token::Def)
-        .ignore_then(just(Token::Type))
-        .ignore_then(
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("enum name"),
-        )
-        .then(generics_parser().or_not())
-        .then_ignore(just(Token::Assign))
-        .then(type_parser())
-        .map(|((name, generics), ty)| DefType { name, generics, ty, exported: false })
-        .labelled("deftype");
-
-    deftype
+fn is_builtin_type(token: &Token) -> bool {
+    builtin_type(token).is_some()
 }
 
-pub fn enum_parser(
-    type_: impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, Spanned<Vec<EnumVariant>>, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let variant = ident
-        .clone()
-        .map_with_span(|name, span| (name, span))
-        .then(
-            type_
-                .separated_by(just(Token::Comma))
-                .allow_trailing()
-                .delimited_by(
-                    just(Token::Open(Delim::Paren)),
-                    just(Token::Close(Delim::Paren)),
-                )
-                .or_not(),
-        )
-        .map(|(name, values)| match values {
-            Some(values) => EnumVariant { name, values },
-            None => EnumVariant {
-                name,
-                values: Vec::new(),
-            },
-        });
-
-    variant
-        .separated_by(just(Token::Pipe))
-        .allow_leading()
-        .delimited_by(
-            just(Token::Open(Delim::Block)),
-            just(Token::Close(Delim::Block)),
-        )
-        .map_with_span(|v, span| (v, span))
-}
-
-pub fn match_parser(
-    block: impl Parser<Token, Block, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, MatchExpr, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let pattern = recursive(|pattern| {
-        // Base case: simple identifier pattern
-        let simple_pattern = ident
-            .clone()
-            .map_with_span(|name, span| (name, span))
-            .map(|ident| Pattern { ident, members: None });
-
-        // Recursive case: identifier with nested patterns
-        let complex_pattern = ident
-            .clone()
-            .map_with_span(|name, span| (name, span))
-            .then(
-                pattern
-                    .separated_by(just(Token::Comma))
-                    .allow_trailing()
-                    .delimited_by(
-                        just(Token::Open(Delim::Paren)),
-                        just(Token::Close(Delim::Paren)),
-                    )
-            )
-            .map(|(ident, members)| Pattern { ident, members: Some(members) });
-
-        // Try complex pattern first, fall back to simple pattern
-        complex_pattern.or(simple_pattern)
-    });
-
-    let expr = expr_parser();
-
-    let control_expr = block
-        .clone()
-        .map(|block| ControlExpr::Block(block))
-        .or(expr.clone().map(Box::new).map(ControlExpr::Expr));
-
-    let match_arms = just(Token::Pipe)
-        .ignore_then(pattern)
-        .then_ignore(just(Token::RFlow))
-        .then(control_expr.map(Box::new))
-        .map(|(pattern, body)| MatchBranch { pattern, body })
-        .repeated();
-
-    let match_ = just(Token::Match)
-        .ignore_then(expr.clone().map(Box::new))
-        .then_ignore(just(Token::Colon))
-        .then(
-            match_arms
-                .clone()
-                .delimited_by(
-                    just(Token::Open(Delim::Block)),
-                    just(Token::Close(Delim::Block)),
-                )
-                .or(match_arms),
-        )
-        .map(|(expr, branches)| MatchExpr { expr, branches })
-        .labelled("match expr");
-
-    match_
-}
-
-pub fn type_parser() -> impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone {
-    recursive(|type_| type_parser_rec(type_))
-}
-
-pub fn literal_type_parser() -> impl Parser<Token, LiteralType, Error = Simple<Token>> + Clone {
-    select! {
-        //Token::Null => Expr::Value(Value::Null),
+fn builtin_type(token: &Token) -> Option<LiteralType> {
+    Some(match token {
         Token::BoolType => LiteralType::Bool,
         Token::IntType => LiteralType::Int,
         Token::NatType => LiteralType::Nat,
         Token::RealType => LiteralType::Real,
         Token::CharType => LiteralType::Char,
         Token::StrType => LiteralType::Str,
-    }
-    .labelled("value")
-}
-
-pub fn type_parser_rec(
-    type_: impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone {
-    // let ident = filter_map(|span, tok| match tok {
-    //     Token::Ident(ident) => Ok(ident.clone()),
-    //     _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    // });
-
-    // Attempt to recover anything that looks like a function body but contains errors
-    /*
-    .recover_with(nested_delimiters(
-        Token::Open(Delim::SquareBrackets),
-        Token::Close(Delim::SquareBrackets),
-        [
-            (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-            (Token::Open(Delim::Block), Token::Close(Delim::Block)),
-            (Token::Open(Delim::CurlyBrackets), Token::Close(Delim::CurlyBrackets)),
-        ],
-        |span| vec![(Type::Error, span)],
-    ))
-    */
-
-    // FIXME: this should be qualified ident instead, and that
-    // needs to take type as input since it might be generic
-    // that means that we need a _rec version of qualified_ident
-    let universe_type = just(Token::Type).map_with_span(|_, span| (Type::UniverseType, span));
-    // let named = ident
-    //     .then(generic_args.or_not())
-    //     //.ok_or_else(|| Vec::new())
-    //     .map_with_span(|(name, generic_args), span: Span| match generic_args {
-    //         Some(args) => (Type::Named(name, args), span.clone()),
-    //         None => (Type::Named(name, Vec::new()), span.clone()),
-    //     })
-    //     .labelled("named type");
-    let literal_type =
-        literal_type_parser().map_with_span(|literal, span| (Type::Literal(literal), span));
-    let qualified_type = qualified_type_parser_rec(type_.clone()).map(|(v, s)| (Type::Ident(v), s));
-
-    let tuple_list = type_
-        .clone()
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .delimited_by(
-            just(Token::Open(Delim::Paren)),
-            just(Token::Close(Delim::Paren)),
-        );
-
-    let tuple = tuple_list
-        .clone()
-        .map_with_span(|args, span: Span| (Type::Tuple(args), span.clone()))
-        .labelled("function type");
-
-    // we need to make these be spanned
-    let enum_ = enum_parser(type_.clone()).map(|(e, span)| (Type::Enum(e), span));
-    
-    // Convert struct syntax to field constraint intersections: {x: i32, y: i32} → {x: i32}^{y: i32}
-    let struct_ = struct_parser(type_.clone()).map(|(items, span)| {
-        if items.is_empty() {
-            // Empty struct - create empty intersection (could be enhanced)
-            // For now, we could use a unit type or special empty intersection
-            // Using Unknown as placeholder for empty intersection
-            (Type::Unknown, span)
-        } else if items.len() == 1 {
-            // Single field - create single FieldConstraint
-            let item = &items[0];
-            (Type::FieldConstraint(item.name.clone(), Box::new(item.ty.clone())), span)
-        } else {
-            // Multiple fields - create intersection of FieldConstraints: {x: T1}^{y: T2}^...
-            let field_constraints: Vec<Type> = items.into_iter()
-                .map(|item| Type::FieldConstraint(item.name, Box::new(item.ty)))
-                .collect();
-            
-            // Build intersection from right to left
-            let intersection = field_constraints.into_iter()
-                .reduce(|acc, field_constraint| {
-                    Type::Intersection(Box::new(field_constraint), Box::new(acc))
-                })
-                .unwrap();
-            
-            (intersection, span)
-        }
-    });
-
-    /*
-    let tuple =  type_.clone()
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .delimited_by(
-            just(Token::Open(Delim::Paren)),
-            just(Token::Close(Delim::Paren)),
-        )
-        .map_with_span(|members, span: Span| {
-            (Type::Tuple(members), span.clone())
-        })
-        .labelled("tuple type");
-    */
-
-    // enum shouldn't be a problem:
-    // Some(Person^Print) | None
-    // func will be a problem:
-    // (a: str) -> A^B
-    // the solution should be to let
-    // ^ have the highest priority
-
-    // Let's think of these as operators instead
-    // we have the following:
-    // ->, ^
-    // ^ needs to have highest priority
-    // -> 2nd highest
-
-    // Forward declaration support: "pass" creates Type::Unknown
-    let pass_type = filter_map(|span, tok| match tok {
-        Token::Ident(ident) if ident == "pass" => Ok((Type::Unknown, span)),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let simple_type = universe_type
-        .or(literal_type)
-        .or(pass_type)
-        .or(qualified_type)
-        .or(tuple)
-        .or(enum_)
-        .or(struct_); // or(tuple).or(func)
-
-    let intersection_type = simple_type
-        .clone()
-        .then(just(Token::Op(Op::Hat)).ignore_then(simple_type).repeated())
-        .foldl(|a, b| {
-            let span = a.1.start..b.1.end;
-            (Type::Intersection(Box::new(a.0), Box::new(b.0)), span)
-        });
-
-    let func = intersection_type
-        .clone()
-        .then(
-            just(Token::Op(Op::RArrow))
-                .ignore_then(intersection_type)
-                .repeated(),
-        )
-        .foldl(|a, b| {
-            let span = a.1.start..b.1.end;
-            (Type::Func(Box::new(a), Box::new(b)), span)
-        });
-
-    // let func = tuple_list
-    //     .then(just(Token::Op(Op::RArrow)).ignore_then(type_.clone()))
-    //     .map_with_span(|(args, rtn), span: Span| (Type::Func(args, Box::new(rtn)), span.clone()))
-    //     .labelled("function type");
-
-    func
-}
-
-pub fn funcs_parser() -> impl Parser<Token, Func, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let item = ident
-        .clone()
-        .then_ignore(just(Token::Colon))
-        .then(type_parser())
-        .map(|(name, ty)| Item { name, ty });
-
-    // Argument lists are just identifiers separated by commas, surrounded by parentheses
-    let args = item //ident
-        .clone()
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .delimited_by(
-            just(Token::Open(Delim::Paren)),
-            just(Token::Close(Delim::Paren)),
-        )
-        .labelled("function args");
-
-    // let qualified_ident = qualified_ident_parser();
-    let ty = type_parser();
-
-    let func = just(Token::Def)
-        .ignore_then(ty.then_ignore(just(Token::Op(Op::Dot))).or_not())
-        .then(ident)
-        .then(args)
-        .then_ignore(just(Token::Op(Op::RArrow)))
-        .then(type_parser())
-        .then(generics_parser().or_not())
-        /*
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("function return type"),
-        )
-        */
-        .then_ignore(just(Token::Assign))
-        //.then(just(Token::Assign)) //.padded()
-        .then(
-            // expr_parser()
-            //     //.repeated()
-            //     .delimited_by(
-            //         just(Token::Open(Delim::Block)),
-            //         just(Token::Close(Delim::Block)),
-            //     )
-            //     // Attempt to recover anything that looks like a function body but contains errors
-            //     .recover_with(nested_delimiters(
-            //         Token::Open(Delim::Block),
-            //         Token::Close(Delim::Block),
-            //         [
-            //             (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-            //             (
-            //                 Token::Open(Delim::SquareBrackets),
-            //                 Token::Close(Delim::SquareBrackets),
-            //             ),
-            //             (
-            //                 Token::Open(Delim::CurlyBrackets),
-            //                 Token::Close(Delim::CurlyBrackets),
-            //             ),
-            //         ],
-            //         |span| (Expr::Error, span),
-            //     )),
-            assign_expr_parser(),
-        )
-        .map(|(((((ty, ident), args), rtn), generics), body)| Func {
-            ty,
-            ident,
-            args,
-            rtn,
-            generics,
-            body: Box::new(body), //vec![body],
-            exported: false,
-        })
-        .labelled("function");
-
-    func
-}
-
-pub fn const_parser() -> impl Parser<Token, Const, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let const_ = just(Token::Def)
-        .ignore_then(
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("function name"),
-        )
-        .then_ignore(just(Token::Colon))
-        .then(type_parser())
-        .then(generics_parser().or_not())
-        .then_ignore(just(Token::Assign))
-        //.then(just(Token::Assign)) //.padded()
-        .then(expr_parser())
-        .map(|(((name, ty), generics), value)| Const {
-            name,
-            ty,
-            generics,
-            value: Box::new(value),
-            exported: false,
-        })
-        .labelled("const");
-
-    const_
-}
-
-pub fn let_parser_rec(
-    block: impl Parser<Token, Block, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, Let, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    let const_ = just(Token::Let)
-        .ignore_then(
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("function name"),
-        )
-        .then(just(Token::Colon).ignore_then(type_parser()).or_not())
-        .then_ignore(just(Token::Assign))
-        .then(assign_expr_parser_rec(block.clone()))
-        .map(|((name, ty), value)| Let {
-            name,
-            ty,
-            value: Box::new(value),
-        })
-        .labelled("let");
-
-    const_
-}
-
-pub fn assign_expr_parser() -> impl Parser<Token, AssignExpr, Error = Simple<Token>> + Clone {
-    let block = block_parser();
-    assign_expr_parser_rec(block)
-}
-
-pub fn assign_expr_parser_rec(
-    block: impl Parser<Token, Block, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, AssignExpr, Error = Simple<Token>> + Clone {
-    //let block = statements_parser_rec(expr.clone());
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-    let expr = expr_parser();
-    let expr_block = expr.clone().map(|expr| AssignExpr::Expr(Box::new(expr)));
-    let control_expr = block
-        .clone()
-        .map(|block| ControlExpr::Block(block))
-        .or(expr.clone().map(Box::new).map(ControlExpr::Expr));
-
-    let if_ = just(Token::If)
-        .ignore_then(expr.clone())
-        .then_ignore(just(Token::Colon))
-        .then(control_expr.clone())
-        .then(
-            just(Token::Elif)
-                .ignore_then(expr.clone())
-                .then_ignore(just(Token::Colon))
-                .then(control_expr.clone())
-                .repeated(),
-        )
-        .then(
-            just(Token::Else)
-                .then(just(Token::Colon))
-                .ignore_then(control_expr.clone())
-                .or_not(),
-        )
-        .map(|(((main_expr, main_body), elifs), else_body)| {
-            BlockExpr::If(IfExpr {
-                main_expr: Box::new(main_expr),
-                main_body: Box::new(main_body),
-                elif_expr_body: elifs,
-                else_body: Box::new(else_body),
-            })
-        });
-
-    let while_ = just(Token::While)
-        .ignore_then(expr.clone())
-        .then_ignore(just(Token::Colon))
-        .then(control_expr.clone())
-        .map(|(expr, body)| {
-            BlockExpr::While(WhileExpr {
-                expr: Box::new(expr),
-                body: Box::new(body),
-            })
-        });
-
-    let for_ = just(Token::For)
-        .ignore_then(
-            ident
-                .map_with_span(|name, span| (name, span))
-                .labelled("for loop var"),
-        )
-        .then_ignore(just(Token::In))
-        .then(expr.clone())
-        .then_ignore(just(Token::Colon))
-        .then(control_expr.clone())
-        .map(|((ident, expr), body)| {
-            BlockExpr::For(ForExpr {
-                ident: ident,
-                expr: Box::new(expr),
-                body: Box::new(body),
-            })
-        });
-
-    let match_ = match_parser(block.clone()).map(BlockExpr::Match);
-
-    let block_ = block.clone().map(|block| BlockExpr::Block(block));
-
-    expr_block.or(while_
-        .or(block_)
-        .or(if_)
-        .or(for_)
-        .or(match_)
-        .map(|block_expr| AssignExpr::BlockExpr(Box::new(block_expr))))
-}
-
-// NOTE: this is used by exprs (e.g. block, for, if etc.)
-pub fn block_parser() -> impl Parser<Token, Block, Error = Simple<Token>> + Clone {
-    recursive(|block| {
-        let ident = filter_map(|span, tok| match tok {
-            Token::Ident(ident) => Ok(ident.clone()),
-            _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-        });
-
-        let assign_expr = assign_expr_parser_rec(block.clone());
-
-        let assign = ident
-            .map_with_span(|name, span| (name, span))
-            .labelled("identifier name")
-            .then_ignore(just(Token::Assign))
-            .then(assign_expr.clone())
-            .map(|(name, value)| Assign {
-                name,
-                value: Box::new(value),
-            })
-            .labelled("assign");
-
-        let let_ = let_parser_rec(block.clone());
-        let stmt = let_
-            .map(|let_| Statement::Let(Box::new(let_)))
-            .or(assign.map(|assign| Statement::Assign(Box::new(assign))))
-            .or(assign_expr
-                .clone()
-                .map(|expr| Statement::Expr(Box::new(expr))));
-        let block = stmt
-            .repeated()
-            .delimited_by(
-                just(Token::Open(Delim::Block)),
-                just(Token::Close(Delim::Block)),
-            )
-            // Attempt to recover anything that looks like a function body but contains errors
-            .recover_with(nested_delimiters(
-                Token::Open(Delim::Block),
-                Token::Close(Delim::Block),
-                [
-                    (Token::Open(Delim::Paren), Token::Close(Delim::Paren)),
-                    (
-                        Token::Open(Delim::SquareBrackets),
-                        Token::Close(Delim::SquareBrackets),
-                    ),
-                    (
-                        Token::Open(Delim::CurlyBrackets),
-                        Token::Close(Delim::CurlyBrackets),
-                    ),
-                ],
-                // TODO: add span to return
-                |span| vec![Statement::Error],
-            ))
-            .map(|body| Block { body })
-            .labelled("block");
-
-        block
-        // expr.clone()
-        //     .map(|expr| BlockExpr::Expr(Box::new(expr)))
-        //     .or(block)
+        _ => return None,
     })
 }
 
-pub fn qualified_type_parser(
-) -> impl Parser<Token, Spanned<QualifiedType>, Error = Simple<Token>> + Clone {
-    let type_ = type_parser();
-    qualified_type_parser_rec(type_)
+// Types. From loosest to tightest: `->`, permissions, `^`.
+impl Parser {
+    fn type_(&mut self) -> Parse<Spanned<Type>> {
+        self.nested(|parser| {
+            let start = parser.span().start;
+            let parameters = parser.at(&Token::LParen);
+            let ty = parser.permission_type()?;
+            if !parser.eat(&Token::Arrow) {
+                return Ok(ty);
+            }
+            // A function type takes a tuple. `(T) -> U` looks like a parenthesised `T`.
+            let ty = match ty {
+                (Type::Tuple(_), _) => ty,
+                (ty, span) if parameters => (Type::Tuple(vec![(ty, span.clone())]), span),
+                ty => ty,
+            };
+            let result = parser.type_()?;
+            let span = parser.span_from(start);
+            Ok((Type::Func(Box::new(ty), Box::new(result)), span))
+        })
+    }
+
+    fn permission_type(&mut self) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        let kind = match self.peek() {
+            Token::Given => PermissionKind::Given,
+            Token::Shared => PermissionKind::Shared,
+            Token::Ref => PermissionKind::Ref,
+            Token::Mut => PermissionKind::Mut,
+            _ => return self.intersection_type(),
+        };
+        self.advance();
+        let mut origins = Vec::new();
+        if self.at(&Token::LBracket) {
+            if matches!(kind, PermissionKind::Given | PermissionKind::Shared) {
+                return self.error("only `ref` and `mut` can name the places they borrow from");
+            }
+            self.advance();
+            origins = self.list(Token::RBracket, Self::place)?;
+            if origins.is_empty() {
+                return Err(Diagnostic::new("name at least one place", self.span_from(start)));
+            }
+        }
+        if matches!(self.peek(), Token::Given | Token::Shared | Token::Ref | Token::Mut) {
+            return self.error("a type can only have one permission");
+        }
+        let ty = Box::new(self.intersection_type()?);
+        let span = self.span_from(start);
+        Ok((Type::Permission(Permission { kind, origins }, ty), span))
+    }
+
+    fn place(&mut self) -> Parse<Spanned<Place>> {
+        let start = self.span().start;
+        let root = self.name("a variable")?.0;
+        let mut fields = Vec::new();
+        while self.eat(&Token::Dot) {
+            fields.push(self.name("a field name")?.0);
+        }
+        Ok((Place { root, fields }, self.span_from(start)))
+    }
+
+    fn intersection_type(&mut self) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        let mut ty = self.simple_type()?;
+        while self.eat(&Token::Hat) {
+            let right = self.simple_type()?;
+            ty = (
+                Type::Intersection(Box::new(ty.0), Box::new(right.0)),
+                self.span_from(start),
+            );
+        }
+        Ok(ty)
+    }
+
+    fn simple_type(&mut self) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        if let Some(literal) = builtin_type(self.peek()) {
+            self.advance();
+            return Ok((Type::Literal(literal), self.span_from(start)));
+        }
+        let ty = match self.peek() {
+            Token::Type => {
+                self.advance();
+                Type::UniverseType
+            }
+            // A type that is declared but not defined yet.
+            Token::Ident(name) if name == "pass" => {
+                self.advance();
+                Type::Unknown
+            }
+            Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
+            Token::LParen => {
+                self.advance();
+                let mut items = self.list(Token::RParen, Self::type_)?;
+                let trailing_comma = matches!(self.tokens[self.pos - 2].0, Token::Comma);
+                if items.len() == 1 && !trailing_comma {
+                    items.remove(0).0
+                } else {
+                    Type::Tuple(items)
+                }
+            }
+            Token::LBrace => {
+                self.advance();
+                let fields = self.list(Token::RBrace, |parser| parser.typed_name("a field name"))?;
+                fields
+                    .into_iter()
+                    .map(|field| Type::FieldConstraint(field.name, Box::new(field.ty)))
+                    .reduce(|all, field| Type::Intersection(Box::new(field), Box::new(all)))
+                    .unwrap_or(Type::Struct(Vec::new()))
+            }
+            _ => return self.unexpected("a type"),
+        };
+        Ok((ty, self.span_from(start)))
+    }
+
+    /// `path::name[TypeArgument, ...]`
+    fn qualified_name(&mut self, what: &str) -> Parse<QualifiedType> {
+        let mut path = vec![self.name(what)?];
+        while self.eat(&Token::DoubleColon) {
+            path.push(self.name("a name")?);
+        }
+        let type_args = if self.eat(&Token::LBracket) {
+            self.list(Token::RBracket, Self::type_)?
+        } else {
+            Vec::new()
+        };
+        Ok(QualifiedType { path, type_args })
+    }
 }
 
-pub fn qualified_type_parser_rec(
-    type_: impl Parser<Token, Spanned<Type>, Error = Simple<Token>> + Clone,
-) -> impl Parser<Token, Spanned<QualifiedType>, Error = Simple<Token>> + Clone {
-    // let type_ = type_parser();
+// Statements and control flow
+impl Parser {
+    /// What can follow `=`: an expression, control flow, or an indented block.
+    fn block_or_expression(&mut self) -> Parse<AssignExpr> {
+        self.nested(|parser| {
+            // A block starts on a later line, so skip to the first token with any text.
+            let layout = |token: &Token| matches!(token, Token::Newline | Token::Indent);
+            let start = parser.tokens[parser.pos..]
+                .iter()
+                .find(|(token, _)| !layout(token))
+                .map_or(parser.span().start, |(_, span)| span.start);
+            let block = match parser.peek() {
+                Token::If => BlockExpr::If(parser.if_()?),
+                Token::Match => BlockExpr::Match(parser.match_()?),
+                Token::While => {
+                    parser.advance();
+                    let expr = Box::new(parser.expression()?);
+                    let body = Box::new(parser.body()?);
+                    BlockExpr::While(WhileExpr { expr, body })
+                }
+                Token::For => {
+                    parser.advance();
+                    let ident = parser.name("a loop variable")?;
+                    parser.expect(Token::In)?;
+                    let expr = Box::new(parser.expression()?);
+                    let body = Box::new(parser.body()?);
+                    BlockExpr::For(ForExpr { ident, expr, body })
+                }
+                Token::Newline => BlockExpr::Block(parser.block()?),
+                _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
+            };
+            let span = parser.span_from(start);
+            Ok(AssignExpr::BlockExpr(Box::new(block), span))
+        })
+    }
 
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-    let generic_args = type_
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .delimited_by(
-            just(Token::Open(Delim::SquareBrackets)),
-            just(Token::Close(Delim::SquareBrackets)),
-        );
-    // let named = ident
-    //     .then(generic_args.or_not())
-    //     //.ok_or_else(|| Vec::new())
-    //     .map_with_span(|(name, generic_args), span: Span| match generic_args {
-    //         Some(args) => (Type::Named(name, args), span.clone()),
-    //         None => (Type::Named(name, Vec::new()), span.clone()),
-    //     })
-    //     .labelled("named type");
+    fn block(&mut self) -> Parse<Block> {
+        if !self.eat_block_start() {
+            self.expect(Token::Newline)?;
+            return self.error("expected an indented block");
+        }
+        let mut body = Vec::new();
+        while !self.eat(&Token::Dedent) {
+            body.push(self.statement()?);
+            self.end_of_line()?;
+        }
+        Ok(Block { body })
+    }
 
-    ident
-        .map_with_span(|name, span| (name, span))
-        .labelled("ident path")
-        .separated_by(just(Token::DoubleColon))
-        .at_least(1) // .allow_trailing()
-        .then(generic_args.or_not())
-        .map(|(path, type_args)| match type_args {
-            None => QualifiedType {
-                path,
-                type_args: Vec::new(),
+    fn statement(&mut self) -> Parse<Spanned<Statement>> {
+        let start = self.span().start;
+        let statement = match self.peek() {
+            Token::Let => {
+                self.advance();
+                let name = self.name("a variable name")?;
+                let ty = if self.eat(&Token::Colon) {
+                    Some(self.type_()?)
+                } else {
+                    None
+                };
+                self.expect(Token::Assign)?;
+                let value = Box::new(self.block_or_expression()?);
+                Statement::Let(Box::new(Let { name, ty, value }))
+            }
+            Token::Return => {
+                self.advance();
+                Statement::Return(match self.peek() {
+                    Token::Newline | Token::Dedent | Token::Eof | Token::Else | Token::Elif => None,
+                    _ => Some(Box::new(self.block_or_expression()?)),
+                })
+            }
+            Token::Def => return self.error("functions cannot be defined inside other functions"),
+            Token::Indent => return self.error("unexpected indentation"),
+            _ => match self.block_or_expression()? {
+                AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+                    if !is_place(&target.0) {
+                        return Err(Diagnostic::new(
+                            "only a variable or a field can be assigned to",
+                            target.1,
+                        ));
+                    }
+                    self.advance();
+                    let value = Box::new(self.block_or_expression()?);
+                    Statement::Assign(Box::new(Assign { target: *target, value }))
+                }
+                expr => Statement::Expr(Box::new(expr)),
             },
-            Some(type_args) => QualifiedType { path, type_args },
+        };
+        Ok((statement, self.span_from(start)))
+    }
+
+    /// `: expression`, or `:` and an indented block.
+    fn body(&mut self) -> Parse<ControlExpr> {
+        self.expect(Token::Colon)?;
+        self.control_body()
+    }
+
+    fn control_body(&mut self) -> Parse<ControlExpr> {
+        if self.at(&Token::Newline) {
+            return Ok(ControlExpr::Block(self.nested(Self::block)?));
+        }
+        Ok(match self.nested(Self::statement)? {
+            (Statement::Expr(expr), span) => match *expr {
+                AssignExpr::Expr(expr) => ControlExpr::Expr(expr),
+                expr => ControlExpr::Block(Block {
+                    body: vec![(Statement::Expr(Box::new(expr)), span)],
+                }),
+            },
+            (Statement::Let(_), span) => {
+                return Err(Diagnostic::new("this variable could never be used", span));
+            }
+            statement => ControlExpr::Block(Block {
+                body: vec![statement],
+            }),
         })
-        // .map(Expr::Ident) //|ident| Expr::Ident(ident))
-        // TODO: improve this??
-        .map_with_span(|name, span| (name, span))
-        .labelled("ident name")
-}
+    }
 
-pub fn open_parser() -> impl Parser<Token, Open, Error = Simple<Token>> + Clone {
-    just(Token::Begin)
-        .ignore_then(type_parser())
-        .then(generics_parser().or_not())
-        .map(|(ty, generics)| Open { ty, generics, exported: false })
-        .labelled("open namespace")
-}
-
-pub fn close_parser() -> impl Parser<Token, Close, Error = Simple<Token>> + Clone {
-    just(Token::End)
-        .ignore_then(type_parser())
-        .map(|ty| Close { ty })
-        .labelled("close namespace")
-}
-
-// Export-aware parsers that handle both regular and exported definitions
-pub fn exportable_func_parser() -> impl Parser<Token, Func, Error = Simple<Token>> + Clone {
-    let regular = funcs_parser();
-    let exported = just(Token::Export)
-        .ignore_then(funcs_parser())
-        .map(|mut func| {
-            func.exported = true;
-            func
+    fn if_(&mut self) -> Parse<IfExpr> {
+        self.advance();
+        let main_expr = Box::new(self.expression()?);
+        let main_body = Box::new(self.body()?);
+        let mut elif_expr_body = Vec::new();
+        while self.eat_continuation(&Token::Elif) {
+            let condition = self.expression()?;
+            elif_expr_body.push((condition, self.body()?));
+        }
+        let else_body = Box::new(if self.eat_continuation(&Token::Else) {
+            Some(self.body()?)
+        } else {
+            None
         });
+        Ok(IfExpr {
+            main_expr,
+            main_body,
+            elif_expr_body,
+            else_body,
+        })
+    }
 
-    exported.or(regular)
-}
+    /// Consume `token` here or at the start of the next line.
+    fn eat_continuation(&mut self, token: &Token) -> bool {
+        if self.at(&Token::Newline) && self.peek_at(1) == token {
+            self.advance();
+        }
+        self.eat(token)
+    }
 
-pub fn exportable_def_type_parser() -> impl Parser<Token, DefType, Error = Simple<Token>> + Clone {
-    let regular = def_type_parser();
-    let exported = just(Token::Export)
-        .ignore_then(def_type_parser())
-        .map(|mut def_type| {
-            def_type.exported = true;
-            def_type
-        });
+    /// The arms may be indented, or level with the `match`.
+    fn match_(&mut self) -> Parse<MatchExpr> {
+        self.advance();
+        let expr = Box::new(self.expression()?);
+        self.expect(Token::Colon)?;
+        let indented = self.eat_block_start();
+        let mut branches = Vec::new();
+        while self.eat_continuation(&Token::Pipe) {
+            let pattern = self.pattern()?;
+            self.expect(Token::FatArrow)?;
+            let body = Box::new(self.control_body()?);
+            branches.push(MatchBranch { pattern, body });
+        }
+        if branches.is_empty() {
+            return self.error("expected a match arm, such as `| None => 0`");
+        }
+        if indented {
+            self.end_of_line()?;
+            if !self.eat(&Token::Dedent) {
+                return self.unexpected("`|` or end of block");
+            }
+        }
+        Ok(MatchExpr { expr, branches })
+    }
 
-    exported.or(regular)
-}
-
-pub fn exportable_trait_parser() -> impl Parser<Token, Trait, Error = Simple<Token>> + Clone {
-    let regular = trait_parser();
-    let exported = just(Token::Export)
-        .ignore_then(trait_parser())
-        .map(|mut trait_def| {
-            trait_def.exported = true;
-            trait_def
-        });
-
-    exported.or(regular)
-}
-
-pub fn exportable_const_parser() -> impl Parser<Token, Const, Error = Simple<Token>> + Clone {
-    let regular = const_parser();
-    let exported = just(Token::Export)
-        .ignore_then(const_parser())
-        .map(|mut const_def| {
-            const_def.exported = true;
-            const_def
-        });
-
-    exported.or(regular)
-}
-
-pub fn exportable_open_parser() -> impl Parser<Token, Open, Error = Simple<Token>> + Clone {
-    let regular = open_parser();
-    let exported = just(Token::Export)
-        .ignore_then(open_parser())
-        .map(|mut open_def| {
-            open_def.exported = true;
-            open_def
-        });
-
-    exported.or(regular)
-}
-
-// Import statement parsers
-pub fn from_import_parser() -> impl Parser<Token, FromImport, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
-
-    // Parse module path like: math.geometry.shapes
-    let module_path = ident
-        .clone()
-        .separated_by(just(Token::Op(Op::Dot)))
-        .at_least(1);
-
-    // Parse import list like: Vector, Circle, Add^Number
-    let import_item = ident.clone()
-        .then(
-            just(Token::Op(Op::Hat))
-                .ignore_then(ident.clone())
-                .or_not()
-        )
-        .map(|(base, enhancement)| {
-            if let Some(enh) = enhancement {
-                format!("{}^{}", enh, base)
+    fn pattern(&mut self) -> Parse<Pattern> {
+        self.nested(|parser| {
+            let span = parser.span();
+            if parser.eat(&Token::Wildcard) {
+                return Ok(Pattern {
+                    ident: ("_".to_string(), span),
+                    members: None,
+                });
+            }
+            let ident = parser.name("a pattern")?;
+            let members = if parser.eat(&Token::LParen) {
+                Some(parser.list(Token::RParen, Self::pattern)?)
             } else {
-                base
-            }
-        });
-
-    let import_list = import_item
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .at_least(1);
-
-    just(Token::From)
-        .ignore_then(module_path)
-        .then_ignore(just(Token::Import))
-        .then(import_list)
-        .map(|(module_path, items)| FromImport {
-            module_path,
-            items,
+                None
+            };
+            Ok(Pattern { ident, members })
         })
-        .labelled("from import")
+    }
 }
 
-pub fn direct_import_parser() -> impl Parser<Token, DirectImport, Error = Simple<Token>> + Clone {
-    let ident = filter_map(|span, tok| match tok {
-        Token::Ident(ident) => Ok(ident.clone()),
-        _ => Err(Simple::expected_input_found(span, Vec::new(), Some(tok))),
-    });
+/// How tightly a binary operator binds. All are left-associative.
+fn binary_operator(token: &Token) -> Option<(BinaryOp, u8)> {
+    Some(match token {
+        Token::OrOr => (BinaryOp::Or, 1),
+        Token::AndAnd => (BinaryOp::And, 2),
+        Token::EqEq => (BinaryOp::Eq, COMPARISON),
+        Token::NotEq => (BinaryOp::NotEq, COMPARISON),
+        Token::Less => (BinaryOp::Less, COMPARISON),
+        Token::LessEq => (BinaryOp::LessEq, COMPARISON),
+        Token::Greater => (BinaryOp::Greater, COMPARISON),
+        Token::GreaterEq => (BinaryOp::GreaterEq, COMPARISON),
+        Token::Plus => (BinaryOp::Add, 4),
+        Token::Minus => (BinaryOp::Sub, 4),
+        Token::Star => (BinaryOp::Mul, 5),
+        Token::Slash => (BinaryOp::Div, 5),
+        Token::Percent => (BinaryOp::Rem, 5),
+        _ => return None,
+    })
+}
 
-    // Parse module.path.item
-    let full_path = ident
-        .clone()
-        .separated_by(just(Token::Op(Op::Dot)))
-        .at_least(2); // At least module.item
+const COMPARISON: u8 = 3;
 
-    just(Token::Import)
-        .ignore_then(full_path)
-        .map(|path| {
-            let mut path_parts = path;
-            let item = path_parts.pop().unwrap(); // Last part is the item
-            DirectImport {
-                module_path: path_parts,
-                item,
+fn is_place(expr: &Expr) -> bool {
+    match expr {
+        Expr::QualifiedIdent(name) => name.path.len() == 1 && name.type_args.is_empty(),
+        Expr::Member(object, _) => is_place(&object.0),
+        _ => false,
+    }
+}
+
+// Expressions
+impl Parser {
+    fn expression(&mut self) -> Parse<Spanned<Expr>> {
+        self.nested(|parser| parser.binary(1))
+    }
+
+    fn binary(&mut self, min_precedence: u8) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let mut left = self.unary()?;
+        while let Some((op, precedence)) = binary_operator(self.peek()) {
+            if precedence < min_precedence {
+                break;
             }
-        })
-        .labelled("direct import")
-}
+            self.advance();
+            let right = self.binary(precedence + 1)?;
+            left = (
+                Expr::Binary(Box::new(left), op, Box::new(right)),
+                self.span_from(start),
+            );
+            if precedence == COMPARISON
+                && matches!(binary_operator(self.peek()), Some((_, COMPARISON)))
+            {
+                return self.error("comparisons cannot be chained, combine them with `&&`");
+            }
+        }
+        Ok(left)
+    }
 
-pub fn import_statement_parser() -> impl Parser<Token, ImportStatement, Error = Simple<Token>> + Clone {
-    from_import_parser()
-        .map(ImportStatement::From)
-        .or(direct_import_parser().map(ImportStatement::Direct))
-        .labelled("import statement")
-}
+    fn unary(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let op = match self.peek() {
+            Token::Minus => UnaryOp::Neg,
+            Token::Not => UnaryOp::Not,
+            _ => return self.postfix(),
+        };
+        self.advance();
+        let operand = Box::new(self.nested(Self::unary)?);
+        Ok((Expr::Unary(op, operand), self.span_from(start)))
+    }
 
-pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> + Clone {
-    import_statement_parser()
-        .map(Def::Import)
-        .or(exportable_func_parser().map(Def::Func))
-        // .or(enum_parser().map(Def::Enum))
-        // .or(struct_parser().map(Def::Struct))
-        .or(exportable_def_type_parser().map(Def::Type))
-        // .or(impl_parser().map(Def::Impl))
-        .or(exportable_trait_parser().map(Def::Trait))
-        .or(exportable_const_parser().map(Def::Const))
-        .or(exportable_open_parser().map(Def::Open))
-        .or(close_parser().map(Def::Close))
-        .repeated()
-        .then_ignore(end())
-        .map(|defs| Program { defs })
+    fn postfix(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let mut expr = self.atom()?;
+        loop {
+            let inner = Box::new(expr);
+            let next = match self.peek() {
+                Token::LParen => {
+                    self.advance();
+                    Expr::Call(inner, self.list(Token::RParen, Self::argument)?)
+                }
+                Token::Dot => {
+                    self.advance();
+                    let access = match self.peek() {
+                        Token::Give => Some(AccessOp::Give),
+                        Token::Share => Some(AccessOp::Share),
+                        Token::Mut => Some(AccessOp::Mut),
+                        _ => None,
+                    };
+                    match access {
+                        Some(op) => {
+                            self.advance();
+                            Expr::Access(inner, op)
+                        }
+                        None => Expr::Member(inner, self.name("a field or method name")?),
+                    }
+                }
+                _ => return Ok(*inner),
+            };
+            expr = (next, self.span_from(start));
+        }
+    }
+
+    /// `value` or `name = value`
+    fn argument(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
+        let name = if *self.peek_at(1) == Token::Assign {
+            Some(self.field_name()?)
+        } else {
+            None
+        };
+        Ok((name, self.expression()?))
+    }
+
+    /// `name =`
+    fn field_name(&mut self) -> Parse<Spanned<String>> {
+        let name = self.name("a field name")?;
+        self.expect(Token::Assign)?;
+        Ok(name)
+    }
+
+    fn atom(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let expr = match self.peek().clone() {
+            Token::Int(value) => self.literal(Literal::Nat(value)),
+            Token::Float(value) => self.literal(Literal::Real(value)),
+            Token::Str(value) => self.literal(Literal::Str(value)),
+            Token::Char(value) => self.literal(Literal::Char(value)),
+            Token::Bool(value) => self.literal(Literal::Bool(value)),
+            Token::Ident(_) => Expr::QualifiedIdent(self.qualified_name("an expression")?),
+            Token::LBracket => {
+                self.advance();
+                Expr::Tuple(self.list(Token::RBracket, Self::expression)?)
+            }
+            Token::LBrace => {
+                self.advance();
+                Expr::Object(self.list(Token::RBrace, |parser| {
+                    Ok((parser.field_name()?, parser.expression()?))
+                })?)
+            }
+            Token::LParen => {
+                self.advance();
+                // `()` is the only value of the type `()`.
+                if self.eat(&Token::RParen) {
+                    Expr::Tuple(Vec::new())
+                } else {
+                    let inner = self.expression()?;
+                    if self.at(&Token::Comma) {
+                        return self.error("tuples are written with square brackets: `[a, b]`");
+                    }
+                    self.expect(Token::RParen)?;
+                    inner.0
+                }
+            }
+            Token::If | Token::Match | Token::While | Token::For => {
+                return self.error(format!("{} cannot be used inside an expression", self.peek()));
+            }
+            Token::Fn => return self.error("anonymous functions are not supported yet"),
+            _ => return self.unexpected("an expression"),
+        };
+        Ok((expr, self.span_from(start)))
+    }
+
+    fn literal(&mut self, literal: Literal) -> Expr {
+        self.advance();
+        Expr::Literal(literal)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::{lexer, tts_to_stream};
 
-    fn parse_test_program(input: &str) -> Result<Program, Vec<Simple<Token>>> {
-        let (tts, _) = lexer().parse_recovery(input);
-        if let Some(tts) = tts {
-            let eoi = 0..input.chars().count();
-            let token_stream = tts_to_stream(eoi, tts);
-            let (result, errs) = program_parser().parse_recovery(token_stream);
-            if errs.is_empty() {
-                Ok(result.unwrap())
-            } else {
-                Err(errs)
-            }
-        } else {
-            Err(vec![])
-        }
+    fn parse_test_program(input: &str) -> Result<Program, Vec<Diagnostic>> {
+        parse_program(input)
     }
 
-    fn parse_test_import(input: &str) -> Result<ImportStatement, Vec<Simple<Token>>> {
-        let (tts, _) = lexer().parse_recovery(input);
-        if let Some(tts) = tts {
-            let eoi = 0..input.chars().count();
-            let token_stream = tts_to_stream(eoi, tts);
-            let (result, errs) = import_statement_parser().parse_recovery(token_stream);
-            if errs.is_empty() {
-                Ok(result.unwrap())
-            } else {
-                Err(errs)
-            }
-        } else {
-            Err(vec![])
+    fn parse_test_import(input: &str) -> Result<ImportStatement, Vec<Diagnostic>> {
+        match parse_program(input)?.defs.remove(0) {
+            Def::Import(import) => Ok(import),
+            other => panic!("Expected an import, got {:?}", other),
         }
     }
 
@@ -1481,6 +1235,239 @@ def localHelper() -> i32 = 42
         for input in valid_inputs {
             let result = parse_test_program(input);
             assert!(result.is_ok(), "Should parse: {}", input);
+        }
+    }
+
+    /// Expressions as fully parenthesised text, to make grouping visible.
+    fn show(expr: &Expr) -> String {
+        let list = |items: &[Spanned<Expr>]| {
+            items.iter().map(|e| show(&e.0)).collect::<Vec<_>>().join(", ")
+        };
+        match expr {
+            Expr::Literal(Literal::Nat(n)) => n.to_string(),
+            Expr::Literal(literal) => format!("{:?}", literal),
+            Expr::QualifiedIdent(name) => name.to_string(),
+            Expr::Tuple(items) => format!("[{}]", list(items)),
+            Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
+            Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),
+            Expr::Member(e, name) => format!("{}.{}", show(&e.0), name.0),
+            Expr::Access(e, op) => format!("{}.{:?}", show(&e.0), op),
+            Expr::Call(f, args) => {
+                let args: Vec<_> = args.iter().map(|(_, e)| e.clone()).collect();
+                format!("{}({})", show(&f.0), list(&args))
+            }
+            other => format!("{:?}", other),
+        }
+    }
+
+    fn expr(source: &str) -> String {
+        let program = parse_program(&format!("def x: i32 = {}", source)).expect(source);
+        match &program.defs[0] {
+            Def::Const(def) => show(&def.value.0),
+            other => panic!("{:?}", other),
+        }
+    }
+
+    fn ty(source: &str) -> String {
+        let program = parse_program(&format!("def x: {} = 0", source)).expect(source);
+        match &program.defs[0] {
+            Def::Const(def) => match &def.ty.0 {
+                Type::Func(from, to) => match &from.0 {
+                    Type::Tuple(from) => format!("fn/{} -> {}", from.len(), to.0),
+                    other => panic!("function type takes {:?}", other),
+                },
+                ty => ty.to_string(),
+            },
+            other => panic!("{:?}", other),
+        }
+    }
+
+    /// The statements of a function whose body is `lines`.
+    fn body(lines: &[&str]) -> Vec<Statement> {
+        let source = format!("def f() -> i32 =\n    {}\n", lines.join("\n    "));
+        match parse_program(&source).expect(&source).defs.remove(0) {
+            Def::Func(func) => match *func.body {
+                AssignExpr::BlockExpr(block, _) => match *block {
+                    BlockExpr::Block(block) => block.body.into_iter().map(|s| s.0).collect(),
+                    other => panic!("{:?}", other),
+                },
+                other => panic!("{:?}", other),
+            },
+            other => panic!("{:?}", other),
+        }
+    }
+
+    fn error(source: &str) -> String {
+        let error = parse_program(source).expect_err(source).remove(0);
+        let text: String = source.chars().skip(error.span.start).take(error.span.len()).collect();
+        format!("{} @ {}", error.message, text)
+    }
+
+    #[test]
+    fn operators_group_by_precedence() {
+        assert_eq!(expr("a + b * c - d"), "((a Add (b Mul c)) Sub d)");
+        assert_eq!(expr("(a + b) * c % d"), "(((a Add b) Mul c) Rem d)");
+        assert_eq!(expr("a || b && c == d + 1"), "(a Or (b And (c Eq (d Add 1))))");
+        assert_eq!(expr("-a * !b.c"), "((Neg a) Mul (Not b.c))");
+        assert_eq!(expr("a - -1"), "(a Sub (Neg 1))");
+        assert!(error("def x: bool = a < b < c").starts_with("comparisons cannot be chained"));
+    }
+
+    #[test]
+    fn postfix_operations_chain() {
+        assert_eq!(expr("a.inc().inc()"), "a.inc().inc()");
+        assert_eq!(expr("f(1)(2).x.y(3)"), "f(1)(2).x.y(3)");
+        assert_eq!(expr("a.b.mut.push(c.give, d.share)"), "a.b.Mut.push(c.Give, d.Share)");
+        assert_eq!(expr("Vec3[f32].ones()"), "Vec3[f32].ones()");
+        assert_eq!(expr("[]"), "[]");
+        assert_eq!(expr("()"), "[]");
+    }
+
+    #[test]
+    fn types() {
+        assert_eq!(ty("A^B^C[T]"), "A^B^C[T]");
+        assert_eq!(ty("mut Person"), "mut Person");
+        assert_eq!(ty("ref[p, q.a.b] A^B"), "ref[p, q.a.b] A^B");
+        assert_eq!(ty("Vec[shared Person]"), "Vec[shared Person]");
+        assert_eq!(ty("(A)"), "A");
+        assert_eq!(ty("(A) -> B"), "fn/1 -> B");
+        assert_eq!(ty("(A, B) -> ref[x] C"), "fn/2 -> ref[x] C");
+        assert_eq!(ty("() -> A"), "fn/0 -> A");
+        assert!(error("def x: mut given A = 0").contains("only have one permission"));
+        assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn a_line_break_ends_a_statement() {
+        let statements = body(&["let a = g", "(a)"]);
+        assert!(matches!(statements[..], [Statement::Let(_), Statement::Expr(_)]));
+        let statements = body(&["let a = g", "[1, 2]", "-a"]);
+        assert_eq!(statements.len(), 3);
+    }
+
+    #[test]
+    fn statements() {
+        let statements = body(&["a = 1", "a.b.c = 2", "return a", "return"]);
+        assert!(matches!(
+            statements[..],
+            [
+                Statement::Assign(_),
+                Statement::Assign(_),
+                Statement::Return(Some(_)),
+                Statement::Return(None)
+            ]
+        ));
+        assert_eq!(
+            error("def f() -> i32 =\n    g() = 1\n"),
+            "only a variable or a field can be assigned to @ g()"
+        );
+        assert!(error("def f() -> i32 =\n    a b\n").starts_with("expected end of line"));
+    }
+
+    #[test]
+    fn if_layouts() {
+        for source in [
+            "if a: 1 else: 2",
+            "if a: 1\n    elif b: 2\n    else: 3",
+            "if a:\n        1\n    else:\n        2",
+            "let x = if a: 1\n    else: 2",
+            "if a: return 1",
+            "if a: b = 1",
+        ] {
+            assert_eq!(body(&[source, "z"]).len(), 2, "{}", source);
+        }
+    }
+
+    #[test]
+    fn match_layouts() {
+        let arms = |statement: &Statement| match statement {
+            Statement::Expr(expr) => match &**expr {
+                AssignExpr::BlockExpr(block, _) => match &**block {
+                    BlockExpr::Match(m) => m.branches.len(),
+                    other => panic!("{:?}", other),
+                },
+                other => panic!("{:?}", other),
+            },
+            other => panic!("{:?}", other),
+        };
+        for source in [
+            "match a:\n    | B => 1\n    | _ => 2",
+            "match a:\n        | B => 1\n        | _ => 2",
+            "match a:\n    | B(C(x), _) =>\n        1\n    | D =>\n        2",
+            "match a:\n        | B =>\n            1\n        | D =>\n            2",
+        ] {
+            let statements = body(&[source, "z"]);
+            assert_eq!(statements.len(), 2, "{}", source);
+            assert_eq!(arms(&statements[0]), 2, "{}", source);
+        }
+    }
+
+    #[test]
+    fn enum_layouts() {
+        for source in [
+            "def type A = | B | C(i32)",
+            "def type A =\n    | B\n    | C(i32)",
+            "def type A = # comment\n\n    | B # one\n    # two\n    | C(i32)\n",
+        ] {
+            match &parse_program(source).expect(source).defs[0] {
+                Def::Type(def) => {
+                    assert!(matches!(&def.ty.0, Type::Enum(v) if v.len() == 2), "{}", source)
+                }
+                other => panic!("{:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn methods_name_the_type_they_belong_to() {
+        for (source, owner) in [
+            ("def Person.greet(self: Person) -> () = ()", "Person"),
+            ("def Add^Vec[T].add(a: Vec[T]) -> Vec[T] for T: Add = a", "Add^Vec[T]"),
+            ("def str.len(self: str) -> i32 = 0", "String"),
+        ] {
+            match &parse_program(source).expect(source).defs[0] {
+                Def::Func(func) => assert_eq!(func.ty.as_ref().unwrap().0.to_string(), owner),
+                other => panic!("{:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn every_broken_definition_is_reported() {
+        let source = "def f( = 1\ndef a: i32 = 1\n";
+        assert_eq!(parse_program(source).unwrap_err().len(), 1);
+        let source = "def f() -> i32 =\n    let = 1\n    2\ndef a: i32 = 1\ndef b i32\nclose\n";
+        let errors = parse_program(source).unwrap_err();
+        assert_eq!(errors.len(), 3, "{:?}", errors);
+    }
+
+    #[test]
+    fn helpful_errors() {
+        assert_eq!(error("def x: i32 = (1, 2)"), "tuples are written with square brackets: `[a, b]` @ ,");
+        assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word @ ref");
+        assert_eq!(error("def x: i32 = 1 +"), "expected an expression, found end of line @ ");
+        assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block @ def");
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        for (open, close) in [("(", ")"), ("-", ""), ("[", "]")] {
+            let source = format!("def x: i32 = {}1{}", open.repeat(20_000), close.repeat(20_000));
+            assert!(error(&source).starts_with("code is nested too deeply"));
+        }
+        let source = format!("def x: {}i32{} = 1", "(".repeat(20_000), ")".repeat(20_000));
+        assert!(error(&source).starts_with("code is nested too deeply"));
+    }
+
+    #[test]
+    fn spans_cover_the_source() {
+        let source = "def x: i32 = foo(a + 1).b";
+        match &parse_program(source).unwrap().defs[0] {
+            Def::Const(def) => {
+                assert_eq!(&source[def.value.1.clone()], "foo(a + 1).b");
+                assert_eq!(&source[def.ty.1.clone()], "i32");
+            }
+            other => panic!("{:?}", other),
         }
     }
 }

@@ -4,10 +4,8 @@ use std::collections::HashMap;
 
 use crate::ast::Program;
 use crate::checker::ModulePath;
-use crate::lexer::{lexer, tts_to_stream};
-use crate::parser::program_parser;
-use crate::utils::preprocess_src;
-use chumsky::prelude::*;
+use crate::diagnostics::Diagnostic;
+use crate::parser::parse_program;
 
 /// Represents a discovered module with its source code and metadata
 #[derive(Debug, Clone)]
@@ -156,49 +154,8 @@ impl ModuleDiscovery {
 pub struct ModuleParseError {
     pub module_path: ModulePath,
     pub file_path: PathBuf,
-    pub errors: Vec<String>,
-}
-
-/// Parse a single module's source code into an AST
-pub fn parse_module_source(source_code: &str) -> Result<Program, Vec<String>> {
-    // Apply the same preprocessing as single file mode
-    let preprocessed_source = preprocess_src(source_code);
-    let (tts, lex_errors) = lexer().parse_recovery(preprocessed_source.as_str());
-
-    let mut all_errors = Vec::new();
-
-    // Collect lexing errors
-    for error in lex_errors {
-        all_errors.push(format!("Lexing error: {:?}", error));
-    }
-
-    let program = if let Some(tts) = tts {
-        // Flatten token trees into token stream
-        let eoi = 0..preprocessed_source.chars().count();
-        let token_stream = tts_to_stream(eoi, tts);
-
-        // Parse the token stream
-        let (ast, parse_errors) = program_parser().parse_recovery(token_stream);
-
-        // Collect parsing errors
-        for error in parse_errors {
-            all_errors.push(format!("Parse error: {:?}", error));
-        }
-
-        ast
-    } else {
-        None
-    };
-
-    if all_errors.is_empty() {
-        if let Some(program) = program {
-            Ok(program)
-        } else {
-            Err(vec!["Failed to parse program".to_string()])
-        }
-    } else {
-        Err(all_errors)
-    }
+    pub source_code: String,
+    pub errors: Vec<Diagnostic>,
 }
 
 /// Collection of parsed modules ready for type checking
@@ -226,7 +183,7 @@ impl ModuleCollection {
         let mut errors = Vec::new();
 
         for discovered_module in discovered_modules {
-            match parse_module_source(&discovered_module.source_code) {
+            match parse_program(&discovered_module.source_code) {
                 Ok(program) => {
                     collection.add_module(
                         discovered_module.module_path.clone(),
@@ -238,6 +195,7 @@ impl ModuleCollection {
                     errors.push(ModuleParseError {
                         module_path: discovered_module.module_path,
                         file_path: discovered_module.file_path,
+                        source_code: discovered_module.source_code,
                         errors: parse_errors,
                     });
                 }
@@ -526,7 +484,7 @@ export def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
 "#;
 
-        let result = parse_module_source(source);
+        let result = parse_program(source);
         assert!(result.is_ok(), "Should successfully parse valid module source");
 
         let program = result.unwrap();
@@ -545,7 +503,7 @@ export def draw(circle: Circle, color: Color) -> () =
     pass
 "#;
 
-        let result = parse_module_source(source);
+        let result = parse_program(source);
         assert!(result.is_ok(), "Should successfully parse module with imports");
 
         let program = result.unwrap();
@@ -562,7 +520,7 @@ export def type Invalid = {
     another_field
 "#;
 
-        let result = parse_module_source(source);
+        let result = parse_program(source);
         assert!(result.is_err(), "Should fail to parse invalid syntax");
 
         let errors = result.unwrap_err();

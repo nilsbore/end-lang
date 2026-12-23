@@ -1,1 +1,1 @@
-((dict[str, list[int]], int, (float, float, float)) -> (int, float, (int, int)))
+def type Complex = (((String, (i32, i32)), i32, (f32, f32, f32)) -> (i32, f32, (i32, i32)))
