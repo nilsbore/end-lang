@@ -200,6 +200,7 @@ impl Ty {
         match self {
             Ty::Named(id, _) => Some(Head::Named(*id)),
             Ty::Prim(prim) => Some(Head::Prim(*prim)),
+            Ty::Param(param) => Some(Head::Param(param.index)),
             Ty::Held(_, ty) => ty.head(),
             _ => None,
         }
@@ -470,6 +471,8 @@ pub enum Symbol {
 pub enum Head {
     Named(TypeId),
     Prim(Prim),
+    /// A type parameter, which can only be in an `A | B`.
+    Param(usize),
 }
 
 /// Everything that other code may depend on in one module. Never depends on a function body.

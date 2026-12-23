@@ -132,7 +132,19 @@ def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
 - A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
 - It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
   so there is no `==`
-- It cannot be the bound of a type parameter, or contain one, as in `T | i32`
+- It cannot be the bound of a type parameter, but it can contain one:
+
+```python
+def retry(times: i32, f: () -> Result[T, E]) -> Result[T, E | Timeout] for T: type, E: type = ...
+
+def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: type, E: type = match r.give:
+    | Ok(x) => Ok(x.give)
+    | Err(Timeout) => Ok(other.give)
+    | Err(rest) => Err(rest.give)                  # an `E`
+```
+
+- `E` can be any type, also an `A | B`, or one with a `Timeout` in it. Then a `Timeout` of `f` cannot be told apart from
+  another, and the result is still only an `E | Timeout`. The first arm that fits is used
 
 ### Private Fields
 
@@ -450,6 +462,8 @@ Rules that are easy to miss:
 - `A | B` is a `Ty::Union`, sorted by the `head` of its types, so that equal ones look the same. `Resolver::expand` replaces
   the names of such types. In the typed tree, `A` becomes an `A | B` with `ExprKind::OneOf`. Everything names
   its types and never their positions, which can be others once type parameters are known
+- A type parameter in an `A | B` can become several types or one of the others, so `Ty::union` puts types into order again
+  whenever they are replaced. `Infer::unify_unions` finds out what such a parameter is: everything that has no other place
 - While `Infer::in_place` is set, nothing converts to an `A | B` or from it. Bounds need that, since generic code reads the
   fields of an argument where its type has them
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then

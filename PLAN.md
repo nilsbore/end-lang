@@ -430,7 +430,7 @@ Choices made on the way, all open to change:
 - [x] Errors, step 1: `?`, no ignored results, and `main` that returns a `Result`
 - [x] Errors, step 2: `A | B`, with `match`, also of only a part of it
 - [x] Errors, step 3: types for the errors of the library instead of texts
-- [ ] Errors, step 4: `E | Timeout` in generic code
+- [x] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
@@ -535,7 +535,10 @@ How `A | B` works, all open to change:
 - If a value has several names, the nearest one counts. An `Employee` in a `Person | String` is a `Person`.
 - It implements a trait if all of its types do. Containing types do not get that, but an `A | B` does not contain an `A`, it is
   one. Methods with two values of the type, such as `equals`, are left out: the values could have different types.
-- In step 4, `E | Timeout` has to become only `Timeout` if `E` is that. Tags that do not depend on the position help with it.
+- With `E | Timeout` in generic code, `E` can be every type. If it is a `Timeout`, both are the same, as in a set. A way to
+  keep them apart would be an enum such as `| Failed(E) | TimedOut`.
+- A call can lead to an `Option[i32] | Option[String]`, which cannot be written. It can be passed on and printed, but no
+  pattern can take it apart.
 
 How the errors of the library work, all open to change:
 

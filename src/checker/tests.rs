@@ -864,7 +864,6 @@ def g(x: T) -> String for T: Show = x.show()\ndef s(x: T) -> bool for T: Same = 
 
     // What can be in one.
     rejects("def f(x: {a: i32} | i32) -> () = ()", "only types with a name can be in an `A | B`");
-    rejects("def f(x: T | i32) -> () for T: type = ()", "only types with a name can be in an `A | B`");
     rejects("def f(x: Vec[i32] | Vec[u8]) -> () = ()", "cannot have the same type with different arguments");
     rejects("def f(x: T) -> () for T: i32 | String = ()", "cannot be combined with other types or bounds");
     rejects("def f(x: T) -> () for T: AB = ()", "an `A | B` cannot be a bound");
@@ -872,6 +871,44 @@ def g(x: T) -> String for T: Show = x.show()\ndef s(x: T) -> bool for T: Same = 
     rejects("def type J = i32 | Vec[J]", "`J` is defined as itself. Use an enum");
     rejects("def type J = i32 | K\ndef type K = String | J", "`K` is defined as itself. Use an enum");
     accepts("def type J = {value: i32 | String | Vec[J]}");
+}
+
+#[test]
+fn one_of_several_types_in_generic_code() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def a() -> Result[i32, A] = Ok(1)
+def add(r: given Result[T, E]) -> Result[T, E | B] for T: type, E: type = Ok(r.give?)
+def with(x: given E | B) -> E | B for E: type = x.give
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    accepts("def f() -> Result[i32, B | A] = add(a())\ndef g() -> Result[i32, A | B] = add(add(a()))");
+    accepts("def f() -> Result[i32, {message: String}] = add(a())");
+    rejects("def f() -> Result[i32, B] = add(a())", "found `Result[i32, A | B]`");
+    // If all of it is a `B`, it is a `B`.
+    accepts("def f(r: given Result[i32, B]) -> Result[i32, B] = add(r.give)\ndef g(b: B) -> B = with[B](b)");
+    // The type parameter is what is left over.
+    accepts("def f(x: A | B | i32) -> A | B | i32 = with(x)");
+    rejects("def f() -> () =\n    let x = with(B(message = \"\", b = 1))\n    print(1)", "cannot tell what `E` of `with` is");
+
+    // Patterns can name it, or leave it for a variable.
+    accepts("def f(x: given E | B) -> Option[E] for E: type = match x.give:\n    | B => None\n    | rest => Some(rest.give)");
+    accepts("def f(x: given E | B) -> Option[E] for E: type = match x.give:\n    | E(e) => Some(e.give)\n    | B => None");
+    rejects("def f(x: E | B) -> i32 for E: type = match x:\n    | B => 1", "this `match` does not cover `E(_)`");
+    rejects("def f(x: given E | B) -> E for E: type = x.give", "expected `E`, found `E | B`");
+    rejects("def f(x: given E, y: given F | B) -> E | B for E: type, F: type = y.give", "which can also be `F`");
+    // What is known about it still counts.
+    accepts("def f(x: E | B) -> String for E: {message: String} = x.message");
+    rejects("def f(x: E | B) -> String for E: type = x.message", "`E` has no field `message`");
+    accepts("def f(x: E | i32) -> String for E: ToString = x.toString()");
+    rejects("def f(x: E | i32) -> String for E: type = x.toString()", "has no method `toString`");
+    // A caller can end up with types that a pattern cannot tell apart, but not write that.
+    let options = "def g(x: given E) -> E | Option[i32] for E: type = x.give\ndef h() -> i32 = ";
+    accepts(&format!("{}match g(Some(\"\")):\n    | _ => 1", options));
+    rejects(&format!("{}match g(Some(\"\")):\n    | Option => 1\n    | _ => 2", options), "several types `Option`");
+    rejects("def f(x: N | i32) -> () for N: size = ()", "`N` is a size, not a type");
 }
 
 #[test]

@@ -117,6 +117,10 @@ impl<'a> Infer<'a> {
                 Slot::Open(_) => break,
             }
         }
+        // What was found out about its types can make some of them the same.
+        if let Ty::Union(_) = ty {
+            return self.resolve(ty);
+        }
         ty.clone()
     }
 
@@ -212,9 +216,7 @@ impl<'a> Infer<'a> {
             (Ty::Size(a), Ty::Size(b)) => a == b,
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
-            (Ty::Union(a), Ty::Union(b)) => {
-                a.iter().map(Ty::head).eq(b.iter().map(Ty::head)) && self.unify_all(a, b)
-            }
+            (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
@@ -225,6 +227,41 @@ impl<'a> Infer<'a> {
             (Ty::Named(..) | Ty::Meet(_), Ty::Named(..) | Ty::Meet(_)) => self.same_facts(&a, &b),
             _ => false,
         }
+    }
+
+    /// `?E | Timeout` and `A | B | Timeout` are the same if `E` is `A | B`.
+    fn unify_unions(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (a, b) = (self.resolve(a), self.resolve(b));
+        let without = |a: &Ty, b: &Ty| -> Vec<Ty> {
+            a.members().iter().filter(|ty| !b.members().contains(ty)).cloned().collect()
+        };
+        let (mut left, mut right) = (without(&a, &b), without(&b, &a));
+        // Types that are only the same once their arguments are known.
+        for ty in std::mem::take(&mut left) {
+            let same = right.iter().position(|other| ty.head().is_some() && ty.head() == other.head());
+            match same {
+                Some(index) => {
+                    let other = right.remove(index);
+                    if !self.unify(&ty, &other) {
+                        return false;
+                    }
+                }
+                None => left.push(ty),
+            }
+        }
+        match (&left[..], &right[..]) {
+            ([], []) => true,
+            // The other one has nothing new, so it is all that this can be.
+            ([unknown], []) if self.is_unknown(unknown) => self.unify(unknown, &b),
+            ([], [unknown]) if self.is_unknown(unknown) => self.unify(unknown, &a),
+            ([unknown], _) if self.is_unknown(unknown) => self.unify(unknown, &Ty::union(right)),
+            (_, [unknown]) if self.is_unknown(unknown) => self.unify(unknown, &Ty::union(left)),
+            _ => false,
+        }
+    }
+
+    fn is_unknown(&self, ty: &Ty) -> bool {
+        self.open_kind(ty) == Some(Kind::Any)
     }
 
     pub fn unify_all(&mut self, a: &[Ty], b: &[Ty]) -> bool {
@@ -470,10 +507,21 @@ impl<'a> Infer<'a> {
         if let Some(index) = self.number_in(&from, types) {
             return Some(index);
         }
+        let from = self.resolve(&from);
+        if let Some(index) = types.iter().position(|ty| *ty.unheld() == from) {
+            return Some(index);
+        }
+        self.nearest_in(&from, types).or_else(|| {
+            let index = types.iter().position(|ty| self.is_unknown(ty))?;
+            Some(index).filter(|_| self.unify(&types[index], &from))
+        })
+    }
+
+    fn nearest_in(&mut self, from: &Ty, types: &[Ty]) -> Option<usize> {
         if let Ty::Param(_) = from {
             return None;
         }
-        let facts = self.facts(&from);
+        let facts = self.facts(from);
         let position = |head: Head| types.iter().position(|ty| ty.head() == Some(head));
         let found = |(id, args, distance): &(TypeId, Vec<Ty>, usize)| {
             Some((position(Head::Named(*id))?, args.clone(), *distance))
@@ -540,7 +588,16 @@ impl<'a> Infer<'a> {
             (_, Ty::Held(_, to)) => self.coerce(from.unheld(), to),
             (Ty::Held(_, from), _) => self.coerce(from, &to),
             (Ty::Union(_), _) | (_, Ty::Union(_)) if self.in_place => self.unify(&from, &to),
-            (Ty::Union(from), Ty::Union(_)) => from.iter().all(|ty| self.coerce(ty, &to)),
+            (Ty::Union(from), Ty::Union(types)) => {
+                let Some(unknown) = types.iter().find(|ty| self.is_unknown(ty)) else {
+                    return from.iter().all(|ty| self.coerce(ty, &to));
+                };
+                // It stands for everything that has no other place.
+                let known: Vec<Ty> = types.iter().filter(|ty| *ty != unknown).cloned().collect();
+                let new = from.iter().filter(|ty| self.which(ty, &known).is_none()).cloned();
+                let new: Vec<Ty> = new.collect();
+                new.is_empty() || self.unify(unknown, &Ty::union(new))
+            }
             (Ty::Union(from), _) => from.iter().all(|ty| self.coerce(ty, &to)),
             (_, Ty::Union(types)) => self.which(&from, types).is_some(),
             (_, Ty::Named(..) | Ty::Meet(_)) => {
@@ -1067,7 +1124,21 @@ fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
         },
         (Ty::Held(a, pattern), Ty::Held(b, ty)) => a == b && matches(pattern, ty, args),
         (Ty::Tuple(patterns), Ty::Tuple(types)) => all(patterns, types, args),
-        (Ty::Union(patterns), Ty::Union(types)) => all(patterns, types, args),
+        (Ty::Union(patterns), _) => {
+            let mut types = ty.members().to_vec();
+            let is_param = |ty: &&Ty| matches!(ty, Ty::Param(_));
+            for pattern in patterns.iter().filter(|ty| !is_param(ty)) {
+                let Some(index) = types.iter().position(|ty| ty.head() == pattern.head()) else { return false };
+                if !matches(pattern, &types.remove(index), args) {
+                    return false;
+                }
+            }
+            match (patterns.iter().filter(is_param).count(), patterns.iter().find(is_param)) {
+                (0, _) => types.is_empty(),
+                (1, Some(param)) if !types.is_empty() => matches(param, &Ty::union(types), args),
+                _ => false,
+            }
+        }
         (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
             all(patterns, types, args) && matches(result, ty, args)
         }

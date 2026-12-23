@@ -271,7 +271,9 @@ impl<'a> BodyChecker<'a> {
         }
         for Obligation { ty, bound, span } in std::mem::take(&mut self.obligations) {
             let ty = self.infer.resolve(&ty);
-            if self.infer.open_kind(&ty).is_some() || ty.has_error() {
+            // An `E | Timeout` with an unknown `E` is reported as that.
+            let is_open = ty.members().iter().any(|ty| self.infer.open_kind(ty).is_some());
+            if is_open || ty.has_error() {
                 continue;
             }
             if let Some(problem) = self.infer.unsatisfied(&ty, &bound) {
@@ -589,7 +591,14 @@ impl<'a> BodyChecker<'a> {
         }
         let facts = self.infer.facts(&hint);
         if let Some((_, hinted, _)) = facts.named.iter().find(|(other, ..)| *other == id) {
-            self.infer.unify_all(&args, hinted);
+            for (arg, hinted) in args.iter().zip(hinted) {
+                // With `E | Timeout`, an expected `A | Timeout` does not say if `E` can be a `Timeout` too.
+                let arg = self.infer.resolve(arg);
+                let is_open = |ty: &Ty| matches!(ty, Ty::Union(types) if types.iter().any(|ty| matches!(ty, Ty::Meta(_))));
+                if !arg.any(&mut |ty| is_open(ty)) {
+                    self.infer.unify(&arg, hinted);
+                }
+            }
         }
     }
 
@@ -2696,7 +2705,9 @@ impl<'a> BodyChecker<'a> {
         types: &[Ty],
         span: &Span,
     ) -> Pattern {
+        let param = self.infer.generics.iter().position(|param| *param.name == *name);
         let head = match self.env.lookup(self.module, name) {
+            _ if param.is_some() => param.map(Head::Param),
             Some(Symbol::Type(id)) => Some(Head::Named(id)),
             Some(_) => None,
             None => Prim::from_name(name).map(Head::Prim),
@@ -2708,7 +2719,13 @@ impl<'a> BodyChecker<'a> {
             }
             index => index,
         };
+        let same = |index: usize| types.iter().filter(|ty| ty.head() == types[index].head()).count();
         let value = match (index, members) {
+            (Some(index), _) if same(index) > 1 => {
+                let message = format!("`{}` has several types `{}`, which a pattern cannot tell apart", self.show(ty), name);
+                self.error(message, span);
+                Pattern::Any
+            }
             (Some(index), Some([member])) => self.pattern(member, &types[index]),
             (Some(_), None) => Pattern::Any,
             (Some(_), Some(_)) => {
@@ -2773,6 +2790,11 @@ impl<'a> BodyChecker<'a> {
             return Pattern::Any;
         }
         if let Ty::Union(types) = self.infer.shallow(ty) {
+            if types.iter().any(|ty| matches!(ty, Ty::Meta(_))) {
+                self.error("the type of this value is not known here, add a type annotation", span);
+                members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                return Pattern::Any;
+            }
             let is_type = Prim::from_name(name).is_some() || name.starts_with(char::is_uppercase);
             if members.is_some() || is_type {
                 return self.type_pattern(name, members, ty, &types, span);
