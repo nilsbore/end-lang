@@ -28,8 +28,12 @@ def main() -> i32 =
             count = count + 1
             print("<" + line + ">")
     print(count)
-    print(readFile("/does/not/exist"))
-    print(writeFile("/does/not/exist", ""))
+    match readFile("/does/not/exist"):
+    | Err(NotFound(e)) => print(e.message)
+    | _ => print("?")
+    match writeFile("/does/not/exist", ""):
+    | Err(NotFound(e)) => print(e.path)
+    | _ => print("?")
     # Numbers
     print((i32(3.99), i64(-3.99), f64(7) / 2))
     print((u8(200), i8(-128)))

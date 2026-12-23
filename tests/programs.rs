@@ -347,6 +347,67 @@ fn files_are_closed_and_report_problems() {
 }
 
 #[test]
+fn files_have_types_for_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("bad"), b"ok\n\xff\n").unwrap();
+    let source = path("files.alg");
+    let program = r#"
+def kind(e: FileError) -> String = match e:
+    | NotFound(e) => "NotFound " + e.message
+    | NoPermission => "NoPermission"
+    | NotText(e) => "NotText " + e.message
+    | IoError(e) => "IoError " + e.message
+def show(r: Result[T, FileError]) -> () for T: type = match r:
+    | Ok(_) => print("ok")
+    | Err(e) => print(kind(e))
+def closed(path: String) -> Result[(), FileError] =
+    let file = File.open(path)?
+    for line in file: print(line)
+    file.close()?
+    Ok(())
+def written(path: String) -> Result[(), FileError] =
+    let file = File.create(path)?
+    file.write("text")
+    file.close()?
+    Ok(())
+def removed(path: String) -> Result[(), FileError] = Ok(removeFile(path)?)
+def main() -> Result[(), FileError] =
+    show(readFile("none"))
+    show(readFile("bad"))
+    show(readFile("."))
+    show(closed("none/x"))
+    show(closed("bad"))
+    show(written("none/x"))
+    show(written("new"))
+    show(removed("new"))
+    show(removed("new"))
+    if args().len() > 0: show(removed(args()[0]))
+    print(readFile("last")?)
+    Ok(())
+"#;
+    fs::write(&source, program).unwrap();
+    let mut command = compiler();
+    command.current_dir(directory.path()).args(["run", "files.alg", "--"]);
+    let has_proc = Path::new("/proc/version").exists();
+    if has_proc {
+        // Nobody can remove this.
+        command.arg("/proc/version");
+    }
+    let output = command.output().unwrap();
+    let invalid = "NotText bad: the file is not valid UTF-8";
+    let missing = "No such file or directory";
+    let expected = format!(
+        "NotFound none: {missing}\n{invalid}\nIoError .: Is a directory\nNotFound none/x: {missing}\nok\n{invalid}\n\
+         NotFound none/x: {missing}\nok\nok\nNotFound new: {missing}\n{}",
+        if has_proc { "NoPermission\n" } else { "" }
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), format!("error: last: {missing}\n"));
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
 fn files_can_be_shared_and_not_used_after_closing() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("files.alg");
@@ -360,8 +421,8 @@ def main() -> () =
         let tasks = collect(range(0, 4)).map(fn(i) => spawn(fn() =>
             for k in range(0, 100): file.write(\"abc\\n\")))
         for task in tasks: task.wait()
-        print(file.close())
-    | Err(reason) => print(reason)
+        print(file.close().isOk())
+    | Err(error) => print(error.message)
     for i in range(0, 2000): check(File.open(path))
     match File.open(path):
     | Ok(file) =>
@@ -369,20 +430,20 @@ def main() -> () =
         let other = File.open(path)
         print(\"before\")
         print(file.readLine())
-    | Err(reason) => print(reason)
+    | Err(error) => print(error.message)
     print(\"after\")
 "
         .to_string()
             + "
-def check(file: Result[File, String]) -> () = match file:
+def check(file: Result[File, FileError]) -> () = match file:
     | Ok(_) => ()
-    | Err(reason) => panic(reason)
+    | Err(error) => panic(error.message)
 ",
     )
     .unwrap();
     let data = directory.path().join("data.txt");
     let output = compiler().arg("run").arg(&source).arg("--").arg(&data).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "Ok(())\nbefore\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\nbefore\n");
     assert!(String::from_utf8_lossy(&output.stderr).contains("this file was closed already"));
     assert_eq!(fs::read_to_string(&data).unwrap(), "abc\n".repeat(400));
 }

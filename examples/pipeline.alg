@@ -16,7 +16,7 @@ def worker(files: Receiver[String], results: Sender[(String, Map[String, i32])])
     for path in files:
         match readFile(path):
         | Ok(text) => results.put((path, count_words(text)))
-        | Err(reason) => printError(path + ": " + reason)
+        | Err(error) => printError(error.message)
 
 def main() -> () =
     let (put_file, files) = channel()
@@ -33,5 +33,5 @@ def main() -> () =
     print(total.toString() + " words")
 
     # The simpler way, when there is nothing to do in between
-    let sizes = paths.parallelMap(fn(path) => readFile(path).toString().len())
+    let sizes = paths.parallelMap(fn(path) => readFile(path).or("").len())
     print(sizes.len())

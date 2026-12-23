@@ -429,7 +429,7 @@ Choices made on the way, all open to change:
 - [x] Private fields: `{path: String, private number: i64}`
 - [x] Errors, step 1: `?`, no ignored results, and `main` that returns a `Result`
 - [x] Errors, step 2: `A | B`, with `match`, also of only a part of it
-- [ ] Errors, step 3: types for the errors of the library instead of texts
+- [x] Errors, step 3: types for the errors of the library instead of texts
 - [ ] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
@@ -536,9 +536,19 @@ How `A | B` works, all open to change:
 - It could implement a trait that all of its types implement, at least for methods such as `toString`. It does not yet.
 - In step 4, `E | Timeout` has to become only `Timeout` if `E` is that. Tags that do not depend on the position help with it.
 
+How the errors of the library work, all open to change:
+
+- `NotFound`, `NoPermission`, `NotText` and `IoError` each have a `path` and a `message`. The path is in the message as well, so
+  that `?` in `main` prints something useful.
+- Signatures only list what can happen: `writeFile` does not fail with `NotText`, and `close` not with `NotFound`.
+- `FileError` is for all of them, so that functions that do several things with files have one name to write.
+- The runtime gives a number, from `errno`, and the library makes the types. So the runtime knows no types.
+
 How `?` works, all open to change:
 
 - It converts the error as an argument would be. There is no trait for conversions, as `From` in Rust. `mapErr` is for those.
+- Passing on a `Result` converts it as well, as an exception to the rule that type arguments do not. Otherwise, every function
+  that only calls `writeFile` would have to say `Ok(writeFile(path, text)?)` if it promises a `FileError`.
 - It does not turn an `Option` into a `Result` or back, since that would invent or lose an error.
 - Ignoring a `Result` is an error and not a warning, because the compiler has no warnings. An `Option` can be ignored, as in
   `v.mut.pop()`.

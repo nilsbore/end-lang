@@ -11,8 +11,8 @@ true
 <  x y  >
 <last>
 2
-Err(No such file or directory)
-Err(No such file or directory)
+/does/not/exist: No such file or directory
+/does/not/exist
 (3, -3, 3.5)
 (200, -128)
 (97, €, 0.1)

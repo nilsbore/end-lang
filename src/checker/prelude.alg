@@ -910,42 +910,72 @@ export def readLine() -> Option[String] =
     else: None
 def tryReadLine() -> (bool, String) = builtin
 
-# The text of a file, or why it cannot be read.
-export def readFile(path: String) -> Result[String, String] =
-    let (ok, text) = tryReadFile(path)
-    if ok: Ok(text)
-    else: Err(text)
-def tryReadFile(path: String) -> (bool, String) = builtin
+# What can go wrong with a file. The message starts with the path, so it can be shown as it is.
+
+# There is no such file, or the directory for a new one is missing.
+export def type NotFound = {path: String, message: String}
+
+export def type NoPermission = {path: String, message: String}
+
+# A file was read that is not valid UTF-8.
+export def type NotText = {path: String, message: String}
+
+# Everything else, such as a full disk.
+export def type IoError = {path: String, message: String}
+
+# All of them. Most functions only have some of these.
+export def type FileError = NotFound | NoPermission | NotText | IoError
+
+def type AccessError = NotFound | NoPermission | IoError
+
+# The numbers are those of `problem` in `runtime.c`. 0 means that it worked, and 3 is `NotText`.
+def fileError(problem: i32, path: String, reason: String) -> AccessError =
+    let message = path + ": " + reason
+    if problem == 1: NotFound(path = path, message = message)
+    elif problem == 2: NoPermission(path = path, message = message)
+    else: IoError(path = path, message = message)
+
+def notText(path: String, reason: String) -> NotText = {path = path, message = path + ": " + reason}
+
+def fileResult(problem: i32, path: String, reason: String) -> Result[(), AccessError] =
+    if problem == 0: Ok(())
+    else: Err(fileError(problem, path, reason))
+
+# The whole text of a file.
+export def readFile(path: String) -> Result[String, FileError] =
+    let (problem, text) = tryReadFile(path)
+    if problem == 0: Ok(text)
+    elif problem == 3: Err(notText(path, text))
+    else: Err(fileError(problem, path, text))
+def tryReadFile(path: String) -> (i32, String) = builtin
 
 # Replaces the file if there is one.
-export def writeFile(path: String, text: String) -> Result[(), String] =
-    let (ok, reason) = tryWriteFile(path, text)
-    if ok: Ok(())
-    else: Err(reason)
-def tryWriteFile(path: String, text: String) -> (bool, String) = builtin
+export def writeFile(path: String, text: String) -> Result[(), AccessError] =
+    let (problem, reason) = tryWriteFile(path, text)
+    fileResult(problem, path, reason)
+def tryWriteFile(path: String, text: String) -> (i32, String) = builtin
 
-export def removeFile(path: String) -> Result[(), String] =
-    let (ok, reason) = tryRemoveFile(path)
-    if ok: Ok(())
-    else: Err(reason)
-def tryRemoveFile(path: String) -> (bool, String) = builtin
+export def removeFile(path: String) -> Result[(), AccessError] =
+    let (problem, reason) = tryRemoveFile(path)
+    fileResult(problem, path, reason)
+def tryRemoveFile(path: String) -> (i32, String) = builtin
 
 # An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. All copies
 # mean the same file, and using it after `close` stops the program.
 export def type File = {path: String, private number: i64, private cleanup: Cleanup}
 
-# To read it, or why it cannot be opened.
-export def File.open(path: String) -> Result[File, String] = openFile(path, 0)
+# To read it.
+export def File.open(path: String) -> Result[File, AccessError] = openFile(path, 0)
 
 # To write it. Replaces the file if there is one.
-export def File.create(path: String) -> Result[File, String] = openFile(path, 1)
+export def File.create(path: String) -> Result[File, AccessError] = openFile(path, 1)
 
 # To write more at its end.
-export def File.append(path: String) -> Result[File, String] = openFile(path, 2)
+export def File.append(path: String) -> Result[File, AccessError] = openFile(path, 2)
 
-def openFile(path: String, mode: i32) -> Result[File, String] =
-    let (ok, number, reason) = tryOpen(path, mode)
-    if !ok: return Err(reason)
+def openFile(path: String, mode: i32) -> Result[File, AccessError] =
+    let (problem, number, reason) = tryOpen(path, mode)
+    if problem != 0: return Err(fileError(problem, path, reason))
     Ok({path = path, number = number, cleanup = onRelease(fn() => fileRelease(number))})
 
 # The next line without its line break, or `None` at the end. `for line in file` reads all of them. It
@@ -962,15 +992,16 @@ export def File.write(self: File, text: String) -> () = fileWrite(self.number, t
 
 # Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are
 # printed to the error output.
-export def File.close(self: File) -> Result[(), String] =
-    let (ok, reason) = fileClose(self.number)
-    if ok: Ok(())
-    else: Err(reason)
+export def File.close(self: File) -> Result[(), IoError | NotText] =
+    let (problem, reason) = fileClose(self.number)
+    if problem == 0: Ok(())
+    elif problem == 3: Err(notText(self.path, reason))
+    else: Err(IoError(path = self.path, message = self.path + ": " + reason))
 
-def tryOpen(path: String, mode: i32) -> (bool, i64, String) = builtin
+def tryOpen(path: String, mode: i32) -> (i32, i64, String) = builtin
 def fileLine(number: i64) -> (bool, String) = builtin
 def fileWrite(number: i64, text: String) -> () = builtin
-def fileClose(number: i64) -> (bool, String) = builtin
+def fileClose(number: i64) -> (i32, String) = builtin
 def fileRelease(number: i64) -> () = builtin
 
 # Calls a function when nobody has this any more, at the end of the block of the last variable with it.

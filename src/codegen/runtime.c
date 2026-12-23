@@ -540,8 +540,33 @@ void end_tryReadLine(MaybeString *result) {
     if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
 }
 
-static MaybeString failure(const char *reason) {
-    return (MaybeString){false, from_bytes(reason, strlen(reason))};
+// What the library turns into its types of errors.
+typedef enum { FINE = 0, NOT_FOUND = 1, NO_PERMISSION = 2, NOT_TEXT = 3, OTHER = 4 } Problem;
+
+static const char *const not_text = "the file is not valid UTF-8";
+
+typedef struct {
+    int32_t problem;
+    // The result, or the reason if there is a problem.
+    const String *text;
+} Outcome;
+
+static Problem problem_of(int error) {
+    switch (error) {
+        case ENOENT:
+        case ENOTDIR: return NOT_FOUND;
+        case EACCES:
+        case EPERM: return NO_PERMISSION;
+        default: return OTHER;
+    }
+}
+
+static Outcome failure(Problem problem, const char *reason) {
+    return (Outcome){problem, from_bytes(reason, strlen(reason))};
+}
+
+static Outcome system_failure(int error) {
+    return failure(problem_of(error), strerror(error));
 }
 
 static FILE *open_file(const String *path, const char *mode) {
@@ -557,36 +582,36 @@ static FILE *open_file(const String *path, const char *mode) {
     return file;
 }
 
-void end_tryReadFile(MaybeString *result, const String *path) {
+void end_tryReadFile(Outcome *result, const String *path) {
     FILE *file = open_file(path, "rb");
     if (!file) {
-        *result = failure(strerror(errno));
+        *result = system_failure(errno);
         return;
     }
     String *text = read_text(file, true);
     if (ferror(file)) {
-        *result = failure(strerror(errno));
+        *result = system_failure(errno);
         free(text);
     } else if (!is_utf8((unsigned char *)text->bytes, text->length)) {
-        *result = failure("the file is not valid UTF-8");
+        *result = failure(NOT_TEXT, not_text);
         free(text);
     } else {
-        *result = (MaybeString){true, text};
+        *result = (Outcome){FINE, text};
     }
     fclose(file);
 }
 
 // The text is the reason if it failed, and empty otherwise.
-void end_tryWriteFile(MaybeString *result, const String *path, const String *text) {
+void end_tryWriteFile(Outcome *result, const String *path, const String *text) {
     FILE *file = open_file(path, "wb");
     if (!file) {
-        *result = failure(strerror(errno));
+        *result = system_failure(errno);
         return;
     }
     bool ok = fwrite(text->bytes, 1, text->length, file) == (size_t)text->length;
     int error = errno;
     if (fclose(file)) ok = false, error = errno;
-    *result = ok ? (MaybeString){true, &no_text} : failure(strerror(error));
+    *result = ok ? (Outcome){FINE, &no_text} : system_failure(error);
 }
 
 void end_printErrorLine(const String *line) {
@@ -1018,7 +1043,7 @@ typedef struct {
 } OpenFile;
 
 typedef struct {
-    bool ok;
+    int32_t problem;
     int64_t id;
     const String *reason;
 } MaybeFile;
@@ -1065,8 +1090,8 @@ void end_tryOpen(MaybeFile *result, const String *path, int32_t mode) {
         }
     }
     if (!file) {
-        const char *reason = strerror(errno);
-        *result = (MaybeFile){false, 0, from_bytes(reason, strlen(reason))};
+        Outcome failed = system_failure(errno);
+        *result = (MaybeFile){failed.problem, 0, failed.text};
         return;
     }
     pthread_mutex_lock(&files_lock);
@@ -1074,7 +1099,7 @@ void end_tryOpen(MaybeFile *result, const String *path, int32_t mode) {
     entry->file = file;
     entry->id += FILES_PER_USE;
     entry->name = c_string(path);
-    *result = (MaybeFile){true, entry->id, &no_text};
+    *result = (MaybeFile){FINE, entry->id, &no_text};
     pthread_mutex_unlock(&entry->lock);
     pthread_mutex_unlock(&files_lock);
 }
@@ -1109,7 +1134,7 @@ void end_fileLine(MaybeString *result, int64_t id) {
     errno = 0;
     String *line = entry->problem ? NULL : read_text(entry->file, false);
     if (ferror(entry->file)) note_problem(entry, strerror(errno));
-    if (line && !is_utf8((unsigned char *)line->bytes, line->length)) note_problem(entry, "the file is not valid UTF-8");
+    if (line && !is_utf8((unsigned char *)line->bytes, line->length)) note_problem(entry, not_text);
     if (line && entry->problem) {
         free(line);
     } else if (line) {
@@ -1139,12 +1164,14 @@ static char *close_entry(OpenFile *entry) {
 }
 
 // The text is the reason if anything went wrong since the file was opened.
-void end_fileClose(MaybeString *result, int64_t id) {
+void end_fileClose(Outcome *result, int64_t id) {
     OpenFile *entry = need_file(id);
     char *problem = close_entry(entry);
     free(entry->name);
     pthread_mutex_unlock(&entry->lock);
-    *result = problem ? failure(problem) : (MaybeString){true, &no_text};
+    // Apart from this, the reasons are those of the system.
+    Problem kind = problem && !strcmp(problem, not_text) ? NOT_TEXT : OTHER;
+    *result = problem ? failure(kind, problem) : (Outcome){FINE, &no_text};
     free(problem);
 }
 
@@ -1173,9 +1200,9 @@ static void save_files(void) {
     pthread_mutex_unlock(&files_lock);
 }
 
-void end_tryRemoveFile(MaybeString *result, const String *path) {
+void end_tryRemoveFile(Outcome *result, const String *path) {
     char *name = c_string(path);
     bool ok = name && !unlink(name);
-    *result = ok ? (MaybeString){true, &no_text} : failure(name ? strerror(errno) : "the path contains a zero");
+    *result = ok ? (Outcome){FINE, &no_text} : system_failure(name ? errno : EINVAL);
     free(name);
 }

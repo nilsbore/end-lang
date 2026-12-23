@@ -786,6 +786,13 @@ def id(x: T) -> Result[T, String] for T: type = Ok(x.give)
     rejects("def f() -> i32 = text()?", "`?` returns the error, but this function gives `i32`");
     rejects("def f(x: i32) -> Result[i32, String] = Ok(x?)", "`?` is for an `Option` or a `Result`, not for `i32`");
     rejects("def x: i32 = text()?", "`?` returns from a function, and this is a constant");
+    // Without it, a `Result` converts in the same way, but not if it is inside of another type.
+    accepts("def f() -> Result[i32, {message: String}] = a()");
+    accepts("def f() -> Result[i32, B | A] = a()\ndef g(r: Result[i32, A | B | i32]) -> () = ()\ndef h() -> () = g(a())");
+    rejects("def f() -> Result[i32, B] = a()", "expected `Result[i32, B]`, found `Result[i32, A]`");
+    rejects("def f() -> Vec[Result[i32, A]] = []\ndef g() -> Vec[Result[i32, A | B]] = f()", "expected `Vec[Result[i32, A | B]]`");
+    let borrowed = "def f(r: Result[Vec[i32], A]) -> Result[Vec[i32], A | B] = r";
+    rejects(borrowed, "`r` is only borrowed here");
     // It returns from the function without a name that it is in.
     accepts("def f(v: Vec[i32]) -> Vec[Result[i32, String]] = v.map(fn(x) => Ok(text()? + x))");
     rejects("def f(v: Vec[i32]) -> Result[Vec[i32], String] = Ok(v.map(fn(x) -> i32 => text()? + x))", "gives `i32`");

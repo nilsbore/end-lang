@@ -26,8 +26,8 @@ def add_input(counts: mut Map[String, i32]) -> () =
 def add_file(counts: mut Map[String, i32], path: String) -> () = match readFile(path):
     | Ok(text) =>
         for line in text.split("\n"): add_line(counts.mut, line)
-    | Err(reason) =>
-        printError(path + ": " + reason)
+    | Err(error) =>
+        printError(error.message)
         exit(1)
 
 def main() -> () =

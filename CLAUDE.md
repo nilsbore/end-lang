@@ -105,6 +105,7 @@ def main() -> Result[(), {message: String}] =
 - `x?` is the value of a `Result` or `Option`. Without one, the function returns the error or `None`. In a function without
   a name, it returns from that one
 - The error becomes the type that the function fails with. Above, both have the field that it asks for
+- A `Result` that is passed on converts in the same way, as in `def save() -> Result[(), FileError] = writeFile(path, text)`
 - `r.mapErr(fn(e) => ...)?` changes the error, `option.okOr(error)?` adds one, and `r.ok()?` leaves it out
 - A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
 - If `main` returns an error, the program prints it to the error output and ends with code 1. It needs `ToString`, or a
@@ -247,6 +248,9 @@ def main() -> () =
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
+- `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
+  valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
+  a `message` that starts with it
 - `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file` reads, `file.write(text)` writes,
   and `file.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
@@ -379,7 +383,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
-- `errors.alg` - Different types of errors, `?` and `A | B`
+- `errors.alg` - Different types of errors, also of the library, `?` and `A | B`
 - `log_lines.alg` - Reads and writes files line by line
 - `pipeline.alg` - Counts words of files on several threads, with channels
 - `matrix.alg` - Matrices with sizes that are checked
@@ -435,6 +439,8 @@ Rules that are easy to miss:
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
+- Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
+  of the value, and does not work inside other types
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

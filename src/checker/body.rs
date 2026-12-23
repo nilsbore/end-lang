@@ -413,6 +413,9 @@ impl<'a> BodyChecker<'a> {
     /// Require a value to fit a type, converting it if needed.
     fn fit(&mut self, value: Expr, expected: &Ty) -> Expr {
         if !self.infer.coerce(&value.ty, expected) {
+            if let Some(value) = self.fit_result(&value, expected) {
+                return value;
+            }
             if !value.ty.has_error() && !expected.has_error() {
                 if value.ty.is_changing() && !expected.is_changing() {
                     self.only_called(&value);
@@ -2321,43 +2324,95 @@ impl<'a> BodyChecker<'a> {
             return self.failed(message, span);
         }
 
-        let ty = Ty::Named(id, args.clone());
-        let value = self.fit(value, &ty);
-        let variants = self.env.variants(id).unwrap_or_default();
-        let index = |name: &str| variants.iter().position(|variant| variant.name == name).unwrap_or_default();
-        let (good, bad) = if is_result { (index("Ok"), index("Err")) } else { (index("Some"), index("None")) };
+        self.take_apart(value, id, &args, args[0].clone(), &mut |checker, value| match value {
+            Ok(value) => value,
+            Err(error) => {
+                let (name, values) = match error {
+                    Some(error) => ("Err", vec![checker.fit(error, &target[1])]),
+                    None => ("None", Vec::new()),
+                };
+                let failure = checker.variant(id, name, values, &target, span);
+                let failure = checker.name_literal(failure, Some(&returned));
+                let failure = checker.fit(failure, &returned);
+                Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() }
+            }
+        })
+    }
+
+    fn variant(&self, id: TypeId, name: &str, values: Vec<Expr>, args: &[Ty], span: &Span) -> Expr {
+        let mut variants = self.env.variants(id).unwrap_or_default().iter();
+        let index = variants.position(|variant| variant.name == name).expect("a variant of the library");
+        Expr { kind: ExprKind::Variant(index, values), ty: Ty::Named(id, args.to_vec()), span: span.clone() }
+    }
+
+    /// A `match` over an `Option` or `Result`, which owns what is in it. The arms get the value, or the
+    /// error if there is one.
+    fn take_apart(
+        &mut self,
+        value: Expr,
+        id: TypeId,
+        args: &[Ty],
+        ty: Ty,
+        arm: &mut dyn FnMut(&mut Self, Result<Expr, Option<Expr>>) -> Expr,
+    ) -> Expr {
+        let span = value.span.clone();
+        let matched = Ty::Named(id, args.to_vec());
+        let value = self.fit(value, &matched);
         self.scoped(|checker| {
             let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
             let give = |id: LocalId, ty: &Ty| {
                 let kind = ExprKind::Access(ast::AccessOp::Give, Box::new(local(id, ty)));
                 Expr { kind, ty: ty.clone(), span: span.clone() }
             };
-            let tried = checker.declare(String::new(), ty.clone());
+            let tried = checker.declare(String::new(), matched.clone());
             let kind = ast::PermissionKind::Given;
             checker.frame.locals[tried].permission = Some(Permission { kind, origins: Vec::new() });
             let found = checker.declare(String::new(), args[0].clone());
-            let mut errors = Vec::new();
-            let mut given_on = Vec::new();
-            if is_result {
-                let error = checker.declare(String::new(), args[1].clone());
-                errors.push(Pattern::Bind(error));
-                given_on.push(checker.fit(give(error, &args[1]), &target[1]));
-            }
-            let kind = ExprKind::Variant(bad, given_on);
-            let failure = Expr { kind, ty: Ty::Named(id, target.clone()), span: span.clone() };
-            let failure = checker.name_literal(failure, Some(&returned));
-            let failure = checker.fit(failure, &returned);
-            let leave = Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() };
-            let pattern = |index: usize, values: Vec<Pattern>| Pattern::Variant { of: Cases::Enum(id), index, values };
+            let error = args.get(1).map(|ty| (checker.declare(String::new(), ty.clone()), ty));
+            let good = arm(checker, Ok(give(found, &args[0])));
+            let bad = arm(checker, Err(error.map(|(id, ty)| give(id, ty))));
+
+            let variants = checker.env.variants(id).unwrap_or_default();
+            let pattern = |names: [&str; 2], values: Vec<Pattern>| {
+                let index = variants.iter().position(|variant| names.contains(&variant.name.as_str()));
+                Pattern::Variant { of: Cases::Enum(id), index: index.expect("a variant of the library"), values }
+            };
             let arms = vec![
-                (pattern(good, vec![Pattern::Bind(found)]), give(found, &args[0])),
-                (pattern(bad, errors), leave),
+                (pattern(["Ok", "Some"], vec![Pattern::Bind(found)]), good),
+                (pattern(["Err", "None"], error.iter().map(|(id, _)| Pattern::Bind(*id)).collect()), bad),
             ];
-            let match_ = ExprKind::Match(Box::new(local(tried, &ty)), arms);
-            let match_ = Expr { kind: match_, ty: args[0].clone(), span: span.clone() };
-            let start = unit_expr(ExprKind::Let(tried, Box::new(value)), span);
-            Expr { kind: ExprKind::Block(vec![start, match_]), ty: args[0].clone(), span: span.clone() }
+            let match_ = ExprKind::Match(Box::new(local(tried, &matched)), arms);
+            let match_ = Expr { kind: match_, ty: ty.clone(), span: span.clone() };
+            let start = unit_expr(ExprKind::Let(tried, Box::new(value)), &span);
+            Expr { kind: ExprKind::Block(vec![start, match_]), ty, span: span.clone() }
         })
+    }
+
+    /// Type arguments do not convert, but a `Result` is so often passed on that it does, if its value
+    /// and its error would.
+    fn fit_result(&mut self, value: &Expr, expected: &Ty) -> Option<Expr> {
+        let result = self.env.prelude_type("Result")?;
+        let (Ty::Named(id, args), Ty::Named(other, target)) =
+            (self.infer.shallow(&value.ty), self.infer.shallow(expected))
+        else {
+            return None;
+        };
+        let is_changed = matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if id != result || other != result || is_changed {
+            return None;
+        }
+        if !self.infer.attempt(|infer| args.iter().zip(&target).all(|(from, to)| infer.coerce(from, to))) {
+            return None;
+        }
+        let span = value.span.clone();
+        Some(self.take_apart(value.clone(), id, &args, expected.clone(), &mut |checker, value| {
+            let (name, value, ty) = match value {
+                Ok(value) => ("Ok", value, &target[0]),
+                Err(error) => ("Err", error.expect("a `Result` has errors"), &target[1]),
+            };
+            let value = checker.fit(value, ty);
+            checker.variant(id, name, vec![value], &target, &span)
+        }))
     }
 
     /// A value with the enum or tuple type that patterns can take apart. For

@@ -2,17 +2,17 @@
 #
 #     alg-lang run examples/log_lines.alg -- word from.txt to.txt
 
-def copy_lines(word: String, source: String, target: String) -> Result[i32, String] =
+def copy_lines(word: String, source: String, target: String) -> Result[i32, FileError] =
     # Both files are closed at the end of this function, whichever way it ends
-    let input = File.open(source).mapErr(fn(reason) => source + ": " + reason)?
-    let output = File.create(target).mapErr(fn(reason) => target + ": " + reason)?
+    let input = File.open(source)?
+    let output = File.create(target)?
     let count = 0
     for line in input:
         if line.contains(word):
             output.write(line + "\n")
             count = count + 1
     # Only needed to find out if everything was written
-    output.close().mapErr(fn(reason) => target + ": " + reason)?
+    output.close()?
     Ok(count)
 
 def main() -> i32 =
@@ -24,6 +24,6 @@ def main() -> i32 =
     | Ok(count) =>
         print(count.toString() + " lines")
         0
-    | Err(reason) =>
-        printError(reason)
+    | Err(error) =>
+        printError(error.message)
         1
