@@ -69,22 +69,23 @@ My reading of the examples and notes:
 
 ## 3. Decisions needed
 
-The sources contradict each other or are silent here. I recommend the first option in each.
+The sources contradict each other or are silent here. D1 is decided; D2-D6 are open, each with a
+recommendation.
 
-**D1. Does a type name in a signature mean the name, or just its structure?**
-The rule in section 2 says `FullEntity` is *not* a `NamedEntity`: it lacks the tag.
-`syntax_complete.alg` says it is ("Chain of structural subtyping"), and also passes `Point3D[f64]`
-as `Point[f64]`. The current checker rejects both.
+**D1. Does a type name in a signature mean the name, or just its structure? Decided: the name.**
+(Author's decision, 2026-12-23.) Asking for `NamedEntity` requires the `NamedEntity` tag, so a
+`FullEntity` is rejected even though it has all the fields. A function that only cares about
+structure says so, and any type with those fields is accepted:
 
-- *(a) Recommended: strict subtyping plus an implicit conversion.* When a value is passed, returned
-  or bound, a struct whose fields cover the target converts to it. The result *is* a `NamedEntity`
-  and uses `NamedEntity`'s methods. All examples work, method lookup stays unambiguous, and it
-  matches code generation (section 5). It does not apply inside generics: `Vec[FullEntity]` is not
-  a `Vec[NamedEntity]`.
-- *(b) Names are strict.* Simplest. Those functions must ask for `{name: String}`; the examples change.
-- *(c) Fully structural subtyping.* `FullEntity` would then inherit every trait of every type it
-  happens to cover, with ambiguous implementations. This contradicts "explicit implementation
-  required" in `lang-design-summary.md`.
+```python
+def processNamed(entity: {name: String}) -> String = entity.name   # accepts FullEntity
+def processNamed(entity: NamedEntity) -> String = entity.name      # rejects FullEntity
+```
+
+An object literal still constructs a named type when one is expected (`let p: Person = {...}`).
+`syntax_complete.alg` assumes the opposite in two places, which must change to structural
+parameters: `distance2D` (called with a `Point3D[f64]`), and `processNamed` /
+`processTimestamped` (called with a `FullEntity`).
 
 **D2. Do traits propagate through structure automatically?** The design summary says implementing
 `Add` for `i32` "automatically implements Add for all structural types containing i32 fields".
@@ -103,7 +104,8 @@ a separate builder for mutation. Then `def getName(p: ...) -> String = p.name` w
 and tail expressions, since the local dies there anyway. Moves elsewhere stay explicit.
 
 **D6. Is `def type Point2D = Point[f64]` an alias or a new type?** **Recommend a new type**, like every
-other `def type`. `Point2D` is then a `Point[f64]`; the reverse uses D1's conversion.
+other `def type`. `Point2D` is then a `Point[f64]`, but with strict names a `Point[f64]` is not a
+`Point2D`. If you want the two interchangeable, choose alias.
 
 Example code that is wrong under any choice: `"age=" + p.age` adds a `String` and an `i32` (use
 `.toString()`, or add interpolation); `times(a: T, b: T) for T: type = a * b` needs a `Multiply`
@@ -140,7 +142,7 @@ it returns `Result` with a reason. `T: Trait` is a lookup in an implementation t
   parameter. More than one match at a level is an error.
 - `error` is a separate type that only suppresses follow-on errors. `Unknown` goes away.
 
-Output is a **typed tree** with every name, method, conversion and type argument resolved. Today the
+Output is a **typed tree** with every name, method, structural narrowing and type argument resolved. Today the
 checker returns `()`, so there is nothing for a backend to consume.
 
 **Front end.** Floats, `return`, parentheses, logical and unary operators, postfix chains, place
@@ -194,8 +196,10 @@ anyway) and treat the permission as part of the type, ownership is always known 
 mutability, cycles cannot be built, so counting does not leak. This part is my own reasoning, not
 taken from Dada, so milestone 4 tests it under a leak checker before more is built on it.
 
-**Structural types fit this well.** Converting `FullEntity` to `{name: String}` (D1) copies a subset
-of fields, which is what a shallow-copy `ref` does already. The exception is `mut`, which must point at
+**Structural types fit this well.** Passing a `FullEntity` as `{name: String}` copies a subset of
+fields, which is what a shallow-copy `ref` does already. Because that changes the layout, it applies
+to a value being passed, returned or bound, not inside a generic: `Vec[FullEntity]` is not a
+`Vec[{name: String}]`. The exception is `mut`, which must point at
 the original: a structural `mut` parameter is compiled as a generic, specialized per caller type.
 
 **Defaults, chosen so ordinary code needs no annotations:**
@@ -264,7 +268,7 @@ deleted once the module example passes on the new one.
 - [ ] Turn the section 1 probes into `tests/pass` and `tests/fail`, with expected errors for `fail`
 - [ ] Non-zero exit on single-file errors; do not check a program that failed to parse; debug traces behind a flag
 - [ ] Delete the three uncompiled files; correct the status claims in `CLAUDE.md`
-- [ ] Settle D1-D6; fix the example files accordingly
+- [ ] Settle D2-D6; fix the example files accordingly
 
 *Done when:* the suite reports today's real failures.
 
@@ -279,7 +283,7 @@ deleted once the module example passes on the new one.
 - [ ] Name resolution to ids, across modules, with full import-cycle detection
 - [ ] Normalized types, meet, subtyping, with direct unit tests
 - [ ] Declarations: kinds, implementation table, orphan rule, trait completeness, duplicates
-- [ ] Expressions and statements in both modes, conversions (D1), metavariables
+- [ ] Expressions and statements in both modes, structural narrowing, metavariables
 - [ ] Method resolution, bounded generics, operators through traits
 - [ ] Pattern typing and exhaustiveness
 - [ ] Typed tree output; errors with spans; delete the old checker
@@ -322,7 +326,7 @@ the ownership work can then be checked by running programs instead of only by re
 ## 8. Main risks
 
 - **Borrowing plus structural types is unexplored.** Dada has no structural subtyping. The rule that
-  conversions copy, and never happen behind `mut` or inside a generic, is what keeps them apart.
+  narrowing to fewer fields copies, and never happens behind `mut` or inside a generic, is what keeps them apart.
 - **Soundness of the borrow rules.** Dada's own model is unfinished, hence the conservative subset.
 - **`ref` as a shallow copy** is costly for large structs. The compiler can pass a pointer when the
   callee does not store the value; measure before optimizing.
