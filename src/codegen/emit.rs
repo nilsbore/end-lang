@@ -19,6 +19,10 @@ use std::rc::Rc;
 /// Before the contents of a box comes the number of its owners.
 const BOX_HEADER: u64 = 8;
 
+/// In a `Vec`, counting from its start: the number of elements, and the elements.
+const VEC_LENGTH: u64 = 8;
+const VEC_ELEMENTS: u64 = 24;
+
 /// What a place is needed for.
 #[derive(Copy, Clone, PartialEq)]
 enum Access {
@@ -424,6 +428,33 @@ impl<'a> ModuleWriter<'a> {
         self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
     }
 
+    /// Retains or releases all elements of a `Vec`. Gets a pointer to what follows the count.
+    fn counting_elements(&mut self, symbol: &str, element: &Ty, count: Count) -> Result<(), String> {
+        let layout = self.layouts.of(element)?;
+        let mut code = "  ret void\n".to_string();
+        if layout.counted {
+            let function = self.reference(match count {
+                Count::Retain => Instance::Retain(element.clone()),
+                Count::Release => Instance::Release(element.clone()),
+            })?;
+            code = format!(
+                "  %length = load i64, ptr %p0, align 8\n  \
+                 %elements = getelementptr inbounds i8, ptr %p0, i64 {}\n  br label %start\nstart:\n  \
+                 %index = phi i64 [ 0, %entry ], [ %next, %again ]\n  \
+                 %more = icmp ult i64 %index, %length\n  br i1 %more, label %again, label %done\nagain:\n  \
+                 %offset = mul i64 %index, {}\n  \
+                 %element = getelementptr inbounds i8, ptr %elements, i64 %offset\n  \
+                 call void {}(ptr %element)\n  %next = add i64 %index, 1\n  br label %start\ndone:\n  ret void\n",
+                VEC_ELEMENTS - BOX_HEADER,
+                layout.size,
+                function
+            );
+        }
+        let name = quote(symbol);
+        let _ = write!(self.text, "\ndefine linkonce_odr void {}(ptr %p0) nounwind {{\nentry:\n{}}}\n", name, code);
+        Ok(())
+    }
+
     fn define(
         &mut self,
         linkage: &str,
@@ -451,6 +482,9 @@ impl<'a> ModuleWriter<'a> {
     /// Retains or releases all parts of a value.
     fn counting_function(&mut self, symbol: &str, ty: &Ty, count: Count, contents: bool) -> Result<(), String> {
         let layout = if contents { self.layouts.contents(ty)? } else { self.layouts.of(ty)? };
+        if let (Kind::Vec(element), true) = (&layout.kind, contents) {
+            return self.counting_elements(symbol, element, count);
+        }
         let empty = Function { locals: Vec::new(), params: 0, blocks: Vec::new(), builtin: true };
         let module = self.module;
         let mut writer = FunctionWriter::new(self, module, &empty, &[]);
@@ -523,7 +557,12 @@ impl<'a> ModuleWriter<'a> {
             true => format!("  call void {}()\n  ret i32 0\n", name),
             false => format!("  %code = call i32 {}()\n  ret i32 %code\n", name),
         };
-        let _ = write!(self.text, "\ndefine i32 @main() {{\n{}}}\n", code);
+        self.runtime("void @end_start(i32, ptr)");
+        let _ = write!(
+            self.text,
+            "\ndefine i32 @main(i32 %count, ptr %values) {{\n  call void @end_start(i32 %count, ptr %values)\n{}}}\n",
+            code
+        );
     }
 }
 
@@ -733,6 +772,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             if access == Access::Change {
                 self.own_box(&address, &ty)?;
             }
+            if let Step::Element(index, span) = step {
+                (address, ty) = self.element(&address, &ty, index, access, span)?;
+                continue;
+            }
             let (inside, layout) = self.inside(&address, &ty)?;
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
@@ -746,6 +789,73 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             ty = next;
         }
         Ok((address, ty))
+    }
+
+    fn element(
+        &mut self,
+        address: &str,
+        ty: &Ty,
+        index: &Operand,
+        access: Access,
+        span: &Span,
+    ) -> Result<(String, Ty), String> {
+        let layout = self.layout(ty)?;
+        let Kind::Vec(element) = &layout.kind else { unreachable!("{:?} is not a `Vec`", ty) };
+        let size = self.layout(element)?.size;
+        if access == Access::Change {
+            self.own_vec(address, element)?;
+        }
+        let Ty::Prim(Prim::Int(bits, signed)) = self.operand_type(index)? else {
+            unreachable!("{:?} is not an index", index)
+        };
+        let index = self.scalar(index)?;
+        let index = match (bits, signed) {
+            (64, _) => index,
+            (_, true) => self.value(format!("sext i{} {} to i64", bits, index)),
+            (_, false) => self.value(format!("zext i{} {} to i64", bits, index)),
+        };
+        let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
+        let length = self.length(&pointer);
+        // Negative ones are very large without a sign.
+        let outside = self.value(format!("icmp uge i64 {}, {}", index, length));
+        let position = self.position(span);
+        self.module.runtime("void @end_bad_index(ptr, i64, i64) cold noreturn");
+        self.stop_if(&outside, &format!("call void @end_bad_index(ptr {}, i64 {}, i64 {})", position, index, length));
+        let elements = self.offset(&pointer, VEC_ELEMENTS);
+        let offset = self.value(format!("mul i64 {}, {}", index, size));
+        let address = self.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", elements, offset));
+        Ok((address, element.clone()))
+    }
+
+    /// The number of elements of a `Vec`, given a pointer to its start.
+    fn length(&mut self, pointer: &str) -> String {
+        let length = self.offset(pointer, VEC_LENGTH);
+        self.value(format!("load i64, ptr {}, align 8", length))
+    }
+
+    /// The function that adds an owner to an element, for the runtime.
+    fn retain_function(&mut self, element: &Ty) -> Result<String, String> {
+        match self.layout(element)?.counted {
+            true => self.reference(Instance::Retain(element.clone())),
+            false => Ok("null".to_string()),
+        }
+    }
+
+    /// Before changing a `Vec`, make sure that nobody else sees it.
+    fn own_vec(&mut self, address: &str, element: &Ty) -> Result<(), String> {
+        let size = self.layout(element)?.size;
+        let retain = self.retain_function(element)?;
+        let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
+        let count = self.value(format!("load i64, ptr {}, align 8", pointer));
+        let single = self.value(format!("icmp eq i64 {}, 1", count));
+        let label = self.fresh()[1..].to_string();
+        self.line(format!("br i1 {}, label %{}.owned, label %{1}.copy", single, label));
+        let _ = writeln!(self.body, "{}.copy:", label);
+        self.module.runtime("void @end_vec_own(ptr, i64, ptr)");
+        self.line(format!("call void @end_vec_own(ptr {}, i64 {}, ptr {})", address, size, retain));
+        self.line(format!("br label %{}.owned", label));
+        let _ = writeln!(self.body, "{}.owned:", label);
+        Ok(())
     }
 
     /// Where the parts of a value are, which can be in a box.
@@ -816,7 +926,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.free, label %{1}.next", last, label));
         let _ = writeln!(self.body, "{}.free:", label);
-        if let Kind::Boxed = layout.kind {
+        if let Kind::Boxed | Kind::Vec(_) = layout.kind {
             let release = self.reference(Instance::ReleaseContents(ty.clone()))?;
             self.module.runtime("void @end_free_box(ptr, ptr)");
             self.line(format!("call void @end_free_box(ptr {}, ptr {})", object, release));
@@ -1014,6 +1124,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         // These say where the target points, instead of changing what it points at.
         let pointer = match value {
             Value::Address(place) => Some(self.place(place, Access::Change)?.0),
+            Value::Call(Callee::Func(id, _), args) if self.is_panic(*id) => {
+                let [Argument::Value(message)] = &args[..] else { unreachable!("{:?}", args) };
+                let message = self.scalar(message)?;
+                let position = self.position(span);
+                self.module.runtime("void @end_stop(ptr, ptr) cold noreturn");
+                self.line(format!("call void @end_stop(ptr {}, ptr {})", position, message));
+                return Ok(());
+            }
             Value::Call(callee, args) => {
                 let (name, signature) = self.callee(callee)?;
                 if !signature.gives_mut {
@@ -1053,6 +1171,31 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             Value::Use(operand) => self.store_operand(operand, &address, &ty)?,
             Value::Tuple(_) | Value::Record(_) | Value::Variant(..) => {
                 self.build(value, &address, &layout)?;
+            }
+            Value::List(items) => {
+                let Kind::Vec(element) = &layout.kind else { unreachable!("{:?}", ty) };
+                let size = self.layout(element)?.size;
+                self.module.runtime("ptr @end_vec_new(i64, i64)");
+                let new = self.value(format!("call ptr @end_vec_new(i64 {}, i64 {})", items.len(), size));
+                for (index, item) in items.iter().enumerate() {
+                    let place = self.offset(&new, VEC_ELEMENTS + index as u64 * size);
+                    self.store_operand(item, &place, element)?;
+                }
+                self.store(&new, &address, &layout);
+            }
+            Value::Length(operand) => {
+                let pointer = self.scalar(operand)?;
+                let length = self.length(&pointer);
+                let length = self.value(format!("trunc i64 {} to i32", length));
+                self.store(&length, &address, &layout);
+            }
+            Value::Convert(operand) => {
+                let (Ty::Prim(from), Ty::Prim(to)) = (self.operand_type(operand)?, &ty) else {
+                    unreachable!("{:?} to {:?}", operand, ty)
+                };
+                let value = self.scalar(operand)?;
+                let value = self.number(&value, from, *to, span);
+                self.store(&value, &address, &layout);
             }
             Value::Not(operand) => {
                 let value = self.scalar(operand)?;
@@ -1250,18 +1393,99 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     // Operators
 
+    /// Where in the source code something is, for messages.
+    fn position(&mut self, span: &Span) -> String {
+        let position = self.module.program.files[self.home].position(span.start);
+        self.module.message(&position)
+    }
+
+    /// A call that says where it stopped says it better than the function that stops.
+    fn is_panic(&self, id: FuncId) -> bool {
+        self.module.program.env.is_prelude_func(id, "panic")
+    }
+
     /// Stop the program with a message if the condition holds.
     fn panic_if(&mut self, condition: &str, message: &str, span: &Span) {
         let position = self.module.program.files[self.home].position(span.start);
         let message = self.module.message(&format!("{}: {}", position, message));
         self.module.runtime("void @end_panic(ptr) cold noreturn");
+        self.stop_if(condition, &format!("call void @end_panic(ptr {})", message));
+    }
+
+    /// Make a call that never returns if the condition holds.
+    fn stop_if(&mut self, condition: &str, call: &str) {
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.panic, label %{1}.next", condition, label));
-        let _ = write!(
-            self.body,
-            "{0}.panic:\n  call void @end_panic(ptr {1})\n  unreachable\n{0}.next:\n",
-            label, message
-        );
+        let _ = write!(self.body, "{0}.panic:\n  {1}\n  unreachable\n{0}.next:\n", label, call);
+    }
+
+    /// Convert between numbers. Stops the program if the result does not fit.
+    fn number(&mut self, value: &str, from: Prim, to: Prim, span: &Span) -> String {
+        let llvm = |prim: Prim| match prim {
+            Prim::Int(bits, _) => format!("i{}", bits),
+            Prim::Float(32) => "float".to_string(),
+            Prim::Float(_) => "double".to_string(),
+            _ => "i32".to_string(),
+        };
+        let (source, target) = (llvm(from), llvm(to));
+        // Characters are numbers without a sign.
+        let is_signed = |prim: Prim| matches!(prim, Prim::Int(_, true));
+        let bits = |prim: Prim| if let Prim::Int(bits, _) = prim { bits } else { 32 };
+        match (from, to) {
+            _ if from == to => value.to_string(),
+            (Prim::Float(a), Prim::Float(b)) => {
+                let op = if a < b { "fpext" } else { "fptrunc" };
+                self.value(format!("{} {} {} to {}", op, source, value, target))
+            }
+            (_, Prim::Float(_)) => {
+                let op = if is_signed(from) { "sitofp" } else { "uitofp" };
+                self.value(format!("{} {} {} to {}", op, source, value, target))
+            }
+            (Prim::Float(_), _) => {
+                self.module.runtime("double @llvm.trunc.f64(double)");
+                let wide = match from {
+                    Prim::Float(32) => self.value(format!("fpext float {} to double", value)),
+                    _ => value.to_string(),
+                };
+                let whole = self.value(format!("call double @llvm.trunc.f64(double {})", wide));
+                // Powers of two, which a `double` has exactly. Nothing compares with not a number.
+                let limit = 2f64.powi(bits(to) as i32 - is_signed(to) as i32);
+                let lowest = if is_signed(to) { -limit } else { 0.0 };
+                let above = self.value(format!("fcmp oge double {}, 0x{:016X}", whole, lowest.to_bits()));
+                let below = self.value(format!("fcmp olt double {}, 0x{:016X}", whole, limit.to_bits()));
+                let fits = self.value(format!("and i1 {}, {}", above, below));
+                self.must_fit(&fits, to, span);
+                let op = if is_signed(to) { "fptosi" } else { "fptoui" };
+                self.value(format!("{} double {} to {}", op, whole, target))
+            }
+            _ => {
+                let extend = if is_signed(from) { "sext" } else { "zext" };
+                let wide = self.value(format!("{} {} {} to i128", extend, source, value));
+                let (lowest, highest) = match to {
+                    Prim::Char => (0, char::MAX as i128),
+                    _ if is_signed(to) => (-(1i128 << (bits(to) - 1)), (1i128 << (bits(to) - 1)) - 1),
+                    _ => (0, (1i128 << bits(to)) - 1),
+                };
+                let above = self.value(format!("icmp sge i128 {}, {}", wide, lowest));
+                let below = self.value(format!("icmp sle i128 {}, {}", wide, highest));
+                let mut fits = self.value(format!("and i1 {}, {}", above, below));
+                if to == Prim::Char {
+                    // These numbers are not characters.
+                    let low = self.value(format!("icmp slt i128 {}, {}", wide, 0xD800));
+                    let high = self.value(format!("icmp sgt i128 {}, {}", wide, 0xDFFF));
+                    let real = self.value(format!("or i1 {}, {}", low, high));
+                    fits = self.value(format!("and i1 {}, {}", fits, real));
+                }
+                self.must_fit(&fits, to, span);
+                self.value(format!("trunc i128 {} to {}", wide, target))
+            }
+        }
+    }
+
+    fn must_fit(&mut self, fits: &str, to: Prim, span: &Span) {
+        let outside = self.value(format!("xor i1 {}, true", fits));
+        let to = self.module.program.env.show(&Ty::Prim(to));
+        self.panic_if(&outside, &format!("the value does not fit in `{}`", to), span);
     }
 
     /// Integer arithmetic that stops the program when the result does not fit.
@@ -1350,40 +1574,114 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     /// Functions of the prelude without a body of their own.
     fn builtin(&mut self, name: &str, signature: &Signature) -> Result<(), String> {
         let prim = match &signature.params[..] {
-            [(Ty::Prim(prim), _)] => *prim,
-            params => unreachable!("`{}` with {:?}", name, params),
-        };
-        let mut to_string = |function: &str, ty: &str, value: &str| {
-            self.module.runtime(&format!("ptr @{}({})", function, ty));
-            let text = self.value(format!("call ptr @{}({} {})", function, ty, value));
-            self.line(format!("ret ptr {}", text));
+            [(Ty::Prim(prim), _), ..] => Some(*prim),
+            _ => None,
         };
         match (name, prim) {
-            ("printLine", Prim::String) => {
-                self.module.runtime("void @end_print_line(ptr)");
-                self.line("call void @end_print_line(ptr %p0)");
+            ("toString", Some(prim)) => {
+                self.to_string(prim);
+                return Ok(());
+            }
+            ("sqrt" | "floor" | "ceil" | "sin" | "cos" | "exp" | "log" | "pow", _) => {
+                let params = if name == "pow" { "double, double" } else { "double" };
+                let args = if name == "pow" { "double %p0, double %p1" } else { "double %p0" };
+                self.module.runtime(&format!("double @llvm.{}.f64({})", name, params));
+                let result = self.value(format!("call double @llvm.{}.f64({})", name, args));
+                self.line(format!("ret double {}", result));
+                return Ok(());
+            }
+            _ => {}
+        }
+        let vec = match signature.params.first() {
+            Some((ty, _)) => match &self.layout(ty)?.kind {
+                Kind::Vec(element) => Some(element.clone()),
+                _ => None,
+            },
+            None => None,
+        };
+        if let (Some(element), "len" | "push" | "takeLast" | "swap") = (vec, name) {
+            return self.vec_builtin(name, &element);
+        }
+        // The others are functions of the runtime with the same parameters.
+        let (result, params) = self.module.llvm_signature(signature)?;
+        self.module.runtime(&format!("{} @end_{}({})", result, name, params.join(", ")));
+        let args: Vec<_> = params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
+        let call = format!("call {} @end_{}({})", result, name, args.join(", "));
+        if result == "void" {
+            self.line(call);
+            self.line("ret void");
+        } else {
+            let value = self.value(call);
+            self.line(format!("ret {} {}", result, value));
+        }
+        Ok(())
+    }
+
+    fn vec_builtin(&mut self, name: &str, element: &Ty) -> Result<(), String> {
+        let layout = self.layout(element)?;
+        let size = layout.size;
+        if name == "len" {
+            let length = self.length("%p0");
+            let length = self.value(format!("trunc i64 {} to i32", length));
+            self.line(format!("ret i32 {}", length));
+            return Ok(());
+        }
+        let retain = self.retain_function(element)?;
+        // The result, if it is in memory, comes before the `Vec`.
+        let is_in_memory = layout.scalar().is_none() && size > 0;
+        match name {
+            "push" => {
+                self.module.runtime("ptr @end_vec_push(ptr, i64, ptr)");
+                let place = self.value(format!("call ptr @end_vec_push(ptr %p0, i64 {}, ptr {})", size, retain));
+                if let Some(_) = layout.scalar() {
+                    self.store("%p1", &place, &layout);
+                } else if is_in_memory {
+                    let copy = self.module.copy(&place, "%p1", &layout);
+                    self.line(copy);
+                }
                 self.line("ret void");
             }
-            ("sqrt", Prim::Float(64)) => {
-                self.module.runtime("double @llvm.sqrt.f64(double)");
-                let root = self.value("call double @llvm.sqrt.f64(double %p0)");
-                self.line(format!("ret double {}", root));
+            "takeLast" => {
+                let vec = if is_in_memory { "%p1" } else { "%p0" };
+                self.module.runtime("ptr @end_vec_take_last(ptr, i64, ptr)");
+                let call = format!("call ptr @end_vec_take_last(ptr {}, i64 {}, ptr {})", vec, size, retain);
+                let place = self.value(call);
+                if let Some(ty) = layout.scalar() {
+                    let value = self.value(format!("load {}, ptr {}, align {}", ty, place, layout.align));
+                    self.line(format!("ret {} {}", ty, value));
+                } else {
+                    if is_in_memory {
+                        let copy = self.module.copy("%p0", &place, &layout);
+                        self.line(copy);
+                    }
+                    self.line("ret void");
+                }
             }
-            ("toString", Prim::String) => {
+            _ => {
+                self.module.runtime("void @end_vec_swap(ptr, i64, ptr, i32, i32)");
+                self.line(format!(
+                    "call void @end_vec_swap(ptr %p0, i64 {}, ptr {}, i32 %p1, i32 %p2)",
+                    size, retain
+                ));
+                self.line("ret void");
+            }
+        }
+        Ok(())
+    }
+
+    fn to_string(&mut self, prim: Prim) {
+        let (function, ty, value) = match prim {
+            Prim::String => {
                 self.module.counting();
                 self.line("call void @\"-retain\"(ptr %p0)");
                 self.line("ret ptr %p0");
+                return;
             }
-            ("toString", Prim::Float(64)) => to_string("end_f64_to_string", "double", "%p0"),
-            ("toString", Prim::Float(_)) => to_string("end_f32_to_string", "float", "%p0"),
-            ("toString", Prim::Char) => to_string("end_char_to_string", "i32", "%p0"),
-            ("toString", Prim::Bool) => {
-                let wide = self.value("zext i1 %p0 to i32");
-                self.module.runtime("ptr @end_bool_to_string(i32)");
-                let text = self.value(format!("call ptr @end_bool_to_string(i32 {})", wide));
-                self.line(format!("ret ptr {}", text));
-            }
-            ("toString", Prim::Int(bits, signed)) => {
+            Prim::Float(64) => ("end_f64_to_string", "double", "%p0".to_string()),
+            Prim::Float(_) => ("end_f32_to_string", "float", "%p0".to_string()),
+            Prim::Char => ("end_char_to_string", "i32", "%p0".to_string()),
+            Prim::Bool => ("end_bool_to_string", "i32", self.value("zext i1 %p0 to i32")),
+            Prim::Int(bits, signed) => {
                 let (function, extend) = match signed {
                     true => ("end_int_to_string", "sext"),
                     false => ("end_uint_to_string", "zext"),
@@ -1392,12 +1690,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     64 => "%p0".to_string(),
                     _ => self.value(format!("{} i{} %p0 to i64", extend, bits)),
                 };
-                self.module.runtime(&format!("ptr @{}(i64)", function));
-                let text = self.value(format!("call ptr @{}(i64 {})", function, wide));
-                self.line(format!("ret ptr {}", text));
+                (function, "i64", wide)
             }
-            _ => unreachable!("the prelude has no `{}` for {:?}", name, prim),
-        }
-        Ok(())
+        };
+        self.module.runtime(&format!("ptr @{}({})", function, ty));
+        let text = self.value(format!("call ptr @{}({} {})", function, ty, value));
+        self.line(format!("ret ptr {}", text));
     }
 }

@@ -570,12 +570,18 @@ impl Parser {
         Ok((ty, self.span_from(start)))
     }
 
-    /// `path::name[TypeArgument, ...]`
-    fn qualified_name(&mut self, what: &str) -> Parse<QualifiedType> {
+    /// `path::name`
+    fn path(&mut self, what: &str) -> Parse<Vec<Spanned<String>>> {
         let mut path = vec![self.name(what)?];
         while self.eat(&Token::DoubleColon) {
             path.push(self.name("a name")?);
         }
+        Ok(path)
+    }
+
+    /// `path::name[TypeArgument, ...]`
+    fn qualified_name(&mut self, what: &str) -> Parse<QualifiedType> {
+        let path = self.path(what)?;
         let type_args = if self.eat(&Token::LBracket) {
             self.list(Token::RBracket, Self::type_)?
         } else {
@@ -819,8 +825,8 @@ const COMPARISON: u8 = 3;
 
 fn is_place(expr: &Expr) -> bool {
     match expr {
-        Expr::QualifiedIdent(name) => name.path.len() == 1 && name.type_args.is_empty(),
-        Expr::Member(object, _) => is_place(&object.0),
+        Expr::QualifiedIdent(name) => name.path.len() == 1,
+        Expr::Member(object, _) | Expr::Index(object, _) => is_place(&object.0),
         _ => false,
     }
 }
@@ -865,6 +871,18 @@ impl Parser {
         Ok((Expr::Unary(op, operand), self.span_from(start)))
     }
 
+    /// A name, with type arguments if what is in the brackets can be types. In `v[i]`, the `i` can
+    /// be, so whoever knows what `v` is has to decide.
+    fn name_or_index(&mut self) -> Parse<QualifiedType> {
+        let start = self.pos;
+        let nesting = self.nesting;
+        self.qualified_name("an expression").or_else(|_| {
+            self.pos = start;
+            self.nesting = nesting;
+            self.path("an expression").map(|path| QualifiedType { path, type_args: Vec::new() })
+        })
+    }
+
     fn postfix(&mut self) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
         let mut expr = self.atom()?;
@@ -874,6 +892,12 @@ impl Parser {
                 Token::LParen => {
                     self.advance();
                     Expr::Call(inner, self.list(Token::RParen, Self::argument)?)
+                }
+                Token::LBracket => {
+                    self.advance();
+                    let index = self.expression()?;
+                    self.expect(Token::RBracket)?;
+                    Expr::Index(inner, Box::new(index))
                 }
                 Token::Dot => {
                     self.advance();
@@ -923,7 +947,16 @@ impl Parser {
             Token::Str(value) => self.literal(Literal::Str(value)),
             Token::Char(value) => self.literal(Literal::Char(value)),
             Token::Bool(value) => self.literal(Literal::Bool(value)),
-            Token::Ident(_) => Expr::QualifiedIdent(self.qualified_name("an expression")?),
+            Token::Ident(_) => Expr::QualifiedIdent(self.name_or_index()?),
+            // `char(x)` converts, like `i32(x)`.
+            Token::CharType if *self.peek_at(1) == Token::LParen => {
+                let span = self.span();
+                self.advance();
+                Expr::QualifiedIdent(QualifiedType {
+                    path: vec![("char".to_string(), span)],
+                    type_args: Vec::new(),
+                })
+            }
             Token::LBracket => {
                 self.advance();
                 Expr::List(self.list(Token::RBracket, Self::expression)?)
@@ -1280,6 +1313,7 @@ def localHelper() -> i32 = 42
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),
             Expr::Member(e, name) => format!("{}.{}", show(&e.0), name.0),
             Expr::Access(e, op) => format!("{}.{:?}", show(&e.0), op),
+            Expr::Index(e, index) => format!("{}<{}>", show(&e.0), show(&index.0)),
             Expr::Call(f, args) => {
                 let args: Vec<_> = args.iter().map(|(_, e)| e.clone()).collect();
                 format!("{}({})", show(&f.0), list(&args))
@@ -1346,6 +1380,10 @@ def localHelper() -> i32 = 42
         assert_eq!(expr("f(a.b.ref).ref"), "f(a.b.Ref).Ref");
         assert_eq!(expr("Vec3[f32].ones()"), "Vec3[f32].ones()");
         assert_eq!(expr("[]"), "[]");
+        assert_eq!(expr("v[0][i + 1].x[f(2)]"), "v<0><(i Add 1)>.x<f(2)>");
+        assert_eq!(expr("f(v)[i]"), "f(v)<i>");
+        // Only the type checker can tell what `v` is.
+        assert_eq!(expr("v[i][j]"), "v[i]<j>");
         assert_eq!(expr("()"), "(,)");
         assert_eq!(expr("(a, b.c)"), "(a, b.c,)");
         assert_eq!(expr("((a, b), (c,), (d))"), "((a, b,), (c,), d,)");

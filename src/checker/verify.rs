@@ -121,13 +121,28 @@ impl<'a> Verifier<'a> {
             ExprKind::Name(inner) => {
                 self.expr(inner);
                 assert!(matches!(ty, Ty::Named(..)));
-                let base = self.infer.facts(ty).base.expect("a type based on another");
+                let base = self.infer.underlying(ty).expect("a type based on another");
                 self.gives(inner, &base);
             }
             ExprKind::Field(object, name) => {
                 self.expr(object);
                 let fields = self.infer.facts(&object.ty).fields;
                 self.equal(&fields[name], ty);
+            }
+            ExprKind::Index(object, index) => {
+                self.expr(object);
+                self.expr(index);
+                let element = self.infer.as_vec(&object.ty).expect("a `Vec`");
+                self.equal(&element, ty);
+                assert!(matches!(index.ty, Ty::Prim(Prim::Int(..))));
+            }
+            ExprKind::List(items) => {
+                let element = self.infer.as_vec(ty).expect("a `Vec`");
+                self.all(items, &vec![element; items.len()]);
+            }
+            ExprKind::Convert(inner) => {
+                self.expr(inner);
+                assert!(matches!((&inner.ty, ty), (Ty::Prim(_), Ty::Prim(_))));
             }
             ExprKind::Access(op, inner) => {
                 self.expr(inner);
@@ -186,7 +201,9 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::Assign(target, value) => {
                 let mut root = &**target;
-                while let ExprKind::Field(inner, _) | ExprKind::Access(_, inner) = &root.kind {
+                while let ExprKind::Field(inner, _) | ExprKind::Index(inner, _) | ExprKind::Access(_, inner) =
+                    &root.kind
+                {
                     root = inner;
                 }
                 assert!(matches!(root.kind, ExprKind::Local(_)));
@@ -224,7 +241,8 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::For(id, values, body) => {
                 self.expr(values);
-                assert_eq!(self.locals[*id].ty, Ty::Prim(Prim::Int(32, true)));
+                let element = self.infer.as_vec(&values.ty).unwrap_or(Ty::Prim(Prim::Int(32, true)));
+                self.equal(&element, &self.locals[*id].ty);
                 self.expr(body);
             }
             ExprKind::Match(value, arms) => {
@@ -281,13 +299,19 @@ impl<'a> Verifier<'a> {
             self.expr(arg);
             self.gives(arg, &params[*index]);
         }
-        self.equal(&result, ty);
+        if *ty != Ty::Never {
+            self.equal(&result, ty);
+        }
     }
 
     fn pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Any => {}
             Pattern::Bind(id) => self.equal(&self.locals[*id].ty, ty),
+            Pattern::Held(hold, inner) => match ty {
+                Ty::Held(other, ty) if hold == other => self.pattern(inner, ty),
+                _ => panic!("{:?} for {:?}", pattern, ty),
+            },
             Pattern::Tuple(values) => {
                 let Ty::Tuple(types) = ty else { panic!("{:?} for {:?}", pattern, ty) };
                 assert_eq!(values.len(), types.len());

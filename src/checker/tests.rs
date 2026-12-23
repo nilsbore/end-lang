@@ -585,9 +585,104 @@ fn an_error_is_reported_once() {
 }
 
 #[test]
+fn conversions() {
+    accepts(
+        "
+def f(x: i32, y: f64, c: char) -> f64 =
+    let n = 3
+    let m = u8(n)
+    let k: i32 = n
+    f64(x) + y * f64(i64(y)) + f64(u32(c)) + f64(3) + f64(f32(1.5))
+def a: u8 = u8(255)
+def b: i64 = i64(3000000000)
+",
+    );
+    rejects("def f() -> u8 = u8(256)", "`256` does not fit in `u8`");
+    rejects("def f(x: i32) -> i64 = x", "expected `i64`, found `i32`");
+    rejects("def f() -> i32 = i32(\"1\")", "`String` cannot be converted to `i32`. For the number in a text, use `.toInt()`");
+    rejects("def f() -> String = String(1)", "Use `.toString()`");
+    rejects("def f() -> i32 = i32(1, 2)", "`i32` converts exactly one value");
+    rejects("def f(x: bool) -> i32 = i32(x)", "cannot be converted");
+}
+
+#[test]
+fn vecs() {
+    accepts_with_common(
+        "
+def a: Vec[i64] = [1, 2]
+def b() -> Vec[Person] = [{name = \"a\", age = 1}, Person(name = \"b\", age = 2)]
+def c(v: Vec[Vec[i32]], i: i32) -> i32 = v[i][i + 1] + v[v[0][0]][0]
+def d(p: {items: Vec[Person]}, i: u8) -> String = p.items[i].name
+def e() -> Vec[u8] = []
+def f(v: Vec[(Person, i32)]) -> i32 =
+    let sum = 0
+    for (p, n) in v: sum = sum + p.age * n
+    sum
+def g: i32 = a.len() + [1, 2][0]
+def type Names = Vec[String]
+def h(n: Names) -> String = n[0]
+def i() -> Names = [\"a\"]
+def j(v: Vec[String]) -> Names = Names(v.share)
+",
+    );
+    rejects("def f(v: Vec[i32]) -> i32 = v[true]", "an index must be an integer, not `bool`");
+    rejects("def f(v: Vec[i32]) -> i32 = v[1.5]", "an index must be an integer");
+    rejects("def f(v: String) -> char = v[0]", "`String` has no elements to index. For its characters, use `.chars()`");
+    rejects("def f(v: Vec[i32], i: i32) -> i32 = v[i, i]", "there can only be one index");
+    rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "an index must be an integer, not");
+    rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");
+    rejects("def f() -> i32 =\n    let v = []\n    1", "cannot tell what the type of the elements is here");
+    rejects("def f() -> i32 = Vec[0]", "`Vec` is a type, not a value");
+    rejects_with_common("def f(v: Vec[i32]) -> Option[i32] = v.first()", "The first is the one of the main module, the second the built-in one");
+}
+
+#[test]
+fn vecs_are_borrowed_and_changed_like_fields() {
+    let with = |lines: &[&str]| format!("{}def g(v: given Vec[Tree], w: Vec[Tree], i: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "));
+    accepts(&with(&["v[i].n = 2", "change(v[0].mut)", "v[i] = leaf()", "see(v[i])", "eat(v[i].share)", "v.mut.push(leaf())"]));
+    accepts(&with(&["let t = v[0]", "see(t)", "v[1] = leaf()"]));
+    rejects(&with(&["let t = v[0]", "v[1] = leaf()", "see(t)"]), "`v[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = v[0]", "v.mut.push(leaf())", "see(t)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["eat(v[0].give)"]), "`v[...]` cannot be moved out of its `Vec`");
+    rejects(&with(&["eat(v[0])"]), "`v[...]` gets a new owner here");
+    rejects(&with(&["w[0] = leaf()"]), "`w` can only be read here");
+    rejects(&with(&["for t in v: v.mut.push(t.share)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["for t in v: t.n = 1"]), "`t` is only borrowed here");
+    accepts(&with(&["for t in v.mut: t.n = 1", "for t in v.give: t.n = 2"]));
+    rejects(&with(&["for t in v.give: see(t)", "see(v[0])"]), "is used after `v` was moved");
+    rejects(&with(&["let u = v"]).replace("    1", "    v.mut.push(leaf())\n    u.len()"), "`v` cannot be changed");
+    accepts(&with(&["match v.pop_it():"]).replace("match v.pop_it():", "let last = v.mut.pop()"));
+}
+
+#[test]
+fn operators_use_traits() {
+    accepts(
+        "
+def type P = {x: i32}
+def Equal^P.equals(a: P, b: P) -> bool = a.x == b.x
+def Order^P.compare(a: P, b: P) -> i32 = a.x - b.x
+def f(a: P, b: P) -> bool = a == b || a != b || a < b || a >= b
+def largest(v: Vec[T]) -> Option[ref T] for T: Order =
+    if v.len() == 0: return None
+    let best = v[0].ref
+    for x in v:
+        if x > best: best = x.ref
+    Some(best)
+",
+    );
+    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
+}
+
+#[test]
+fn panic_and_exit_never_return() {
+    accepts("def f(x: i32) -> i32 =\n    if x > 0: x\n    else: panic(\"negative\")\ndef g() -> i32 = exit(1)");
+    accepts(&body(&["if x:", "    eat(a.give)", "    exit(1)", "eat(a.give)"]));
+}
+
+#[test]
 fn loops() {
     accepts("def f() -> i32 =\n    let sum = 0\n    for i in range(0, 5):\n        sum = sum + i\n    sum");
-    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`");
+    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec` or `range(...)`");
 }
 
 // Mut

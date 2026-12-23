@@ -63,9 +63,11 @@ pub struct Place {
     pub path: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Step {
     Field(String),
+    /// An element of a `Vec`. Stops the program if there is none with this index.
+    Element(Box<Operand>, Span),
     /// The position in a tuple.
     Item(usize),
     /// A value of a variant, once its tag was checked: the variant, and the position in it.
@@ -133,6 +135,11 @@ pub enum Value {
     Not(Operand),
     Binary(Operand, BinaryOp, Operand),
     Tuple(Vec<Operand>),
+    /// A new `Vec`.
+    List(Vec<Operand>),
+    Convert(Operand),
+    /// The number of elements in a `Vec`.
+    Length(Operand),
     Record(Vec<(String, Operand)>),
     Variant(usize, Vec<Operand>),
     Func(FuncId, Vec<Ty>),
@@ -168,9 +175,15 @@ impl Value {
     /// Everything it reads, and the places that a call can change.
     pub fn parts(&self) -> (Vec<&Operand>, Vec<&Place>) {
         match self {
-            Value::Use(a) | Value::Negate(a) | Value::Not(a) => (vec![a], Vec::new()),
+            Value::Use(a)
+            | Value::Negate(a)
+            | Value::Not(a)
+            | Value::Convert(a)
+            | Value::Length(a) => (vec![a], Vec::new()),
             Value::Binary(a, _, b) => (vec![a, b], Vec::new()),
-            Value::Tuple(items) | Value::Variant(_, items) => (items.iter().collect(), Vec::new()),
+            Value::Tuple(items) | Value::List(items) | Value::Variant(_, items) => {
+                (items.iter().collect(), Vec::new())
+            }
             Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
             Value::Func(..) | Value::Const(_) => (Vec::new(), Vec::new()),
             Value::Address(place) => (Vec::new(), vec![place]),
@@ -194,7 +207,9 @@ impl Value {
     pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
         match self {
             Value::Use(a) => vec![a],
-            Value::Tuple(items) | Value::Variant(_, items) => items.iter_mut().collect(),
+            Value::Tuple(items) | Value::List(items) | Value::Variant(_, items) => {
+                items.iter_mut().collect()
+            }
             Value::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
             Value::Call(_, args) => args
                 .iter_mut()

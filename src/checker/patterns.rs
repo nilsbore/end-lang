@@ -6,6 +6,14 @@
 use super::typed::Pattern;
 use super::types::*;
 
+/// What is behind a `ref` is matched like anything else.
+fn plain(pattern: &Pattern) -> &Pattern {
+    match pattern {
+        Pattern::Held(_, inner) => plain(inner),
+        pattern => pattern,
+    }
+}
+
 /// Descriptions of values that no pattern matches. Empty when all are covered.
 pub fn missing(env: &Env, patterns: &[Pattern]) -> Vec<String> {
     let rows = patterns.iter().map(|pattern| vec![pattern]).collect();
@@ -24,10 +32,10 @@ const ANY: Pattern = Pattern::Any;
 /// The rows that apply to one variant, with its values in place of the first pattern.
 fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<Vec<&'p Pattern>> {
     let select = |row: &Vec<&'p Pattern>| {
-        let mut selected: Vec<&'p Pattern> = match row[0] {
+        let mut selected: Vec<&'p Pattern> = match plain(row[0]) {
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
-            Pattern::Any | Pattern::Bind(_) => vec![&ANY; values],
+            Pattern::Any | Pattern::Bind(_) | Pattern::Held(..) => vec![&ANY; values],
         };
         selected.extend(&row[1..]);
         Some(selected)
@@ -45,10 +53,10 @@ enum Head {
 
 impl Head {
     fn of(pattern: &Pattern) -> Option<Head> {
-        match pattern {
+        match plain(pattern) {
             Pattern::Variant { enum_, .. } => Some(Head::Enum(*enum_)),
             Pattern::Tuple(values) => Some(Head::Tuple(values.len())),
-            Pattern::Any | Pattern::Bind(_) => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Held(..) => None,
         }
     }
 
@@ -98,7 +106,7 @@ fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
         let selected = select(&[pattern.clone()], index, values).remove(0);
         useful(env, select(&rows, index, values), selected)
     };
-    match (first, Head::of(first).or_else(|| Head::of_column(&rows))) {
+    match (plain(first), Head::of(first).or_else(|| Head::of_column(&rows))) {
         (Pattern::Variant { index, values, .. }, _) => of_variant(*index, values.len()),
         (_, Some(head)) => {
             let variants = head.variants(env).into_iter().enumerate();

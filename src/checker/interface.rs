@@ -725,20 +725,27 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     let mut methods = BTreeMap::new();
     for (module, interface) in env.modules.iter().enumerate() {
         for (index, func) in interface.funcs.iter().enumerate() {
-            if let Owner::Type(Ty::Named(owner, _)) = &func.owner {
+            let Owner::Type(owner) = &func.owner else { continue };
+            let head = match owner {
+                Ty::Named(id, _) => Head::Named(*id),
+                Ty::Prim(prim) => Head::Prim(*prim),
+                _ => continue,
+            };
+            {
                 let id = FuncId { module, index };
-                if methods.insert((*owner, func.name.clone()), id).is_some() {
-                    let message = format!(
-                        "`{}` already has a method `{}`",
-                        env.type_(*owner).name,
-                        func.name
-                    );
+                if methods.insert((head, func.name.clone()), id).is_some() {
+                    let owner = match owner {
+                        Ty::Named(id, _) => env.type_(*id).name.clone(),
+                        owner => env.show(owner),
+                    };
+                    let message = format!("`{}` already has a method `{}`", owner, func.name);
                     errors.push((module, Diagnostic::new(message, func.span.clone())));
                 }
             }
         }
     }
     env.methods = methods;
+    env.vec = env.prelude_type("Vec");
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 
@@ -777,11 +784,11 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
             let mut mentioned = Vec::new();
             match &def.body {
                 TypeBody::Opaque => {}
-                TypeBody::Is(ty) => mentions(ty, &mut mentioned),
+                TypeBody::Is(ty) => mentions(env, ty, &mut mentioned),
                 TypeBody::Enum(variants) => variants
                     .iter()
                     .flat_map(|variant| &variant.values)
-                    .for_each(|ty| mentions(ty, &mut mentioned)),
+                    .for_each(|ty| mentions(env, ty, &mut mentioned)),
             }
             edges.insert(TypeId { module, index }, mentioned);
         }
@@ -814,19 +821,20 @@ fn find_borrowing_types(env: &mut Env) {
     }
 }
 
-fn mentions(ty: &Ty, found: &mut Vec<TypeId>) {
+fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
-        // A function does not contain values of its types.
+        // A function does not contain values of its types, and a `Vec` keeps them elsewhere.
         Ty::Func(..) => {}
-        Ty::Held(_, ty) => mentions(ty, found),
-        Ty::Tuple(items) => items.iter().for_each(|ty| mentions(ty, found)),
+        Ty::Named(id, _) if env.vec == Some(*id) => {}
+        Ty::Held(_, ty) => mentions(env, ty, found),
+        Ty::Tuple(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
         Ty::Named(id, args) => {
             found.push(*id);
-            args.iter().for_each(|ty| mentions(ty, found));
+            args.iter().for_each(|ty| mentions(env, ty, found));
         }
         Ty::Meet(meet) => {
             found.extend(meet.named.keys());
-            meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(ty, found));
+            meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(env, ty, found));
         }
         Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
     }

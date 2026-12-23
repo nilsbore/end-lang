@@ -18,7 +18,7 @@ macro_rules! ids {
 }
 ids!(TypeId, TraitId, FuncId, ConstId, ImplId);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Prim {
     Bool,
     Char,
@@ -343,6 +343,13 @@ pub enum Symbol {
     Const(ConstId),
 }
 
+/// What a method belongs to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Head {
+    Named(TypeId),
+    Prim(Prim),
+}
+
 /// Everything that other code may depend on in one module. Never depends on a function body.
 #[derive(Debug, Default)]
 pub struct Interface {
@@ -372,7 +379,9 @@ pub struct Env {
     /// Types with a `ref` somewhere in their definition.
     pub borrowing: BTreeSet<TypeId>,
     /// Methods that do not belong to a trait.
-    pub methods: BTreeMap<(TypeId, String), FuncId>,
+    pub methods: BTreeMap<(Head, String), FuncId>,
+    /// `Vec` of the prelude, which the compiler knows about.
+    pub vec: Option<TypeId>,
     /// The traits that have a member with this name.
     pub traits_with: BTreeMap<String, Vec<TraitId>>,
 }
@@ -420,12 +429,22 @@ impl Env {
         self.modules[module].scope.get(name).or_else(shared).copied()
     }
 
-    /// The prelude type that `for` iterates over.
-    pub fn range_type(&self) -> Option<TypeId> {
-        match self.lookup(PRELUDE, "Range") {
+    /// A type that the prelude defines.
+    pub fn prelude_type(&self, name: &str) -> Option<TypeId> {
+        match self.lookup(PRELUDE, name) {
             Some(Symbol::Type(id)) => Some(id),
             _ => None,
         }
+    }
+
+    pub fn is_prelude_func(&self, id: FuncId, name: &str) -> bool {
+        id.module == PRELUDE && self.func(id).name == name
+    }
+
+    /// Variants that can be used in a module without naming their enum.
+    pub fn variants_named(&self, module: usize, name: &str) -> &[(TypeId, usize)] {
+        let own = self.modules[module].variants.get(name);
+        own.or_else(|| self.modules[PRELUDE].variants.get(name)).map_or(&[], |found| found)
     }
 
     pub fn variants(&self, id: TypeId) -> Option<&[Variant]> {

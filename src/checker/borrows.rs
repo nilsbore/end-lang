@@ -210,8 +210,19 @@ impl<'a> Builder<'a> {
         sources
     }
 
+    /// The events of the indices in a place.
+    fn indices(&mut self, place: &Expr) {
+        if let Some(whole) = place.whole() {
+            self.indices(whole);
+        }
+        if let ExprKind::Index(_, index) = &place.kind {
+            self.value(index);
+        }
+    }
+
     fn read(&mut self, path: &Path, expr: &Expr) -> Vec<Source> {
         let span = &expr.span;
+        self.indices(expr);
         self.add(Event::Access(path.clone(), Access::Read, span.clone()));
         self.add(Event::Use(path.root, span.clone()));
         let borrows = self.env.is_borrowing(&expr.ty);
@@ -228,6 +239,7 @@ impl<'a> Builder<'a> {
 
     fn change_place(&mut self, place: &Expr, span: &Span) -> Vec<Source> {
         let Some(path) = Path::of(place) else { return self.value(place) };
+        self.indices(place);
         self.add(Event::Access(path.clone(), Access::Change, span.clone()));
         self.add(Event::Use(path.root, span.clone()));
         self.borrow(&path, place, true, span)
@@ -279,9 +291,28 @@ impl<'a> Builder<'a> {
                 }
                 Vec::new()
             }
-            ExprKind::Tuple(items) | ExprKind::Variant(_, items) => self.parts(items.iter(), span),
+            ExprKind::Index(object, index) => {
+                let sources = self.value(object);
+                let held = self.hold(sources);
+                self.value(index);
+                let sources = self.release(held, span);
+                self.keep(&expr.ty, sources)
+            }
+            ExprKind::Convert(inner) => {
+                self.value(inner);
+                Vec::new()
+            }
+            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
+                self.parts(items.iter(), span)
+            }
             ExprKind::Record(fields) => self.parts(fields.iter().map(|(_, value)| value), span),
-            ExprKind::Call(callee, args) => self.call(callee, args, expr),
+            ExprKind::Call(callee, args) => {
+                let sources = self.call(callee, args, expr);
+                if expr.ty == Ty::Never {
+                    self.ends.clear();
+                }
+                sources
+            }
             ExprKind::Block(items) => self.block(items, expr),
             ExprKind::Let(id, value) => {
                 let sources = self.value(value);
@@ -343,11 +374,19 @@ impl<'a> Builder<'a> {
                 Vec::new()
             }
             ExprKind::For(id, values, body) => {
-                self.value(values);
+                let sources = self.value(values);
+                // What is looped over stays borrowed until the loop is done.
+                let held = self.hold(sources);
                 let start = self.add(Event::Join);
+                let sources = self.release(held, &values.span);
                 let done = self.ends.clone();
-                self.add(Event::Define(*id, Vec::new()));
+                let sources = match self.modes[*id] {
+                    Mode::Mut => sources,
+                    _ => self.keep(&self.locals[*id].ty, sources),
+                };
+                self.add(Event::Define(*id, sources));
                 self.value(body);
+                self.end(*id, span);
                 self.repeat(start);
                 self.ends = done;
                 Vec::new()
@@ -365,6 +404,7 @@ impl<'a> Builder<'a> {
     /// `x.ref`, or an `x` where a `ref T` is expected.
     fn reference(&mut self, place: &Expr) -> Vec<Source> {
         let Some(path) = Path::of(place) else { return self.value(place) };
+        self.indices(place);
         self.add(Event::Access(path.clone(), Access::Read, place.span.clone()));
         self.add(Event::Use(path.root, place.span.clone()));
         self.borrow(&path, place, false, &place.span)
@@ -460,6 +500,7 @@ impl<'a> Builder<'a> {
         let sources = self.value(value);
         let path = Path::of(target).expect("only variables and their fields are assigned to");
         let sources = self.keep(&target.ty, sources);
+        self.indices(target);
         self.add(Event::Access(path.clone(), Access::Change, target.span.clone()));
         if path.fields.is_empty() && self.modes[path.root] != Mode::Mut {
             self.add(Event::Define(path.root, sources));
@@ -516,6 +557,7 @@ impl<'a> Builder<'a> {
         let path = Path::of(place);
         let sources = match &path {
             Some(path) => {
+                self.indices(place);
                 self.add(Event::Access(path.clone(), Access::Read, place.span.clone()));
                 self.add(Event::Use(path.root, place.span.clone()));
                 Vec::new()
@@ -606,6 +648,7 @@ pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
     match pattern {
         Pattern::Any => {}
         Pattern::Bind(id) => found.push(*id),
+        Pattern::Held(_, inner) => bound(inner, found),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().for_each(|value| bound(value, found))
         }
@@ -812,8 +855,7 @@ impl<'a> Solver<'a> {
     }
 
     fn show(&self, path: &Path) -> String {
-        let name = self.locals.get(path.root).map_or("this", |local| &local.name);
-        std::iter::once(name).chain(path.fields.iter().map(String::as_str)).collect::<Vec<_>>().join(".")
+        path.show(self.locals.get(path.root).map_or("this", |local| &local.name))
     }
 
     fn explain(

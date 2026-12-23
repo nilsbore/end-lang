@@ -4,6 +4,7 @@
 //! the file, as `# error: line: text`.
 //! A directory is a program with several modules, described by its `main.alg`.
 //!
+//! `# args: a b` are passed to the program, and `# stdin: text` is its input.
 //! `tests/run` must compile and print what is in the `.out` file with the same name. `# exit: N`
 //! gives the exit code if it is not 0, and `# stderr: text` something that must be in the errors.
 //! `tests/build_fail` must pass the type checker, but cannot be compiled.
@@ -13,8 +14,9 @@
 //! `cargo test --test programs -- --nocapture` lists them.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 struct Outcome {
     code: Option<i32>,
@@ -80,18 +82,28 @@ fn check_build_fail(path: &Path) -> Result<(), String> {
     fails(path, &["run"])
 }
 
+/// Run a program with the arguments and the input that it asks for.
+fn run_with_input(mut command: Command, path: &Path) -> std::process::Output {
+    for args in directives(path, "args") {
+        command.args(args.split_whitespace());
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().expect("the program should start");
+    let input = directives(path, "stdin").join("").replace("\\n", "\n");
+    // Programs that do not read their input may be done already.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
 /// Run a program, at both ends of how much LLVM changes.
 fn check_run(path: &Path) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let expected = fs::read_to_string(root.join(path.with_extension("out"))).unwrap();
     let code = directives(path, "exit").pop().map_or(0, |code| code.parse().unwrap());
     for optimize in ["--opt=0", "--opt=2"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
-            .args(["run", "--error-format=short", optimize])
-            .arg(path)
-            .current_dir(root)
-            .output()
-            .expect("the compiler should start");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_alg-lang"));
+        command.args(["run", "--error-format=short", optimize]).arg(path).arg("--").current_dir(root);
+        let output = run_with_input(command, path);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code() != Some(code) || stdout != expected {
@@ -193,12 +205,12 @@ fn memory_is_released() {
         if built.code != Some(0) {
             return Err(built.stderr);
         }
-        let output = Command::new("valgrind")
+        let mut command = Command::new("valgrind");
+        command
             .args(["-q", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible"])
             .arg("--error-exitcode=99")
-            .arg(&executable)
-            .output()
-            .unwrap();
+            .arg(&executable);
+        let output = run_with_input(command, path);
         match output.status.code() {
             Some(99) | None => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
             Some(_) => Ok(()),

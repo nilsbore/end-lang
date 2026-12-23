@@ -370,13 +370,20 @@ impl<'a> BodyChecker<'a> {
         match expr {
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
-            ast::Expr::List(_) => self.failed("lists are not supported yet. Write tuples as `(a, b)`", &span),
+            ast::Expr::List(items) => self.list(items, &span, hint),
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
             ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
             ast::Expr::Member(object, name) => self.field(object, name, &span),
+            ast::Expr::Index(object, index) => {
+                if let Some((_, shown)) = self.type_receiver(object) {
+                    return self.failed(format!("`{}` is a type, not a value", shown), &object.1);
+                }
+                let object = self.expr(object, None);
+                self.index(object, index, &span)
+            }
             ast::Expr::Access(object, op) => {
                 let inner = self.expr(object, hint);
                 let ty = match op {
@@ -410,7 +417,7 @@ impl<'a> BodyChecker<'a> {
         let Some(hint @ Ty::Named(..)) = hint.map(|hint| self.infer.shallow(hint).unheld().clone()) else {
             return value;
         };
-        match self.infer.facts(&hint).base {
+        match self.infer.underlying(&hint) {
             Some(base) if self.infer.coerce(&value.ty, &base) => self.named_value(value, &hint),
             _ => value,
         }
@@ -451,6 +458,88 @@ impl<'a> BodyChecker<'a> {
         let ty = Ty::Tuple(expected.unwrap_or_else(|| items.iter().map(|i| i.ty.clone()).collect()));
         let value = Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() };
         self.name_literal(value, hint)
+    }
+
+    /// `[a, b]`
+    fn list(&mut self, items: &[Spanned<ast::Expr>], span: &Span, hint: Option<&Ty>) -> Expr {
+        let expected = hint.and_then(|hint| self.infer.as_vec(hint));
+        let element = expected.unwrap_or_else(|| {
+            let element = self.infer.fresh_any();
+            let what = "the type of the elements".to_string();
+            self.unknowns.push((element.clone(), what, span.clone()));
+            element
+        });
+        let items = items.iter().map(|item| self.check(item, &element)).collect();
+        let vec = self.env.vec.expect("the prelude has a `Vec`");
+        let kind = ExprKind::List(items);
+        self.name_literal(Expr { kind, ty: Ty::Named(vec, vec![element]), span: span.clone() }, hint)
+    }
+
+    /// `v[i]`
+    fn index(&mut self, object: Expr, index: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        let index = self.expr(index, None);
+        if object.ty.has_error() || index.ty.has_error() {
+            return error_expr(span);
+        }
+        let Some(ty) = self.infer.as_vec(&object.ty) else {
+            let mut message = format!("`{}` has no elements to index", self.show(&object.ty));
+            if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
+                message += ". For its characters, use `.chars()`";
+            }
+            return self.failed(message, &object.span);
+        };
+        let integer = self.operand_type(&index.ty).filter(|ty| {
+            self.infer.open_kind(ty) == Some(Kind::Int) || matches!(ty, Ty::Prim(Prim::Int(..)))
+        });
+        let Some(integer) = integer else {
+            let message = format!("an index must be an integer, not `{}`", self.show(&index.ty));
+            return self.failed(message, &index.span);
+        };
+        let index = Box::new(self.fit(index, &integer));
+        Expr { kind: ExprKind::Index(Box::new(object), index), ty, span: span.clone() }
+    }
+
+    /// `i32(x)`
+    fn conversion(&mut self, prim: Prim, args: &Args, span: &Span) -> Expr {
+        let target = Ty::Prim(prim);
+        let [(None, value)] = args else {
+            self.infer_args(args);
+            return self.failed(format!("`{}` converts exactly one value", self.show(&target)), span);
+        };
+        let value = self.expr(value, None);
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        // A literal can have the type right away. A variable keeps its own.
+        let is_literal = match &value.kind {
+            ExprKind::Unary(_, inner) => matches!(inner.kind, ExprKind::Literal(_) | ExprKind::Coerce(_)),
+            kind => matches!(kind, ExprKind::Literal(_)),
+        };
+        if is_literal && self.infer.open_kind(&value.ty).is_some() && self.infer.unify(&value.ty, &target) {
+            return value;
+        }
+        self.infer.default_literals(&value.ty);
+        let from = self.operand_type(&value.ty);
+        let is_allowed = match from {
+            Some(Ty::Prim(from)) => match (from, prim) {
+                (from, to) if from == to => true,
+                (from, to) if from.is_number() => to.is_number() || matches!((from, to), (Prim::Int(..), Prim::Char)),
+                (Prim::Char, Prim::Int(..)) => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        let Some(from) = from.filter(|_| is_allowed) else {
+            let mut message = format!("`{}` cannot be converted to `{}`", self.show(&value.ty), self.show(&target));
+            if self.operand_type(&value.ty) == Some(Ty::Prim(Prim::String)) {
+                message += ". For the number in a text, use `.toInt()` or `.toFloat()`";
+            } else if prim == Prim::String {
+                message += ". Use `.toString()`";
+            }
+            return self.failed(message, span);
+        };
+        let value = Box::new(self.fit(value, &from));
+        Expr { kind: ExprKind::Convert(value), ty: target, span: span.clone() }
     }
 
     fn object(
@@ -576,12 +665,12 @@ impl<'a> BodyChecker<'a> {
             BinaryOp::Mul => ("*", Some("multiply")),
             BinaryOp::Div => ("/", Some("divide")),
             BinaryOp::Rem => ("%", Some("remainder")),
-            BinaryOp::Eq => ("==", None),
-            BinaryOp::NotEq => ("!=", None),
-            BinaryOp::Less => ("<", None),
-            BinaryOp::LessEq => ("<=", None),
-            BinaryOp::Greater => (">", None),
-            BinaryOp::GreaterEq => (">=", None),
+            BinaryOp::Eq => ("==", Some("equals")),
+            BinaryOp::NotEq => ("!=", Some("equals")),
+            BinaryOp::Less => ("<", Some("compare")),
+            BinaryOp::LessEq => ("<=", Some("compare")),
+            BinaryOp::Greater => (">", Some("compare")),
+            BinaryOp::GreaterEq => (">=", Some("compare")),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
         };
         let left = self.expr(left, None);
@@ -594,9 +683,14 @@ impl<'a> BodyChecker<'a> {
             // `a + b` is `a.add(b)` for everything that is not built in.
             if self.infer.open_kind(&left.ty).is_none() && self.has_method(&left.ty, method) {
                 let name = (method.to_string(), span.clone());
-                return self.method_call(left, &name, &[(None, right.clone())], span);
+                let value = self.method_call(left, &name, &[(None, right.clone())], span);
+                return self.compared(value, op, span);
             }
         }
+        let is_arithmetic = matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+        );
         let right = self.expr(right, None);
         if right.ty.has_error() {
             return error_expr(span);
@@ -614,7 +708,7 @@ impl<'a> BodyChecker<'a> {
             Ty::Prim(prim) => match op {
                 BinaryOp::Eq | BinaryOp::NotEq => true,
                 BinaryOp::Add => prim.is_number() || prim == Prim::String,
-                _ if method.is_some() => prim.is_number(),
+                _ if is_arithmetic => prim.is_number(),
                 _ => prim != Prim::Bool,
             },
             _ => true,
@@ -629,8 +723,26 @@ impl<'a> BodyChecker<'a> {
         };
         let left = Box::new(self.fit(left, &ty));
         let right = Box::new(self.fit(right, &ty));
-        let result = if method.is_some() { ty } else { bool_ };
+        let result = if is_arithmetic { ty } else { bool_ };
         Expr { kind: ExprKind::Binary(left, op, right), ty: result, span: span.clone() }
+    }
+
+    /// `a == b` is `a.equals(b)`, and `a < b` is `a.compare(b) < 0`.
+    fn compared(&mut self, value: Expr, op: BinaryOp, span: &Span) -> Expr {
+        let bool_ = Ty::Prim(Prim::Bool);
+        let kind = match op {
+            BinaryOp::Eq => return self.fit(value, &bool_),
+            BinaryOp::NotEq => ExprKind::Unary(UnaryOp::Not, Box::new(self.fit(value, &bool_))),
+            BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq => {
+                let i32_ = Ty::Prim(Prim::Int(32, true));
+                let value = Box::new(self.fit(value, &i32_));
+                let zero = ExprKind::Literal(Literal::Nat(0));
+                let zero = Expr { kind: zero, ty: i32_, span: span.clone() };
+                ExprKind::Binary(value, op, Box::new(zero))
+            }
+            _ => return value,
+        };
+        Expr { kind, ty: bool_, span: span.clone() }
     }
 
     fn field(&mut self, object: &Spanned<ast::Expr>, name: &Spanned<String>, span: &Span) -> Expr {
@@ -699,8 +811,7 @@ impl<'a> BodyChecker<'a> {
                 found.push(Constructor::Type(id));
             }
         }
-        let variants = self.env.modules[self.module].variants.get(name);
-        for (id, index) in variants.into_iter().flatten() {
+        for (id, index) in self.env.variants_named(self.module, name) {
             found.push(Constructor::Variant(*id, *index));
         }
         // The expected type decides between variants with the same name. The enum does not have
@@ -736,16 +847,13 @@ impl<'a> BodyChecker<'a> {
         let text = &name.path[0].0;
         if name.path.len() == 1 {
             if let Some(id) = self.local(text) {
-                if !name.type_args.is_empty() {
-                    return self.failed(format!("`{}` does not take type arguments", text), span);
-                }
                 let ty = self.locals[id].ty.clone();
-                return Expr { kind: ExprKind::Local(id), ty, span: span.clone() };
+                return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
             }
             match self.env.lookup(self.module, text) {
                 Some(Symbol::Const(id)) => {
                     let ty = self.env.const_(id).ty.clone();
-                    return Expr { kind: ExprKind::Const(id), ty, span: span.clone() };
+                    return self.indexed(Expr { kind: ExprKind::Const(id), ty, span: span.clone() }, name);
                 }
                 Some(Symbol::Func(id)) => {
                     let def = self.env.func(id);
@@ -766,6 +874,22 @@ impl<'a> BodyChecker<'a> {
                 self.failed(message, span)
             }
             _ => self.ambiguous(text, &found, span),
+        }
+    }
+
+    /// In `v[i]`, the parser took the `i` for a type argument.
+    fn indexed(&mut self, value: Expr, name: &ast::QualifiedType) -> Expr {
+        let span = value.span.clone();
+        match &name.type_args[..] {
+            [] => value,
+            [index] => match type_as_expr(index) {
+                Some(index) => {
+                    let object = Expr { span: name.path[0].1.clone(), ..value };
+                    self.index(object, &index, &span)
+                }
+                None => self.failed("an index must be an integer, not a type", &index.1),
+            },
+            _ => self.failed("there can only be one index", &span),
         }
     }
 
@@ -843,6 +967,10 @@ impl<'a> BodyChecker<'a> {
                     }
                     Some(Symbol::Const(_)) => {}
                     _ if is_local => {}
+                    None if name.path.len() == 1 && name.type_args.is_empty() && Prim::from_name(text).is_some() => {
+                        let prim = Prim::from_name(text).expect("it was just checked");
+                        return self.conversion(prim, args, span);
+                    }
                     _ => {
                         let found = self.constructors(name, hint);
                         return match found[..] {
@@ -959,7 +1087,12 @@ impl<'a> BodyChecker<'a> {
             .map(|param| (param.name.as_deref(), param.ty.subst(&type_args)))
             .collect();
         let callee = Callee::Func(id, type_args);
-        self.call_with(&def.name, callee, &params, result, receiver, args, span)
+        let call = self.call_with(&def.name, callee, &params, result, receiver, args, span);
+        // These never come back.
+        if env.is_prelude_func(id, "panic") || env.is_prelude_func(id, "exit") {
+            return Expr { ty: Ty::Never, ..call };
+        }
+        call
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1029,7 +1162,7 @@ impl<'a> BodyChecker<'a> {
                 args.iter().filter_map(|(name, value)| Some((name.as_ref()?, value))).collect();
             return self.record(&ty, &fields, span);
         }
-        match (facts.base, args) {
+        match (self.infer.underlying(&ty), args) {
             (Some(base), [(None, value)]) => {
                 let value = self.check(value, &base);
                 let mut value = self.named_value(value, &ty);
@@ -1055,8 +1188,13 @@ impl<'a> BodyChecker<'a> {
         self.infer.default_literals(ty);
         let ty = self.infer.resolve(ty);
         for (id, args, _) in self.infer.facts(&ty).named {
-            if let Some(func) = self.env.methods.get(&(id, name.to_string())) {
+            if let Some(func) = self.env.methods.get(&(Head::Named(id), name.to_string())) {
                 return Ok(Some(Method::Own(*func, Ty::Named(id, args))));
+            }
+        }
+        if let Some(Ty::Prim(prim)) = self.infer.facts(&ty).base {
+            if let Some(func) = self.env.methods.get(&(Head::Prim(prim), name.to_string())) {
+                return Ok(Some(Method::Own(*func, Ty::Prim(prim))));
             }
         }
         let traits = self.env.traits_with.get(name).cloned().unwrap_or_default();
@@ -1074,6 +1212,10 @@ impl<'a> BodyChecker<'a> {
                     ))
                 }
             }
+        }
+        // Like other names, the traits of a program hide those of the prelude.
+        if found.iter().any(|(id, _)| id.module != PRELUDE) {
+            found.retain(|(id, _)| id.module != PRELUDE);
         }
         if found.len() > 1 {
             let names: Vec<_> =
@@ -1356,7 +1498,7 @@ impl<'a> BodyChecker<'a> {
 
     fn assign(&mut self, assign: &ast::Assign, span: &Span) -> Expr {
         let mut root = &assign.target.0;
-        while let ast::Expr::Member(object, _) = root {
+        while let ast::Expr::Member(object, _) | ast::Expr::Index(object, _) = root {
             root = &object.0;
         }
         if let ast::Expr::QualifiedIdent(name) = root {
@@ -1412,21 +1554,43 @@ impl<'a> BodyChecker<'a> {
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
         let values = self.expr(&for_.expr, None);
-        let range = self.env.range_type().map(|id| Ty::Named(id, Vec::new()));
-        let fits = range.map_or(false, |range| values.ty.has_error() || self.infer.coerce(&values.ty, &range));
-        let mut ty = Ty::Prim(Prim::Int(32, true));
-        if !fits {
-            let message = format!("cannot loop over `{}`, only over `range(...)` for now", self.show(&values.ty));
-            self.error(message, &for_.expr.1);
-            ty = Ty::Error;
-        }
+        let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
+        let ty = match self.infer.as_vec(&values.ty) {
+            _ if values.ty.has_error() => Ty::Error,
+            Some(element) => element,
+            None if range.map_or(false, |range| self.infer.coerce(&values.ty, &range)) => {
+                Ty::Prim(Prim::Int(32, true))
+            }
+            None => {
+                let ty = self.show(&values.ty);
+                self.error(format!("cannot loop over `{}`, only over a `Vec` or `range(...)`", ty), &for_.expr.1);
+                Ty::Error
+            }
+        };
         self.scoped(|checker| {
-            let ast::Pattern::Name((name, _), None) = &for_.pattern else {
-                return checker.failed("a range only gives numbers", for_.pattern.span());
+            let span = span.clone();
+            if let ast::Pattern::Name((name, _), None) = &for_.pattern {
+                let id = checker.declare(name.clone(), ty);
+                let body = checker.control(&for_.body, &span, Want::Nothing);
+                return unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), &span);
+            }
+            // Take each value apart at the start of the body.
+            let id = checker.declare(String::new(), ty.clone());
+            let place = for_.pattern.span();
+            let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: place.clone() };
+            let op = match &values.kind {
+                ExprKind::Access(ast::AccessOp::Mut, _) => Some(ast::AccessOp::Mut),
+                ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => None,
+                _ => Some(ast::AccessOp::Give),
             };
-            let id = checker.declare(name.clone(), ty);
-            let body = checker.control(&for_.body, span, Want::Nothing);
-            unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), span)
+            let value = match op {
+                Some(op) => Expr { kind: ExprKind::Access(op, Box::new(value)), ty, span: place.clone() },
+                None => value,
+            };
+            let take_apart = checker.destructure(&for_.pattern, value, place);
+            let body = checker.control(&for_.body, &span, Want::Nothing);
+            let body = unit_expr(ExprKind::Block(vec![take_apart, body]), &span);
+            unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), &span)
         })
     }
 
@@ -1483,6 +1647,17 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn pattern(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
+        // Anything but a variable looks behind a `ref`.
+        if let Ty::Held(hold, inner) = self.infer.shallow(ty) {
+            return match self.pattern(pattern, &inner) {
+                Pattern::Any => Pattern::Any,
+                Pattern::Bind(id) => {
+                    self.locals[id].ty = ty.clone();
+                    Pattern::Bind(id)
+                }
+                found => Pattern::Held(hold, Box::new(found)),
+            };
+        }
         let (name, span, members) = match pattern {
             ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
             ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
@@ -1531,6 +1706,14 @@ impl<'a> BodyChecker<'a> {
             .map(|(member, value)| self.pattern(member, &value.subst(&args)))
             .collect();
         Pattern::Variant { enum_, index, values }
+    }
+}
+
+/// The expression that looks like this type: names, and names with an index.
+fn type_as_expr((ty, span): &Spanned<ast::Type>) -> Option<Spanned<ast::Expr>> {
+    match ty {
+        ast::Type::Ident(name) => Some((ast::Expr::QualifiedIdent(name.clone()), span.clone())),
+        _ => None,
     }
 }
 

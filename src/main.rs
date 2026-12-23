@@ -22,12 +22,12 @@ use crate::diagnostics::{report, Diagnostic, ErrorFormat};
 use crate::module_system::SourceFile;
 
 const USAGE: &str = "\
-usage: alg-lang [command] [options] <file.alg | directory>
+usage: alg-lang [command] [options] <file.alg | directory> [-- arguments]
 
 commands:
   check                   report errors in the program (this is the default)
   build                   compile it to an executable
-  run                     compile it and run it
+  run                     compile it and run it, with the arguments after `--`
 
 options:
   -o FILE                 with `build`: where to put the executable
@@ -48,6 +48,8 @@ enum Action {
 struct Options {
     action: Action,
     path: PathBuf,
+    /// For the program that is run.
+    arguments: Vec<String>,
     output: Option<PathBuf>,
     emit_llvm: Option<PathBuf>,
     optimize: u8,
@@ -72,6 +74,7 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
     let mut options = Options {
         action: action.unwrap_or(Action::Check),
         path: PathBuf::new(),
+        arguments: Vec::new(),
         output: None,
         emit_llvm: None,
         optimize: 2,
@@ -86,6 +89,7 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
             _ => (arg.as_str(), None),
         };
         match (name, value) {
+            ("--", None) if options.action == Action::Run => options.arguments = args.by_ref().collect(),
             ("--parse-only", None) => options.parse_only = true,
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
             ("--trace", None) => options.trace = true,
@@ -194,7 +198,7 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let program = directory.path().join("program");
     link::build(&modules, &program, options.optimize, options.threads)?;
-    let status = Command::new(&program).status().map_err(|error| error.to_string())?;
+    let status = Command::new(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // The system only keeps the last 8 bits.
         Some(code) => Ok(ExitCode::from(code as u8)),

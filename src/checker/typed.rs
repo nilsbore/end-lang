@@ -72,6 +72,12 @@ pub enum ExprKind {
     /// Gives the value a name. The representation stays the same.
     Name(Box<Expr>),
     Field(Box<Expr>, String),
+    /// An element of a `Vec`.
+    Index(Box<Expr>, Box<Expr>),
+    /// The elements of a new `Vec`.
+    List(Vec<Expr>),
+    /// To another number type, or between `char` and numbers. Stops the program if it does not fit.
+    Convert(Box<Expr>),
     Access(AccessOp, Box<Expr>),
     /// Operands are always built-in types. Other operators are method calls.
     Unary(UnaryOp, Box<Expr>),
@@ -90,7 +96,7 @@ pub enum ExprKind {
     Return(Option<Box<Expr>>),
     If(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
     While(Box<Expr>, Box<Expr>),
-    /// The iterated value is a `Range`.
+    /// The iterated value is a `Range` or a `Vec`.
     For(LocalId, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
     /// The body of a prelude function that the compiler supplies.
@@ -113,10 +119,20 @@ pub enum Pattern {
     Any,
     Bind(LocalId),
     Tuple(Vec<Pattern>),
+    /// The value is behind a `ref` or `shared`.
+    Held(Hold, Box<Pattern>),
     Variant { enum_: TypeId, index: usize, values: Vec<Pattern> },
 }
 
 impl Expr {
+    /// For a field or an element, what it is a part of.
+    pub fn whole(&self) -> Option<&Expr> {
+        match &self.kind {
+            ExprKind::Field(object, _) | ExprKind::Index(object, _) => Some(object),
+            _ => None,
+        }
+    }
+
     /// Call `each` on the expressions directly inside this one.
     pub fn children(&self, each: &mut dyn FnMut(&Expr)) {
         match &self.kind {
@@ -127,12 +143,16 @@ impl Expr {
             | ExprKind::Return(None)
             | ExprKind::Builtin
             | ExprKind::Error => {}
-            ExprKind::Tuple(items) | ExprKind::Variant(_, items) | ExprKind::Block(items) => {
+            ExprKind::Tuple(items)
+            | ExprKind::List(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Block(items) => {
                 items.iter().for_each(each)
             }
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)
+            | ExprKind::Convert(inner)
             | ExprKind::Access(_, inner)
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
@@ -140,6 +160,7 @@ impl Expr {
             | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
+            | ExprKind::Index(a, b)
             | ExprKind::Assign(a, b)
             | ExprKind::While(a, b)
             | ExprKind::For(_, a, b) => {
@@ -175,12 +196,16 @@ impl Expr {
             | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Func(_, args) => args.iter_mut().for_each(|ty| on_type(ty)),
-            ExprKind::Tuple(items) | ExprKind::Variant(_, items) | ExprKind::Block(items) => {
+            ExprKind::Tuple(items)
+            | ExprKind::List(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Block(items) => {
                 items.iter_mut().for_each(child)
             }
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| child(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)
+            | ExprKind::Convert(inner)
             | ExprKind::Access(_, inner)
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
@@ -188,6 +213,7 @@ impl Expr {
             | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => child(inner),
             ExprKind::Binary(a, _, b)
+            | ExprKind::Index(a, b)
             | ExprKind::Assign(a, b)
             | ExprKind::While(a, b)
             | ExprKind::For(_, a, b) => {

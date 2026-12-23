@@ -58,16 +58,345 @@ open ToString^f64
 def toString(value: f64) -> String = builtin
 close ToString^f64
 
+# `a == b` and `a != b` for types that are not built in call this.
+export def trait Equal for T: type = {
+    equals: (T, T) -> bool,
+}
+
+# `a < b` and the like. The result is negative, zero or positive.
+export def trait Order for T: type = {
+    compare: (T, T) -> i32,
+}
+
+def Equal^bool.equals(a: bool, b: bool) -> bool = a == b
+def Equal^char.equals(a: char, b: char) -> bool = a == b
+def Equal^String.equals(a: String, b: String) -> bool = a == b
+def Equal^i8.equals(a: i8, b: i8) -> bool = a == b
+def Equal^i16.equals(a: i16, b: i16) -> bool = a == b
+def Equal^i32.equals(a: i32, b: i32) -> bool = a == b
+def Equal^i64.equals(a: i64, b: i64) -> bool = a == b
+def Equal^u8.equals(a: u8, b: u8) -> bool = a == b
+def Equal^u16.equals(a: u16, b: u16) -> bool = a == b
+def Equal^u32.equals(a: u32, b: u32) -> bool = a == b
+def Equal^u64.equals(a: u64, b: u64) -> bool = a == b
+def Equal^f32.equals(a: f32, b: f32) -> bool = a == b
+def Equal^f64.equals(a: f64, b: f64) -> bool = a == b
+
+def Order^char.compare(a: char, b: char) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^String.compare(a: String, b: String) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^i8.compare(a: i8, b: i8) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^i16.compare(a: i16, b: i16) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^i32.compare(a: i32, b: i32) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^i64.compare(a: i64, b: i64) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^u8.compare(a: u8, b: u8) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^u16.compare(a: u16, b: u16) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^u32.compare(a: u32, b: u32) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^u64.compare(a: u64, b: u64) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^f32.compare(a: f32, b: f32) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+def Order^f64.compare(a: f64, b: f64) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
+
+# Printing and stopping
+
 export def print(value: ref T) -> () for T: ToString = printLine(value.toString())
 
-def printLine(line: String) -> () = builtin
+export def printError(value: ref T) -> () for T: ToString = printErrorLine(value.toString())
 
-export def sqrt(value: f64) -> f64 = builtin
+def printLine(line: String) -> () = builtin
+def printErrorLine(line: String) -> () = builtin
+
+# Stop the program because of a mistake in it.
+export def panic(message: String) -> () = builtin
+
+# End the program. Zero means that all is well.
+export def exit(code: i32) -> () = builtin
+
+# Does nothing.
+export def pass: () = ()
+
+# Numbers
+
+export def sqrt(x: f64) -> f64 = builtin
+export def floor(x: f64) -> f64 = builtin
+export def ceil(x: f64) -> f64 = builtin
+export def sin(x: f64) -> f64 = builtin
+export def cos(x: f64) -> f64 = builtin
+export def exp(x: f64) -> f64 = builtin
+export def log(x: f64) -> f64 = builtin
+export def pow(x: f64, y: f64) -> f64 = builtin
+
+export def min(a: T, b: T) -> T for T: Order = if b < a: b
+else: a
+export def max(a: T, b: T) -> T for T: Order = if b > a: b
+else: a
 
 # The numbers from `start` up to, but not including, `end`.
 export def type Range = {start: i32, end: i32}
 
 export def range(start: i32, end: i32) -> Range = {start = start, end = end}
 
-# Does nothing.
-export def pass: () = ()
+# Values that may not be there
+
+export def type Option for T: type = | None | Some(T)
+
+export def type Result for T: type, E: type = | Ok(T) | Err(E)
+
+export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
+    | None => false
+    | Some(_) => true
+
+export def Option[T].isNone(self: Option[T]) -> bool for T: type = !self.isSome()
+
+# The value, or `other` if there is none.
+export def Option[T].or(self: given Option[T], other: T) -> T for T: type = match self:
+    | None => other
+    | Some(value) => value
+
+def ToString^Option[T].toString(self: Option[T]) -> String for T: ToString = match self:
+    | None => "None"
+    | Some(value) => "Some(" + value.toString() + ")"
+
+def Equal^Option[T].equals(a: Option[T], b: Option[T]) -> bool for T: Equal = match (a.ref, b.ref):
+    | (None, None) => true
+    | (Some(x), Some(y)) => x == y
+    | _ => false
+
+def ToString^Result[T, E].toString(self: Result[T, E]) -> String for T: ToString, E: ToString = match self:
+    | Ok(value) => "Ok(" + value.toString() + ")"
+    | Err(error) => "Err(" + error.toString() + ")"
+
+def ToString^().toString(self: ()) -> String = "()"
+
+def ToString^(A, B).toString(self: (A, B)) -> String for A: ToString, B: ToString =
+    let (a, b) = self
+    "(" + a.toString() + ", " + b.toString() + ")"
+
+def ToString^(A, B, C).toString(self: (A, B, C)) -> String for A: ToString, B: ToString, C: ToString =
+    let (a, b, c) = self
+    "(" + a.toString() + ", " + b.toString() + ", " + c.toString() + ")"
+
+def Equal^(A, B).equals(a: (A, B), b: (A, B)) -> bool for A: Equal, B: Equal =
+    let (a1, a2) = a
+    let (b1, b2) = b
+    a1 == b1 && a2 == b2
+
+def Order^(A, B).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
+    let (a1, a2) = a
+    let (b1, b2) = b
+    let first = a1.compare(b1)
+    if first != 0: first
+    else: a2.compare(b2)
+
+# Change a variable, and get what was in it before.
+export def replace(place: mut T, value: T) -> T for T: type =
+    let old = place.share
+    place = value.give
+    old
+
+# Vec. The compiler knows this type: `[a, b]` makes one, `v[i]` is an element, and `for` loops over it.
+
+export def type Vec for T: type = pass
+
+export def Vec[T].new() -> Vec[T] for T: type = []
+
+export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
+
+export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
+
+export def Vec[T].push(self: mut Vec[T], item: T) -> () for T: type = builtin
+
+export def Vec[T].swap(self: mut Vec[T], i: i32, j: i32) -> () for T: type = builtin
+
+# There must be one.
+def Vec[T].takeLast(self: mut Vec[T]) -> T for T: type = builtin
+
+export def Vec[T].pop(self: mut Vec[T]) -> Option[T] for T: type =
+    if self.isEmpty(): None
+    else: Some(self.mut.takeLast())
+
+export def Vec[T].first(self: Vec[T]) -> Option[ref T] for T: type =
+    if self.isEmpty(): None
+    else: Some(self[0].ref)
+
+export def Vec[T].last(self: Vec[T]) -> Option[ref T] for T: type =
+    if self.isEmpty(): None
+    else: Some(self[self.len() - 1].ref)
+
+export def Vec[T].insert(self: mut Vec[T], index: i32, item: T) -> () for T: type =
+    if index < 0 || index > self.len(): panic("cannot insert at index " + index.toString())
+    self.mut.push(item.give)
+    let i = self.len() - 1
+    while i > index:
+        self.mut.swap(i, i - 1)
+        i = i - 1
+
+export def Vec[T].remove(self: mut Vec[T], index: i32) -> T for T: type =
+    if index < 0 || index >= self.len(): panic("cannot remove index " + index.toString())
+    for i in range(index, self.len() - 1): self.mut.swap(i, i + 1)
+    self.mut.takeLast()
+
+export def Vec[T].clear(self: mut Vec[T]) -> () for T: type =
+    self = []
+
+export def Vec[T].extend(self: mut Vec[T], other: Vec[T]) -> () for T: type =
+    for item in other: self.mut.push(item.share)
+
+# The elements from `start` up to, but not including, `end`.
+export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: type =
+    let result: given Vec[T] = []
+    for i in range(start, end): result.mut.push(self[i].share)
+    result
+
+export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
+    for i in range(0, self.len() / 2): self.mut.swap(i, self.len() - 1 - i)
+
+export def Vec[T].map(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, U: type =
+    let result: given Vec[U] = []
+    for item in self: result.mut.push(f(item))
+    result
+
+export def Vec[T].filter(self: Vec[T], keep: (T) -> bool) -> Vec[T] for T: type =
+    let result: given Vec[T] = []
+    for item in self:
+        if keep(item): result.mut.push(item.share)
+    result
+
+# The position of the first element that equals this one.
+export def Vec[T].find(self: Vec[T], item: ref T) -> Option[i32] for T: Equal =
+    for i in range(0, self.len()):
+        if self[i] == item: return Some(i)
+    None
+
+export def Vec[T].contains(self: Vec[T], item: ref T) -> bool for T: Equal = self.find(item).isSome()
+
+# Smallest first. Equal elements can change their order.
+export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order =
+    let start = self.len() / 2
+    while start > 0:
+        start = start - 1
+        siftDown[T](self.mut, start, self.len())
+    let end = self.len()
+    while end > 1:
+        end = end - 1
+        self.mut.swap(0, end)
+        siftDown[T](self.mut, 0, end)
+
+# Part of sorting: move an element down until it is larger than the ones below it.
+def siftDown(heap: mut Vec[T], start: i32, end: i32) -> () for T: Order =
+    let root = start
+    while 2 * root + 1 < end:
+        let child = 2 * root + 1
+        if child + 1 < end && heap[child] < heap[child + 1]: child = child + 1
+        if heap[root] >= heap[child]: return
+        heap.mut.swap(root, child)
+        root = child
+
+def ToString^Vec[T].toString(self: Vec[T]) -> String for T: ToString =
+    let parts: given Vec[String] = []
+    for item in self: parts.mut.push(item.toString())
+    "[" + join(parts, ", ") + "]"
+
+def Equal^Vec[T].equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
+    if a.len() != b.len(): return false
+    for i in range(0, a.len()):
+        if a[i] != b[i]: return false
+    true
+
+# Text
+
+export def String.chars(self: String) -> Vec[char] = builtin
+
+export def fromChars(chars: Vec[char]) -> String = builtin
+
+# The number of characters.
+export def String.len(self: String) -> i32 = self.chars().len()
+
+export def String.isEmpty(self: String) -> bool = self == ""
+
+export def String.contains(self: String, part: String) -> bool = containsText(self, part)
+def containsText(text: String, part: String) -> bool = builtin
+
+export def String.startsWith(self: String, part: String) -> bool = builtin
+
+export def String.split(self: String, separator: String) -> Vec[String] = splitAt(self, separator)
+def splitAt(text: String, separator: String) -> Vec[String] = builtin
+
+# Without spaces and line breaks at the start and end.
+export def String.trim(self: String) -> String = trimmed(self)
+def trimmed(text: String) -> String = builtin
+
+export def join(parts: Vec[String], separator: String) -> String = joined(parts, separator)
+def joined(parts: Vec[String], separator: String) -> String = builtin
+
+export def String.toInt(self: String) -> Option[i64] =
+    let (ok, value) = tryToInt(self)
+    if ok: Some(value)
+    else: None
+def tryToInt(text: String) -> (bool, i64) = builtin
+
+export def String.toFloat(self: String) -> Option[f64] =
+    let (ok, value) = tryToFloat(self)
+    if ok: Some(value)
+    else: None
+def tryToFloat(text: String) -> (bool, f64) = builtin
+
+# Input and output
+
+# The next line of the input without its line break, or `None` at the end.
+export def readLine() -> Option[String] =
+    let (ok, line) = tryReadLine()
+    if ok: Some(line)
+    else: None
+def tryReadLine() -> (bool, String) = builtin
+
+# The text of a file, or why it cannot be read.
+export def readFile(path: String) -> Result[String, String] =
+    let (ok, text) = tryReadFile(path)
+    if ok: Ok(text)
+    else: Err(text)
+def tryReadFile(path: String) -> (bool, String) = builtin
+
+# Replaces the file if there is one.
+export def writeFile(path: String, text: String) -> Result[(), String] =
+    let (ok, reason) = tryWriteFile(path, text)
+    if ok: Ok(())
+    else: Err(reason)
+def tryWriteFile(path: String, text: String) -> (bool, String) = builtin
+
+# What was written after the name of the program when it was started.
+export def args() -> Vec[String] = builtin

@@ -62,7 +62,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) => false,
         Ty::Tuple(items) => items.iter().all(|ty| copyable(env, ty)),
-        Ty::Named(id, _) if env.is_recursive(*id) => false,
+        Ty::Named(id, _) if env.is_recursive(*id) || env.vec == Some(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
             let infer = Infer::new(env, &[]);
             if let Some((id, args)) = infer.as_enum(ty) {
@@ -71,6 +71,9 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
                     .iter()
                     .flat_map(|variant| &variant.values)
                     .all(|value| copyable(env, &value.subst(&args)));
+            }
+            if infer.as_vec(ty).is_some() {
+                return false;
             }
             let facts = infer.facts(ty);
             let base = facts.base.as_ref().map_or(!facts.fields.is_empty(), |ty| copyable(env, ty));
@@ -153,13 +156,41 @@ pub struct Path {
     pub fields: Vec<String>,
 }
 
+/// Stands for the elements of a `Vec` in a path.
+const ELEMENT: &str = "[]";
+
 impl Path {
+    fn is_element(&self) -> bool {
+        self.fields.iter().any(|field| field == ELEMENT)
+    }
+
+    /// As it would be written, except for indices.
+    pub fn show(&self, variable: &str) -> String {
+        let mut text = variable.to_string();
+        for field in &self.fields {
+            match field.as_str() {
+                ELEMENT => text.push_str("[...]"),
+                field => {
+                    text.push('.');
+                    text.push_str(field);
+                }
+            }
+        }
+        text
+    }
+
     pub fn of(expr: &Expr) -> Option<Path> {
         match &expr.kind {
             ExprKind::Local(id) => Some(Path { root: *id, fields: Vec::new() }),
             ExprKind::Field(object, name) => {
                 let mut path = Path::of(object)?;
                 path.fields.push(name.clone());
+                Some(path)
+            }
+            // Which element it is may not be known, so all of them count as the same.
+            ExprKind::Index(object, _) => {
+                let mut path = Path::of(object)?;
+                path.fields.push(ELEMENT.to_string());
                 Some(path)
             }
             _ => None,
@@ -246,11 +277,7 @@ impl<'a> Checker<'a> {
     }
 
     fn show(&self, path: &Path) -> String {
-        let mut text = self.locals[path.root].name.clone();
-        for field in &path.fields {
-            text = format!("{}.{}", text, field);
-        }
-        text
+        path.show(&self.locals[path.root].name)
     }
 
     /// The value that a function returns.
@@ -276,6 +303,7 @@ impl<'a> Checker<'a> {
             return Mode::Mut;
         }
         if let Some(path) = Path::of(expr) {
+            self.indices(expr);
             return self.path(&path, expr, need);
         }
         match &expr.kind {
@@ -293,7 +321,7 @@ impl<'a> Checker<'a> {
                 }
                 Mode::Owned
             }
-            ExprKind::Tuple(items) | ExprKind::Variant(_, items) => {
+            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
                 items.iter().for_each(|item| self.own(item));
                 Mode::Owned
             }
@@ -328,6 +356,15 @@ impl<'a> Checker<'a> {
             }
             // A part of a new value.
             ExprKind::Field(object, _) => self.expr(object, Need::Read),
+            ExprKind::Index(object, index) => {
+                let mode = self.expr(object, Need::Read);
+                self.expr(index, Need::Read);
+                mode
+            }
+            ExprKind::Convert(inner) => {
+                self.expr(inner, Need::Read);
+                Mode::Owned
+            }
             ExprKind::Access(op, inner) => self.access(*op, inner, need, &expr.span),
             ExprKind::Unary(_, inner) => {
                 self.expr(inner, Need::Read);
@@ -347,6 +384,7 @@ impl<'a> Checker<'a> {
                 if need == Need::Change && mode != Mode::Mut {
                     self.fail("the result of this call cannot be changed through", &expr.span);
                 }
+                self.state.unreachable |= expr.ty == Ty::Never;
                 mode
             }
             ExprKind::Block(items) => self.block(items, &expr.ty, need),
@@ -395,10 +433,13 @@ impl<'a> Checker<'a> {
                 Mode::Owned
             }
             ExprKind::For(id, values, body) => {
-                self.expr(values, Need::Read);
+                let is_mut = matches!(values.kind, ExprKind::Access(AccessOp::Mut, _));
+                let mode = self.expr(values, if is_mut { Need::Change } else { Need::Read });
+                let is_copied = mode != Mode::Mut && self.copyable(&self.locals[*id].ty);
+                let mode = if is_copied { Mode::Owned } else { mode };
                 self.repeat(|checker| {
                     let done = checker.state.clone();
-                    checker.declare(*id, Mode::Owned);
+                    checker.declare(*id, mode);
                     checker.expr(body, Need::Read);
                     done
                 });
@@ -493,6 +534,7 @@ impl<'a> Checker<'a> {
                                    not for values";
                     self.fail(message, span);
                 }
+                self.indices(inner);
                 if let Some(path) = &path {
                     self.read(path, span);
                 }
@@ -510,8 +552,10 @@ impl<'a> Checker<'a> {
             AccessOp::Give => match path {
                 None => self.expr(inner, Need::Own),
                 Some(path) => {
+                    self.indices(inner);
                     self.read(&path, span);
                     match self.mode_of(&path, inner) {
+                        _ if path.is_element() && self.copyable(&inner.ty) => {}
                         Mode::Owned => self.give(&path, inner, span),
                         Mode::Shared => {}
                         Mode::Borrowed | Mode::Mut if self.copyable(&inner.ty) => {}
@@ -520,6 +564,16 @@ impl<'a> Checker<'a> {
                     Mode::Owned
                 }
             },
+        }
+    }
+
+    /// Check the indices in a place, which are values.
+    fn indices(&mut self, place: &Expr) {
+        if let Some(whole) = place.whole() {
+            self.indices(whole);
+        }
+        if let ExprKind::Index(_, index) = &place.kind {
+            self.expr(index, Need::Read);
         }
     }
 
@@ -603,6 +657,14 @@ impl<'a> Checker<'a> {
     }
 
     fn give(&mut self, path: &Path, expr: &Expr, span: &Span) {
+        if path.is_element() {
+            let message = format!(
+                "`{}` cannot be moved out of its `Vec`. Use `.share` for another owner, or take it out \
+                 with `pop`, `remove` or `replace`",
+                self.show(path)
+            );
+            return self.fail(message, span);
+        }
         self.moves.insert(expr);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
@@ -676,6 +738,7 @@ impl<'a> Checker<'a> {
     fn mut_argument(&mut self, arg: &Expr) -> Option<Path> {
         match &arg.kind {
             ExprKind::Access(AccessOp::Mut, place) => {
+                self.indices(place);
                 if let Some(path) = Path::of(place) {
                     self.read(&path, &arg.span);
                 }
@@ -706,6 +769,7 @@ impl<'a> Checker<'a> {
     }
 
     fn assign(&mut self, target: &Expr) {
+        self.indices(target);
         let Some(path) = Path::of(target) else {
             self.fail("only a variable or its fields can be changed", &target.span);
             return;
@@ -729,9 +793,11 @@ impl<'a> Checker<'a> {
     /// Whether this function may change a variable, or a field of one.
     fn changeable(&mut self, place: &Expr) -> bool {
         let mut root = place;
-        while let ExprKind::Field(object, name) = &root.kind {
+        while let Some(object) = root.whole() {
             // The type argument can have a more specific type for the field than its bound says.
-            if let (Ty::Param(param), Ty::Named(..) | Ty::Meet(_)) = (&object.ty, &root.ty) {
+            if let (ExprKind::Field(_, name), Ty::Param(param), Ty::Named(..) | Ty::Meet(_)) =
+                (&root.kind, &object.ty, &root.ty)
+            {
                 let message = format!(
                     "field `{}` of a `{}` cannot be changed, because its exact type is not known",
                     name, param.name
@@ -745,7 +811,7 @@ impl<'a> Checker<'a> {
             self.fail("only a variable or its fields can be changed", &place.span);
             return false;
         };
-        if let (Some(_), ExprKind::Field(..)) = (hold_on_the_way(place), &place.kind) {
+        if hold_on_the_way(place).is_some() {
             self.fail("this is behind a `ref` or `shared`, so it cannot be changed", &place.span);
             return false;
         }
@@ -834,6 +900,8 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
+            Pattern::Held(Hold::Ref, inner) => self.bind(inner, Mode::Borrowed, &None),
+            Pattern::Held(Hold::Shared, inner) => self.bind(inner, Mode::Shared, &None),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
             }
@@ -868,7 +936,7 @@ fn can_be_mut(expr: &Expr) -> bool {
 
 /// If a place is reached through a `ref` or `shared`, or is one that is used as its contents.
 pub fn hold_on_the_way(expr: &Expr) -> Option<Hold> {
-    let ExprKind::Field(object, _) = &expr.kind else { return None };
+    let object = expr.whole()?;
     hold_on_the_way(object).or(match object.ty {
         Ty::Held(hold, _) => Some(hold),
         _ => None,
@@ -900,6 +968,7 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any => false,
         Pattern::Bind(other) => *other == id,
+        Pattern::Held(_, inner) => binds(inner, id),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))
         }

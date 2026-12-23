@@ -23,6 +23,8 @@ pub enum Kind {
     Scalar(&'static str),
     /// A pointer to the contents on the heap, for types that contain themselves.
     Boxed,
+    /// A pointer to the elements on the heap, which have this type.
+    Vec(Ty),
     Tuple(Vec<(u64, Ty)>),
     /// Offset and type by name.
     Record(BTreeMap<String, (u64, Ty)>),
@@ -37,7 +39,7 @@ impl Layout {
     pub fn scalar(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Scalar(ty) => Some(ty),
-            Kind::Boxed => Some("ptr"),
+            Kind::Boxed | Kind::Vec(_) => Some("ptr"),
             _ => None,
         }
     }
@@ -146,6 +148,10 @@ impl<'a> Layouts<'a> {
             }
             Ty::Named(..) | Ty::Meet(_) => {
                 let infer = Infer::new(self.env, &[]);
+                if let Some(element) = infer.as_vec(ty) {
+                    let kind = Kind::Vec(element.erased());
+                    return Ok(Layout { size: 8, align: 8, kind, counted: true });
+                }
                 if let Some((id, args)) = infer.as_enum(ty) {
                     let variants = self.env.variants(id).unwrap_or_default();
                     let (tag, tag_size) = if variants.len() <= 256 { ("i8", 1) } else { ("i32", 4) };

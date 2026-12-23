@@ -271,6 +271,8 @@ pub enum Expr {
         Vec<(Option<Spanned<String>>, Spanned<Self>)>,
     ),
     Member(Box<Spanned<Self>>, Spanned<String>),
+    /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
+    Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
     Access(Box<Spanned<Self>>, AccessOp),
 }
 

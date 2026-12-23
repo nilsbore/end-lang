@@ -359,6 +359,27 @@ impl<'a> Infer<'a> {
         facts.named.iter().find(is_enum).map(|(id, args, _)| (*id, args.clone()))
     }
 
+    /// What a value of this type is a `Vec` of.
+    pub fn as_vec(&self, ty: &Ty) -> Option<Ty> {
+        let facts = self.facts(ty);
+        let mut args = facts.named.into_iter().find(|(id, ..)| self.env.vec == Some(*id))?.1;
+        args.pop()
+    }
+
+    /// For `def type Names = Vec[String]`, the type that a value is made from. Types with fields
+    /// are made from those instead.
+    pub fn underlying(&self, ty: &Ty) -> Option<Ty> {
+        let facts = self.facts(ty);
+        if facts.base.is_some() || !facts.fields.is_empty() {
+            return facts.base;
+        }
+        let Ty::Named(id, args) = self.shallow(ty) else { return None };
+        match &self.env.type_(id).body {
+            TypeBody::Is(parent @ Ty::Named(..)) => Some(parent.subst(&args)),
+            _ => None,
+        }
+    }
+
     /// Whether a value of type `from` can be used where `to` is expected.
     pub fn coerce(&mut self, from: &Ty, to: &Ty) -> bool {
         let (from, to) = (self.shallow(from), self.shallow(to));
@@ -580,6 +601,17 @@ impl<'a> Infer<'a> {
             _ => format!("`{}`", self.env.show(ty)),
         };
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
+        if let (Ty::Named(to, _), Ty::Named(from, _)) = (&to, &from) {
+            // Such as an own `Option` and the one of the prelude.
+            if to != from && self.env.type_(*to).name == self.env.type_(*from).name {
+                let place = |id: &TypeId| match self.env.modules[id.module].path.as_str() {
+                    _ if id.module == PRELUDE => "the built-in one".to_string(),
+                    "" => "the one of the main module".to_string(),
+                    path => format!("the one of `{}`", path),
+                };
+                return message + &format!(". The first is {}, the second {}", place(to), place(from));
+            }
+        }
         let (provided, needed) = (self.facts(&from), self.facts(&to));
         let missing: Vec<_> = needed
             .fields

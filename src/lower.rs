@@ -1,6 +1,7 @@
 //! Turns a typed tree into a control-flow graph.
 
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
+use crate::checker::infer::Infer;
 use crate::checker::permissions::{is_mut, member_passing, passing, Passing};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
@@ -106,8 +107,8 @@ struct Lowering<'a> {
 fn changes(expr: &Expr, id: LocalId) -> bool {
     if let ExprKind::Access(AccessOp::Mut, place) = &expr.kind {
         let mut root = &**place;
-        while let ExprKind::Field(object, _) = &root.kind {
-            root = object;
+        while let Some(whole) = root.whole() {
+            root = whole;
         }
         return matches!(root.kind, ExprKind::Local(other) if other == id);
     }
@@ -121,7 +122,7 @@ fn changes(expr: &Expr, id: LocalId) -> bool {
 /// type than the expression says, and would have to be converted.
 fn can_be_borrowed(place: &Expr) -> bool {
     let is_direct = match &place.kind {
-        ExprKind::Field(object, _) => {
+        ExprKind::Field(object, _) | ExprKind::Index(object, _) => {
             !matches!(object.ty, Ty::Param(_) | Ty::Held(..)) && can_be_borrowed(object)
         }
         _ => true,
@@ -148,7 +149,7 @@ fn unconverted_place(expr: &Expr) -> Option<&Expr> {
 fn root(expr: &Expr) -> Option<LocalId> {
     match &expr.kind {
         ExprKind::Local(id) => Some(*id),
-        ExprKind::Field(object, _) => root(object),
+        ExprKind::Field(object, _) | ExprKind::Index(object, _) => root(object),
         _ => None,
     }
 }
@@ -259,6 +260,16 @@ impl<'a> Lowering<'a> {
         match &expr.kind {
             ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
             ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
+            ExprKind::Index(object, index) => {
+                let object = self.place(object);
+                // The variables in it may change before the place is used.
+                let index = constant(index).unwrap_or_else(|| {
+                    let value = self.temporary(&index.ty);
+                    self.store(index, value.clone());
+                    Operand::Place(value, Mode::Borrow)
+                });
+                object.then(Step::Element(Box::new(index), expr.span.clone()))
+            }
             ExprKind::Access(_, inner) => self.place(inner),
             ExprKind::Call(..) if self.is_mut_call(expr) => {
                 let pointer = self.temporary(&expr.ty);
@@ -331,7 +342,7 @@ impl<'a> Lowering<'a> {
         match &expr.kind {
             ExprKind::Literal(_) => unreachable!("literals are constants"),
             ExprKind::Builtin | ExprKind::Error => unreachable!("{:?}", expr),
-            ExprKind::Local(_) | ExprKind::Field(..) => {
+            ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let place = self.place(expr);
                 self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
             }
@@ -343,6 +354,14 @@ impl<'a> Lowering<'a> {
             ExprKind::Tuple(items) => {
                 let items = self.parts(items.iter());
                 self.assign(target, Value::Tuple(items), span);
+            }
+            ExprKind::List(items) => {
+                let items = self.parts(items.iter());
+                self.assign(target, Value::List(items), span);
+            }
+            ExprKind::Convert(inner) => {
+                let inner = self.exact(inner, &[]);
+                self.assign(target, Value::Convert(inner), span);
             }
             ExprKind::Record(fields) => {
                 let values = self.parts(fields.iter().map(|(_, value)| value));
@@ -384,6 +403,12 @@ impl<'a> Lowering<'a> {
                 let left = self.exact(left, &[&**right]);
                 let right = self.exact(right, &[]);
                 self.assign(target, Value::Binary(left, *op, right), span);
+            }
+            ExprKind::Call(..) if expr.ty == Ty::Never => {
+                let value = self.call_value(expr);
+                let nothing = self.temporary(&Ty::unit());
+                self.assign(nothing, value, span);
+                self.end(End::Unreachable);
             }
             ExprKind::Call(..) => {
                 let value = self.call_value(expr);
@@ -509,6 +534,9 @@ impl<'a> Lowering<'a> {
 
     /// Go to `otherwise` if the value does not match.
     fn test(&mut self, pattern: &Pattern, value: &Place, otherwise: BlockId) {
+        if let Pattern::Held(_, inner) = pattern {
+            self.test(inner, value, otherwise);
+        }
         if let Pattern::Tuple(values) = pattern {
             for (position, pattern) in values.iter().enumerate() {
                 self.test(pattern, &value.clone().then(Step::Item(position)), otherwise);
@@ -539,6 +567,8 @@ impl<'a> Lowering<'a> {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
+            // What it came from may get another `ref` while this is used.
+            Pattern::Held(_, inner) => self.bind(inner, value, span, false),
             Pattern::Tuple(values) => {
                 for (position, pattern) in values.iter().enumerate() {
                     self.bind(pattern, &value.clone().then(Step::Item(position)), span, exact);
@@ -555,21 +585,41 @@ impl<'a> Lowering<'a> {
 
     fn for_(&mut self, id: LocalId, values: &Expr, body: &Expr, span: &Span) {
         let i32_ = Ty::Prim(Prim::Int(32, true));
-        let range = self.place(values);
-        let field = |name: &str| Operand::Place(range.clone().then(Step::Field(name.into())), Mode::Copy);
+        let is_range = Infer::new(self.env, &[]).as_vec(&values.ty).is_none();
+        let exact = match &values.kind {
+            ExprKind::Access(AccessOp::Mut, _) => false,
+            _ => unconverted_place(values).map_or(false, can_be_borrowed),
+        };
+        let place = self.place(unconverted(values));
         // The body can change its variable without affecting the loop.
         let (next, end) = (self.temporary(&i32_), self.temporary(&i32_));
-        self.assign(next.clone(), Value::Use(field("start")), span);
-        self.assign(end.clone(), Value::Use(field("end")), span);
+        let read = |place: &Place| Operand::Place(place.clone(), Mode::Borrow);
+        let zero = Operand::Constant(Constant::Int(0), i32_.clone());
+        let start = match is_range {
+            true => read(&place.clone().then(Step::Field("start".to_string()))),
+            false => zero,
+        };
+        self.assign(next.clone(), Value::Use(start), span);
+        if is_range {
+            let last = read(&place.clone().then(Step::Field("end".to_string())));
+            self.assign(end.clone(), Value::Use(last), span);
+        }
         let more = self.temporary(&Ty::Prim(Prim::Bool));
 
         let (start, again, done) = (self.new_block(), self.new_block(), self.new_block());
         self.end_then(End::Goto(start), start);
-        let read = |place: &Place| Operand::Place(place.clone(), Mode::Borrow);
+        if !is_range {
+            self.assign(end.clone(), Value::Length(read(&place)), span);
+        }
         let compare = Value::Binary(read(&next), BinaryOp::Less, read(&end));
         self.assign(more.clone(), compare, span);
         self.end_then(End::Branch(read(&more), again, done), again);
-        self.assign(Place::local(id), Value::Use(read(&next)), span);
+        if is_range {
+            self.assign(Place::local(id), Value::Use(read(&next)), span);
+        } else {
+            let element = place.then(Step::Element(Box::new(read(&next)), span.clone()));
+            self.bind(&Pattern::Bind(id), &element, span, exact);
+        }
         // Cannot overflow, because `next` is less than `end`.
         let one = Operand::Constant(Constant::Int(1), i32_);
         self.assign(next.clone(), Value::Binary(read(&next), BinaryOp::Add, one), span);
