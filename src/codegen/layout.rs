@@ -25,6 +25,8 @@ pub enum Kind {
     Boxed,
     /// A pointer to a function with the values that it captured.
     Func,
+    /// A pointer to something that the runtime takes care of: a `Task`, or an end of a channel.
+    Handle,
     /// A pointer to the elements on the heap, which have this type.
     Vec(Ty),
     /// So many elements of this type, one after the other.
@@ -43,7 +45,7 @@ impl Layout {
     pub fn scalar(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Scalar(ty) => Some(ty),
-            Kind::Boxed | Kind::Func | Kind::Vec(_) => Some("ptr"),
+            Kind::Boxed | Kind::Func | Kind::Handle | Kind::Vec(_) => Some("ptr"),
             _ => None,
         }
     }
@@ -158,6 +160,9 @@ impl<'a> Layouts<'a> {
                 if let Some(element) = infer.as_vec(ty) {
                     let kind = Kind::Vec(element.erased());
                     return Ok(Layout { size: 8, align: 8, kind, counted: true });
+                }
+                if infer.is_handle(ty) {
+                    return Ok(Layout { size: 8, align: 8, kind: Kind::Handle, counted: true });
                 }
                 if let Some((element, size)) = infer.as_array(ty) {
                     let Ty::Size(count) = size else { unreachable!("{:?} is not known", size) };

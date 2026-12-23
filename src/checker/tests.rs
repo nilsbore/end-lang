@@ -679,6 +679,37 @@ fn many_constant_conditions_are_fast() {
     accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
 }
 
+#[test]
+fn threads() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree = {{n: i32, kids: Vec[Tree]}}
+def type Job = {{name: String, task: Task[i32]}}
+def f(t: given Tree, v: given Vec[i32], job: Job) -> () =
+    let n = 0
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    // A task sees what was there when it was made, so changes after that do not matter.
+    accepts(&with(&["let a = spawn(fn() => t.kids.len() + v.len())", "t.kids = []", "v.mut.push(1)", "print(a.wait() + a.wait())"]));
+    accepts(&with(&["let other = job", "print(other.task.wait() + job.task.wait())"]));
+    accepts(&with(&["let (a, b) = both(fn() => v.len(), fn() => \"b\")", "print(b + a.toString())"]));
+    accepts(&with(&["print(v.parallelMap(fn(x) => (x, t.n)))"]));
+    accepts(&with(&["let (put, get) = channel()", "spawn(fn() => put.put(t.share))", "for tree in get: print(tree.n)"]));
+    let changes = "this function changes `n`, so it can only be called";
+    rejects(&with(&["let a = spawn(fn() =>", "    n = 1)"]), changes);
+    rejects(&with(&["let a = v.parallelMap(fn(x) =>", "    n = x)"]), changes);
+    rejects(&with(&["let a = both(fn() => 1, fn() =>", "    n = 1)"]), changes);
+    // What a result borrows from still cannot change.
+    rejects(&with(&["let a = spawn(fn() => t.ref)", "t.n = 1", "print(a.wait().n)"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let (put, get) = channel()", "put.put(v)", "get.get()", "print(1)"]), "`v` gets a new owner here");
+    rejects(&with(&["let (put, get) = channel()", "put.put(1)", "put.put(true)"]), "expected `i32`, found `bool`");
+    rejects(&with(&["let c = channel()"]), "cannot tell what `T` of `channel` is here");
+}
+
 const TENSORS: &str = "
 def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
 def tensor[T, M, N].build(f: mut (i32, i32) -> T) -> tensor[T, M, N] for T: type, M: size, N: size =

@@ -2,14 +2,45 @@
 
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // Everything on the heap starts with the number of its owners. Constants are not on the heap, and
 // have a count of zero that never changes.
+
+// Set before the first other thread starts. From then on, counts are changed atomically. A thread
+// that sees a count of one is the only owner, so nobody else can change it.
+char end_threads;
+
+// Seeing a count of one also means seeing everything that former owners did before.
+static int64_t owners(const int64_t *count) { return __atomic_load_n(count, __ATOMIC_ACQUIRE); }
+
+static bool drop_owner(int64_t *count) {
+    if (!end_threads) return --*count == 0;
+    return __atomic_fetch_sub(count, 1, __ATOMIC_ACQ_REL) == 1;
+}
+
+static void add_owner(int64_t *count) {
+    if (!end_threads) ++*count;
+    else __atomic_fetch_add(count, 1, __ATOMIC_RELAXED);
+}
+
+// Stop the program, from any thread. Others may still run, so this does not clean up.
+static _Noreturn void stop(int code) {
+    static char stopping;
+    if (__atomic_exchange_n(&stopping, 1, __ATOMIC_ACQ_REL)) {
+        for (;;) pause();
+    }
+    fflush(stdout);
+    fflush(stderr);
+    _exit(code);
+}
 
 // Values of type `String` point to one of these. Strings are never changed.
 typedef struct {
@@ -21,7 +52,7 @@ typedef struct {
 _Noreturn void end_panic(const char *message) {
     fflush(stdout);
     fprintf(stderr, "%s\n", message);
-    exit(101);
+    stop(101);
 }
 
 // A box holds a value whose type contains itself.
@@ -44,11 +75,12 @@ typedef struct {
     void (*release)(void *contents);
 } Unowned;
 
-static Unowned *unowned;
-static size_t unowned_length, unowned_capacity;
+// Each thread releases its own.
+static _Thread_local Unowned *unowned;
+static _Thread_local size_t unowned_length, unowned_capacity;
 
 void end_free_box(Box *box, void (*release)(void *contents)) {
-    static int busy;
+    static _Thread_local int busy;
     if (unowned_length == unowned_capacity) {
         unowned_capacity = unowned_capacity ? unowned_capacity * 2 : 64;
         unowned = realloc(unowned, unowned_capacity * sizeof(Unowned));
@@ -108,8 +140,11 @@ int32_t end_string_compare(const String *a, const String *b) {
 }
 
 void end_printLine(const String *line) {
+    // Keeps lines of several threads apart.
+    flockfile(stdout);
     fwrite(line->bytes, 1, line->length, stdout);
     putchar('\n');
+    funlockfile(stdout);
 }
 
 const String *end_int_to_string(int64_t value) {
@@ -169,7 +204,7 @@ _Noreturn void end_stop(const char *position, const String *message) {
     fprintf(stderr, "%s: ", position);
     fwrite(message->bytes, 1, message->length, stderr);
     fputc('\n', stderr);
-    exit(101);
+    stop(101);
 }
 
 _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length) {
@@ -177,14 +212,14 @@ _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length
     // What `Map.positionOf` gives.
     if (index == INT32_MIN) {
         fprintf(stderr, "%s: there is no such key in this Map with %lld entries\n", position, (long long)length);
-        exit(101);
+        stop(101);
     }
     fprintf(stderr, "%s: index %lld is outside of the %lld elements\n", position,
             (long long)index, (long long)length);
-    exit(101);
+    stop(101);
 }
 
-_Noreturn void end_exit(int32_t code) { exit(code); }
+_Noreturn void end_exit(int32_t code) { stop(code); }
 
 // Vec
 
@@ -197,6 +232,9 @@ typedef struct {
 
 // Adds an owner to everything in an element. NULL if there is nothing to do.
 typedef void Retain(void *element);
+
+// Releases all elements of a `Vec`. Gets what follows the count.
+typedef void Release(void *contents);
 
 static Vec *vec_with(int64_t capacity, size_t size) {
     Vec *vec = malloc(sizeof(Vec) + capacity * size);
@@ -218,9 +256,9 @@ void *end_vec_new(int64_t length, int64_t size) {
 }
 
 // Replace the `Vec` in a variable by one with this capacity that has no other owners.
-static Vec *move_vec(Vec **variable, size_t size, Retain *retain, int64_t capacity) {
+static Vec *move_vec(Vec **variable, size_t size, Retain *retain, Release *release, int64_t capacity) {
     Vec *old = *variable;
-    if (old->count == 1) {
+    if (owners(&old->count) == 1) {
         Vec *vec = realloc(old, sizeof(Vec) + capacity * size);
         if (!vec) end_panic("out of memory");
         vec->capacity = capacity;
@@ -232,40 +270,40 @@ static Vec *move_vec(Vec **variable, size_t size, Retain *retain, int64_t capaci
     if (retain) {
         for (int64_t i = 0; i < vec->length; i++) retain(vec->elements + i * size);
     }
-    // The others keep it, so it is not the last one.
-    if (old->count) old->count--;
+    // The other owners can be threads that gave it up in the meantime.
+    if (owners(&old->count) && drop_owner(&old->count)) end_free_box((Box *)old, release);
     return *variable = vec;
 }
 
-void end_vec_own(Vec **variable, int64_t size, Retain *retain) {
-    if ((*variable)->count != 1) move_vec(variable, size, retain, (*variable)->length);
+void end_vec_own(Vec **variable, int64_t size, Retain *retain, Release *release) {
+    if (owners(&(*variable)->count) != 1) move_vec(variable, size, retain, release, (*variable)->length);
 }
 
 // Where to put the new element.
-void *end_vec_push(Vec **variable, int64_t size, Retain *retain) {
+void *end_vec_push(Vec **variable, int64_t size, Retain *retain, Release *release) {
     Vec *vec = *variable;
     if (vec->length == INT32_MAX) end_panic("a Vec cannot have more than 2147483647 elements");
-    if (vec->count != 1 || vec->length == vec->capacity) {
+    if (owners(&vec->count) != 1 || vec->length == vec->capacity) {
         int64_t capacity = vec->length < vec->capacity ? vec->capacity : vec->length * 2;
-        vec = move_vec(variable, size, retain, capacity < 4 ? 4 : capacity);
+        vec = move_vec(variable, size, retain, release, capacity < 4 ? 4 : capacity);
     }
     return vec->elements + vec->length++ * size;
 }
 
 // The element, which the caller moves out. There must be one.
-void *end_vec_take_last(Vec **variable, int64_t size, Retain *retain) {
-    end_vec_own(variable, size, retain);
+void *end_vec_take_last(Vec **variable, int64_t size, Retain *retain, Release *release) {
+    end_vec_own(variable, size, retain, release);
     Vec *vec = *variable;
     if (vec->length == 0) end_panic("there is no last element in an empty Vec");
     return vec->elements + --vec->length * size;
 }
 
-void end_vec_swap(Vec **variable, int64_t size, Retain *retain, int32_t i, int32_t j) {
+void end_vec_swap(Vec **variable, int64_t size, Retain *retain, Release *release, int32_t i, int32_t j) {
     int64_t length = (*variable)->length;
     if (i < 0 || i >= length) end_bad_index("swap", i, length);
     if (j < 0 || j >= length) end_bad_index("swap", j, length);
     if (i == j) return;
-    end_vec_own(variable, size, retain);
+    end_vec_own(variable, size, retain, release);
     char *a = (*variable)->elements + i * size, *b = (*variable)->elements + j * size;
     char part[64];
     for (size_t done = 0; done < (size_t)size; done += sizeof part) {
@@ -279,7 +317,7 @@ void end_vec_swap(Vec **variable, int64_t size, Retain *retain, int32_t i, int32
 // Strings
 
 static void push_string(Vec **vec, const String *string) {
-    *(const String **)end_vec_push(vec, sizeof string, NULL) = string;
+    *(const String **)end_vec_push(vec, sizeof string, NULL, NULL) = string;
 }
 
 const Vec *end_chars(const String *string) {
@@ -461,7 +499,7 @@ static bool is_utf8(const unsigned char *s, size_t length) {
 }
 
 // Reads until a line ends or, if `whole`, until the file does. NULL at the end of the file.
-static String *read_text(FILE *file, bool whole) {
+static String *read_locked(FILE *file, bool whole) {
     size_t length = 0, capacity = 128;
     String *text = allocate(capacity);
     int c;
@@ -479,6 +517,13 @@ static String *read_text(FILE *file, bool whole) {
         return NULL;
     }
     text->length = length;
+    return text;
+}
+
+static String *read_text(FILE *file, bool whole) {
+    flockfile(file);
+    String *text = read_locked(file, whole);
+    funlockfile(file);
     return text;
 }
 
@@ -543,8 +588,10 @@ void end_tryWriteFile(MaybeString *result, const String *path, const String *tex
 
 void end_printErrorLine(const String *line) {
     fflush(stdout);
+    flockfile(stderr);
     fwrite(line->bytes, 1, line->length, stderr);
     fputc('\n', stderr);
+    funlockfile(stderr);
 }
 
 static int argument_count;
@@ -563,4 +610,372 @@ const Vec *end_args(void) {
         push_string(&args, from_bytes(argument_values[i], length));
     }
     return args;
+}
+
+// Threads
+//
+// `spawn` puts a task in a queue. Up to `limit` threads run code of the program at the same time.
+// One that waits does not count, and another can go on in its place. So tasks that wait for each
+// other always have a thread. If all threads wait, they would do so forever, and the program stops.
+//
+// One lock protects all of this, and whatever it is held for is short.
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+// A thread in the list of what it waits for. Whoever wakes it up takes it out, and counts it as
+// running from that point on.
+typedef struct Waiter {
+    struct Waiter *next;
+    pthread_cond_t awake;
+    bool woken;
+} Waiter;
+
+typedef struct {
+    Waiter *first, **last;
+} Waiters;
+
+// What a `Task`, `Sender` or `Receiver` points at. The count is that of the owners.
+typedef struct {
+    int64_t count;
+    enum { TASK, SENDER, RECEIVER } kind;
+} Handle;
+
+// A function value of the program. Its captures come after the count, code and release function.
+typedef struct {
+    int64_t count;
+    Closure closure;
+} Function;
+
+typedef struct Task {
+    Handle handle;
+    enum { QUEUED, RUNNING, DONE } state;
+    struct Task *next, *previous;
+    Function *work;
+    // A `Vec` with one element.
+    Vec *result;
+    Release *release;
+    Waiters waiters;
+} Task;
+
+static Task *first_task, *last_task;
+static Waiters idle, finish;
+static pthread_t *workers;
+static size_t worker_count, worker_capacity;
+static int limit, running = 1;
+static int64_t unfinished;
+static bool leaving;
+
+static void wait_in(Waiters *waiters, Waiter *waiter) {
+    pthread_cond_init(&waiter->awake, NULL);
+    waiter->woken = false;
+    waiter->next = NULL;
+    if (!waiters->first) waiters->last = &waiters->first;
+    *waiters->last = waiter;
+    waiters->last = &waiter->next;
+    while (!waiter->woken) pthread_cond_wait(&waiter->awake, &lock);
+    pthread_cond_destroy(&waiter->awake);
+}
+
+static bool wake_one(Waiters *waiters) {
+    Waiter *waiter = waiters->first;
+    if (!waiter) return false;
+    waiters->first = waiter->next;
+    waiter->woken = true;
+    running++;
+    pthread_cond_signal(&waiter->awake);
+    return true;
+}
+
+static void wake_all(Waiters *waiters) {
+    while (wake_one(waiters)) {}
+}
+
+static void *worker(void *unused);
+
+// Let another thread run tasks, if there are any and not too many threads run already.
+static void provide(void) {
+    if (!first_task || running >= limit || wake_one(&idle)) return;
+    if (worker_count == worker_capacity) {
+        worker_capacity = worker_capacity ? worker_capacity * 2 : 16;
+        workers = realloc(workers, worker_capacity * sizeof *workers);
+        if (!workers) end_panic("out of memory");
+    }
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    // As much as the first thread normally has.
+    pthread_attr_setstacksize(&attributes, 8 << 20);
+    running++;
+    if (pthread_create(&workers[worker_count], &attributes, worker, NULL)) end_panic("cannot start another thread");
+    worker_count++;
+    pthread_attr_destroy(&attributes);
+}
+
+// Give up the turn of this thread until something wakes it up.
+static void block(Waiters *waiters) {
+    // The first thread is one of those that wait, or the program would have ended.
+    if (--running == 0 && !first_task) end_panic("all threads wait for each other, so none can go on");
+    provide();
+    Waiter waiter;
+    wait_in(waiters, &waiter);
+}
+
+static void unqueue(Task *task) {
+    *(task->previous ? &task->previous->next : &first_task) = task->next;
+    *(task->next ? &task->next->previous : &last_task) = task->previous;
+}
+
+void end_release_handle(void *handle);
+
+static void release_function(Function *function) {
+    if (owners(&function->count) && drop_owner(&function->count)) end_free_box((Box *)function, end_release_closure);
+}
+
+static void release_vec(Vec *vec, Release *release) {
+    if (owners(&vec->count) && drop_owner(&vec->count)) end_free_box((Box *)vec, release);
+}
+
+// Called without the lock. The task is not in the queue any more.
+static void run(Task *task) {
+    Vec *(*code)(void *) = (Vec * (*)(void *)) task->work->closure.code;
+    Vec *result = code(task->work);
+    // What it captured can be the last sender of a channel.
+    release_function(task->work);
+    pthread_mutex_lock(&lock);
+    task->result = result;
+    task->state = DONE;
+    wake_all(&task->waiters);
+    if (--unfinished == 0) wake_all(&finish);
+    pthread_mutex_unlock(&lock);
+    if (drop_owner(&task->handle.count)) end_release_handle(task);
+}
+
+static void *worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&lock);
+    while (!leaving) {
+        if (first_task && running <= limit) {
+            Task *task = first_task;
+            unqueue(task);
+            task->state = RUNNING;
+            // There may be more than one.
+            provide();
+            pthread_mutex_unlock(&lock);
+            run(task);
+            pthread_mutex_lock(&lock);
+        } else {
+            block(&idle);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    free(unowned);
+    return NULL;
+}
+
+int32_t end_threadCount(void) {
+    static int known;
+    int count = __atomic_load_n(&known, __ATOMIC_RELAXED);
+    if (!count) {
+        const char *wanted = getenv("END_THREADS");
+        count = wanted ? atoi(wanted) : (int)sysconf(_SC_NPROCESSORS_ONLN);
+        if (count < 1) count = 1;
+        if (count > 1024) count = 1024;
+        __atomic_store_n(&known, count, __ATOMIC_RELAXED);
+    }
+    return count;
+}
+
+// Owns the function, which gives a `Vec` with one element.
+void *end_start_task(Function *work, Release *release) {
+    Task *task = calloc(1, sizeof(Task));
+    if (!task) end_panic("out of memory");
+    // One owner is whoever runs it.
+    task->handle = (Handle){2, TASK};
+    task->work = work;
+    task->release = release;
+    if (!end_threads) end_threads = 1;
+    pthread_mutex_lock(&lock);
+    limit = end_threadCount();
+    unfinished++;
+    task->previous = last_task;
+    *(last_task ? &last_task->next : &first_task) = task;
+    last_task = task;
+    provide();
+    pthread_mutex_unlock(&lock);
+    return task;
+}
+
+// Gives another owner of the result.
+Vec *end_taskResult(Task *task) {
+    pthread_mutex_lock(&lock);
+    if (task->state == QUEUED) {
+        // Nobody works on it, so this thread does instead of waiting.
+        unqueue(task);
+        task->state = RUNNING;
+        pthread_mutex_unlock(&lock);
+        run(task);
+        pthread_mutex_lock(&lock);
+    }
+    while (task->state != DONE) block(&task->waiters);
+    Vec *result = task->result;
+    pthread_mutex_unlock(&lock);
+    if (owners(&result->count)) add_owner(&result->count);
+    return result;
+}
+
+// After `main`: wait for all tasks, and end the threads.
+void end_finish(void) {
+    if (!end_threads) return;
+    pthread_mutex_lock(&lock);
+    while (unfinished) block(&finish);
+    leaving = true;
+    wake_all(&idle);
+    pthread_mutex_unlock(&lock);
+    for (size_t i = 0; i < worker_count; i++) pthread_join(workers[i], NULL);
+    free(workers);
+}
+
+// Channels
+
+typedef struct Message {
+    struct Message *next;
+    // With one element.
+    Vec *value;
+} Message;
+
+// Both ends together. Each is released when it has no owners left.
+typedef struct Channel {
+    Handle receiver, sender;
+    bool has_receiver, has_sender;
+    Message *first, **last;
+    int64_t length, limit;
+    Release *release;
+    Waiters receiving, sending;
+} Channel;
+
+static Channel *of_sender(Handle *sender) { return (Channel *)((char *)sender - offsetof(Channel, sender)); }
+
+// A limit of zero means that there is none.
+void *end_new_channel(int32_t limit, Release *release) {
+    Channel *channel = calloc(1, sizeof(Channel));
+    if (!channel) end_panic("out of memory");
+    channel->receiver = (Handle){1, RECEIVER};
+    channel->has_receiver = true;
+    channel->last = &channel->first;
+    channel->limit = limit;
+    channel->release = release;
+    return &channel->receiver;
+}
+
+// The one sender of a new channel.
+void *end_senderOf(Handle *receiver) {
+    Channel *channel = (Channel *)receiver;
+    channel->sender = (Handle){1, SENDER};
+    channel->has_sender = true;
+    return &channel->sender;
+}
+
+// Owns the value. Drops it if nobody can receive it any more.
+void end_channelPut(Handle *sender, Vec *value) {
+    Channel *channel = of_sender(sender);
+    Message *message = malloc(sizeof(Message));
+    if (!message) end_panic("out of memory");
+    *message = (Message){NULL, value};
+    pthread_mutex_lock(&lock);
+    while (channel->has_receiver && channel->limit && channel->length >= channel->limit) block(&channel->sending);
+    bool is_open = channel->has_receiver;
+    if (is_open) {
+        *channel->last = message;
+        channel->last = &message->next;
+        channel->length++;
+        wake_one(&channel->receiving);
+    }
+    pthread_mutex_unlock(&lock);
+    if (!is_open) {
+        free(message);
+        release_vec(value, channel->release);
+    }
+}
+
+bool end_channelIsOpen(Handle *sender) {
+    pthread_mutex_lock(&lock);
+    bool is_open = of_sender(sender)->has_receiver;
+    pthread_mutex_unlock(&lock);
+    return is_open;
+}
+
+// Without an element if there is nothing left, and nobody who could send more.
+Vec *end_channelGet(Handle *receiver) {
+    Channel *channel = (Channel *)receiver;
+    pthread_mutex_lock(&lock);
+    while (!channel->first && channel->has_sender) block(&channel->receiving);
+    Message *message = channel->first;
+    if (message) {
+        channel->first = message->next;
+        if (!channel->first) channel->last = &channel->first;
+        channel->length--;
+        wake_one(&channel->sending);
+    }
+    pthread_mutex_unlock(&lock);
+    if (!message) return &no_elements;
+    Vec *value = message->value;
+    free(message);
+    return value;
+}
+
+// Nobody has this any more.
+void end_release_handle(void *pointer) {
+    Handle *handle = pointer;
+    if (handle->kind == TASK) {
+        Task *task = pointer;
+        release_vec(task->result, task->release);
+        free(task);
+        return;
+    }
+    Channel *channel = handle->kind == SENDER ? of_sender(handle) : (Channel *)handle;
+    pthread_mutex_lock(&lock);
+    Message *message = NULL;
+    if (handle->kind == SENDER) {
+        channel->has_sender = false;
+        wake_all(&channel->receiving);
+    } else {
+        channel->has_receiver = false;
+        message = channel->first;
+        channel->first = NULL;
+        wake_all(&channel->sending);
+    }
+    bool is_last = !channel->has_sender && !channel->has_receiver;
+    Release *release = channel->release;
+    pthread_mutex_unlock(&lock);
+    if (is_last) free(channel);
+    while (message) {
+        Message *next = message->next;
+        release_vec(message->value, release);
+        free(message);
+        message = next;
+    }
+}
+
+// Constants
+//
+// They are computed when first used, by one thread. It can use other constants for that.
+
+static Waiters constants;
+static pthread_t constant_owner;
+static int constant_depth;
+
+void end_enter_constant(void) {
+    if (!end_threads) return;
+    pthread_mutex_lock(&lock);
+    while (constant_depth && !pthread_equal(constant_owner, pthread_self())) block(&constants);
+    constant_owner = pthread_self();
+    constant_depth++;
+    pthread_mutex_unlock(&lock);
+}
+
+void end_leave_constant(void) {
+    if (!end_threads) return;
+    pthread_mutex_lock(&lock);
+    // The first thread can have started before there were others.
+    if (constant_depth && --constant_depth == 0) wake_all(&constants);
+    pthread_mutex_unlock(&lock);
 }

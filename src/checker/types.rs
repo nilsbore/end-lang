@@ -430,6 +430,8 @@ pub struct Env {
     pub vec: Option<TypeId>,
     /// `Array`, whose elements are part of the value.
     pub array: Option<TypeId>,
+    /// `Task`, `Sender` and `Receiver`. Copies of these all mean the same one.
+    pub handles: Vec<TypeId>,
     /// The traits that have a member with this name.
     pub traits_with: BTreeMap<String, Vec<TraitId>>,
 }

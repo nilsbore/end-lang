@@ -388,6 +388,11 @@ impl<'a> Infer<'a> {
         args.pop()
     }
 
+    /// Whether it is a `Task`, or an end of a channel.
+    pub fn is_handle(&self, ty: &Ty) -> bool {
+        self.facts(ty).named.iter().any(|(id, ..)| self.env.handles.contains(id))
+    }
+
     /// The element type and the size of an `Array`.
     pub fn as_array(&self, ty: &Ty) -> Option<(Ty, Ty)> {
         let args = self.facts(ty).named.into_iter().find(|(id, ..)| self.env.array == Some(*id))?.1;

@@ -321,6 +321,11 @@ export def Vec[T].clear(self: mut Vec[T]) -> () for T: type =
 export def Vec[T].extend(self: mut Vec[T], other: Vec[T]) -> () for T: type =
     for item in other: self.mut.push(item.share)
 
+# Like `extend`, but moves the elements.
+export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: type =
+    other.mut.reverse()
+    while !other.isEmpty(): self.mut.push(other.mut.takeLast())
+
 # The elements from `start` up to, but not including, `end`.
 export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: type =
     let result: given Vec[T] = []
@@ -679,6 +684,88 @@ def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
     "{" + join(parts, ", ") + "}"
 
 def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() && a.map.keys.all(fn(item) => b.contains(item))
+
+# Threads
+
+# Do something at the same time as other things. The task sees everything as it was when it was made. The
+# program waits for all tasks before it ends.
+export def spawn(work: given () -> T) -> Task[T] for T: type = startTask[T](fn() => [work()])
+
+export def type Task for T: type = pass
+
+def startTask(work: given () -> Vec[T]) -> Task[T] for T: type = builtin
+
+# What the task gives, once it is done. This can be asked for several times.
+export def Task[T].wait(self: Task[T]) -> T for T: type =
+    let result: given Vec[T] = taskResult(self)
+    result.mut.takeLast()
+
+def taskResult(task: Task[T]) -> Vec[T] for T: type = builtin
+
+# Call both functions, at the same time if there is a thread for it.
+export def both(f: given () -> A, g: given () -> B) -> (A, B) for A: type, B: type =
+    let second = spawn(g)
+    let first = f()
+    (first.give, second.wait())
+
+# Like `map`, on several threads. The results are in the same order.
+export def Vec[T].parallelMap(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, U: type =
+    # Several parts for each thread, since some may take longer than others.
+    let size = self.len() / (threads() * 8) + 1
+    let parts: given Vec[Task[Vec[U]]] = []
+    let start = 0
+    while start < self.len():
+        let first = start
+        let end = min(start + size, self.len())
+        parts.mut.push(spawn(fn() =>
+            let results: given Vec[U] = []
+            for i in range(first, end): results.mut.push(f(self[i]))
+            results))
+        start = end
+    let result: given Vec[U] = []
+    for part in parts.give: result.mut.append(part.wait())
+    result
+
+# How many threads work at the same time. That is the number of cores, or `END_THREADS`.
+export def threads() -> i32 = threadCount()
+def threadCount() -> i32 = builtin
+
+# Connects tasks. What is put into the sender comes out of the receiver, in the same order. Both can be
+# copied. `for x in receiver` ends when nobody has the sender any more.
+export def channel() -> (Sender[T], Receiver[T]) for T: type = openChannel(0)
+
+# With at most this many values on the way. Whoever puts in more waits.
+export def boundedChannel(limit: i32) -> (Sender[T], Receiver[T]) for T: type =
+    if limit < 1: panic("a channel needs room for at least one value")
+    openChannel(limit)
+
+export def type Sender for T: type = pass
+
+export def type Receiver for T: type = pass
+
+def openChannel(limit: i32) -> (Sender[T], Receiver[T]) for T: type =
+    let receiver: Receiver[T] = newReceiver(limit)
+    (senderOf(receiver), receiver)
+
+def newReceiver(limit: i32) -> Receiver[T] for T: type = builtin
+def senderOf(receiver: Receiver[T]) -> Sender[T] for T: type = builtin
+
+# If nobody has the receiver any more, this does nothing.
+export def Sender[T].put(self: Sender[T], value: T) -> () for T: type = channelPut(self, [value.give])
+
+# Whether somebody can still receive something.
+export def Sender[T].isOpen(self: Sender[T]) -> bool for T: type = channelIsOpen(self)
+
+# The next value. Waits for one, or gives `None` if there will not be any more.
+export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
+    let value: given Vec[T] = channelGet(self)
+    value.mut.pop()
+
+def Iterate[T]^Receiver[T].next(self: mut Receiver[T]) -> Option[T] for T: type = self.get()
+
+def channelPut(sender: Sender[T], value: given Vec[T]) -> () for T: type = builtin
+def channelIsOpen(sender: Sender[T]) -> bool for T: type = builtin
+def channelGet(receiver: Receiver[T]) -> Vec[T] for T: type = builtin
 
 # Text
 

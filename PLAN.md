@@ -232,7 +232,7 @@ checker runs on it.
 Initially moving a borrowed owner is an error, as in Rust. Following the move, and borrows between
 fields, are a later step.
 
-**Not in the first version:** threads, user destructors, interior mutability, permission generics,
+**Not in the first version:** user destructors, interior mutability, permission generics,
 closures that change what they capture, stored trait objects.
 
 ## 6. Compiling through LLVM
@@ -423,14 +423,17 @@ Choices made on the way, all open to change:
 - [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
 - [x] Functions that change what they capture, with the type `mut (A) -> B`
 - [x] Size parameters (`tensor[T, M, N]`), and `Array[T, N]`
-- [ ] Threads. Designs below, not decided
+- [x] Threads: `parallelMap`, `both`, tasks and channels
 - [ ] Destructors: a separate design
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
-#### Threads: designs
+#### Threads
 
-Two things that the language already has do most of the work:
+**Decided (2026-12-23): parallel functions, tasks and channels.** Shared variables with locks were left out. They would
+allow values that own each other in a circle, which counting owners never releases.
+
+Two things that the language already had do most of the work:
 
 - A function of the type `(A) -> B` changes nothing outside of it, so any number of threads can call it.
 - Nothing is changed while it has several owners: a program copies it first. So a function that captured a `Vec` can
@@ -439,77 +442,33 @@ Two things that the language already has do most of the work:
 So no value is unsafe to send to another thread, and marks such as `Send` and `Sync` in Rust are not needed. Only a
 `mut (A) -> B` may not go there, and its type already prevents that.
 
-Each design contains the ones before it, so the question is how far to go.
+How it works, all open to change:
 
-**Design A: only functions that work in parallel.**
+- `parallelMap`, `both` and tasks give the same results with any number of threads. With channels, results can depend
+  on timing if several tasks send or receive.
+- The result of a task does not change, so `wait` can be called several times and does not use up the task.
+- A channel closes when nobody has its sender any more. That needs no `close`, because variables release what they hold
+  after their last use. A sender that is still used later keeps it open.
+- Putting something into a channel that nobody can receive from does nothing, so a reader can stop early. `isOpen` tells.
+- As many threads run as there are cores. One that waits lets another one start, so tasks can wait for each other in
+  any order. A waiting thread also does a task itself if nobody has started it.
+- If all threads wait, the program stops with a message instead of hanging.
+- Counts of owners only change atomically once there are tasks. That costs programs without threads nothing that could be
+  measured, while always doing it made one that counts a lot 40% slower.
 
-```python
-let sizes = files.parallelMap(fn(path) => count(path))
-let (a, b) = both(fn() => left(data), fn() => right(data))
-```
+What was measured on 4 cores: finding primes got 3.3 times as fast, and a recursive `both` 3.7 times. A message through a
+channel takes 0.9 microseconds. A tiny task that is waited for at once takes up to 16, since threads fall asleep and
+wake up all the time. Many threads that add owners to the same values slow each other down, so borrow instead.
 
-The call ends when all threads are done. A program prints the same with any number of threads, and cannot get stuck.
-There is nothing for work in the background, such as loading a file while something else happens.
+How it was tested: random functions ran 16 times at once on the same arguments, and had to do the same as one after the
+other. Those, a pipeline of channels and `tests/run/threads.alg` also ran under ThreadSanitizer, which found no data
+race in the end. It does find them if counts are not atomic.
 
-**Design B: A, and tasks (recommended).**
+What could be better:
 
-```python
-let task = spawn(fn() => summary(data))
-data.mut.push(4)            # the task still sees the old data
-print(task.give.wait())
-```
-
-A `Task[T]` is a value that can be stored, and `wait` gives its result once. A task cannot tell another one anything
-while it runs, so results still do not depend on timing, except for the order of what tasks print. It cannot get
-stuck either, because a task can only wait for tasks that were there before it. A result that has a `ref` in it
-borrows as usual: what it borrows from cannot change until the last use.
-
-**Design C: B, and channels.**
-
-```python
-let (send, receive) = channel[Request]()
-let worker = spawn(fn() => for request in receive: handle(request))
-send.put(request)
-```
-
-This is for servers, and for steps that work at the same time. There are still no data races. But results can depend on
-timing, and threads can wait for each other forever. A channel would also be the first value whose copies are the same
-thing: all others are independent.
-
-**Design D: C, and shared variables with a lock.**
-
-```python
-let hits = Shared(0)
-spawn(fn() => hits.change(fn(n) => n + 1))
-```
-
-This allows everything that Rust does. It brings all of the problems of C, and values can own each other in a circle, which
-counting owners never releases. Most of what it is for can be done with C.
-
-What was measured, with a prototype of `parallelMap` on 4 cores:
-
-- Counts of owners must be safe for threads. Doing that always makes code that counts a lot 40% slower. Doing it only
-  while there are threads, by looking at a flag, made no difference that could be measured. So programs without
-  threads would stay as fast as they are.
-- Reading a tree that all threads borrow took 0.28 s with one thread, 0.16 s with two, and 0.11 s with four.
-- Many threads that add owners to the same values are slow: a test that did little else took five times as long with
-  four threads as with one. Borrowing does not count, so this can mostly be avoided.
-- 200 of 200 runs on 8 threads in which each call changed its own copy of shared data were right. With the counts of
-  today, 0 of 20 were.
-
-What every design needs in the compiler and the runtime:
-
-- The two places that copy a value before a change (`own_box` and `move_vec`) assume that another owner is left when they
-  are done. With threads, it can be gone by then, so they have to check, and release the old value.
-- Constants are computed when first used, which must happen once.
-- The list of values that are waiting to be released has to be one for each thread.
-- Printing a line must not be interrupted by another one, and a `panic` stops the program from any thread.
-
-Open questions, with suggestions:
-
-1. How many threads? As many as cores, with a fixed set of threads that are used again. `END_THREADS` can set it.
-2. What if `main` ends while a task runs? The program waits for it, so nothing is lost silently.
-3. What if a task stops with a `panic`? The whole program stops, as everywhere else.
+- Changing the elements of a `Vec` on several threads. `parallelMap` makes a new one instead.
+- Waiting for a file or a line of input keeps a core busy in the eyes of the runtime.
+- Waiting for one of several channels, and waiting with a time limit.
 
 How sizes work, all open to change:
 

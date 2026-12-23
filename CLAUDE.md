@@ -135,6 +135,28 @@ def main() -> () =
 - While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
 - Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
 
+### Threads
+
+```python
+def main() -> () =
+    let data: given Vec[i32] = [1, 2, 3]
+    let task = spawn(fn() => data.fold(0, fn(a, b) => a + b))
+    data.mut.push(4)                                # the task still sees the old data
+    print(task.wait())
+    print(data.parallelMap(fn(x) => x * 2))         # in the same order
+    let (put, get) = channel()
+    spawn(fn() => data.each(fn(x) => put.put(x)))
+    for x in get: print(x)                          # ends when nobody has `put` any more
+```
+
+- Only functions that change nothing outside can run on other threads, which their type `(A) -> B` says. So there are no
+  data races, and every type can be sent
+- `both(f, g)` calls two functions at the same time. `boundedChannel(n)` makes senders wait when `n` values are on the way
+- A `Task`, `Sender` or `Receiver` can be copied, and all copies mean the same one
+- The program waits for all tasks before it ends. A `panic` in a task stops it. So does a state where all threads wait
+- `END_THREADS` sets how many threads work at the same time, instead of the number of cores
+- Handing something to another thread takes around a microsecond, up to 16 for a tiny task. Give tasks more to do
+
 ### Library
 
 `src/checker/prelude.alg` is short and readable, and lists everything. The main parts:
@@ -273,6 +295,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
+- `pipeline.alg` - Counts words of files on several threads, with channels
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
@@ -369,6 +392,11 @@ Rules that are easy to miss:
 - A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
   last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
   changes, it only knows the address, and such a function is on the stack if it owns nothing
+- Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a
+  count of one is the only owner. After copying a value to change it, the old one may have no owner left
+- `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
+  wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
+- A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
 - The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the

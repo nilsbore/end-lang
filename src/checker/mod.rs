@@ -47,6 +47,9 @@ enum Work {
     Const(ConstId),
 }
 
+/// The library that every module can use.
+pub const PRELUDE_SOURCE: &str = include_str!("prelude.alg");
+
 enum Done {
     Declarations,
     Func(FuncId, typed::Body),
@@ -54,7 +57,7 @@ enum Done {
 }
 
 pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
-    let prelude = crate::parser::parse_program(include_str!("prelude.alg"))
+    let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");
     let mut programs: Vec<(usize, String, &Program)> = vec![(PRELUDE, "-prelude".to_string(), &prelude)];
     for source in sources {

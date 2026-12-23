@@ -280,6 +280,38 @@ fn the_word_count_example_counts() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3 a\n2 b\n1 c\n");
 }
 
+/// Timing must not change what these programs print.
+#[test]
+fn threads_give_the_same_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("program");
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut build = compiler();
+    build.args(["build", "-o"]).arg(&executable).arg("tests/run/threads.alg").current_dir(root);
+    assert!(build.status().unwrap().success());
+    let expected = fs::read_to_string(Path::new(root).join("tests/run/threads.out")).unwrap();
+    for run in 0..40 {
+        let threads = (run % 8 + 1).to_string();
+        let output = Command::new(&executable).env("END_THREADS", &threads).output().unwrap();
+        assert!(output.status.success(), "{} threads: {}", threads, String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{} threads", threads);
+    }
+}
+
+#[test]
+fn the_pipeline_example_counts() {
+    let mut command = compiler();
+    command.args(["run", "examples/pipeline.alg", "--", "a.txt", "b.txt"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    let directory = tempfile::tempdir().unwrap();
+    for (name, text) in [("a.txt", "one two"), ("b.txt", "three\n four  five")] {
+        fs::write(directory.path().join(name), text).unwrap();
+    }
+    command.args([directory.path().join("a.txt"), directory.path().join("b.txt")]);
+    let output = command.output().unwrap();
+    // The first two do not exist.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "5 words\n4\n");
+}
+
 #[test]
 fn examples() {
     // An early sketch of a different syntax, kept for reference.

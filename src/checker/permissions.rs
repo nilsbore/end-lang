@@ -76,6 +76,9 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
             if infer.as_vec(ty).is_some() {
                 return false;
             }
+            if infer.is_handle(ty) {
+                return true;
+            }
             if let Some((element, _)) = infer.as_array(ty) {
                 return copyable(env, &element);
             }

@@ -848,6 +848,7 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     env.methods = methods;
     env.vec = env.prelude_type("Vec");
     env.array = env.prelude_type("Array");
+    env.handles = ["Task", "Sender", "Receiver"].iter().filter_map(|name| env.prelude_type(name)).collect();
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 
@@ -925,9 +926,9 @@ fn find_borrowing_types(env: &mut Env) {
 
 fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
-        // A function does not contain values of its types, and a `Vec` keeps them elsewhere.
+        // A function does not contain values of its types, and these keep them elsewhere.
         Ty::Func(..) => {}
-        Ty::Named(id, _) if env.vec == Some(*id) => {}
+        Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
         Ty::Tuple(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
         Ty::Named(id, args) => {

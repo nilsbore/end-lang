@@ -365,20 +365,30 @@ impl<'a> ModuleWriter<'a> {
 
     /// Counting is done inline. Constants have a count of zero and may not be written to.
     fn counting(&mut self) {
-        self.declarations.insert(
-            "define linkonce_odr void @\"-retain\"(ptr %object) nounwind {\n  \
-             %count = load i64, ptr %object, align 8\n  %constant = icmp eq i64 %count, 0\n  \
-             br i1 %constant, label %done, label %add\nadd:\n  \
-             %more = add i64 %count, 1\n  store i64 %more, ptr %object, align 8\n  br label %done\n\
-             done:\n  ret void\n}\n\
+        // While there is only one thread, counts are changed in the ordinary way, which is faster.
+        let start = |name: &str| {
+            format!(
+                "%count = load atomic i64, ptr %object unordered, align 8\n  %constant = icmp eq i64 %count, 0\n  \
+                 br i1 %constant, label %{}, label %counted\ncounted:\n  %threads = load i8, ptr @end_threads\n  \
+                 %alone = icmp eq i8 %threads, 0\n  br i1 %alone, label %plain, label %atomic",
+                name
+            )
+        };
+        self.declarations.insert(format!(
+            "@end_threads = external global i8\n\
+             define linkonce_odr void @\"-retain\"(ptr %object) nounwind {{\n  {}\nplain:\n  \
+             %more = add i64 %count, 1\n  store i64 %more, ptr %object, align 8\n  br label %done\natomic:\n  \
+             atomicrmw add ptr %object, i64 1 monotonic, align 8\n  br label %done\n\
+             done:\n  ret void\n}}\n\
              ; Whether that was the last owner.\n\
-             define linkonce_odr i1 @\"-release\"(ptr %object) nounwind {\n  \
-             %count = load i64, ptr %object, align 8\n  %constant = icmp eq i64 %count, 0\n  \
-             br i1 %constant, label %keep, label %subtract\nsubtract:\n  \
+             define linkonce_odr i1 @\"-release\"(ptr %object) nounwind {{\n  {}\nplain:\n  \
              %less = sub i64 %count, 1\n  store i64 %less, ptr %object, align 8\n  \
-             %last = icmp eq i64 %less, 0\n  ret i1 %last\nkeep:\n  ret i1 false\n}"
-                .to_string(),
-        );
+             %last = icmp eq i64 %less, 0\n  ret i1 %last\natomic:\n  \
+             %before = atomicrmw sub ptr %object, i64 1 acq_rel, align 8\n  \
+             %final = icmp eq i64 %before, 1\n  ret i1 %final\nkeep:\n  ret i1 false\n}}",
+            start("done"),
+            start("keep")
+        ));
     }
 
     // Constants
@@ -618,6 +628,9 @@ impl<'a> ModuleWriter<'a> {
             true => format!("  call void {}(ptr {})\n", self.reference(Instance::Retain(ty.clone()))?, stored),
             false => String::new(),
         };
+        // Only one thread computes it.
+        self.runtime("void @end_enter_constant()");
+        self.runtime("void @end_leave_constant()");
         let align = layout.align;
         let (result, params, call, give) = match layout.scalar() {
             Some(ty) => (
@@ -639,10 +652,13 @@ impl<'a> ModuleWriter<'a> {
         let _ = write!(
             self.text,
             "{stored} = internal global [{size} x i8] zeroinitializer, align {align}\n\
-             {ready} = internal global i1 false\n\
-             define {result} {name}({params}) nounwind {{\n  %ready = load i1, ptr {ready}\n  \
-             br i1 %ready, label %use, label %compute\ncompute:\n{call}  store i1 true, ptr {ready}\n  \
-             br label %use\nuse:\n{retain}{give}}}\n",
+             {ready} = internal global i8 0\n\
+             define {result} {name}({params}) nounwind {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
+             %is_ready = icmp ne i8 %ready, 0\n  br i1 %is_ready, label %use, label %enter\nenter:\n  \
+             call void @end_enter_constant()\n  %again = load atomic i8, ptr {ready} acquire, align 1\n  \
+             %was_ready = icmp ne i8 %again, 0\n  br i1 %was_ready, label %leave, label %compute\ncompute:\n{call}  \
+             store atomic i8 1, ptr {ready} release, align 1\n  br label %leave\nleave:\n  \
+             call void @end_leave_constant()\n  br label %use\nuse:\n{retain}{give}}}\n",
             size = layout.size,
             name = quote(symbol),
         );
@@ -661,10 +677,11 @@ impl<'a> ModuleWriter<'a> {
     fn entry(&mut self, main: FuncId) {
         let name = quote(&self.symbol(&Instance::Func(main, Vec::new())));
         let code = match self.program.env.func(main).result.is_unit() {
-            true => format!("  call void {}()\n  ret i32 0\n", name),
-            false => format!("  %code = call i32 {}()\n  ret i32 %code\n", name),
+            true => format!("  call void {}()\n  call void @end_finish()\n  ret i32 0\n", name),
+            false => format!("  %code = call i32 {}()\n  call void @end_finish()\n  ret i32 %code\n", name),
         };
         self.runtime("void @end_start(i32, ptr)");
+        self.runtime("void @end_finish()");
         let _ = write!(
             self.text,
             "\ndefine i32 @main(i32 %count, ptr %values) {{\n  call void @end_start(i32 %count, ptr %values)\n{}}}\n",
@@ -982,18 +999,33 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         }
     }
 
+    /// The function that releases all elements of a `Vec`, for the runtime.
+    fn release_function(&mut self, element: &Ty) -> Result<String, String> {
+        let vec = self.module.program.env.vec.expect("the prelude has a `Vec`");
+        self.reference(Instance::ReleaseContents(Ty::Named(vec, vec![element.clone()])))
+    }
+
+    /// The number of owners. Another thread can change it, unless it is one.
+    fn owners(&mut self, pointer: &str) -> String {
+        self.value(format!("load atomic i64, ptr {} unordered, align 8", pointer))
+    }
+
     /// Before changing a `Vec`, make sure that nobody else sees it.
     fn own_vec(&mut self, address: &str, element: &Ty) -> Result<(), String> {
         let size = self.layout(element)?.size;
         let retain = self.retain_function(element)?;
+        let release = self.release_function(element)?;
         let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
-        let count = self.value(format!("load i64, ptr {}, align 8", pointer));
+        let count = self.owners(&pointer);
         let single = self.value(format!("icmp eq i64 {}, 1", count));
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.owned, label %{1}.copy", single, label));
         let _ = writeln!(self.body, "{}.copy:", label);
-        self.module.runtime("void @end_vec_own(ptr, i64, ptr)");
-        self.line(format!("call void @end_vec_own(ptr {}, i64 {}, ptr {})", address, size, retain));
+        self.module.runtime("void @end_vec_own(ptr, i64, ptr, ptr)");
+        self.line(format!(
+            "call void @end_vec_own(ptr {}, i64 {}, ptr {}, ptr {})",
+            address, size, retain, release
+        ));
         self.line(format!("br label %{}.owned", label));
         let _ = writeln!(self.body, "{}.owned:", label);
         Ok(())
@@ -1014,7 +1046,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let contents = self.module.layouts.contents(ty)?;
         let label = self.fresh()[1..].to_string();
         let old = self.value(format!("load ptr, ptr {}, align 8", address));
-        let count = self.value(format!("load i64, ptr {}, align 8", old));
+        let count = self.owners(&old);
         let single = self.value(format!("icmp eq i64 {}, 1", count));
         self.line(format!("br i1 {}, label %{}.owned, label %{1}.copy", single, label));
         let _ = writeln!(self.body, "{}.copy:", label);
@@ -1026,10 +1058,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let retain = self.reference(Instance::RetainContents(ty.clone()))?;
             self.line(format!("call void {}(ptr {})", retain, to));
         }
-        // It has other owners, so this is never the last one.
-        self.module.counting();
-        self.value(format!("call i1 @\"-release\"(ptr {})", old));
         self.line(format!("store ptr {}, ptr {}, align 8", new, address));
+        // The other owners can be threads that gave it up in the meantime.
+        self.module.counting();
+        let last = self.value(format!("call i1 @\"-release\"(ptr {})", old));
+        self.line(format!("br i1 {}, label %{}.free, label %{1}.owned", last, label));
+        let _ = writeln!(self.body, "{}.free:", label);
+        let release = self.reference(Instance::ReleaseContents(ty.clone()))?;
+        self.module.runtime("void @end_free_box(ptr, ptr)");
+        self.line(format!("call void @end_free_box(ptr {}, ptr {})", old, release));
         self.line(format!("br label %{}.owned", label));
         let _ = writeln!(self.body, "{}.owned:", label);
         Ok(())
@@ -1067,7 +1104,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.free, label %{1}.next", last, label));
         let _ = writeln!(self.body, "{}.free:", label);
-        if let Kind::Func = layout.kind {
+        if let Kind::Handle = layout.kind {
+            self.module.runtime("void @end_release_handle(ptr)");
+            self.line(format!("call void @end_release_handle(ptr {})", object));
+        } else if let Kind::Func = layout.kind {
             self.module.runtime("void @end_free_box(ptr, ptr)");
             self.module.runtime("void @end_release_closure(ptr)");
             self.line(format!("call void @end_free_box(ptr {}, ptr @end_release_closure)", object));
@@ -1877,6 +1917,20 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.line(format!("ret i32 {}", slot));
                 return Ok(());
             }
+            ("startTask" | "newReceiver", _) => {
+                // The runtime does not know the type of the values, only how to release them.
+                let types = signature.result.clone();
+                let Ty::Named(_, args) = &types else { unreachable!("{:?}", signature) };
+                let release = self.release_function(&args[0])?;
+                let (function, param) = match name {
+                    "startTask" => ("end_start_task", "ptr"),
+                    _ => ("end_new_channel", "i32"),
+                };
+                self.module.runtime(&format!("ptr @{}({}, ptr)", function, param));
+                let handle = self.value(format!("call ptr @{}({} %p0, ptr {})", function, param, release));
+                self.line(format!("ret ptr {}", handle));
+                return Ok(());
+            }
             // An `Array` without elements, which has no bytes that could be filled in.
             ("noElements", _) => {
                 self.line("ret void");
@@ -1955,13 +2009,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             self.line(format!("ret i32 {}", length));
             return Ok(());
         }
-        let retain = self.retain_function(element)?;
+        let retain = format!("ptr {}, ptr {}", self.retain_function(element)?, self.release_function(element)?);
         // The result, if it is in memory, comes before the `Vec`.
         let is_in_memory = layout.scalar().is_none() && size > 0;
         match name {
             "push" => {
-                self.module.runtime("ptr @end_vec_push(ptr, i64, ptr)");
-                let place = self.value(format!("call ptr @end_vec_push(ptr %p0, i64 {}, ptr {})", size, retain));
+                self.module.runtime("ptr @end_vec_push(ptr, i64, ptr, ptr)");
+                let place = self.value(format!("call ptr @end_vec_push(ptr %p0, i64 {}, {})", size, retain));
                 if let Some(_) = layout.scalar() {
                     self.store("%p1", &place, &layout);
                 } else if is_in_memory {
@@ -1972,8 +2026,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             "takeLast" => {
                 let vec = if is_in_memory { "%p1" } else { "%p0" };
-                self.module.runtime("ptr @end_vec_take_last(ptr, i64, ptr)");
-                let call = format!("call ptr @end_vec_take_last(ptr {}, i64 {}, ptr {})", vec, size, retain);
+                self.module.runtime("ptr @end_vec_take_last(ptr, i64, ptr, ptr)");
+                let call = format!("call ptr @end_vec_take_last(ptr {}, i64 {}, {})", vec, size, retain);
                 let place = self.value(call);
                 if let Some(ty) = layout.scalar() {
                     let value = self.value(format!("load {}, ptr {}, align {}", ty, place, layout.align));
@@ -1987,9 +2041,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
             }
             _ => {
-                self.module.runtime("void @end_vec_swap(ptr, i64, ptr, i32, i32)");
+                self.module.runtime("void @end_vec_swap(ptr, i64, ptr, ptr, i32, i32)");
                 self.line(format!(
-                    "call void @end_vec_swap(ptr %p0, i64 {}, ptr {}, i32 %p1, i32 %p2)",
+                    "call void @end_vec_swap(ptr %p0, i64 {}, {}, i32 %p1, i32 %p2)",
                     size, retain
                 ));
                 self.line("ret void");

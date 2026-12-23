@@ -63,7 +63,7 @@ pub fn build(
     });
     let objects = results.into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut command = clang();
-    command.args(&objects).args(["-lm", "-Wl,--gc-sections", "-o"]).arg(output);
+    command.args(&objects).args(["-lm", "-pthread", "-Wl,--gc-sections", "-o"]).arg(output);
     run(command).map(|_| ())
 }
 

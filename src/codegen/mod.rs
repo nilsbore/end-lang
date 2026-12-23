@@ -86,7 +86,7 @@ pub fn generate(
     if trace {
         println!("{:#?}", graphs);
     }
-    let mut files = vec![File::new("prelude", "")];
+    let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
     files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
     let program = Program { env, modules: graphs, files };
 
