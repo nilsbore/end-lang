@@ -1,0 +1,669 @@
+//! What is known about types, and how they relate.
+//!
+//! A type is a set of facts: the names it carries and the fields it has. `coerce` checks that
+//! one type provides every fact of another. Inside a type argument, a tuple or a function type
+//! there is no conversion, so types must be the same there, which is what `unify` checks.
+
+use super::types::*;
+use std::collections::BTreeMap;
+
+/// What an undetermined type may still become.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Kind {
+    Any,
+    /// From an integer literal: any number type.
+    Int,
+    /// From a literal with a decimal point.
+    Float,
+}
+
+#[derive(Clone, Debug)]
+enum Slot {
+    Open(Kind),
+    Solved(Ty),
+}
+
+pub struct Infer<'a> {
+    pub env: &'a Env,
+    /// The type parameters of the definition being checked.
+    pub generics: &'a [GenericParam],
+    slots: Vec<Slot>,
+}
+
+/// Everything that holds for the values of a type.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// The names the type carries, nearest first, with their distance.
+    pub named: Vec<(TypeId, Vec<Ty>, usize)>,
+    pub fields: BTreeMap<String, Ty>,
+    /// The number, tuple, function or type parameter it is based on.
+    pub base: Option<Ty>,
+    /// Two facts that no value can satisfy together.
+    pub conflict: Option<String>,
+}
+
+/// How a type satisfies a trait.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Implementation {
+    /// Through the bound of a type parameter.
+    Bound,
+    Impl {
+        id: ImplId,
+        args: Vec<Ty>,
+        /// The type it was implemented for, which can be a supertype.
+        target: Ty,
+    },
+}
+
+/// Implementations that depend on each other can only nest this deep.
+const MAX_DEPTH: usize = 32;
+
+impl<'a> Infer<'a> {
+    pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
+        Infer { env, generics, slots: Vec::new() }
+    }
+
+    pub fn fresh(&mut self, kind: Kind) -> Ty {
+        self.slots.push(Slot::Open(kind));
+        Ty::Meta(self.slots.len() - 1)
+    }
+
+    pub fn fresh_any(&mut self) -> Ty {
+        self.fresh(Kind::Any)
+    }
+
+    /// Follow solved unknowns at the top of a type.
+    pub fn shallow(&self, ty: &Ty) -> Ty {
+        let mut ty = ty;
+        while let Ty::Meta(index) = ty {
+            match &self.slots[*index] {
+                Slot::Solved(solution) => ty = solution,
+                Slot::Open(_) => break,
+            }
+        }
+        ty.clone()
+    }
+
+    /// Replace all solved unknowns.
+    pub fn resolve(&self, ty: &Ty) -> Ty {
+        ty.map(&mut |ty| match ty {
+            Ty::Meta(index) => Some(match &self.slots[*index] {
+                Slot::Solved(solution) => self.resolve(solution),
+                Slot::Open(_) => ty.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The kind of an unknown that has not been solved.
+    pub fn open_kind(&self, ty: &Ty) -> Option<Kind> {
+        match self.shallow(ty) {
+            Ty::Meta(index) => match self.slots[index] {
+                Slot::Open(kind) => Some(kind),
+                Slot::Solved(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Give literals the type they have when nothing else decides it.
+    pub fn default_literals(&mut self, ty: &Ty) {
+        let mut open = Vec::new();
+        self.resolve(ty).any(&mut |ty| {
+            if let Ty::Meta(index) = ty {
+                open.push(*index);
+            }
+            false
+        });
+        for index in open {
+            let prim = match self.slots[index] {
+                Slot::Open(Kind::Int) => Prim::Int(32, true),
+                Slot::Open(Kind::Float) => Prim::Float(64),
+                _ => continue,
+            };
+            self.slots[index] = Slot::Solved(Ty::Prim(prim));
+        }
+    }
+
+    pub fn default_all_literals(&mut self) {
+        for index in 0..self.slots.len() {
+            self.default_literals(&Ty::Meta(index));
+        }
+    }
+
+    fn solve(&mut self, index: usize, ty: &Ty) -> bool {
+        let Slot::Open(kind) = self.slots[index] else {
+            unreachable!("only open unknowns are solved");
+        };
+        if let Some(other) = self.open_kind(ty) {
+            let Ty::Meta(other_index) = self.shallow(ty) else { unreachable!() };
+            if other_index != index {
+                // Keep the one that is more specific.
+                let keep_other = matches!(
+                    (kind, other),
+                    (Kind::Any, _) | (Kind::Int, Kind::Int | Kind::Float) | (Kind::Float, Kind::Float)
+                );
+                if keep_other {
+                    self.slots[index] = Slot::Solved(Ty::Meta(other_index));
+                } else {
+                    self.slots[other_index] = Slot::Solved(Ty::Meta(index));
+                }
+            }
+            return true;
+        }
+        let ty = self.resolve(ty);
+        let fits = match kind {
+            Kind::Any => !ty.any(&mut |part| *part == Ty::Meta(index)),
+            Kind::Int => matches!(ty, Ty::Prim(prim) if prim.is_number()),
+            Kind::Float => matches!(ty, Ty::Prim(Prim::Float(_))),
+        };
+        if fits {
+            self.slots[index] = Slot::Solved(ty);
+        }
+        fits
+    }
+
+    /// Make two types the same, or return false.
+    pub fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (a, b) = (self.shallow(a), self.shallow(b));
+        match (&a, &b) {
+            (Ty::Error | Ty::Never, _) | (_, Ty::Error | Ty::Never) => true,
+            (Ty::Meta(index), _) => self.solve(*index, &b),
+            (_, Ty::Meta(index)) => self.solve(*index, &a),
+            (Ty::Prim(a), Ty::Prim(b)) => a == b,
+            (Ty::Param(a), Ty::Param(b)) => a == b,
+            (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
+            (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
+                self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
+            }
+            (Ty::Named(a, a_args), Ty::Named(b, b_args)) if a == b => {
+                self.unify_all(a_args, b_args)
+            }
+            (Ty::Named(..) | Ty::Meet(_), Ty::Named(..) | Ty::Meet(_)) => self.same_facts(&a, &b),
+            _ => false,
+        }
+    }
+
+    pub fn unify_all(&mut self, a: &[Ty], b: &[Ty]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.unify(a, b))
+    }
+
+    /// `Person` and `Person^{name: String}` are the same type.
+    fn same_facts(&mut self, a: &Ty, b: &Ty) -> bool {
+        // Also ends the comparison of types that contain themselves.
+        if self.resolve(a) == self.resolve(b) {
+            return true;
+        }
+        let (a, b) = (self.facts(a), self.facts(b));
+        a.named.len() == b.named.len()
+            && a.fields.len() == b.fields.len()
+            && a.named.iter().all(|(id, args, _)| match find(&b.named, *id) {
+                Some(other) => self.unify_all(args, other),
+                None => false,
+            })
+            && a.fields.iter().all(|(name, ty)| match b.fields.get(name) {
+                Some(other) => self.unify(ty, other),
+                None => false,
+            })
+    }
+
+    pub fn facts(&self, ty: &Ty) -> Facts {
+        let mut facts = Facts::default();
+        // Breadth first, so that nearer names come first.
+        let mut level = vec![self.shallow(ty)];
+        let mut distance = 0;
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for ty in level {
+                match ty {
+                    Ty::Named(id, args) => self.named_fact(&mut facts, &mut next, id, args, distance),
+                    Ty::Meet(meet) => {
+                        for (id, args) in meet.named {
+                            self.named_fact(&mut facts, &mut next, id, args, distance);
+                        }
+                        for (name, ty) in meet.fields {
+                            self.field_fact(&mut facts, name, ty);
+                        }
+                    }
+                    // With `def type Same for T: type = T`, a bound can lead back here.
+                    Ty::Param(param) if facts.base == Some(Ty::Param(param.clone())) => {}
+                    Ty::Param(param) => {
+                        if let Some(bound) = self.generics.get(param.index) {
+                            next.extend(bound.bound.ty.as_ref().map(|ty| self.shallow(ty)));
+                        }
+                        // Keep the parameter itself, not what its bound is based on.
+                        facts.base.get_or_insert(Ty::Param(param));
+                    }
+                    Ty::Meta(_) | Ty::Error | Ty::Never => {}
+                    base => match &facts.base {
+                        Some(Ty::Param(_)) | None => {
+                            facts.base.get_or_insert(base);
+                        }
+                        Some(other) if *other != base => {
+                            facts.conflict = Some(format!(
+                                "a value cannot be both `{}` and `{}`",
+                                self.env.show(other),
+                                self.env.show(&base)
+                            ));
+                        }
+                        Some(_) => {}
+                    },
+                }
+            }
+            level = next;
+            distance += 1;
+        }
+        if facts.conflict.is_none() && !facts.fields.is_empty() {
+            let has_values = |id: &TypeId| self.env.variants(*id).is_some();
+            let enum_ = facts.named.iter().find(|(id, ..)| has_values(id));
+            let base = facts.base.as_ref().filter(|base| !matches!(base, Ty::Param(_)));
+            let other = enum_.map(|(id, args, _)| Ty::Named(*id, args.clone()));
+            if let Some(other) = other.as_ref().or(base) {
+                facts.conflict = Some(format!("`{}` cannot have fields", self.env.show(other)));
+            }
+        }
+        facts
+    }
+
+    fn named_fact(
+        &self,
+        facts: &mut Facts,
+        next: &mut Vec<Ty>,
+        id: TypeId,
+        args: Vec<Ty>,
+        distance: usize,
+    ) {
+        if let Some(other) = find(&facts.named, id) {
+            let other: Vec<_> = other.iter().map(|ty| self.resolve(ty)).collect();
+            let args: Vec<_> = args.iter().map(|ty| self.resolve(ty)).collect();
+            if other != args {
+                facts.conflict = Some(format!(
+                    "a value cannot be both `{}` and `{}`",
+                    self.env.show(&Ty::Named(id, other)),
+                    self.env.show(&Ty::Named(id, args))
+                ));
+            }
+            return;
+        }
+        match &self.env.type_(id).body {
+            TypeBody::Is(ty) => next.push(self.shallow(&ty.subst(&args))),
+            TypeBody::Enum(_) => {
+                let is_enum = |id: &TypeId| self.env.variants(*id).is_some();
+                if let Some((other, ..)) = facts.named.iter().find(|(id, ..)| is_enum(id)) {
+                    facts.conflict = Some(format!(
+                        "a value cannot be both `{}` and `{}`",
+                        self.env.type_(*other).name,
+                        self.env.type_(id).name
+                    ));
+                }
+            }
+            TypeBody::Opaque => {}
+        }
+        facts.named.push((id, args, distance));
+    }
+
+    fn field_fact(&self, facts: &mut Facts, name: String, ty: Ty) {
+        let ty = match facts.fields.get(&name) {
+            None => ty,
+            Some(other) => match self.combine(&self.resolve(other), &self.resolve(&ty)) {
+                Some(ty) => ty,
+                None => {
+                    facts.conflict = Some(format!(
+                        "field `{}` cannot be both `{}` and `{}`",
+                        name,
+                        self.env.show(&self.resolve(other)),
+                        self.env.show(&self.resolve(&ty))
+                    ));
+                    Ty::Error
+                }
+            },
+        };
+        facts.fields.insert(name, ty);
+    }
+
+    /// The type of a field that two types both require.
+    fn combine(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a.clone());
+        }
+        let as_meet = |ty: &Ty| match ty {
+            Ty::Named(id, args) => {
+                Some(Meet { named: [(*id, args.clone())].into(), fields: BTreeMap::new() })
+            }
+            Ty::Meet(meet) => Some(meet.clone()),
+            _ => None,
+        };
+        let (mut meet, other) = (as_meet(a)?, as_meet(b)?);
+        for (id, args) in other.named {
+            if meet.named.get(&id).map_or(false, |existing| *existing != args) {
+                return None;
+            }
+            meet.named.insert(id, args);
+        }
+        for (name, ty) in other.fields {
+            let ty = match meet.fields.get(&name) {
+                Some(existing) => self.combine(existing, &ty)?,
+                None => ty,
+            };
+            meet.fields.insert(name, ty);
+        }
+        Some(Ty::Meet(meet))
+    }
+
+    /// The enum that a value of this type is, as the name that has the variants.
+    pub fn as_enum(&self, ty: &Ty) -> Option<(TypeId, Vec<Ty>)> {
+        let facts = self.facts(ty);
+        let is_enum = |fact: &&(TypeId, Vec<Ty>, usize)| self.env.variants(fact.0).is_some();
+        facts.named.iter().find(is_enum).map(|(id, args, _)| (*id, args.clone()))
+    }
+
+    /// Whether a value of type `from` can be used where `to` is expected.
+    pub fn coerce(&mut self, from: &Ty, to: &Ty) -> bool {
+        let (from, to) = (self.shallow(from), self.shallow(to));
+        match (&from, &to) {
+            (Ty::Error | Ty::Never | Ty::Meta(_), _) | (_, Ty::Error | Ty::Never | Ty::Meta(_)) => {
+                self.unify(&from, &to)
+            }
+            (_, Ty::Named(..) | Ty::Meet(_)) => {
+                let provided = self.facts(&from);
+                let needed = match to {
+                    Ty::Meet(meet) => meet,
+                    Ty::Named(id, args) => {
+                        Meet { named: [(id, args)].into(), fields: BTreeMap::new() }
+                    }
+                    _ => unreachable!(),
+                };
+                needed.named.iter().all(|(id, args)| match find(&provided.named, *id) {
+                    Some(other) => self.unify_all(other, args),
+                    None => false,
+                }) && needed.fields.iter().all(|(name, ty)| match provided.fields.get(name) {
+                    Some(other) => self.coerce(other, ty),
+                    None => false,
+                })
+            }
+            (Ty::Named(..) | Ty::Meet(_), _) => match self.facts(&from).base {
+                Some(base) => self.unify(&base, &to),
+                None => false,
+            },
+            (Ty::Param(a), Ty::Param(b)) if a == b => true,
+            (Ty::Param(param), _) => {
+                match self.generics.get(param.index).and_then(|param| param.bound.ty.clone()) {
+                    Some(bound) => self.coerce(&bound, &to),
+                    None => false,
+                }
+            }
+            _ => self.unify(&from, &to),
+        }
+    }
+
+    /// How a type satisfies a trait. `Err` holds the names of types with competing
+    /// implementations, and is empty when there is none.
+    pub fn implementation(&mut self, ty: &Ty, trait_: TraitId) -> Result<Implementation, Vec<String>> {
+        self.implementation_at(ty, trait_, 0)
+    }
+
+    fn implementation_at(
+        &mut self,
+        ty: &Ty,
+        trait_: TraitId,
+        depth: usize,
+    ) -> Result<Implementation, Vec<String>> {
+        if depth > MAX_DEPTH {
+            return Err(Vec::new());
+        }
+        let ty = self.resolve(ty);
+        if let Ty::Param(param) = &ty {
+            let bound = self.generics.get(param.index).map(|param| &param.bound.traits[..]);
+            if self.includes(bound.unwrap_or_default(), trait_) {
+                return Ok(Implementation::Bound);
+            }
+        }
+        let candidates = self.env.impls_of.get(&trait_).cloned().unwrap_or_default();
+        // The type itself, then what it is based on, nearest first.
+        let facts = self.facts(&ty);
+        let mut levels: Vec<(usize, Ty)> = vec![(0, ty.clone())];
+        for (id, args, distance) in &facts.named {
+            levels.push((distance + 1, Ty::Named(*id, args.clone())));
+        }
+        let furthest = levels.iter().map(|(distance, _)| *distance).max().unwrap_or(0);
+        if let Some(base) = facts.base.clone().filter(|base| *base != ty) {
+            levels.push((furthest + 1, base));
+        }
+        for distance in 0..=furthest + 1 {
+            let mut found: Vec<Implementation> = Vec::new();
+            for (_, level_type) in levels.iter().filter(|(other, _)| *other == distance) {
+                for id in &candidates {
+                    let Some(args) = self.matches(*id, level_type, depth) else { continue };
+                    let implementation =
+                        Implementation::Impl { id: *id, args, target: level_type.clone() };
+                    if !found.contains(&implementation) {
+                        found.push(implementation);
+                    }
+                }
+            }
+            match found.len() {
+                0 => {}
+                1 => return Ok(found.remove(0)),
+                _ => return Err(self.targets(&found)),
+            }
+        }
+        // Last, implementations for anything with certain fields.
+        let mut found: Vec<Implementation> = Vec::new();
+        for id in candidates {
+            let def = self.env.impl_(id);
+            if let (Ty::Meet(_), true) = (&def.target, def.generics.is_empty()) {
+                if self.coerce(&ty, &def.target) {
+                    let target = def.target.clone();
+                    found.push(Implementation::Impl { id, args: Vec::new(), target });
+                }
+            }
+        }
+        match found.len() {
+            1 => Ok(found.remove(0)),
+            _ => Err(self.targets(&found)),
+        }
+    }
+
+    fn targets(&self, found: &[Implementation]) -> Vec<String> {
+        let target = |implementation: &Implementation| match implementation {
+            Implementation::Impl { target, .. } => Some(self.env.show(target)),
+            Implementation::Bound => None,
+        };
+        found.iter().filter_map(target).collect()
+    }
+
+    /// Whether these traits, or the traits that they require, include `wanted`.
+    pub fn includes(&self, traits: &[TraitId], wanted: TraitId) -> bool {
+        let mut stack = traits.to_vec();
+        let mut seen = Vec::new();
+        while let Some(id) = stack.pop() {
+            if id == wanted {
+                return true;
+            }
+            if !seen.contains(&id) {
+                seen.push(id);
+                let own = self.env.trait_(id).generics.first();
+                stack.extend(own.iter().flat_map(|param| &param.bound.traits));
+            }
+        }
+        false
+    }
+
+    /// The type arguments with which an implementation is for exactly this type.
+    fn matches(&mut self, id: ImplId, ty: &Ty, depth: usize) -> Option<Vec<Ty>> {
+        let def = self.env.impl_(id);
+        let mut args = vec![None; def.generics.len()];
+        if !matches(&def.target, ty, &mut args) {
+            return None;
+        }
+        let args: Vec<Ty> = args.into_iter().map(|arg| arg.unwrap_or(Ty::Error)).collect();
+        for (param, arg) in def.generics.iter().zip(&args) {
+            // An open argument is checked once it is known.
+            if self.open_kind(arg).is_some() {
+                continue;
+            }
+            for trait_ in &param.bound.traits {
+                self.implementation_at(arg, *trait_, depth + 1).ok()?;
+            }
+            if let Some(bound) = &param.bound.ty {
+                if !self.coerce(arg, &bound.subst(&args)) {
+                    return None;
+                }
+            }
+        }
+        Some(args)
+    }
+
+    /// Why a type does not satisfy a bound, or `None` when it does.
+    pub fn unsatisfied(&mut self, ty: &Ty, bound: &Bound) -> Option<String> {
+        let shown = self.env.show(&self.resolve(ty));
+        if let Some(needed) = &bound.ty {
+            if !self.coerce(ty, needed) {
+                return Some(self.explain(ty, needed));
+            }
+        }
+        for trait_ in &bound.traits {
+            let def = self.env.trait_(*trait_);
+            match self.implementation(ty, *trait_) {
+                Ok(Implementation::Bound) => {}
+                Ok(Implementation::Impl { target, .. }) => {
+                    let ty = self.resolve(ty);
+                    if !def.inheritable && target != ty {
+                        return Some(format!(
+                            "`{}` does not implement `{}`. `{}` does, but its methods also return or \
+                             contain that type",
+                            shown,
+                            def.name,
+                            self.env.show(&target)
+                        ));
+                    }
+                }
+                Err(targets) if targets.is_empty() => {
+                    return Some(format!("`{}` does not implement `{}`", shown, def.name));
+                }
+                Err(targets) => {
+                    return Some(format!(
+                        "`{}` implements `{}` in several ways: for `{}`",
+                        shown,
+                        def.name,
+                        targets.join("` and `")
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// The error for a value of type `from` where `to` was expected.
+    pub fn explain(&self, from: &Ty, to: &Ty) -> String {
+        let (from, to) = (self.resolve(from), self.resolve(to));
+        let show = |ty: &Ty| match self.open_kind(ty) {
+            Some(Kind::Int) => "an integer".to_string(),
+            Some(Kind::Float) => "a number with a decimal point".to_string(),
+            _ if ty.is_unit() => "no value".to_string(),
+            _ => format!("`{}`", self.env.show(ty)),
+        };
+        let mut message = format!("expected {}, found {}", show(&to), show(&from));
+        let (provided, needed) = (self.facts(&from), self.facts(&to));
+        let missing: Vec<_> = needed
+            .fields
+            .keys()
+            .filter(|name| !provided.fields.contains_key(*name))
+            .map(|name| format!("`{}`", name))
+            .collect();
+        let name = needed.named.iter().find(|(id, ..)| find(&provided.named, *id).is_none());
+        if provided.fields.is_empty() || needed.fields.is_empty() {
+            return message;
+        }
+        if !missing.is_empty() {
+            message += &format!(", which has no field {}", missing.join(" or "));
+        } else if let Some((id, ..)) = name {
+            let name = &self.env.type_(*id).name;
+            message += &format!(". It has the fields, but it was not declared as `{}`", name);
+        } else if let Some((name, a, b)) = needed.fields.iter().find_map(|(name, needed)| {
+            let provided = &provided.fields[name];
+            (provided != needed).then(|| (name, needed, provided))
+        }) {
+            let (a, b) = (self.env.show(a), self.env.show(b));
+            message += &format!(": field `{}` must be `{}`, not `{}`", name, a, b);
+        }
+        message
+    }
+
+    /// Check what the types in a signature claim.
+    pub fn check_claims(&mut self, claims: &Claims) -> Vec<(String, crate::diagnostics::Span)> {
+        let mut problems = Vec::new();
+        for (ty, span) in &claims.types {
+            if let Some(problem) = self.ill_formed(ty) {
+                problems.push((problem, span.clone()));
+            }
+        }
+        for (ty, trait_, span) in &claims.traits {
+            let bound = Bound { ty: None, traits: vec![*trait_] };
+            if !ty.has_error() {
+                problems.extend(self.unsatisfied(ty, &bound).map(|problem| (problem, span.clone())));
+            }
+        }
+        problems
+    }
+
+    /// Only looks at the outermost type. The types inside it have claims of their own.
+    pub fn ill_formed(&mut self, ty: &Ty) -> Option<String> {
+        let named: Vec<(TypeId, Vec<Ty>)> = match ty {
+            Ty::Named(id, args) => vec![(*id, args.clone())],
+            Ty::Meet(meet) => meet.named.iter().map(|(id, args)| (*id, args.clone())).collect(),
+            _ => Vec::new(),
+        };
+        for (id, args) in named {
+            let def = self.env.type_(id);
+            for (param, arg) in def.generics.iter().zip(&args) {
+                let bound = Bound {
+                    ty: param.bound.ty.as_ref().map(|ty| ty.subst(&args)),
+                    traits: param.bound.traits.clone(),
+                };
+                if let Some(problem) = self.unsatisfied(arg, &bound) {
+                    return Some(format!("{} (needed by `{}`)", problem, def.name));
+                }
+            }
+        }
+        self.facts(ty).conflict
+    }
+}
+
+fn find(named: &[(TypeId, Vec<Ty>, usize)], id: TypeId) -> Option<&Vec<Ty>> {
+    named.iter().find(|(other, ..)| *other == id).map(|(_, args, _)| args)
+}
+
+/// Whether `ty` has the shape of `pattern`, whose type parameters are filled in.
+fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
+    let all = |patterns: &[Ty], types: &[Ty], args: &mut Vec<Option<Ty>>| {
+        patterns.len() == types.len()
+            && patterns.iter().zip(types).all(|(pattern, ty)| matches(pattern, ty, args))
+    };
+    match (pattern, ty) {
+        (_, Ty::Error) => true,
+        (Ty::Param(param), _) => match &args[param.index] {
+            Some(arg) => arg == ty,
+            None => {
+                args[param.index] = Some(ty.clone());
+                true
+            }
+        },
+        (Ty::Tuple(patterns), Ty::Tuple(types)) => all(patterns, types, args),
+        (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
+            all(patterns, types, args) && matches(result, ty, args)
+        }
+        (Ty::Named(a, patterns), Ty::Named(b, types)) => a == b && all(patterns, types, args),
+        (Ty::Meet(a), Ty::Meet(b)) => {
+            a.named.len() == b.named.len()
+                && a.fields.len() == b.fields.len()
+                && a.named.iter().zip(&b.named).all(|((a, patterns), (b, types))| {
+                    a == b && all(patterns, types, args)
+                })
+                && a.fields.iter().zip(&b.fields).all(|((a, pattern), (b, ty))| {
+                    a == b && matches(pattern, ty, args)
+                })
+        }
+        _ => pattern == ty,
+    }
+}

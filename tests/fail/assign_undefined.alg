@@ -1,5 +1,4 @@
-# known-failure: the current type checker accepts this
-# error: 4: zz
+# error: 3: zz
 def f() -> i32 =
     zz = 1
     2

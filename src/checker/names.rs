@@ -1,0 +1,126 @@
+//! Step 1: list what each module defines, looking at nothing but that module.
+
+use super::types::*;
+use crate::ast::*;
+use crate::diagnostics::{Diagnostic, Span};
+use std::collections::HashMap;
+
+/// The definitions of one module, in the order that their ids follow.
+pub struct Names<'a> {
+    pub path: String,
+    pub types: Vec<&'a DefType>,
+    pub traits: Vec<&'a Trait>,
+    pub consts: Vec<&'a Const>,
+    pub funcs: Vec<FuncAst<'a>>,
+    pub opens: Vec<&'a Open>,
+    pub imports: Vec<Import<'a>>,
+    pub defined: HashMap<&'a str, Definition>,
+    pub errors: Vec<Diagnostic>,
+}
+
+pub struct FuncAst<'a> {
+    pub func: &'a Func,
+    /// The `open` block it is in, as an index into `opens`.
+    pub open: Option<usize>,
+}
+
+pub struct Import<'a> {
+    pub module: String,
+    /// `Add^Number` is stored as `Number^Add`.
+    pub items: Vec<&'a str>,
+    pub span: Span,
+}
+
+#[derive(Clone)]
+pub struct Definition {
+    pub symbol: Symbol,
+    pub exported: bool,
+}
+
+impl<'a> Names<'a> {
+    pub fn collect(module: usize, path: String, program: &'a Program) -> Self {
+        let mut names = Names {
+            path,
+            types: Vec::new(),
+            traits: Vec::new(),
+            consts: Vec::new(),
+            funcs: Vec::new(),
+            opens: Vec::new(),
+            imports: Vec::new(),
+            defined: HashMap::new(),
+            errors: Vec::new(),
+        };
+        // The `open` blocks around the current definition. One that is never closed
+        // lasts until the end of the file.
+        let mut open_blocks: Vec<usize> = Vec::new();
+        for def in &program.defs {
+            match def {
+                Def::Type(def) => {
+                    let symbol = Symbol::Type(TypeId { module, index: names.types.len() });
+                    names.define(&def.name.0, &def.name.1, symbol, def.exported);
+                    names.types.push(def);
+                }
+                Def::Trait(def) => {
+                    let symbol = Symbol::Trait(TraitId { module, index: names.traits.len() });
+                    names.define(&def.name.0, &def.name.1, symbol, def.exported);
+                    names.traits.push(def);
+                }
+                Def::Const(def) => {
+                    let symbol = Symbol::Const(ConstId { module, index: names.consts.len() });
+                    names.define(&def.name.0, &def.name.1, symbol, def.exported);
+                    names.consts.push(def);
+                }
+                Def::Func(func) => {
+                    let open = open_blocks.last().copied();
+                    if func.ty.is_none() && open.is_none() {
+                        let symbol = Symbol::Func(FuncId { module, index: names.funcs.len() });
+                        names.define(&func.ident, &func.ident_span, symbol, func.exported);
+                    }
+                    names.funcs.push(FuncAst { func, open });
+                }
+                Def::Open(open) => {
+                    open_blocks.push(names.opens.len());
+                    names.opens.push(open);
+                }
+                Def::Close(close) => {
+                    let closing = close.ty.0.to_string();
+                    let message = match open_blocks.pop() {
+                        None => format!("`close {}` has no matching `open`", closing),
+                        Some(index) => {
+                            let opened = names.opens[index].ty.0.to_string();
+                            if opened == closing {
+                                continue;
+                            }
+                            format!("expected `close {}`, found `close {}`", opened, closing)
+                        }
+                    };
+                    names.errors.push(Diagnostic::new(message, close.ty.1.clone()));
+                }
+                Def::Import(ImportStatement::From(import)) => names.imports.push(Import {
+                    module: import.module_path.join("."),
+                    items: import.items.iter().map(String::as_str).collect(),
+                    span: import.span.clone(),
+                }),
+                Def::Import(ImportStatement::Direct(import)) => names.imports.push(Import {
+                    module: import.module_path.join("."),
+                    items: vec![&import.item],
+                    span: import.span.clone(),
+                }),
+            }
+        }
+        names
+    }
+
+    fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {
+        if self.defined.contains_key(name) {
+            let message = format!("`{}` is already defined", name);
+            self.errors.push(Diagnostic::new(message, span.clone()));
+        } else {
+            self.defined.insert(name, Definition { symbol, exported });
+        }
+    }
+
+    pub fn type_params(&self, id: TypeId) -> usize {
+        self.types[id.index].generics.as_ref().map_or(0, |generics| generics.args.len())
+    }
+}

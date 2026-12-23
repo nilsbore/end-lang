@@ -1,0 +1,729 @@
+//! Step 2: turn the definitions of a module into its interface, using only the names that
+//! other modules define. Step 3: merge the interfaces.
+
+use super::infer::Infer;
+use super::names::Names;
+use super::types::*;
+use crate::ast::{self, Generics, Item, LiteralType, Permission, QualifiedType, Type};
+use crate::diagnostics::{Diagnostic, Span, Spanned};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+/// Resolves the types written in one module.
+pub struct Resolver<'a> {
+    /// All modules, as `names[module]`.
+    names: &'a [Names<'a>],
+    scope: &'a BTreeMap<String, Symbol>,
+    prelude: &'a Names<'a>,
+    /// The type parameters that can be used at this point.
+    pub params: Vec<Arc<str>>,
+    pub claims: Claims,
+    pub errors: Vec<Diagnostic>,
+}
+
+/// The parts of an intersection as it was written.
+#[derive(Default)]
+struct Parts {
+    /// A type that cannot be combined with named types or fields.
+    base: Option<(Ty, Span)>,
+    meet: Meet,
+    traits: Vec<(TraitId, Span)>,
+    universe: bool,
+    failed: bool,
+}
+
+impl<'a> Resolver<'a> {
+    pub fn new(names: &'a [Names<'a>], scope: &'a BTreeMap<String, Symbol>) -> Self {
+        Resolver {
+            names,
+            scope,
+            prelude: &names[PRELUDE],
+            params: Vec::new(),
+            claims: Claims::default(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn error(&mut self, message: impl Into<String>, span: &Span) {
+        self.errors.push(Diagnostic::new(message, span.clone()));
+    }
+
+    fn lookup(&self, name: &str) -> Option<Symbol> {
+        let prelude = || self.prelude.defined.get(name).map(|def| def.symbol);
+        self.scope.get(name).copied().or_else(prelude)
+    }
+
+    /// The type of a value. Its claims are recorded.
+    pub fn value(&mut self, ty: &Spanned<Type>) -> Ty {
+        let (result, traits) = self.value_and_traits(ty);
+        for (trait_, span) in traits {
+            self.claims.traits.push((result.clone(), trait_, span));
+        }
+        result
+    }
+
+    fn value_and_traits(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitId, Span)>) {
+        if let Type::Permission(..) = ty.0 {
+            self.error(
+                "permissions are only supported on parameters, results and variables for now",
+                &ty.1,
+            );
+            return (Ty::Error, Vec::new());
+        }
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return (Ty::Error, Vec::new());
+        }
+        if parts.universe {
+            self.error("`type` can only be used as the bound of a type parameter", &ty.1);
+            return (Ty::Error, Vec::new());
+        }
+        let traits = std::mem::take(&mut parts.traits);
+        match self.combine(parts) {
+            Some(result) => {
+                self.claims.types.push((result.clone(), ty.1.clone()));
+                (result, traits)
+            }
+            None => {
+                self.error(
+                    format!(
+                        "`{0}` is a trait, not a type. Use a type parameter: `x: T` with `for T: {0}`",
+                        ty.0
+                    ),
+                    &ty.1,
+                );
+                (Ty::Error, Vec::new())
+            }
+        }
+    }
+
+    /// `None` when there were only traits.
+    fn combine(&mut self, parts: Parts) -> Option<Ty> {
+        let Parts { base, meet, .. } = parts;
+        let is_empty = meet.named.is_empty() && meet.fields.is_empty();
+        match base {
+            Some((base, _)) if is_empty => Some(base),
+            Some((_, span)) => {
+                self.error("this type cannot be combined with named types or fields", &span);
+                Some(Ty::Error)
+            }
+            None if is_empty => None,
+            None if meet.fields.is_empty() && meet.named.len() == 1 => {
+                let (id, args) = meet.named.into_iter().next().unwrap();
+                Some(Ty::Named(id, args))
+            }
+            None => Some(Ty::Meet(meet)),
+        }
+    }
+
+    fn set_base(&mut self, parts: &mut Parts, ty: Ty, span: &Span) {
+        match &parts.base {
+            Some((other, _)) if *other != ty => {
+                self.error("no value can have both of these types", span);
+                parts.failed = true;
+            }
+            _ => parts.base = Some((ty, span.clone())),
+        }
+    }
+
+    fn parts(&mut self, (ty, span): &Spanned<Type>, parts: &mut Parts) {
+        match ty {
+            Type::Intersection(a, b) => {
+                self.parts(a, parts);
+                self.parts(b, parts);
+            }
+            Type::UniverseType => parts.universe = true,
+            Type::Opaque => {
+                self.error("`pass` is only allowed as the whole definition of a type", span);
+                parts.failed = true;
+            }
+            Type::Enum(_) => {
+                self.error("variants are only allowed as the whole definition of a type", span);
+                parts.failed = true;
+            }
+            Type::Permission(..) => {
+                self.value(&(ty.clone(), span.clone()));
+                parts.failed = true;
+            }
+            Type::Literal(literal) => {
+                let prim = match literal {
+                    LiteralType::Bool => Prim::Bool,
+                    LiteralType::Char => Prim::Char,
+                    LiteralType::Str => Prim::String,
+                    LiteralType::Int | LiteralType::Nat | LiteralType::Real => {
+                        let example = match literal {
+                            LiteralType::Real => "f64",
+                            LiteralType::Nat => "u32",
+                            _ => "i32",
+                        };
+                        self.error(
+                            format!("`{}` does not say how large it is, use a type like `{}`", ty, example),
+                            span,
+                        );
+                        parts.failed = true;
+                        return;
+                    }
+                };
+                self.set_base(parts, Ty::Prim(prim), span);
+            }
+            Type::Tuple(items) => {
+                let items = items.iter().map(|ty| self.value(ty)).collect();
+                self.set_base(parts, Ty::Tuple(items), span);
+            }
+            Type::Func(params, result) => {
+                let params = params.iter().map(|ty| self.value(ty)).collect();
+                let result = Box::new(self.value(result));
+                self.set_base(parts, Ty::Func(params, result), span);
+            }
+            Type::Struct(fields) => {
+                if fields.is_empty() {
+                    self.error("a type needs at least one field, use `()` for no value", span);
+                    parts.failed = true;
+                }
+                for field in fields {
+                    let ty = self.value(&field.ty);
+                    if parts.meet.fields.insert(field.name.clone(), ty).is_some() {
+                        self.error(format!("field `{}` is repeated", field.name), &field.name_span);
+                        parts.failed = true;
+                    }
+                }
+            }
+            Type::Ident(name) => self.name(name, span, parts),
+        }
+    }
+
+    fn name(&mut self, name: &QualifiedType, span: &Span, parts: &mut Parts) {
+        let args: Vec<Ty> = name.type_args.iter().map(|ty| self.value(ty)).collect();
+        if name.path.len() > 1 {
+            self.error(format!("`{}` is not a type", name), span);
+            parts.failed = true;
+            return;
+        }
+        let text = &name.path[0].0;
+        let expected = if let Some(index) = self.params.iter().position(|param| **param == **text) {
+            let param = Param { index, name: self.params[index].clone() };
+            self.set_base(parts, Ty::Param(param), span);
+            0
+        } else {
+            match self.lookup(text) {
+                Some(Symbol::Type(id)) => {
+                    let expected = self.names[id.module].type_params(id);
+                    if expected == args.len() {
+                        if parts.meet.named.get(&id).map_or(false, |other| *other != args) {
+                            self.error("no value can have both of these types", span);
+                            parts.failed = true;
+                        }
+                        parts.meet.named.insert(id, args);
+                        return;
+                    }
+                    expected
+                }
+                Some(Symbol::Trait(id)) => {
+                    parts.traits.push((id, span.clone()));
+                    0
+                }
+                Some(_) => {
+                    self.error(format!("`{}` is not a type", text), span);
+                    parts.failed = true;
+                    return;
+                }
+                None => match Prim::from_name(text) {
+                    Some(prim) => {
+                        self.set_base(parts, Ty::Prim(prim), span);
+                        0
+                    }
+                    None => {
+                        self.error(format!("type `{}` is not defined", text), span);
+                        parts.failed = true;
+                        return;
+                    }
+                },
+            }
+        };
+        if args.len() != expected {
+            let message = format!(
+                "`{}` takes {}, but {} given",
+                text,
+                count(expected, "type argument"),
+                was(args.len())
+            );
+            self.error(message, span);
+            parts.failed = true;
+        }
+    }
+
+    /// Splits off a permission, which is allowed here.
+    pub fn permitted(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
+        match &ty.0 {
+            Type::Permission(permission, inner) => (self.value(inner), Some(permission.clone())),
+            _ => (self.value(ty), None),
+        }
+    }
+
+    fn bound(&mut self, ty: &Spanned<Type>) -> Bound {
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return Bound { ty: Some(Ty::Error), traits: Vec::new() };
+        }
+        let traits = std::mem::take(&mut parts.traits).into_iter().map(|(id, _)| id).collect();
+        let mut ty_bound = self.combine(parts);
+        if let Some(Ty::Param(_)) = ty_bound {
+            self.error("a type parameter cannot be the bound of another", &ty.1);
+            ty_bound = Some(Ty::Error);
+        }
+        if let Some(bound) = &ty_bound {
+            self.claims.types.push((bound.clone(), ty.1.clone()));
+        }
+        Bound { ty: ty_bound, traits }
+    }
+
+    /// Adds type parameters to the scope. A bound may mention any of them.
+    fn generics(&mut self, generics: &Option<Generics>) -> Vec<GenericParam> {
+        let args: &[Item] = generics.as_ref().map_or(&[], |generics| &generics.args);
+        let first = self.params.len();
+        for arg in args {
+            if self.params.iter().any(|param| **param == *arg.name) {
+                self.error(format!("type parameter `{}` is repeated", arg.name), &arg.name_span);
+            }
+            self.params.push(arg.name.as_str().into());
+        }
+        args.iter()
+            .enumerate()
+            .map(|(index, arg)| GenericParam {
+                name: self.params[first + index].clone(),
+                bound: self.bound(&arg.ty),
+            })
+            .collect()
+    }
+
+    fn finish(&mut self) -> Claims {
+        self.params.clear();
+        std::mem::take(&mut self.claims)
+    }
+
+    fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
+        let generics = self.generics(&def.generics);
+        let mut required_traits = Vec::new();
+        let body = match &def.ty.0 {
+            Type::Opaque => TypeBody::Opaque,
+            Type::Enum(variants) => {
+                let mut seen = HashSet::new();
+                for variant in variants {
+                    if !seen.insert(&variant.name.0) {
+                        let message = format!("variant `{}` is repeated", variant.name.0);
+                        self.error(message, &variant.name.1);
+                    }
+                }
+                let resolve = |variant: &ast::EnumVariant| Variant {
+                    name: variant.name.0.clone(),
+                    values: variant.values.iter().map(|ty| self.value(ty)).collect(),
+                };
+                TypeBody::Enum(variants.iter().map(resolve).collect())
+            }
+            _ => match self.value_and_traits(&def.ty) {
+                (Ty::Error, _) => TypeBody::Opaque,
+                (ty, traits) => {
+                    required_traits = traits.into_iter().map(|(id, _)| id).collect();
+                    TypeBody::Is(ty)
+                }
+            },
+        };
+        TypeDef {
+            name: def.name.0.clone(),
+            span: def.name.1.clone(),
+            generics,
+            body,
+            required_traits,
+            claims: self.finish(),
+        }
+    }
+
+    fn trait_def(&mut self, def: &ast::Trait) -> TraitDef {
+        let generics = self.generics(&Some(def.generics.clone()));
+        if let Some(extra) = def.generics.args.get(1) {
+            self.error("traits with several type parameters are not supported yet", &extra.name_span);
+        }
+        let mut members: Vec<TraitMember> = Vec::new();
+        for item in &def.members {
+            if members.iter().any(|member| member.name == item.name) {
+                self.error(format!("member `{}` is repeated", item.name), &item.name_span);
+                continue;
+            }
+            let Type::Func(params, result) = &item.ty.0 else {
+                self.error("a trait member must be a function, such as `(T) -> T`", &item.ty.1);
+                continue;
+            };
+            let params = params.iter().map(|ty| {
+                let (ty, permission) = self.permitted(ty);
+                ParamDef { name: None, ty, permission }
+            });
+            members.push(TraitMember {
+                name: item.name.clone(),
+                params: params.collect(),
+                result: self.permitted(result).0,
+            });
+        }
+        let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
+        let inheritable = members.iter().all(|member| {
+            let plain = |param: &ParamDef| matches!(param.ty, Ty::Param(_)) || !mentions_self(&param.ty);
+            member.params.iter().all(plain) && !mentions_self(&member.result)
+        });
+        TraitDef {
+            name: def.name.0.clone(),
+            generics,
+            members,
+            inheritable,
+            claims: self.finish(),
+        }
+    }
+
+    /// `ref[x, y.z]` must start from parameters.
+    fn origins(&mut self, permission: &Option<Permission>, params: &[Item]) {
+        for (place, span) in permission.iter().flat_map(|permission| &permission.origins) {
+            if !params.iter().any(|param| param.name == place.root) {
+                self.error(format!("`{}` is not a parameter", place.root), span);
+            }
+        }
+    }
+
+    /// `generics` are those of the surrounding `open` block.
+    fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
+        self.params = generics.iter().map(|param| param.name.clone()).collect();
+        generics.extend(self.generics(&func.generics));
+        let mut params: Vec<ParamDef> = Vec::new();
+        for item in &func.args {
+            if params.iter().any(|param| param.name.as_ref() == Some(&item.name)) {
+                self.error(format!("parameter `{}` is repeated", item.name), &item.name_span);
+            }
+            let (ty, permission) = self.permitted(&item.ty);
+            self.origins(&permission, &func.args);
+            params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
+        }
+        let (result, result_permission) = self.permitted(&func.rtn);
+        self.origins(&result_permission, &func.args);
+        FuncDef {
+            name: func.ident.clone(),
+            span: func.ident_span.clone(),
+            exported: func.exported,
+            owner: Owner::Module,
+            generics,
+            params,
+            result,
+            result_permission,
+            claims: Claims::default(),
+        }
+    }
+
+    /// The `Trait^Type` or `Type` that methods are defined for.
+    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitId>, Ty)> {
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return None;
+        }
+        let traits = std::mem::take(&mut parts.traits);
+        let target = self.combine(parts);
+        match (&traits[..], target) {
+            (_, None) => {
+                self.error(format!("expected a type to implement `{0}` for: `{0}^Type`", ty.0), &ty.1);
+                None
+            }
+            ([], Some(target)) => Some((None, target)),
+            ([(trait_, _)], Some(target)) => Some((Some(*trait_), target)),
+            (_, Some(_)) => {
+                self.error("implement one trait at a time", &ty.1);
+                None
+            }
+        }
+    }
+}
+
+pub fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {}", what),
+        _ => format!("{} {}s", number, what),
+    }
+}
+
+pub fn was(number: usize) -> String {
+    match number {
+        1 => "1 was".to_string(),
+        _ => format!("{} were", number),
+    }
+}
+
+/// The names that can be used in a module.
+fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeMap<String, Symbol> {
+    let own = &names[module];
+    let mut scope: BTreeMap<String, Symbol> = BTreeMap::new();
+    for (name, definition) in &own.defined {
+        scope.insert(name.to_string(), definition.symbol);
+    }
+    for import in &own.imports {
+        let mut error = |message| errors.push(Diagnostic::new(message, import.span.clone()));
+        // The prelude has no path, so it cannot be imported.
+        let source = names.iter().skip(PRELUDE + 1).find(|other| other.path == import.module);
+        let Some(source) = source else {
+            error(format!("there is no module `{}`", import.module));
+            continue;
+        };
+        for item in &import.items {
+            if let Some((ty, trait_)) = item.split_once('^') {
+                // Implementations apply everywhere. The import only documents the dependency.
+                let implements = source.opens.iter().any(|open| {
+                    let opened = open.ty.0.to_string();
+                    let head = opened.split('[').next().unwrap_or_default();
+                    head == format!("{}^{}", trait_, ty) || head == format!("{}^{}", ty, trait_)
+                }) || source.funcs.iter().any(|func| {
+                    let owner = func.func.ty.as_ref().map(|ty| ty.0.to_string());
+                    owner.map_or(false, |owner| {
+                        owner.split('[').next() == Some(&format!("{}^{}", trait_, ty))
+                    })
+                });
+                if !implements {
+                    error(format!(
+                        "module `{}` does not implement `{}^{}`",
+                        import.module, trait_, ty
+                    ));
+                }
+                continue;
+            }
+            match source.defined.get(item) {
+                None => error(format!("module `{}` does not define `{}`", import.module, item)),
+                Some(definition) if !definition.exported => {
+                    error(format!("`{}` is private to module `{}`", item, import.module))
+                }
+                Some(definition) => {
+                    let previous = scope.insert(item.to_string(), definition.symbol);
+                    if previous.map_or(false, |symbol| symbol != definition.symbol) {
+                        error(format!("`{}` is already defined", item));
+                    }
+                }
+            }
+        }
+    }
+    scope
+}
+
+/// The interface of one module.
+pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>) {
+    let own = &names[module];
+    let mut errors = own.errors.clone();
+    let scope = scope(module, names, &mut errors);
+
+    let mut variants: BTreeMap<String, Vec<(TypeId, usize)>> = BTreeMap::new();
+    let mut in_scope: Vec<_> = scope.values().collect();
+    in_scope.sort_by_key(|symbol| match symbol {
+        Symbol::Type(id) => (id.module, id.index),
+        _ => (0, 0),
+    });
+    for symbol in in_scope {
+        if let Symbol::Type(id) = symbol {
+            if let Type::Enum(items) = &names[id.module].types[id.index].ty.0 {
+                for (index, variant) in items.iter().enumerate() {
+                    variants.entry(variant.name.0.clone()).or_default().push((*id, index));
+                }
+            }
+        }
+    }
+
+    let mut resolver = Resolver::new(names, &scope);
+    let types = own.types.iter().map(|def| resolver.type_def(def)).collect();
+    let traits: Vec<_> = own.traits.iter().map(|def| resolver.trait_def(def)).collect();
+    let consts = own.consts.iter().map(|def| {
+        if let Some(generic) = def.generics.as_ref().and_then(|generics| generics.args.first()) {
+            resolver.error("a constant cannot have type parameters", &generic.name_span);
+        }
+        ConstDef { ty: resolver.value(&def.ty), claims: resolver.finish() }
+    });
+    let consts = consts.collect();
+
+    let mut impls: Vec<ImplDef> = Vec::new();
+    // What each `open` block is for, and its type parameters.
+    let mut blocks = Vec::new();
+    for open in &own.opens {
+        let generics = resolver.generics(&open.generics);
+        let owner = resolver.method_owner(&open.ty);
+        let owner = add_owner(&mut resolver, &mut impls, module, owner, &generics, &open.ty.1);
+        blocks.push((owner, generics));
+    }
+    let mut funcs = Vec::new();
+    for (index, item) in own.funcs.iter().enumerate() {
+        let id = FuncId { module, index };
+        let (block_owner, generics, exported) = match item.open {
+            Some(open) => {
+                let (owner, generics) = &blocks[open];
+                (owner.clone(), generics.clone(), own.opens[open].exported)
+            }
+            None => (Some(Owner::Module), Vec::new(), false),
+        };
+        let mut func = resolver.func_def(item.func, generics);
+        func.claims = std::mem::take(&mut resolver.claims);
+        func.exported |= exported;
+        func.owner = match &item.func.ty {
+            None => block_owner.unwrap_or(Owner::Type(Ty::Error)),
+            Some(ty) if item.open.is_some() => {
+                resolver.error("a method in an `open` block cannot name another type", &ty.1);
+                Owner::Type(Ty::Error)
+            }
+            Some(ty) => {
+                let owner = resolver.method_owner(ty);
+                add_owner(&mut resolver, &mut impls, module, owner, &func.generics, &ty.1)
+                    .unwrap_or(Owner::Type(Ty::Error))
+            }
+        };
+        resolver.finish();
+        if let Owner::Impl(id_) = func.owner {
+            let methods = &mut impls[id_.index].methods;
+            if methods.insert(func.name.clone(), id).is_some() {
+                resolver.error(format!("`{}` is already defined", func.name), &func.span);
+            }
+        }
+        funcs.push(func);
+    }
+    errors.append(&mut resolver.errors);
+
+    let interface = Interface { types, traits, funcs, consts, impls, variants, scope };
+    (interface, errors)
+}
+
+/// Finds or adds the implementation that a block or method belongs to. Methods written as
+/// `def Trait^Type.name` can together make up one implementation.
+fn add_owner(
+    resolver: &mut Resolver,
+    impls: &mut Vec<ImplDef>,
+    module: usize,
+    owner: Option<(Option<TraitId>, Ty)>,
+    generics: &[GenericParam],
+    span: &Span,
+) -> Option<Owner> {
+    let claims = resolver.finish();
+    let (trait_, target) = owner?;
+    let error = |resolver: &mut Resolver, message: &str| {
+        resolver.error(message, span);
+        None
+    };
+    let home = match &target {
+        Ty::Named(id, _) => Some(id.module),
+        Ty::Error => return None,
+        _ => None,
+    };
+    let Some(trait_) = trait_ else {
+        if module != PRELUDE && home != Some(module) {
+            return error(resolver, "methods without a trait can only be added to a type defined in this module");
+        }
+        return Some(Owner::Type(target));
+    };
+    if module != trait_.module && home != Some(module) {
+        return error(resolver, "either the trait or the type must be defined in this module");
+    }
+    let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target);
+    let index = existing.unwrap_or_else(|| {
+        impls.push(ImplDef {
+            trait_,
+            generics: generics.to_vec(),
+            target,
+            methods: BTreeMap::new(),
+            span: span.clone(),
+            claims,
+        });
+        impls.len() - 1
+    });
+    Some(Owner::Impl(ImplId { module, index }))
+}
+
+/// Combine the interfaces. The errors are paired with the module they are in.
+pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
+    let mut env = Env { modules, ..Env::default() };
+    let mut errors = Vec::new();
+    break_cycles(&mut env, &mut errors);
+
+    let mut methods = BTreeMap::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, func) in interface.funcs.iter().enumerate() {
+            if let Owner::Type(Ty::Named(owner, _)) = &func.owner {
+                let id = FuncId { module, index };
+                if methods.insert((*owner, func.name.clone()), id).is_some() {
+                    let message = format!(
+                        "`{}` already has a method `{}`",
+                        env.type_(*owner).name,
+                        func.name
+                    );
+                    errors.push((module, Diagnostic::new(message, func.span.clone())));
+                }
+            }
+        }
+    }
+    env.methods = methods;
+
+    for module in 0..env.modules.len() {
+        for index in 0..env.modules[module].traits.len() {
+            let id = TraitId { module, index };
+            for member in &env.modules[module].traits[index].members {
+                env.traits_with.entry(member.name.clone()).or_default().push(id);
+            }
+        }
+        for index in 0..env.modules[module].impls.len() {
+            let id = ImplId { module, index };
+            let trait_ = env.impl_(id).trait_;
+            let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
+            if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
+                let message = format!(
+                    "`{}` is already implemented for `{}`",
+                    env.trait_(trait_).name,
+                    env.show(&env.impl_(*other).target)
+                );
+                errors.push((module, Diagnostic::new(message, env.impl_(id).span.clone())));
+                continue;
+            }
+            env.impls_of.entry(trait_).or_default().push(id);
+        }
+    }
+    (env, errors)
+}
+
+/// Whether some type matches both implementations.
+fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
+    let mut infer = Infer::new(env, &[]);
+    let mut target = |id: ImplId| {
+        let def = env.impl_(id);
+        let args: Vec<_> = def.generics.iter().map(|_| infer.fresh_any()).collect();
+        def.target.subst(&args)
+    };
+    let (a, b) = (target(a), target(b));
+    infer.unify(&a, &b)
+}
+
+/// `def type A = B` with `def type B = A` has no meaning. Types may still contain themselves.
+fn break_cycles(env: &mut Env, errors: &mut Vec<(usize, Diagnostic)>) {
+    let mut done: HashSet<TypeId> = HashSet::new();
+    for module in 0..env.modules.len() {
+        for index in 0..env.modules[module].types.len() {
+            let start = TypeId { module, index };
+            let mut stack = vec![start];
+            let mut seen = HashSet::new();
+            let mut cyclic = false;
+            while let Some(id) = stack.pop() {
+                if done.contains(&id) || !seen.insert(id) {
+                    continue;
+                }
+                let parents: Vec<TypeId> = match &env.type_(id).body {
+                    TypeBody::Is(Ty::Named(parent, _)) => vec![*parent],
+                    TypeBody::Is(Ty::Meet(meet)) => meet.named.keys().copied().collect(),
+                    _ => Vec::new(),
+                };
+                cyclic |= parents.contains(&start);
+                stack.extend(parents);
+            }
+            if cyclic {
+                let def = &mut env.modules[module].types[index];
+                let message = format!("`{}` is defined as itself", def.name);
+                errors.push((module, Diagnostic::new(message, def.span.clone())));
+                def.body = TypeBody::Opaque;
+            }
+            done.insert(start);
+        }
+    }
+}

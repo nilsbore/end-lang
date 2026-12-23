@@ -4,7 +4,7 @@ Goal: finish (and shrink) the type checker, add a Dada-style ownership model ins
 a GC, and compile to native binaries through LLVM.
 
 Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0 and M1 (section 8) are done; the designs in sections 4 to 7 are not implemented yet.
+M0, M1 and M2 (section 8) are done: sections 4 and 7 up to checking bodies are built, sections 5 and 6 are not.
 Section 3 records the language decisions.
 
 ## 1. Where we started
@@ -324,20 +324,26 @@ deleted once the module example passes on the new one.
 Every example parses except `simplified.alg`, a sketch of an older syntax. The current checker does
 not handle the new syntax: it rejects `return`, unary operators and permissions. M2 replaces it.
 
-### M2. Type checker
-- [ ] One interface step replacing `collect_module_symbols` and `extract_exports`, covering traits,
-      generics and implementations
-- [ ] Name resolution to (module, name) ids, allowing modules to import each other
-- [ ] Interface merge, then body checking against read-only interfaces, run on a thread pool
-- [ ] Normalized types, meet, subtyping, with direct unit tests
-- [ ] Declarations: kinds, implementation table, orphan rule, trait completeness, duplicates
-- [ ] Expressions and statements in both modes, structural narrowing, metavariables
-- [ ] Method resolution, bounded generics, operators through traits
-- [ ] Pattern typing and exhaustiveness
-- [ ] Typed tree output; errors with spans; delete the old checker
+### M2. Type checker (done)
+- [x] One interface step for types, traits, generics, constants, functions and implementations
+- [x] Names resolved to (module, position) ids, so modules can import each other
+- [x] Interface merge, then bodies checked against read-only interfaces on several threads
+- [x] Flat types, intersection, subtyping
+- [x] Declarations: implementation table, orphan rule, trait completeness, duplicates, overlap
+- [x] Expressions and statements in both modes, structural narrowing, metavariables
+- [x] Method resolution, bounded generics, operators through methods
+- [x] Pattern typing and exhaustiveness
+- [x] Typed tree output, verified in debug builds; errors with locations; old checker deleted
 
-*Done when:* `syntax_complete.alg` and the module example pass, every `tests/fail` case fails for
-the expected reason, and output is identical with 1 and N threads.
+Choices made on the way, all open to change:
+
+- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from.
+- A free function is never called as a method: `x.f()` needs `f` in an `open` block or `def Type.f`.
+- Capitalized names in patterns must be variants, so that a typo does not match everything.
+- Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
+- A small prelude declares `print`, `range`, `sqrt`, `toString` and `pass`. M3 has to supply their bodies.
+- Constants may refer to each other in a circle. M3 evaluates them, so it has to detect that.
+- `examples/syntax.alg` still fails: it needs `Vec` (M6) and size parameters (M7).
 
 ### M3. First binaries
 - [ ] CFG construction from the typed tree

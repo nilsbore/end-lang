@@ -3,7 +3,6 @@
 use ariadne::{Color, Config, Label, Report, ReportKind, Source};
 use std::io::IsTerminal;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A range of character (not byte) offsets into a source file.
 pub type Span = Range<usize>;
@@ -72,24 +71,4 @@ pub fn line_and_column(source: &str, offset: usize) -> (usize, usize) {
         }
     }
     (line, column)
-}
-
-static TRACE: AtomicBool = AtomicBool::new(false);
-
-pub fn set_trace(enabled: bool) {
-    TRACE.store(enabled, Ordering::Relaxed);
-}
-
-pub fn trace_enabled() -> bool {
-    TRACE.load(Ordering::Relaxed)
-}
-
-/// `println!`, but only when the compiler was started with `--trace`.
-#[macro_export]
-macro_rules! trace {
-    ($($arg:tt)*) => {
-        if $crate::diagnostics::trace_enabled() {
-            println!($($arg)*);
-        }
-    };
 }

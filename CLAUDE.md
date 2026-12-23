@@ -14,7 +14,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Strict names**: A type name in a signature asks for that name. A function that only needs fields asks for them: `p: {name: String}`
 - **No automatic trait propagation**: Generic code can use a field's trait implementation, but the containing type does not implement the trait itself
 - **Full type annotations at function boundaries**: All function parameters and return types must be explicitly annotated - no type inference across function boundaries
-- **Complete type information at module boundaries**: All top-level definitions (types, functions, constants, traits) require explicit type annotations, enabling a fully-typed module registry that supports forward references and retroactive trait implementation
+- **Complete type information at module boundaries**: All top-level definitions have explicit types, so modules can be checked independently
 - **Tuple-first collection literals**: `[1, 2, 3]` creates tuple expressions using square bracket syntax - there are no built-in list types
 
 ## Architecture Overview
@@ -33,23 +33,18 @@ This is **end-lang**, an experimental programming language that combines structu
    - Contains all language constructs: expressions, statements, types, traits
    - Uses spanned types for error reporting
 
-4. **Module Symbol Registry** (`src/checker.rs`): Complete fully-typed registry of all module symbols
-   - Collects ALL module definitions: types, functions, constants, traits with complete type information
-   - Enables forward references within modules and retroactive trait implementation
-   - Three-phase architecture: symbol collection → enhancement application → type checking
+4. **Type checker** (`src/checker/`): Takes parsed modules, returns a typed tree or errors with locations
+   - `mod.rs` runs the steps, `names.rs` and `interface.rs` collect definitions, `body.rs` checks function bodies
+   - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
+   - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
+   - `verify.rs` re-checks every typed tree in debug builds
+   - `prelude.alg` declares what every module can use: `print`, `range`, `sqrt`, `ToString`, `pass`
 
-5. **Type Checker** (`src/checker.rs`): Bidirectional type checking with contexts
-   - Implements complex type inference for intersection types and structural subtyping
-   - Uses ordered context for existential types and constraint solving
-   - Works with enhanced types from the fully-populated registry
+5. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
-6. **Diagnostics** (`src/diagnostics.rs`): Spans, error printing, and the `trace!` macro
+6. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
 
-7. **Module System** (`src/module_system.rs`): Complete multi-module compilation system
-   - Module discovery and parsing from directory structures
-   - Export/import resolution with Python-style import syntax
-   - Three-phase compilation: Interface Collection → Dependency Resolution → Implementation Compilation
-   - Cross-module type checking with enhanced intersection types
+7. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -134,39 +129,22 @@ def main() -> i32 =
     result.value
 ```
 
-### Three-Phase Compilation
+### Steps
 
-The module system uses a three-phase compilation architecture:
+1. **Parse** each module, in parallel
+2. **Names**: list what each module defines, in parallel (`names.rs`)
+3. **Interfaces**: resolve signatures, types, traits and implementations, in parallel (`interface.rs`)
+4. **Merge** the interfaces, serially: overlapping implementations, types defined as themselves
+5. **Check** every signature and body against the merged interfaces, in parallel
 
-1. **Phase 1: Interface Collection**
-   - Collect module interfaces from all modules in parallel
-   - Extract exports: types, functions, constants, traits
-   - Build complete module registry without dependencies
+No step waits for another module's bodies, so modules can import each other, and definitions can be used
+before they appear. The output does not depend on the number of threads.
 
-2. **Phase 2: Dependency Resolution**
-   - Resolve import statements across modules
-   - Build dependency graph and topological ordering
-   - Validate import/export compatibility
+### Rules
 
-3. **Phase 3: Implementation Compilation**
-   - Compile modules in dependency order (levels)
-   - Type check with full cross-module symbol resolution
-   - Apply retroactive trait implementations globally
-
-### Key Features
-
-**Cross-Module Type Checking**:
-- Full intersection type system works across modules
-- Enhanced types from one module are available in importing modules
-- Retroactive trait implementations apply globally
-
-**Forward References**:
-- Modules can reference types/functions defined later in the same module
-- Cross-module forward references work through interface collection
-
-**Enhanced Type Propagation**:
-- Trait implementations in one module enhance types visible to importing modules
-- `open Add^Counter` in module A affects `Counter` usage in module B
+- A module sees its own names, its imports, then the prelude. Importing an enum also brings its variants
+- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type
+- Methods without a trait must be in the module of their type, and are private unless exported
 
 ### Important Implementation Details
 
@@ -177,17 +155,18 @@ The module system uses a three-phase compilation architecture:
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
-- `examples/module_system/` has 8 modules that parse and type check
+- `examples/module_system/` has 7 modules that parse and type check
 
 ## Development Commands
 
 ### Build and Run
 ```bash
 cargo build                    # Build the project
-cargo run <file.alg>           # Parse and analyze a single source file
-cargo run <directory>          # Parse and analyze a module collection
+cargo run <file.alg>           # Check a single source file
+cargo run <directory>          # Check all modules in a directory
 cargo run -- --parse-only <p>  # Stop after parsing
-cargo run -- --trace <p>       # Also print the syntax tree and type checker steps
+cargo run -- --trace <p>       # Also print the syntax tree and the typed tree
+cargo run -- --threads=1 <p>   # Do not run anything in parallel
 ```
 
 ### Module System Examples
@@ -196,7 +175,7 @@ cargo run -- --trace <p>       # Also print the syntax tree and type checker ste
 cargo run examples/struct.alg
 
 # Module collection mode
-cargo run examples/module_system    # Complete module system with 8 modules
+cargo run examples/module_system    # A program with 7 modules
 ```
 
 ### Testing
@@ -218,7 +197,7 @@ The `examples/` directory contains various language examples:
 - `types.alg`, `struct.alg`, `enum.alg` - Type system examples
 - `trait.alg` - Trait definition and implementation examples
 - `generic_*.alg` - Generic programming examples
-- `module_system/` - Complete multi-module system with 8 modules demonstrating:
+- `module_system/` - A program with 7 modules demonstrating:
   - Cross-module imports and exports
   - Complex type definitions and trait implementations
   - Chained member access and let statements in function bodies
@@ -240,138 +219,64 @@ End-lang enforces a clear distinction between **module boundaries** and **local 
 - **Let bindings**: `let x = value` or `let x: T = value` - type inference allowed within functions
 - **Local variables**: Type inference provides flexibility within function bodies
 
-**Rationale**: This design enables the fully-typed module registry while maintaining ergonomic local programming. Module boundaries require complete type information to support forward references, retroactive trait implementation, and cross-module imports.
+**Rationale**: Interfaces are known without looking at any body, while code inside functions stays light.
 
-### Type System Implementation
-- **Bidirectional typing**: Uses contexts for constraint-based type inference
-- **Structural subtyping**: Types are compared by structure while maintaining nominal identity
-- **Intersection handling**: The `^` operator creates complex subtyping relationships
+### How Types Work
+
+A type is a set of facts: the names it carries and the fields it has. `def type Person = {name: String}` gives
+values the name `Person` and a field `name`.
+
+- **`coerce(from, to)`**: `from` must provide every fact of `to`. Used for arguments, results, fields and
+  annotated variables. It adds a conversion that keeps only the needed fields
+- **`unify(a, b)`**: the types must be the same. Used inside type arguments, tuples and function types, so
+  `Option[Person]` is not an `Option[{name: String}]`
+- **Checking is bidirectional**: `check` has an expected type, `expr` finds one and takes the expected type as a hint
+- **Bounds are checked at the end of a body**, when all types are known
+- **`Ty::Error`** stands in after a reported error and fits everything, so one mistake gives one message
+
+Rules that are easy to miss:
+
+- Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
+- `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
+  `divide` and `remainder`
+- `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
+- Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
+  block lasts until the end of the file
+- A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
+  trait's methods do not return the type itself
+- In a pattern, a name that starts with a capital letter must be a variant
+- A trait is not a type: write `x: T` with `for T: Show`
 
 ### Error Reporting
-Syntax errors have spans and are printed with the `ariadne` crate, or as `path:line:column: error: message`
-with `--error-format=short`. Type errors do not have locations yet. Any error exits with status 1.
-
-## Registry Architecture and Type Information
-
-### Complete Type Information Storage
-
-End-lang's registry stores **complete type information** for all module-boundary definitions, enabling the intersection type system's advanced features like forward references and retroactive trait implementation.
-
-### ModuleSymbolTable Structure (`src/checker.rs:154-177`)
-
-```rust
-struct ModuleSymbolTable {
-    type_definitions: HashMap<String, Type>,     // Complete intersection types
-    function_signatures: HashMap<String, Type>,  // Full function type signatures  
-    constants: HashMap<String, Type>,            // Declared constant types
-    traits: HashMap<String, TraitDefinition>,    // Complete trait definitions with all members
-    enhancements: HashMap<String, Vec<String>>,  // Retroactive trait enhancement registry
-    // ... orphan rule and method tracking ...
-}
-```
-
-### What Gets Stored
-
-#### 1. **Types** → **Complete Intersection Types**
-- **Source**: `def type Person = {name: String, age: i32}` (required type annotation)
-- **Registry Entry**: `"Person" → Person^{name: String}^{age: i32}`
-- **Why**: Automatic nominal+structural intersection creation enables seamless subtyping
-
-#### 2. **Functions** → **Full Type Signatures**  
-- **Source**: `def add(x: i32, y: i32) -> i32` (required parameter and return type annotations)
-- **Registry Entry**: `"add" → (i32, i32) -> i32`
-- **Why**: Complete signatures enable forward references and method dispatch
-
-#### 3. **Constants** → **Declared Types**
-- **Source**: `def answer: i32 = 42` (required type annotation) 
-- **Registry Entry**: `"answer" → i32`
-- **Why**: Explicit types prevent inference ambiguity at module boundaries
-
-#### 4. **Traits** → **Complete Definitions with Member Types**
-- **Source**: `def trait Add for T: type = { add: (T, T) -> T }`
-- **Registry Entry**: Complete `TraitDefinition` with all member types and kinds
-- **Why**: Full trait information enables retroactive implementation and method resolution
-
-### Why Complete Type Information Matters
-
-#### **Forward References Work**
-```rust
-def useCounter(c: Counter) -> i32 = c.value  // ✅ Works before Counter is defined
-def type Counter = {value: i32}              // Defined later
-```
-**How**: Registry collects all type names in Pass 1, complete definitions in Pass 2
-
-#### **Retroactive Enhancement Possible**
-```rust
-def type Counter = {value: i32}              // Initially: Counter^{value: i32}
-open Add^Counter                             // Enhancement: Counter^{value: i32}^Add
-def add(a: Counter, b: Counter) -> Counter   // Function can use enhanced type
-close Add^Counter
-```
-**How**: Registry stores complete type information, then applies enhancements in-place
-
-#### **Method Dispatch Ready (Phase 4)**
-```rust
-def counter: Counter = {value = 5}
-def result: Counter = counter.add(other)     // Future: method call through enhanced type
-```
-**How**: Registry has complete trait member information for method resolution
-
-### Module Boundary vs Local Scope Design
-
-| **Context** | **Typing** | **Registry** | **Rationale** |
-|-------------|------------|--------------|---------------|
-| **Functions** | `def func(x: T) -> U` | Full signature | Clear interfaces, forward references |
-| **Constants** | `def name: T = value` | Complete type | Module interface clarity |
-| **Types** | `def type A = {fields...}` | Full intersection | Retroactive enhancement |
-| **Traits** | `def trait T = {members...}` | All member types | Method dispatch capability |
-| **Let bindings** | `let x = value` or `let x: T = value` | Not stored | Local inference flexibility |
-
-### Three-Phase Architecture Benefits
-
-1. **Phase 1 - Symbol Collection**: Complete registry enables forward references
-2. **Phase 2 - Enhancement Application**: Full type information allows retroactive modification  
-3. **Phase 3 - Type Checking**: Enhanced registry provides all types for bidirectional checking
-
-This design makes end-lang's intersection type system both **powerful** (retroactive traits, forward references) and **safe** (complete type information, orphan rule compliance).
+Errors are printed with the `ariadne` crate, or as `path:line:column: error: message` with
+`--error-format=short`. They are ordered by file and position. Any error exits with status 1.
 
 ## Key Files to Understand
 
-- `PLAN.md` - Language decisions, designs for the new type checker and backend, and the task list
+- `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
 - `lang-design-summary.md` - Comprehensive language design document
 - `examples/syntax_complete.alg` - Most current syntax examples
 - `src/main.rs` - Entry point showing parsing pipeline
 - `src/ast.rs` - Complete AST definitions
 - `src/parser.rs` - Parser implementation
-- `src/checker.rs` - Bidirectional type checker
+- `src/checker/mod.rs` - Entry point of the type checker
 
 ## Status
 
-`PLAN.md` has the milestones. M0 (tests and tooling) and M1 (lexer and parser) are done. M2 replaces
-`src/checker.rs`, so prefer that over patching it.
+`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser) and M2 (type checker) are done.
+M3, compiling the first programs, is next.
 
-**Works**: parsing the whole language, the module loader, and type checking simple programs, including
-`examples/module_system`.
+**Permissions are parsed but not checked.** `mut`, `given`, `.give` and the like are recorded in signatures, and
+otherwise ignored. A function that changes its argument without `mut` is accepted. That is M4 and M5.
 
-**The current type checker is unreliable.** It accepts many wrong programs, for example
-`def f() -> i32 = "hello"`, wrong constructor arguments, extra arguments and non-exhaustive matches. It
-rejects `return`, unary and logical operators, permissions, `f64` literals, passing a type with extra
-fields, and `examples/syntax_complete.alg`. The confirmed cases are the known failures in `tests/`. A
-successful type check is therefore weak evidence.
-
-**Not started**: ownership checking and code generation.
-
-### Working on the current checker
-
-- Entry points: `check_program()` and `check_program_with_imports()`
-- `collect_module_symbols()` collects every definition of a module before any body is checked
-- `synthesizes_to()` infers, `checks_against()` checks, `subtype()` compares types
-- Type errors are panics, turned into error messages at the entry points
+**Not supported yet**, and reported as errors: `for` over anything but `range(...)`, sizes as type parameters
+(`tensor[T, M, N]`), traits with several type parameters, permissions on fields and inside other types,
+`==` on structs and enums.
 
 ## Contributor Guidelines
 
 - **Tuple syntax**: `(T, U)` for types, `[a, b]` for values. `(a, b)` as a value is a syntax error
-- **Module phases stay separate**: interface collection, dependency resolution, compilation. Modules will be
-  compiled in parallel, so nothing may depend on another module's bodies
-- **New syntax** needs parser tests and, once the checker handles it, a program in `tests/pass`
+- **Nothing may depend on a function body** other than the checking of that body. That is what allows
+  modules to be compiled in parallel
+- **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo test` before committing. It covers the examples, single files and module collections

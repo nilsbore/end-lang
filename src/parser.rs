@@ -448,21 +448,39 @@ impl Parser {
     fn type_(&mut self) -> Parse<Spanned<Type>> {
         self.nested(|parser| {
             let start = parser.span().start;
-            let parameters = parser.at(&Token::LParen);
-            let ty = parser.permission_type()?;
-            if !parser.eat(&Token::Arrow) {
-                return Ok(ty);
-            }
-            // A function type takes a tuple. `(T) -> U` looks like a parenthesised `T`.
-            let ty = match ty {
-                (Type::Tuple(_), _) => ty,
-                (ty, span) if parameters => (Type::Tuple(vec![(ty, span.clone())]), span),
-                ty => ty,
+            let parameters = if parser.at_function_type() {
+                parser.advance();
+                parser.list(Token::RParen, Self::type_)?
+            } else {
+                let ty = parser.permission_type()?;
+                if !parser.at(&Token::Arrow) {
+                    return Ok(ty);
+                }
+                vec![ty]
             };
-            let result = parser.type_()?;
-            let span = parser.span_from(start);
-            Ok((Type::Func(Box::new(ty), Box::new(result)), span))
+            parser.expect(Token::Arrow)?;
+            let result = Box::new(parser.type_()?);
+            Ok((Type::Func(parameters, result), parser.span_from(start)))
         })
+    }
+
+    /// At `(`, with `->` after the matching `)`. The lexer has checked that brackets match.
+    fn at_function_type(&self) -> bool {
+        if !self.at(&Token::LParen) {
+            return false;
+        }
+        let mut depth = 0;
+        for (index, (token, _)) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return matches!(self.tokens.get(index + 1), Some((Token::Arrow, _)));
+            }
+        }
+        false
     }
 
     fn permission_type(&mut self) -> Parse<Spanned<Type>> {
@@ -510,7 +528,7 @@ impl Parser {
         while self.eat(&Token::Hat) {
             let right = self.simple_type()?;
             ty = (
-                Type::Intersection(Box::new(ty.0), Box::new(right.0)),
+                Type::Intersection(Box::new(ty), Box::new(right)),
                 self.span_from(start),
             );
         }
@@ -531,7 +549,7 @@ impl Parser {
             // A type that is declared but not defined yet.
             Token::Ident(name) if name == "pass" => {
                 self.advance();
-                Type::Unknown
+                Type::Opaque
             }
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::LParen => {
@@ -546,12 +564,7 @@ impl Parser {
             }
             Token::LBrace => {
                 self.advance();
-                let fields = self.list(Token::RBrace, |parser| parser.typed_name("a field name"))?;
-                fields
-                    .into_iter()
-                    .map(|field| Type::FieldConstraint(field.name, Box::new(field.ty)))
-                    .reduce(|all, field| Type::Intersection(Box::new(field), Box::new(all)))
-                    .unwrap_or(Type::Struct(Vec::new()))
+                Type::Struct(self.list(Token::RBrace, |parser| parser.typed_name("a field name"))?)
             }
             _ => return self.unexpected("a type"),
         };
@@ -1272,10 +1285,7 @@ def localHelper() -> i32 = 42
         let program = parse_program(&format!("def x: {} = 0", source)).expect(source);
         match &program.defs[0] {
             Def::Const(def) => match &def.ty.0 {
-                Type::Func(from, to) => match &from.0 {
-                    Type::Tuple(from) => format!("fn/{} -> {}", from.len(), to.0),
-                    other => panic!("function type takes {:?}", other),
-                },
+                Type::Func(from, to) => format!("fn/{} -> {}", from.len(), to.0),
                 ty => ty.to_string(),
             },
             other => panic!("{:?}", other),
@@ -1331,6 +1341,9 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("Vec[shared Person]"), "Vec[shared Person]");
         assert_eq!(ty("(A)"), "A");
         assert_eq!(ty("(A) -> B"), "fn/1 -> B");
+        assert_eq!(ty("((A, B)) -> C"), "fn/1 -> C");
+        assert_eq!(ty("((A) -> B) -> C"), "fn/1 -> C");
+        assert_eq!(ty("A -> B"), "fn/1 -> B");
         assert_eq!(ty("(A, B) -> ref[x] C"), "fn/2 -> ref[x] C");
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
@@ -1423,7 +1436,7 @@ def localHelper() -> i32 = 42
         for (source, owner) in [
             ("def Person.greet(self: Person) -> () = ()", "Person"),
             ("def Add^Vec[T].add(a: Vec[T]) -> Vec[T] for T: Add = a", "Add^Vec[T]"),
-            ("def str.len(self: str) -> i32 = 0", "String"),
+            ("def str.len(self: str) -> i32 = 0", "str"),
         ] {
             match &parse_program(source).expect(source).defs[0] {
                 Def::Func(func) => assert_eq!(func.ty.as_ref().unwrap().0.to_string(), owner),

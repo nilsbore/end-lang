@@ -1,4 +1,3 @@
-# known-failure: the current type checker keeps all methods in one namespace
 def type A = {x: i32}
 def type B = {s: String}
 def trait Get for T: type = {

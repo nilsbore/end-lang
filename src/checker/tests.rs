@@ -1,0 +1,731 @@
+use super::{check, typed::Checked, Source};
+use crate::parser::parse_program;
+
+/// Check modules given as (path, source). Errors are `path:line: message`.
+fn run(modules: &[(&str, &str)], threads: usize) -> Result<Checked, Vec<String>> {
+    let programs: Vec<_> = modules
+        .iter()
+        .map(|(_, source)| parse_program(source).expect("the test program should parse"))
+        .collect();
+    let sources: Vec<_> = modules
+        .iter()
+        .zip(&programs)
+        .map(|((path, _), program)| Source { path: path.to_string(), program })
+        .collect();
+    check(&sources, threads).map_err(|errors| {
+        let show = |(module, error): (usize, crate::diagnostics::Diagnostic)| {
+            let (path, source) = modules[module];
+            let (line, _) = crate::diagnostics::line_and_column(source, error.span.start);
+            format!("{}:{}: {}", path, line, error.message)
+        };
+        errors.into_iter().map(show).collect()
+    })
+}
+
+pub fn accepts(source: &str) {
+    accepts_modules(&[("", source)]);
+}
+
+pub fn rejects(source: &str, message: &str) {
+    rejects_modules(&[("", source)], message);
+}
+
+fn accepts_modules(modules: &[(&str, &str)]) {
+    if let Err(errors) = run(modules, 2) {
+        panic!("should be accepted, but:\n{}", errors.join("\n"));
+    }
+}
+
+fn rejects_modules(modules: &[(&str, &str)], message: &str) {
+    match run(modules, 2) {
+        Ok(_) => panic!("should be rejected with: {}", message),
+        Err(errors) => assert!(
+            errors.iter().any(|error| error.contains(message)),
+            "expected: {}\nfound:\n{}",
+            message,
+            errors.join("\n")
+        ),
+    }
+}
+
+/// Definitions that many tests use.
+const COMMON: &str = "
+def type Person = {name: String, age: i32}
+def type Pet = {name: String, age: i32}
+def type Option for T: type = | None | Some(T)
+def trait Show for T: type = {show: (T) -> String}
+def trait Add for T: type = {add: (T, T) -> T}
+open Show^Person
+def show(p: Person) -> String = p.name
+close Show^Person
+";
+
+fn accepts_with_common(source: &str) {
+    accepts(&format!("{}{}", COMMON, source));
+}
+
+fn rejects_with_common(source: &str, message: &str) {
+    rejects(&format!("{}{}", COMMON, source), message);
+}
+
+// Numbers
+
+#[test]
+fn literals_take_the_type_they_are_used_as() {
+    accepts(
+        "
+def a(x: u8) -> u8 = x + 1
+def b(x: f64) -> f64 = 2 * x
+def c() -> i64 =
+    let x = 1
+    let y: i64 = x
+    x + y
+def d(n: u32) -> () =
+    let i = 0
+    while i < n:
+        i = i + 1
+def e() -> f32 = 1 + 2.5
+def f() -> (u8, f64) = [1, 2]
+",
+    );
+    rejects("def a(x: i64, y: i32) -> i64 = x + y", "`+` cannot be applied to `i64` and `i32`");
+    rejects("def a() -> i32 = 1.5", "found a number with a decimal point");
+    rejects("def a() -> i32 =\n    let x = 1\n    let y: i64 = x\n    x", ":4: expected `i32`, found `i64`");
+}
+
+#[test]
+fn literals_must_fit() {
+    accepts("def a: u8 = 255\ndef b: i8 = -128\ndef c: u64 = 18446744073709551615");
+    rejects("def a: u8 = 256", "`256` does not fit in `u8`");
+    rejects("def a: i8 = 128", "`128` does not fit in `i8`");
+    rejects("def a: i8 = -129", "`-129` does not fit in `i8`");
+    rejects("def a: u8 = -1", "`-1` does not fit in `u8`");
+    rejects("def a() -> i32 =\n    let x = 3000000000\n    1", "does not fit in `i32`");
+    rejects("def a(x: u8) -> u8 = -x", "`u8` cannot be negative");
+}
+
+#[test]
+fn operators_need_matching_operands() {
+    accepts("def a(x: String) -> bool = x + \"!\" == \"hi!\" && 'a' < 'b' && true != false");
+    rejects("def a(x: bool) -> bool = x < true", "`<` cannot be applied to `bool`");
+    rejects("def a(x: String) -> String = x - x", "`-` cannot be applied to `String`");
+    rejects("def a(x: i32) -> bool = x && true", "expected `bool`, found `i32`");
+    rejects("def a(x: i32) -> bool = !x", "expected `bool`, found `i32`");
+    rejects("def a(x: String) -> String = -x", "`-` needs a number");
+    rejects_with_common("def f(a: Person, b: Person) -> bool = a == b", "`==` cannot be applied");
+}
+
+#[test]
+fn operators_on_other_types_are_methods() {
+    let vector = "
+def type V = {x: i32}
+open Add^V
+def add(a: V, b: V) -> V = V(x = a.x + b.x)
+close Add^V
+def V.multiply(self: V, by: i32) -> V = V(x = self.x * by)
+";
+    accepts_with_common(&format!("{}def f(a: V) -> V = a + a * 2 + a", vector));
+    accepts_with_common("def double(x: T) -> T for T: Add = x + x");
+    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "calls a method `subtract`");
+    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "calls a method `add`");
+}
+
+// Structure and names
+
+#[test]
+fn names_are_strict_and_fields_are_not() {
+    accepts_with_common(
+        "
+def name(x: {name: String}) -> String = x.name
+def f(a: Person, b: Pet) -> String = name(a) + name(b) + name({name = \"c\"})
+def g(a: Person) -> {age: i32} = a
+",
+    );
+    rejects_with_common(
+        "def f(a: Pet) -> Person = a",
+        "expected `Person`, found `Pet`. It has the fields, but it was not declared as `Person`",
+    );
+    rejects_with_common(
+        "def f() -> Person =\n    let a = {name = \"a\", age = 1}\n    a",
+        "it was not declared as `Person`",
+    );
+    rejects_with_common("def f(a: {name: String}) -> {age: i32} = a", "which has no field `age`");
+    rejects_with_common("def f(a: Person) -> {name: i32} = a", "field `name` must be `i32`, not `String`");
+}
+
+#[test]
+fn fields_inside_fields_convert_too() {
+    accepts_with_common(
+        "
+def type House = {owner: Person, rooms: i32}
+def f(h: House) -> {owner: {name: String}} = h
+",
+    );
+}
+
+#[test]
+fn type_arguments_do_not_convert() {
+    rejects_with_common(
+        "def f(a: Option[Person]) -> Option[{name: String}] = a",
+        "expected `Option[{name: String}]`, found `Option[Person]`",
+    );
+    rejects_with_common("def f(a: (Person, i32)) -> ({name: String}, i32) = a", "expected `({name: String}, i32)`");
+    rejects_with_common(
+        "def g(f: (Person) -> i32) -> i32 = 1\ndef h(x: {age: i32}) -> i32 = x.age\ndef k() -> i32 = g(h)",
+        "expected `(Person) -> i32`, found `({age: i32}) -> i32`",
+    );
+    // A literal is checked part by part, so its parts do convert.
+    accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = [Some(a), a]");
+}
+
+#[test]
+fn intersections_combine_names_and_fields() {
+    accepts_with_common(
+        "
+def type Tagged = {tag: i32}
+def f(x: Person^Tagged) -> String = x.name + x.tag.toString()
+def g(x: Tagged^Person) -> String = f(x)
+def h(x: Person^{tag: i32}) -> i32 = x.tag
+def i(x: Person^{name: String}) -> Person = x
+def j(x: Option[Person]) -> Option[Person^{name: String}] = x
+def make() -> Person^Tagged = {name = \"a\", age = 1, tag = 2}
+def both() -> String = f(make()) + make().show()
+",
+    );
+    rejects_with_common(
+        "def type Tagged = {tag: i32}\ndef f(x: Person^{tag: i32}) -> Person^Tagged = x",
+        "it was not declared as `Tagged`",
+    );
+    rejects("def type A = {x: i32}\ndef f(a: A^{x: String}) -> i32 = 1", "field `x` cannot be both");
+    rejects("def f(a: i32^String) -> i32 = 1", "no value can have both");
+    rejects_with_common("def f(a: Option[i32]^Option[String]) -> i32 = 1", "no value can have both");
+    rejects_with_common("def f(a: Option[i32]^{x: i32}) -> i32 = 1", "cannot have fields");
+    rejects_with_common("def f(a: i32^{x: i32}) -> i32 = 1", "cannot be combined");
+}
+
+#[test]
+fn a_type_defined_from_another_is_new() {
+    let point = "
+def type Point for T: type = {x: T, y: T}
+def type Point2D = Point[f64]
+";
+    accepts(&format!("{}def f(p: Point2D) -> Point[f64] = p\ndef g() -> Point2D = {{x = 1, y = 2}}", point));
+    accepts(&format!("{}def f(p: Point2D) -> f64 = p.x + Point2D(x = 1.0, y = 2.0).y", point));
+    rejects(&format!("{}def f(p: Point[f64]) -> Point2D = p", point), "it was not declared as `Point2D`");
+    rejects(&format!("{}def f(p: Point2D) -> Point[f32] = p", point), "expected `Point[f32]`");
+}
+
+#[test]
+fn types_can_name_a_number_or_tuple() {
+    let metres = "def type Metres = f64\ndef type Pair = (i32, String)\n";
+    accepts(&format!(
+        "{}
+def a: Metres = 3.5
+def b(x: f64) -> Metres = Metres(x)
+def c(x: Metres) -> f64 = x + 1.0
+def d(x: Metres) -> String = x.toString()
+def e: Pair = [1, \"a\"]
+def f(x: Pair) -> (i32, String) = x
+def g: Metres = -2
+",
+        metres
+    ));
+    rejects(&format!("{}def b(x: f64) -> Metres = x", metres), "expected `Metres`, found `f64`");
+    rejects(&format!("{}def b(x: Metres) -> Metres = x + x", metres), "expected `Metres`, found `f64`");
+    rejects(&format!("{}def b: Metres = \"a\"", metres), "expected `Metres`, found `String`");
+    rejects(&format!("{}def b() -> Metres = Metres(1.0, 2.0)", metres), "built from exactly one value");
+}
+
+#[test]
+fn object_literals_have_exactly_the_fields() {
+    rejects_with_common("def a: Person = {name = \"a\"}", "missing field `age` of `Person`");
+    rejects_with_common("def a: Person = {name = \"a\", age = 1, x = 2}", "`Person` has no field `x`");
+    rejects_with_common("def a: Person = {name = \"a\", age = 1, age = 2}", "field `age` is repeated");
+    rejects_with_common("def a() -> Person = Person(\"a\", 1)", "name the fields of `Person`");
+    rejects_with_common("def a() -> Person = Person", "`Person` is a type, not a value");
+    rejects_with_common("def a() -> i32 = {name = 1}", "expected `i32`");
+}
+
+#[test]
+fn bad_definitions() {
+    rejects("def type A = B\ndef type B = A", "`A` is defined as itself");
+    rejects("def type A = A^{x: i32}", "`A` is defined as itself");
+    rejects("def type A = {x: i32}\ndef type A = {y: i32}", ":2: `A` is already defined");
+    rejects("def f() -> i32 = 1\ndef f: i32 = 1", "`f` is already defined");
+    rejects("def type A = {x: i32, x: i32}", "field `x` is repeated");
+    rejects("def type A = | B | B", "variant `B` is repeated");
+    rejects("def f(a: i32, a: i32) -> i32 = a", "parameter `a` is repeated");
+    rejects("def f(a: Nope) -> i32 = 1", "type `Nope` is not defined");
+    rejects("def f(a: int) -> i32 = 1", "`int` does not say how large it is");
+    rejects("def f(a: i32[i32]) -> i32 = 1", "takes 0 type arguments, but 1 was given");
+    rejects_with_common("def f(a: Option) -> i32 = 1", "`Option` takes 1 type argument, but 0 were given");
+    rejects_with_common("def f(a: Show) -> i32 = 1", "`Show` is a trait, not a type");
+    rejects_with_common("def f(a: Option[Show]) -> i32 = 1", "`Show` is a trait, not a type");
+    rejects("def f(a: i32) -> ref[b] String = \"\"", "`b` is not a parameter");
+    rejects("def type A = {x: mut String}", "permissions are only supported on");
+}
+
+#[test]
+fn types_can_contain_themselves() {
+    accepts_with_common(
+        "
+def type List for T: type = | End | Item(T, List[T])
+def type Tree = {value: i32, children: List[Tree], parent: Option[Tree]}
+def sum(list: List[i32]) -> i32 = match list:
+    | End => 0
+    | Item(first, rest) => first + sum(rest)
+def count(tree: Tree) -> i32 = tree.value + forest(tree.children)
+def forest(trees: List[Tree]) -> i32 = match trees:
+    | End => 0
+    | Item(first, rest) => count(first) + forest(rest)
+def three: i32 = sum(Item(1, Item(2, End)))
+",
+    );
+}
+
+// Generics
+
+#[test]
+fn type_arguments_are_inferred() {
+    accepts_with_common(
+        "
+def same(x: T) -> T for T: type = x
+def pair(x: T, y: U) -> (T, U) for T: type, U: type = [x, y]
+def or(x: Option[T], y: T) -> T for T: type = match x:
+    | None => y
+    | Some(z) => z
+def a() -> i64 = same(5)
+def b() -> (Option[u8], String) = pair(Some(3), \"a\")
+def c() -> Person = or(None, Person(name = \"a\", age = 1))
+def d() -> Option[Person] = Some({name = \"a\", age = 1})
+def e() -> i64 = same[i64](1)
+def f() -> i32 =
+    let x = None
+    or(x, 1)
+def g() -> (i32) -> i32 = same
+",
+    );
+    rejects_with_common("def f() -> i32 =\n    let x = None\n    1", "cannot tell what `T` of `Option` is here");
+    rejects_with_common(
+        "def f(a: Option[i32], b: Option[String]) -> i32 = 1\ndef g() -> i32 =\n    let x = None\n    f(x, x)",
+        "expected `Option[String]`, found `Option[i32]`",
+    );
+    rejects("def f(x: T, y: T) -> T for T: type = x\ndef g() -> i32 = f(1, \"a\")", "expected an integer, found `String`");
+    rejects("def f(x: T) -> T for T: type = x\ndef g() -> i32 = f[i32, i32](1)", "`f` takes 1 type argument, but 2 were");
+}
+
+#[test]
+fn a_type_parameter_is_only_itself() {
+    rejects("def f(x: T) -> T for T: type = 1", "expected `T`, found an integer");
+    rejects("def f(x: T) -> U for T: type, U: type = x", "expected `U`, found `T`");
+    rejects_with_common("def f(x: T) -> T for T: Person = Person(name = \"a\", age = 1)", "expected `T`, found `Person`");
+    accepts_with_common("def f(x: T) -> Person for T: Person = x");
+    accepts_with_common("def f(x: T) -> String for T: Person^Show = x.name + x.show()");
+    rejects_with_common("def f(x: T) -> String for T: type = x.name", "`T` has no field `name`");
+    rejects_with_common("def f(x: T) -> String for T: type = x.show()", "`T` has no method `show`");
+}
+
+#[test]
+fn circular_bounds_and_types_end() {
+    rejects("def f(a: T) -> T for T: T = a", "a type parameter cannot be the bound");
+    rejects("def f(a: T) -> i32 for T: U, U: T = a", "a type parameter cannot be the bound");
+    rejects("def type Same for T: type = T\ndef f(a: T) -> i32 for T: Same[T] = a", "expected `i32`, found `T`");
+    accepts_with_common(
+        "
+def type A = {x: i32, next: Option[A^{x: i32}]}
+def f(a: A, b: Option[A]) -> Option[A^{x: i32}] = if a.x > 0: a.next
+else: b
+",
+    );
+}
+
+#[test]
+fn bounds_are_checked_at_calls() {
+    let f = "def f(x: T) -> String for T: Show^{name: String} = x.name + x.show()\n";
+    accepts_with_common(&format!("{}def g(a: Person) -> String = f(a)", f));
+    rejects_with_common(&format!("{}def g(a: Pet) -> String = f(a)", f), "`Pet` does not implement `Show`");
+    rejects_with_common(&format!("{}def g() -> String = f(1)", f), "expected `{name: String}`, found `i32`");
+    rejects_with_common(
+        &format!("{}def g(x: U) -> String for U: {{name: String}} = f(x)", f),
+        "`U` does not implement `Show`",
+    );
+    rejects_with_common(&format!("{}def g() -> (Pet) -> String = f", f), "`Pet` does not implement `Show`");
+    rejects_with_common(
+        "def type Box for T: Show = {value: T}\ndef f(x: Box[i32]) -> i32 = 1",
+        "`i32` does not implement `Show` (needed by `Box`)",
+    );
+    rejects_with_common(
+        "def type Box for T: Show = {value: T}\ndef f() -> i32 =\n    let x = Box(value = 1)\n    1",
+        "`i32` does not implement `Show`",
+    );
+}
+
+// Traits
+
+#[test]
+fn implementations_must_match_the_trait() {
+    rejects_with_common("open Show^Pet\nclose Show^Pet", "`Show` for `Pet` is missing `show`");
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: Pet) -> i32 = 1\nclose Show^Pet",
+        "`show` must have the type `(Pet) -> String` to implement `Show`, not `(Pet) -> i32`",
+    );
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: {name: String}) -> String = p.name\nclose Show^Pet",
+        "`show` must have the type",
+    );
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: Pet) -> String = \"\"\ndef main() -> i32 = 1",
+        "End its block with `close Show^Pet`",
+    );
+    rejects_with_common(
+        "open Show^Person\ndef show(p: Person) -> String = \"\"\nclose Show^Person",
+        "`show` is already defined",
+    );
+    rejects_with_common("open Show\nclose Show", "expected a type to implement `Show` for");
+    rejects_with_common("open Show^Pet\nclose Show^Person", "expected `close Show^Pet`, found `close Show^Person`");
+    rejects_with_common("close Show^Person", "has no matching `open`");
+}
+
+#[test]
+fn a_trait_can_be_implemented_method_by_method() {
+    let trait_ = "def trait Two for T: type = {one: (T) -> i32, two: (T, T) -> T}\n";
+    accepts_with_common(&format!(
+        "{}def Two^Pet.one(p: Pet) -> i32 = p.age\ndef Two^Pet.two(a: Pet, b: Pet) -> Pet = b\n\
+         def f(p: Pet) -> i32 = p.two(p).one()",
+        trait_
+    ));
+    rejects_with_common(&format!("{}def Two^Pet.one(p: Pet) -> i32 = p.age", trait_), "is missing `two`");
+}
+
+#[test]
+fn generic_implementations_have_conditions() {
+    let show = "
+open Show^Option[T] for T: Show
+def show(x: Option[T]) -> String = match x:
+    | None => \"none\"
+    | Some(y) => y.show()
+close Show^Option[T]
+";
+    accepts_with_common(&format!("{}def f(x: Option[Option[Person]]) -> String = x.show()", show));
+    rejects_with_common(&format!("{}def f(x: Option[Pet]) -> String = x.show()", show), "has no method `show`");
+    rejects_with_common(
+        &format!("{}open Show^Option[i32]\ndef show(x: Option[i32]) -> String = \"\"\nclose Show^Option[i32]", show),
+        "`Show` is already implemented for `Option[T]`",
+    );
+}
+
+#[test]
+fn traits_can_require_traits() {
+    let traits = "
+def trait Print for T: Show = {print: (T) -> ()}
+def twice(x: T) -> String for T: Print = x.show() + x.show()
+";
+    accepts_with_common(&format!(
+        "{}open Print^T for T: Show\ndef print(x: T) -> () = pass\nclose Print^T\ndef f(p: Person) -> String = twice(p)",
+        traits
+    ));
+    rejects_with_common(
+        &format!("{}open Print^Pet\ndef print(x: Pet) -> () = pass\nclose Print^Pet", traits),
+        "`Pet` does not implement `Show` (needed by `Print`)",
+    );
+}
+
+#[test]
+fn a_subtype_uses_the_implementation_of_its_supertype() {
+    let student = "
+def type Student = Person^{school: String}
+def shout(x: T) -> String for T: Show = x.show() + \"!\"
+open Add^Person
+def add(a: Person, b: Person) -> Person = a
+close Add^Person
+def sum(a: T, b: T) -> T for T: Add = a.add(b)
+";
+    accepts_with_common(&format!("{}def f(s: Student) -> String = s.show() + shout(s)", student));
+    accepts_with_common(&format!("{}def f(s: Student) -> Person = s + s", student));
+    // `sum` promises to return a `Student`, but adding gives a `Person`.
+    rejects_with_common(
+        &format!("{}def f(s: Student) -> Student = sum(s, s)", student),
+        "`Student` does not implement `Add`. `Person` does",
+    );
+}
+
+#[test]
+fn competing_implementations_are_errors() {
+    rejects_with_common(
+        "
+open Show^Pet
+def show(p: Pet) -> String = \"\"
+close Show^Pet
+def f(x: Person^Pet) -> String = x.show()
+",
+        "implements `Show` in several ways: for `Person` and `Pet`",
+    );
+    rejects_with_common(
+        "
+def trait Display for T: type = {show: (T) -> String}
+open Display^Person
+def show(p: Person) -> String = \"\"
+close Display^Person
+def f(x: Person) -> String = x.show()
+",
+        "`Person` has several methods `show`, from the traits `Show` and `Display`",
+    );
+}
+
+#[test]
+fn a_type_can_require_traits_of_itself() {
+    let traits = "def type Shown = Pet^Show\n";
+    accepts_with_common(traits);
+    rejects_with_common(
+        &format!("{}def a() -> Shown = {{name = \"a\", age = 1}}", traits),
+        "`Shown` does not implement `Show`",
+    );
+    rejects_with_common("def f(x: Pet^Show) -> i32 = 1", "`Pet` does not implement `Show`");
+    rejects_with_common("def f(x: {name: String}^Show) -> i32 = 1", "does not implement `Show`");
+}
+
+#[test]
+fn functions_of_types() {
+    accepts_with_common(
+        "
+def trait Zero for T: type = {zero: () -> T}
+open Zero^i32
+def zero() -> i32 = 0
+close Zero^i32
+def Person.new(name: String) -> Person = {name = name, age = 0}
+def Option[T].empty() -> Option[T] for T: type = None
+def zero_or(x: Option[T]) -> T for T: Zero = match x:
+    | None => T.zero()
+    | Some(y) => y
+def f() -> i32 = i32.zero() + zero_or(None) + (zero_or(None) + 1) + Person.new(\"a\").age
+def g() -> Option[u8] = Option[u8].empty()
+",
+    );
+    rejects_with_common("def f() -> i32 = Person.new()", "`Person` has no function `new`");
+    rejects_with_common(
+        "def Person.new() -> Person = {name = \"\", age = 0}\ndef f(p: Person) -> Person = p.new()",
+        "cannot be called on a value",
+    );
+}
+
+#[test]
+fn methods_and_fields() {
+    accepts(
+        "
+def type Button = {label: String, action: (i32) -> i32}
+def Button.press(self: Button, times: i32) -> i32 = self.action(times)
+def f(b: Button) -> i32 = b.press(times = 2) + b.press(1)
+def g() -> String = 5.toString() + 1.5.toString()
+",
+    );
+    rejects_with_common("def f(p: Person) -> String = p.show", "`show` is a method, call it with `show(...)`");
+    rejects_with_common("def f(p: Person) -> String = p.name()", "`String` is not a function");
+    rejects_with_common(
+        "def Person.a(self: Person) -> i32 = 1\ndef Person.a(self: Person) -> i32 = 2",
+        "`Person` already has a method `a`",
+    );
+    rejects("def i32.double(self: i32) -> i32 = self * 2", "can only be added to a type defined in this module");
+}
+
+// Bodies
+
+#[test]
+fn arguments() {
+    accepts("def f(a: i32, b: String) -> i32 = a\ndef g() -> i32 = f(b = \"x\", a = 1) + f(1, b = \"\")");
+    rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f(b = 1)", "`f` has no parameter `b`");
+    rejects("def f(a: i32, b: i32) -> i32 = a\ndef g() -> i32 = f(1, a = 1)", "argument `a` is given twice");
+    rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f()", "`f` takes 1 argument, but 0 were given");
+    rejects("def f() -> i32 = 1(2)", "`integer` is not a function");
+}
+
+#[test]
+fn every_path_gives_the_result() {
+    accepts(
+        "
+def a(x: bool) -> i32 =
+    if x:
+        return 1
+    2
+def b(x: bool) -> i32 =
+    if x: return 1
+    else: return 2
+def c(x: bool) -> i32 =
+    let y = if x: 1
+    else: return 2
+    y
+def d() -> () =
+    return
+",
+    );
+    rejects("def a() -> i32 =\n    let x = 1", "expected a value of type `i32` at the end of this block");
+    rejects("def a(x: bool) -> i32 =\n    if x: 1", "but there is no `else`");
+    rejects("def a() -> i32 =\n    return", "expected a value of type `i32` to return");
+    rejects("def a() -> () = 5", "expected no value, found an integer");
+    rejects("def a(x: bool) -> i32 =\n    while x: 1", "expected `i32`, found no value");
+    rejects("def a() -> i32 =\n    return \"a\"\n    1", "expected `i32`, found `String`");
+}
+
+#[test]
+fn variables() {
+    rejects("def a() -> i32 =\n    let x = x\n    1", ":2: `x` is not defined");
+    rejects("def a: i32 = 1\ndef b() -> () =\n    a = 2", "`a` is not a variable");
+    rejects_with_common("def f(p: Person) -> () =\n    p.nope = 2", "`Person` has no field `nope`");
+    rejects_with_common("def f(p: Person) -> () =\n    p.name = 2", "expected `String`, found an integer");
+    rejects("def f() -> i32 = i32", "`i32` is a type, not a value");
+    rejects("def f(x: T) -> i32 for T: type = T", "`T` is a type, not a value");
+    rejects_with_common("def f() -> i32 = Show", "`Show` is a trait, not a value");
+}
+
+#[test]
+fn an_error_is_reported_once() {
+    let errors = run(&[("", "def f() -> i32 =\n    let x = nope\n    let y = x.a + 1\n    y.b(x)")], 1);
+    assert_eq!(errors.unwrap_err(), [":2: `nope` is not defined"]);
+    let errors = run(&[("", "def f(x: Nope) -> Nope = x.a(1) + 2")], 1).unwrap_err();
+    assert_eq!(errors.len(), 2, "{:?}", errors);
+}
+
+#[test]
+fn loops() {
+    accepts("def f() -> i32 =\n    let sum = 0\n    for i in range(0, 5):\n        sum = sum + i\n    sum");
+    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`");
+}
+
+// Match
+
+#[test]
+fn matches_must_cover_everything() {
+    let match_ = |arms: &str| {
+        format!("def f(x: Option[Option[i32]], y: i32) -> i32 =\n    match x:\n    {}", arms.replace('/', "\n    "))
+    };
+    accepts_with_common(&match_("| None => 0/| Some(None) => 1/| Some(Some(z)) => z"));
+    accepts_with_common(&match_("| Some(Some(z)) => z/| other => 0"));
+    accepts_with_common(&match_("| _ => 0"));
+    rejects_with_common(&match_("| None => 0/| Some(Some(z)) => z"), "does not cover `Some(None)`");
+    rejects_with_common(&match_("| Some(None) => 0"), "does not cover `None`, `Some(Some(_))`");
+    rejects_with_common(&match_("| None => 0/| Some(_) => 1/| Some(None) => 2"), "already cover this");
+    rejects_with_common(&match_("| x => 0/| None => 1"), "already cover this");
+    rejects_with_common(&match_("| Nome => 0"), "`Option[Option[i32]]` has no variant `Nome`");
+    rejects_with_common(&match_("| None => 0/| Some => 1"), "`Some` has 1 value, but 0 were given");
+    rejects_with_common(&match_("| None => \"\"/| Some(_) => 1"), "expected `i32`, found `String`");
+}
+
+#[test]
+fn matches_with_several_values() {
+    let source = |arms: &str| {
+        format!(
+            "def type Pair = | P(Option[i32], Option[i32])\ndef f(x: Pair) -> i32 =\n    match x:\n    {}",
+            arms.replace('/', "\n    ")
+        )
+    };
+    accepts_with_common(&source("| P(None, _) => 0/| P(_, None) => 1/| P(Some(a), Some(b)) => a + b"));
+    rejects_with_common(&source("| P(None, _) => 0/| P(_, None) => 1"), "does not cover `P(Some(_), Some(_))`");
+    rejects_with_common(&source("| P(a, a) => 0"), "`a` is already used in this pattern");
+}
+
+#[test]
+fn variants_with_the_same_name() {
+    let enums = "def type Light = | Red | Green\ndef type Fruit = | Red | Apple\n";
+    accepts(&format!(
+        "{}def a: Light = Red\ndef b: Fruit = Red\ndef c() -> i32 =\n    let x = Light::Red\n    match x:\n    | Red => 1\n    | Green => 2",
+        enums
+    ));
+    rejects(&format!("{}def a() -> i32 =\n    let x = Red\n    1", enums), "`Red` can mean `Light::Red` or `Fruit::Red`");
+    rejects(&format!("{}def a: Light = Light::Apple", enums), "`Light` has no variant `Apple`");
+}
+
+// Modules
+
+#[test]
+fn modules_can_import_each_other() {
+    accepts_modules(&[
+        ("a", "from b import B\nexport def type A = {b: i32}\nexport def f(x: B) -> i32 = x.a.b"),
+        ("b", "from a import A, f\nexport def type B = {a: A}\ndef g(x: B) -> i32 = f(x)"),
+    ]);
+}
+
+#[test]
+fn importing_a_type_brings_its_variants() {
+    accepts_modules(&[
+        ("colors", "export def type Color = | Red | Green"),
+        ("", "from colors import Color\ndef a: Color = Red"),
+    ]);
+}
+
+#[test]
+fn exports_carry_generics_traits_and_methods() {
+    accepts_modules(&[
+        (
+            "lib",
+            "
+export def trait Show for T: type = {show: (T) -> String}
+export def type Box for T: type = {value: T}
+export def shout(x: T) -> String for T: Show = x.show()
+open Show^Box[T] for T: Show
+def show(x: Box[T]) -> String = x.value.show()
+close Show^Box[T]
+export def Box[T].get(self: Box[T]) -> T for T: type = self.value
+",
+        ),
+        (
+            "",
+            "
+from lib import Show, Box, shout
+def type A = {x: i32}
+open Show^A
+def show(a: A) -> String = \"A\"
+close Show^A
+def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
+",
+        ),
+    ]);
+}
+
+#[test]
+fn private_names_stay_private() {
+    let lib = ("lib", "def secret() -> i32 = 1\nexport def type A = {x: i32}\ndef A.hidden(self: A) -> i32 = 1");
+    rejects_modules(&[lib, ("", "from lib import secret")], "`secret` is private to module `lib`");
+    rejects_modules(&[lib, ("", "from lib import nope")], "module `lib` does not define `nope`");
+    rejects_modules(&[lib, ("", "from nope import a")], "there is no module `nope`");
+    rejects_modules(&[lib, ("", "from lib import A\ndef f(a: A) -> i32 = a.hidden()")], "method `hidden` is private");
+    rejects_modules(&[lib, ("", "from lib import A\ndef type A = {y: i32}")], "`A` is already defined");
+}
+
+#[test]
+fn implementations_live_with_the_trait_or_the_type() {
+    let traits = ("traits", "export def trait Show for T: type = {show: (T) -> String}");
+    let types = ("types", "export def type A = {x: i32}");
+    let show = "open Show^A\ndef show(a: A) -> String = \"\"\nclose Show^A";
+    let both = format!("from traits import Show\nfrom types import A\n{}", show);
+    rejects_modules(&[traits, types, ("", &both)], "either the trait or the type must be defined in this module");
+    rejects_modules(
+        &[types, ("", "from types import A\ndef A.f(self: A) -> i32 = 1")],
+        "can only be added to a type defined in this module",
+    );
+    // An implementation applies everywhere, also where nothing imports its module.
+    let types = format!("from traits import Show\nexport def type A = {{x: i32}}\n{}", show);
+    accepts_modules(&[
+        traits,
+        ("types", &types),
+        ("", "from types import A\nfrom types import Show^A\ndef f(a: A) -> String = a.show()"),
+    ]);
+    rejects_modules(&[traits, ("", "from traits import Show^i32")], "does not implement `Show^i32`");
+}
+
+#[test]
+fn own_names_hide_built_in_ones() {
+    accepts("def print(x: i32) -> i32 = x\ndef range: i32 = print(1)\ndef type Range = {a: i32}\ndef r: Range = {a = 1}");
+    accepts("def f() -> () =\n    print(1)\n    print(\"a\")\n    pass");
+    rejects_with_common("def f(p: Person) -> () = print(p)", "`Person` does not implement `ToString`");
+}
+
+#[test]
+fn errors_are_in_order_of_position() {
+    let source = "def a: i32 = \"\"\ndef f(x: Nope) -> i32 = 1\ndef b: i32 = \"\"";
+    let modules = [("a", source), ("b", source)];
+    let expected = run(&modules, 1).unwrap_err();
+    let lines: Vec<_> = expected.iter().map(|error| &error[..4]).collect();
+    assert_eq!(lines, ["a:1:", "a:2:", "a:3:", "b:1:", "b:2:", "b:3:"]);
+    for threads in [2, 3, 8] {
+        assert_eq!(run(&modules, threads).unwrap_err(), expected);
+    }
+}

@@ -7,7 +7,7 @@
 def answer: i32 = 42
 
 # Forward declarations for undefined types
-def type tensor for T: type, M: size, N: size, L: size = pass
+def type tensor for T: type, M: size, N: size = pass
 def type Vec for T: type = pass
 def type size = pass
 

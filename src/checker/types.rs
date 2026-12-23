@@ -1,0 +1,396 @@
+//! Types and definitions after names have been resolved.
+
+use crate::ast::Permission;
+use crate::diagnostics::Span;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Ids are a module and a position in it, so modules can hand them out independently.
+macro_rules! ids {
+    ($($name:ident),*) => {$(
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name {
+            pub module: usize,
+            pub index: usize,
+        }
+    )*};
+}
+ids!(TypeId, TraitId, FuncId, ConstId, ImplId);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Prim {
+    Bool,
+    Char,
+    String,
+    /// Bits and signedness.
+    Int(u8, bool),
+    Float(u8),
+}
+
+impl Prim {
+    pub fn from_name(name: &str) -> Option<Prim> {
+        Some(match name {
+            "bool" => Prim::Bool,
+            "char" => Prim::Char,
+            "String" => Prim::String,
+            "i8" => Prim::Int(8, true),
+            "i16" => Prim::Int(16, true),
+            "i32" => Prim::Int(32, true),
+            "i64" => Prim::Int(64, true),
+            "u8" => Prim::Int(8, false),
+            "u16" => Prim::Int(16, false),
+            "u32" => Prim::Int(32, false),
+            "u64" => Prim::Int(64, false),
+            "f32" => Prim::Float(32),
+            "f64" => Prim::Float(64),
+            _ => return None,
+        })
+    }
+
+    pub fn is_number(self) -> bool {
+        matches!(self, Prim::Int(..) | Prim::Float(_))
+    }
+
+    fn name(self) -> String {
+        match self {
+            Prim::Bool => "bool".to_string(),
+            Prim::Char => "char".to_string(),
+            Prim::String => "String".to_string(),
+            Prim::Int(bits, signed) => format!("{}{}", if signed { "i" } else { "u" }, bits),
+            Prim::Float(bits) => format!("f{}", bits),
+        }
+    }
+}
+
+/// A type parameter, as its position in the parameters of the definition it belongs to.
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub index: usize,
+    pub name: Arc<str>,
+}
+
+impl PartialEq for Param {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    Prim(Prim),
+    Tuple(Vec<Ty>),
+    Func(Vec<Ty>, Box<Ty>),
+    Param(Param),
+    Named(TypeId, Vec<Ty>),
+    /// What `^` and `{...}` build: any number of named types, and fields.
+    Meet(Meet),
+    /// Not known yet. Only exists while a body is being checked.
+    Meta(usize),
+    /// The type of `return`, which never produces a value.
+    Never,
+    /// Stands in after an error was reported, and is compatible with everything.
+    Error,
+}
+
+/// The parts are kept as written. `Infer::facts` adds what the named types imply.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Meet {
+    pub named: BTreeMap<TypeId, Vec<Ty>>,
+    pub fields: BTreeMap<String, Ty>,
+}
+
+impl Ty {
+    pub fn unit() -> Ty {
+        Ty::Tuple(Vec::new())
+    }
+
+    pub fn is_unit(&self) -> bool {
+        matches!(self, Ty::Tuple(items) if items.is_empty())
+    }
+
+    /// Replace every type parameter by the argument at its position.
+    pub fn subst(&self, args: &[Ty]) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Param(param) => Some(args.get(param.index).cloned().unwrap_or(Ty::Error)),
+            _ => None,
+        })
+    }
+
+    /// Rebuild a type, replacing the parts for which `replace` returns something.
+    pub fn map(&self, replace: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Ty {
+        if let Some(ty) = replace(self) {
+            return ty;
+        }
+        match self {
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Func(params, result) => Ty::Func(
+                params.iter().map(|ty| ty.map(replace)).collect(),
+                Box::new(result.map(replace)),
+            ),
+            Ty::Named(id, args) => Ty::Named(*id, args.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Meet(meet) => {
+                let mut result = Meet::default();
+                for (id, args) in &meet.named {
+                    let args = args.iter().map(|ty| ty.map(replace)).collect();
+                    result.named.insert(*id, args);
+                }
+                for (name, ty) in &meet.fields {
+                    result.fields.insert(name.clone(), ty.map(replace));
+                }
+                Ty::Meet(result)
+            }
+            Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
+        }
+    }
+
+    pub fn any(&self, test: &mut dyn FnMut(&Ty) -> bool) -> bool {
+        if test(self) {
+            return true;
+        }
+        match self {
+            Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
+            Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
+            Ty::Meet(meet) => {
+                meet.named.values().flatten().any(|ty| ty.any(test))
+                    || meet.fields.values().any(|ty| ty.any(test))
+            }
+            Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
+        }
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.any(&mut |ty| matches!(ty, Ty::Error))
+    }
+}
+
+/// What a type parameter's argument must provide.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Bound {
+    pub ty: Option<Ty>,
+    pub traits: Vec<TraitId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenericParam {
+    pub name: Arc<str>,
+    pub bound: Bound,
+}
+
+/// Claims made by the types written in a signature. They need the implementations of all
+/// modules, so they are collected here and checked after the merge.
+#[derive(Debug, Default)]
+pub struct Claims {
+    /// Type arguments must satisfy their bounds, and intersections must not conflict.
+    pub types: Vec<(Ty, Span)>,
+    /// `Person^Printable` claims that `Person` implements `Printable`.
+    pub traits: Vec<(Ty, TraitId, Span)>,
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub name: String,
+    pub values: Vec<Ty>,
+}
+
+#[derive(Debug)]
+pub enum TypeBody {
+    /// Declared with `pass`, or invalid.
+    Opaque,
+    /// Everything that the definition says holds for the named type.
+    Is(Ty),
+    Enum(Vec<Variant>),
+}
+
+#[derive(Debug)]
+pub struct TypeDef {
+    pub name: String,
+    pub span: Span,
+    pub generics: Vec<GenericParam>,
+    pub body: TypeBody,
+    /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
+    /// before a value of the type can be built.
+    pub required_traits: Vec<TraitId>,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct TraitMember {
+    pub name: String,
+    pub params: Vec<ParamDef>,
+    pub result: Ty,
+}
+
+/// Type parameter 0 is the type that implements the trait.
+#[derive(Debug)]
+pub struct TraitDef {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub members: Vec<TraitMember>,
+    /// Every member only takes the implementing type as a plain parameter. An implementation
+    /// for a type then also works for its subtypes.
+    pub inheritable: bool,
+    pub claims: Claims,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamDef {
+    pub name: Option<String>,
+    pub ty: Ty,
+    /// Recorded for the ownership checker, which does not exist yet.
+    #[allow(dead_code)]
+    pub permission: Option<Permission>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Owner {
+    Module,
+    /// A method of this type.
+    Type(Ty),
+    Impl(ImplId),
+}
+
+#[derive(Debug)]
+pub struct FuncDef {
+    pub name: String,
+    pub span: Span,
+    pub exported: bool,
+    pub owner: Owner,
+    /// Includes the parameters of the surrounding `open`, which come first.
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<ParamDef>,
+    pub result: Ty,
+    #[allow(dead_code)]
+    pub result_permission: Option<Permission>,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct ConstDef {
+    pub ty: Ty,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct ImplDef {
+    pub trait_: TraitId,
+    pub generics: Vec<GenericParam>,
+    pub target: Ty,
+    pub methods: BTreeMap<String, FuncId>,
+    pub span: Span,
+    pub claims: Claims,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Symbol {
+    Type(TypeId),
+    Trait(TraitId),
+    Func(FuncId),
+    Const(ConstId),
+}
+
+/// Everything that other code may depend on in one module. Never depends on a function body.
+#[derive(Debug, Default)]
+pub struct Interface {
+    pub types: Vec<TypeDef>,
+    pub traits: Vec<TraitDef>,
+    pub funcs: Vec<FuncDef>,
+    pub consts: Vec<ConstDef>,
+    pub impls: Vec<ImplDef>,
+    /// Names that can be used inside the module, including imports.
+    pub scope: BTreeMap<String, Symbol>,
+    /// Enum variants that can be used without naming their type.
+    pub variants: BTreeMap<String, Vec<(TypeId, usize)>>,
+}
+
+/// The interfaces of all modules. Read-only while bodies are checked.
+#[derive(Debug, Default)]
+pub struct Env {
+    /// Module 0 is the prelude.
+    pub modules: Vec<Interface>,
+    pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// Methods that do not belong to a trait.
+    pub methods: BTreeMap<(TypeId, String), FuncId>,
+    /// The traits that have a member with this name.
+    pub traits_with: BTreeMap<String, Vec<TraitId>>,
+}
+
+pub const PRELUDE: usize = 0;
+
+impl Env {
+    pub fn type_(&self, id: TypeId) -> &TypeDef {
+        &self.modules[id.module].types[id.index]
+    }
+
+    pub fn trait_(&self, id: TraitId) -> &TraitDef {
+        &self.modules[id.module].traits[id.index]
+    }
+
+    pub fn func(&self, id: FuncId) -> &FuncDef {
+        &self.modules[id.module].funcs[id.index]
+    }
+
+    pub fn const_(&self, id: ConstId) -> &ConstDef {
+        &self.modules[id.module].consts[id.index]
+    }
+
+    pub fn impl_(&self, id: ImplId) -> &ImplDef {
+        &self.modules[id.module].impls[id.index]
+    }
+
+    pub fn lookup(&self, module: usize, name: &str) -> Option<Symbol> {
+        let own = self.modules[module].scope.get(name);
+        own.or_else(|| self.modules[PRELUDE].scope.get(name)).copied()
+    }
+
+    /// The prelude type that `for` iterates over.
+    pub fn range_type(&self) -> Option<TypeId> {
+        match self.lookup(PRELUDE, "Range") {
+            Some(Symbol::Type(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn variants(&self, id: TypeId) -> Option<&[Variant]> {
+        match &self.type_(id).body {
+            TypeBody::Enum(variants) => Some(variants),
+            _ => None,
+        }
+    }
+
+    /// A type as the programmer would write it.
+    pub fn show(&self, ty: &Ty) -> String {
+        let list = |items: &[Ty]| {
+            items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(", ")
+        };
+        let named = |id: TypeId, args: &[Ty]| match args {
+            [] => self.type_(id).name.clone(),
+            args => format!("{}[{}]", self.type_(id).name, list(args)),
+        };
+        match ty {
+            Ty::Prim(prim) => prim.name(),
+            Ty::Tuple(items) => match &items[..] {
+                [item] => format!("({},)", self.show(item)),
+                items => format!("({})", list(items)),
+            },
+            Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
+            Ty::Param(param) => param.name.to_string(),
+            Ty::Named(id, args) => named(*id, args),
+            Ty::Meet(meet) => {
+                let mut parts: Vec<_> =
+                    meet.named.iter().map(|(id, args)| named(*id, args)).collect();
+                if !meet.fields.is_empty() || parts.is_empty() {
+                    let fields: Vec<_> = meet
+                        .fields
+                        .iter()
+                        .map(|(name, ty)| format!("{}: {}", name, self.show(ty)))
+                        .collect();
+                    parts.push(format!("{{{}}}", fields.join(", ")));
+                }
+                parts.join("^")
+            }
+            Ty::Meta(_) => "_".to_string(),
+            Ty::Never => "no value".to_string(),
+            Ty::Error => "unknown".to_string(),
+        }
+    }
+}

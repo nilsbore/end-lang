@@ -1,7 +1,7 @@
 //! Runs the compiler on whole programs.
 //!
 //! `tests/pass` must compile. `tests/fail` must be rejected with the errors listed at the top of
-//! the file, as `# error: line: text` or, when the compiler reports no line yet, `# error: text`.
+//! the file, as `# error: line: text`.
 //! A directory is a program with several modules, described by its `main.alg`.
 //!
 //! `# known-failure: reason` marks a program that the compiler gets wrong today. Such a program
@@ -76,11 +76,10 @@ fn check_fail(path: &Path) -> Result<(), String> {
         code => return Err(format!("exit code {:?}: {}", code, outcome.stderr)),
     }
     for error in &expected {
-        let found = outcome.stderr.lines().any(|line| match error.split_once(": ") {
-            Some((number, text)) if number.parse::<usize>().is_ok() => line
-                .strip_prefix(&format!("{}:{}:", path.display(), number))
-                .map_or(false, |rest| rest.contains(text)),
-            _ => line.contains(error.as_str()),
+        let (line, text) = error.split_once(": ").expect("`# error: line: text`");
+        let place = format!("{}:{}:", path.display(), line);
+        let found = outcome.stderr.lines().any(|line| {
+            line.strip_prefix(&place).map_or(false, |rest| rest.contains(text))
         });
         if !found {
             return Err(format!("missing error `{}` in: {}", error, outcome.stderr));
@@ -120,8 +119,8 @@ fn rejected_programs() {
 fn examples() {
     // An early sketch of a different syntax, kept for reference.
     const OLD_SYNTAX: &str = "simplified.alg";
-    // These parse, but the current type checker rejects them.
-    const NOT_CHECKED_YET: [&str; 3] = ["object.alg", "syntax.alg", "syntax_complete.alg"];
+    // Uses a library that does not exist yet: `Vec`, `tensor` and sizes as type parameters.
+    const NEEDS_LIBRARY: &str = "syntax.alg";
 
     for path in programs("examples") {
         let name = path.file_name().unwrap().to_str().unwrap();
@@ -132,7 +131,7 @@ fn examples() {
         assert_eq!(parsed.code, Some(0), "{}: {}", path.display(), parsed.stderr);
 
         let checked = compile(&path, &[]);
-        let expected = if NOT_CHECKED_YET.contains(&name) { 1 } else { 0 };
+        let expected = if name == NEEDS_LIBRARY { 1 } else { 0 };
         assert_eq!(checked.code, Some(expected), "{}: {}", path.display(), checked.stderr);
     }
 }
@@ -141,4 +140,20 @@ fn examples() {
 fn bad_command_lines_are_errors() {
     assert_eq!(compile(Path::new("does/not/exist.alg"), &[]).code, Some(1));
     assert_eq!(compile(Path::new("examples/const.alg"), &["--nonsense"]).code, Some(2));
+}
+
+#[test]
+fn threads_do_not_change_the_output() {
+    for path in ["examples/module_system", "examples/syntax_complete.alg", "examples/syntax.alg"] {
+        let outputs = ["--threads=1", "--threads=2", "--threads=8"].map(|threads| {
+            let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+                .args(["--trace", threads, path])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .expect("the compiler should start");
+            (output.status.code(), output.stdout, output.stderr)
+        });
+        assert!(outputs[0].1.len() > 1000 || !outputs[0].2.is_empty());
+        assert!(outputs[0] == outputs[1] && outputs[1] == outputs[2], "{}", path);
+    }
 }

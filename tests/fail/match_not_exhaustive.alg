@@ -1,5 +1,4 @@
-# known-failure: the current type checker accepts this
-# error: 7: Green
+# error: 6: Green
 def type Color =
     | Red
     | Green
