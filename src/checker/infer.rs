@@ -23,6 +23,9 @@ enum Slot {
     Solved(Ty),
 }
 
+pub const IGNORED_RESULT: &str = "this can fail, but nothing is done then. Use `?` to return the error, \
+                                 `match`, or `let _ = ...` if it does not matter";
+
 pub struct Infer<'a> {
     pub env: &'a Env,
     /// The type parameters of the definition being checked.
@@ -817,6 +820,10 @@ impl<'a> Infer<'a> {
             _ if ty.is_unit() => "no value".to_string(),
             _ => format!("`{}`", self.env.show(ty)),
         };
+        let result = self.env.prelude_type("Result");
+        if to.is_unit() && matches!(from.unheld(), Ty::Named(id, _) if Some(*id) == result) {
+            return IGNORED_RESULT.to_string();
+        }
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
         if let Some(difference) = self.namesakes(&to, &from) {
             return message + &difference;

@@ -5,7 +5,7 @@
 
 use super::borrows;
 use super::captures;
-use super::infer::{Implementation, Infer, Kind};
+use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
 use super::interface::{count, was, Resolver, TypeParam};
 use super::names::Names;
 use super::patterns;
@@ -65,6 +65,10 @@ pub struct BodyChecker<'a> {
     endless: Vec<Ty>,
     /// Obligations whose traits have arguments, which can decide types that are not known yet.
     deciding: Vec<usize>,
+    /// Values that nothing is done with. If they are a `Result`, that is a mistake.
+    ignored: Vec<(Ty, Span)>,
+    /// A constant has no function that `?` could return from.
+    is_constant: bool,
     /// Arguments that were checked to find out which method is called, by their address.
     checked: HashMap<*const Spanned<ast::Expr>, Expr>,
     /// The functions around the one that is being checked, outermost first.
@@ -196,6 +200,7 @@ pub fn check_const(
 ) -> (typed::Body, Vec<Diagnostic>) {
     let ty = &env.const_(id).ty;
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
+    checker.is_constant = true;
     let value = checker.check(value, ty);
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
@@ -221,6 +226,8 @@ impl<'a> BodyChecker<'a> {
             endless: Vec::new(),
             deciding: Vec::new(),
             checked: HashMap::new(),
+            ignored: Vec::new(),
+            is_constant: false,
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -251,6 +258,12 @@ impl<'a> BodyChecker<'a> {
         for (ty, what, span) in std::mem::take(&mut self.unknowns) {
             if self.errors.is_empty() && self.infer.open_kind(&ty).is_some() {
                 self.error(format!("cannot tell what {} is here, add a type annotation", what), &span);
+            }
+        }
+        for (ty, span) in std::mem::take(&mut self.ignored) {
+            let result = self.env.prelude_type("Result");
+            if !ty.has_error() && result.is_some() && self.infer.as_enum(&ty).map(|(id, _)| id) == result {
+                self.error(IGNORED_RESULT, &span);
             }
         }
         for Obligation { ty, bound, span } in std::mem::take(&mut self.obligations) {
@@ -553,6 +566,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
             ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
+            ast::Expr::Try(value) => self.try_(value, &span, hint),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
             ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
@@ -2037,7 +2051,12 @@ impl<'a> BodyChecker<'a> {
     fn wanted_expr(&mut self, expr: &Spanned<ast::Expr>, want: &Want) -> Expr {
         match want {
             Want::Type(ty) => self.check(expr, ty),
-            Want::Nothing | Want::Value => self.expr(expr, None),
+            Want::Value => self.expr(expr, None),
+            Want::Nothing => {
+                let value = self.expr(expr, None);
+                self.ignored.push((value.ty.clone(), value.span.clone()));
+                value
+            }
         }
     }
 
@@ -2133,6 +2152,114 @@ impl<'a> BodyChecker<'a> {
             self.error(format!("this does not cover `{}`, use `match` instead", missing), span);
         }
         unit_expr(ExprKind::Destructure(pattern, Box::new(value)), span)
+    }
+
+    /// `value?` is the value in an `Option` or `Result`. If there is none, the function returns:
+    ///
+    ///     let tried: given Result[A, E] = value
+    ///     match tried:
+    ///     | Ok(x) => x.give
+    ///     | Err(e) => return Err(e.give)
+    ///
+    /// The error becomes the type that the function fails with, which can have fewer fields.
+    fn try_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
+        // What is tried usually has the same enum as the result of the function.
+        let returned = self.frame.result.clone();
+        let hint = match (hint, self.infer.as_enum(&returned)) {
+            (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Option") => {
+                Some(Ty::Named(id, vec![hint.clone()]))
+            }
+            (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Result") => {
+                Some(Ty::Named(id, vec![hint.clone(), self.infer.fresh_any()]))
+            }
+            _ => None,
+        };
+        let value = self.expr(value, hint.as_ref());
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        let (result, option) = (self.env.prelude_type("Result"), self.env.prelude_type("Option"));
+        let found = self.infer.as_enum(&value.ty).filter(|(id, _)| Some(*id) == result || Some(*id) == option);
+        let Some((id, args)) = found else {
+            if self.infer.open_kind(&value.ty) == Some(Kind::Any) {
+                return self.failed("the type must be known before `?`, add a type annotation", &value.span);
+            }
+            let message = format!("`?` is for an `Option` or a `Result`, not for `{}`", self.show(&value.ty));
+            return self.failed(message, &value.span);
+        };
+        if self.is_constant && self.outer.is_empty() {
+            return self.failed("`?` returns from a function, and this is a constant", span);
+        }
+        let is_result = Some(id) == result;
+        // Nothing may have said yet what a function without a name gives.
+        if self.infer.open_kind(&returned) == Some(Kind::Any) {
+            let unknown = args.iter().map(|_| self.infer.fresh_any()).collect();
+            self.infer.unify(&returned, &Ty::Named(id, unknown));
+        }
+        let target = self.infer.as_enum(&returned).filter(|(other, _)| *other == id);
+        let Some((_, target)) = target else {
+            if returned.has_error() {
+                return error_expr(span);
+            }
+            let other = self.infer.as_enum(&returned).map(|(other, _)| other);
+            let mut message = match is_result {
+                true => "`?` returns the error".to_string(),
+                false => "`?` returns `None` if there is no value".to_string(),
+            };
+            message += &format!(", but this function gives `{}`", self.show(&returned));
+            if is_result && other == option {
+                message += ". Use `.ok()?` to leave out the error";
+            } else if !is_result && other == result {
+                message += ". Use `.okOr(...)?` to say what the error is";
+            }
+            return self.failed(message, span);
+        };
+        if is_result && !self.infer.attempt(|infer| infer.coerce(&args[1], &target[1])) {
+            let message = format!(
+                "this fails with `{}`, but the function with `{}`. Convert it with `.mapErr(fn(e) => ...)?`",
+                self.show(&args[1]),
+                self.show(&target[1])
+            );
+            return self.failed(message, span);
+        }
+
+        let ty = Ty::Named(id, args.clone());
+        let value = self.fit(value, &ty);
+        let variants = self.env.variants(id).unwrap_or_default();
+        let index = |name: &str| variants.iter().position(|variant| variant.name == name).unwrap_or_default();
+        let (good, bad) = if is_result { (index("Ok"), index("Err")) } else { (index("Some"), index("None")) };
+        self.scoped(|checker| {
+            let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            let give = |id: LocalId, ty: &Ty| {
+                let kind = ExprKind::Access(ast::AccessOp::Give, Box::new(local(id, ty)));
+                Expr { kind, ty: ty.clone(), span: span.clone() }
+            };
+            let tried = checker.declare(String::new(), ty.clone());
+            let kind = ast::PermissionKind::Given;
+            checker.frame.locals[tried].permission = Some(Permission { kind, origins: Vec::new() });
+            let found = checker.declare(String::new(), args[0].clone());
+            let mut errors = Vec::new();
+            let mut given_on = Vec::new();
+            if is_result {
+                let error = checker.declare(String::new(), args[1].clone());
+                errors.push(Pattern::Bind(error));
+                given_on.push(checker.fit(give(error, &args[1]), &target[1]));
+            }
+            let kind = ExprKind::Variant(bad, given_on);
+            let failure = Expr { kind, ty: Ty::Named(id, target.clone()), span: span.clone() };
+            let failure = checker.name_literal(failure, Some(&returned));
+            let failure = checker.fit(failure, &returned);
+            let leave = Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() };
+            let pattern = |index: usize, values: Vec<Pattern>| Pattern::Variant { enum_: id, index, values };
+            let arms = vec![
+                (pattern(good, vec![Pattern::Bind(found)]), give(found, &args[0])),
+                (pattern(bad, errors), leave),
+            ];
+            let match_ = ExprKind::Match(Box::new(local(tried, &ty)), arms);
+            let match_ = Expr { kind: match_, ty: args[0].clone(), span: span.clone() };
+            let start = unit_expr(ExprKind::Let(tried, Box::new(value)), span);
+            Expr { kind: ExprKind::Block(vec![start, match_]), ty: args[0].clone(), span: span.clone() }
+        })
     }
 
     /// A value with the enum or tuple type that patterns can take apart. For

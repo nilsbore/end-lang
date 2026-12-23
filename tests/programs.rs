@@ -365,7 +365,7 @@ def main() -> () =
     for i in range(0, 2000): check(File.open(path))
     match File.open(path):
     | Ok(file) =>
-        file.close()
+        let _ = file.close()
         let other = File.open(path)
         print(\"before\")
         print(file.readLine())

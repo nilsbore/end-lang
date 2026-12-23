@@ -427,6 +427,10 @@ Choices made on the way, all open to change:
 - [x] `mut` parameters in function types: `(mut T) -> ()`
 - [x] Destructors: `onRelease`, and `File`
 - [x] Private fields: `{path: String, private number: i64}`
+- [x] Errors, step 1: `?`, no ignored results, and `main` that returns a `Result`
+- [ ] Errors, step 2: `A | B`, with `match`, also of only a part of it
+- [ ] Errors, step 3: types for the errors of the library instead of texts
+- [ ] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
@@ -512,6 +516,23 @@ How it works, all open to change:
   printed to the error output, so they are not lost.
 - A `File` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
   the program, and never reaches another file.
+
+#### Errors
+
+**Decided (2026-12-23):** functions return a `Result`, as in Rust. Structural types combine the errors of several functions, in
+two ways. `{message: String}` is what they have in common, and `NotFound | BadNumber` is one of them.
+
+- `|` works for all types, since a `Result` is a type like any other. An enum is for cases that belong together, and `|` is
+  for types that exist already, often in other modules.
+- At first only types with a name can be in it, and built-in ones. With `{a: i32} | {b: i32}`, a value could be both.
+- Nothing becomes `A | B` by itself. It has to be written, or a mistake would be found far away from where it is.
+
+How `?` works, all open to change:
+
+- It converts the error as an argument would be. There is no trait for conversions, as `From` in Rust. `mapErr` is for those.
+- It does not turn an `Option` into a `Result` or back, since that would invent or lose an error.
+- Ignoring a `Result` is an error and not a warning, because the compiler has no warnings. An `Option` can be ignored, as in
+  `v.mut.pop()`.
 
 How private fields work, all open to change:
 

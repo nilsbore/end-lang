@@ -8,6 +8,7 @@ mod emit;
 mod layout;
 
 use crate::checker::typed::Checked;
+use crate::checker::infer::Infer;
 use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::Diagnostic;
@@ -96,7 +97,7 @@ pub fn generate(
         Err(error) => return Err(vec![(0, error)]),
     };
     let generated = parallel::map(threads, &modules, |module| {
-        let main = Some(main).filter(|main| main.module == *module);
+        let main = Some(main.clone()).filter(|(main, _)| main.module == *module);
         emit::module(&program, *module, main)
     });
 
@@ -114,18 +115,62 @@ pub fn generate(
 }
 
 /// The program starts at `main` in the main module.
-fn main_function(env: &Env) -> Result<FuncId, Diagnostic> {
+fn main_function(env: &Env) -> Result<(FuncId, Ending), Diagnostic> {
     let module = PRELUDE + 1;
     let Some(Symbol::Func(id)) = env.modules[module].scope.get("main").copied() else {
         return Err(Diagnostic::new("the program needs a function `def main() -> i32`", 0..0));
     };
     let def = env.func(id);
-    let gives_code = def.result == Ty::Prim(Prim::Int(32, true)) || def.result.is_unit();
-    if !def.params.is_empty() || !def.generics.is_empty() || !gives_code || id.module != module {
-        let message = "`main` must have the type `() -> i32` or `() -> ()`";
-        return Err(Diagnostic::new(message, def.span.clone()));
+    let ending = match Ending::of(env, &def.result) {
+        Ok(ending) if def.params.is_empty() && def.generics.is_empty() && id.module == module => ending,
+        Err(Some(message)) => return Err(Diagnostic::new(message, def.span.clone())),
+        _ => {
+            let message = "`main` must have the type `() -> ()`, `() -> i32` or `() -> Result[(), E]`";
+            return Err(Diagnostic::new(message, def.span.clone()));
+        }
+    };
+    Ok((id, ending))
+}
+
+/// How the result of `main` becomes the exit code of the program.
+#[derive(Clone)]
+enum Ending {
+    Success,
+    Code,
+    /// This function of the library prints the error, which has this type.
+    Report(FuncId, Ty),
+}
+
+impl Ending {
+    fn of(env: &Env, result: &Ty) -> Result<Ending, Option<String>> {
+        if result.is_unit() {
+            return Ok(Ending::Success);
+        }
+        if *result == Ty::Prim(Prim::Int(32, true)) {
+            return Ok(Ending::Code);
+        }
+        let mut infer = Infer::new(env, &[]);
+        let Some((id, args)) = infer.as_enum(result) else { return Err(None) };
+        if env.prelude_type("Result") != Some(id) || !args[0].is_unit() {
+            return Err(None);
+        }
+        let error = &args[1];
+        let to_string = env.prelude_trait("ToString").map(|id| TraitRef { id, args: Vec::new() });
+        let message = [("message".to_string(), Ty::Prim(Prim::String))].into();
+        let message = Ty::Meet(Meet { named: Default::default(), fields: message });
+        let name = if to_string.map_or(false, |trait_| infer.implementation(error, &trait_).is_ok()) {
+            "endWithText"
+        } else if infer.coerce(error, &message) {
+            "endWithMessage"
+        } else {
+            return Err(Some(format!(
+                "`main` can fail with `{}`, which cannot be printed. It needs `ToString`, or a field `message: String`",
+                env.show(error)
+            )));
+        };
+        let Some(Symbol::Func(report)) = env.modules[PRELUDE].scope.get(name).copied() else { return Err(None) };
+        Ok(Ending::Report(report, error.erased()))
     }
-    Ok(id)
 }
 
 /// Constants whose value needs the constant itself, directly or through functions.

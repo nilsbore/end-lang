@@ -761,6 +761,52 @@ def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
 }
 
 #[test]
+fn question_marks() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def a() -> Result[i32, A] = Ok(1)
+def b() -> Result[i64, B] = Ok(1)
+def text() -> Result[i32, String] = Ok(1)
+def maybe() -> Option[i32] = None
+def id(x: T) -> Result[T, String] for T: type = Ok(x.give)
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    // Different errors become what the function fails with, if they have all of its fields.
+    accepts("def f() -> Result[i64, {message: String}] = Ok(i64(a()?) + b()?)");
+    rejects("def f() -> Result[i32, B] = Ok(a()?)", "this fails with `A`, but the function with `B`");
+    accepts("def f() -> Result[i32, String] = Ok(a().mapErr(fn(e) => e.message)?)");
+    // The expected type goes through.
+    accepts("def f() -> Result[(), String] =\n    let x: Array[i64, 2] = id([1, 2])?\n    Ok(())");
+    accepts("def f() -> Option[i32] = Some(maybe()? + text().ok()?)");
+    accepts("def f() -> Result[i32, String] = Ok(maybe().okOr(\"none\")?)");
+    rejects("def f() -> Option[i32] = Some(text()?)", "Use `.ok()?` to leave out the error");
+    rejects("def f() -> Result[i32, String] = Ok(maybe()?)", "Use `.okOr(...)?` to say what the error is");
+    rejects("def f() -> i32 = text()?", "`?` returns the error, but this function gives `i32`");
+    rejects("def f(x: i32) -> Result[i32, String] = Ok(x?)", "`?` is for an `Option` or a `Result`, not for `i32`");
+    rejects("def x: i32 = text()?", "`?` returns from a function, and this is a constant");
+    // It returns from the function without a name that it is in.
+    accepts("def f(v: Vec[i32]) -> Vec[Result[i32, String]] = v.map(fn(x) => Ok(text()? + x))");
+    rejects("def f(v: Vec[i32]) -> Result[Vec[i32], String] = Ok(v.map(fn(x) -> i32 => text()? + x))", "gives `i32`");
+    // It moves the value out.
+    let twice = "def f(r: given Result[Vec[i32], String]) -> Result[i32, String] =\n    let v = r.give?\n    Ok(r?.len() + v.len())";
+    rejects(twice, "`r`");
+}
+
+#[test]
+fn results_are_not_ignored() {
+    let ignored = "this can fail, but nothing is done then";
+    let with = |code: &str| format!("def g() -> Result[i32, String] = Ok(1)\ndef f() -> () =\n    {}", code);
+    rejects(&with("g()\n    print(1)"), ignored);
+    rejects(&with("print(1)\n    g()"), ignored);
+    rejects(&with("if true: g()\n    print(1)"), ignored);
+    rejects(&with("for i in range(0, 2):\n        g()\n        print(i)"), ignored);
+    rejects(&with("let h = fn() =>\n        g()\n        1\n    print(h())"), ignored);
+    accepts(&with("let _ = g()\n    print(g().isOk())"));
+}
+
+#[test]
 fn private_fields() {
     const BANK: &str = "
 export def type Account = {owner: String, private balance: i64, private log: Vec[String]}

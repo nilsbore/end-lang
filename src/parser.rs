@@ -969,6 +969,10 @@ impl Parser {
                         None => Expr::Member(inner, self.member_name("a field or method name")?),
                     }
                 }
+                Token::Question => {
+                    self.advance();
+                    Expr::Try(inner)
+                }
                 _ => return Ok(*inner),
             };
             expr = (next, self.span_from(start));
@@ -1481,6 +1485,12 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn question_marks() {
+        assert!(parse_program("def f() -> R = Ok(a()?.b?.c(d?)? + -e?)").is_ok());
+        assert!(error("def f() -> R = ?a").contains("expected an expression"));
     }
 
     #[test]

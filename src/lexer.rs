@@ -94,6 +94,7 @@ pub enum Token {
     AndAnd,
     OrOr,
     Not,
+    Question,
 }
 
 fn keyword(word: &str) -> Option<Token> {
@@ -209,6 +210,7 @@ impl fmt::Display for Token {
             Token::AndAnd => "&&",
             Token::OrOr => "||",
             Token::Not => "!",
+            Token::Question => "?",
         };
         write!(f, "`{}`", text)
     }
@@ -592,6 +594,7 @@ impl Lexer {
             ('<', _) => (Token::Less, 1),
             ('>', _) => (Token::Greater, 1),
             ('!', _) => (Token::Not, 1),
+            ('?', _) => (Token::Question, 1),
             _ => {
                 self.pos += 1;
                 self.error(format!("unexpected character `{}`", c), start..self.pos);

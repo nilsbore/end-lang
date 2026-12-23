@@ -85,6 +85,30 @@ def main() -> () =
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
+### Errors
+
+```python
+def type BadNumber = {line: i32, message: String}
+def load(path: String) -> Result[String, NotFound] = ...
+def parse(text: String) -> Result[i32, BadNumber] = ...
+
+def total(path: String) -> Result[i32, {message: String}] =
+    let text = load(path)?
+    Ok(parse(text)? + 1)
+
+def main() -> Result[(), {message: String}] =
+    print(total("numbers.txt")?)
+    Ok(())
+```
+
+- `x?` is the value of a `Result` or `Option`. Without one, the function returns the error or `None`. In a function without
+  a name, it returns from that one
+- The error becomes the type that the function fails with. Above, both have the field that it asks for
+- `r.mapErr(fn(e) => ...)?` changes the error, `option.okOr(error)?` adds one, and `r.ok()?` leaves it out
+- A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
+- If `main` returns an error, the program prints it to the error output and ends with code 1. It needs `ToString`, or a
+  field `message: String`
+
 ### Private Fields
 
 ```python
@@ -206,7 +230,7 @@ def main() -> () =
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
+- `Option` and `Result` with `or`, `map`, `ok`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -388,6 +412,7 @@ Rules that are easy to miss:
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
+- `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
   other `Infer` sees all fields, since layouts and copies need them. `private` is only a special word in front of a name

@@ -208,6 +208,51 @@ export def Option[T].map(self: Option[T], f: mut (T) -> U) -> Option[U] for T: t
     | None => None
     | Some(value) => Some(f(value))
 
+# To say what is wrong if there is no value, as in `line.toInt().okOr("not a number")?`.
+export def Option[T].okOr(self: given Option[T], error: E) -> Result[T, E] for T: type, E: type = match self:
+    | None => Err(error.give)
+    | Some(value) => Ok(value.give)
+
+export def Result[T, E].isOk(self: Result[T, E]) -> bool for T: type, E: type = match self:
+    | Ok(_) => true
+    | Err(_) => false
+
+export def Result[T, E].isErr(self: Result[T, E]) -> bool for T: type, E: type = !self.isOk()
+
+# The value, or `other` if it failed.
+export def Result[T, E].or(self: given Result[T, E], other: T) -> T for T: type, E: type = match self:
+    | Ok(value) => value
+    | Err(_) => other
+
+# The value without the error.
+export def Result[T, E].ok(self: given Result[T, E]) -> Option[T] for T: type, E: type = match self:
+    | Ok(value) => Some(value.give)
+    | Err(_) => None
+
+export def Result[T, E].map(self: given Result[T, E], f: mut (T) -> U) -> Result[U, E] for T: type, E: type, U: type =
+    match self:
+    | Ok(value) => Ok(f(value))
+    | Err(error) => Err(error.give)
+
+# Change the error, for example to say what the program was doing.
+export def Result[T, E].mapErr(self: given Result[T, E], f: mut (E) -> F) -> Result[T, F] for T: type, E: type, F: type =
+    match self:
+    | Ok(value) => Ok(value.give)
+    | Err(error) => Err(f(error))
+
+# What happens when `main` gives a `Result`.
+def endWithText(result: given Result[(), E]) -> i32 for E: ToString = match result:
+    | Ok(_) => 0
+    | Err(error) => failMain(error.toString())
+
+def endWithMessage(result: given Result[(), E]) -> i32 for E: {message: String} = match result:
+    | Ok(_) => 0
+    | Err(error) => failMain(error.message)
+
+def failMain(message: String) -> i32 =
+    printErrorLine("error: " + message)
+    1
+
 def ToString^Option[T].toString(self: Option[T]) -> String for T: ToString = match self:
     | None => "None"
     | Some(value) => "Some(" + value.toString() + ")"

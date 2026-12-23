@@ -282,6 +282,8 @@ pub enum Expr {
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
     Access(Box<Spanned<Self>>, AccessOp),
+    /// `value?` returns from the function if there is no value.
+    Try(Box<Spanned<Self>>),
     Closure(Box<Closure>),
 }
 

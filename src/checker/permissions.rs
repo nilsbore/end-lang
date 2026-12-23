@@ -758,6 +758,7 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.moved(&whole, span, true);
+            self.given.insert(whole.root);
             path = whole;
         }
     }

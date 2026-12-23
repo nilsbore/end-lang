@@ -5,7 +5,7 @@
 //! own aggregate types.
 
 use super::layout::{Kind, Layout, Layouts};
-use super::{Generated, Program};
+use super::{Ending, Generated, Program};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{is_mut, passing, value_passing, Passing};
@@ -103,7 +103,7 @@ struct ModuleWriter<'a> {
     generated: Generated,
 }
 
-pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generated {
+pub fn module(program: &Program, module: usize, main: Option<(FuncId, Ending)>) -> Generated {
     let mut writer = ModuleWriter {
         program,
         module,
@@ -132,6 +132,13 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
         let symbol = writer.symbol(&Instance::Const(id));
         writer.generated.consts.push((symbol, id));
     }
+    // First, because it can need another function.
+    if let Some((main, ending)) = main {
+        if let Err(message) = writer.entry(main, ending) {
+            let span = program.env.func(main).span.clone();
+            writer.generated.errors.push((module, Diagnostic::new(message, span)));
+        }
+    }
     while let Some(instance) = writer.queue.pop_front() {
         if let Err(message) = writer.instance(&instance) {
             let env = program.env;
@@ -154,9 +161,6 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
             };
             writer.generated.errors.push((module, Diagnostic::new(message, span)));
         }
-    }
-    if let Some(main) = main {
-        writer.entry(main);
     }
     let ModuleWriter { text, declarations, mut generated, .. } = writer;
     for declaration in declarations {
@@ -688,11 +692,29 @@ impl<'a> ModuleWriter<'a> {
     }
 
     /// What the operating system calls.
-    fn entry(&mut self, main: FuncId) {
+    fn entry(&mut self, main: FuncId, ending: Ending) -> Result<(), String> {
         let name = quote(&self.symbol(&Instance::Func(main, Vec::new())));
-        let code = match self.program.env.func(main).result.is_unit() {
-            true => format!("  call void {}()\n  call void @end_finish()\n  ret i32 0\n", name),
-            false => format!("  %code = call i32 {}()\n  call void @end_finish()\n  ret i32 %code\n", name),
+        let code = match ending {
+            Ending::Success => format!("  call void {}()\n  call void @end_finish()\n  ret i32 0\n", name),
+            Ending::Code => {
+                format!("  %code = call i32 {}()\n  call void @end_finish()\n  ret i32 %code\n", name)
+            }
+            Ending::Report(report, error) => {
+                let layout = self.layouts.of(&self.program.env.func(main).result.erased())?;
+                let report = self.reference(Instance::Func(report, vec![error]))?;
+                match layout.scalar() {
+                    Some(ty) => format!(
+                        "  %result = call {0} {1}()\n  %code = call i32 {2}({0} %result)\n  \
+                         call void @end_finish()\n  ret i32 %code\n",
+                        ty, name, report
+                    ),
+                    None => format!(
+                        "  %result = alloca [{} x i8], align {}\n  call void {}(ptr %result)\n  \
+                         %code = call i32 {}(ptr %result)\n  call void @end_finish()\n  ret i32 %code\n",
+                        layout.size, layout.align, name, report
+                    ),
+                }
+            }
         };
         self.runtime("void @end_start(i32, ptr)");
         self.runtime("void @end_finish()");
@@ -701,6 +723,7 @@ impl<'a> ModuleWriter<'a> {
             "\ndefine i32 @main(i32 %count, ptr %values) {{\n  call void @end_start(i32 %count, ptr %values)\n{}}}\n",
             code
         );
+        Ok(())
     }
 }
 
