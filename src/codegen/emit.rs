@@ -8,7 +8,7 @@ use super::layout::{Kind, Layout, Layouts};
 use super::{Generated, Program};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
-use crate::checker::permissions::{passing, Passing};
+use crate::checker::permissions::{is_mut, passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::*;
@@ -123,6 +123,8 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
 struct Signature {
     params: Vec<(Ty, Passing)>,
     result: Ty,
+    /// The result is a pointer to something that can be changed.
+    gives_mut: bool,
 }
 
 impl<'a> ModuleWriter<'a> {
@@ -194,13 +196,17 @@ impl<'a> ModuleWriter<'a> {
         let env = self.program.env;
         match instance {
             Instance::Const(id) => {
-                Signature { params: Vec::new(), result: env.const_(*id).ty.clone() }
+                Signature { params: Vec::new(), result: env.const_(*id).ty.erased(), gives_mut: false }
             }
             Instance::Func(id, args) => {
                 let def = env.func(*id);
                 let params = def.params.iter();
-                let params = params.map(|param| (param.ty.subst(args), passing(def, param)));
-                Signature { params: params.collect(), result: def.result.subst(args) }
+                let params = params.map(|param| (param.ty.subst(args).erased(), passing(def, param)));
+                Signature {
+                    params: params.collect(),
+                    result: def.result.subst(args).erased(),
+                    gives_mut: is_mut(&def.result_permission),
+                }
             }
             Instance::Borrowing(id, args) => {
                 let mut signature = self.signature(&Instance::Func(*id, args.clone()));
@@ -216,6 +222,7 @@ impl<'a> ModuleWriter<'a> {
         let mut params = Vec::new();
         let result = self.layouts.of(&signature.result)?;
         let result = match result.scalar() {
+            _ if signature.gives_mut => "ptr",
             Some(ty) => ty,
             None => {
                 if result.size > 0 {
@@ -394,10 +401,11 @@ impl<'a> ModuleWriter<'a> {
         let mut locals: Vec<_> = signature
             .params
             .iter()
-            .map(|(ty, _)| LocalDef { ty: ty.clone(), kind: LocalKind::Borrowed })
+            .map(|(ty, _)| LocalDef::new(ty.clone(), LocalKind::Borrowed))
             .collect();
         let params = locals.len();
-        locals.push(LocalDef { ty: signature.result.clone(), kind: LocalKind::Owned });
+        let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
+        locals.push(LocalDef::new(signature.result.clone(), kind));
         let pass = |(local, (_, passing)): (usize, &(Ty, Passing))| {
             let mode = if *passing == Passing::Own { Mode::Copy } else { Mode::Borrow };
             Argument::Value(Operand::Place(Place::local(local), mode))
@@ -637,13 +645,18 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             passed += 1;
             format!("%p{}", passed - 1)
         };
-        let result_pointer = (result.scalar().is_none() && result.size > 0).then(&mut next_param);
+        let in_memory = result.scalar().is_none() && result.size > 0 && !signature.gives_mut;
+        let result_pointer = in_memory.then(&mut next_param);
         for (index, local) in graph.locals.iter().enumerate() {
-            let ty = local.ty.subst(self.args);
+            let ty = local.ty.subst(self.args).erased();
             let layout = self.layout(&ty)?;
             let is_param = index < graph.params;
-            let address = if local.kind == LocalKind::Pointer {
+            let address = if local.kind == LocalKind::Pointer && is_param {
                 next_param()
+            } else if local.kind == LocalKind::Pointer {
+                let space = self.fresh();
+                let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", space);
+                space
             } else if index == graph.result() && result_pointer.is_some() {
                 result_pointer.clone().unwrap_or_default()
             } else if is_param && layout.scalar().is_none() && layout.size > 0 {
@@ -682,6 +695,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     let same = self.value(format!("icmp eq {} {}, {}", tag, value, index));
                     self.line(format!("br i1 {}, label %b{}, label %b{}", same, yes, no));
                 }
+                End::Return if signature.gives_mut => {
+                    let address = self.locals[graph.result()].0.clone();
+                    let value = self.value(format!("load ptr, ptr {}, align 8", address));
+                    self.line(format!("ret ptr {}", value));
+                }
                 End::Return => match result.scalar() {
                     Some(ty) => {
                         let address = self.locals[graph.result()].0.clone();
@@ -707,6 +725,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     /// Where a place is, and its type.
     fn place(&mut self, place: &Place, access: Access) -> Result<(String, Ty), String> {
         let (mut address, mut ty) = self.locals[place.local].clone();
+        let is_param = place.local < self.graph.params;
+        if self.graph.locals[place.local].kind == LocalKind::Pointer && !is_param {
+            address = self.value(format!("load ptr, ptr {}, align 8", address));
+        }
         for step in &place.path {
             if access == Access::Change {
                 self.own_box(&address, &ty)?;
@@ -988,6 +1010,26 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 return self.count(&address, &ty, Count::Release);
             }
         };
+        // These say where the target points, instead of changing what it points at.
+        let pointer = match value {
+            Value::Address(place) => Some(self.place(place, Access::Change)?.0),
+            Value::Call(callee, args) => {
+                let (name, signature) = self.callee(callee)?;
+                if !signature.gives_mut {
+                    let (address, ty) = self.place(target, Access::Change)?;
+                    self.call(&name, &signature, args, &address, &ty)?;
+                    return Ok(());
+                }
+                let ty = signature.result.clone();
+                Some(self.call(&name, &signature, args, "", &ty)?)
+            }
+            _ => None,
+        };
+        if let Some(pointer) = pointer {
+            let slot = self.locals[target.local].0.clone();
+            self.line(format!("store ptr {}, ptr {}, align 8", pointer, slot));
+            return Ok(());
+        }
         let (address, ty) = self.place(target, Access::Change)?;
         let layout = self.layout(&ty)?;
         // New values with parts are built inside their box.
@@ -1033,7 +1075,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.store(&value, &address, &layout);
             }
             Value::Func(id, args) => {
-                let args = args.iter().map(|ty| ty.subst(self.args)).collect();
+                let args = args.iter().map(|ty| ty.subst(self.args).erased()).collect();
                 let env = self.module.program.env;
                 let owns = |param: &ParamDef| passing(env.func(*id), param) == Passing::Own;
                 let instance = match env.func(*id).params.iter().any(owns) {
@@ -1057,10 +1099,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let name = self.reference(instance)?;
                 self.call(&name, &signature, &[], &address, &ty)?;
             }
-            Value::Call(callee, args) => {
-                let (name, signature) = self.callee(callee)?;
-                self.call(&name, &signature, args, &address, &ty)?;
-            }
+            Value::Call(..) | Value::Address(_) => unreachable!("handled above"),
         }
         Ok(())
     }
@@ -1097,14 +1136,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     unreachable!("{:?} is not a function", operand)
                 };
                 let params = params.into_iter().map(|ty| (ty, Passing::Borrow)).collect();
-                return Ok((self.scalar(operand)?, Signature { params, result: *result }));
+                let signature = Signature { params, result: *result, gives_mut: false };
+                return Ok((self.scalar(operand)?, signature));
             }
             Callee::Func(id, args) => {
-                Instance::Func(*id, args.iter().map(|ty| ty.subst(self.args)).collect())
+                Instance::Func(*id, args.iter().map(|ty| ty.subst(self.args).erased()).collect())
             }
             Callee::Member { trait_, member, ty } => {
                 let env = self.module.program.env;
-                let ty = ty.subst(self.args);
+                let ty = ty.subst(self.args).erased();
                 match Infer::new(env, &[]).implementation(&ty, *trait_) {
                     Ok(Implementation::Impl { id, args, .. }) => {
                         let name = &env.trait_(*trait_).members[*member].name;
@@ -1118,6 +1158,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         Ok((self.reference(instance)?, signature))
     }
 
+    /// Gives the pointer that a function with a `mut` result returns. Others fill in the target.
     fn call(
         &mut self,
         name: &str,
@@ -1125,7 +1166,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         args: &[Argument],
         target: &str,
         target_type: &Ty,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let result = self.layout(&signature.result)?;
         let mut passed = Vec::new();
         // The result can be a supertype's when the method belongs to one.
@@ -1133,7 +1174,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             true => target.to_string(),
             false => self.space(&result),
         };
-        if result.scalar().is_none() && result.size > 0 {
+        if result.scalar().is_none() && result.size > 0 && !signature.gives_mut {
             passed.push(format!("ptr {}", destination));
         }
         // Converted for the call, but only borrowed by it.
@@ -1188,7 +1229,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             });
         }
         let passed = passed.join(", ");
+        let mut pointer = String::new();
         match result.scalar() {
+            _ if signature.gives_mut => pointer = self.value(format!("call ptr {}({})", name, passed)),
             None => self.line(format!("call void {}({})", name, passed)),
             Some(ty) => {
                 let value = self.value(format!("call {} {}({})", ty, name, passed));
@@ -1201,7 +1244,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         if destination != target {
             self.move_value(&destination, &signature.result, target, target_type)?;
         }
-        Ok(())
+        Ok(pointer)
     }
 
     // Operators

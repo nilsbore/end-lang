@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::Permission;
+use crate::ast::{Permission, Place};
 use crate::diagnostics::Span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -93,12 +93,22 @@ pub enum Ty {
     Named(TypeId, Vec<Ty>),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
+    /// `ref T` or `shared T` inside another type. Both can be copied freely.
+    Held(Hold, Box<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
     /// The type of `return`, which never produces a value.
     Never,
     /// Stands in after an error was reported, and is compatible with everything.
     Error,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Hold {
+    /// Borrowed from a variable, which cannot be changed as long as this is used.
+    Ref,
+    /// One of several owners.
+    Shared,
 }
 
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
@@ -115,6 +125,30 @@ impl Ty {
 
     pub fn is_unit(&self) -> bool {
         matches!(self, Ty::Tuple(items) if items.is_empty())
+    }
+
+    pub fn held(hold: Hold, ty: Ty) -> Ty {
+        match ty {
+            // These can always be copied, and nothing is borrowed twice.
+            Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
+            ty => Ty::Held(hold, Box::new(ty)),
+        }
+    }
+
+    /// The type itself, when it is behind a `ref` or `shared`.
+    pub fn unheld(&self) -> &Ty {
+        match self {
+            Ty::Held(_, ty) => ty.unheld(),
+            ty => ty,
+        }
+    }
+
+    /// Without any `ref` and `shared`, which make no difference when a program runs.
+    pub fn erased(&self) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Held(_, inner) => Some(inner.erased()),
+            _ => None,
+        })
     }
 
     /// Replace every type parameter by the argument at its position.
@@ -148,6 +182,7 @@ impl Ty {
                 }
                 Ty::Meet(result)
             }
+            Ty::Held(hold, ty) => Ty::held(*hold, ty.map(replace)),
             Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
         }
     }
@@ -163,8 +198,13 @@ impl Ty {
                 meet.named.values().flatten().any(|ty| ty.any(test))
                     || meet.fields.values().any(|ty| ty.any(test))
             }
+            Ty::Held(_, ty) => ty.any(test),
             Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
         }
+    }
+
+    pub fn has_hold(&self) -> bool {
+        self.any(&mut |ty| matches!(ty, Ty::Held(..)))
     }
 
     pub fn has_error(&self) -> bool {
@@ -183,6 +223,9 @@ pub struct Bound {
 pub struct GenericParam {
     pub name: Arc<str>,
     pub bound: Bound,
+    /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
+    /// the function needs to know the exact type.
+    pub is_implicit: bool,
 }
 
 /// Claims made by the types written in a signature. They need the implementations of all
@@ -267,8 +310,10 @@ pub struct FuncDef {
     pub generics: Vec<GenericParam>,
     pub params: Vec<ParamDef>,
     pub result: Ty,
-    #[allow(dead_code)]
     pub result_permission: Option<Permission>,
+    /// The parameters that a borrowed result, or a `ref` in it, comes from. `None` if it can be
+    /// any of them.
+    pub origins: Option<Vec<Place>>,
     pub claims: Claims,
 }
 
@@ -324,6 +369,8 @@ pub struct Env {
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
+    /// Types with a `ref` somewhere in their definition.
+    pub borrowing: BTreeSet<TypeId>,
     /// Methods that do not belong to a trait.
     pub methods: BTreeMap<(TypeId, String), FuncId>,
     /// The traits that have a member with this name.
@@ -339,6 +386,16 @@ impl Env {
 
     pub fn is_recursive(&self, id: TypeId) -> bool {
         self.recursive.contains(&id)
+    }
+
+    /// Whether values can contain something borrowed.
+    pub fn is_borrowing(&self, ty: &Ty) -> bool {
+        ty.any(&mut |ty| match ty {
+            Ty::Held(Hold::Ref, _) => true,
+            Ty::Named(id, _) => self.borrowing.contains(id),
+            Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
+            _ => false,
+        })
     }
 
     pub fn trait_(&self, id: TraitId) -> &TraitDef {
@@ -409,6 +466,8 @@ impl Env {
                 }
                 parts.join("^")
             }
+            Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
+            Ty::Held(Hold::Shared, ty) => format!("shared {}", self.show(ty)),
             Ty::Meta(_) => "_".to_string(),
             Ty::Never => "no value".to_string(),
             Ty::Error => "unknown".to_string(),

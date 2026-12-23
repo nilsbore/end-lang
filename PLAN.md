@@ -4,8 +4,8 @@ Goal: finish (and shrink) the type checker, add a Dada-style ownership model ins
 a GC, and compile to native binaries through LLVM.
 
 Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0 to M4 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is built
-without borrow checking, with the differences listed under M4.
+M0 to M5 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is built
+with the differences listed under M4 and M5.
 Section 3 records the language decisions.
 
 ## 1. Where we started
@@ -370,8 +370,6 @@ Choices made on the way, all open to change:
 String, list and tree programs run without leaks or invalid accesses under valgrind, which is part of the
 test suite. So does `syntax_complete.alg`. How it differs from section 5, all open to change:
 
-- **Every variable owns what it holds at run time.** `let q = p` adds an owner instead of borrowing without
-  counting. That is safe without a borrow checker. Plain parameters are still passed without counting.
 - **Writing to a box that has other owners copies it first.** So a change is never visible through another
   variable, and a shared value can be stored where an owned one is expected. It costs one comparison per write.
 - **Types without boxes are copyable**, also when they contain strings. Only types that contain themselves, and
@@ -380,22 +378,30 @@ test suite. So does `syntax_complete.alg`. How it differs from section 5, all op
 - `self` is borrowed also when its type is a type parameter. `x: ref T` does the same for other parameters.
 - A type is in a box if its definition leads back to it. `Option[Tree]` is not, but `Tree` is.
 
-### M5. Borrowing
-M4 is already safe, so this is about cost and about catching mistakes, and needs a decision first:
+### M5. Borrowing (done)
+The author chose to check borrows as in Dada (2026-12-23), instead of only removing counts.
 
-- **A.** Keep the M4 model. Only remove counting where the compiler can see that it is not needed. Simple, and
-  nothing that works today is rejected.
-- **B.** Check borrows as in Dada: changing or moving `p` is an error while a `ref[p]` is live. Finds accidental
-  use of outdated copies, and lets structs hold borrows. More rules to learn.
+- [x] While something borrowed from a variable is still used, the variable cannot be changed or moved, and
+      cannot end. While something can change it through `mut`, it cannot be read either
+- [x] Borrows of single fields, through calls (`-> ref[a] T`), and out of blocks and functions
+- [x] `ref T` and `shared T` inside other types, `x.ref`, and types that hold borrows
+- [x] `mut` for variables, results (`-> mut[p] T`) and patterns (`match x.mut`)
+- [x] `x: mut {name: String}` accepts any type with that field, and compiles a version for each
+- [x] Variables and patterns that only borrow do not count
+- [x] Counterexamples from the review of dada-model: S1 (values under construction), S2 (block exit) and
+      S5 (branches). S3 and S4 are about explicit drops and destructors, which End does not have
 
-- [ ] Decide between A and B
-- [ ] No counting for variables that only read, such as `let q = p` and the variables of patterns
-- [ ] With B: liveness and conflict checks for `ref` and `mut`, `-> ref[p] T` across calls, and tests from the
-      dada-model soundness review
-- [ ] Permissions inside types, as in `Option[shared T]`
-- [ ] `mut` for variables and results, and for arguments with more fields than the parameter
+Reading a tree changes no counts. **Uncounted borrows and `mut` pointers rely on the borrow checker for memory
+safety**, so changes to it need more than unit tests. It was tested with random programs full of conflicts,
+comparing accepted ones with a model under valgrind. The same test finds errors when the check is turned off.
 
-*Done when:* reading a tree changes no counts and, with B, the known Dada counterexamples are rejected.
+What could be better:
+
+- Moving a value while it is borrowed is an error. Dada lets the borrow follow the value.
+- A variable that borrows and is later assigned to counts, and borrows from it are borrows of the variable.
+- A `mut` variable cannot be made to point somewhere else, so walking down a list in place needs recursion.
+- Borrows from `x: mut T` last as long as the result of the call is used, even if that is only read.
+- `mut` inside other types.
 
 ### M6. Usable language
 - [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O

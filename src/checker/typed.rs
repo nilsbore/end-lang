@@ -33,6 +33,18 @@ pub struct Local {
     /// As written in a `let`, as in `let x: shared T = ...`.
     pub permission: Option<Permission>,
     pub is_param: bool,
+    pub holding: Holding,
+}
+
+/// What a variable is at run time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Holding {
+    /// It has a value of its own.
+    Own,
+    /// It can only be read, and what it was borrowed from stays the same while it is used.
+    Borrow,
+    /// It points at another variable, or a part of one, which can be changed through it.
+    Pointer,
 }
 
 /// Position in `Body::locals`.

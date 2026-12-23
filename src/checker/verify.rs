@@ -6,7 +6,7 @@
 use super::infer::Infer;
 use super::typed::*;
 use super::types::*;
-use crate::ast::{BinaryOp, Literal, UnaryOp};
+use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 
 pub fn verify(checked: &Checked) {
     let env = &checked.env;
@@ -129,9 +129,13 @@ impl<'a> Verifier<'a> {
                 let fields = self.infer.facts(&object.ty).fields;
                 self.equal(&fields[name], ty);
             }
-            ExprKind::Access(_, inner) => {
+            ExprKind::Access(op, inner) => {
                 self.expr(inner);
-                self.equal(&inner.ty, ty);
+                match op {
+                    AccessOp::Ref => self.equal(&Ty::held(Hold::Ref, inner.ty.unheld().clone()), ty),
+                    AccessOp::Share => self.equal(inner.ty.unheld(), ty),
+                    AccessOp::Give | AccessOp::Mut => self.equal(&inner.ty, ty),
+                }
             }
             ExprKind::Unary(op, inner) => {
                 self.expr(inner);

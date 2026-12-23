@@ -863,6 +863,7 @@ impl Parser {
                     let access = match self.peek() {
                         Token::Give => Some(AccessOp::Give),
                         Token::Share => Some(AccessOp::Share),
+                        Token::Ref => Some(AccessOp::Ref),
                         Token::Mut => Some(AccessOp::Mut),
                         _ => None,
                     };
@@ -1328,6 +1329,7 @@ def localHelper() -> i32 = 42
         assert_eq!(expr("a.inc().inc()"), "a.inc().inc()");
         assert_eq!(expr("f(1)(2).x.y(3)"), "f(1)(2).x.y(3)");
         assert_eq!(expr("a.b.mut.push(c.give, d.share)"), "a.b.Mut.push(c.Give, d.Share)");
+        assert_eq!(expr("f(a.b.ref).ref"), "f(a.b.Ref).Ref");
         assert_eq!(expr("Vec3[f32].ones()"), "Vec3[f32].ones()");
         assert_eq!(expr("[]"), "[]");
         assert_eq!(expr("()"), "[]");

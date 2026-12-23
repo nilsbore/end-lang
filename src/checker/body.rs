@@ -3,12 +3,13 @@
 //! Checking is bidirectional. `expr` finds the type of an expression, with the type that the
 //! context expects as a hint. `check` also requires the result to fit that type.
 
+use super::borrows;
 use super::infer::{Implementation, Infer, Kind};
 use super::interface::{count, was, Resolver};
 use super::names::Names;
 use super::patterns;
 use super::permissions;
-use super::typed::{self, Callee, Expr, ExprKind, Local, LocalId, Pattern};
+use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
 use super::types::*;
 use crate::ast::{self, AssignExpr, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
@@ -64,6 +65,7 @@ pub fn check_func(
             ty: param.ty.clone(),
             permission: None,
             is_param: true,
+            holding: Holding::Own,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -76,11 +78,26 @@ pub fn check_func(
     }
     let want = Want::Type(def.result.clone());
     let value = checker.assigned(&func.body, want);
-    let (body, mut errors) = checker.finish(value);
+    let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
-        errors = permissions::check(env, Some(def), &body);
+        errors = check_ownership(env, Some(def), &mut body);
     }
     (body, errors)
+}
+
+fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
+    let found = permissions::check(env, func, body);
+    if !found.errors.is_empty() {
+        return found.errors;
+    }
+    for (local, mode) in body.locals.iter_mut().zip(&found.modes) {
+        local.holding = match mode {
+            permissions::Mode::Owned | permissions::Mode::Shared => Holding::Own,
+            permissions::Mode::Borrowed => Holding::Borrow,
+            permissions::Mode::Mut => Holding::Pointer,
+        };
+    }
+    borrows::check(env, func, body, &found)
 }
 
 fn is_builtin(body: &AssignExpr) -> bool {
@@ -102,9 +119,9 @@ pub fn check_const(
     let ty = &env.const_(id).ty;
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
     let value = checker.check(value, ty);
-    let (body, mut errors) = checker.finish(value);
+    let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
-        errors = permissions::check(env, None, &body);
+        errors = check_ownership(env, None, &mut body);
     }
     (body, errors)
 }
@@ -213,7 +230,13 @@ impl<'a> BodyChecker<'a> {
 
     fn declare(&mut self, name: String, ty: Ty) -> LocalId {
         let id = self.locals.len();
-        self.locals.push(Local { name: name.clone(), ty, permission: None, is_param: false });
+        self.locals.push(Local {
+            name: name.clone(),
+            ty,
+            permission: None,
+            is_param: false,
+            holding: Holding::Own,
+        });
         self.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
     }
@@ -243,9 +266,6 @@ impl<'a> BodyChecker<'a> {
         let mut resolver = Resolver::new(self.names, &env.modules[self.module].scope);
         resolver.params = self.infer.generics.iter().map(|param| param.name.clone()).collect();
         let (resolved, permission) = resolver.permitted(ty);
-        if permissions::is_mut(&permission) {
-            self.error("a variable cannot be `mut` yet, only a parameter", &ty.1);
-        }
         let ty = resolved;
         let claims = std::mem::take(&mut resolver.claims);
         self.errors.append(&mut resolver.errors);
@@ -286,20 +306,20 @@ impl<'a> BodyChecker<'a> {
         written: &[Spanned<ast::Type>],
         span: &Span,
     ) -> Vec<Ty> {
-        if !written.is_empty() && written.len() != generics.len() {
+        let explicit = generics.iter().filter(|param| !param.is_implicit).count();
+        if !written.is_empty() && written.len() != explicit {
             let message = format!(
                 "`{}` takes {}, but {} given",
                 name,
-                count(generics.len(), "type argument"),
+                count(explicit, "type argument"),
                 was(written.len())
             );
             self.error(message, span);
             return generics.iter().map(|_| Ty::Error).collect();
         }
-        let args: Vec<Ty> = match written {
-            [] => generics.iter().map(|_| self.infer.fresh_any()).collect(),
-            written => written.iter().map(|ty| self.annotation(ty)).collect(),
-        };
+        // The implicit ones come last.
+        let mut args: Vec<Ty> = written.iter().map(|ty| self.annotation(ty)).collect();
+        args.resize_with(generics.len(), || self.infer.fresh_any());
         self.require(name, generics, &args, span);
         args
     }
@@ -335,7 +355,7 @@ impl<'a> BodyChecker<'a> {
         match self.infer.shallow(ty) {
             ty @ Ty::Prim(_) => Some(ty),
             ty @ Ty::Meta(_) if self.infer.open_kind(&ty) != Some(Kind::Any) => Some(ty),
-            ty @ Ty::Named(..) => match self.infer.facts(&ty).base {
+            ty @ (Ty::Named(..) | Ty::Held(..)) => match self.infer.facts(&ty).base {
                 Some(base @ Ty::Prim(_)) => Some(base),
                 _ => None,
             },
@@ -358,7 +378,11 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Member(object, name) => self.field(object, name, &span),
             ast::Expr::Access(object, op) => {
                 let inner = self.expr(object, hint);
-                let ty = inner.ty.clone();
+                let ty = match op {
+                    ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
+                    ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
+                    ast::AccessOp::Give | ast::AccessOp::Mut => inner.ty.clone(),
+                };
                 Expr { kind: ExprKind::Access(*op, Box::new(inner)), ty, span }
             }
         }
@@ -382,7 +406,7 @@ impl<'a> BodyChecker<'a> {
 
     /// With `def type Metres = f64`, a literal can be used directly where `Metres` is expected.
     fn name_literal(&mut self, value: Expr, hint: Option<&Ty>) -> Expr {
-        let Some(hint @ Ty::Named(..)) = hint.map(|hint| self.infer.shallow(hint)) else {
+        let Some(hint @ Ty::Named(..)) = hint.map(|hint| self.infer.shallow(hint).unheld().clone()) else {
             return value;
         };
         match self.infer.facts(&hint).base {
@@ -409,7 +433,7 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn tuple(&mut self, items: &[Spanned<ast::Expr>], span: &Span, hint: Option<&Ty>) -> Expr {
-        let base = hint.and_then(|hint| match self.infer.shallow(hint) {
+        let base = hint.and_then(|hint| match self.infer.shallow(hint).unheld().clone() {
             ty @ Ty::Named(..) => self.infer.facts(&ty).base,
             ty => Some(ty),
         });
@@ -434,7 +458,7 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
-        let expected = hint.map(|hint| self.infer.shallow(hint));
+        let expected = hint.map(|hint| self.infer.shallow(hint).unheld().clone());
         let expected = match expected {
             Some(ty @ (Ty::Named(..) | Ty::Meet(_))) if !self.infer.facts(&ty).fields.is_empty() => ty,
             _ => {
@@ -847,7 +871,9 @@ impl<'a> BodyChecker<'a> {
 
     fn call_value(&mut self, function: Expr, args: &Args, span: &Span) -> Expr {
         let ty = match self.infer.shallow(&function.ty) {
-            ty @ (Ty::Named(..) | Ty::Param(_)) => self.infer.facts(&ty).base.unwrap_or(ty),
+            ty @ (Ty::Named(..) | Ty::Param(_) | Ty::Held(..)) => {
+                self.infer.facts(&ty).base.unwrap_or(ty)
+            }
             ty => ty,
         };
         let Ty::Func(params, result) = ty else {
@@ -1168,7 +1194,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             Method::Trait(trait_, Implementation::Bound) => {
-                let ty = self.infer.resolve(ty);
+                let ty = self.infer.resolve(ty).unheld().clone();
                 let members = &env.trait_(trait_).members;
                 let Some(index) = members.iter().position(|member| member.name == name.0) else {
                     unreachable!("the trait was found by the name of its member");

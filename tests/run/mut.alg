@@ -24,6 +24,9 @@ def reset(p: mut P) -> () =
     p.n = 0
 close Reset^P
 def reset_all(x: mut T) -> () for T: Reset = x.mut.reset()
+def rename(x: mut {name: String}, name: String) -> () =
+    x.name = x.name + name
+def type Dog = {age: i32, name: String, owner: P}
 def grown(p: given P) -> P =
     p.n = p.n * 2
     p
@@ -50,3 +53,7 @@ def main() -> () =
     set(p.mut, q.p)
     print(p.name)
     print(grown(p).n + p.n)
+    let dog: Dog = {age = 3, name = "rex", owner = p}
+    rename(dog.mut, "!")
+    rename(dog.owner.mut, "?")
+    print(dog.name + dog.owner.name + dog.owner.n.toString())

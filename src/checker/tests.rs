@@ -262,7 +262,7 @@ fn bad_definitions() {
     rejects_with_common("def f(a: Show) -> i32 = 1", "`Show` is a trait, not a type");
     rejects_with_common("def f(a: Option[Show]) -> i32 = 1", "`Show` is a trait, not a type");
     rejects("def f(a: i32) -> ref[b] String = \"\"", "`b` is not a parameter");
-    rejects("def type A = {x: mut String}", "permissions are only supported on");
+    rejects("def type A = {x: mut String}", "`mut` cannot be used inside another type yet");
 }
 
 #[test]
@@ -624,10 +624,10 @@ def f(a: mut P, b: given P, c: T, d: mut T) -> () for T: P =
     rejects(&with("def f(a: P) -> () =\n    a.n = 1"), "`a` can only be read here");
     rejects(&with("def f() -> () = bump(P(n = 1, name = \"\").mut)"), "only a variable");
     rejects(&with("def f(a: mut S) -> () = bump(a.mut)"), "must have exactly the type");
-    rejects(&with("def f(a: mut P) -> P = a.mut"), "`.mut` is only supported on an argument");
-    rejects(&with("def f(a: mut P) -> i32 =\n    let b: mut P = a\n    1"), "a variable cannot be `mut` yet");
+    rejects(&with("def f(a: mut P) -> P = a.mut"), "`.mut` is for arguments, results and variables");
+    rejects(&with("def f(a: mut P) -> i32 =\n    let b: mut P = a\n    1"), "its value must be written as `x.mut`");
     rejects(&with("def f() -> (P) -> () = bump"), "cannot be used as a value yet");
-    rejects(&with("def f(a: mut P) -> mut P = a"), "returning `mut` is not supported yet");
+    rejects(&with("def f(a: mut P) -> mut P = a"), "the result can be changed by the caller, so it must be a variable with `.mut`");
 }
 
 #[test]
@@ -637,6 +637,25 @@ fn a_field_that_could_be_more_specific_stays() {
         "def type A = {x: i32}\ndef f(t: mut T, a: A) -> () for T: {home: A} =\n    t.home = a",
         "field `home` of a `T` cannot be changed",
     );
+}
+
+#[test]
+fn mut_parameters_can_ask_for_fields() {
+    let rename = "
+def type A = {name: String, n: i32}
+def type B = {name: String, inner: A}
+def rename(x: mut {name: String}, name: String) -> () =
+    x.name = name
+def both(x: mut {n: i32}, y: mut {name: String}, z: T) -> T for T: type =
+    x.n = x.n + 1
+    rename(y.mut, x.n.toString())
+    z
+";
+    let with = |source: &str| format!("{}{}", rename, source);
+    accepts(&with("def f(a: mut A, b: mut B) -> i32 =\n    rename(a.mut, \"x\")\n    rename(b.inner.mut, \"y\")\n    both[i32](a.mut, b.mut, 1)"));
+    rejects(&with("def f(a: mut {n: i32}) -> () = rename(a.mut, \"\")"), "has no field `name`");
+    rejects(&with("def f(a: mut {name: String}) -> () =\n    a = {name = \"\"}"), "expected `{name: String}`");
+    rejects(&with("def f(b: mut {inner: A}, a: A) -> () =\n    b.inner = a"), "its exact type is not known");
 }
 
 #[test]
@@ -795,6 +814,182 @@ fn type_parameters_may_not_be_copyable() {
         "def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef A.twice(self: T) -> i32 for T: S = self.s() + self.s()",
     );
     rejects("def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef S^A.s(a: given A) -> i32 = 1", "the same permissions");
+}
+
+// Borrows
+
+/// More to borrow with. `body` has `a: given Tree`, `b: Tree`, `c: mut Tree` and `x: bool`.
+const BORROWING: &str = "
+def type View = {tree: ref Tree, n: i32}
+def type Pair for T: type = {one: T, two: T}
+def pick(a: Tree, b: Tree) -> ref[a] Tree = a
+def left(t: mut Tree) -> mut[t] Option[Tree] = t.left.mut
+def eat_two(a: given Tree, b: given Tree) -> i32 = 1
+def with_view(v: View) -> i32 = v.tree.n
+def see_two(a: Tree, b: Tree) -> i32 = 1
+def give_view(t: Tree) -> View = {tree = t, n = 1}
+def put(v: mut View, t: ref Tree) -> () =
+    v.tree = t
+";
+
+fn borrow_accepts(lines: &[&str]) {
+    accepts(&format!("{}{}", body(lines), BORROWING));
+}
+
+fn borrow_rejects(lines: &[&str], message: &str) {
+    rejects(&format!("{}{}", body(lines), BORROWING), message);
+}
+
+#[test]
+fn borrowed_values_do_not_change() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    borrow_rejects(&["let t = a", "change(a.mut)", "see(t)"], changed);
+    borrow_rejects(&["let t = a", "a = leaf()", "see(t)"], changed);
+    borrow_rejects(&["let t = a", "a.n = 2", "see(t)"], "`a.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let t = a", "eat(a.give)", "see(t)"], "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["let t = a.left", "eat(a.give)", "print(t == t)"], "cannot be applied");
+    // It is only borrowed as long as it is used.
+    borrow_accepts(&["let t = a", "see(t)", "change(a.mut)", "eat(a.give)"]);
+    borrow_accepts(&["let t = a", "t = b.share", "change(a.mut)", "see(t)"]);
+    // Copies and other owners are not borrowed.
+    borrow_accepts(&["let n = a.n", "a.n = 2", "print(n)"]);
+    borrow_accepts(&["let t = a.share", "change(a.mut)", "see(t)"]);
+    // A borrow of a borrow is a borrow of the original.
+    borrow_rejects(&["let t = a", "let u = t", "change(a.mut)", "see(u)"], changed);
+}
+
+#[test]
+fn other_fields_can_change() {
+    let look = "match t:\n    | None => 0\n    | Some(u) => u.n";
+    borrow_accepts(&["let t = a.left", "a.right = None", "a.n = 1", look]);
+    borrow_rejects(&["let t = a.left", "a.left = None", look], "`a.left` cannot be changed while it is borrowed");
+    borrow_rejects(&["let t = a.left", "a = leaf()", look], "`a` cannot be changed while it is borrowed");
+    borrow_rejects(&["match a.left:", "| None => ()", "| Some(u) =>", "    a.left = None", "    print(u.n)"], "`a.left` cannot be changed");
+    borrow_accepts(&["match a.left:", "| None => ()", "| Some(u) =>", "    print(u.n)", "    a.left = None"]);
+}
+
+#[test]
+fn borrows_follow_the_flow_of_control() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    // S5 of the review of Dada: each branch starts from the same state, and either may have run.
+    borrow_accepts(&["let t = a", "if x: change(a.mut)", "else: see(t)"]);
+    borrow_rejects(&["let t = a", "if x: change(a.mut)", "see(t)"], changed);
+    borrow_rejects(&["let t = b", "if x: t = a.share", "else: ()", "let u = if x: a", "else: b", "change(a.mut)", "see(u)"], changed);
+    borrow_rejects(&["let t = a", "while x:", "    see(t)", "    change(a.mut)"], changed);
+    borrow_accepts(&["while x:", "    let t = a", "    see(t)", "    change(a.mut)"]);
+    borrow_accepts(&["let t = a", "if x:", "    change(a.mut)", "    return 1", "see(t)"]);
+}
+
+#[test]
+fn values_under_construction_keep_their_borrows() {
+    let with = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+    // S1 of the review of Dada: a later part destroys what an earlier one borrowed.
+    let lines = with(&["let p = Pair(one = a.ref, two = {", "    n = eat(a.give), left = None, right = None", "}.ref)", "see(p.one)"]);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    borrow_rejects(&lines, "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["let p = [a.ref, eat(a.give)]", "print(1)"], "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["see_two(a, pick(a, leaf()).share)", "let r = a.ref", "print(eat(a.give) + see(r))"], "`a` cannot be moved");
+    borrow_rejects(&["change_two(a.mut, a.mut)"], "passed as `mut` twice");
+    borrow_accepts(&["let p = [a.ref, a.ref]", "print(1)"]);
+    borrow_accepts(&["let p = Pair(one = a.ref, two = b.ref)", "print(see(p.one) + see(p.two))", "change(a.mut)"]);
+}
+
+#[test]
+fn borrows_end_before_their_owners() {
+    // S2 of the review of Dada: a borrow leaves the block of its owner.
+    borrow_rejects(
+        &["let r = b.ref", "if x:", "    let t = leaf()", "    r = t.ref", "see(r)"],
+        "`t` ends here, but what was borrowed from it is still used",
+    );
+    borrow_rejects(&["let r =", "    let t = leaf()", "    t.ref", "see(r)"], "`t` ends here");
+    borrow_accepts(&["let r =", "    let t = a.ref", "    t", "see(r)"]);
+    borrow_accepts(&["let r =", "    let t = leaf()", "    t", "see(r)"]);
+    rejects(
+        &format!("{}def f(a: Tree) -> ref[a] Tree =\n    let t = leaf()\n    let u = t\n    u", TREES),
+        "`t` ends here, but what was borrowed from it is still used",
+    );
+    rejects(&format!("{}def f(a: given Tree) -> ref[a] Tree = a", TREES), "this borrows from `a`, which ends with the function");
+    rejects(
+        &format!("{}def f(a: Tree, b: Tree) -> ref[a] Tree = b", TREES),
+        "this borrows from `b`, but its type only names `a`",
+    );
+    rejects(&format!("{}def f(a: Tree) -> ref[a.left] Option[Tree] = a.right", TREES), "but its type only names `a.left`");
+    accepts(&format!("{}def f(a: Tree, b: Tree) -> ref Tree = b", TREES));
+}
+
+#[test]
+fn calls_pass_borrows_on() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    borrow_rejects(&["let t = pick(a, b)", "change(a.mut)", "see(t)"], changed);
+    // The result only borrows from the first.
+    borrow_accepts(&["let t = pick(b, a)", "change(a.mut)", "see(t)"]);
+    borrow_rejects(&["let v = give_view(a)", "change(a.mut)", "with_view(v)"], changed);
+    borrow_accepts(&["let v = give_view(a)", "with_view(v)", "change(a.mut)"]);
+    borrow_rejects(&["let v = View(tree = a, n = 1)", "let w = v", "change(a.mut)", "with_view(w)"], changed);
+    // Something borrowed is put into `v` by the call.
+    borrow_rejects(&["let v = View(tree = b, n = 1)", "put(v.mut, a.ref)", "change(a.mut)", "with_view(v)"], changed);
+    borrow_rejects(&["let o = Some(a.ref)", "change(a.mut)", "match o:", "| None => ()", "| Some(r) => print(r.n)"], changed);
+    rejects(
+        &format!("{}{}def f(v: mut View) -> () =\n    let t = leaf()\n    v.tree = t.ref", TREES, BORROWING),
+        "this borrows from `t`, which ends before what it is stored in",
+    );
+    let generic = "def keep(list: mut Option[T], x: T) -> () for T: type =\n    list = Some(x.give)\n";
+    rejects(
+        &format!("{}\n{}{}", body(&["let o = Some(b.ref)", "keep(o.mut, a.ref)", "change(a.mut)", "match o:", "| None => ()", "| Some(r) => print(r.n)"]), generic, BORROWING),
+        changed,
+    );
+}
+
+#[test]
+fn pointers_are_exclusive() {
+    borrow_accepts(&["let l = left(a.mut)", "l = None", "see(a)"]);
+    borrow_accepts(&["let m = a.mut", "change(m.mut)", "m.n = 3", "print(m.n)", "a.n = 4"]);
+    borrow_rejects(&["let m = a.mut", "see(a)", "m.n = 1"], "`a` cannot be used while something else can change it");
+    borrow_rejects(&["let m = a.mut", "a.n = 1", "m.n = 1"], "`a.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let l = left(a.mut)", "see(a)", "l = None"], "`a` cannot be used while something else can change it");
+    borrow_accepts(&["let l = a.left.mut", "let r = a.right.mut", "l = None", "r = None"]);
+    borrow_rejects(&["let m = a.mut", "let n = m.mut", "m.n = 1", "n.n = 1"], "`m.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let m = b.mut"], "`b` can only be read here");
+    borrow_rejects(&["let m: mut Tree = a"], "its value must be written as `x.mut`");
+    borrow_rejects(&["match a.left.mut:", "| None => ()", "| Some(l) =>", "    see(a)", "    l.n = 1"], "`a` cannot be used");
+    borrow_accepts(&["match a.left.mut:", "| None => ()", "| Some(l) => l.n = 1", "see(a)"]);
+    rejects(&format!("{}def f(t: mut Tree) -> mut[t] Tree = t", TREES), "it must be a variable with `.mut`");
+    rejects(&format!("{}def f(t: mut Tree) -> mut[t] Tree =\n    let a = leaf()\n    a.mut", TREES), "which ends with the function");
+    rejects(&format!("{}def f(t: mut Tree, u: mut Tree) -> mut[t] Tree = u.mut", TREES), "but its type only names `t`");
+}
+
+#[test]
+fn nothing_changes_or_moves_through_a_ref() {
+    borrow_rejects(&["let v = give_view(a)", "v.tree.n = 1"], "this is behind a `ref` or `shared`");
+    borrow_rejects(&["let v = give_view(a)", "eat(v.tree)"], "this is only borrowed, use `.share`");
+    borrow_rejects(&["let v = give_view(a)", "let l = v.tree.left.give"], "`v.tree.left` is only borrowed here");
+    borrow_accepts(&["let v = give_view(a)", "eat(v.tree.share)", "v.n = 2", "v.tree = b.ref"]);
+    borrow_accepts(&["let r = a.ref", "see(r)", "print(r.n)", "let s: shared Tree = a.share", "eat(s)"]);
+    // Not even when the field has a type with fewer fields.
+    rejects(&format!("{}def type P = {{t: ref Tree}}\ndef f(p: P) -> {{t: Tree}} = p", TREES), "expected `{t: Tree}`, found `P`");
+}
+
+#[test]
+fn variables_can_say_what_they_borrow_from() {
+    borrow_accepts(&["let t: ref[a] Tree = a", "see(t)"]);
+    borrow_accepts(&["let t: ref[a, b] Tree = pick(b, a)", "see(t)"]);
+    borrow_rejects(&["let t: ref[b] Tree = a", "see(t)"], "this borrows from `a`, but its type only names `b`");
+}
+
+#[test]
+fn a_changed_part_is_taken_out() {
+    borrow_rejects(
+        &["let o = Some(leaf())", "match o:", "| None => ()", "| Some(t) => t.n = 5", "match o:", "| None => ()", "| Some(t) => print(t.n)"],
+        "`o` is used after it was moved",
+    );
+}
+
+#[test]
+fn errors_explain_borrows() {
+    let program = parse_program(&body(&["let t = a", "change(a.mut)", "see(t)"])).unwrap();
+    let error = check(&[Source { path: String::new(), program: &program }], 1).unwrap_err().remove(0).1;
+    let notes: Vec<_> = error.notes.iter().map(|(note, _)| note.as_str()).collect();
+    assert_eq!(notes, ["borrowed here", "and used later here"]);
 }
 
 // Match

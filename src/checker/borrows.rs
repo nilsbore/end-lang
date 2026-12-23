@@ -1,0 +1,857 @@
+//! Checks that nothing changes while something borrowed from it is still used.
+//!
+//! A body becomes a graph of events, in the order they happen: reads, changes, moves, and
+//! variables that get a value with loans in it. Values between their computation and their use,
+//! such as the first argument while the second is computed, are treated as variables as well.
+//!
+//! Two questions are answered for every event: which loans can each variable hold, going
+//! forward, and which variables may be used later, going backward. An access is an error if it
+//! conflicts with a loan that a variable holds and may use later.
+//!
+//! This runs after `permissions`, and uses what that found out.
+
+use super::permissions::*;
+use super::typed::*;
+use super::types::*;
+use crate::ast::{AccessOp, BinaryOp, PermissionKind};
+use crate::diagnostics::{Diagnostic, Span};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
+
+type NodeId = usize;
+type LoanId = usize;
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Access {
+    Read,
+    Change,
+    Move,
+    /// The variable is gone after this.
+    End,
+}
+
+#[derive(Clone, Debug)]
+struct Loan {
+    path: Path,
+    /// Through a `mut`, so nothing else may even read the path.
+    is_mut: bool,
+    /// From what a parameter was borrowed from. Nothing in this function can change that.
+    is_outside: bool,
+    span: Span,
+}
+
+/// Where the loans in a value come from.
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    New(LoanId),
+    /// Everything that a variable holds at that point.
+    Held(LocalId),
+}
+
+#[derive(Debug)]
+enum Event {
+    /// Where ways through the code meet.
+    Join,
+    Use(LocalId, Span),
+    Access(Path, Access, Span),
+    Define(LocalId, Vec<Source>),
+    /// The variable holds these too.
+    Extend(LocalId, Vec<Source>),
+    /// The variable's loans leave the function.
+    Escape(LocalId, Leaving, Span),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Leaving {
+    /// As its result, which may only borrow from these parameters, or from all.
+    Result(Option<Vec<Path>>),
+    /// Into something that belongs to the caller.
+    Store,
+    /// Into a variable that says what it borrows from.
+    Variable(Vec<Path>),
+}
+
+struct Node {
+    event: Event,
+    next: Vec<NodeId>,
+}
+
+/// Loans by the variable that holds them.
+type Held = Rc<BTreeMap<LocalId, BTreeSet<LoanId>>>;
+
+pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body, found: &Ownership) -> Vec<Diagnostic> {
+    let mut builder = Builder {
+        env,
+        func,
+        locals: &body.locals,
+        modes: &found.modes,
+        moves: &found.moves,
+        nodes: Vec::new(),
+        ends: Vec::new(),
+        loans: Vec::new(),
+        count: body.locals.len(),
+    };
+    builder.add(Event::Join);
+    builder.params();
+    let result = builder.value(&body.value);
+    builder.leave(result, &body.value.span);
+    if builder.loans.is_empty() {
+        return Vec::new();
+    }
+    let Builder { nodes, loans, .. } = builder;
+    Solver { locals: &body.locals, nodes, loans }.solve()
+}
+
+struct Builder<'a> {
+    env: &'a Env,
+    func: Option<&'a FuncDef>,
+    locals: &'a [Local],
+    modes: &'a [Mode],
+    moves: &'a HashSet<*const Expr>,
+    nodes: Vec<Node>,
+    /// The nodes that the next one follows. Empty after a `return`.
+    ends: Vec<NodeId>,
+    loans: Vec<Loan>,
+    /// Variables so far, with the ones for values in between.
+    count: usize,
+}
+
+impl<'a> Builder<'a> {
+    fn add(&mut self, event: Event) -> NodeId {
+        let id = self.nodes.len();
+        self.nodes.push(Node { event, next: Vec::new() });
+        for end in std::mem::replace(&mut self.ends, vec![id]) {
+            self.nodes[end].next.push(id);
+        }
+        id
+    }
+
+    fn loan(&mut self, path: Path, is_mut: bool, is_outside: bool, span: &Span) -> Source {
+        self.loans.push(Loan { path, is_mut, is_outside, span: span.clone() });
+        Source::New(self.loans.len() - 1)
+    }
+
+    fn params(&mut self) {
+        let func = self.func;
+        for (id, param) in func.iter().flat_map(|func| &func.params).enumerate() {
+            if self.env.is_borrowing(&param.ty) {
+                let path = Path { root: id, fields: Vec::new() };
+                let loan = self.loan(path, false, true, &(0..0));
+                self.add(Event::Define(id, vec![loan]));
+            }
+        }
+    }
+
+    /// Keep loans in a variable of their own until they are used.
+    fn hold(&mut self, sources: Vec<Source>) -> Option<LocalId> {
+        if sources.is_empty() {
+            return None;
+        }
+        self.count += 1;
+        self.add(Event::Define(self.count - 1, sources));
+        Some(self.count - 1)
+    }
+
+    fn release(&mut self, held: Option<LocalId>, span: &Span) -> Vec<Source> {
+        let Some(id) = held else { return Vec::new() };
+        self.add(Event::Use(id, span.clone()));
+        vec![Source::Held(id)]
+    }
+
+    /// Only values of some types can contain loans.
+    fn keep(&self, ty: &Ty, sources: Vec<Source>) -> Vec<Source> {
+        if copyable(self.env, ty) && !self.env.is_borrowing(ty) { Vec::new() } else { sources }
+    }
+
+    /// The function gives a value to its caller.
+    fn leave(&mut self, sources: Vec<Source>, span: &Span) {
+        let Some(func) = self.func else { return };
+        let borrows = func.result_permission.as_ref().map_or(false, |permission| {
+            matches!(permission.kind, PermissionKind::Ref | PermissionKind::Mut)
+        });
+        if !borrows && !self.env.is_borrowing(&func.result) {
+            return;
+        }
+        let allowed = func.origins.as_ref().map(|origins| {
+            let path = |place: &crate::ast::Place| Path {
+                root: func.params.iter().position(|p| p.name.as_ref() == Some(&place.root)).unwrap_or(0),
+                fields: place.fields.clone(),
+            };
+            origins.iter().map(path).collect()
+        });
+        if let Some(id) = self.hold(sources) {
+            self.add(Event::Escape(id, Leaving::Result(allowed), span.clone()));
+        }
+    }
+
+    // Reading variables
+
+    /// The variable was made by borrowing, so its loans say what its parts are borrowed from.
+    fn is_borrowed(&self, id: LocalId) -> bool {
+        self.modes[id] == Mode::Borrowed && !self.locals[id].is_param
+    }
+
+    fn is_pointer(&self, id: LocalId) -> bool {
+        self.modes[id] == Mode::Mut && !self.locals[id].is_param
+    }
+
+    /// What a value that is borrowed from a place holds.
+    fn borrow(&mut self, path: &Path, place: &Expr, is_mut: bool, span: &Span) -> Vec<Source> {
+        let root = path.root;
+        let mut sources = Vec::new();
+        let is_behind = hold_on_the_way(place).is_some() || matches!(place.ty, Ty::Held(..));
+        if is_behind || self.is_borrowed(root) || self.is_pointer(root) || self.env.is_borrowing(&place.ty) {
+            sources.push(Source::Held(root));
+        }
+        // What is behind a `ref` does not change with the variable that has the `ref`.
+        if !is_behind && !self.is_borrowed(root) {
+            sources.push(self.loan(path.clone(), is_mut, false, span));
+        }
+        sources
+    }
+
+    fn read(&mut self, path: &Path, expr: &Expr) -> Vec<Source> {
+        let span = &expr.span;
+        self.add(Event::Access(path.clone(), Access::Read, span.clone()));
+        self.add(Event::Use(path.root, span.clone()));
+        let borrows = self.env.is_borrowing(&expr.ty);
+        if self.moves.contains(&(expr as *const Expr)) {
+            self.add(Event::Access(path.clone(), Access::Move, span.clone()));
+            return if borrows { vec![Source::Held(path.root)] } else { Vec::new() };
+        }
+        let is_shared = self.modes[path.root] == Mode::Shared || hold_on_the_way(expr) == Some(Hold::Shared);
+        if copyable(self.env, &expr.ty) || is_shared {
+            return if borrows { vec![Source::Held(path.root)] } else { Vec::new() };
+        }
+        self.borrow(path, expr, false, span)
+    }
+
+    fn change_place(&mut self, place: &Expr, span: &Span) -> Vec<Source> {
+        let Some(path) = Path::of(place) else { return self.value(place) };
+        self.add(Event::Access(path.clone(), Access::Change, span.clone()));
+        self.add(Event::Use(path.root, span.clone()));
+        self.borrow(&path, place, true, span)
+    }
+
+    // Expressions
+
+    /// Adds the events of an expression, and tells what its value holds.
+    fn value(&mut self, expr: &Expr) -> Vec<Source> {
+        if let Some(path) = Path::of(expr) {
+            return self.read(&path, expr);
+        }
+        let span = &expr.span;
+        match &expr.kind {
+            ExprKind::Local(_) => unreachable!("a path"),
+            ExprKind::Literal(_)
+            | ExprKind::Const(_)
+            | ExprKind::Func(..)
+            | ExprKind::Builtin
+            | ExprKind::Error => Vec::new(),
+            ExprKind::Field(object, _) => {
+                let sources = self.value(object);
+                self.keep(&expr.ty, sources)
+            }
+            ExprKind::Access(AccessOp::Mut, place) => self.change_place(place, span),
+            ExprKind::Access(AccessOp::Ref, place) => self.reference(place),
+            ExprKind::Access(AccessOp::Give, inner) => self.value(inner),
+            ExprKind::Access(AccessOp::Share, inner) => {
+                let sources = self.value(inner);
+                if self.env.is_borrowing(&expr.ty) { sources } else { Vec::new() }
+            }
+            ExprKind::Coerce(inner) | ExprKind::Name(inner) => {
+                if let (Ty::Held(Hold::Ref, _), false) = (&expr.ty, matches!(inner.ty, Ty::Held(..))) {
+                    return self.reference(inner);
+                }
+                let sources = self.value(inner);
+                self.keep(&expr.ty, sources)
+            }
+            ExprKind::Unary(_, inner) => {
+                self.value(inner);
+                Vec::new()
+            }
+            ExprKind::Binary(left, op, right) => {
+                self.value(left);
+                let before = self.ends.clone();
+                self.value(right);
+                if let BinaryOp::And | BinaryOp::Or = op {
+                    self.ends.extend(before);
+                }
+                Vec::new()
+            }
+            ExprKind::Tuple(items) | ExprKind::Variant(_, items) => self.parts(items.iter(), span),
+            ExprKind::Record(fields) => self.parts(fields.iter().map(|(_, value)| value), span),
+            ExprKind::Call(callee, args) => self.call(callee, args, expr),
+            ExprKind::Block(items) => self.block(items, expr),
+            ExprKind::Let(id, value) => {
+                let sources = self.value(value);
+                let sources = match self.modes[*id] {
+                    Mode::Mut => sources,
+                    _ => self.keep(&self.locals[*id].ty, sources),
+                };
+                self.add(Event::Define(*id, sources));
+                if let Some(permission) = &self.locals[*id].permission {
+                    self.origins_of_variable(*id, permission, span);
+                }
+                Vec::new()
+            }
+            ExprKind::Assign(target, value) => {
+                self.assign(target, value, span);
+                Vec::new()
+            }
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    let sources = self.value(value);
+                    self.leave(sources, &value.span);
+                }
+                self.ends.clear();
+                Vec::new()
+            }
+            ExprKind::If(condition, then, otherwise) => {
+                self.value(condition);
+                let before = self.ends.clone();
+                let mut branches = Branches::new(self);
+                branches.add(self, then);
+                self.ends = before;
+                if let Some(otherwise) = otherwise {
+                    branches.add(self, otherwise);
+                }
+                branches.finish(self, expr)
+            }
+            ExprKind::While(condition, body) => {
+                let start = self.add(Event::Join);
+                self.value(condition);
+                let done = self.ends.clone();
+                self.value(body);
+                self.repeat(start);
+                self.ends = done;
+                Vec::new()
+            }
+            ExprKind::For(id, values, body) => {
+                self.value(values);
+                let start = self.add(Event::Join);
+                let done = self.ends.clone();
+                self.add(Event::Define(*id, Vec::new()));
+                self.value(body);
+                self.repeat(start);
+                self.ends = done;
+                Vec::new()
+            }
+            ExprKind::Match(value, arms) => self.match_(value, arms, expr),
+        }
+    }
+
+    fn repeat(&mut self, start: NodeId) {
+        for end in std::mem::take(&mut self.ends) {
+            self.nodes[end].next.push(start);
+        }
+    }
+
+    /// `x.ref`, or an `x` where a `ref T` is expected.
+    fn reference(&mut self, place: &Expr) -> Vec<Source> {
+        let Some(path) = Path::of(place) else { return self.value(place) };
+        self.add(Event::Access(path.clone(), Access::Read, place.span.clone()));
+        self.add(Event::Use(path.root, place.span.clone()));
+        self.borrow(&path, place, false, &place.span)
+    }
+
+    fn parts<'e>(&mut self, parts: impl Iterator<Item = &'e Expr>, span: &Span) -> Vec<Source> {
+        let mut held = Vec::new();
+        for part in parts {
+            let sources = self.value(part);
+            held.push(self.hold(sources));
+        }
+        held.into_iter().flat_map(|held| self.release(held, span)).collect()
+    }
+
+    fn call(&mut self, callee: &Callee, args: &[(usize, Expr)], expr: &Expr) -> Vec<Source> {
+        let env = self.env;
+        let span = &expr.span;
+        let (params, permission, origins): (&[ParamDef], _, Option<Vec<usize>>) = match callee {
+            Callee::Func(id, _) => {
+                let func = env.func(*id);
+                let position = |place: &crate::ast::Place| {
+                    func.params.iter().position(|param| param.name.as_ref() == Some(&place.root))
+                };
+                let origins = func.origins.as_ref();
+                let origins = origins.map(|origins| origins.iter().filter_map(position).collect());
+                (&func.params, &func.result_permission, origins)
+            }
+            Callee::TraitMember { trait_, member, .. } => {
+                let member = &env.trait_(*trait_).members[*member];
+                (&member.params, &member.result_permission, None)
+            }
+            Callee::Value(function) => {
+                self.value(function);
+                (&[], &None, None)
+            }
+        };
+        let is_mut = |index: usize| {
+            let permission = params.get(index).and_then(|param| param.permission.as_ref());
+            permission.map_or(false, |permission| permission.kind == PermissionKind::Mut)
+        };
+        // Arguments that are changed are only looked up when the call starts.
+        let (changed, read): (Vec<_>, Vec<_>) = args.iter().partition(|(index, _)| is_mut(*index));
+        let mut held: Vec<(usize, Option<LocalId>)> = Vec::new();
+        for (index, arg) in read.into_iter().chain(changed.iter().copied()) {
+            let sources = self.value(arg);
+            held.push((*index, self.hold(sources)));
+        }
+        for (_, held) in &held {
+            self.release(*held, span);
+        }
+        // The function can put anything that it gets into something that it changes.
+        for (index, arg) in changed {
+            if !env.is_borrowing(&arg.ty) {
+                continue;
+            }
+            let others = held.iter().filter(|(other, _)| other != index);
+            let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::Held)).collect();
+            if let (ExprKind::Access(_, place), false) = (&arg.kind, others.is_empty()) {
+                if let Some(path) = Path::of(place) {
+                    self.extend(path.root, others, span);
+                }
+            }
+        }
+        let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
+        let from: Vec<_> = held
+            .iter()
+            .filter(|(index, _)| origins.as_ref().map_or(true, |origins| origins.contains(index)))
+            .filter_map(|(_, held)| held.map(Source::Held))
+            .collect();
+        match gives_borrowed {
+            Some(PermissionKind::Mut) => from,
+            Some(PermissionKind::Ref) => self.keep(&expr.ty, from),
+            _ if env.is_borrowing(&expr.ty) => from,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Something with loans is stored in a variable, or in what it points at.
+    fn extend(&mut self, root: LocalId, sources: Vec<Source>, span: &Span) {
+        let belongs_to_caller = self.locals[root].is_param && self.modes[root] == Mode::Mut;
+        self.add(Event::Extend(root, sources.clone()));
+        if belongs_to_caller || self.is_pointer(root) {
+            if let Some(id) = self.hold(sources) {
+                // For another pointer, the solver finds out where it points.
+                if belongs_to_caller {
+                    self.add(Event::Escape(id, Leaving::Store, span.clone()));
+                }
+            }
+        }
+    }
+
+    fn assign(&mut self, target: &Expr, value: &Expr, span: &Span) {
+        let sources = self.value(value);
+        let path = Path::of(target).expect("only variables and their fields are assigned to");
+        let sources = self.keep(&target.ty, sources);
+        self.add(Event::Access(path.clone(), Access::Change, target.span.clone()));
+        if path.fields.is_empty() && self.modes[path.root] != Mode::Mut {
+            self.add(Event::Define(path.root, sources));
+            return;
+        }
+        self.add(Event::Use(path.root, target.span.clone()));
+        if !sources.is_empty() {
+            self.extend(path.root, sources, span);
+        }
+    }
+
+    /// `let x: ref[a] T` promises where `x` is borrowed from.
+    fn origins_of_variable(&mut self, id: LocalId, permission: &crate::ast::Permission, span: &Span) {
+        if permission.origins.is_empty() {
+            return;
+        }
+        // Later variables with the same name are not meant, so look at the ones before.
+        let find = |name: &str| (0..id).rev().find(|other| self.locals[*other].name == name);
+        let paths: Vec<Path> = permission
+            .origins
+            .iter()
+            .filter_map(|(place, _)| Some(Path { root: find(&place.root)?, fields: place.fields.clone() }))
+            .collect();
+        self.add(Event::Escape(id, Leaving::Variable(paths), span.clone()));
+    }
+
+    fn block(&mut self, items: &[Expr], expr: &Expr) -> Vec<Source> {
+        let mut sources = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let found = self.value(item);
+            if index + 1 == items.len() && !expr.ty.is_unit() && expr.ty != Ty::Never {
+                sources = found;
+            }
+        }
+        let held = self.hold(sources);
+        for item in items {
+            if let ExprKind::Let(id, _) = item.kind {
+                self.end(id, &expr.span);
+            }
+        }
+        self.release(held, &expr.span)
+    }
+
+    /// A variable goes out of scope. What a pointer points at does not end with it.
+    fn end(&mut self, id: LocalId, span: &Span) {
+        if self.is_pointer(id) {
+            return;
+        }
+        self.add(Event::Access(Path { root: id, fields: Vec::new() }, Access::End, span.clone()));
+    }
+
+    fn match_(&mut self, value: &Expr, arms: &[(Pattern, Expr)], expr: &Expr) -> Vec<Source> {
+        let place = unconverted(value);
+        let path = Path::of(place);
+        let sources = match &path {
+            Some(path) => {
+                self.add(Event::Access(path.clone(), Access::Read, place.span.clone()));
+                self.add(Event::Use(path.root, place.span.clone()));
+                Vec::new()
+            }
+            None => self.value(value),
+        };
+        let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
+        // The loans of a new value stay with the variables of the pattern.
+        let held = self.hold(sources);
+        let before = self.ends.clone();
+        let mut branches = Branches::new(self);
+        for (pattern, body) in arms {
+            self.ends = before.clone();
+            let mut variables = Vec::new();
+            bound(pattern, &mut variables);
+            let taken = path.is_some() && takes(pattern, body, self.moves);
+            if let (Some(path), true) = (&path, taken) {
+                self.add(Event::Access(path.clone(), Access::Move, place.span.clone()));
+            }
+            for id in &variables {
+                let ty = &self.locals[*id].ty;
+                let borrows = self.env.is_borrowing(ty);
+                let sources = match (&path, held) {
+                    (_, Some(held)) if is_mut || self.modes[*id] == Mode::Mut => vec![Source::Held(held)],
+                    (None, Some(held)) => self.keep(ty, vec![Source::Held(held)]),
+                    (None, None) => Vec::new(),
+                    (Some(path), _) if !taken && self.modes[*id] == Mode::Borrowed => {
+                        self.borrow(path, place, false, &place.span)
+                    }
+                    (Some(path), _) if borrows => vec![Source::Held(path.root)],
+                    (Some(_), _) => Vec::new(),
+                };
+                self.add(Event::Define(*id, sources));
+            }
+            branches.add_ending(self, body, &variables);
+        }
+        branches.finish(self, expr)
+    }
+}
+
+/// Collects what the branches of an `if` or `match` give.
+struct Branches {
+    result: LocalId,
+    ends: Vec<NodeId>,
+    any: bool,
+}
+
+impl Branches {
+    fn new(builder: &mut Builder) -> Self {
+        builder.count += 1;
+        Branches { result: builder.count - 1, ends: Vec::new(), any: false }
+    }
+
+    fn add(&mut self, builder: &mut Builder, body: &Expr) {
+        self.add_ending(builder, body, &[]);
+    }
+
+    /// `variables` go out of scope with the branch.
+    fn add_ending(&mut self, builder: &mut Builder, body: &Expr, variables: &[LocalId]) {
+        let sources = builder.value(body);
+        self.any |= !sources.is_empty();
+        builder.add_if_reached(Event::Define(self.result, sources));
+        for id in variables {
+            if !builder.ends.is_empty() {
+                builder.end(*id, &body.span);
+            }
+        }
+        self.ends.append(&mut builder.ends);
+    }
+
+    fn finish(mut self, builder: &mut Builder, expr: &Expr) -> Vec<Source> {
+        // Without `else`, control can also come from before.
+        builder.ends.append(&mut self.ends);
+        let keeps = self.any && !expr.ty.is_unit();
+        builder.release(Some(self.result).filter(|_| keeps && !builder.ends.is_empty()), &expr.span)
+    }
+}
+
+impl<'a> Builder<'a> {
+    fn add_if_reached(&mut self, event: Event) {
+        if !self.ends.is_empty() {
+            self.add(event);
+        }
+    }
+}
+
+pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
+    match pattern {
+        Pattern::Any => {}
+        Pattern::Bind(id) => found.push(*id),
+        Pattern::Variant { values, .. } => values.iter().for_each(|value| bound(value, found)),
+    }
+}
+
+/// Whether an arm moves or changes a variable of its pattern, which takes it out of the whole.
+pub fn takes(pattern: &Pattern, body: &Expr, moves: &HashSet<*const Expr>) -> bool {
+    fn moved(pattern: &Pattern, expr: &Expr, moves: &HashSet<*const Expr>) -> bool {
+        let is_part = || Path::of(expr).map_or(false, |path| binds(pattern, path.root));
+        if moves.contains(&(expr as *const Expr)) && is_part() {
+            return true;
+        }
+        let mut found = false;
+        expr.children(&mut |child| found |= moved(pattern, child, moves));
+        found
+    }
+    changed_part(pattern, body).is_some() || moved(pattern, body, moves)
+}
+
+struct Solver<'a> {
+    locals: &'a [Local],
+    nodes: Vec<Node>,
+    loans: Vec<Loan>,
+}
+
+impl<'a> Solver<'a> {
+    fn solve(self) -> Vec<Diagnostic> {
+        let held = self.forward();
+        let live = self.backward();
+        let mut errors: Vec<Diagnostic> = Vec::new();
+        for (id, node) in self.nodes.iter().enumerate() {
+            let Some(held) = &held[id] else { continue };
+            let error = match &node.event {
+                Event::Access(path, access, span) => {
+                    self.conflict(held, &live[id], path, *access).map(|(loan, holder)| {
+                        self.explain(id, path, *access, span, loan, holder)
+                    })
+                }
+                Event::Escape(holder, leaving, span) => {
+                    let loans = held.get(holder).into_iter().flatten().map(|loan| &self.loans[*loan]);
+                    let outside = loans.clone().find(|loan| !self.may_leave(loan, leaving));
+                    outside.map(|loan| self.explain_leaving(loan, leaving, span))
+                }
+                _ => None,
+            };
+            errors.extend(error.filter(|error| {
+                !errors.iter().any(|other| other.message == error.message && other.span == error.span)
+            }));
+        }
+        errors
+    }
+
+    /// The loans that variables hold when each event starts. `None` if it never does.
+    fn forward(&self) -> Vec<Option<Held>> {
+        let mut before: Vec<Option<Held>> = vec![None; self.nodes.len()];
+        before[0] = Some(Rc::default());
+        let mut work = vec![0];
+        while let Some(id) = work.pop() {
+            let state = before[id].clone().expect("only events that are reached are in the list");
+            let after = self.apply(&self.nodes[id].event, state);
+            for next in &self.nodes[id].next {
+                let changed = match &mut before[*next] {
+                    None => {
+                        before[*next] = Some(after.clone());
+                        true
+                    }
+                    Some(known) if Rc::ptr_eq(known, &after) => false,
+                    Some(known) => {
+                        let is_new = |(id, loans): (&LocalId, &BTreeSet<LoanId>)| {
+                            known.get(id).map_or(!loans.is_empty(), |known| !loans.is_subset(known))
+                        };
+                        let grows = after.iter().any(is_new);
+                        if grows {
+                            let known = Rc::make_mut(known);
+                            for (id, loans) in after.iter() {
+                                known.entry(*id).or_default().extend(loans);
+                            }
+                        }
+                        grows
+                    }
+                };
+                if changed {
+                    work.push(*next);
+                }
+            }
+        }
+        before
+    }
+
+    fn apply(&self, event: &Event, mut state: Held) -> Held {
+        let resolve = |state: &Held, sources: &[Source]| {
+            let mut loans = BTreeSet::new();
+            for source in sources {
+                match source {
+                    Source::New(loan) => {
+                        loans.insert(*loan);
+                    }
+                    Source::Held(id) => loans.extend(state.get(id).into_iter().flatten()),
+                }
+            }
+            loans
+        };
+        match event {
+            Event::Define(id, sources) => {
+                let loans = resolve(&state, sources);
+                if loans.is_empty() && !state.contains_key(id) {
+                    return state;
+                }
+                Rc::make_mut(&mut state).insert(*id, loans);
+            }
+            Event::Extend(id, sources) => {
+                let loans = resolve(&state, sources);
+                // A pointer passes it on to what it points at.
+                let mut targets = vec![*id];
+                let mut index = 0;
+                while let Some(target) = targets.get(index).copied() {
+                    index += 1;
+                    for loan in state.get(&target).into_iter().flatten().map(|loan| &self.loans[*loan]) {
+                        if loan.is_mut && !targets.contains(&loan.path.root) {
+                            targets.push(loan.path.root);
+                        }
+                    }
+                }
+                let state = Rc::make_mut(&mut state);
+                for target in targets {
+                    state.entry(target).or_default().extend(&loans);
+                }
+            }
+            _ => {}
+        }
+        state
+    }
+
+    /// The variables that may be used after each event.
+    fn backward(&self) -> Vec<Rc<BTreeSet<LocalId>>> {
+        let mut previous: Vec<Vec<NodeId>> = vec![Vec::new(); self.nodes.len()];
+        for (id, node) in self.nodes.iter().enumerate() {
+            for next in &node.next {
+                previous[*next].push(id);
+            }
+        }
+        let mut after: Vec<Rc<BTreeSet<LocalId>>> = vec![Rc::default(); self.nodes.len()];
+        let mut work: Vec<NodeId> = (0..self.nodes.len()).collect();
+        while let Some(id) = work.pop() {
+            let mut live = after[id].clone();
+            match &self.nodes[id].event {
+                Event::Use(local, _) | Event::Escape(local, ..) if !live.contains(local) => {
+                    Rc::make_mut(&mut live).insert(*local);
+                }
+                Event::Define(local, _) if live.contains(local) => {
+                    Rc::make_mut(&mut live).remove(local);
+                }
+                _ => {}
+            }
+            for before in &previous[id] {
+                if !live.is_subset(&after[*before]) {
+                    if after[*before].is_empty() {
+                        after[*before] = live.clone();
+                    } else {
+                        Rc::make_mut(&mut after[*before]).extend(live.iter());
+                    }
+                    work.push(*before);
+                }
+            }
+        }
+        after
+    }
+
+    fn conflict(
+        &self,
+        held: &Held,
+        live: &BTreeSet<LocalId>,
+        path: &Path,
+        access: Access,
+    ) -> Option<(&Loan, LocalId)> {
+        for (holder, loans) in held.iter().filter(|(holder, _)| live.contains(holder)) {
+            for loan in loans.iter().map(|loan| &self.loans[*loan]) {
+                let matters = loan.is_mut || access != Access::Read;
+                if matters && !loan.is_outside && loan.path.overlaps(path) {
+                    return Some((loan, *holder));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether what was borrowed is still there after the function.
+    fn may_leave(&self, loan: &Loan, leaving: &Leaving) -> bool {
+        let root = loan.path.root;
+        // What a pointer points at is not a part of it. The loans that made it count instead.
+        if self.locals.get(root).map_or(false, |local| !local.is_param && local.holding == Holding::Pointer) {
+            return true;
+        }
+        let belongs_to_caller = self.locals.get(root).map_or(false, |local| local.is_param)
+            && (loan.is_outside || self.locals[root].holding != Holding::Own);
+        match leaving {
+            Leaving::Store | Leaving::Result(None) => belongs_to_caller,
+            Leaving::Result(Some(allowed)) => {
+                belongs_to_caller && allowed.iter().any(|origin| origin.contains(&loan.path))
+            }
+            Leaving::Variable(allowed) => allowed.iter().any(|origin| origin.contains(&loan.path)),
+        }
+    }
+
+    fn show(&self, path: &Path) -> String {
+        let name = self.locals.get(path.root).map_or("this", |local| &local.name);
+        std::iter::once(name).chain(path.fields.iter().map(String::as_str)).collect::<Vec<_>>().join(".")
+    }
+
+    fn explain(
+        &self,
+        node: NodeId,
+        path: &Path,
+        access: Access,
+        span: &Span,
+        loan: &Loan,
+        holder: LocalId,
+    ) -> Diagnostic {
+        let path = self.show(path);
+        let message = match (access, loan.is_mut) {
+            (Access::End, _) => format!("`{}` ends here, but what was borrowed from it is still used", path),
+            (Access::Read, _) => format!("`{}` cannot be used while something else can change it", path),
+            (Access::Change, _) => format!("`{}` cannot be changed while it is borrowed", path),
+            (Access::Move, _) => format!("`{}` cannot be moved while it is borrowed", path),
+        };
+        let mut error = Diagnostic::new(message, span.clone()).with_note("borrowed here", loan.span.clone());
+        if let Some(later) = self.next_use(node, holder) {
+            error = error.with_note("and used later here", later);
+        }
+        error
+    }
+
+    fn next_use(&self, node: NodeId, holder: LocalId) -> Option<Span> {
+        let mut seen = HashSet::new();
+        let mut queue: std::collections::VecDeque<NodeId> = self.nodes[node].next.iter().copied().collect();
+        while let Some(id) = queue.pop_front() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match &self.nodes[id].event {
+                Event::Use(local, span) if *local == holder => return Some(span.clone()),
+                Event::Define(local, _) if *local == holder => {}
+                _ => queue.extend(&self.nodes[id].next),
+            }
+        }
+        None
+    }
+
+    fn other_origin(&self, path: &str, allowed: &[Path]) -> String {
+        let allowed: Vec<_> = allowed.iter().map(|path| self.show(path)).collect();
+        format!("this borrows from `{}`, but its type only names `{}`", path, allowed.join("` and `"))
+    }
+
+    fn explain_leaving(&self, loan: &Loan, leaving: &Leaving, span: &Span) -> Diagnostic {
+        let path = self.show(&loan.path);
+        let belongs_to_caller = self.may_leave(loan, &Leaving::Store);
+        let message = match leaving {
+            Leaving::Variable(allowed) => self.other_origin(&path, allowed),
+            Leaving::Result(Some(allowed)) if belongs_to_caller => self.other_origin(&path, allowed),
+            Leaving::Result(_) => format!("this borrows from `{}`, which ends with the function", path),
+            Leaving::Store => format!("this borrows from `{}`, which ends before what it is stored in", path),
+        };
+        Diagnostic::new(message, span.clone()).with_note("borrowed here", loan.span.clone())
+    }
+}

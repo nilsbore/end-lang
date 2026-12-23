@@ -38,6 +38,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
+   - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
    - `verify.rs` re-checks every typed tree in debug builds
    - `prelude.alg` declares what every module can use: `print`, `range`, `sqrt`, `ToString`, `pass`
 
@@ -263,12 +264,19 @@ Rules that are easy to miss:
 - In a pattern, a name that starts with a capital letter must be a variant
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
   `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves
+- While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
+  Different fields do not conflict. `let q = p.share` is independent
+- `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
+- A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
+  can borrow from every parameter
+- `match x.mut` binds variables that change parts of `x`
 - That only matters for types that contain themselves, such as lists and trees, and for type parameters. All
   other types are copyable, also with strings in them
 - Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
   and in trait implementations. `x: ref T` borrows
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
-  Only `mut` and `given` parameters, and those whose type is a type parameter, can be changed
+  Only `mut` and `given` parameters, and those whose type is a type parameter, can be changed.
+  `x: mut {name: String}` accepts every type with that field
 - A trait is not a type: write `x: T` with `for T: Show`
 
 ### How Compiled Programs Work
@@ -277,6 +285,7 @@ Rules that are easy to miss:
   parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
 - Strings, and types that contain themselves, are on the heap behind a count of their owners. Constants have a
   count of zero, which never changes
+- Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box with other owners, a program copies it. So changes are only visible through the
   variable that was changed
 - Variables release what they hold after their last use, not at the end of their block
@@ -302,14 +311,10 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 ## Status
 
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
-M3 (first binaries) and M4 (ownership and the heap) are done. M5, borrowing, starts with a decision.
+M3 (first binaries), M4 (ownership and the heap) and M5 (borrowing) are done. M6, a library, is next.
 
-**Borrows are not checked.** After `let q = p`, changing `p` is accepted and `q` keeps the old value. This is
-safe, because `q` has its own count, but Dada would reject it. See M5.
-
-**Not supported yet**, and reported as errors: `mut` variables and results,
-`for` over anything but `range(...)`, sizes as type parameters
-(`tensor[T, M, N]`), traits with several type parameters, permissions on fields and inside other types,
+**Not supported yet**, and reported as errors: `for` over anything but `range(...)`, sizes as type parameters
+(`tensor[T, M, N]`), traits with several type parameters, `mut` inside other types,
 `==` on structs and enums.
 
 ## Contributor Guidelines
@@ -317,5 +322,7 @@ safe, because `q` has its own count, but Dada would reject it. See M5.
 - **Tuple syntax**: `(T, U)` for types, `[a, b]` for values. `(a, b)` as a value is a syntax error
 - **Nothing may depend on a function body** other than the checking of that body. That is what allows
   modules to be compiled in parallel
+- **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
+  to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo test` before committing. It covers the examples, single files and module collections

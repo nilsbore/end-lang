@@ -7,12 +7,13 @@
 //!
 //! This walks the typed tree in the order it runs, and tracks what was moved.
 
+use super::borrows::{bound, takes};
 use super::infer::Infer;
 use super::typed::*;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Permission, PermissionKind};
 use crate::diagnostics::{Diagnostic, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How a parameter gets its value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub fn passing(func: &FuncDef, param: &ParamDef) -> Passing {
 /// themselves, and their type is known.
 pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
-        Ty::Prim(_) | Ty::Func(..) | Ty::Never | Ty::Error => true,
+        Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) => false,
         Ty::Tuple(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,
@@ -79,20 +80,33 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     }
 }
 
+/// What was found out about a body, for the check of its borrows.
+pub struct Ownership {
+    pub errors: Vec<Diagnostic>,
+    pub modes: Vec<Mode>,
+    /// The variables and fields that are moved where they are used.
+    pub moves: HashSet<*const Expr>,
+}
+
 /// `func` is `None` for a constant.
-pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body) -> Vec<Diagnostic> {
+pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body) -> Ownership {
     let mut checker = Checker {
         env,
         locals: &body.locals,
         modes: vec![Mode::Owned; body.locals.len()],
         aliases: HashMap::new(),
         state: State::default(),
-        gives_borrowed: false,
+        gives: Need::Result,
         copyable: HashMap::new(),
+        moves: HashSet::new(),
         errors: Vec::new(),
     };
     if let Some(func) = func {
-        checker.gives_borrowed = written(&func.result_permission) == Some(PermissionKind::Ref);
+        checker.gives = match written(&func.result_permission) {
+            Some(PermissionKind::Ref) => Need::Read,
+            Some(PermissionKind::Mut) => Need::Change,
+            _ => Need::Result,
+        };
         for (id, param) in func.params.iter().enumerate() {
             checker.modes[id] = match passing(func, param) {
                 Passing::Mut => Mode::Mut,
@@ -105,19 +119,19 @@ pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body) -> Vec<Diagnostic> 
         }
     }
     checker.result(&body.value);
-    checker.errors
+    Ownership { errors: checker.errors, modes: checker.modes, moves: checker.moves }
 }
 
 /// What a function may do with a variable.
 #[derive(Copy, Clone, Debug, PartialEq)]
-enum Mode {
+pub enum Mode {
     /// Anything.
     Owned,
     /// Read it, and make more owners.
     Shared,
     /// Read it.
     Borrowed,
-    /// Read and change it. It belongs to the caller.
+    /// Read and change it. It belongs to the caller, or to another variable.
     Mut,
 }
 
@@ -128,17 +142,19 @@ enum Need {
     Own,
     /// Like `Own`, but variables are moved without `.give`, because the function ends here.
     Result,
+    /// A variable that can be changed through the result, written `x.mut`.
+    Change,
 }
 
 /// A variable, or a field reached through it.
 #[derive(Clone, Debug, PartialEq)]
-struct Path {
-    root: LocalId,
-    fields: Vec<String>,
+pub struct Path {
+    pub root: LocalId,
+    pub fields: Vec<String>,
 }
 
 impl Path {
-    fn of(expr: &Expr) -> Option<Path> {
+    pub fn of(expr: &Expr) -> Option<Path> {
         match &expr.kind {
             ExprKind::Local(id) => Some(Path { root: *id, fields: Vec::new() }),
             ExprKind::Field(object, name) => {
@@ -151,11 +167,11 @@ impl Path {
     }
 
     /// Whether one is part of the other.
-    fn overlaps(&self, other: &Path) -> bool {
+    pub fn overlaps(&self, other: &Path) -> bool {
         self.root == other.root && self.fields.iter().zip(&other.fields).all(|(a, b)| a == b)
     }
 
-    fn contains(&self, other: &Path) -> bool {
+    pub fn contains(&self, other: &Path) -> bool {
         self.overlaps(other) && self.fields.len() <= other.fields.len()
     }
 }
@@ -201,9 +217,10 @@ struct Checker<'a> {
     /// What the variables of a pattern are part of.
     aliases: HashMap<LocalId, Path>,
     state: State,
-    /// The function returns a `ref`.
-    gives_borrowed: bool,
+    /// What a function needs from the value that it returns.
+    gives: Need,
     copyable: HashMap<Ty, bool>,
+    moves: HashSet<*const Expr>,
     errors: Vec<Diagnostic>,
 }
 
@@ -238,10 +255,8 @@ impl<'a> Checker<'a> {
 
     /// The value that a function returns.
     fn result(&mut self, expr: &Expr) {
-        if self.gives_borrowed {
-            self.expr(expr, Need::Read);
-        } else {
-            let mode = self.expr(expr, Need::Result);
+        let mode = self.expr(expr, self.gives);
+        if self.gives == Need::Result {
             self.must_own(expr, mode);
         }
     }
@@ -255,8 +270,13 @@ impl<'a> Checker<'a> {
 
     /// Check an expression. The answer says what may be done with the value.
     fn expr(&mut self, expr: &Expr, need: Need) -> Mode {
+        if let (Need::Change, false) = (need, can_be_mut(expr)) {
+            let message = "the result can be changed by the caller, so it must be a variable with `.mut`";
+            self.fail(message, &expr.span);
+            return Mode::Mut;
+        }
         if let Some(path) = Path::of(expr) {
-            return self.path(&path, &expr.ty, need, &expr.span);
+            return self.path(&path, expr, need);
         }
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
@@ -283,6 +303,22 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Name(inner) => self.expr(inner, need),
             ExprKind::Coerce(inner) => {
+                // A `ref T` or `shared T` is used as a `T`, or the other way around.
+                match (&inner.ty, &expr.ty) {
+                    (_, Ty::Held(Hold::Ref, _)) => {
+                        self.expr(inner, Need::Read);
+                        return Mode::Owned;
+                    }
+                    (Ty::Held(from, _), _) if !self.copyable(expr.ty.unheld()) => {
+                        self.expr(inner, Need::Read);
+                        return if *from == Hold::Ref { Mode::Borrowed } else { Mode::Shared };
+                    }
+                    (_, Ty::Held(Hold::Shared, _)) => {
+                        self.own(inner);
+                        return Mode::Owned;
+                    }
+                    _ => {}
+                }
                 // Keeping only parts that can be copied leaves the original alone.
                 if self.copyable(&expr.ty) {
                     self.expr(inner, Need::Read);
@@ -292,7 +328,7 @@ impl<'a> Checker<'a> {
             }
             // A part of a new value.
             ExprKind::Field(object, _) => self.expr(object, Need::Read),
-            ExprKind::Access(op, inner) => self.access(*op, inner, &expr.span),
+            ExprKind::Access(op, inner) => self.access(*op, inner, need, &expr.span),
             ExprKind::Unary(_, inner) => {
                 self.expr(inner, Need::Read);
                 Mode::Owned
@@ -306,7 +342,13 @@ impl<'a> Checker<'a> {
                 }
                 Mode::Owned
             }
-            ExprKind::Call(callee, args) => self.call(callee, args),
+            ExprKind::Call(callee, args) => {
+                let mode = self.call(callee, args);
+                if need == Need::Change && mode != Mode::Mut {
+                    self.fail("the result of this call cannot be changed through", &expr.span);
+                }
+                mode
+            }
             ExprKind::Block(items) => self.block(items, &expr.ty, need),
             ExprKind::Let(id, value) => {
                 self.let_(*id, value);
@@ -392,6 +434,14 @@ impl<'a> Checker<'a> {
 
     fn let_(&mut self, id: LocalId, value: &Expr) {
         let written = written(&self.locals[id].permission);
+        let is_changeable = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _) | ExprKind::Call(..));
+        if written == Some(PermissionKind::Mut) && !is_changeable {
+            self.fail("this variable is `mut`, so its value must be written as `x.mut`", &value.span);
+        }
+        if let ExprKind::Access(AccessOp::Mut, _) = value.kind {
+            self.expr(value, Need::Change);
+            return self.declare(id, Mode::Mut);
+        }
         let need = match written {
             Some(PermissionKind::Given | PermissionKind::Shared) => Need::Own,
             _ => Need::Read,
@@ -401,9 +451,12 @@ impl<'a> Checker<'a> {
         let mode = match written {
             Some(PermissionKind::Given) => Mode::Owned,
             Some(PermissionKind::Shared) => Mode::Shared,
-            Some(_) => Mode::Borrowed,
-            None if self.copyable(ty) => Mode::Owned,
-            None => mode,
+            Some(PermissionKind::Ref) if !self.copyable(ty) => Mode::Borrowed,
+            Some(PermissionKind::Mut) => Mode::Mut,
+            // Pointing at what a call gives `mut` access to.
+            None if mode == Mode::Mut && matches!(value.kind, ExprKind::Call(..)) => Mode::Mut,
+            _ if self.copyable(ty) => Mode::Owned,
+            _ => mode,
         };
         self.declare(id, mode);
     }
@@ -425,24 +478,35 @@ impl<'a> Checker<'a> {
         mode
     }
 
-    fn access(&mut self, op: AccessOp, inner: &Expr, span: &Span) -> Mode {
+    fn access(&mut self, op: AccessOp, inner: &Expr, need: Need, span: &Span) -> Mode {
         let path = Path::of(inner);
         match op {
             AccessOp::Mut => {
-                self.fail("`.mut` is only supported on an argument for a `mut` parameter for now", span);
-                Mode::Owned
+                if need != Need::Change {
+                    let message = "`.mut` is for arguments, results and variables that change something, \
+                                   not for values";
+                    self.fail(message, span);
+                }
+                if let Some(path) = &path {
+                    self.read(path, span);
+                }
+                self.changeable(inner);
+                Mode::Mut
             }
             AccessOp::Share => {
                 self.expr(inner, Need::Read);
                 Mode::Shared
             }
+            AccessOp::Ref => {
+                self.expr(inner, Need::Read);
+                Mode::Owned
+            }
             AccessOp::Give => match path {
                 None => self.expr(inner, Need::Own),
                 Some(path) => {
                     self.read(&path, span);
-                    let mode = self.modes[path.root];
-                    match mode {
-                        Mode::Owned => self.give(&path, span),
+                    match self.mode_of(&path, inner) {
+                        Mode::Owned => self.give(&path, inner, span),
                         Mode::Shared => {}
                         Mode::Borrowed | Mode::Mut if self.copyable(&inner.ty) => {}
                         Mode::Borrowed | Mode::Mut => self.not_owned(&path, span),
@@ -453,17 +517,26 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What may be done with a variable, or with a part of it that can be behind a `ref`.
+    fn mode_of(&self, path: &Path, expr: &Expr) -> Mode {
+        match hold_on_the_way(expr) {
+            Some(Hold::Ref) => Mode::Borrowed,
+            Some(Hold::Shared) => Mode::Shared,
+            None => self.modes[path.root],
+        }
+    }
+
     fn not_owned(&mut self, path: &Path, span: &Span) {
         let name = &self.locals[path.root].name;
         let message = match self.modes[path.root] {
-            Mode::Mut => format!(
+            Mode::Mut if self.is_param(path.root) => format!(
                 "`{}` belongs to the caller, so it cannot be moved. Use `{0}.share` for another owner",
                 self.show(path)
             ),
             _ => format!(
                 "`{}` is only borrowed here, so it cannot be moved. Use `{0}.share` for another owner{}",
                 self.show(path),
-                match self.is_param(path.root) {
+                match self.is_param(path.root) && path.fields.is_empty() {
                     true => format!(", or take `{}: given ...`", name),
                     false => String::new(),
                 }
@@ -477,9 +550,10 @@ impl<'a> Checker<'a> {
         self.locals[id].is_param
     }
 
-    fn path(&mut self, path: &Path, ty: &Ty, need: Need, span: &Span) -> Mode {
+    fn path(&mut self, path: &Path, expr: &Expr, need: Need) -> Mode {
+        let (ty, span) = (&expr.ty, &expr.span);
         self.read(path, span);
-        let mode = self.modes[path.root];
+        let mode = self.mode_of(path, expr);
         match (need, mode) {
             (_, Mode::Shared) => return Mode::Shared,
             // The variable keeps the value.
@@ -490,11 +564,13 @@ impl<'a> Checker<'a> {
             return Mode::Owned;
         }
         match (need, mode) {
-            (Need::Result, Mode::Owned) => self.give(path, span),
+            (Need::Result, Mode::Owned) => self.give(path, expr, span),
             (_, Mode::Owned) => {
                 let message = format!(
-                    "`{}` gets a new owner here. Write `{0}.give` to move it, or `{0}.share` to keep it too",
-                    self.show(path)
+                    "`{}` gets a new owner here. Write `{0}.give` to move it, or `{0}.share` to keep it too{}",
+                    self.show(path),
+                    // Something that can be a `ref T`.
+                    if need == Need::Own { ", or `.ref` to only borrow it" } else { "" }
                 );
                 self.fail(message, span);
             }
@@ -520,7 +596,8 @@ impl<'a> Checker<'a> {
         self.error(error);
     }
 
-    fn give(&mut self, path: &Path, span: &Span) {
+    fn give(&mut self, path: &Path, expr: &Expr, span: &Span) {
+        self.moves.insert(expr);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
         let mut path = path.clone();
@@ -585,6 +662,7 @@ impl<'a> Checker<'a> {
         match written(result) {
             Some(PermissionKind::Shared) => Mode::Shared,
             Some(PermissionKind::Ref) => Mode::Borrowed,
+            Some(PermissionKind::Mut) => Mode::Mut,
             _ => Mode::Owned,
         }
     }
@@ -604,6 +682,13 @@ impl<'a> Checker<'a> {
                     self.env.show(&inner.ty)
                 );
                 self.fail(message, &arg.span);
+                None
+            }
+            // Passing on what another call gives access to.
+            ExprKind::Call(..) => {
+                if self.expr(arg, Need::Read) != Mode::Mut {
+                    self.fail("only a variable or its fields can be changed", &arg.span);
+                }
                 None
             }
             _ => {
@@ -654,6 +739,10 @@ impl<'a> Checker<'a> {
             self.fail("only a variable or its fields can be changed", &place.span);
             return false;
         };
+        if let (Some(_), ExprKind::Field(..)) = (hold_on_the_way(place), &place.kind) {
+            self.fail("this is behind a `ref` or `shared`, so it cannot be changed", &place.span);
+            return false;
+        }
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
@@ -668,12 +757,17 @@ impl<'a> Checker<'a> {
     }
 
     fn match_(&mut self, value: &Expr, arms: &[(Pattern, Expr)], ty: &Ty, need: Need) -> Mode {
-        let source = value_path(value);
-        let read = self.expr(value, Need::Read);
-        let mode = match source.as_ref().map_or(read, |path| self.modes[path.root]) {
-            Mode::Mut => Mode::Borrowed,
+        // With `match x.mut`, the variables of the pattern can change parts of `x`.
+        let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
+        let mut source = value_path(value);
+        let read = self.expr(value, if is_mut { Need::Change } else { Need::Read });
+        let mode = match source.as_ref().map_or(read, |path| self.mode_of(path, unconverted(value))) {
+            Mode::Mut if source.is_some() => Mode::Borrowed,
             mode => mode,
         };
+        if hold_on_the_way(unconverted(value)).is_some() {
+            source = None;
+        }
         let need = if ty.is_unit() { Need::Read } else { need };
         let before = self.state.clone();
         let mut after = State { moved: Vec::new(), unreachable: true };
@@ -681,11 +775,30 @@ impl<'a> Checker<'a> {
         for (pattern, body) in arms {
             self.state = before.clone();
             self.bind(pattern, mode, &source);
+            // Changing a part that is not `mut` takes it out of the whole, which would keep the
+            // old one.
+            if let (Some(source), Mode::Owned) = (&source, mode) {
+                if let Some(span) = changed_part(pattern, body) {
+                    if self.aliases.values().any(|alias| alias == source) {
+                        self.moved(source, &span, true);
+                    }
+                }
+            }
             // Parts of a new value end with the arm, so they can be moved out like results.
             let is_new = value_path(body).map_or(false, |path| {
                 source.is_none() && mode == Mode::Owned && binds(pattern, path.root)
             });
             let arm = self.expr(body, if is_new { Need::Result } else { need });
+            // Variables that are only read stay part of the whole.
+            if source.is_some() && mode == Mode::Owned && !takes(pattern, body, &self.moves) {
+                let mut variables = Vec::new();
+                bound(pattern, &mut variables);
+                for id in variables {
+                    if !self.copyable(&self.locals[id].ty) {
+                        self.modes[id] = Mode::Borrowed;
+                    }
+                }
+            }
             found = Some(match found {
                 None => (&body.ty, arm),
                 Some(other) => (if *other.0 == Ty::Never { &body.ty } else { other.0 }, weakest(other, (&body.ty, arm))),
@@ -701,7 +814,7 @@ impl<'a> Checker<'a> {
             Pattern::Any => {}
             Pattern::Bind(id) => {
                 let ty = &self.locals[*id].ty;
-                let copied = self.copyable(ty);
+                let copied = mode != Mode::Mut && self.copyable(ty);
                 self.declare(*id, if copied { Mode::Owned } else { mode });
                 if let (Some(source), Mode::Owned, false) = (source, mode, copied) {
                     self.aliases.insert(*id, source.clone());
@@ -714,7 +827,51 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn binds(pattern: &Pattern, id: LocalId) -> bool {
+/// Whether the value could be changed through the result: a `.mut`, or something that ends in one.
+fn can_be_mut(expr: &Expr) -> bool {
+    expr.ty == Ty::Never
+        || matches!(
+            expr.kind,
+            ExprKind::Access(AccessOp::Mut, _)
+                | ExprKind::Call(..)
+                | ExprKind::Block(_)
+                | ExprKind::If(..)
+                | ExprKind::Match(..)
+                | ExprKind::Return(_)
+        )
+}
+
+/// If a place is reached through a `ref` or `shared`, or is one that is used as its contents.
+pub fn hold_on_the_way(expr: &Expr) -> Option<Hold> {
+    let ExprKind::Field(object, _) = &expr.kind else { return None };
+    hold_on_the_way(object).or(match object.ty {
+        Ty::Held(hold, _) => Some(hold),
+        _ => None,
+    })
+}
+
+pub fn unconverted(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Coerce(inner) | ExprKind::Name(inner) => unconverted(inner),
+        _ => expr,
+    }
+}
+
+/// Where an arm changes a variable of its pattern.
+pub fn changed_part(pattern: &Pattern, body: &Expr) -> Option<Span> {
+    let place = match &body.kind {
+        ExprKind::Access(AccessOp::Mut, place) | ExprKind::Assign(place, _) => Path::of(place),
+        _ => None,
+    };
+    if place.map_or(false, |path| binds(pattern, path.root)) {
+        return Some(body.span.clone());
+    }
+    let mut found = None;
+    body.children(&mut |child| found = found.take().or_else(|| changed_part(pattern, child)));
+    found
+}
+
+pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any => false,
         Pattern::Bind(other) => *other == id,
@@ -724,10 +881,7 @@ fn binds(pattern: &Pattern, id: LocalId) -> bool {
 
 /// The variable or field that an expression gives, also when its type changes.
 fn value_path(expr: &Expr) -> Option<Path> {
-    match &expr.kind {
-        ExprKind::Coerce(inner) | ExprKind::Name(inner) => value_path(inner),
-        _ => Path::of(expr),
-    }
+    Path::of(unconverted(expr))
 }
 
 /// What can be done with a value that comes from one of two places.

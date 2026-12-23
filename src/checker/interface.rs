@@ -5,7 +5,7 @@ use super::infer::Infer;
 use super::names::Names;
 use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
-use crate::ast::{self, Generics, Item, LiteralType, Permission, QualifiedType, Type};
+use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use crate::graph::cycles;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,6 +19,8 @@ pub struct Resolver<'a> {
     prelude: &'a Names<'a>,
     /// The type parameters that can be used at this point.
     pub params: Vec<Arc<str>>,
+    /// Inside the type of a result, the origins of each `ref`.
+    origins: Option<Vec<Option<Spanned<Place>>>>,
     pub claims: Claims,
     pub errors: Vec<Diagnostic>,
 }
@@ -41,6 +43,7 @@ impl<'a> Resolver<'a> {
             scope,
             prelude: &names[PRELUDE],
             params: Vec::new(),
+            origins: None,
             claims: Claims::default(),
             errors: Vec::new(),
         }
@@ -66,12 +69,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn value_and_traits(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitId, Span)>) {
-        if let Type::Permission(..) = ty.0 {
-            self.error(
-                "permissions are only supported on parameters, results and variables for now",
-                &ty.1,
-            );
-            return (Ty::Error, Vec::new());
+        if let Type::Permission(permission, inner) = &ty.0 {
+            return (self.held(permission, inner, &ty.1), Vec::new());
         }
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
@@ -99,6 +98,30 @@ impl<'a> Resolver<'a> {
                 (Ty::Error, Vec::new())
             }
         }
+    }
+
+    /// A permission inside another type.
+    fn held(&mut self, permission: &Permission, ty: &Spanned<Type>, span: &Span) -> Ty {
+        let ty = self.value(ty);
+        let hold = match permission.kind {
+            PermissionKind::Ref => Hold::Ref,
+            PermissionKind::Shared => Hold::Shared,
+            // Everything is owned unless it says otherwise.
+            PermissionKind::Given => return ty,
+            PermissionKind::Mut => {
+                self.error("`mut` cannot be used inside another type yet", span);
+                return Ty::Error;
+            }
+        };
+        if hold == Hold::Ref {
+            match &mut self.origins {
+                Some(origins) if permission.origins.is_empty() => origins.push(None),
+                Some(origins) => origins.extend(permission.origins.iter().cloned().map(Some)),
+                None if permission.origins.is_empty() => {}
+                None => self.error("only the result of a function can name what it borrows from", span),
+            }
+        }
+        Ty::held(hold, ty)
     }
 
     /// `None` when there were only traits.
@@ -297,6 +320,7 @@ impl<'a> Resolver<'a> {
             .map(|(index, arg)| GenericParam {
                 name: self.params[first + index].clone(),
                 bound: self.bound(&arg.ty),
+                is_implicit: false,
             })
             .collect()
     }
@@ -364,9 +388,6 @@ impl<'a> Resolver<'a> {
             });
             let params = params.collect();
             let (ty, result_permission) = self.permitted(result);
-            if is_mut(&result_permission) {
-                self.error("returning `mut` is not supported yet", &result.1);
-            }
             members.push(TraitMember {
                 name: item.name.clone(),
                 params,
@@ -414,11 +435,28 @@ impl<'a> Resolver<'a> {
             self.origins(&permission, &func.args);
             params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
         }
+        self.origins = Some(Vec::new());
         let (result, result_permission) = self.permitted(&func.rtn);
-        if is_mut(&result_permission) {
-            self.error("returning `mut` is not supported yet", &func.rtn.1);
+        let mut origins = self.origins.take().unwrap_or_default();
+        if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) =
+            &result_permission
+        {
+            match outer.is_empty() {
+                true => origins.push(None),
+                false => origins.extend(outer.iter().cloned().map(Some)),
+            }
         }
-        self.origins(&result_permission, &func.args);
+        for (place, span) in origins.iter().flatten() {
+            if !func.args.iter().any(|param| param.name == place.root) {
+                self.error(format!("`{}` is not a parameter", place.root), span);
+            }
+        }
+        // One that does not say leaves all of them possible, and so does a type that has a `ref`
+        // in its definition.
+        if origins.is_empty() {
+            origins.push(None);
+        }
+        let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
         FuncDef {
             name: func.ident.clone(),
             span: func.ident_span.clone(),
@@ -428,6 +466,7 @@ impl<'a> Resolver<'a> {
             params,
             result,
             result_permission,
+            origins,
             claims: Claims::default(),
         }
     }
@@ -582,6 +621,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         };
         let mut func = resolver.func_def(item.func, generics);
         func.claims = std::mem::take(&mut resolver.claims);
+        let types: Vec<_> = item.func.args.iter().map(|arg| arg.ty.0.to_string()).collect();
         func.exported |= exported;
         func.owner = match &item.func.ty {
             None => block_owner.unwrap_or(Owner::Type(Ty::Error)),
@@ -602,6 +642,9 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
                 resolver.error(format!("`{}` is already defined", func.name), &func.span);
             }
         }
+        if !matches!(func.owner, Owner::Impl(_)) {
+            add_implicit_generics(&mut func, &types);
+        }
         funcs.push(func);
     }
     errors.append(&mut resolver.errors);
@@ -612,6 +655,20 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let interface =
         Interface { types, traits, funcs, consts, impls, variants, scope, exported, path };
     (interface, errors)
+}
+
+/// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
+fn add_implicit_generics(func: &mut FuncDef, types: &[String]) {
+    for (param, written) in func.params.iter_mut().zip(types) {
+        if !is_mut(&param.permission) || !matches!(&param.ty, Ty::Meet(meet) if meet.named.is_empty()) {
+            continue;
+        }
+        let name: Arc<str> = written.trim_start_matches("mut ").into();
+        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone() });
+        let fields = std::mem::replace(&mut param.ty, ty);
+        let bound = Bound { ty: Some(fields), traits: Vec::new() };
+        func.generics.push(GenericParam { name, bound, is_implicit: true });
+    }
 }
 
 /// Finds or adds the implementation that a block or method belongs to. Methods written as
@@ -683,6 +740,7 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     }
     env.methods = methods;
     env.recursive = recursive_types(&env);
+    find_borrowing_types(&mut env);
 
     for module in 0..env.modules.len() {
         for index in 0..env.modules[module].traits.len() {
@@ -731,10 +789,36 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
     cycles(&edges).into_iter().collect()
 }
 
+/// Types with a `ref` in them, or with another such type.
+fn find_borrowing_types(env: &mut Env) {
+    loop {
+        let mut found = env.borrowing.clone();
+        for (module, interface) in env.modules.iter().enumerate() {
+            for (index, def) in interface.types.iter().enumerate() {
+                let borrows = match &def.body {
+                    TypeBody::Opaque => false,
+                    TypeBody::Is(ty) => env.is_borrowing(ty),
+                    TypeBody::Enum(variants) => {
+                        variants.iter().flat_map(|variant| &variant.values).any(|ty| env.is_borrowing(ty))
+                    }
+                };
+                if borrows {
+                    found.insert(TypeId { module, index });
+                }
+            }
+        }
+        if found.len() == env.borrowing.len() {
+            return;
+        }
+        env.borrowing = found;
+    }
+}
+
 fn mentions(ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
         // A function does not contain values of its types.
         Ty::Func(..) => {}
+        Ty::Held(_, ty) => mentions(ty, found),
         Ty::Tuple(items) => items.iter().for_each(|ty| mentions(ty, found)),
         Ty::Named(id, args) => {
             found.push(*id);

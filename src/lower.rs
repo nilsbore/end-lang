@@ -1,8 +1,8 @@
 //! Turns a typed tree into a control-flow graph.
 
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
-use crate::checker::permissions::{member_passing, passing, Passing};
-use crate::checker::typed::{self, Expr, ExprKind, Pattern};
+use crate::checker::permissions::{is_mut, member_passing, passing, Passing};
+use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
 use crate::ir::*;
@@ -14,7 +14,7 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
     let mut locals: Vec<LocalDef> = body
         .locals
         .iter()
-        .map(|local| LocalDef { ty: local.ty.clone(), kind: LocalKind::Owned })
+        .map(|local| LocalDef::new(local.ty.clone(), LocalKind::Owned))
         .collect();
     if let Some(func) = func {
         for (local, param) in locals.iter_mut().zip(&func.params) {
@@ -27,8 +27,11 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
     }
     // The result comes last, which is known when all temporaries are. Until then it is this.
     const RESULT: LocalId = usize::MAX;
+    let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
     let mut lowering = Lowering {
         env,
+        variables: &body.locals,
+        gives_mut,
         locals,
         renamed: HashMap::new(),
         blocks: vec![Block::default()],
@@ -43,7 +46,8 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
     }
     let Lowering { mut locals, blocks, .. } = lowering;
     let result_id = locals.len();
-    locals.push(LocalDef { ty: result.clone(), kind: LocalKind::Owned });
+    let kind = if gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
+    locals.push(LocalDef::new(result.clone(), kind));
     let mut blocks = if builtin { Vec::new() } else { reachable(blocks) };
     for block in &mut blocks {
         for statement in &mut block.statements {
@@ -87,6 +91,9 @@ fn reachable(mut blocks: Vec<Block>) -> Vec<Block> {
 
 struct Lowering<'a> {
     env: &'a Env,
+    variables: &'a [typed::Local],
+    /// The function gives a pointer.
+    gives_mut: bool,
     locals: Vec<LocalDef>,
     /// Borrowed parameters that are assigned to, and the variables that replace them.
     renamed: HashMap<LocalId, LocalId>,
@@ -109,14 +116,31 @@ fn changes(expr: &Expr, id: LocalId) -> bool {
     found
 }
 
+/// Whether a variable can stand for this place without another owner. Behind a `ref`, nothing
+/// keeps the place itself from changing. Behind a type parameter, a field can have a more specific
+/// type than the expression says, and would have to be converted.
+fn can_be_borrowed(place: &Expr) -> bool {
+    match &place.kind {
+        ExprKind::Field(object, _) => {
+            !matches!(object.ty, Ty::Param(_) | Ty::Held(..)) && can_be_borrowed(object)
+        }
+        _ => true,
+    }
+}
+
 /// Without conversions that whoever uses the value does as well.
 fn unconverted(expr: &Expr) -> &Expr {
     match &expr.kind {
-        ExprKind::Coerce(inner) | ExprKind::Access(AccessOp::Give | AccessOp::Share, inner) => {
+        ExprKind::Coerce(inner) | ExprKind::Access(AccessOp::Give | AccessOp::Share | AccessOp::Ref, inner) => {
             unconverted(inner)
         }
         _ => expr,
     }
+}
+
+/// The place that an expression reads without a conversion.
+fn unconverted_place(expr: &Expr) -> Option<&Expr> {
+    root(expr).map(|_| expr)
 }
 
 fn root(expr: &Expr) -> Option<LocalId> {
@@ -146,7 +170,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn temporary(&mut self, ty: &Ty) -> Place {
-        self.locals.push(LocalDef { ty: ty.clone(), kind: LocalKind::Owned });
+        self.locals.push(LocalDef::new(ty.clone(), LocalKind::Owned));
         Place::local(self.locals.len() - 1)
     }
 
@@ -234,6 +258,11 @@ impl<'a> Lowering<'a> {
             ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
             ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
             ExprKind::Access(_, inner) => self.place(inner),
+            ExprKind::Call(..) if self.is_mut_call(expr) => {
+                let pointer = self.temporary(&expr.ty);
+                self.point(pointer.local, expr);
+                pointer
+            }
             _ => {
                 let target = self.temporary(&expr.ty);
                 self.store(expr, target.clone());
@@ -242,9 +271,58 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Whether a call gives a pointer instead of a value.
+    fn is_mut_call(&self, expr: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else { return false };
+        let permission = match callee {
+            typed::Callee::Func(id, _) => &self.env.func(*id).result_permission,
+            typed::Callee::TraitMember { trait_, member, .. } => {
+                &self.env.trait_(*trait_).members[*member].result_permission
+            }
+            typed::Callee::Value(_) => return false,
+        };
+        is_mut(permission)
+    }
+
+    /// Make a variable point at `x.mut`, or at what a call gives.
+    fn point(&mut self, id: LocalId, expr: &Expr) {
+        let value = match &expr.kind {
+            ExprKind::Access(AccessOp::Mut, place) => Value::Address(self.place(place)),
+            _ => self.call_value(expr),
+        };
+        // A call can give a pointer into anything that it can change.
+        self.locals[id].kind = LocalKind::Pointer;
+        self.locals[id].needs = value.parts().1.iter().map(|place| place.local).collect();
+        self.assign(Place::local(id), value, &expr.span);
+    }
+
+    /// Make a variable stand for a place, without another owner.
+    fn borrow(&mut self, id: LocalId, place: Place, span: &Span) {
+        self.locals[id].kind = LocalKind::Borrowed;
+        self.locals[id].needs = vec![place.local];
+        self.assign(Place::local(id), Value::Use(Operand::Place(place, Mode::Borrow)), span);
+    }
+
     /// Evaluate an expression and store its value.
     fn store(&mut self, expr: &Expr, target: Place) {
         let span = &expr.span;
+        if self.gives_mut && target.local == self.result {
+            match &expr.kind {
+                ExprKind::Access(AccessOp::Mut, place) => {
+                    let place = self.place(place);
+                    return self.assign(target, Value::Address(place), span);
+                }
+                ExprKind::Call(..) => {
+                    let value = self.call_value(expr);
+                    return self.assign(target, value, span);
+                }
+                // The others have such expressions at their ends.
+                _ => {}
+            }
+        } else if self.is_mut_call(expr) {
+            let place = self.place(expr);
+            return self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
+        }
         if let Some(constant) = constant(expr) {
             return self.assign(target, Value::Use(constant), span);
         }
@@ -305,39 +383,9 @@ impl<'a> Lowering<'a> {
                 let right = self.exact(right, &[]);
                 self.assign(target, Value::Binary(left, *op, right), span);
             }
-            ExprKind::Call(callee, args) => {
-                let env = self.env;
-                let all: Vec<&Expr> = args.iter().map(|(_, arg)| arg).collect();
-                let (callee, passed): (Callee, Vec<Passing>) = match callee {
-                    typed::Callee::Func(id, type_args) => {
-                        let func = env.func(*id);
-                        let passed = func.params.iter().map(|param| passing(func, param)).collect();
-                        (Callee::Func(*id, type_args.clone()), passed)
-                    }
-                    typed::Callee::TraitMember { trait_, member, ty } => {
-                        let params = &env.trait_(*trait_).members[*member].params;
-                        let callee = Callee::Member { trait_: *trait_, member: *member, ty: ty.clone() };
-                        (callee, params.iter().map(member_passing).collect())
-                    }
-                    typed::Callee::Value(function) => {
-                        let function = self.operand(function, Mode::Borrow, &all);
-                        (Callee::Value(function), vec![Passing::Borrow; args.len()])
-                    }
-                };
-                // Evaluated in the order they are written, passed in the order of the parameters.
-                let mut args: Vec<_> = args
-                    .iter()
-                    .map(|(index, arg)| match (&arg.kind, passed[*index]) {
-                        (ExprKind::Access(AccessOp::Mut, place), _) => {
-                            (*index, Argument::Mut(self.place(place)))
-                        }
-                        (_, Passing::Own) => (*index, Argument::Value(self.operand(arg, Mode::Copy, &all))),
-                        _ => (*index, Argument::Value(self.operand(arg, Mode::Borrow, &all))),
-                    })
-                    .collect();
-                args.sort_by_key(|(index, _)| *index);
-                let args = args.into_iter().map(|(_, arg)| arg).collect();
-                self.assign(target, Value::Call(callee, args), span);
+            ExprKind::Call(..) => {
+                let value = self.call_value(expr);
+                self.assign(target, value, span);
             }
             ExprKind::Block(items) => {
                 let has_value = !expr.ty.is_unit() && expr.ty != Ty::Never;
@@ -351,7 +399,15 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Let(id, value) => {
                 // `let x = x + 1` makes a new variable, so the value never reads the target.
-                self.store(value, Place::local(*id));
+                let source = unconverted_place(value);
+                match self.variables[*id].holding {
+                    Holding::Pointer => self.point(*id, value),
+                    Holding::Borrow if source.map_or(false, can_be_borrowed) => {
+                        let place = self.place(value);
+                        self.borrow(*id, place, span);
+                    }
+                    _ => self.store(value, Place::local(*id)),
+                }
             }
             ExprKind::Assign(variable, value) => {
                 // Finish the new value before the old one is released, which it may be made from.
@@ -392,12 +448,13 @@ impl<'a> Lowering<'a> {
             ExprKind::For(id, values, body) => self.for_(*id, values, body, span),
             ExprKind::Match(value, arms) => {
                 // The variables of a pattern are set before its arm can change the value.
+                let exact = unconverted_place(value).map_or(false, can_be_borrowed);
                 let value = self.place(unconverted(value));
                 let done = self.new_block();
                 for (pattern, body) in arms {
                     let next = self.new_block();
                     self.test(pattern, &value, next);
-                    self.bind(pattern, &value, span);
+                    self.bind(pattern, &value, span, exact);
                     self.branch(body, &expr.ty, &target);
                     self.end_then(End::Goto(done), next);
                 }
@@ -405,6 +462,42 @@ impl<'a> Lowering<'a> {
                 self.end_then(End::Unreachable, done);
             }
         }
+    }
+
+    fn call_value(&mut self, expr: &Expr) -> Value {
+        let ExprKind::Call(callee, args) = &expr.kind else { unreachable!("{:?}", expr) };
+        let env = self.env;
+        let all: Vec<&Expr> = args.iter().map(|(_, arg)| arg).collect();
+        let (callee, passed): (Callee, Vec<Passing>) = match callee {
+            typed::Callee::Func(id, type_args) => {
+                let func = env.func(*id);
+                let passed = func.params.iter().map(|param| passing(func, param)).collect();
+                (Callee::Func(*id, type_args.clone()), passed)
+            }
+            typed::Callee::TraitMember { trait_, member, ty } => {
+                let params = &env.trait_(*trait_).members[*member].params;
+                let callee = Callee::Member { trait_: *trait_, member: *member, ty: ty.clone() };
+                (callee, params.iter().map(member_passing).collect())
+            }
+            typed::Callee::Value(function) => {
+                let function = self.operand(function, Mode::Borrow, &all);
+                (Callee::Value(function), vec![Passing::Borrow; args.len()])
+            }
+        };
+        // Evaluated in the order they are written, passed in the order of the parameters.
+        let mut args: Vec<_> = args
+            .iter()
+            .map(|(index, arg)| match passed[*index] {
+                Passing::Mut => {
+                    (*index, Argument::Mut(self.place(arg)))
+                }
+                Passing::Own => (*index, Argument::Value(self.operand(arg, Mode::Copy, &all))),
+                _ => (*index, Argument::Value(self.operand(arg, Mode::Borrow, &all))),
+            })
+            .collect();
+        args.sort_by_key(|(index, _)| *index);
+        let args = args.into_iter().map(|(_, arg)| arg).collect();
+        Value::Call(callee, args)
     }
 
     /// Go to `otherwise` if the value does not match.
@@ -418,16 +511,26 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span) {
+    /// `exact` if the value is a variable that can be borrowed from.
+    fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
             Pattern::Any => {}
+            Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
+                self.locals[*id].kind = LocalKind::Pointer;
+                self.locals[*id].needs = vec![value.local];
+                self.assign(Place::local(*id), Value::Address(value.clone()), span);
+            }
+            Pattern::Bind(id) if exact && self.variables[*id].holding == Holding::Borrow => {
+                self.borrow(*id, value.clone(), span);
+            }
             Pattern::Bind(id) => {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
             Pattern::Variant { index, values, .. } => {
                 for (position, pattern) in values.iter().enumerate() {
-                    self.bind(pattern, &value.clone().then(Step::Value(*index, position)), span);
+                    let part = value.clone().then(Step::Value(*index, position));
+                    self.bind(pattern, &part, span, exact);
                 }
             }
         }

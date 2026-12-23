@@ -91,6 +91,7 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.known.get(ty) {
             return known.clone();
         }
+        let ty = &ty.erased();
         let layout = match self.plainest(ty) {
             Ty::Named(id, _) if self.env.is_recursive(id) => {
                 Ok(Rc::new(Layout { size: 8, align: 8, kind: Kind::Boxed, counted: true }))
@@ -106,7 +107,7 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.contents.get(ty) {
             return known.clone();
         }
-        let plain = self.plainest(ty);
+        let plain = self.plainest(&ty.erased());
         let layout = self.compute(&plain).map(Rc::new);
         self.contents.insert(ty.clone(), layout.clone());
         layout
@@ -151,7 +152,7 @@ impl<'a> Layouts<'a> {
                     let mut layouts = Vec::new();
                     let mut largest = Packer::new(tag_size);
                     for variant in variants {
-                        let values: Vec<_> = variant.values.iter().map(|ty| ty.subst(&args)).collect();
+                        let values: Vec<_> = variant.values.iter().map(|ty| ty.subst(&args).erased()).collect();
                         let mut packer = Packer::new(tag_size);
                         layouts.push(self.pack(&mut packer, &values)?);
                         largest.size = largest.size.max(packer.size);
@@ -164,6 +165,7 @@ impl<'a> Layouts<'a> {
                 if !facts.fields.is_empty() {
                     let mut fields = BTreeMap::new();
                     for (name, ty) in facts.fields {
+                        let ty = ty.erased();
                         let offset = packer.add(&*self.of(&ty)?);
                         fields.insert(name, (offset, ty));
                     }
@@ -171,6 +173,7 @@ impl<'a> Layouts<'a> {
                 }
                 match facts.base {
                     Some(base) => {
+                        let base = base.erased();
                         let layout = self.of(&base)?;
                         let kind = match &layout.kind {
                             Kind::Scalar(ty) => Kind::Scalar(ty),
@@ -187,7 +190,7 @@ impl<'a> Layouts<'a> {
                     None => Err(format!("`{}` is declared, but not defined", self.env.show(ty))),
                 }
             }
-            Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
+            Ty::Held(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

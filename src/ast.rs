@@ -272,11 +272,12 @@ pub enum Expr {
     Access(Box<Spanned<Self>>, AccessOp),
 }
 
-/// How a value is taken from a place: `x.give`, `x.share`, `x.mut`.
+/// How a value is taken from a place: `x.give`, `x.share`, `x.ref`, `x.mut`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AccessOp {
     Give,
     Share,
+    Ref,
     Mut,
 }
 

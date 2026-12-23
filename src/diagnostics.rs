@@ -13,8 +13,8 @@ pub type Spanned<T> = (T, Span);
 pub struct Diagnostic {
     pub message: String,
     pub span: Span,
-    /// Another place that explains the error.
-    pub note: Option<Spanned<String>>,
+    /// Other places that explain the error.
+    pub notes: Vec<Spanned<String>>,
 }
 
 impl Diagnostic {
@@ -22,12 +22,12 @@ impl Diagnostic {
         Diagnostic {
             message: message.into(),
             span,
-            note: None,
+            notes: Vec::new(),
         }
     }
 
     pub fn with_note(mut self, message: impl Into<String>, span: Span) -> Self {
-        self.note = Some((message.into(), span));
+        self.notes.push((message.into(), span));
         self
     }
 }
@@ -57,7 +57,7 @@ pub fn report(diagnostic: &Diagnostic, path: &str, source: &str, format: ErrorFo
                 .with_config(Config::default().with_color(color))
                 .with_message(&diagnostic.message)
                 .with_label(label);
-            if let Some((message, span)) = &diagnostic.note {
+            for (message, span) in &diagnostic.notes {
                 let mut label = Label::new((path, span.clone())).with_message(message);
                 if color {
                     label = label.with_color(Color::Yellow);

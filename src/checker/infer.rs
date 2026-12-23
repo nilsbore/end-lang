@@ -173,6 +173,7 @@ impl<'a> Infer<'a> {
             (Ty::Prim(a), Ty::Prim(b)) => a == b,
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
+            (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
             }
@@ -234,6 +235,7 @@ impl<'a> Infer<'a> {
                         // Keep the parameter itself, not what its bound is based on.
                         facts.base.get_or_insert(Ty::Param(param));
                     }
+                    Ty::Held(_, ty) => next.push(self.shallow(&ty)),
                     Ty::Meta(_) | Ty::Error | Ty::Never => {}
                     base => match &facts.base {
                         Some(Ty::Param(_)) | None => {
@@ -364,6 +366,9 @@ impl<'a> Infer<'a> {
             (Ty::Error | Ty::Never | Ty::Meta(_), _) | (_, Ty::Error | Ty::Never | Ty::Meta(_)) => {
                 self.unify(&from, &to)
             }
+            // Whether borrowing is enough is checked later, when it is known what for.
+            (_, Ty::Held(_, to)) => self.coerce(from.unheld(), to),
+            (Ty::Held(_, from), _) => self.coerce(from, &to),
             (_, Ty::Named(..) | Ty::Meet(_)) => {
                 let provided = self.facts(&from);
                 let needed = match to {
@@ -377,6 +382,8 @@ impl<'a> Infer<'a> {
                     Some(other) => self.unify_all(other, args),
                     None => false,
                 }) && needed.fields.iter().all(|(name, ty)| match provided.fields.get(name) {
+                    // What is in a field is not looked at again, so it must be just as borrowed.
+                    Some(other) if other.has_hold() || ty.has_hold() => self.unify(other, ty),
                     Some(other) => self.coerce(other, ty),
                     None => false,
                 })
@@ -411,7 +418,7 @@ impl<'a> Infer<'a> {
         if depth > MAX_DEPTH {
             return Err(Vec::new());
         }
-        let ty = self.resolve(ty);
+        let ty = self.resolve(ty).unheld().clone();
         if let Ty::Param(param) = &ty {
             let bound = self.generics.get(param.index).map(|param| &param.bound.traits[..]);
             if self.includes(bound.unwrap_or_default(), trait_) {
@@ -525,7 +532,16 @@ impl<'a> Infer<'a> {
         for trait_ in &bound.traits {
             let def = self.env.trait_(*trait_);
             match self.implementation(ty, *trait_) {
-                Ok(Implementation::Bound) => {}
+                Ok(Implementation::Bound) if def.inheritable => {}
+                Ok(Implementation::Bound) => {
+                    if let ty @ Ty::Held(..) = self.resolve(ty) {
+                        return Some(format!(
+                            "`{}` does not implement `{}`, whose methods return, contain or change the type",
+                            self.env.show(&ty),
+                            def.name
+                        ));
+                    }
+                }
                 Ok(Implementation::Impl { target, .. }) => {
                     let ty = self.resolve(ty);
                     if !def.inheritable && target != ty {
@@ -649,6 +665,7 @@ fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
                 true
             }
         },
+        (Ty::Held(a, pattern), Ty::Held(b, ty)) => a == b && matches(pattern, ty, args),
         (Ty::Tuple(patterns), Ty::Tuple(types)) => all(patterns, types, args),
         (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
             all(patterns, types, args) && matches(result, ty, args)

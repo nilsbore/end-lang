@@ -22,15 +22,23 @@ pub struct Function {
 pub struct LocalDef {
     pub ty: Ty,
     pub kind: LocalKind,
+    /// The variables that a borrowed one or a pointer needs, which must not be released before.
+    pub needs: Vec<LocalId>,
+}
+
+impl LocalDef {
+    pub fn new(ty: Ty, kind: LocalKind) -> Self {
+        LocalDef { ty, kind, needs: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LocalKind {
     /// Releases what it holds after its last use.
     Owned,
-    /// A parameter that belongs to the caller. It is never changed.
+    /// Its value belongs to something else, which does not change while this is used.
     Borrowed,
-    /// A `mut` parameter: it points at a variable of the caller.
+    /// It points at a variable, or a part of one. Reading and assigning go through it.
     Pointer,
 }
 
@@ -128,6 +136,9 @@ pub enum Value {
     Func(FuncId, Vec<Ty>),
     Const(ConstId),
     Call(Callee, Vec<Argument>),
+    /// Where a place is. Makes the target, which is a pointer, point there. So does a call that
+    /// gives a `mut`.
+    Address(Place),
 }
 
 #[derive(Debug)]
@@ -160,6 +171,7 @@ impl Value {
             Value::Tuple(items) | Value::Variant(_, items) => (items.iter().collect(), Vec::new()),
             Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
             Value::Func(..) | Value::Const(_) => (Vec::new(), Vec::new()),
+            Value::Address(place) => (Vec::new(), vec![place]),
             Value::Call(callee, args) => {
                 let (mut operands, mut changed) = (Vec::new(), Vec::new());
                 if let Callee::Value(function) = callee {

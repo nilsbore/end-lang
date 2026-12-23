@@ -28,13 +28,14 @@ pub fn release(function: &mut Function) {
             local.kind == LocalKind::Owned && id != result && !plain && !local.ty.is_unit()
         })
         .collect();
-    let live_at_start = liveness(function, &tracked);
+    let tracked = &Tracked::new(function, tracked);
+    let live_at_start = liveness(function, tracked);
 
     let count = function.blocks.len();
     for index in 0..count {
         // Where control goes, something may have to be released on the way.
         let block = &function.blocks[index];
-        let mut at_end = end_uses(&block.end, &tracked);
+        let mut at_end = end_uses(&block.end, tracked);
         let mut end = std::mem::take(&mut function.blocks[index].end);
         let targets: Vec<BlockId> = end.targets_mut().into_iter().map(|target| *target).collect();
         for target in &targets {
@@ -60,8 +61,8 @@ pub fn release(function: &mut Function) {
         let mut live = at_end;
         let mut reversed = Vec::new();
         for mut statement in statements.into_iter().rev() {
-            let uses = uses(&statement, &tracked);
-            let defined = defined(&statement).filter(|id| tracked[*id]);
+            let uses = uses(&statement, tracked);
+            let defined = defined(&statement).filter(|id| tracked.is(*id));
             debug_assert!(defined.map_or(true, |id| !uses.contains_key(&id)), "{:?}", statement);
             let mut dead: Vec<LocalId> = Vec::new();
             if let Some(id) = defined {
@@ -79,7 +80,7 @@ pub fn release(function: &mut Function) {
         }
         if index == 0 {
             // Parameters that nothing reads.
-            let unused = (0..function.params).filter(|id| tracked[*id] && !live.contains(id));
+            let unused = (0..function.params).filter(|id| tracked.is(*id) && !live.contains(id));
             reversed.extend(unused.map(|id| Statement::Release(Place::local(id))));
         }
         reversed.reverse();
@@ -87,8 +88,39 @@ pub fn release(function: &mut Function) {
     }
 }
 
+/// The variables that release something.
+struct Tracked {
+    /// For each variable, the ones that it needs to still have their value. For most, that is
+    /// the variable itself. For something borrowed, it is what that was borrowed from.
+    owners: Vec<Vec<LocalId>>,
+}
+
+impl Tracked {
+    fn new(function: &Function, tracked: Vec<bool>) -> Self {
+        let owners = |id: LocalId| {
+            let mut all = vec![id];
+            let mut index = 0;
+            while let Some(id) = all.get(index).copied() {
+                index += 1;
+                for needed in &function.locals[id].needs {
+                    if !all.contains(needed) {
+                        all.push(*needed);
+                    }
+                }
+            }
+            all.retain(|id| tracked[*id]);
+            all
+        };
+        Tracked { owners: (0..function.locals.len()).map(owners).collect() }
+    }
+
+    fn is(&self, id: LocalId) -> bool {
+        self.owners[id].contains(&id)
+    }
+}
+
 /// The variables that are live at the start of each block.
-fn liveness(function: &Function, tracked: &[bool]) -> Vec<Live> {
+fn liveness(function: &Function, tracked: &Tracked) -> Vec<Live> {
     let mut before: Vec<Vec<BlockId>> = vec![Vec::new(); function.blocks.len()];
     for (index, block) in function.blocks.iter().enumerate() {
         for target in block.end.targets() {
@@ -126,17 +158,18 @@ fn defined(statement: &Statement) -> Option<LocalId> {
 }
 
 /// How often each variable is used.
-fn uses(statement: &Statement, tracked: &[bool]) -> BTreeMap<LocalId, usize> {
+fn uses(statement: &Statement, tracked: &Tracked) -> BTreeMap<LocalId, usize> {
     let mut found = BTreeMap::new();
     let mut add = |place: &Place| {
-        if tracked[place.local] {
-            *found.entry(place.local).or_insert(0) += 1;
+        for id in &tracked.owners[place.local] {
+            *found.entry(*id).or_insert(0) += 1;
         }
     };
     match statement {
         Statement::Release(place) => add(place),
         Statement::Assign { target, value, .. } => {
-            if !target.path.is_empty() {
+            // Assigning to a pointer needs what it points at.
+            if !target.path.is_empty() || !tracked.is(target.local) {
                 add(target);
             }
             let (operands, changed) = value.parts();
@@ -151,12 +184,12 @@ fn uses(statement: &Statement, tracked: &[bool]) -> BTreeMap<LocalId, usize> {
     found
 }
 
-fn end_uses(end: &End, tracked: &[bool]) -> Live {
+fn end_uses(end: &End, tracked: &Tracked) -> Live {
     let place = match end {
         End::Branch(Operand::Place(place, _), ..) | End::IsVariant(place, ..) => place,
         _ => return Live::new(),
     };
-    Some(place.local).filter(|id| tracked[*id]).into_iter().collect()
+    tracked.owners[place.local].iter().copied().collect()
 }
 
 /// Turn a copy of a whole variable into a move.
@@ -187,7 +220,7 @@ mod tests {
 
     /// Locals are strings, `r` is the last, and the first `params` are owned parameters.
     fn run(locals: usize, params: usize, blocks: Vec<(Vec<Statement>, End)>) -> Vec<String> {
-        let string = LocalDef { ty: Ty::Prim(Prim::String), kind: LocalKind::Owned };
+        let string = LocalDef::new(Ty::Prim(Prim::String), LocalKind::Owned);
         let blocks = blocks.into_iter().map(|(statements, end)| Block { statements, end }).collect();
         let mut function = Function { locals: vec![string; locals], params, blocks, builtin: false };
         release(&mut function);
