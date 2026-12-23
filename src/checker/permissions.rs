@@ -171,7 +171,8 @@ pub enum Mode {
 enum Need {
     Read,
     Own,
-    /// Like `Own`, but variables are moved without `.give`, because the function ends here.
+    /// Like `Own`, but variables are moved without `.give`, because the function ends here. Also for the
+    /// parts of a new value.
     Result,
     /// A variable that can be changed through the result, written `x.mut`.
     Change,
@@ -391,16 +392,12 @@ impl<'a> Checker<'a> {
                 self.captured.insert(&**closure, captured);
                 Mode::Owned
             }
-            ExprKind::OneOf(inner) => {
-                self.own(inner);
-                Mode::Owned
-            }
-            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
-                items.iter().for_each(|item| self.own(item));
+            ExprKind::OneOf(_) | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::Variant(..) => {
+                self.parts(&expr.parts().iter().collect::<Vec<_>>(), need);
                 Mode::Owned
             }
             ExprKind::Record(fields) => {
-                fields.iter().for_each(|(_, value)| self.own(value));
+                self.parts(&fields.iter().map(|(_, value)| value).collect::<Vec<_>>(), need);
                 Mode::Owned
             }
             ExprKind::Name(inner) => self.expr(inner, need),
@@ -526,6 +523,25 @@ impl<'a> Checker<'a> {
     fn own(&mut self, expr: &Expr) {
         let mode = self.expr(expr, Need::Own);
         self.must_own(expr, mode);
+    }
+
+    /// The parts of a new value. If a function returns that, variables in it are moved without `.give`
+    /// as well, unless a later part still uses them.
+    fn parts(&mut self, items: &[&Expr], need: Need) {
+        for (index, item) in items.iter().enumerate() {
+            let need = if need == Need::Result { Need::Result } else { Need::Own };
+            let mut used = Vec::new();
+            if need == Need::Result {
+                mentioned(item, &mut used);
+            }
+            let mut later = Vec::new();
+            if !used.is_empty() {
+                items[index + 1..].iter().for_each(|item| mentioned(item, &mut later));
+            }
+            let is_needed = used.iter().any(|path| later.iter().any(|other| path.overlaps(other)));
+            let mode = self.expr(item, if is_needed { Need::Own } else { need });
+            self.must_own(item, mode);
+        }
     }
 
     fn join(&mut self, other: State) {
@@ -977,7 +993,7 @@ impl<'a> Checker<'a> {
 
     fn bind(&mut self, pattern: &Pattern, mode: Mode, source: &Option<Path>) {
         match pattern {
-            Pattern::Any => {}
+            Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) => {
                 let ty = &self.locals[*id].ty;
                 let copied = mode != Mode::Mut && self.copyable(ty);
@@ -1071,12 +1087,20 @@ pub fn changed_part(pattern: &Pattern, body: &Expr) -> Option<Span> {
 
 pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
-        Pattern::Any => false,
+        Pattern::Any | Pattern::Is(_) => false,
         Pattern::Bind(other) => *other == id,
         Pattern::Held(_, inner) | Pattern::Part(_, inner) => binds(inner, id),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))
         }
+    }
+}
+
+/// The variables and fields that an expression uses.
+fn mentioned(expr: &Expr, found: &mut Vec<Path>) {
+    match Path::of(expr) {
+        Some(path) => found.push(path),
+        None => expr.children(&mut |child| mentioned(child, found)),
     }
 }
 

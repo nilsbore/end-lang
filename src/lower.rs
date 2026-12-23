@@ -147,7 +147,7 @@ fn changes(expr: &Expr, id: LocalId) -> bool {
         }
         return matches!(root.kind, ExprKind::Local(other) if other == id);
     }
-    let mut found = false;
+    let mut found = matches!(&expr.kind, ExprKind::Assign(target, _) if root(target) == Some(id));
     if let ExprKind::Closure(closure) = &expr.kind {
         let mut changed = closure.captures.iter().filter(|capture| capture.changes);
         found = changed.any(|capture| root(&capture.place) == Some(id));
@@ -652,6 +652,17 @@ impl<'a> Lowering<'a> {
         if let Pattern::Held(_, inner) = pattern {
             self.test(inner, value, otherwise);
         }
+        if let Pattern::Is(literal) = pattern {
+            // The type of the value can be based on the one of the literal.
+            let Place { local: value_, .. } = self.temporary(&literal.ty);
+            self.borrow(value_, value.clone(), &literal.span);
+            let same = self.temporary(&Ty::Prim(Prim::Bool));
+            let read = |id: LocalId| Operand::Place(Place::local(id), Mode::Borrow);
+            let expected = constant(literal).expect("a literal is a constant");
+            self.assign(same.clone(), Value::Binary(read(value_), BinaryOp::Eq, expected), &literal.span);
+            let matched = self.new_block();
+            self.end_then(End::Branch(read(same.local), matched, otherwise), matched);
+        }
         if let Pattern::Tuple(values) = pattern {
             for (position, pattern) in values.iter().enumerate() {
                 self.test(pattern, &value.clone().then(Step::Item(position)), otherwise);
@@ -676,7 +687,7 @@ impl<'a> Lowering<'a> {
     /// `exact` if the value is a variable that can be borrowed from.
     fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
-            Pattern::Any => {}
+            Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
                 self.locals[*id].kind = LocalKind::Pointer;
                 self.locals[*id].needs = vec![value.local];

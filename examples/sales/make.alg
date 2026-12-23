@@ -17,9 +17,8 @@ export def make(dir: String, shops: i32, rows: i32) -> Result[(), FileError] =
     let products = File.create(dir + "/products.csv")?
     products.write("code,name,category\n")
     for i in range(0, 200):
-        let name = categories[i % 5] + " item " + i.toString()
         # Names with commas need quotes
-        if i % 9 == 0: name = name + ", large"
+        let name = categories[i % 5] + " item " + i.toString() + (if i % 9 == 0: ", large" else: "")
         products.write(row([code(i), name, categories[i % 5]]) + "\n")
     products.close()?
     let list = File.create(dir + "/shops.csv")?

@@ -519,11 +519,11 @@ How it works, all open to change:
 
 #### Found while writing `examples/sales`
 
-What got in the way of an ordinary program of 470 lines. Nothing here is decided:
+What got in the way of an ordinary program of 470 lines. What is left is not decided:
 
-- [ ] `Ok(rows)` at the end of a function needs `Ok(rows.give)`, although `rows` alone moves by itself. This came up most often
-- [ ] No patterns for numbers and texts, as in `| 1 =>`
-- [ ] `if` and `match` cannot be arguments or parts of other expressions
+- [x] `Ok(rows)` at the end of a function needs `Ok(rows.give)`, although `rows` alone moves by itself. This came up most often
+- [x] No patterns for numbers and texts, as in `| 1 =>`
+- [x] `if` and `match` cannot be arguments or parts of other expressions
 - [ ] A line that starts with an operator does not continue the one before
 - [ ] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
 - [ ] No list of the files in a directory, and no way to make a directory

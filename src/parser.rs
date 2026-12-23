@@ -836,6 +836,20 @@ impl Parser {
                 }
                 return Ok(Pattern::Tuple(items, parser.span_from(span.start)));
             }
+            let negative = parser.eat(&Token::Minus);
+            let value = match parser.peek().clone() {
+                Token::Int(value) => Some(Literal::Nat(value)),
+                Token::Float(value) => Some(Literal::Real(value)),
+                Token::Str(value) if !negative => Some(Literal::Str(value)),
+                Token::Char(value) if !negative => Some(Literal::Char(value)),
+                Token::Bool(value) if !negative => Some(Literal::Bool(value)),
+                _ if negative => return parser.unexpected("a number"),
+                _ => None,
+            };
+            if let Some(value) = value {
+                parser.advance();
+                return Ok(Pattern::Literal { value, negative, span: parser.span_from(span.start) });
+            }
             // The other built-in types are not words of their own.
             let ident = match parser.peek() {
                 Token::BoolType | Token::CharType => {
@@ -902,6 +916,18 @@ fn is_place(expr: &Expr) -> bool {
 impl Parser {
     fn expression(&mut self) -> Parse<Spanned<Expr>> {
         self.nested(|parser| parser.binary(1))
+    }
+
+    /// An expression inside of brackets, which can be an `if` or `match`. Outside, it would not be clear
+    /// where `if a: 1 else: 2 + 3` ends.
+    fn value(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let control = match self.peek() {
+            Token::If => BlockExpr::If(self.nested(Self::if_)?),
+            Token::Match => BlockExpr::Match(self.nested(Self::match_)?),
+            _ => return self.expression(),
+        };
+        Ok((Expr::Control(Box::new(control)), self.span_from(start)))
     }
 
     fn binary(&mut self, min_precedence: u8) -> Parse<Spanned<Expr>> {
@@ -1008,7 +1034,7 @@ impl Parser {
         } else {
             None
         };
-        Ok((name, self.expression()?))
+        Ok((name, self.value()?))
     }
 
     /// `name =`
@@ -1038,25 +1064,28 @@ impl Parser {
             }
             Token::LBracket => {
                 self.advance();
-                Expr::List(self.list(Token::RBracket, Self::expression)?)
+                Expr::List(self.list(Token::RBracket, Self::value)?)
             }
             Token::LBrace => {
                 self.advance();
                 Expr::Object(self.list(Token::RBrace, |parser| {
-                    Ok((parser.field_name()?, parser.expression()?))
+                    Ok((parser.field_name()?, parser.value()?))
                 })?)
             }
             Token::LParen => {
                 self.advance();
                 // `()` is the only value of the type `()`, and `(a)` is only `a`.
-                let mut items = self.list(Token::RParen, Self::expression)?;
+                let mut items = self.list(Token::RParen, Self::value)?;
                 if items.len() == 1 && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
                     Expr::Tuple(items)
                 }
             }
-            Token::If | Token::Match | Token::While | Token::For => {
+            Token::If | Token::Match => {
+                return self.error(format!("{} needs parentheses around it inside an expression", self.peek()));
+            }
+            Token::While | Token::For => {
                 return self.error(format!("{} cannot be used inside an expression", self.peek()));
             }
             Token::Fn => {
@@ -1507,6 +1536,15 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn literal_patterns_and_control_as_values() {
+        assert!(parse_program("def f() -> R = match a:\n    | -1 => 1\n    | (\"b\", 'c', true) => 2\n    | D(3) => 3").is_ok());
+        assert!(error("def f() -> R = match a:\n    | -b => 1").contains("expected a number"));
+        assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
+        assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
+        assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
     }
 
     #[test]

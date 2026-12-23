@@ -511,6 +511,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn check(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty) -> Expr {
+        if let (ast::Expr::Control(control), false) = (&expr.0, self.checked.contains_key(&(expr as *const _))) {
+            return self.block_expr(control, &expr.1, Want::Type(expected.clone()));
+        }
         let value = self.expr(expr, Some(expected));
         self.fit(value, expected)
     }
@@ -637,6 +640,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Try(value) => self.try_(value, &span, hint),
+            ast::Expr::Control(control) => self.block_expr(control, &span, Want::Value),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
             ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
@@ -2141,21 +2145,25 @@ impl<'a> BodyChecker<'a> {
     fn assigned(&mut self, expr: &AssignExpr, want: Want) -> Expr {
         match expr {
             AssignExpr::Expr(expr) => self.wanted_expr(expr, &want),
-            AssignExpr::BlockExpr(block, span) => match &**block {
-                BlockExpr::Block(block) => self.block(block, span, want),
-                BlockExpr::If(if_) => self.if_(if_, span, want),
-                BlockExpr::Match(match_) => self.match_(match_, span, want),
-                BlockExpr::While(while_) => {
-                    let condition = Box::new(self.check(&while_.expr, &Ty::Prim(Prim::Bool)));
-                    let body = Box::new(self.control(&while_.body, span, Want::Nothing));
-                    let kind = ExprKind::While(condition, body);
-                    self.wanted(unit_expr(kind, span), &want)
-                }
-                BlockExpr::For(for_) => {
-                    let value = self.for_(for_, span);
-                    self.wanted(value, &want)
-                }
-            },
+            AssignExpr::BlockExpr(block, span) => self.block_expr(block, span, want),
+        }
+    }
+
+    fn block_expr(&mut self, block: &BlockExpr, span: &Span, want: Want) -> Expr {
+        match block {
+            BlockExpr::Block(block) => self.block(block, span, want),
+            BlockExpr::If(if_) => self.if_(if_, span, want),
+            BlockExpr::Match(match_) => self.match_(match_, span, want),
+            BlockExpr::While(while_) => {
+                let condition = Box::new(self.check(&while_.expr, &Ty::Prim(Prim::Bool)));
+                let body = Box::new(self.control(&while_.body, span, Want::Nothing));
+                let kind = ExprKind::While(condition, body);
+                self.wanted(unit_expr(kind, span), &want)
+            }
+            BlockExpr::For(for_) => {
+                let value = self.for_(for_, span);
+                self.wanted(value, &want)
+            }
         }
     }
 
@@ -2667,7 +2675,11 @@ impl<'a> BodyChecker<'a> {
         if !missing.is_empty() && self.errors.len() == before {
             let shown: Vec<_> = missing.iter().take(3).map(|value| format!("`{}`", value)).collect();
             let more = if missing.len() > 3 { " and more" } else { "" };
-            self.error(format!("this `match` does not cover {}{}", shown.join(", "), more), &match_.expr.1);
+            let message = match missing[0].as_str() {
+                "_" => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
+                _ => format!("this `match` does not cover {}{}", shown.join(", "), more),
+            };
+            self.error(message, &match_.expr.1);
         }
         let ty = branches.ty();
         Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
@@ -2748,6 +2760,40 @@ impl<'a> BodyChecker<'a> {
         Pattern::Variant { of: Cases::Union(types.to_vec()), index: index.unwrap_or_default(), values: vec![value] }
     }
 
+    /// `| 0 =>` or `| "yes" =>`
+    fn literal_pattern(&mut self, literal: &Literal, negative: bool, ty: &Ty, span: &Span) -> Pattern {
+        if let Literal::Real(_) = literal {
+            self.error("a number with a decimal point is rarely exactly another one. Compare it with `<` or `>`", span);
+            return Pattern::Any;
+        }
+        let value = self.literal(literal, negative, span, None);
+        if let Ty::Union(types) = self.infer.shallow(ty) {
+            if let Some(index) = self.infer.which(&value.ty, &types) {
+                let value = self.literal_pattern(literal, negative, &types[index], span);
+                return Pattern::Variant { of: Cases::Union(types), index, values: vec![value] };
+            }
+        }
+        let base = match self.infer.shallow(ty) {
+            Ty::Meta(_) if self.infer.open_kind(ty) != Some(Kind::Any) => Some(ty.clone()),
+            _ => self.infer.facts(ty).base.filter(|base| matches!(base, Ty::Prim(_))),
+        };
+        if !base.map_or(false, |base| self.infer.coerce(&value.ty, &base)) {
+            if !ty.has_error() {
+                let message = match self.infer.open_kind(ty) {
+                    Some(Kind::Any) => "the type of this value is not known here, add a type annotation".to_string(),
+                    _ => format!("this is a pattern for `{}`, but the value is `{}`", self.show(&value.ty), self.show(ty)),
+                };
+                self.error(message, span);
+            }
+            return Pattern::Any;
+        }
+        if !negative {
+            return Pattern::Is(Box::new(value));
+        }
+        let ty = value.ty.clone();
+        Pattern::Is(Box::new(Expr { kind: ExprKind::Unary(UnaryOp::Neg, Box::new(value)), ty, span: span.clone() }))
+    }
+
     fn tuple_pattern(&mut self, items: &[ast::Pattern], ty: &Ty, span: &Span) -> Pattern {
         let types = match self.infer.facts(ty).base {
             Some(Ty::Tuple(types)) => types,
@@ -2779,12 +2825,15 @@ impl<'a> BodyChecker<'a> {
                     self.frame.locals[id].ty = ty.clone();
                     Pattern::Bind(id)
                 }
+                // Built-in types are the same behind a `ref`.
+                found @ Pattern::Is(_) => found,
                 found => Pattern::Held(hold, Box::new(found)),
             };
         }
         let (name, span, members) = match pattern {
             ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
             ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
+            ast::Pattern::Literal { value, negative, span } => return self.literal_pattern(value, *negative, ty, span),
         };
         if name == "_" {
             return Pattern::Any;
@@ -2849,7 +2898,7 @@ impl<'a> BodyChecker<'a> {
 fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) -> Pattern) {
     match pattern {
         Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
-        Pattern::Any | Pattern::Bind(_) => {}
+        Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => {}
         Pattern::Held(_, inner) | Pattern::Part(_, inner) => replace_bind(inner, id, by),
         Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
             values.iter_mut().for_each(|value| replace_bind(value, id, by))

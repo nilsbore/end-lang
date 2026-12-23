@@ -1,0 +1,22 @@
+(Ok(([0, 1, 2], 3)), Err(nine))
+((2, [1, 2]), [2, 3])
+([[5], [1]], 1)
+(Some([1]), None)
+  clean other
+got moved
+  clean moved
+  clean other
+  clean moved
+true
+[none, one, minus one, many, n7]
+[Some(true), Some(false), None, None, None]
+[1, 2, 3, 4, 5]
+(1, 2, 3)
+(just, other)
+[the number, the text, yes, 2, 2, false]
+(1, 2, 3)
+Some(8)
+[Ok(124), Ok(136), Err(seven), Err(three)]
+[1, 2]!
+[two, starts with 1]
+155

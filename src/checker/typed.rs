@@ -148,6 +148,8 @@ pub enum Callee {
 pub enum Pattern {
     Any,
     Bind(LocalId),
+    /// Exactly this literal, whose type is the built-in one that the value has or is based on.
+    Is(Box<Expr>),
     Tuple(Vec<Pattern>),
     /// The value is behind a `ref` or `shared`.
     Held(Hold, Box<Pattern>),
@@ -319,6 +321,7 @@ impl Pattern {
     fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match self {
             Pattern::Any | Pattern::Bind(_) => {}
+            Pattern::Is(value) => value.visit(on_type, &mut |_| {}),
             Pattern::Held(_, inner) => inner.types(on_type),
             Pattern::Part(ty, inner) => {
                 on_type(ty);

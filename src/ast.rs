@@ -293,6 +293,8 @@ pub enum Expr {
     /// `value?` returns from the function if there is no value.
     Try(Box<Spanned<Self>>),
     Closure(Box<Closure>),
+    /// An `if` or `match` inside of brackets.
+    Control(Box<BlockExpr>),
 }
 
 /// `fn(x, y: i32) => x + y`
@@ -360,13 +362,15 @@ pub struct WhileExpr {
 pub enum Pattern {
     /// `_`, a variable, or a variant with patterns for its values.
     Name(Spanned<String>, Option<Vec<Self>>),
+    /// A number, which can be negative, a text, a character or a `bool`.
+    Literal { value: Literal, negative: bool, span: Span },
     Tuple(Vec<Self>, Span),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) => span,
+            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }

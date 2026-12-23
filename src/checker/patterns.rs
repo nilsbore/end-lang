@@ -3,8 +3,9 @@
 //! Each arm is a row of patterns. Taking the first column apart variant by variant leaves
 //! smaller rows, until a row matches everything or no rows are left.
 
-use super::typed::Pattern;
+use super::typed::{ExprKind, Pattern};
 use super::types::*;
+use crate::ast::Literal;
 
 /// What is behind a `ref` is matched like anything else.
 fn plain(pattern: &Pattern) -> &Pattern {
@@ -36,11 +37,49 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
             Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Is(_) => unreachable!("a literal is not one of several variants"),
         };
         selected.extend(&row[1..]);
         Some(selected)
     };
     rows.iter().filter_map(select).collect()
+}
+
+/// The rows that apply to one literal, or to all values that are not mentioned.
+fn select_value<'p>(rows: &[Vec<&'p Pattern>], value: Option<&str>) -> Vec<Vec<&'p Pattern>> {
+    let fits = |row: &&Vec<&Pattern>| literal(row[0]).map_or(true, |other| Some(other.as_str()) == value);
+    rows.iter().filter(fits).map(|row| row[1..].to_vec()).collect()
+}
+
+/// As it is written in the program.
+fn literal(pattern: &Pattern) -> Option<String> {
+    let Pattern::Is(value) = plain(pattern) else { return None };
+    let (sign, value) = match &value.kind {
+        ExprKind::Unary(_, inner) => ("-", inner),
+        _ => ("", value),
+    };
+    let ExprKind::Literal(literal) = &value.kind else { unreachable!("{:?}", value) };
+    Some(match literal {
+        Literal::Bool(value) => value.to_string(),
+        Literal::Nat(0) => "0".to_string(),
+        Literal::Nat(value) => format!("{}{}", sign, value),
+        Literal::Real(value) => format!("{}{}", sign, value),
+        Literal::Char(value) => format!("{:?}", value),
+        Literal::Str(value) => format!("{:?}", value),
+    })
+}
+
+/// The literals in a column, and whether there are other values. There are only two of a `bool`.
+fn literals(rows: &[Vec<&Pattern>], first: Option<&Pattern>) -> (Vec<String>, bool) {
+    let patterns = rows.iter().map(|row| row[0]).chain(first);
+    let mut found: Vec<String> = Vec::new();
+    for value in patterns.filter_map(literal) {
+        if !found.contains(&value) {
+            found.push(value);
+        }
+    }
+    let is_bool = found.iter().any(|value| value == "true" || value == "false");
+    if is_bool { (vec!["true".to_string(), "false".to_string()], false) } else { (found, true) }
 }
 
 /// What kind of values a column has.
@@ -49,6 +88,8 @@ enum Kind {
     Cases(Cases),
     /// Like an enum with a single variant.
     Tuple(usize),
+    /// Compared with literals.
+    Literals,
 }
 
 impl Kind {
@@ -56,6 +97,7 @@ impl Kind {
         match plain(pattern) {
             Pattern::Variant { of, .. } => Some(Kind::Cases(of.clone())),
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
+            Pattern::Is(_) => Some(Kind::Literals),
             Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => None,
         }
     }
@@ -69,6 +111,7 @@ impl Kind {
         match self {
             Kind::Cases(cases) => env.cases(cases),
             Kind::Tuple(values) => vec![(String::new(), *values)],
+            Kind::Literals => unreachable!("literals are not variants"),
         }
     }
 }
@@ -84,6 +127,20 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
         return found;
     };
     let mut found = Vec::new();
+    if let Kind::Literals = kind {
+        let (values, has_others) = literals(&rows, None);
+        let mut rest = |value: Option<&str>| {
+            for mut row in uncovered(env, select_value(&rows, value), width - 1) {
+                row.insert(0, value.unwrap_or("_").to_string());
+                found.push(row);
+            }
+        };
+        values.iter().for_each(|value| rest(Some(value)));
+        if has_others {
+            rest(None);
+        }
+        return found;
+    }
     for (index, (name, values)) in kind.variants(env).into_iter().enumerate() {
         for mut row in uncovered(env, select(&rows, index, values), values + width - 1) {
             let rest = row.split_off(values);
@@ -103,7 +160,16 @@ fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
         let selected = select(&[pattern.clone()], index, values).remove(0);
         useful(env, select(&rows, index, values), selected)
     };
-    match (plain(first), Kind::of(first).or_else(|| Kind::of_column(&rows))) {
+    let kind = Kind::of(first).or_else(|| Kind::of_column(&rows));
+    if let Some(Kind::Literals) = kind {
+        let still = |value: Option<&str>| useful(env, select_value(&rows, value), pattern[1..].to_vec());
+        if let Some(value) = literal(first) {
+            return still(Some(&value));
+        }
+        let (values, has_others) = literals(&rows, Some(first));
+        return values.iter().any(|value| still(Some(value))) || has_others && still(None);
+    }
+    match (plain(first), kind) {
         (Pattern::Variant { index, values, .. }, _) => of_variant(*index, values.len()),
         (_, Some(kind)) => {
             let variants = kind.variants(env).into_iter().enumerate();

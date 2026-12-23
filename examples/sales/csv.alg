@@ -29,7 +29,7 @@ export def fields(line: String) -> Result[Vec[String], BadQuotes] =
             after_quote = false
     if quoted: return Err({field = found.len() + 1})
     found.mut.push(fromChars(field).trim())
-    Ok(found.give)
+    Ok(found)
 
 export def row(values: Vec[String]) -> String = join(values.map(fn(value) => quote(value)), ",")
 

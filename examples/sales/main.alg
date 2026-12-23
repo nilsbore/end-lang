@@ -86,13 +86,13 @@ def read_shops(dir: String) -> Result[Vec[Shop], FileError | BadTable] =
     for values in read_table(dir + "/shops.csv", 3)?:
         let rate = values[2].toInt().okOr(BadTable(message = "the rate of " + values[0] + " is not a number"))?
         shops.mut.push({name = values[0], file = values[1], rate = rate})
-    Ok(shops.give)
+    Ok(shops)
 
 def read_catalog(dir: String) -> Result[Map[String, Product], FileError | BadTable] =
     let catalog: given Map[String, Product] = Map.new()
     for values in read_table(dir + "/products.csv", 3)?:
         catalog[values[0]] = Product(code = values[0], name = values[1], category = values[2])
-    Ok(catalog.give)
+    Ok(catalog)
 
 # Sends the lines of a file in parts, and gives their number.
 def read_lines(dir: String, shop: Shop, index: i32, put: Sender[Lines]) -> Result[i32, FileError] =
@@ -154,7 +154,7 @@ def finish(batches: Vec[Batch]) -> Part =
             else: doubles = doubles + 1
         for r in batch.rejected: rejected.mut.push(row([r.file, r.line.toString(), r.reason.toString()]) + "\n")
     {
-        report = report.give,
+        report = report,
         clean = join(clean, ""),
         rejected = join(rejected, ""),
         sales = clean.len(),

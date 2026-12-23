@@ -86,6 +86,20 @@ def main() -> () =
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
+### Matching and Choosing Values
+
+```python
+def describe(n: i32, unit: String) -> String = match (n, unit):
+    | (0, _) => "nothing"
+    | (1, "day") => "a day"
+    | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
+```
+
+- Patterns can be numbers, texts, characters, `true` and `false`, but no numbers with a decimal point. Something has to cover
+  all other values, which the compiler checks
+- `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
+  need parentheses
+
 ### Errors
 
 ```python
@@ -487,8 +501,11 @@ Rules that are easy to miss:
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
 - In a pattern, a name that starts with a capital letter must be a variant
+- An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
-  `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves
+  `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves, also for
+  variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
+  is still needed, so that is an error
 - While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
   Different fields do not conflict. `let q = p.share` is independent
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`

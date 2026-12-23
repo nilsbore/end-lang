@@ -80,10 +80,10 @@ export def cents_of(text: String) -> Result[i64, Missing | Invalid] =
     let whole = parts[0].toInt().okOr(invalid)?
     if parts.len() == 1: return Ok(whole * 100)
     let fraction = parts[1].toInt().okOr(invalid)?
-    let places = parts[1].len()
-    if places == 1: Ok(whole * 100 + fraction * 10)
-    elif places == 2: Ok(whole * 100 + fraction)
-    else: Err(invalid)
+    match parts[1].len():
+    | 1 => Ok(whole * 100 + fraction * 10)
+    | 2 => Ok(whole * 100 + fraction)
+    | _ => Err(invalid)
 
 # `2024-03-05`, `05.03.2024` or `3/5/2024`
 export def date_of(text: String) -> Result[Date, Missing | Invalid] =

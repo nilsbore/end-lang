@@ -912,6 +912,62 @@ def with(x: given E | B) -> E | B for E: type = x.give
 }
 
 #[test]
+fn parts_of_a_result_move_by_themselves() {
+    accepts("def f(a: given Vec[i32], b: Vec[i32]) -> Option[(i32, Vec[i32])] = Some((a.len() + b.len(), a))");
+    accepts("def type P = {a: Vec[i32], b: Vec[i32]}\ndef f(p: given P) -> P = {a = p.b, b = p.a}");
+    accepts("def f(a: given Vec[i32], b: bool) -> Option[Vec[i32]] =\n    if b: return Some(a)\n    Some(a)");
+    // Not if something still needs them.
+    rejects("def f(a: given Vec[i32]) -> (Vec[i32], i32) = (a, a.len())", "`a` gets a new owner here");
+    rejects("def f(a: given Vec[i32]) -> (Vec[i32], Vec[i32]) = (a, a)", "`a` gets a new owner here");
+    rejects("def type P = {a: Vec[i32]}\ndef f(p: given P) -> (Vec[i32], P) = (p.a, p)", "`p.a` gets a new owner here");
+    rejects("def f(a: Vec[i32]) -> Option[Vec[i32]] = Some(a)", "`a` is only borrowed here");
+    rejects("def f(a: given Vec[Vec[i32]]) -> Option[Vec[i32]] = Some(a[0])", "`a[...]` cannot be moved out");
+    rejects("def f(a: given Vec[i32]) -> (ref[a] Vec[i32], Vec[i32]) = (a.ref, a)", "cannot be moved while it is borrowed");
+    // Only where the function ends.
+    rejects("def f() -> () =\n    let a = [1]\n    let b = Some(a)\n    print(1)", "`a` gets a new owner here");
+}
+
+#[test]
+fn literal_patterns() {
+    let with = |ty: &str, arms: &str| {
+        let arms: Vec<_> = arms.split(';').map(|arm| format!("    | {} => 1\n", arm)).collect();
+        format!("def type Age = i32\ndef f(x: {}) -> i32 = match x:\n{}", ty, arms.concat())
+    };
+    accepts(&with("i32", "1;-1;_"));
+    accepts(&with("Age", "1;_"));
+    accepts(&with("String", "\"a\";\"\";rest"));
+    accepts(&with("(bool, Option[char])", "(true, _);(false, Some('a'));(_, Some(_));(false, None)"));
+    accepts(&with("i32 | String", "1;\"1\";i32(2);i32(_);String"));
+    rejects(&with("i32", "1;2"), "this `match` only covers some values");
+    rejects(&with("Option[i32]", "None;Some(1)"), "this `match` does not cover `Some(_)`");
+    rejects(&with("(bool, bool)", "(true, _);(_, true)"), "does not cover `(false, false)`");
+    rejects(&with("bool", "true;false;_"), "the arms above already cover this");
+    rejects(&with("String", "\"a\";\"b\";\"a\";_"), "the arms above already cover this");
+    rejects(&with("i32", "0;-0;_"), "the arms above already cover this");
+    rejects(&with("String", "1;_"), "this is a pattern for `integer`, but the value is `String`");
+    rejects(&with("u8", "256;_"), "`256` does not fit in `u8`");
+    rejects(&with("u8", "-1;_"), "`-1` does not fit in `u8`");
+    rejects(&with("f64", "1.5;_"), "Compare it with `<` or `>`");
+    rejects("def f() -> i32 =\n    let (1, b) = (1, 2)\n    b", "use `match` instead");
+}
+
+#[test]
+fn control_as_a_value() {
+    accepts("def g(x: i64, y: Option[i32]) -> i64 = x\ndef f(b: bool) -> i64 = g(if b: 1 else: 2, if b: None else: Some(1)) + (if b: 1 else: 2)");
+    accepts("def f(b: bool) -> Vec[i32 | String] = [if b: 1 else: \"a\", match b:\n    | true => 1\n    | false => \"\"]");
+    rejects("def f(b: bool) -> Vec[i32] = [if b: 1 else: \"a\"]", "expected `i32`, found `String`");
+    rejects("def g(x: i32) -> () = ()\ndef f(b: bool) -> () = g(if b: 1)", "there is no `else`");
+    // What happens in one argument counts for the others.
+    let with = |code: &str| {
+        format!("def g(x: Vec[i32], y: i32) -> () = ()\ndef f(v: given Vec[i32]) -> () =\n    g(v, match 1:\n        | _ =>\n            {}\n            1)", code)
+    };
+    accepts(&with("print(v)"));
+    rejects(&with("v = [1]"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("let w = v.give"), "`v` cannot be moved while it is borrowed");
+}
+
+#[test]
 fn results_are_not_ignored() {
     let ignored = "this can fail, but nothing is done then";
     let with = |code: &str| format!("def g() -> Result[i32, String] = Ok(1)\ndef f() -> () =\n    {}", code);

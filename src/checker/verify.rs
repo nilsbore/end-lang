@@ -355,6 +355,10 @@ impl<'a> Verifier<'a> {
                     self.pattern(value, ty);
                 }
             }
+            Pattern::Is(value) => {
+                self.expr(value);
+                assert_eq!(self.infer.facts(ty).base.as_ref(), Some(&value.ty), "{:?} for {:?}", pattern, ty);
+            }
             Pattern::Part(part, inner) => {
                 assert!(part.members().iter().all(|part| ty.members().contains(part)), "{:?} for {:?}", pattern, ty);
                 self.pattern(inner, part);
