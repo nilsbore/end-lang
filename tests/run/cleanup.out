@@ -1,0 +1,77 @@
+1 the end of the block, not the last use
+open guard
+open c
+still need c
+  remove c
+  remove guard
+2 copies, one of them changed
+open d
+look d
+5
+  remove d
+3 in other types
+open x
+open y
+  remove y
+popped
+open m1
+open m2
+  remove m1
+replaced
+1
+  remove m2
+  remove x
+4 replaced and given away
+open r1
+open r2
+  remove r1
+other
+open g
+take g
+  remove g
+after take
+open back
+have back
+  remove back
+  remove r2
+5 leaving early
+open early
+  remove early
+5
+open early
+open late
+go on
+  remove late
+  remove early
+6
+open r
+still r
+  remove r
+1
+6 loops and patterns
+open l0
+  remove l0
+open l1
+look l1
+  remove l1
+open f1
+open f2
+in 2
+in 2
+  remove f1
+  remove f2
+open made
+4
+  remove made
+open a
+1
+7 trees, functions and tasks
+1
+open task
+look task
+after
+  remove task
+  root
+  kid
+8 the end
+  remove a

@@ -454,8 +454,10 @@ pub struct Env {
     pub vec: Option<TypeId>,
     /// `Array`, whose elements are part of the value.
     pub array: Option<TypeId>,
-    /// `Task`, `Sender` and `Receiver`. Copies of these all mean the same one.
+    /// `Task`, `Sender`, `Receiver` and `Cleanup`. Copies of these all mean the same one.
     pub handles: Vec<TypeId>,
+    /// `Cleanup`, which calls a function when it is released.
+    pub cleanup: Option<TypeId>,
     /// The traits that have a member with this name.
     pub traits_with: BTreeMap<String, Vec<TraitId>>,
 }
@@ -480,6 +482,47 @@ impl Env {
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
         })
+    }
+
+    /// Whether a program can notice when a value of this type is released, because there is a `Cleanup`
+    /// in it. Variables of such types keep their values until the end of their block.
+    pub fn is_cleaning(&self, ty: &Ty) -> bool {
+        self.finds_cleanup(ty, &mut BTreeSet::new())
+    }
+
+    fn finds_cleanup(&self, ty: &Ty, seen: &mut BTreeSet<TypeId>) -> bool {
+        let mut named = |id: TypeId, args: &[Ty]| {
+            if self.cleanup == Some(id) {
+                return true;
+            }
+            // What is on its way through a channel does not belong to who has an end of it.
+            let is_other_handle = self.handles.contains(&id) && self.type_(id).name != "Task";
+            if is_other_handle || !seen.insert(id) {
+                return false;
+            }
+            let found = match &self.type_(id).body {
+                // Such as a `Vec`.
+                TypeBody::Opaque => args.iter().any(|ty| self.finds_cleanup(ty, seen)),
+                TypeBody::Is(ty) => self.finds_cleanup(&ty.subst(args), seen),
+                TypeBody::Enum(variants) => {
+                    let mut values = variants.iter().flat_map(|variant| &variant.values);
+                    values.any(|ty| self.finds_cleanup(&ty.subst(args), seen))
+                }
+            };
+            // The same type can come up again with other arguments.
+            seen.remove(&id);
+            found
+        };
+        match ty {
+            Ty::Named(id, args) => named(*id, args),
+            Ty::Meet(meet) => {
+                meet.named.iter().any(|(id, args)| named(*id, args))
+                    || meet.fields.values().any(|ty| self.finds_cleanup(ty, seen))
+            }
+            Ty::Tuple(items) => items.iter().any(|ty| self.finds_cleanup(ty, seen)),
+            Ty::Held(_, ty) => self.finds_cleanup(ty, seen),
+            _ => false,
+        }
     }
 
     pub fn trait_(&self, id: TraitId) -> &TraitDef {

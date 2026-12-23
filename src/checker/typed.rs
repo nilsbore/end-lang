@@ -36,6 +36,8 @@ pub struct Local {
     pub is_param: bool,
     /// It is a variable of the function around this one.
     pub is_captured: bool,
+    /// Its value, or a part of it, goes to another owner somewhere.
+    pub is_given: bool,
     pub holding: Holding,
 }
 

@@ -101,6 +101,8 @@ pub struct Ownership {
     pub modes: Vec<Mode>,
     /// The variables and fields that are moved where they are used.
     pub moves: HashSet<*const Expr>,
+    /// The variables that any of these belong to.
+    pub given: HashSet<LocalId>,
     /// What each function without a name can do with the variables that it captures.
     pub captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
 }
@@ -122,6 +124,7 @@ pub fn check(
         gives: Need::Result,
         copyable: HashMap::new(),
         moves: HashSet::new(),
+        given: HashSet::new(),
         captured: HashMap::new(),
         errors: Vec::new(),
     };
@@ -146,8 +149,8 @@ pub fn check(
         checker.modes[*id] = *mode;
     }
     checker.result(&body.value);
-    let Checker { errors, modes, moves, captured, .. } = checker;
-    Ownership { errors, modes, moves, captured }
+    let Checker { errors, modes, moves, given, captured, .. } = checker;
+    Ownership { errors, modes, moves, given, captured }
 }
 
 /// What a function may do with a variable.
@@ -279,6 +282,7 @@ struct Checker<'a> {
     gives: Need,
     copyable: HashMap<Ty, bool>,
     moves: HashSet<*const Expr>,
+    given: HashSet<LocalId>,
     captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
     errors: Vec<Diagnostic>,
 }
@@ -740,6 +744,7 @@ impl<'a> Checker<'a> {
             return self.fail(message, span);
         }
         self.moves.insert(expr);
+        self.given.insert(path.root);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
         let mut path = path.clone();

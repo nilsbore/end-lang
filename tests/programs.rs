@@ -317,6 +317,77 @@ fn the_pipeline_example_counts() {
 }
 
 #[test]
+fn files_are_closed_and_report_problems() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("in.txt"), "an error\nfine\r\nno error here").unwrap();
+    fs::write(path("bad.txt"), b"ok\n\xff\xfe\nmore\n").unwrap();
+    let run = |word: &str, source: &Path, target: &Path| {
+        let mut command = compiler();
+        command.args(["run", "examples/log_lines.alg", "--", word]).args([source, target]);
+        let output = command.current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (output.status.code().unwrap(), text(&output.stdout), text(&output.stderr))
+    };
+    let (code, printed, _) = run("error", &path("in.txt"), &path("out.txt"));
+    assert_eq!((code, printed.as_str()), (0, "2 lines\n"));
+    assert_eq!(fs::read_to_string(path("out.txt")).unwrap(), "an error\nno error here\n");
+    let (code, _, errors) = run("a", &path("none"), &path("out.txt"));
+    assert!(code == 1 && errors.contains("No such file"), "{}", errors);
+    let (code, _, errors) = run("a", directory.path(), &path("out.txt"));
+    assert!(code == 1 && errors.contains("Is a directory"), "{}", errors);
+    // Nobody asks for this problem, so it is printed.
+    let (code, printed, errors) = run("o", &path("bad.txt"), &path("out.txt"));
+    assert_eq!((code, printed.as_str()), (0, "1 lines\n"));
+    assert!(errors.contains("bad.txt: the file is not valid UTF-8"), "{}", errors);
+    if Path::new("/dev/full").exists() {
+        let (code, _, errors) = run("error", &path("in.txt"), Path::new("/dev/full"));
+        assert!(code == 1 && errors.contains("No space left"), "{}", errors);
+    }
+}
+
+#[test]
+fn files_can_be_shared_and_not_used_after_closing() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("files.alg");
+    fs::write(
+        &source,
+        "
+def main() -> () =
+    let path = args()[0]
+    match File.create(path):
+    | Ok(file) =>
+        let tasks = collect(range(0, 4)).map(fn(i) => spawn(fn() =>
+            for k in range(0, 100): file.write(\"abc\\n\")))
+        for task in tasks: task.wait()
+        print(file.close())
+    | Err(reason) => print(reason)
+    for i in range(0, 2000): check(File.open(path))
+    match File.open(path):
+    | Ok(file) =>
+        file.close()
+        let other = File.open(path)
+        print(\"before\")
+        print(file.readLine())
+    | Err(reason) => print(reason)
+    print(\"after\")
+"
+        .to_string()
+            + "
+def check(file: Result[File, String]) -> () = match file:
+    | Ok(_) => ()
+    | Err(reason) => panic(reason)
+",
+    )
+    .unwrap();
+    let data = directory.path().join("data.txt");
+    let output = compiler().arg("run").arg(&source).arg("--").arg(&data).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Ok(())\nbefore\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("this file was closed already"));
+    assert_eq!(fs::read_to_string(&data).unwrap(), "abc\n".repeat(400));
+}
+
+#[test]
 fn examples() {
     // An early sketch of a different syntax, kept for reference.
     const OLD_SYNTAX: &str = "simplified.alg";

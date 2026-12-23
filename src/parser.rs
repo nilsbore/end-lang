@@ -124,6 +124,18 @@ impl Parser {
         self.unexpected(what)
     }
 
+    /// The name of a function that belongs to a type, or of a field, after a dot. Words that only have
+    /// a meaning at the start of a definition can be names here, as in `File.open(path)`.
+    fn member_name(&mut self, what: &str) -> Parse<Spanned<String>> {
+        let is_dot = self.pos > 0 && self.tokens[self.pos - 1].0 == Token::Dot;
+        if let (true, Token::Open | Token::Close | Token::From | Token::Import) = (is_dot, self.peek()) {
+            let (name, span) = (self.peek().to_string().trim_matches('`').to_string(), self.span());
+            self.advance();
+            return Ok((name, span));
+        }
+        self.name(what)
+    }
+
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
         if self.nesting == MAX_NESTING {
             return self.error("code is nested too deeply");
@@ -386,7 +398,7 @@ impl Parser {
     }
 
     fn function(&mut self, ty: Option<Spanned<Type>>) -> Parse<Func> {
-        let (ident, ident_span) = self.name("a function name")?;
+        let (ident, ident_span) = self.member_name("a function name")?;
         self.expect(Token::LParen)?;
         let args = self.list(Token::RParen, |parser| parser.typed_name("a parameter name"))?;
         self.expect(Token::Arrow)?;
@@ -943,7 +955,7 @@ impl Parser {
                             self.advance();
                             Expr::Access(inner, op)
                         }
-                        None => Expr::Member(inner, self.name("a field or method name")?),
+                        None => Expr::Member(inner, self.member_name("a field or method name")?),
                     }
                 }
                 _ => return Ok(*inner),
@@ -1458,6 +1470,14 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn words_of_definitions_after_a_dot() {
+        assert!(parse_program("def F.open(x: i32) -> F = F.close(x.from.open())").is_ok());
+        assert!(error("def open(x: i32) -> i32 = x").contains("`open` is a reserved word"));
+        assert!(error("def f(x: i32) -> i32 = open(x)").contains("expected an expression"));
+        assert!(error("def f(x: i32) -> i32 = x.give2.match").contains("`match` is a reserved word"));
     }
 
     #[test]

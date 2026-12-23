@@ -187,7 +187,12 @@ def main() -> () =
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
-- `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
+- `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file` reads, `file.write(text)` writes,
+  and `file.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
+- `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
+  clean up after its values, usually in a function like `TempFile.new`:
+  `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
+- `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -263,6 +268,7 @@ before they appear. The output does not depend on the number of threads.
 
 **Parser Features**:
 - **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
+- **Definition words**: `open`, `close`, `from` and `import` can be names after a dot, as in `File.open(path)`
 - **Permission words**: `mut`, `give`, `given`, `share`, `shared` and `ref` are reserved, so they cannot be names
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
@@ -313,6 +319,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
+- `log_lines.alg` - Reads and writes files line by line
 - `pipeline.alg` - Counts words of files on several threads, with channels
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
@@ -423,7 +430,10 @@ Rules that are easy to miss:
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
-- Variables release what they hold after their last use, not at the end of their block
+- Variables release what they hold after their last use, not at the end of their block. Those with a `Cleanup` somewhere
+  in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
+  if they are given away anywhere, and inside generic functions, which do not know the type
+- Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - Constants are computed when first used

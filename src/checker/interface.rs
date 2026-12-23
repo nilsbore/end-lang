@@ -863,7 +863,8 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     env.methods = methods;
     env.vec = env.prelude_type("Vec");
     env.array = env.prelude_type("Array");
-    env.handles = ["Task", "Sender", "Receiver"].iter().filter_map(|name| env.prelude_type(name)).collect();
+    env.cleanup = env.prelude_type("Cleanup");
+    env.handles = ["Task", "Sender", "Receiver", "Cleanup"].iter().filter_map(|name| env.prelude_type(name)).collect();
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 

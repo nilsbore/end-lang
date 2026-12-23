@@ -167,6 +167,7 @@ fn uses(statement: &Statement, tracked: &Tracked) -> BTreeMap<LocalId, usize> {
     };
     match statement {
         Statement::Release(place) => add(place),
+        Statement::Keep(id) => add(&Place::local(*id)),
         Statement::Assign { target, value, .. } => {
             // Assigning to a pointer needs what it points at.
             if !target.path.is_empty() || !tracked.is(target.local) {
@@ -226,6 +227,7 @@ mod tests {
         release(&mut function);
         let show = |statement: &Statement| match statement {
             Statement::Release(place) => format!("release {}", place.local),
+            Statement::Keep(id) => format!("keep {}", id),
             Statement::Assign { target, value, .. } => {
                 let operands: Vec<_> = value
                     .parts()

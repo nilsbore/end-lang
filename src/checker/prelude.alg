@@ -865,5 +865,68 @@ export def writeFile(path: String, text: String) -> Result[(), String] =
     else: Err(reason)
 def tryWriteFile(path: String, text: String) -> (bool, String) = builtin
 
+export def removeFile(path: String) -> Result[(), String] =
+    let (ok, reason) = tryRemoveFile(path)
+    if ok: Ok(())
+    else: Err(reason)
+def tryRemoveFile(path: String) -> (bool, String) = builtin
+
+# An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. All copies
+# mean the same file, and using it after `close` stops the program.
+export def type File = {path: String, number: i64, cleanup: Cleanup}
+
+# To read it, or why it cannot be opened.
+export def File.open(path: String) -> Result[File, String] = openFile(path, 0)
+
+# To write it. Replaces the file if there is one.
+export def File.create(path: String) -> Result[File, String] = openFile(path, 1)
+
+# To write more at its end.
+export def File.append(path: String) -> Result[File, String] = openFile(path, 2)
+
+def openFile(path: String, mode: i32) -> Result[File, String] =
+    let (ok, number, reason) = tryOpen(path, mode)
+    if !ok: return Err(reason)
+    Ok({path = path, number = number, cleanup = onRelease(fn() => fileRelease(number))})
+
+# The next line without its line break, or `None` at the end. `for line in file` reads all of them. It
+# also ends if the file cannot be read, or is not valid UTF-8, which `close` tells.
+export def File.readLine(self: File) -> Option[String] =
+    let (ok, line) = fileLine(self.number)
+    if ok: Some(line)
+    else: None
+
+def Iterate[String]^File.next(self: mut File) -> Option[String] = self.readLine()
+
+# Whether it worked is only known after `close`.
+export def File.write(self: File, text: String) -> () = fileWrite(self.number, text)
+
+# Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are
+# printed to the error output.
+export def File.close(self: File) -> Result[(), String] =
+    let (ok, reason) = fileClose(self.number)
+    if ok: Ok(())
+    else: Err(reason)
+
+def tryOpen(path: String, mode: i32) -> (bool, i64, String) = builtin
+def fileLine(number: i64) -> (bool, String) = builtin
+def fileWrite(number: i64, text: String) -> () = builtin
+def fileClose(number: i64) -> (bool, String) = builtin
+def fileRelease(number: i64) -> () = builtin
+
+# Calls a function when nobody has this any more, at the end of the block of the last variable with it.
+# Put it into a type to clean up after its values, wherever they are copied to:
+#
+#     {path = path, cleanup = onRelease(fn() => removeFile(path))}
+#
+# That does not happen after a `panic` or `exit`.
+export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(fn() =>
+    work()
+    ())
+
+export def type Cleanup = pass
+
+def cleanupWith(work: given () -> ()) -> Cleanup = builtin
+
 # What was written after the name of the program when it was started.
 export def args() -> Vec[String] = builtin

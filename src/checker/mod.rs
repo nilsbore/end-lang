@@ -8,7 +8,7 @@
 //! No step waits for the bodies of another module, so modules can import each other.
 
 mod body;
-mod borrows;
+pub mod borrows;
 mod captures;
 mod declarations;
 pub mod infer;

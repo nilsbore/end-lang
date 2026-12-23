@@ -31,6 +31,8 @@ static void add_owner(int64_t *count) {
     else __atomic_fetch_add(count, 1, __ATOMIC_RELAXED);
 }
 
+static void save_files(void);
+
 // Stop the program, from any thread. Others may still run, so this does not clean up.
 static _Noreturn void stop(int code) {
     static char stopping;
@@ -39,6 +41,7 @@ static _Noreturn void stop(int code) {
     }
     fflush(stdout);
     fflush(stderr);
+    save_files();
     _exit(code);
 }
 
@@ -634,10 +637,10 @@ typedef struct {
     Waiter *first, **last;
 } Waiters;
 
-// What a `Task`, `Sender` or `Receiver` points at. The count is that of the owners.
+// What a `Task`, `Sender`, `Receiver` or `Cleanup` points at. The count is that of the owners.
 typedef struct {
     int64_t count;
-    enum { TASK, SENDER, RECEIVER } kind;
+    enum { TASK, SENDER, RECEIVER, CLEANUP } kind;
 } Handle;
 
 // A function value of the program. Its captures come after the count, code and release function.
@@ -922,9 +925,29 @@ Vec *end_channelGet(Handle *receiver) {
     return value;
 }
 
+// Calls a function when it is released.
+typedef struct {
+    Handle handle;
+    Function *work;
+} Cleanup;
+
+void *end_cleanupWith(Function *work) {
+    Cleanup *cleanup = malloc(sizeof(Cleanup));
+    if (!cleanup) end_panic("out of memory");
+    *cleanup = (Cleanup){{1, CLEANUP}, work};
+    return cleanup;
+}
+
 // Nobody has this any more.
 void end_release_handle(void *pointer) {
     Handle *handle = pointer;
+    if (handle->kind == CLEANUP) {
+        Function *work = ((Cleanup *)pointer)->work;
+        free(pointer);
+        ((void (*)(void *))work->closure.code)(work);
+        release_function(work);
+        return;
+    }
     if (handle->kind == TASK) {
         Task *task = pointer;
         release_vec(task->result, task->release);
@@ -978,4 +1001,181 @@ void end_leave_constant(void) {
     // The first thread can have started before there were others.
     if (constant_depth && --constant_depth == 0) wake_all(&constants);
     pthread_mutex_unlock(&lock);
+}
+
+// Files
+//
+// A program has the number of an open file. It says which entry of a table it is, and how often that
+// was used before, so a number of a file that was closed is never one of another file.
+
+typedef struct {
+    pthread_mutex_t lock;
+    FILE *file;
+    int64_t id;
+    // The first thing that went wrong, until somebody asks.
+    char *problem;
+    char *name;
+} OpenFile;
+
+typedef struct {
+    bool ok;
+    int64_t id;
+    const String *reason;
+} MaybeFile;
+
+// Entries stay where they are, and are used again.
+static OpenFile **open_files;
+static int64_t open_files_count;
+static pthread_mutex_t files_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Also the part of the number for how often an entry was used.
+enum { FILES_PER_USE = 1 << 20 };
+
+static OpenFile *free_entry(void) {
+    for (int64_t i = 0; i < open_files_count; i++) {
+        if (pthread_mutex_trylock(&open_files[i]->lock)) continue;
+        if (!open_files[i]->file) return open_files[i];
+        pthread_mutex_unlock(&open_files[i]->lock);
+    }
+    if (open_files_count == FILES_PER_USE) end_panic("too many open files");
+    open_files = realloc(open_files, (open_files_count + 1) * sizeof *open_files);
+    OpenFile *entry = calloc(1, sizeof *entry);
+    if (!open_files || !entry) end_panic("out of memory");
+    pthread_mutex_init(&entry->lock, NULL);
+    pthread_mutex_lock(&entry->lock);
+    entry->id = open_files_count;
+    open_files[open_files_count++] = entry;
+    return entry;
+}
+
+// 0 is for reading, 1 for a new file, and 2 for adding to one.
+void end_tryOpen(MaybeFile *result, const String *path, int32_t mode) {
+    static const char *const modes[] = {"rb", "wb", "ab"};
+    FILE *file = open_file(path, modes[mode]);
+    if (file && mode == 0) {
+        // Directories can be opened, but not read.
+        int first = getc(file);
+        if (first != EOF) {
+            ungetc(first, file);
+        } else if (ferror(file)) {
+            int error = errno;
+            fclose(file);
+            file = NULL;
+            errno = error;
+        }
+    }
+    if (!file) {
+        const char *reason = strerror(errno);
+        *result = (MaybeFile){false, 0, from_bytes(reason, strlen(reason))};
+        return;
+    }
+    pthread_mutex_lock(&files_lock);
+    OpenFile *entry = free_entry();
+    entry->file = file;
+    entry->id += FILES_PER_USE;
+    entry->name = c_string(path);
+    *result = (MaybeFile){true, entry->id, &no_text};
+    pthread_mutex_unlock(&entry->lock);
+    pthread_mutex_unlock(&files_lock);
+}
+
+// With its lock, or NULL if this one was closed.
+static OpenFile *find_file(int64_t id) {
+    pthread_mutex_lock(&files_lock);
+    int64_t index = id % FILES_PER_USE;
+    OpenFile *entry = index >= 0 && index < open_files_count ? open_files[index] : NULL;
+    pthread_mutex_unlock(&files_lock);
+    if (!entry) return NULL;
+    pthread_mutex_lock(&entry->lock);
+    if (entry->id == id && entry->file) return entry;
+    pthread_mutex_unlock(&entry->lock);
+    return NULL;
+}
+
+static OpenFile *need_file(int64_t id) {
+    OpenFile *entry = find_file(id);
+    if (!entry) end_panic("this file was closed already");
+    return entry;
+}
+
+static void note_problem(OpenFile *entry, const char *problem) {
+    if (!entry->problem) entry->problem = strdup(problem);
+}
+
+// Without its line break. Nothing at the end, or if it cannot be read, which is noted.
+void end_fileLine(MaybeString *result, int64_t id) {
+    OpenFile *entry = need_file(id);
+    *result = (MaybeString){false, &no_text};
+    errno = 0;
+    String *line = entry->problem ? NULL : read_text(entry->file, false);
+    if (ferror(entry->file)) note_problem(entry, strerror(errno));
+    if (line && !is_utf8((unsigned char *)line->bytes, line->length)) note_problem(entry, "the file is not valid UTF-8");
+    if (line && entry->problem) {
+        free(line);
+    } else if (line) {
+        if (line->bytes[line->length - 1] == '\n') line->length--;
+        if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
+        *result = (MaybeString){true, line};
+    }
+    pthread_mutex_unlock(&entry->lock);
+}
+
+void end_fileWrite(int64_t id, const String *text) {
+    OpenFile *entry = need_file(id);
+    errno = 0;
+    if (fwrite(text->bytes, 1, text->length, entry->file) != (size_t)text->length) {
+        note_problem(entry, strerror(errno ? errno : EIO));
+    }
+    pthread_mutex_unlock(&entry->lock);
+}
+
+// Gives the first problem, which belongs to the caller. Keeps the lock.
+static char *close_entry(OpenFile *entry) {
+    if (fclose(entry->file)) note_problem(entry, strerror(errno));
+    char *problem = entry->problem;
+    entry->file = NULL;
+    entry->problem = NULL;
+    return problem;
+}
+
+// The text is the reason if anything went wrong since the file was opened.
+void end_fileClose(MaybeString *result, int64_t id) {
+    OpenFile *entry = need_file(id);
+    char *problem = close_entry(entry);
+    free(entry->name);
+    pthread_mutex_unlock(&entry->lock);
+    *result = problem ? failure(problem) : (MaybeString){true, &no_text};
+    free(problem);
+}
+
+// When nobody has the file any more. Nobody can ask what went wrong either, so it is printed.
+void end_fileRelease(int64_t id) {
+    OpenFile *entry = find_file(id);
+    if (!entry) return;
+    char *problem = close_entry(entry);
+    if (problem) {
+        fflush(stdout);
+        fprintf(stderr, "%s: %s\n", entry->name, problem);
+    }
+    free(problem);
+    free(entry->name);
+    pthread_mutex_unlock(&entry->lock);
+}
+
+// Before the program stops without releasing anything. Does not wait for a thread that uses a file.
+static void save_files(void) {
+    if (pthread_mutex_trylock(&files_lock)) return;
+    for (int64_t i = 0; i < open_files_count; i++) {
+        if (pthread_mutex_trylock(&open_files[i]->lock)) continue;
+        if (open_files[i]->file) fflush(open_files[i]->file);
+        pthread_mutex_unlock(&open_files[i]->lock);
+    }
+    pthread_mutex_unlock(&files_lock);
+}
+
+void end_tryRemoveFile(MaybeString *result, const String *path) {
+    char *name = c_string(path);
+    bool ok = name && !unlink(name);
+    *result = ok ? (MaybeString){true, &no_text} : failure(name ? strerror(errno) : "the path contains a zero");
+    free(name);
 }

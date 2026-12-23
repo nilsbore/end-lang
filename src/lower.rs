@@ -2,7 +2,8 @@
 
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
-use crate::checker::permissions::{is_mut, member_passing, passing, value_passing, Passing};
+use crate::checker::borrows::bound;
+use crate::checker::permissions::{declared, is_mut, member_passing, passing, value_passing, Passing};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -66,11 +67,14 @@ fn lower_body(
         current: 0,
         result: RESULT,
         closures: Vec::new(),
+        kept: Vec::new(),
     };
     let builtin = matches!(body.value.kind, ExprKind::Builtin);
     if !builtin {
         lowering.own_changed_params(&body.value);
+        (0..params.len()).for_each(|id| lowering.keep(id));
         lowering.store(&body.value, Place::local(RESULT));
+        lowering.end_kept(0);
         lowering.end(End::Return);
     }
     let Lowering { mut locals, blocks, closures, .. } = lowering;
@@ -130,6 +134,8 @@ struct Lowering<'a> {
     current: BlockId,
     result: LocalId,
     closures: Vec<Function>,
+    /// Variables of the blocks around this point that keep their values until the end of those.
+    kept: Vec<LocalId>,
 }
 
 /// Whether evaluating an expression can change a variable.
@@ -267,6 +273,33 @@ impl<'a> Lowering<'a> {
             .enumerate()
             .map(|(index, expr)| self.operand(expr, Mode::Copy, &exprs[index + 1..]))
             .collect()
+    }
+
+    /// From here on, a variable keeps its value until the end of its block, if anyone can notice when
+    /// that is released. One that is given away belongs to its new owner, who decides.
+    fn keep(&mut self, id: LocalId) {
+        let variable = &self.variables[id];
+        if variable.is_given || !self.env.is_cleaning(&variable.ty) {
+            return;
+        }
+        let id = self.renamed.get(&id).copied().unwrap_or(id);
+        let local = &self.locals[id];
+        // A part of a new value keeps that. Other variables that borrow do not own anything.
+        let is_owner = match local.kind {
+            LocalKind::Owned => true,
+            LocalKind::Borrowed => local.needs.iter().any(|needed| *needed >= self.variables.len()),
+            LocalKind::Pointer => false,
+        };
+        if is_owner {
+            self.kept.push(id);
+        }
+    }
+
+    /// The end of a block, where this many variables were kept before it. The last one goes first.
+    fn end_kept(&mut self, outside: usize) {
+        for id in self.kept.split_off(outside).into_iter().rev() {
+            self.blocks[self.current].statements.push(Statement::Keep(id));
+        }
     }
 
     /// Evaluate an expression and ignore its value.
@@ -478,13 +511,16 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Block(items) => {
                 let has_value = !expr.ty.is_unit() && expr.ty != Ty::Never;
+                let outside = self.kept.len();
                 for (index, item) in items.iter().enumerate() {
                     if has_value && index + 1 == items.len() {
                         self.store(item, target.clone());
                     } else {
                         self.effect(item);
                     }
+                    declared(item).into_iter().for_each(|id| self.keep(id));
                 }
+                self.end_kept(outside);
             }
             ExprKind::Let(id, value) => {
                 // `let x = x + 1` makes a new variable, so the value never reads the target.
@@ -509,6 +545,10 @@ impl<'a> Lowering<'a> {
                 self.store(value, new.clone());
                 let variable = self.place(variable);
                 let is_whole = variable.path.is_empty();
+                if is_whole && self.kept.contains(&variable.local) {
+                    // The old value stays until now.
+                    self.blocks[self.current].statements.push(Statement::Keep(variable.local));
+                }
                 if !is_whole || self.locals[variable.local].kind == LocalKind::Pointer {
                     self.blocks[self.current].statements.push(Statement::Release(variable.clone()));
                 }
@@ -518,6 +558,9 @@ impl<'a> Lowering<'a> {
                 if let Some(value) = value {
                     self.store(value, Place::local(self.result));
                 }
+                let kept = self.kept.clone();
+                self.end_kept(0);
+                self.kept = kept;
                 self.end(End::Return);
             }
             ExprKind::If(condition, then, otherwise) => {
@@ -549,7 +592,12 @@ impl<'a> Lowering<'a> {
                     let next = self.new_block();
                     self.test(pattern, &value, next);
                     self.bind(pattern, &value, span, exact);
+                    let outside = self.kept.len();
+                    let mut variables = Vec::new();
+                    bound(pattern, &mut variables);
+                    variables.into_iter().for_each(|id| self.keep(id));
                     self.branch(body, &expr.ty, &target);
+                    self.end_kept(outside);
                     self.end_then(End::Goto(done), next);
                 }
                 // The arms cover every value.
@@ -686,7 +734,10 @@ impl<'a> Lowering<'a> {
         // Cannot overflow, because `next` is less than `end`.
         let one = Operand::Constant(Constant::Int(1), i32_);
         self.assign(next.clone(), Value::Binary(read(&next), BinaryOp::Add, one), span);
+        let outside = self.kept.len();
+        self.keep(id);
         self.effect(body);
+        self.end_kept(outside);
         self.end_then(End::Goto(start), done);
     }
 }

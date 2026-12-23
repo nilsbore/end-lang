@@ -93,6 +93,7 @@ pub fn check_func(
             permission: None,
             is_param: true,
             is_captured: false,
+            is_given: false,
             holding: Holding::Own,
         });
         let value =
@@ -127,6 +128,9 @@ fn check_ownership_with(
     let found = permissions::check(env, func, body, captured);
     if !found.errors.is_empty() {
         return found.errors;
+    }
+    for id in &found.given {
+        body.locals[*id].is_given = true;
     }
     for (local, mode) in body.locals.iter_mut().zip(&found.modes) {
         local.holding = match mode {
@@ -320,6 +324,7 @@ impl<'a> BodyChecker<'a> {
             permission: None,
             is_param: false,
             is_captured: false,
+            is_given: false,
             holding: Holding::Own,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);

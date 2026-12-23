@@ -164,6 +164,9 @@ pub enum Statement {
     /// Whatever was in the target is overwritten without releasing it.
     Assign { target: Place, value: Value, span: Span },
     Release(Place),
+    /// The end of a variable's block. It keeps its value until here, because releasing it does
+    /// something that a program can notice.
+    Keep(LocalId),
 }
 
 /// How control leaves a block.
