@@ -236,6 +236,20 @@ def Equal^(A, B).equals(a: (A, B), b: (A, B)) -> bool for A: Equal, B: Equal =
     let (b1, b2) = b
     a1 == b1 && a2 == b2
 
+def Equal^(A, B, C).equals(a: (A, B, C), b: (A, B, C)) -> bool for A: Equal, B: Equal, C: Equal =
+    let (a1, a2, a3) = a
+    let (b1, b2, b3) = b
+    a1 == b1 && a2 == b2 && a3 == b3
+
+def Order^(A, B, C).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: Order, C: Order =
+    let (a1, a2, a3) = a
+    let (b1, b2, b3) = b
+    let first = a1.compare(b1)
+    if first != 0: return first
+    let second = a2.compare(b2)
+    if second != 0: second
+    else: a3.compare(b3)
+
 def Order^(A, B).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
     let (a1, a2) = a
     let (b1, b2) = b
@@ -394,6 +408,218 @@ def Equal^Vec[T].equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
     for i in range(0, a.len()):
         if a[i] != b[i]: return false
     true
+
+# Hash maps
+
+# A number that is the same for equal values, and mostly differs for others. For a type with fields,
+# use the hash of a tuple: `(p.x, p.y).hash()`.
+export def trait Hash for T: Equal = {
+    hash: (T) -> u64,
+}
+
+def Hash^bool.hash(x: bool) -> u64 = builtin
+def Hash^char.hash(x: char) -> u64 = builtin
+def Hash^String.hash(x: String) -> u64 = builtin
+def Hash^i8.hash(x: i8) -> u64 = builtin
+def Hash^i16.hash(x: i16) -> u64 = builtin
+def Hash^i32.hash(x: i32) -> u64 = builtin
+def Hash^i64.hash(x: i64) -> u64 = builtin
+def Hash^u8.hash(x: u8) -> u64 = builtin
+def Hash^u16.hash(x: u16) -> u64 = builtin
+def Hash^u32.hash(x: u32) -> u64 = builtin
+def Hash^u64.hash(x: u64) -> u64 = builtin
+
+def Hash^(A, B).hash(x: (A, B)) -> u64 for A: Hash, B: Hash =
+    let (a, b) = x
+    combinedHash(a.hash(), b.hash())
+
+def Hash^(A, B, C).hash(x: (A, B, C)) -> u64 for A: Hash, B: Hash, C: Hash =
+    let (a, b, c) = x
+    combinedHash(combinedHash(a.hash(), b.hash()), c.hash())
+
+def Hash^Vec[T].hash(x: Vec[T]) -> u64 for T: Hash =
+    let result = x.len().hash()
+    for item in x: result = combinedHash(result, item.hash())
+    result
+
+def Hash^Option[T].hash(x: Option[T]) -> u64 for T: Hash = match x:
+    | None => 0
+    | Some(value) => combinedHash(1, value.hash())
+
+def combinedHash(a: u64, b: u64) -> u64 = builtin
+
+# Where to start looking for a hash in a table of this size.
+def firstSlot(hash: u64, size: i32) -> i32 = builtin
+
+# Finds values by their key. `map[key]` is the value of a key, which must be there, and `map[key] = value` adds
+# or replaces one. `for (key, value) in map` loops in the order in which they were added, but removing one puts
+# the last one in its place.
+#
+# `slots` is a table that is never full. A slot has the position of a key, or -1. Each key is in the
+# first slot for its hash, or in one of those that follow without a gap.
+export def type Map for K: type, V: type = {keys: Vec[K], values: Vec[V], hashes: Vec[u64], slots: Vec[i32]}
+
+export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {keys = [], values = [], hashes = [], slots = []}
+
+export def toMap(entries: Vec[(K, V)]) -> Map[K, V] for K: Hash, V: type =
+    let result: given Map[K, V] = Map[K, V].new()
+    for (key, value) in entries: result.mut.set(key.share, value.share)
+    result
+
+export def Map[K, V].len(self: Map[K, V]) -> i32 for K: type, V: type = self.keys.len()
+
+export def Map[K, V].isEmpty(self: Map[K, V]) -> bool for K: type, V: type = self.keys.isEmpty()
+
+export def Map[K, V].contains(self: Map[K, V], key: ref K) -> bool for K: Hash, V: type = self.slotOf(key, key.hash()) >= 0
+
+export def Map[K, V].get(self: Map[K, V], key: ref K) -> Option[ref[self] V] for K: Hash, V: type =
+    let slot = self.slotOf(key, key.hash())
+    if slot < 0: None
+    else: Some(self.values[self.slots[slot]].ref)
+
+# Add a value, or replace the one that has this key.
+export def Map[K, V].set(self: mut Map[K, V], key: K, value: V) -> () for K: Hash, V: type =
+    let hash = key.hash()
+    let slot = self.slotOf(key, hash)
+    if slot < 0: self.mut.add(key.give, value.give, hash)
+    else:
+        self.values[self.slots[slot]] = value.give
+
+# The value of a key, which can be changed. If there is none, it is added first:
+# `groups.mut.at(name, []).push(item)`.
+export def Map[K, V].at(self: mut Map[K, V], key: K, initial: V) -> mut[self] V for K: Hash, V: type =
+    let hash = key.hash()
+    let slot = self.slotOf(key, hash)
+    let position = if slot < 0: self.len()
+    else: self.slots[slot]
+    if slot < 0: self.mut.add(key.give, initial.give, hash)
+    self.values[position].mut
+
+# Take out the value of a key.
+export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K: Hash, V: type =
+    let slot = self.slotOf(key, key.hash())
+    if slot < 0: return None
+    let position = self.slots[slot]
+    self.mut.empty(slot)
+    let last = self.len() - 1
+    if position != last:
+        let other = firstSlot(self.hashes[last], self.slots.len())
+        while self.slots[other] != last: other = nextSlot(other, self.slots.len())
+        self.slots[other] = position
+        self.keys.mut.swap(position, last)
+        self.values.mut.swap(position, last)
+        self.hashes.mut.swap(position, last)
+    self.hashes.mut.pop()
+    self.keys.mut.pop()
+    self.values.mut.pop()
+
+export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
+    self.keys = []
+    self.values = []
+    self.hashes = []
+    self.slots = []
+
+# What `map[key]` uses. The compiler knows that this number stands for a key that is not there.
+def Map[K, V].positionOf(self: Map[K, V], key: ref K) -> i32 for K: Hash, V: type =
+    let slot = self.slotOf(key, key.hash())
+    if slot < 0: -2147483648
+    else: self.slots[slot]
+
+# What a loop uses.
+def Map[K, V].positions(self: Map[K, V]) -> Range for K: type, V: type = range(0, self.len())
+
+def nextSlot(slot: i32, size: i32) -> i32 = if slot + 1 == size: 0
+else: slot + 1
+
+# The slot of a key, or -1.
+def Map[K, V].slotOf(self: Map[K, V], key: ref K, hash: u64) -> i32 for K: Hash, V: type =
+    if self.slots.isEmpty(): return -1
+    let slot = firstSlot(hash, self.slots.len())
+    while self.slots[slot] >= 0:
+        let position = self.slots[slot]
+        if self.hashes[position] == hash:
+            if self.keys[position] == key: return slot
+        slot = nextSlot(slot, self.slots.len())
+    -1
+
+# Add an entry whose key is not there yet.
+def Map[K, V].add(self: mut Map[K, V], key: K, value: V, hash: u64) -> () for K: type, V: type =
+    # At least a quarter of the slots stays empty.
+    let size = self.slots.len()
+    if self.len() >= size / 4 * 3:
+        self.slots = []
+        for _ in range(0, max(8, size * 2)): self.slots.mut.push(-1)
+        for position in range(0, self.len()): self.mut.place(position, self.hashes[position])
+    self.mut.place(self.len(), hash)
+    self.keys.mut.push(key.give)
+    self.values.mut.push(value.give)
+    self.hashes.mut.push(hash)
+
+def Map[K, V].place(self: mut Map[K, V], position: i32, hash: u64) -> () for K: type, V: type =
+    let slot = firstSlot(hash, self.slots.len())
+    while self.slots[slot] >= 0: slot = nextSlot(slot, self.slots.len())
+    self.slots[slot] = position
+
+# Empty a slot, and move later ones up that could not be found behind the gap.
+def Map[K, V].empty(self: mut Map[K, V], slot: i32) -> () for K: type, V: type =
+    let size = self.slots.len()
+    let gap = slot
+    let next = nextSlot(slot, size)
+    while self.slots[next] >= 0:
+        let first = firstSlot(self.hashes[self.slots[next]], size)
+        # How far each is behind the first slot, around the end of the table.
+        if (gap - first + size) % size < (next - first + size) % size:
+            self.slots[gap] = self.slots[next]
+            gap = next
+        next = nextSlot(next, size)
+    self.slots[gap] = -1
+
+def ToString^Map[K, V].toString(self: Map[K, V]) -> String for K: ToString, V: ToString =
+    let parts: given Vec[String] = []
+    for (key, value) in self: parts.mut.push(key.toString() + ": " + value.toString())
+    "{" + join(parts, ", ") + "}"
+
+# The order does not matter.
+def Equal^Map[K, V].equals(a: Map[K, V], b: Map[K, V]) -> bool for K: Hash, V: Equal =
+    if a.len() != b.len(): return false
+    for (key, value) in a:
+        match b.get(key):
+        | None => return false
+        | Some(other) =>
+            if value != other: return false
+    true
+
+# Every value once. `for item in set` loops like a `Map` does.
+export def type Set for T: type = {map: Map[T, ()]}
+
+export def Set[T].new() -> Set[T] for T: type = {map = Map[T, ()].new()}
+
+export def toSet(items: Vec[T]) -> Set[T] for T: Hash =
+    let result: given Set[T] = Set[T].new()
+    for item in items: result.mut.add(item.share)
+    result
+
+export def Set[T].len(self: Set[T]) -> i32 for T: type = self.map.len()
+
+export def Set[T].isEmpty(self: Set[T]) -> bool for T: type = self.map.isEmpty()
+
+export def Set[T].contains(self: Set[T], item: ref T) -> bool for T: Hash = self.map.contains(item)
+
+# Whether it was not there before.
+export def Set[T].add(self: mut Set[T], item: T) -> bool for T: Hash =
+    if self.map.contains(item): return false
+    self.map.mut.set(item.give, ())
+    true
+
+# Whether it was there.
+export def Set[T].remove(self: mut Set[T], item: ref T) -> bool for T: Hash = self.map.mut.remove(item).isSome()
+
+def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
+    let parts: given Vec[String] = []
+    for item in self: parts.mut.push(item.toString())
+    "{" + join(parts, ", ") + "}"
+
+def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() && a.map.keys.all(fn(item) => b.contains(item))
 
 # Text
 

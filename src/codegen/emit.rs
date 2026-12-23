@@ -29,6 +29,9 @@ const CLOSURE_CODE: u64 = BOX_HEADER;
 const CLOSURE_RELEASE: u64 = BOX_HEADER + 8;
 const CLOSURE_CAPTURES: u64 = BOX_HEADER + 16;
 
+/// An odd number with bits everywhere.
+const HASH_FACTOR: i64 = 0x9e3779b97f4a7c15u64 as i64;
+
 /// What a place is needed for.
 #[derive(Copy, Clone, PartialEq)]
 enum Access {
@@ -1759,6 +1762,18 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         Ok(self.value(format!("{} {}, {}", compare, a, b)))
     }
 
+    /// Spreads every bit of a number over all others.
+    fn mixed(&mut self, value: &str) -> String {
+        let mut hash = value.to_string();
+        for factor in [HASH_FACTOR, 0xc4ceb9fe1a85ec53u64 as i64] {
+            let upper = self.value(format!("lshr i64 {}, 32", hash));
+            hash = self.value(format!("xor i64 {}, {}", hash, upper));
+            hash = self.value(format!("mul i64 {}, {}", hash, factor));
+        }
+        let upper = self.value(format!("lshr i64 {}, 32", hash));
+        self.value(format!("xor i64 {}, {}", hash, upper))
+    }
+
     /// Functions of the prelude without a body of their own.
     fn builtin(&mut self, name: &str, signature: &Signature) -> Result<(), String> {
         let prim = match &signature.params[..] {
@@ -1768,6 +1783,42 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         match (name, prim) {
             ("toString", Some(prim)) => {
                 self.to_string(prim);
+                return Ok(());
+            }
+            ("hash", Some(Prim::String)) => {
+                self.module.runtime("i64 @end_hash_string(ptr)");
+                let hash = self.value("call i64 @end_hash_string(ptr %p0)");
+                self.line(format!("ret i64 {}", hash));
+                return Ok(());
+            }
+            ("hash", Some(prim)) => {
+                let value = match prim {
+                    Prim::Int(64, _) => "%p0".to_string(),
+                    Prim::Int(bits, true) => self.value(format!("sext i{} %p0 to i64", bits)),
+                    Prim::Int(bits, false) => self.value(format!("zext i{} %p0 to i64", bits)),
+                    Prim::Char => self.value("zext i32 %p0 to i64"),
+                    _ => self.value("zext i1 %p0 to i64"),
+                };
+                let hash = self.mixed(&value);
+                self.line(format!("ret i64 {}", hash));
+                return Ok(());
+            }
+            ("combinedHash", _) => {
+                // Not the same the other way around.
+                let first = self.value(format!("mul i64 %p0, {}", HASH_FACTOR));
+                let both = self.value(format!("add i64 {}, %p1", first));
+                let hash = self.mixed(&both);
+                self.line(format!("ret i64 {}", hash));
+                return Ok(());
+            }
+            ("firstSlot", _) => {
+                // The upper bits choose, after spreading what a type of the program came up with.
+                let spread = self.value(format!("mul i64 %p0, {}", HASH_FACTOR));
+                let (wide, size) = (self.value(format!("zext i64 {} to i128", spread)), self.value("zext i32 %p1 to i128"));
+                let product = self.value(format!("mul nuw i128 {}, {}", wide, size));
+                let slot = self.value(format!("lshr i128 {}, 64", product));
+                let slot = self.value(format!("trunc i128 {} to i32", slot));
+                self.line(format!("ret i32 {}", slot));
                 return Ok(());
             }
             // Calls go to the runtime directly, and say where they are.

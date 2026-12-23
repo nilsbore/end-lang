@@ -654,6 +654,9 @@ impl<'a> BodyChecker<'a> {
 
     /// `v[i]`
     fn index(&mut self, object: Expr, index: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        if let Some((ty, args)) = self.prelude_type(&object.ty, "Map") {
+            return self.map_index(object, ty, args, index, span);
+        }
         let index = self.expr(index, None);
         if object.ty.has_error() || index.ty.has_error() {
             return error_expr(span);
@@ -674,6 +677,148 @@ impl<'a> BodyChecker<'a> {
         };
         let index = Box::new(self.fit(index, &integer));
         Expr { kind: ExprKind::Index(Box::new(object), index), ty, span: span.clone() }
+    }
+
+    /// The type arguments of a type of the prelude, also if the type is based on it.
+    fn prelude_type(&self, ty: &Ty, name: &str) -> Option<(TypeId, Vec<Ty>)> {
+        let id = self.env.prelude_type(name)?;
+        let named = self.infer.facts(ty).named;
+        named.into_iter().find(|(other, ..)| *other == id).map(|(id, args, _)| (id, args))
+    }
+
+    /// `map[key]` is an element of `map.values`, so everything that works for a `Vec` works for it.
+    fn map_index(
+        &mut self,
+        object: Expr,
+        map: TypeId,
+        args: Vec<Ty>,
+        key: &Spanned<ast::Expr>,
+        span: &Span,
+    ) -> Expr {
+        // The map is needed twice, so a new one has to be in a variable first.
+        if permissions::Path::of(&object).is_none() {
+            let id = self.declare(String::new(), object.ty.clone());
+            self.frame.locals[id].name = "this map".to_string();
+            let local = Expr { kind: ExprKind::Local(id), ty: object.ty.clone(), span: object.span.clone() };
+            let let_ = unit_expr(ExprKind::Let(id, Box::new(object)), &local.span);
+            let value = self.map_index(local, map, args, key, span);
+            let ty = value.ty.clone();
+            return Expr { kind: ExprKind::Block(vec![let_, value]), ty, span: span.clone() };
+        }
+        let position = self.map_method(object.clone(), map, &args, "positionOf", &[(None, key.clone())], &key.1);
+        let values = self.part(object, "values");
+        let ty = args.into_iter().nth(1).unwrap_or(Ty::Error);
+        Expr { kind: ExprKind::Index(Box::new(values), Box::new(position)), ty, span: span.clone() }
+    }
+
+    /// `map[key] = value` also works for a key that is not there yet.
+    fn map_assign(&mut self, assign: &ast::Assign, span: &Span) -> Option<Expr> {
+        let (object, key) = match &assign.target.0 {
+            ast::Expr::Index(object, key) => {
+                let ty = self.type_of(object);
+                // If it is something else, what was found out about it is used again.
+                self.prelude_type(&ty, "Map")?;
+                (self.expr(object, None), (**key).clone())
+            }
+            // The parser cannot tell this from type arguments.
+            ast::Expr::QualifiedIdent(name) => {
+                let [index] = &name.type_args[..] else { return None };
+                let id = self.local(&name.path[0].0, &assign.target.1)?;
+                let ty = self.frame.locals[id].ty.clone();
+                self.prelude_type(&ty, "Map")?;
+                (Expr { kind: ExprKind::Local(id), ty, span: name.path[0].1.clone() }, type_as_expr(index)?)
+            }
+            _ => return None,
+        };
+        let (map, type_args) = self.prelude_type(&object.ty, "Map")?;
+        let value = self.assigned(&assign.value, Want::Type(type_args[1].clone()));
+        // Stands for the value, which was checked already.
+        let stand_in = (ast::Expr::Tuple(Vec::new()), value.span.clone());
+        let args = [(None, key), (None, stand_in)];
+        self.checked.insert(&args[1].1, value);
+        let (ty, place) = (object.ty.clone(), object.span.clone());
+        let object = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(object)), ty, span: place };
+        Some(self.map_method(object, map, &type_args, "set", &args, span))
+    }
+
+    /// `for (key, value) in map` loops over positions, and looks at the map again for each:
+    ///
+    ///     let map = values
+    ///     for i in map.positions():
+    ///         let key = map.keys[i]
+    ///         let value = map.values[i]
+    ///
+    /// With `map.mut`, the values can be changed. A `Set` only has keys.
+    fn for_map(&mut self, for_: &ast::ForExpr, values: Expr, span: &Span) -> Expr {
+        let set = self.prelude_type(&values.ty, "Set");
+        let (pattern, is_set) = match (&set, &for_.pattern) {
+            (Some(_), pattern) => ([pattern, pattern], true),
+            (None, ast::Pattern::Tuple(items, _)) if items.len() == 2 => ([&items[0], &items[1]], false),
+            _ => {
+                let message = "a `Map` has keys and values, so write `for (key, value) in ...`";
+                return self.failed(message, for_.pattern.span());
+            }
+        };
+        let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if is_set && is_mut {
+            return self.failed("what is in a `Set` cannot be changed", &values.span);
+        }
+        let start = values.span.clone();
+        self.scoped(|checker| {
+            let ty = values.ty.clone();
+            let whole = checker.declare(String::new(), ty.clone());
+            checker.frame.locals[whole].name = "what this loop goes through".to_string();
+            let i32_ = Ty::Prim(Prim::Int(32, true));
+            let index = checker.declare(String::new(), i32_.clone());
+            let map = |checker: &mut Self| {
+                let whole = Expr { kind: ExprKind::Local(whole), ty: ty.clone(), span: start.clone() };
+                if is_set { checker.part(whole, "map") } else { whole }
+            };
+            let place = map(checker);
+            let Some((id, type_args)) = checker.prelude_type(&place.ty, "Map") else { return error_expr(span) };
+            let positions = checker.map_method(place, id, &type_args, "positions", &[], &start);
+
+            let mut items = Vec::new();
+            checker.frame.scopes.push(HashMap::new());
+            let parts = if is_set { &["keys"][..] } else { &["keys", "values"] };
+            for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
+                let place = map(checker);
+                let place = Box::new(checker.part(place, name));
+                let at = Expr { kind: ExprKind::Local(index), ty: i32_.clone(), span: start.clone() };
+                let span = pattern.span().clone();
+                let mut value = Expr { kind: ExprKind::Index(place, Box::new(at)), ty: ty.clone(), span: span.clone() };
+                if is_mut && *name == "values" {
+                    let kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(value));
+                    value = Expr { kind, ty: ty.clone(), span: span.clone() };
+                }
+                items.push(match pattern {
+                    ast::Pattern::Name((name, _), None) => {
+                        let id = checker.declare(name.clone(), ty.clone());
+                        unit_expr(ExprKind::Let(id, Box::new(value)), &span)
+                    }
+                    pattern => checker.destructure(pattern, value, &span),
+                });
+            }
+            items.push(checker.control(&for_.body, span, Want::Nothing));
+            checker.frame.scopes.pop();
+            let body = unit_expr(ExprKind::Block(items), span);
+            let loop_ = unit_expr(ExprKind::For(index, Box::new(positions), Box::new(body)), span);
+            let whole = unit_expr(ExprKind::Let(whole, Box::new(values)), &start);
+            unit_expr(ExprKind::Block(vec![whole, loop_]), span)
+        })
+    }
+
+    /// Call a method of `Map`, also a private one.
+    fn map_method(&mut self, map: Expr, id: TypeId, type_args: &[Ty], name: &str, args: &Args, span: &Span) -> Expr {
+        let method = self.env.methods[&(Head::Named(id), name.to_string())];
+        self.require("Map", &self.env.func(method).generics, type_args, span);
+        self.call_func(method, type_args.to_vec(), Some(map), args, span, None)
+    }
+
+    fn part(&mut self, object: Expr, name: &str) -> Expr {
+        let ty = self.infer.facts(&object.ty).fields.remove(name).unwrap_or(Ty::Error);
+        let span = object.span.clone();
+        Expr { kind: ExprKind::Field(Box::new(object), name.to_string()), ty, span }
     }
 
     /// `i32(x)`
@@ -1898,6 +2043,9 @@ impl<'a> BodyChecker<'a> {
                 return self.failed(message, &assign.target.1);
             }
         }
+        if let Some(value) = self.map_assign(assign, span) {
+            return value;
+        }
         let target = self.expr(&assign.target, None);
         if target.ty.is_changing() {
             let message = "this function can change something, so the variable cannot get another one";
@@ -1944,6 +2092,9 @@ impl<'a> BodyChecker<'a> {
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
         let values = self.expr(&for_.expr, None);
+        if self.prelude_type(&values.ty, "Map").is_some() || self.prelude_type(&values.ty, "Set").is_some() {
+            return self.for_map(for_, values, span);
+        }
         if let Some((trait_, way)) = self.iterator(&values.ty) {
             return self.for_next(for_, values, trait_, way, span);
         }
@@ -2189,6 +2340,10 @@ impl<'a> BodyChecker<'a> {
 fn type_as_expr((ty, span): &Spanned<ast::Type>) -> Option<Spanned<ast::Expr>> {
     match ty {
         ast::Type::Ident(name) => Some((ast::Expr::QualifiedIdent(name.clone()), span.clone())),
+        ast::Type::Tuple(items) => {
+            let items = items.iter().map(type_as_expr).collect::<Option<_>>()?;
+            Some((ast::Expr::Tuple(items), span.clone()))
+        }
         _ => None,
     }
 }

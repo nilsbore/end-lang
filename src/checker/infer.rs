@@ -28,6 +28,9 @@ pub struct Infer<'a> {
     /// The type parameters of the definition being checked.
     pub generics: &'a [GenericParam],
     slots: Vec<Slot>,
+    /// How many `attempt`s are running, and what they have to undo.
+    attempts: usize,
+    changed: Vec<(usize, Slot)>,
     /// Compiled programs do not have `ref` and `shared`, so implementations are found without.
     erased: bool,
 }
@@ -62,7 +65,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new(), erased: false }
+        Infer { env, generics, slots: Vec::new(), attempts: 0, changed: Vec::new(), erased: false }
     }
 
     /// For types from which `ref` and `shared` were removed.
@@ -137,7 +140,7 @@ impl<'a> Infer<'a> {
                 Slot::Open(Kind::Float) => Prim::Float(64),
                 _ => continue,
             };
-            self.slots[index] = Slot::Solved(Ty::Prim(prim));
+            self.set(index, Slot::Solved(Ty::Prim(prim)));
         }
     }
 
@@ -160,9 +163,9 @@ impl<'a> Infer<'a> {
                     (Kind::Any, _) | (Kind::Int, Kind::Int | Kind::Float) | (Kind::Float, Kind::Float)
                 );
                 if keep_other {
-                    self.slots[index] = Slot::Solved(Ty::Meta(other_index));
+                    self.set(index, Slot::Solved(Ty::Meta(other_index)));
                 } else {
-                    self.slots[other_index] = Slot::Solved(Ty::Meta(index));
+                    self.set(other_index, Slot::Solved(Ty::Meta(index)));
                 }
             }
             return true;
@@ -176,7 +179,7 @@ impl<'a> Infer<'a> {
             Kind::Float => matches!(ty, Ty::Prim(Prim::Float(_))),
         };
         if fits {
-            self.slots[index] = Slot::Solved(ty);
+            self.set(index, Slot::Solved(ty));
         }
         fits
     }
@@ -573,16 +576,22 @@ impl<'a> Infer<'a> {
 
     /// See if something works, without deciding any types.
     pub fn attempt(&mut self, test: impl FnOnce(&mut Self) -> bool) -> bool {
-        if self.slots.iter().all(|slot| matches!(slot, Slot::Solved(_))) {
-            let known = self.slots.len();
-            let result = test(self);
-            self.slots.truncate(known);
-            return result;
-        }
-        let slots = self.slots.clone();
+        let (known, before) = (self.slots.len(), self.changed.len());
+        self.attempts += 1;
         let result = test(self);
-        self.slots = slots;
+        self.attempts -= 1;
+        for (index, slot) in self.changed.drain(before..).rev() {
+            self.slots[index] = slot;
+        }
+        self.slots.truncate(known);
         result
+    }
+
+    fn set(&mut self, index: usize, slot: Slot) {
+        let old = std::mem::replace(&mut self.slots[index], slot);
+        if self.attempts > 0 {
+            self.changed.push((index, old));
+        }
     }
 
     /// Tells implementations of one trait apart.

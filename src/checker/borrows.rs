@@ -784,7 +784,7 @@ struct Solver<'a> {
 impl<'a> Solver<'a> {
     fn solve(self) -> Vec<Diagnostic> {
         let held = self.forward();
-        let live = self.backward();
+        let live = self.used();
         let mut errors: Vec<Diagnostic> = Vec::new();
         for (id, node) in self.nodes.iter().enumerate() {
             let Some(held) = &held[id] else { continue };
@@ -810,12 +810,18 @@ impl<'a> Solver<'a> {
 
     /// The loans that variables hold when each event starts. `None` if it never does.
     fn forward(&self) -> Vec<Option<Held>> {
+        let needed = self.needed();
         let mut before: Vec<Option<Held>> = vec![None; self.nodes.len()];
         before[0] = Some(Rc::default());
         let mut work = vec![0];
         while let Some(id) = work.pop() {
             let state = before[id].clone().expect("only events that are reached are in the list");
-            let after = self.apply(&self.nodes[id].event, state);
+            let mut after = self.apply(&self.nodes[id].event, state);
+            for (temporary, _) in self.temporaries(&self.nodes[id].event) {
+                if !needed[id].contains(&temporary) && after.contains_key(&temporary) {
+                    Rc::make_mut(&mut after).remove(&temporary);
+                }
+            }
             for next in &self.nodes[id].next {
                 let changed = match &mut before[*next] {
                     None => {
@@ -915,8 +921,55 @@ impl<'a> Solver<'a> {
         state
     }
 
+    /// The values in between that an event mentions, and whether it gives them their loans.
+    fn temporaries(&self, event: &Event) -> Vec<(LocalId, bool)> {
+        let sources = |sources: &[Source]| -> Vec<(LocalId, bool)> {
+            let held = |source: &Source| match source {
+                Source::New(_) => None,
+                Source::Held(id) | Source::HeldToRead(id) => Some((*id, false)),
+            };
+            sources.iter().filter_map(held).collect()
+        };
+        let mut found = match event {
+            Event::Join | Event::Access(..) => Vec::new(),
+            Event::Use(id, _) | Event::Escape(id, ..) => vec![(*id, false)],
+            Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
+            Event::Extend(id, from) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),
+        };
+        found.retain(|(id, _)| *id >= self.locals.len());
+        found
+    }
+
+    /// Those that a later event mentions, after each event. The others do not have to be remembered.
+    fn needed(&self) -> Vec<Rc<BTreeSet<LocalId>>> {
+        self.backward(&|event, live| {
+            let mentioned = self.temporaries(event);
+            // The new value comes first in the list, and is made last.
+            for (id, is_new) in mentioned {
+                if is_new && live.contains(&id) {
+                    Rc::make_mut(live).remove(&id);
+                } else if !is_new && !live.contains(&id) {
+                    Rc::make_mut(live).insert(id);
+                }
+            }
+        })
+    }
+
     /// The variables that may be used after each event.
-    fn backward(&self) -> Vec<Rc<BTreeSet<LocalId>>> {
+    fn used(&self) -> Vec<Rc<BTreeSet<LocalId>>> {
+        self.backward(&|event, live| match event {
+            Event::Use(local, _) | Event::Escape(local, ..) if !live.contains(local) => {
+                Rc::make_mut(live).insert(*local);
+            }
+            Event::Define(local, _) if live.contains(local) => {
+                Rc::make_mut(live).remove(local);
+            }
+            _ => {}
+        })
+    }
+
+    /// Goes from the end to the start. `apply` turns what holds after an event into what holds before.
+    fn backward(&self, apply: &dyn Fn(&Event, &mut Rc<BTreeSet<LocalId>>)) -> Vec<Rc<BTreeSet<LocalId>>> {
         let mut previous: Vec<Vec<NodeId>> = vec![Vec::new(); self.nodes.len()];
         for (id, node) in self.nodes.iter().enumerate() {
             for next in &node.next {
@@ -927,15 +980,7 @@ impl<'a> Solver<'a> {
         let mut work: Vec<NodeId> = (0..self.nodes.len()).collect();
         while let Some(id) = work.pop() {
             let mut live = after[id].clone();
-            match &self.nodes[id].event {
-                Event::Use(local, _) | Event::Escape(local, ..) if !live.contains(local) => {
-                    Rc::make_mut(&mut live).insert(*local);
-                }
-                Event::Define(local, _) if live.contains(local) => {
-                    Rc::make_mut(&mut live).remove(local);
-                }
-                _ => {}
-            }
+            apply(&self.nodes[id].event, &mut live);
             for before in &previous[id] {
                 if !live.is_subset(&after[*before]) {
                     if after[*before].is_empty() {

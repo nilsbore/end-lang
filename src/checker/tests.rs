@@ -629,7 +629,7 @@ def j(v: Vec[String]) -> Names = Names(v.share)
     rejects("def f(v: Vec[i32]) -> i32 = v[1.5]", "an index must be an integer");
     rejects("def f(v: String) -> char = v[0]", "`String` has no elements to index. For its characters, use `.chars()`");
     rejects("def f(v: Vec[i32], i: i32) -> i32 = v[i, i]", "there can only be one index");
-    rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "an index must be an integer, not");
+    rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "`i32` is a type, not a value");
     rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");
     rejects("def f() -> i32 =\n    let v = []\n    1", "cannot tell what the type of the elements is here");
     rejects("def f() -> i32 = Vec[0]", "`Vec` is a type, not a value");
@@ -677,6 +677,41 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
 fn many_constant_conditions_are_fast() {
     let conditions = vec!["(true && false) || true"; 100].join(" && ");
     accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
+}
+
+#[test]
+fn maps() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type P = {{x: i32}}
+def type Q = {{x: i32}}
+def Equal^Q.equals(a: Q, b: Q) -> bool = a.x == b.x
+def Hash^Q.hash(q: Q) -> u64 = q.x.hash()
+def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) -> () =
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts(&with(&["c[\"a\"] = 1", "c[\"a\"] = c[\"a\"] + 1", "m[\"b\"] = []", "m[\"b\"].mut.push(1)", "m[\"b\"][0] = 2"]));
+    accepts(&with(&["for (k, v) in c: print(k + v.toString())", "for (_, v) in m.mut: v.mut.push(1)", "for x in s: print(x)"]));
+    accepts(&with(&["let t: given Map[(i32, Q), Map[i32, bool]] = Map.new()", "let q = Q(x = 1)", "t[(1, q)] = Map.new()", "t[(1, q)][2] = true"]));
+    accepts(&with(&["let v = m.get(\"a\")", "print(m[\"b\"])", "print(v)", "m[\"c\"] = []"]));
+    accepts(&with(&["for (k, v) in toMap([(1, 2)]): print(k + v)", "print(toMap([(1, 2)])[1])"]));
+    rejects(&with(&["print(c[1])"]), "expected `String`, found an integer");
+    rejects(&with(&["c[\"a\"] = true"]), "expected `i32`, found `bool`");
+    rejects(&with(&["let v = [1]", "m[\"a\"] = v"]), "`v` gets a new owner here");
+    rejects(&with(&["let v = m[\"a\"]", "m[\"c\"] = []", "print(v)"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["let v = m.get(\"a\")", "m[\"c\"] = []", "print(v)"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["for (k, v) in m: m[k] = []"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["for (k, _) in c: c.mut.remove(k)"]), "`c` cannot be changed while it is borrowed");
+    rejects(&with(&["for entry in c: print(1)"]), "write `for (key, value) in ...`");
+    rejects(&with(&["for x in s.mut: print(x)"]), "what is in a `Set` cannot be changed");
+    rejects(&with(&["let t: given Map[P, i32] = Map.new()", "t[P(x = 1)] = 1"]), "`P` does not implement `Hash`");
+    rejects(&with(&["let t = toMap([(1.5, 1)])"]), "`f64` does not implement `Hash`");
+    rejects("def type P = {x: i32}\ndef Hash^P.hash(p: P) -> u64 = 1", "`P` does not implement `Equal` (needed by `Hash`)");
+    rejects("def f(m: Map[i32, i32]) -> () =\n    m[1] = 2", "`m` can only be read here");
 }
 
 const COUNTDOWN: &str = "

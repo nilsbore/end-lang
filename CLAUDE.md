@@ -128,10 +128,14 @@ def main() -> () =
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, ...
+- `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, and `for (key, value) in m`. `Map.new()`
+  and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
+- `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
 - `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs
+  `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
 - Implement `Iterate[T]` to loop over a type with `for`. `for x in it.mut` continues with `it` where another loop stopped.
   `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
 
@@ -305,6 +309,8 @@ Rules that are easy to miss:
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
+- `m[key]` of a `Map` is `m.values[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
+  `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can

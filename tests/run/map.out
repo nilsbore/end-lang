@@ -1,0 +1,31 @@
+{Bo: 41, Al: 30}
+(2, true, false)
+(Some(41), None)
+Bo 41
+Al 31
+Cy 5
+72
+(Some(82), None)
+{Cy: 10, Al: 62}
+{1: [a, d], 2: [bb, cc], 3: [eee]}
+([bb, cc, ff], {1: [z, d], 2: [], 3: [eee]})
+ab
+2
+(b, Some(false))
+(17, 816)
+(1, 5)
+1
+true
+true
+again the
+again and
+again the
+{the, cat, and, dog, end}
+the
+cat
+and
+dog
+end
+(true, false)
+true
+72

@@ -174,6 +174,11 @@ _Noreturn void end_stop(const char *position, const String *message) {
 
 _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length) {
     fflush(stdout);
+    // What `Map.positionOf` gives.
+    if (index == INT32_MIN) {
+        fprintf(stderr, "%s: there is no such key in this Map with %lld entries\n", position, (long long)length);
+        exit(101);
+    }
     fprintf(stderr, "%s: index %lld is outside of a Vec with %lld elements\n", position,
             (long long)index, (long long)length);
     exit(101);
@@ -309,6 +314,25 @@ const String *end_fromChars(const Vec *chars) {
         free(c);
     }
     return string;
+}
+
+// Multiplies to twice the size, which mixes well, and folds the halves together.
+static uint64_t folded(uint64_t a, uint64_t b) {
+    unsigned __int128 product = (unsigned __int128)a * b;
+    return (uint64_t)product ^ (uint64_t)(product >> 64);
+}
+
+uint64_t end_hash_string(const String *text) {
+    const char *bytes = text->bytes;
+    int64_t length = text->length;
+    uint64_t hash = length ^ 0x9e3779b97f4a7c15u, part;
+    for (; length >= 8; bytes += 8, length -= 8) {
+        memcpy(&part, bytes, 8);
+        hash = folded(hash ^ part, 0xc4ceb9fe1a85ec53u);
+    }
+    part = 0;
+    memcpy(&part, bytes, length);
+    return folded(hash ^ part ^ 0xff51afd7ed558ccdu, 0xc4ceb9fe1a85ec53u);
 }
 
 static const char *find(const char *text, size_t length, const String *part) {

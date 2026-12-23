@@ -424,7 +424,19 @@ Choices made on the way, all open to change:
 - [x] Functions that change what they capture, with the type `mut (A) -> B`
 - [ ] Size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
-- [ ] A hash map, which is easy once there is a trait for hashing
+- [x] `Map`, `Set` and the trait `Hash`
+
+How `Map` works, all open to change:
+
+- It keeps the order in which keys were added, so programs always print the same. Removing one puts the last one in
+  its place, which keeps that fast.
+- It is written in End, with a table of positions next to a `Vec` of keys and one of values. The compiler only knows
+  `m[key]` and loops.
+- `m[key]` stops the program if there is no such key, like an index of a `Vec`. `m.get(key)` gives an `Option`.
+- The fields can be used from outside, as those of every type. Changing `m.keys` breaks the map, but not memory safety.
+- `f64` cannot be a key, because it has values that do not equal themselves.
+- Hashes are the same in every run, so who chooses the keys can make a map slow. A server should not rely on it yet.
+- Counting numbers takes 1.8 times as long as with `std::unordered_map` in C++, and counting words 1.2 times.
 
 How traits with several type parameters work, all open to change:
 
