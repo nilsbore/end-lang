@@ -3,8 +3,9 @@
 
 use super::infer::Infer;
 use super::names::Names;
+use super::permissions::is_mut;
 use super::types::*;
-use crate::ast::{self, Generics, Item, LiteralType, Permission, QualifiedType, Type};
+use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, QualifiedType, Type};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -49,7 +50,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn lookup(&self, name: &str) -> Option<Symbol> {
-        let prelude = || self.prelude.defined.get(name).map(|def| def.symbol);
+        let prelude =
+            || self.prelude.defined.get(name).filter(|def| def.exported).map(|def| def.symbol);
         self.scope.get(name).copied().or_else(prelude)
     }
 
@@ -367,7 +369,11 @@ impl<'a> Resolver<'a> {
         }
         let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
         let inheritable = members.iter().all(|member| {
-            let plain = |param: &ParamDef| matches!(param.ty, Ty::Param(_)) || !mentions_self(&param.ty);
+            let plain = |param: &ParamDef| match param.ty {
+                // Changing a value in place needs its exact type.
+                Ty::Param(_) => !is_mut(param),
+                _ => !mentions_self(&param.ty),
+            };
             member.params.iter().all(plain) && !mentions_self(&member.result)
         });
         TraitDef {
@@ -402,6 +408,9 @@ impl<'a> Resolver<'a> {
             params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
         }
         let (result, result_permission) = self.permitted(&func.rtn);
+        if matches!(&result_permission, Some(permission) if permission.kind == PermissionKind::Mut) {
+            self.error("returning `mut` is not supported yet", &func.rtn.1);
+        }
         self.origins(&result_permission, &func.args);
         FuncDef {
             name: func.ident.clone(),
@@ -463,7 +472,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
     }
     for import in &own.imports {
         let mut error = |message| errors.push(Diagnostic::new(message, import.span.clone()));
-        // The prelude has no path, so it cannot be imported.
+        // The prelude cannot be imported.
         let source = names.iter().skip(PRELUDE + 1).find(|other| other.path == import.module);
         let Some(source) = source else {
             error(format!("there is no module `{}`", import.module));
@@ -536,7 +545,12 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         if let Some(generic) = def.generics.as_ref().and_then(|generics| generics.args.first()) {
             resolver.error("a constant cannot have type parameters", &generic.name_span);
         }
-        ConstDef { ty: resolver.value(&def.ty), claims: resolver.finish() }
+        ConstDef {
+            name: def.name.0.clone(),
+            span: def.name.1.clone(),
+            ty: resolver.value(&def.ty),
+            claims: resolver.finish(),
+        }
     });
     let consts = consts.collect();
 
@@ -585,7 +599,11 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     }
     errors.append(&mut resolver.errors);
 
-    let interface = Interface { types, traits, funcs, consts, impls, variants, scope };
+    let exported = own.defined.iter().filter(|(_, definition)| definition.exported);
+    let exported = exported.map(|(name, _)| name.to_string()).collect();
+    let path = own.path.clone();
+    let interface =
+        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path };
     (interface, errors)
 }
 

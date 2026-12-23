@@ -108,10 +108,10 @@ export def create_drawable(shape: Shape, style: DrawStyle, pos: Vector) -> Drawa
 
 # Advanced multiline color blending with conditional logic
 export def blend_colors(c1: Color, c2: Color) -> Color =
-    let red_blend = c1.r + c2.r
-    let green_blend = c1.g + c2.g
-    let blue_blend = c1.b + c2.b
-    let alpha_blend = c1.a + c2.a
+    let red_blend = c1.r / 2 + c2.r / 2
+    let green_blend = c1.g / 2 + c2.g / 2
+    let blue_blend = c1.b / 2 + c2.b / 2
+    let alpha_blend = c1.a / 2 + c2.a / 2
     let final_red = red_blend
     let final_green = green_blend
     let final_blue = blue_blend

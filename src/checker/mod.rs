@@ -9,10 +9,11 @@
 
 mod body;
 mod declarations;
-mod infer;
+pub mod infer;
 mod interface;
 mod names;
 mod patterns;
+pub mod permissions;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
@@ -53,7 +54,7 @@ enum Done {
 pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
     let prelude = crate::parser::parse_program(include_str!("prelude.alg"))
         .expect("the prelude should parse");
-    let mut programs: Vec<(usize, String, &Program)> = vec![(PRELUDE, String::new(), &prelude)];
+    let mut programs: Vec<(usize, String, &Program)> = vec![(PRELUDE, "-prelude".to_string(), &prelude)];
     for source in sources {
         programs.push((programs.len(), source.path.clone(), source.program));
     }
@@ -75,11 +76,8 @@ pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleEr
     let mut work = Vec::new();
     for (module, interface) in env.modules.iter().enumerate() {
         work.push(Work::Declarations(module));
-        // The compiler supplies the bodies of the prelude.
-        if module != PRELUDE {
-            work.extend((0..interface.funcs.len()).map(|index| Work::Func(FuncId { module, index })));
-            work.extend((0..interface.consts.len()).map(|index| Work::Const(ConstId { module, index })));
-        }
+        work.extend((0..interface.funcs.len()).map(|index| Work::Func(FuncId { module, index })));
+        work.extend((0..interface.consts.len()).map(|index| Work::Const(ConstId { module, index })));
     }
     let results = parallel::map(threads, &work, |work| match work {
         Work::Declarations(module) => {

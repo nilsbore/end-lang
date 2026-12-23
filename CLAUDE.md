@@ -40,11 +40,17 @@ This is **end-lang**, an experimental programming language that combines structu
    - `verify.rs` re-checks every typed tree in debug builds
    - `prelude.alg` declares what every module can use: `print`, `range`, `sqrt`, `ToString`, `pass`
 
-5. **Module loading** (`src/module_system.rs`): Finds files and names their modules
+5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
+   - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
+   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
+   - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
+   - `src/link.rs` runs `clang` on all modules in parallel and links them
 
-6. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
+6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
-7. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
+7. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
+
+8. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -136,6 +142,8 @@ def main() -> i32 =
 3. **Interfaces**: resolve signatures, types, traits and implementations, in parallel (`interface.rs`)
 4. **Merge** the interfaces, serially: overlapping implementations, types defined as themselves
 5. **Check** every signature and body against the merged interfaces, in parallel
+6. **Generate** LLVM code for each module, in parallel
+7. **Compile** each with `clang`, in parallel, and link
 
 No step waits for another module's bodies, so modules can import each other, and definitions can be used
 before they appear. The output does not depend on the number of threads.
@@ -164,6 +172,9 @@ before they appear. The output does not depend on the number of threads.
 cargo build                    # Build the project
 cargo run <file.alg>           # Check a single source file
 cargo run <directory>          # Check all modules in a directory
+cargo run -- run <path>        # Compile and run. Needs clang 15 or later
+cargo run -- build -o x <path> # Compile to the executable x
+cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
 cargo run -- --parse-only <p>  # Stop after parsing
 cargo run -- --trace <p>       # Also print the syntax tree and the typed tree
 cargo run -- --threads=1 <p>   # Do not run anything in parallel
@@ -186,6 +197,8 @@ cargo check          # Fast syntax/type checking
 
 Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - A `tests/fail` program lists its expected errors as `# error: line: text`
+- A `tests/run` program must print its `.out` file, and end with the code in `# exit: N`
+- A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `cargo test --test programs -- --nocapture` lists the known failures
 
@@ -245,7 +258,18 @@ Rules that are easy to miss:
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
 - In a pattern, a name that starts with a capital letter must be a variant
+- A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
+  Only `mut` and `given` parameters, and those whose type is a type parameter, can be changed
 - A trait is not a type: write `x: T` with `for T: Show`
+
+### How Compiled Programs Work
+
+- Values are copied, and those larger than a register are passed as pointers to a copy. `mut` passes a pointer
+  to the caller's variable
+- Fields are laid out in the order of their names, so types with the same fields have the same layout
+- Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
+- Constants are computed when first used
+- Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
 
 ### Error Reporting
 Errors are printed with the `ariadne` crate, or as `path:line:column: error: message` with
@@ -263,13 +287,16 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 
 ## Status
 
-`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser) and M2 (type checker) are done.
-M3, compiling the first programs, is next.
+`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker) and
+M3 (first binaries) are done. M4, ownership and the heap, is next.
 
-**Permissions are parsed but not checked.** `mut`, `given`, `.give` and the like are recorded in signatures, and
-otherwise ignored. A function that changes its argument without `mut` is accepted. That is M4 and M5.
+**Permissions are mostly not checked.** `mut` parameters work. `given`, `shared`, `ref`, `.give` and `.share` are
+recorded and otherwise ignored, so using a value after giving it away is accepted. That is M4 and M5.
 
-**Not supported yet**, and reported as errors: `for` over anything but `range(...)`, sizes as type parameters
+**Strings are never freed**, which is also M4.
+
+**Not supported yet**, and reported as errors: compiling types that contain themselves, `mut` variables and results,
+`for` over anything but `range(...)`, sizes as type parameters
 (`tensor[T, M, N]`), traits with several type parameters, permissions on fields and inside other types,
 `==` on structs and enums.
 

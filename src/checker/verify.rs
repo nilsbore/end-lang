@@ -10,7 +10,7 @@ use crate::ast::{BinaryOp, Literal, UnaryOp};
 
 pub fn verify(checked: &Checked) {
     let env = &checked.env;
-    for (module, bodies) in checked.modules.iter().enumerate().skip(PRELUDE + 1) {
+    for (module, bodies) in checked.modules.iter().enumerate() {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (def, body) in env.modules[module].funcs.iter().zip(&bodies.funcs) {
@@ -78,6 +78,7 @@ impl<'a> Verifier<'a> {
         let ty = &expr.ty;
         self.known(ty);
         match &expr.kind {
+            ExprKind::Builtin => {}
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
                 match (literal, ty) {

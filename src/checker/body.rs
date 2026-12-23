@@ -7,6 +7,7 @@ use super::infer::{Implementation, Infer, Kind};
 use super::interface::{count, was, Resolver};
 use super::names::Names;
 use super::patterns;
+use super::permissions;
 use super::typed::{self, Callee, Expr, ExprKind, Local, LocalId, Pattern};
 use super::types::*;
 use crate::ast::{self, AssignExpr, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
@@ -57,13 +58,36 @@ pub fn check_func(
     func: &ast::Func,
 ) -> (typed::Body, Vec<Diagnostic>) {
     let def = env.func(id);
+    if id.module == PRELUDE && is_builtin(&func.body) {
+        let locals = def.params.iter().map(|param| Local {
+            name: param.name.clone().unwrap_or_default(),
+            ty: param.ty.clone(),
+        });
+        let value =
+            Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
+        return (typed::Body { locals: locals.collect(), value }, Vec::new());
+    }
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
     for param in &def.params {
         checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
     }
     let want = Want::Type(def.result.clone());
     let value = checker.assigned(&func.body, want);
-    checker.finish(value)
+    let (body, mut errors) = checker.finish(value);
+    if errors.is_empty() {
+        errors = permissions::check(env, &def.params, &body);
+    }
+    (body, errors)
+}
+
+fn is_builtin(body: &AssignExpr) -> bool {
+    match body {
+        AssignExpr::Expr(expr) => match &expr.0 {
+            ast::Expr::QualifiedIdent(name) => name.to_string() == "builtin",
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 pub fn check_const(
@@ -75,7 +99,11 @@ pub fn check_const(
     let ty = &env.const_(id).ty;
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
     let value = checker.check(value, ty);
-    checker.finish(value)
+    let (body, mut errors) = checker.finish(value);
+    if errors.is_empty() {
+        errors = permissions::check(env, &[], &body);
+    }
+    (body, errors)
 }
 
 impl<'a> BodyChecker<'a> {
@@ -203,7 +231,11 @@ impl<'a> BodyChecker<'a> {
         let env = self.env;
         let mut resolver = Resolver::new(self.names, &env.modules[self.module].scope);
         resolver.params = self.infer.generics.iter().map(|param| param.name.clone()).collect();
-        let (ty, _) = resolver.permitted(ty);
+        let (resolved, permission) = resolver.permitted(ty);
+        if matches!(&permission, Some(permission) if permission.kind == ast::PermissionKind::Mut) {
+            self.error("a variable cannot be `mut` yet, only a parameter", &ty.1);
+        }
+        let ty = resolved;
         let claims = std::mem::take(&mut resolver.claims);
         self.errors.append(&mut resolver.errors);
         for (problem, span) in self.infer.check_claims(&claims) {

@@ -4,7 +4,7 @@ Goal: finish (and shrink) the type checker, add a Dada-style ownership model ins
 a GC, and compile to native binaries through LLVM.
 
 Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0, M1 and M2 (section 8) are done: sections 4 and 7 up to checking bodies are built, sections 5 and 6 are not.
+M0 to M3 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is not.
 Section 3 records the language decisions.
 
 ## 1. Where we started
@@ -341,19 +341,28 @@ Choices made on the way, all open to change:
 - A free function is never called as a method: `x.f()` needs `f` in an `open` block or `def Type.f`.
 - Capitalized names in patterns must be variants, so that a typo does not match everything.
 - Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
-- A small prelude declares `print`, `range`, `sqrt`, `toString` and `pass`. M3 has to supply their bodies.
-- Constants may refer to each other in a circle. M3 evaluates them, so it has to detect that.
+- A small prelude declares `print`, `range`, `sqrt`, `toString` and `pass`.
 - `examples/syntax.alg` still fails: it needs `Vec` (M6) and size parameters (M7).
 
-### M3. First binaries
-- [ ] CFG construction from the typed tree
-- [ ] Specialization, one LLVM file per module, parallel `clang` driver, `end build` and `end run`
-- [ ] Numbers, functions, control flow, structs, enums, `match`, generics, traits, `print`
+### M3. First binaries (done)
+- [x] Control-flow graph from the typed tree
+- [x] Specialization, one LLVM file per module, parallel `clang`, `build` and `run` commands
+- [x] Numbers, functions, control flow, structs, enums, `match`, generics, traits, constants, `print`
+- [x] `mut` parameters as pointers, with the checks that this needs
 
-*Done when:* programs without heap data compile, run, and match expected output.
+`syntax_complete.alg` and the module example already run. Choices made on the way, all open to change:
+
+- Integer overflow and division by zero stop the program with a message, the position and exit code 101.
+- Integer division rounds towards zero, and the remainder has the sign of the left operand.
+- A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
+- `main` gives `i32`, the exit code, or `()`.
+- Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
+- Strings are allocated and never freed until M4, and recursive types do not compile until then.
+- Tuples can be built and passed on, but the language has no way to take one apart. That needs syntax.
+- There are no conversions between number types yet, which M6 should add.
 
 ### M4. Ownership and the heap
-- [ ] Permissions in types, with the defaults in section 5
+- [ ] Permissions in types, with the defaults in section 5. `mut` is so far only for parameters, with exact types
 - [ ] Move checking and drop insertion, including partial moves and branches
 - [ ] Heap buffers, `String`, automatic boxing of recursive types, `.share`
 
@@ -364,11 +373,11 @@ Choices made on the way, all open to change:
 - [ ] `-> ref[p] T` across calls; reject borrows that outlive their owner
 - [ ] Tests from the dada-model soundness review
 
-*Done when:* the known Dada counterexamples are rejected, and `syntax_complete.alg` runs as a binary.
+*Done when:* the known Dada counterexamples are rejected, and `syntax_complete.alg` runs without leaks.
 
 ### M6. Usable language
 - [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O
-- [ ] Module system example as a binary
+- [ ] Conversions between number types, taking tuples apart
 - [ ] Incremental builds from interface hashes
 
 ### M7. Beyond Rust

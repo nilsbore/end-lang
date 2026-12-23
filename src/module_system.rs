@@ -26,6 +26,9 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
         return Err(format!("no .alg files in {}", path.display()));
     }
     files.sort_by(|a, b| (&a.module, &a.path).cmp(&(&b.module, &b.path)));
+    if let Some(file) = files.iter().find(|file| file.module == "main") {
+        return Err(format!("{} cannot be named `main`, which is main.alg", file.path.display()));
+    }
     let mut seen: HashMap<&str, &Path> = HashMap::new();
     for file in &files {
         if let Some(other) = seen.insert(&file.module, &file.path) {

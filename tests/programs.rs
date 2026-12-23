@@ -4,6 +4,10 @@
 //! the file, as `# error: line: text`.
 //! A directory is a program with several modules, described by its `main.alg`.
 //!
+//! `tests/run` must compile and print what is in the `.out` file with the same name. `# exit: N`
+//! gives the exit code if it is not 0, and `# stderr: text` something that must be in the errors.
+//! `tests/build_fail` must pass the type checker, but cannot be compiled.
+//!
 //! `# known-failure: reason` marks a program that the compiler gets wrong today. Such a program
 //! must still go wrong, so the marker has to be removed together with the bug.
 //! `cargo test --test programs -- --nocapture` lists them.
@@ -19,8 +23,9 @@ struct Outcome {
 
 fn compile(path: &Path, extra: &[&str]) -> Outcome {
     let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
-        .arg("--error-format=short")
+        // First, because they can start with a command.
         .args(extra)
+        .arg("--error-format=short")
         .arg(path)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -67,9 +72,50 @@ fn check_pass(path: &Path) -> Result<(), String> {
 }
 
 fn check_fail(path: &Path) -> Result<(), String> {
+    fails(path, &[])
+}
+
+fn check_build_fail(path: &Path) -> Result<(), String> {
+    check_pass(path)?;
+    fails(path, &["run"])
+}
+
+/// Run a program, at both ends of how much LLVM changes.
+fn check_run(path: &Path) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected = fs::read_to_string(root.join(path.with_extension("out"))).unwrap();
+    let code = directives(path, "exit").pop().map_or(0, |code| code.parse().unwrap());
+    for optimize in ["--opt=0", "--opt=2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+            .args(["run", "--error-format=short", optimize])
+            .arg(path)
+            .current_dir(root)
+            .output()
+            .expect("the compiler should start");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(code) || stdout != expected {
+            return Err(format!(
+                "{}: exit code {:?}, printed:\n{}\n{}",
+                optimize,
+                output.status.code(),
+                stdout,
+                stderr
+            ));
+        }
+        for text in directives(path, "stderr") {
+            if !stderr.contains(&text) {
+                return Err(format!("missing `{}` in: {}", text, stderr));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fails(path: &Path, extra: &[&str]) -> Result<(), String> {
     let expected = directives(path, "error");
     assert!(!expected.is_empty(), "{} lists no errors", path.display());
-    let outcome = compile(path, &[]);
+    let outcome = compile(path, extra);
     match outcome.code {
         Some(1) => {}
         Some(0) => return Err("accepted".to_string()),
@@ -90,9 +136,18 @@ fn check_fail(path: &Path) -> Result<(), String> {
 
 fn run(directory: &str, check: fn(&Path) -> Result<(), String>) {
     let mut problems = Vec::new();
-    for path in programs(directory) {
-        let known = directives(&path, "known-failure").pop();
-        match (check(&path), known) {
+    let programs = programs(directory);
+    // Compiling takes a while, so check a few at a time.
+    let mut results = Vec::new();
+    for some in programs.chunks(4) {
+        std::thread::scope(|scope| {
+            let checks: Vec<_> = some.iter().map(|path| scope.spawn(move || check(path))).collect();
+            results.extend(checks.into_iter().map(|check| check.join().expect("a finished check")));
+        });
+    }
+    for (path, result) in programs.iter().zip(results) {
+        let known = directives(path, "known-failure").pop();
+        match (result, known) {
             (Ok(()), None) => {}
             (Err(_), Some(reason)) => println!("known failure: {}: {}", path.display(), reason),
             (Err(error), None) => problems.push(format!("{}: {}", path.display(), error)),
@@ -113,6 +168,55 @@ fn accepted_programs() {
 #[test]
 fn rejected_programs() {
     run("tests/fail", check_fail);
+}
+
+#[test]
+fn running_programs() {
+    run("tests/run", check_run);
+}
+
+#[test]
+fn programs_that_cannot_be_compiled() {
+    run("tests/build_fail", check_build_fail);
+}
+
+/// The language reference must also work, and not only pass the type checker.
+#[test]
+fn the_syntax_example_runs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = fs::read_to_string(root.join("examples/syntax_complete.alg")).unwrap();
+    let main = "
+def main() -> () =
+    print(example1())
+    print(example2())
+    print(example3())
+    print(example4())
+    print(quadratic(1.0, 2.0, 3.0, 4.0))
+    print(unwrapOrDefault(Some(3), 4))
+    let p: Person = {name=\"A\", age=1, address=\"here\"}
+    print(processRichEntity(p))
+    print(p.greet())
+";
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("example.alg");
+    fs::write(&path, example + main).unwrap();
+    let executable = directory.path().join("example");
+    let built = compile(&path, &["build", "-o", executable.to_str().unwrap()]);
+    assert_eq!(built.code, Some(0), "{}", built.stderr);
+    let output = Command::new(&executable).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Alice\n5.0\n1234567890\n5.85\n27.0\n3\n\
+         Processing: Person(name=A, age=1) at here\nHello, I am Person(name=A, age=1)\n"
+    );
+}
+
+#[test]
+fn the_module_example_runs() {
+    // Its result is 22100 + 75, of which the system keeps 8 bits.
+    let outcome = compile(Path::new("examples/module_system"), &["run"]);
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (Some(159), ""));
 }
 
 #[test]
@@ -139,7 +243,9 @@ fn examples() {
 #[test]
 fn bad_command_lines_are_errors() {
     assert_eq!(compile(Path::new("does/not/exist.alg"), &[]).code, Some(1));
-    assert_eq!(compile(Path::new("examples/const.alg"), &["--nonsense"]).code, Some(2));
+    for wrong in [&["--nonsense"][..], &["--opt=4"], &["--threads=0"], &["-o", "x"], &["run", "-o", "x"]] {
+        assert_eq!(compile(Path::new("examples/const.alg"), wrong).code, Some(2), "{:?}", wrong);
+    }
 }
 
 #[test]
@@ -147,7 +253,7 @@ fn threads_do_not_change_the_output() {
     for path in ["examples/module_system", "examples/syntax_complete.alg", "examples/syntax.alg"] {
         let outputs = ["--threads=1", "--threads=2", "--threads=8"].map(|threads| {
             let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
-                .args(["--trace", threads, path])
+                .args(["check", "--trace", threads, path])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .output()
                 .expect("the compiler should start");
@@ -156,4 +262,26 @@ fn threads_do_not_change_the_output() {
         assert!(outputs[0].1.len() > 1000 || !outputs[0].2.is_empty());
         assert!(outputs[0] == outputs[1] && outputs[1] == outputs[2], "{}", path);
     }
+}
+
+#[test]
+fn threads_do_not_change_the_code() {
+    let code = ["--threads=1", "--threads=8"].map(|threads| {
+        let directory = tempfile::tempdir().unwrap();
+        let emit = format!("--emit-llvm={}", directory.path().display());
+        let executable = directory.path().join("program");
+        let arguments = ["build", threads, &emit, "-o", executable.to_str().unwrap()];
+        let outcome = compile(Path::new("examples/module_system"), &arguments);
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+        let mut files: Vec<_> = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().map_or(false, |e| e == "ll"))
+            .collect();
+        files.sort();
+        // One for each module, and the prelude.
+        assert_eq!(files.len(), 8);
+        files.iter().map(|path| fs::read_to_string(path).unwrap()).collect::<Vec<_>>()
+    });
+    assert!(code[0] == code[1]);
 }

@@ -530,8 +530,8 @@ impl<'a> Infer<'a> {
                     let ty = self.resolve(ty);
                     if !def.inheritable && target != ty {
                         return Some(format!(
-                            "`{}` does not implement `{}`. `{}` does, but its methods also return or \
-                             contain that type",
+                            "`{}` does not implement `{}`. `{}` does, but its methods also return, \
+                             contain or change that type",
                             shown,
                             def.name,
                             self.env.show(&target)

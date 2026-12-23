@@ -1,7 +1,5 @@
 //! The result of type checking: every name, method, conversion and type argument is resolved.
 
-// Code generation will read all of this. Until then only `verify` does.
-#![allow(dead_code)]
 
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
@@ -78,6 +76,8 @@ pub enum ExprKind {
     /// The iterated value is a `Range`.
     For(LocalId, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
+    /// The body of a prelude function that the compiler supplies.
+    Builtin,
     /// An error was reported here.
     Error,
 }
@@ -99,6 +99,52 @@ pub enum Pattern {
 }
 
 impl Expr {
+    /// Call `each` on the expressions directly inside this one.
+    pub fn children(&self, each: &mut dyn FnMut(&Expr)) {
+        match &self.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Func(..)
+            | ExprKind::Return(None)
+            | ExprKind::Builtin
+            | ExprKind::Error => {}
+            ExprKind::Tuple(items) | ExprKind::Variant(_, items) | ExprKind::Block(items) => {
+                items.iter().for_each(each)
+            }
+            ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
+            ExprKind::Name(inner)
+            | ExprKind::Field(inner, _)
+            | ExprKind::Access(_, inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Coerce(inner)
+            | ExprKind::Let(_, inner)
+            | ExprKind::Return(Some(inner)) => each(inner),
+            ExprKind::Binary(a, _, b)
+            | ExprKind::Assign(a, b)
+            | ExprKind::While(a, b)
+            | ExprKind::For(_, a, b) => {
+                each(a);
+                each(b);
+            }
+            ExprKind::If(condition, then, otherwise) => {
+                each(condition);
+                each(then);
+                otherwise.iter().for_each(|expr| each(expr));
+            }
+            ExprKind::Match(value, arms) => {
+                each(value);
+                arms.iter().for_each(|(_, expr)| each(expr));
+            }
+            ExprKind::Call(callee, args) => {
+                if let Callee::Value(function) = callee {
+                    each(function);
+                }
+                args.iter().for_each(|(_, expr)| each(expr));
+            }
+        }
+    }
+
     /// Visit every type and expression below and including this one, children first.
     pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
         let mut child = |expr: &mut Expr| expr.visit(on_type, on_expr);
@@ -107,6 +153,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Return(None)
+            | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Func(_, args) => args.iter_mut().for_each(|ty| on_type(ty)),
             ExprKind::Tuple(items) | ExprKind::Variant(_, items) | ExprKind::Block(items) => {

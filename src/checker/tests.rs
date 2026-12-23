@@ -590,6 +590,70 @@ fn loops() {
     rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`");
 }
 
+// Mut
+
+#[test]
+fn only_variables_that_may_change_are_passed_to_mut() {
+    let bump = "
+def type P = {n: i32, name: String}
+def type S = P^{school: String}
+def bump(p: mut P) -> () =
+    p.n = p.n + 1
+def count(n: mut i32) -> () =
+    n = n + 1
+def P.up(self: mut P) -> () = bump(self.mut)
+";
+    let with = |source: &str| format!("{}{}", bump, source);
+    accepts(&with(
+        "
+def f(a: mut P, b: given P, c: T, d: mut T) -> () for T: P =
+    bump(a.mut)
+    a.mut.up()
+    bump(b.mut)
+    count(c.n.mut)
+    c.n = 1
+    d.n = 1
+    let e = P(n = 1, name = \"\")
+    count(e.n.mut)
+",
+    ));
+    rejects(&with("def f(a: mut P) -> () = bump(a)"), "it must be passed as `x.mut`");
+    rejects(&with("def f(a: mut P) -> () = a.up()"), "it must be passed as `x.mut`");
+    rejects(&with("def f(a: P) -> () = bump(a.mut)"), "`a` can only be read here");
+    rejects(&with("def f(a: P) -> () = count(a.n.mut)"), "`a` can only be read here");
+    rejects(&with("def f(a: P) -> () =\n    a.n = 1"), "`a` can only be read here");
+    rejects(&with("def f() -> () = bump(P(n = 1, name = \"\").mut)"), "only a variable");
+    rejects(&with("def f(a: mut S) -> () = bump(a.mut)"), "must have exactly the type");
+    rejects(&with("def f(a: mut P) -> P = a.mut"), "`.mut` is only supported on an argument");
+    rejects(&with("def f(a: mut P) -> i32 =\n    let b: mut P = a\n    1"), "a variable cannot be `mut` yet");
+    rejects(&with("def f() -> (P) -> () = bump"), "cannot be used as a value yet");
+    rejects(&with("def f(a: mut P) -> mut P = a"), "returning `mut` is not supported yet");
+}
+
+#[test]
+fn a_field_that_could_be_more_specific_stays() {
+    // `T` can be a type whose `home` has more fields, which this would lose.
+    rejects(
+        "def type A = {x: i32}\ndef f(t: mut T, a: A) -> () for T: {home: A} =\n    t.home = a",
+        "field `home` of a `T` cannot be changed",
+    );
+}
+
+#[test]
+fn implementations_agree_on_mut() {
+    let trait_ = "def type A = {x: i32}\ndef trait R for T: type = {r: (mut T) -> ()}\n";
+    accepts(&format!("{}def R^A.r(a: mut A) -> () = pass", trait_));
+    rejects(&format!("{}def R^A.r(a: A) -> () = pass", trait_), "must have `mut` on the same parameters");
+    rejects(
+        &format!(
+            "{}def R^A.r(a: mut A) -> () = pass\ndef type B = A^{{y: i32}}\n\
+             def f(x: mut T) -> () for T: R = x.mut.r()\ndef g(b: mut B) -> () = f(b.mut)",
+            trait_
+        ),
+        "`B` does not implement `R`. `A` does",
+    );
+}
+
 // Match
 
 #[test]

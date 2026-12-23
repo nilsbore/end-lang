@@ -2,7 +2,8 @@
 
 use crate::ast::Permission;
 use crate::diagnostics::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Ids are a module and a position in it, so modules can hand them out independently.
@@ -17,7 +18,7 @@ macro_rules! ids {
 }
 ids!(TypeId, TraitId, FuncId, ConstId, ImplId);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Prim {
     Bool,
     Char,
@@ -75,7 +76,15 @@ impl PartialEq for Param {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl Eq for Param {}
+
+impl Hash for Param {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.index.hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Prim(Prim),
     Tuple(Vec<Ty>),
@@ -93,7 +102,7 @@ pub enum Ty {
 }
 
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Meet {
     pub named: BTreeMap<TypeId, Vec<Ty>>,
     pub fields: BTreeMap<String, Ty>,
@@ -226,7 +235,7 @@ pub struct TraitDef {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub members: Vec<TraitMember>,
-    /// Every member only takes the implementing type as a plain parameter. An implementation
+    /// Every member only takes the implementing type as a plain parameter, not `mut`. An implementation
     /// for a type then also works for its subtypes.
     pub inheritable: bool,
     pub claims: Claims,
@@ -236,8 +245,6 @@ pub struct TraitDef {
 pub struct ParamDef {
     pub name: Option<String>,
     pub ty: Ty,
-    /// Recorded for the ownership checker, which does not exist yet.
-    #[allow(dead_code)]
     pub permission: Option<Permission>,
 }
 
@@ -266,6 +273,8 @@ pub struct FuncDef {
 
 #[derive(Debug)]
 pub struct ConstDef {
+    pub name: String,
+    pub span: Span,
     pub ty: Ty,
     pub claims: Claims,
 }
@@ -296,6 +305,10 @@ pub struct Interface {
     pub funcs: Vec<FuncDef>,
     pub consts: Vec<ConstDef>,
     pub impls: Vec<ImplDef>,
+    /// The path and name of the module, for messages and symbols.
+    pub path: String,
+    /// Names that other modules can import. All of those of the prelude are in scope everywhere.
+    pub exported: BTreeSet<String>,
     /// Names that can be used inside the module, including imports.
     pub scope: BTreeMap<String, Symbol>,
     /// Enum variants that can be used without naming their type.
@@ -338,8 +351,9 @@ impl Env {
     }
 
     pub fn lookup(&self, module: usize, name: &str) -> Option<Symbol> {
-        let own = self.modules[module].scope.get(name);
-        own.or_else(|| self.modules[PRELUDE].scope.get(name)).copied()
+        let prelude = &self.modules[PRELUDE];
+        let shared = || prelude.scope.get(name).filter(|_| prelude.exported.contains(name));
+        self.modules[module].scope.get(name).or_else(shared).copied()
     }
 
     /// The prelude type that `for` iterates over.

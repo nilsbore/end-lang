@@ -1,6 +1,6 @@
 # Names that every module can use without importing them.
 # A module's own definitions and imports take precedence over these.
-# The bodies are `builtin`: the compiler supplies them.
+# The compiler supplies the bodies that are `builtin`.
 
 export def trait ToString for T: type = {
     toString: (T) -> String,
@@ -58,14 +58,16 @@ open ToString^f64
 def toString(value: f64) -> String = builtin
 close ToString^f64
 
-export def print(value: T) -> () for T: ToString = builtin
+export def print(value: T) -> () for T: ToString = printLine(value.toString())
+
+def printLine(line: String) -> () = builtin
 
 export def sqrt(value: f64) -> f64 = builtin
 
 # The numbers from `start` up to, but not including, `end`.
 export def type Range = {start: i32, end: i32}
 
-export def range(start: i32, end: i32) -> Range = builtin
+export def range(start: i32, end: i32) -> Range = {start = start, end = end}
 
 # Does nothing.
-export def pass: () = builtin
+export def pass: () = ()
