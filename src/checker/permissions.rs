@@ -59,6 +59,7 @@ pub fn passing(func: &FuncDef, param: &ParamDef) -> Passing {
 /// themselves, and their type is known.
 pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
+        Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) => false,
         Ty::Tuple(items) => items.iter().all(|ty| copyable(env, ty)),
@@ -339,7 +340,28 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Closure(closure) => {
                 let mut captured = Vec::new();
-                for (place, id) in &closure.captures {
+                for Capture { place, id, changes } in &closure.captures {
+                    if *changes {
+                        self.expr(place, Need::Read);
+                        match place.kind {
+                            _ if place.ty.is_changing() => {}
+                            ExprKind::Local(id)
+                                if self.modes[id] == Mode::Borrowed && self.copyable(&place.ty) =>
+                            {
+                                let name = &self.locals[id].name;
+                                let message = format!(
+                                    "`{}` can only be read here. Use `let {0} = {0}` first to change a copy",
+                                    name
+                                );
+                                self.fail(message, &place.span);
+                            }
+                            _ => {
+                                self.changeable(place);
+                            }
+                        }
+                        captured.push((*id, Mode::Mut));
+                        continue;
+                    }
                     // Copies and other owners are made with the function. The rest is borrowed.
                     let mode = match self.expr(place, Need::Read) {
                         Mode::Shared => Mode::Shared,
@@ -611,7 +633,8 @@ impl<'a> Checker<'a> {
         match hold_on_the_way(expr) {
             Some(Hold::Ref) => Mode::Borrowed,
             Some(Hold::Shared) => Mode::Shared,
-            None => self.modes[path.root],
+            // Nothing is reached through a function.
+            Some(Hold::Mut) | None => self.modes[path.root],
         }
     }
 
@@ -812,9 +835,6 @@ impl<'a> Checker<'a> {
             self.fail("only a variable or its fields can be changed", &target.span);
             return;
         };
-        if self.locals[path.root].is_captured {
-            return self.captured_change(path.root, &target.span);
-        }
         if path.fields.is_empty() {
             // The variable gets a value of its own, which was checked to be owned.
             if self.modes[path.root] != Mode::Mut {
@@ -829,12 +849,6 @@ impl<'a> Checker<'a> {
             }
         }
         self.state.moved.retain(|moved| !path.contains(&moved.path));
-    }
-
-    fn captured_change(&mut self, id: LocalId, span: &Span) {
-        let name = &self.locals[id].name;
-        let message = format!("`{}` belongs to the function around this one, so it cannot be changed here", name);
-        self.fail(message, span);
     }
 
     /// Whether this function may change a variable, or a field of one.
@@ -860,10 +874,6 @@ impl<'a> Checker<'a> {
         };
         if hold_on_the_way(place).is_some() {
             self.fail("this is behind a `ref` or `shared`, so it cannot be changed", &place.span);
-            return false;
-        }
-        if self.locals[id].is_captured {
-            self.captured_change(id, &place.span);
             return false;
         }
         let name = &self.locals[id].name;
@@ -951,7 +961,7 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
-            Pattern::Held(Hold::Ref, inner) => self.bind(inner, Mode::Borrowed, &None),
+            Pattern::Held(Hold::Ref | Hold::Mut, inner) => self.bind(inner, Mode::Borrowed, &None),
             Pattern::Held(Hold::Shared, inner) => self.bind(inner, Mode::Shared, &None),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
@@ -1005,6 +1015,10 @@ pub fn unconverted(expr: &Expr) -> &Expr {
 pub fn changed_part(pattern: &Pattern, body: &Expr) -> Option<Span> {
     let place = match &body.kind {
         ExprKind::Access(AccessOp::Mut, place) | ExprKind::Assign(place, _) => Path::of(place),
+        ExprKind::Closure(closure) => {
+            let mut changed = closure.captures.iter().filter(|capture| capture.changes);
+            changed.find_map(|capture| Path::of(&capture.place).filter(|path| binds(pattern, path.root)))
+        }
         _ => None,
     };
     if place.map_or(false, |path| binds(pattern, path.root)) {

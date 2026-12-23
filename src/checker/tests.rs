@@ -673,6 +673,12 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
     rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
 }
 
+#[test]
+fn many_constant_conditions_are_fast() {
+    let conditions = vec!["(true && false) || true"; 100].join(" && ");
+    accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
+}
+
 const COUNTDOWN: &str = "
 def type Countdown = {n: i32}
 def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] = None
@@ -790,8 +796,8 @@ def k() -> () =
     );
     rejects("def f() -> () =\n    let g = fn(x) => x", "cannot tell what the type of `x` is here");
     rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `Vec[bool]`, found `Vec[i32]`");
-    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `(i32) -> _`, found `(String) -> _`");
-    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "expected `(i32) -> _`, found `(_, _) -> _`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `mut (i32) -> _`, found `(String) -> _`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "expected `mut (i32) -> _`, found `(_, _) -> _`");
     rejects("def f() -> i32 = (fn(a: i32, a: i32) => a)(1, 2)", "parameter `a` is repeated");
     rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x) => y)", "`y` is not defined");
 }
@@ -801,18 +807,20 @@ fn closures_borrow_what_they_capture() {
     let with = |lines: &[&str]| {
         format!("{}def g(t: given Tree, w: Tree, n: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "))
     };
-    accepts(&with(&["let f = fn() => t.n", "print(f())", "change(t.mut)"]));
+    accepts(&with(&["let f = fn() => see(t)", "print(f())", "change(t.mut)"]));
     accepts(&with(&["let f = fn() => eat(t.share)", "print(f())"]));
     accepts(&with(&["let m = 1", "let f = fn() => m + n", "m = 2", "print(f())"]));
-    rejects(&with(&["let f = fn() => t.n", "change(t.mut)", "print(f())"]), "`t` cannot be changed while it is borrowed");
-    rejects(&with(&["let f = fn() => t.n", "eat(t.give)", "print(f())"]), "`t` cannot be moved while it is borrowed");
-    rejects(&with(&["let f = (1, fn() => t.n)", "change(t.mut)", "let (_, g) = f", "print(g())"]), "`t` cannot be changed");
-    rejects(&with(&["let f = fn(a: i32) => fn(b: i32) => t.n + a + b", "let g = f(1)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
-    rejects(&with(&["let f = fn(a: Tree) => fn(b: i32) => a.n + b", "let g = f(t)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn() => see(t)", "change(t.mut)", "print(f())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn() => see(t)", "eat(t.give)", "print(f())"]), "`t` cannot be moved while it is borrowed");
+    rejects(&with(&["let f = (1, fn() => see(t))", "change(t.mut)", "let (_, g) = f", "print(g())"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: i32) => fn(b: i32) => see(t) + a + b", "let g = f(1)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: Tree) => fn(b: i32) => see(a) + b", "let g = f(t)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
     rejects(&with(&["let f = fn() => eat(t.give)"]), "`t` is borrowed from the function around this one");
     rejects(&with(&["let f = fn() => eat(t)"]), "`t` is borrowed from the function around this one");
-    rejects(&with(&["let f = fn() => change(t.mut)"]), "`t` belongs to the function around this one, so it cannot be changed here");
-    rejects(&with(&["let m = 1", "let f = fn() =>", "    m = 2"]), "`m` belongs to the function around this one");
+    // Only the fields that they use. Numbers are copied.
+    accepts(&with(&["let f = fn() => t.n", "t.n = 2", "print(f())"]));
+    accepts(&with(&["let f = fn() => t.left.ref", "t.n = 2", "f()"]));
+    rejects(&with(&["let f = fn() => t.left.ref", "t.left = None", "f()"]), "`t.left` cannot be changed while it is borrowed");
     rejects(&with(&["let f = fn(a: Tree) => eat(a.give)"]), "`a` is only borrowed here, so it cannot be moved");
     rejects(&with(&["let f = fn(a: Tree) => change(a.mut)"]), "`a`");
     rejects(&with(&["let f = fn(a: Tree) =>", "    a.n = 2"]), "`a`");
@@ -824,18 +832,100 @@ fn closures_can_leave_the_function() {
     // They keep what they capture.
     accepts(&with("def g(t: given Tree) -> () -> i32 = fn() => t.n"));
     accepts(&with("def g() -> () -> i32 =\n    let t = leaf()\n    fn() => t.n"));
-    accepts(&with("def g(t: Tree) -> () -> i32 = fn() => t.n"));
+    accepts(&with("def g(t: Tree) -> () -> i32 = fn() => see(t)"));
     // Nothing may change them all the same.
     rejects(
-        &with("def g(t: Tree) -> () -> i32 = fn() => t.n\ndef h(t: given Tree) -> i32 =\n    let f = g(t)\n    change(t.mut)\n    f()"),
+        &with("def g(t: Tree) -> () -> i32 = fn() => see(t)\ndef h(t: given Tree) -> i32 =\n    let f = g(t)\n    change(t.mut)\n    f()"),
         "`t` cannot be changed while it is borrowed",
     );
     rejects(
-        &with("def g(fs: mut Vec[() -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push(fn() => t.n)\n    change(t.mut)\n    print(fs[0]())"),
+        &with("def g(fs: mut Vec[() -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push(fn() => see(t))\n    change(t.mut)\n    print(fs[0]())"),
         "`t` cannot be changed while it is borrowed",
     );
-    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] () -> i32 = fn() => b.n"), "its type only names `a`");
+    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] () -> i32 = fn() => see(b)"), "its type only names `a`");
     rejects(&with("def g(t: given Tree) -> () -> i32 =\n    let o = (t.ref, 1)\n    fn() =>\n        let (x, _) = o\n        x.n"), "this borrows from `t`, which ends with the function");
+}
+
+#[test]
+fn closures_can_change_variables() {
+    let with = |lines: &[&str]| {
+        format!(
+            "{}
+def two(f: mut () -> (), g: mut () -> ()) -> () =
+    f()
+    g()
+def pure(f: () -> ()) -> () = f()
+def lend(f: mut (ref Tree) -> (), t: Tree) -> () = f(t.ref)
+def type Lists = {{a: Vec[i32], b: Vec[i32]}}
+def g(t: given Tree, w: Tree, n: i32) -> i32 =
+    let out: given Vec[i32] = []
+    let refs: given Vec[ref Tree] = []
+    let s: given Lists = Lists(a = [], b = [])
+    let m = 1
+    {}
+    1",
+            TREES,
+            lines.join("\n    ")
+        )
+    };
+    let push = "let f = fn() => out.mut.push(1)";
+    accepts(&with(&[push, "f()", "f()", "print(out)"]));
+    accepts(&with(&["let f = fn(x: i32) -> i32 =>", "    m = m + x", "    m", "print(f(f(1)))", "print(m)"]));
+    accepts(&with(&[push, "let g = f", "g()", "f()", "let h = fn() => f()", "h()", "f()"]));
+    accepts(&with(&["let f: mut () -> () = fn() => print(1)", "two(f, fn() => change(t.mut))", "see(t)"]));
+    accepts(&with(&["let f = fn() => print(1)", "two(f, f)"]));
+    accepts(&with(&["s.a.each(fn(x) => s.b.mut.push(x))", "print(s.b)"]));
+
+    // Nothing else uses a variable while such a function does.
+    rejects(&with(&[push, "print(out)", "f()"]), "`out` cannot be used while something else can change it");
+    rejects(&with(&[push, "let o = out.give", "f()"]), "`out` cannot be moved while it is borrowed");
+    rejects(&with(&["out.each(fn(x) => out.mut.push(x))"]), "`out` cannot be changed while it is borrowed");
+    rejects(&with(&["s.a.each(fn(x) =>", "    s = Lists(a = [], b = []))"]), "`s` cannot be changed while it is borrowed");
+    rejects(&with(&["two(fn() => out.mut.push(1), fn() => out.mut.push(2))"]), "`out` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = if m == 1:", "    let v = [1]", "    fn() => v.mut.push(1)", "else: fn() => out.mut.push(1)", "f()"]), "`v` ends here");
+    // It is never used twice at the same time.
+    let twice = "`f` can change something, so it cannot be used twice at the same time";
+    rejects(&with(&[push, "two(f, f)"]), twice);
+    rejects(&with(&[push, "let g = f", "two(f, g)"]), twice);
+    rejects(&with(&[push, "let g = f", "f()", "g()"]), twice);
+    rejects(&with(&[push, "two(fn() => f(), fn() => f())"]), twice);
+    rejects(&with(&[push, "let g = f", "two(g, g)"]), "`g` can change something");
+
+    // It cannot be stored or copied.
+    let stored = "this function changes `out`, so it can only be called, or passed to a parameter of the type `mut () -> ()`";
+    for value in ["(1, F)", "[F]", "{f = F}", "pure(F)", "min(F, F)", "Some(F)"] {
+        let value = value.replace('F', "fn() => out.mut.push(1)");
+        rejects(&with(&[&format!("let x = {}", value)]), stored);
+    }
+    rejects(&with(&[push, "pure(f)"]), "`f` changes what it captured, so it can only be called");
+    rejects(&with(&["let f = fn() => fn() => out.mut.push(1)"]), stored);
+    rejects(&with(&[push, "let g = f.share"]), "is used without `.share`");
+    rejects(&with(&[push, "two(f.mut, f)"]), "is used without `.mut`");
+    rejects(&with(&[push, "f = fn() => out.mut.push(2)"]), "the variable cannot get another one");
+    rejects(&with(&["let f = two"]), "`two` takes a function that can change something, so it cannot be used as a value yet");
+
+    // What cannot be changed directly cannot be changed by a function either.
+    rejects(&with(&["two(fn() => change(w.mut), fn() => print(1))"]), "`w` can only be read here");
+    rejects(&with(&["let f = fn() =>", "    n = 2"]), "`n` can only be read here. Use `let n = n` first to change a copy");
+    rejects(&with(&["let f = fn() => eat(t.give)"]), "so it cannot be moved");
+
+    // References to what it changes, and to what is only lent to it, do not leave it.
+    rejects(&with(&["let f = fn() =>", "    change(t.mut)", "    t.ref"]), "this borrows from `t`, which this function can change when it is called again");
+    rejects(&with(&["let f = fn() =>", "    change(t.mut)", "    refs.mut.push(t.ref)"]), "this borrows from `t`, which this function can change");
+    rejects(&with(&["[leaf()].each(fn(x) => refs.mut.push(x.ref))"]), "`x` is only lent to this function while it runs");
+    accepts(&with(&["lend(fn(x) => refs.mut.push(x), t)", "print(refs.len())", "change(t.mut)"]));
+    rejects(&with(&["lend(fn(x) => refs.mut.push(x), t)", "change(t.mut)", "print(refs.len())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn() => refs.mut.push(t.ref)", "f()", "change(t.mut)", "print(refs.len())"]), "`t` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn functions_that_change_things_have_their_own_type() {
+    accepts("def f(g: mut (i32) -> i32) -> i32 = g(g(1))\ndef h() -> i32 = f(fn(x) => x + 1)");
+    accepts("def trait Each for T: type = {go: (T, mut (i32) -> ()) -> ()}\ndef Each^i32.go(t: i32, f: mut (i32) -> ()) -> () = f(t)\ndef use(x: T, f: mut (i32) -> ()) -> () for T: Each = x.go(f)");
+    rejects("def f() -> mut () -> () = fn() => print(1)", "cannot be returned yet");
+    rejects("def type T = {f: mut () -> ()}", "`mut` cannot be used inside another type yet");
+    rejects("def f(v: Vec[mut () -> ()]) -> () = ()", "`mut` cannot be used inside another type yet");
+    rejects(&format!("{}def g(f: mut (ref Tree) -> ()) -> () =\n    let t = leaf()\n    f(t.ref)", TREES), "this borrows from `t`, which ends before what it is stored in");
 }
 
 #[test]

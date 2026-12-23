@@ -142,6 +142,10 @@ def let_examples() -> () =
     let t: (i32, String) = (1, "one")
     let (number, word) = t
     let l: Vec[i32] = [1, 2, 3, 4, 5]
+    # a function can change variables around it. Functions that accept one say so: f: mut (i32) -> ()
+    let total = 0
+    l.each(fn(x) =>
+        total = total + x)
     let doubled = l.filter(fn(x) => x != 5).map(fn(x) => 2*x)
     # TODO: let l: Vec[i32] = [2*i for i in range(0, 9) if i != 5]
     

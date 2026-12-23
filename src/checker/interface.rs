@@ -288,8 +288,24 @@ impl<'a> Resolver<'a> {
     /// Splits off a permission, which is allowed here.
     pub fn permitted(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
         match &ty.0 {
+            // Not a variable with a function, but a function that can change what it captured.
+            Type::Permission(Permission { kind: PermissionKind::Mut, .. }, inner)
+                if matches!(inner.0, Type::Func(..)) =>
+            {
+                (Ty::held(Hold::Mut, self.value(inner)), None)
+            }
             Type::Permission(permission, inner) => (self.value(inner), Some(permission.clone())),
             _ => (self.value(ty), None),
+        }
+    }
+
+    fn permitted_result(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
+        match self.permitted(ty) {
+            (ty_, _) if ty_.is_changing() => {
+                self.error("a function that changes what it captured cannot be returned yet", &ty.1);
+                (Ty::Error, None)
+            }
+            result => result,
         }
     }
 
@@ -396,7 +412,7 @@ impl<'a> Resolver<'a> {
                 ParamDef { name: None, ty, permission }
             });
             let params = params.collect();
-            let (ty, result_permission) = self.permitted(result);
+            let (ty, result_permission) = self.permitted_result(result);
             members.push(TraitMember {
                 name: item.name.clone(),
                 params,
@@ -445,7 +461,7 @@ impl<'a> Resolver<'a> {
             params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
         }
         self.origins = Some(Vec::new());
-        let (result, result_permission) = self.permitted(&func.rtn);
+        let (result, result_permission) = self.permitted_result(&func.rtn);
         let mut origins = self.origins.take().unwrap_or_default();
         if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) =
             &result_permission

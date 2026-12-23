@@ -100,12 +100,14 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::Closure(closure) => {
                 let locals = &closure.body.locals;
-                for (place, id) in &closure.captures {
+                for Capture { place, id, .. } in &closure.captures {
                     self.expr(place);
                     self.gives(place, &locals[*id].ty);
                 }
                 let params = locals[..closure.params].iter().map(|local| local.ty.clone());
-                self.equal(&Ty::Func(params.collect(), Box::new(closure.result.clone())), ty);
+                let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
+                let changes = closure.captures.iter().any(|capture| capture.changes);
+                self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
                 Verifier::run(env, self.infer.generics, &closure.result, &closure.body);
             }
             ExprKind::Tuple(items) => match ty {
@@ -297,6 +299,10 @@ impl<'a> Verifier<'a> {
             Callee::Value(function) => {
                 self.expr(function);
                 match &function.ty {
+                    Ty::Held(Hold::Mut, ty) => match &**ty {
+                        Ty::Func(params, result) => (params.clone(), (**result).clone()),
+                        _ => panic!("{:?} is not a function", function),
+                    },
                     Ty::Func(params, result) => (params.clone(), (**result).clone()),
                     _ => panic!("{:?} is not a function", function),
                 }

@@ -9,6 +9,7 @@
 
 mod body;
 mod borrows;
+mod captures;
 mod declarations;
 pub mod infer;
 mod interface;

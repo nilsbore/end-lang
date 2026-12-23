@@ -93,7 +93,7 @@ pub enum Ty {
     Named(TypeId, Vec<Ty>),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
-    /// `ref T` or `shared T` inside another type. Both can be copied freely.
+    /// `ref T` or `shared T` inside another type, which can be copied freely. Or `mut (A) -> B`.
     Held(Hold, Box<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
@@ -109,6 +109,9 @@ pub enum Hold {
     Ref,
     /// One of several owners.
     Shared,
+    /// Only for functions, which can change what they captured. There is never a second one that
+    /// changes the same, so it cannot be copied, or be inside of another type.
+    Mut,
 }
 
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
@@ -130,7 +133,8 @@ impl Ty {
     pub fn held(hold: Hold, ty: Ty) -> Ty {
         match ty {
             // These can always be copied, and nothing is borrowed twice.
-            Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
+            Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
+            Ty::Func(..) if hold != Hold::Mut => ty,
             ty => Ty::Held(hold, Box::new(ty)),
         }
     }
@@ -201,6 +205,11 @@ impl Ty {
             Ty::Held(_, ty) => ty.any(test),
             Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
         }
+    }
+
+    /// A function that can change what it captured.
+    pub fn is_changing(&self) -> bool {
+        matches!(self, Ty::Held(Hold::Mut, _))
     }
 
     pub fn has_hold(&self) -> bool {
@@ -538,6 +547,7 @@ impl Env {
             }
             Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
             Ty::Held(Hold::Shared, ty) => format!("shared {}", self.show(ty)),
+            Ty::Held(Hold::Mut, ty) => format!("mut {}", self.show(ty)),
             Ty::Meta(_) => "_".to_string(),
             Ty::Never => "no value".to_string(),
             Ty::Error => "unknown".to_string(),

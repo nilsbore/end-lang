@@ -874,7 +874,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     fn captured_type(&self, graph: &Function) -> Ty {
-        let types = graph.captures.iter().map(|id| graph.locals[*id].ty.subst(self.args).erased());
+        let types = graph.captures.iter().map(|id| match graph.locals[*id].kind {
+            // Only where it is, which nobody counts.
+            LocalKind::Pointer => Ty::Prim(Prim::Int(64, false)),
+            _ => graph.locals[*id].ty.subst(self.args).erased(),
+        });
         Ty::Tuple(types.collect())
     }
 
@@ -1370,9 +1374,18 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     true => self.reference(Instance::Release(ty))?,
                     false => "null".to_string(),
                 };
-                self.module.runtime("noalias ptr @end_box(i64)");
                 let size = CLOSURE_CAPTURES - BOX_HEADER + captured.size;
-                let object = self.value(format!("call ptr @end_box(i64 {})", size));
+                let changes = values.iter().any(|value| matches!(value, Argument::Mut(_)));
+                let object = if changes && !captured.counted {
+                    // It cannot outlive the variables that it changes, so it does not need the heap.
+                    let object = self.fresh();
+                    let _ = writeln!(self.entry, "  {} = alloca [{} x i8], align 8", object, BOX_HEADER + size);
+                    self.line(format!("store i64 0, ptr {}, align 8", object));
+                    object
+                } else {
+                    self.module.runtime("noalias ptr @end_box(i64)");
+                    self.value(format!("call ptr @end_box(i64 {})", size))
+                };
                 for (offset, function) in [(CLOSURE_CODE, code), (CLOSURE_RELEASE, release)] {
                     let slot = self.offset(&object, offset);
                     self.line(format!("store ptr {}, ptr {}, align 8", function, slot));
@@ -1380,7 +1393,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let Kind::Tuple(slots) = &captured.kind else { unreachable!("{:?}", captured) };
                 for (value, (offset, ty)) in values.iter().zip(slots) {
                     let slot = self.offset(&object, CLOSURE_CAPTURES + offset);
-                    self.store_operand(value, &slot, ty)?;
+                    match value {
+                        Argument::Value(operand) => self.store_operand(operand, &slot, ty)?,
+                        Argument::Mut(place) => {
+                            let address = self.place(place, Access::Change)?.0;
+                            self.line(format!("store ptr {}, ptr {}, align 8", address, slot));
+                        }
+                    }
                 }
                 self.store(&object, &address, &layout);
             }

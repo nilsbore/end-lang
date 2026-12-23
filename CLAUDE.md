@@ -38,6 +38,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `mod.rs` runs the steps, `names.rs` and `interface.rs` collect definitions, `body.rs` checks function bodies
    - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
+   - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
    - `verify.rs` re-checks every typed tree in debug builds
@@ -98,8 +99,27 @@ def main() -> () =
 
 - `fn x => ...` is short for `fn(x) => ...`. Types can be written, as in `fn(x: i32) -> i32 => ...`, and must be
   if nothing says what they are
-- They can use the variables around them, and borrow the ones that are not copyable. They cannot change or move them
-- They can be returned and stored, because they keep what they use
+- They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
+  Only the fields that are used count, such as `self.items`
+- They can be returned and stored, because they keep what they use. They cannot move it
+
+One that changes a variable around it has the type `mut (A) -> B`:
+
+```python
+def twice(f: mut () -> ()) -> () =
+    f()
+    f()
+
+def main() -> () =
+    let total = 0
+    twice(fn() =>
+        total = total + 1)
+```
+
+- A `mut (A) -> B` parameter also takes functions that change nothing. An `(A) -> B` one does not take those that do
+- It can be called, kept in a variable and passed on, as `f` without `.mut`. It cannot be copied, stored or returned
+- While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
+- Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
 
 ### Library
 
@@ -107,7 +127,7 @@ def main() -> () =
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
-  `sortBy`, `fold`, `any`, `all`, ...
+  `sortBy`, `each`, `fold`, `any`, `all`, ...
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
 - `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
@@ -283,6 +303,8 @@ Rules that are easy to miss:
   `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
+- `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
+- While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
@@ -320,7 +342,8 @@ Rules that are easy to miss:
 - Strings, a `Vec`, and types that contain themselves are on the heap behind a count of their owners. Constants have a
   count of zero, which never changes
 - A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
-  last argument. The value owns what it captured, although the borrow checker treats it as borrowed
+  last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
+  changes, it only knows the address, and such a function is on the stack if it owns nothing
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
@@ -351,7 +374,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
 **Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`),
-functions that change what they captured, and `mut` inside other types.
+returning functions that change what they captured, and `mut` inside other types.
 
 ## Contributor Guidelines
 

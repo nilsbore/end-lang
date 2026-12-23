@@ -204,7 +204,7 @@ export def Option[T].or(self: given Option[T], other: T) -> T for T: type = matc
     | None => other
     | Some(value) => value
 
-export def Option[T].map(self: Option[T], f: (T) -> U) -> Option[U] for T: type, U: type = match self:
+export def Option[T].map(self: Option[T], f: mut (T) -> U) -> Option[U] for T: type, U: type = match self:
     | None => None
     | Some(value) => Some(f(value))
 
@@ -316,29 +316,33 @@ export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: typ
 export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
     for i in range(0, self.len() / 2): self.mut.swap(i, self.len() - 1 - i)
 
-export def Vec[T].map(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, U: type =
+# Call a function for every element, as in `v.each(fn(x) => print(x))`.
+export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
+    for item in self: f(item)
+
+export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] for T: type, U: type =
     let result: given Vec[U] = []
     for item in self: result.mut.push(f(item))
     result
 
-export def Vec[T].filter(self: Vec[T], keep: (T) -> bool) -> Vec[T] for T: type =
+export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] for T: type =
     let result: given Vec[T] = []
     for item in self:
         if keep(item): result.mut.push(item.share)
     result
 
 # Combine all elements, as in `v.fold(0, fn(sum, x) => sum + x)`.
-export def Vec[T].fold(self: Vec[T], start: U, f: (U, T) -> U) -> U for T: type, U: type =
+export def Vec[T].fold(self: Vec[T], start: U, f: mut (U, T) -> U) -> U for T: type, U: type =
     let result: given U = start.give
     for item in self: result = f(result, item)
     result
 
-export def Vec[T].any(self: Vec[T], test: (T) -> bool) -> bool for T: type =
+export def Vec[T].any(self: Vec[T], test: mut (T) -> bool) -> bool for T: type =
     for item in self:
         if test(item): return true
     false
 
-export def Vec[T].all(self: Vec[T], test: (T) -> bool) -> bool for T: type =
+export def Vec[T].all(self: Vec[T], test: mut (T) -> bool) -> bool for T: type =
     for item in self:
         if !test(item): return false
     true
@@ -355,11 +359,11 @@ export def Vec[T].contains(self: Vec[T], item: ref T) -> bool for T: Equal = sel
 export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order = self.mut.sortWith(fn(a, b) => a.compare(b))
 
 # By a key, as in `people.mut.sortBy(fn(p) => p.age)`.
-export def Vec[T].sortBy(self: mut Vec[T], key: (T) -> K) -> () for T: type, K: Order =
+export def Vec[T].sortBy(self: mut Vec[T], key: mut (T) -> K) -> () for T: type, K: Order =
     self.mut.sortWith(fn(a, b) => key(a).compare(key(b)))
 
 # `compare` gives a negative number if the first comes before the second, and a positive one if after.
-export def Vec[T].sortWith(self: mut Vec[T], compare: (T, T) -> i32) -> () for T: type =
+export def Vec[T].sortWith(self: mut Vec[T], compare: mut (T, T) -> i32) -> () for T: type =
     let start = self.len() / 2
     while start > 0:
         start = start - 1
@@ -371,7 +375,7 @@ export def Vec[T].sortWith(self: mut Vec[T], compare: (T, T) -> i32) -> () for T
         siftDown(self.mut, 0, end, compare)
 
 # Part of sorting: move an element down until it is larger than the ones below it.
-def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: (T, T) -> i32) -> () for T: type =
+def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32) -> () for T: type =
     let root = start
     while 2 * root + 1 < end:
         let child = 2 * root + 1

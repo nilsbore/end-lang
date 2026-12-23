@@ -49,6 +49,9 @@ enum Source {
     New(LoanId),
     /// Everything that a variable holds at that point.
     Held(LocalId),
+    /// The same without what can be changed. The result of a function never borrows from what the
+    /// function can change later.
+    HeldToRead(LocalId),
 }
 
 #[derive(Debug)]
@@ -60,6 +63,8 @@ enum Event {
     Define(LocalId, Vec<Source>),
     /// The variable holds these too.
     Extend(LocalId, Vec<Source>),
+    /// The function in this variable can put these into whatever it changes.
+    Keep(LocalId, Vec<Source>),
     /// The variable's loans leave the function.
     Escape(LocalId, Leaving, Span),
 }
@@ -102,7 +107,9 @@ pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body, found: &Ownership) 
         return Vec::new();
     }
     let Builder { nodes, loans, .. } = builder;
-    Solver { locals: &body.locals, nodes, loans }.solve()
+    let can_hold = body.locals.iter().map(|local| env.is_borrowing(&local.ty)).collect();
+    let is_closure = func.map_or(false, |func| func.name.is_empty());
+    Solver { locals: &body.locals, nodes, loans, can_hold, is_closure }.solve()
 }
 
 struct Builder<'a> {
@@ -201,12 +208,14 @@ impl<'a> Builder<'a> {
     fn borrow(&mut self, path: &Path, place: &Expr, is_mut: bool, span: &Span) -> Vec<Source> {
         let root = path.root;
         let mut sources = Vec::new();
-        let is_behind = hold_on_the_way(place).is_some() || matches!(place.ty, Ty::Held(..));
+        let is_reference = matches!(place.ty, Ty::Held(Hold::Ref | Hold::Shared, _));
+        let is_behind = hold_on_the_way(place).is_some() || is_reference;
         if is_behind || self.is_borrowed(root) || self.is_pointer(root) || self.env.is_borrowing(&place.ty) {
             sources.push(Source::Held(root));
         }
         // What is behind a `ref` does not change with the variable that has the `ref`.
-        if !is_behind && !self.is_borrowed(root) {
+        // Two variables with the same function must not be used at the same time.
+        if !is_behind && (!self.is_borrowed(root) || place.ty.is_changing()) {
             sources.push(self.loan(path.clone(), is_mut, false, span));
         }
         sources
@@ -225,12 +234,18 @@ impl<'a> Builder<'a> {
     fn read(&mut self, path: &Path, expr: &Expr) -> Vec<Source> {
         let span = &expr.span;
         self.indices(expr);
-        self.add(Event::Access(path.clone(), Access::Read, span.clone()));
+        // Whoever has a function that changes something can call it.
+        let is_changing = expr.ty.is_changing();
+        let access = if is_changing { Access::Change } else { Access::Read };
+        self.add(Event::Access(path.clone(), access, span.clone()));
         self.add(Event::Use(path.root, span.clone()));
         let borrows = self.env.is_borrowing(&expr.ty);
         if self.moves.contains(&(expr as *const Expr)) {
             self.add(Event::Access(path.clone(), Access::Move, span.clone()));
             return if borrows { vec![Source::Held(path.root)] } else { Vec::new() };
+        }
+        if is_changing {
+            return self.borrow(path, expr, true, span);
         }
         let is_shared = self.modes[path.root] == Mode::Shared || hold_on_the_way(expr) == Some(Hold::Shared);
         if copyable(self.env, &expr.ty) || is_shared {
@@ -289,7 +304,10 @@ impl<'a> Builder<'a> {
                 let before = self.ends.clone();
                 self.value(right);
                 if let BinaryOp::And | BinaryOp::Or = op {
-                    self.ends.extend(before);
+                    // The right side may have had no events.
+                    if self.ends != before {
+                        self.ends.extend(before);
+                    }
                 }
                 Vec::new()
             }
@@ -301,10 +319,31 @@ impl<'a> Builder<'a> {
                 self.keep(&expr.ty, sources)
             }
             ExprKind::Closure(closure) => {
-                let first = self.loans.len();
-                let sources = self.parts(closure.captures.iter().map(|(place, _)| place), span);
-                self.loans[first..].iter_mut().for_each(|loan| loan.is_kept = true);
-                sources
+                let mut held = Vec::new();
+                for Capture { place, changes, .. } in &closure.captures {
+                    let sources = if *changes && !place.ty.is_changing() {
+                        self.change_place(place, &place.span)
+                    } else {
+                        let first = self.loans.len();
+                        let sources = self.value(place);
+                        let is_kept = !place.ty.is_changing();
+                        self.loans[first..].iter_mut().for_each(|loan| loan.is_kept = is_kept);
+                        sources
+                    };
+                    held.push(self.hold(sources));
+                }
+                // It can put anything that it captured into something that it changes.
+                for (index, Capture { place, changes, .. }) in closure.captures.iter().enumerate() {
+                    if !*changes || place.ty.is_changing() || !self.env.is_borrowing(&place.ty) {
+                        continue;
+                    }
+                    let others = held.iter().enumerate().filter(|(other, _)| *other != index);
+                    let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::HeldToRead)).collect();
+                    if let (Some(path), false) = (Path::of(place), others.is_empty()) {
+                        self.extend(path.root, others, span);
+                    }
+                }
+                held.into_iter().flat_map(|held| self.release(held, span)).collect()
             }
             ExprKind::Convert(inner) => {
                 self.value(inner);
@@ -446,9 +485,14 @@ impl<'a> Builder<'a> {
             }
             Callee::Value(_) => (&[], &None, None),
         };
-        // What a function captured can be in its result.
+        // What a function captured can be in its result. One that changes something is only used once
+        // the call starts, so its arguments can use it too.
+        let changing = match callee {
+            Callee::Value(function) if function.ty.is_changing() => Path::of(function),
+            _ => None,
+        };
         let function = match callee {
-            Callee::Value(function) => {
+            Callee::Value(function) if changing.is_none() => {
                 let sources = self.value(function);
                 self.hold(sources)
             }
@@ -468,6 +512,29 @@ impl<'a> Builder<'a> {
         for held in held.iter().map(|(_, held)| *held).chain([function]) {
             self.release(held, span);
         }
+        if let (Some(path), Callee::Value(function)) = (&changing, callee) {
+            self.add(Event::Access(path.clone(), Access::Change, function.span.clone()));
+            self.add(Event::Use(path.root, function.span.clone()));
+        }
+        if let Callee::Value(callee) = callee {
+            // It can keep its arguments in what it changes, if they are a `ref`.
+            let stored = args.iter().zip(&held).filter(|((_, arg), _)| env.is_borrowing(&arg.ty));
+            let stored: Vec<_> = stored.filter_map(|(_, (_, held))| held.map(Source::HeldToRead)).collect();
+            if let Some(target) = changing.as_ref().map(|path| path.root).or(function) {
+                if callee.ty.is_changing() {
+                    self.keep_in(target, callee, stored, span);
+                }
+            }
+        }
+        // It can also call the functions that it gets with everything else that it gets.
+        for (index, arg) in args {
+            let others = held.iter().filter(|(other, _)| other != index);
+            let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::HeldToRead)).collect();
+            let own = held.iter().find(|(other, _)| other == index).and_then(|(_, held)| *held);
+            if let (true, Some(own)) = (arg.ty.is_changing(), own) {
+                self.keep_in(own, arg, others, span);
+            }
+        }
         // The function can put anything that it gets into something that it changes.
         for (index, arg) in changed {
             if !env.is_borrowing(&arg.ty) {
@@ -482,17 +549,38 @@ impl<'a> Builder<'a> {
             }
         }
         let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
+        let changing_args: Vec<usize> =
+            args.iter().filter(|(_, arg)| arg.ty.is_changing()).map(|(index, _)| *index).collect();
         let from: Vec<_> = held
             .iter()
             .filter(|(index, _)| origins.as_ref().map_or(true, |origins| origins.contains(index)))
-            .filter_map(|(_, held)| held.map(Source::Held))
-            .chain(function.map(Source::Held))
+            .filter_map(|(index, held)| match changing_args.contains(index) {
+                true => held.map(Source::HeldToRead),
+                false => held.map(Source::Held),
+            })
+            .chain(function.or(changing.map(|path| path.root)).map(Source::HeldToRead))
             .collect();
         match gives_borrowed {
             Some(PermissionKind::Mut) => from,
             Some(PermissionKind::Ref) => self.keep(&expr.ty, from),
             _ if env.is_borrowing(&expr.ty) => from,
             _ => Vec::new(),
+        }
+    }
+
+    /// A function can put something with loans into what it changes. `held` holds its own loans.
+    fn keep_in(&mut self, held: LocalId, function: &Expr, sources: Vec<Source>, span: &Span) {
+        let Ty::Held(_, ty) = &function.ty else { return };
+        let Ty::Func(params, _) = &**ty else { return };
+        // Other parameters are only lent for the call, which was checked where it was made.
+        if sources.is_empty() || !params.iter().any(|ty| self.env.is_borrowing(ty)) {
+            return;
+        }
+        self.add(Event::Keep(held, sources.clone()));
+        if Path::of(unconverted(function)).map_or(false, |path| self.locals[path.root].is_param) {
+            if let Some(id) = self.hold(sources) {
+                self.add(Event::Escape(id, Leaving::Store, span.clone()));
+            }
         }
     }
 
@@ -687,6 +775,10 @@ struct Solver<'a> {
     locals: &'a [Local],
     nodes: Vec<Node>,
     loans: Vec<Loan>,
+    /// The variables whose values can have something borrowed in them.
+    can_hold: Vec<bool>,
+    /// The function has no name.
+    is_closure: bool,
 }
 
 impl<'a> Solver<'a> {
@@ -762,6 +854,10 @@ impl<'a> Solver<'a> {
                         loans.insert(*loan);
                     }
                     Source::Held(id) => loans.extend(state.get(id).into_iter().flatten()),
+                    Source::HeldToRead(id) => {
+                        let held = state.get(id).into_iter().flatten();
+                        loans.extend(held.filter(|loan| !self.loans[**loan].is_mut));
+                    }
                 }
             }
             loans
@@ -790,6 +886,28 @@ impl<'a> Solver<'a> {
                 let state = Rc::make_mut(&mut state);
                 for target in targets {
                     state.entry(target).or_default().extend(&loans);
+                }
+            }
+            Event::Keep(id, sources) => {
+                let loans = resolve(&state, sources);
+                let mut found = vec![*id];
+                let mut index = 0;
+                while let Some(target) = found.get(index).copied() {
+                    index += 1;
+                    for loan in state.get(&target).into_iter().flatten().map(|loan| &self.loans[*loan]) {
+                        if loan.is_mut && !found.contains(&loan.path.root) {
+                            found.push(loan.path.root);
+                        }
+                    }
+                }
+                let changes = |id: &LocalId| {
+                    self.can_hold.get(*id).map_or(false, |can| *can) && !self.locals[*id].ty.is_changing()
+                };
+                if !loans.is_empty() && found.iter().any(changes) {
+                    let state = Rc::make_mut(&mut state);
+                    for target in found {
+                        state.entry(target).or_default().extend(&loans);
+                    }
                 }
             }
             _ => {}
@@ -861,6 +979,20 @@ impl<'a> Solver<'a> {
         if self.locals.get(root).map_or(false, |local| !local.is_param && local.holding == Holding::Pointer) {
             return true;
         }
+        // The next call of a function without a name can change this.
+        let is_changed = |local: &Local| local.is_captured && local.holding == Holding::Pointer;
+        if !loan.is_outside && self.locals.get(root).map_or(false, is_changed) {
+            return false;
+        }
+        // Its parameters are only lent to it, unless they are a `ref`.
+        let is_lent = |local: &Local| local.is_param && !local.is_captured;
+        if self.is_closure
+            && *leaving == Leaving::Store
+            && !loan.is_outside
+            && self.locals.get(root).map_or(false, is_lent)
+        {
+            return false;
+        }
         let is_own = self.locals.get(root).map_or(false, |local| local.holding == Holding::Own);
         if loan.is_kept && !loan.is_outside && is_own && !matches!(leaving, Leaving::Variable(_)) {
             return true;
@@ -893,6 +1025,9 @@ impl<'a> Solver<'a> {
         let message = match (access, loan.is_mut) {
             (Access::End, _) => format!("`{}` ends here, but what was borrowed from it is still used", path),
             (Access::Read, _) => format!("`{}` cannot be used while something else can change it", path),
+            (Access::Change, true) if self.locals.get(loan.path.root).map_or(false, |local| local.ty.is_changing()) => {
+                format!("`{}` can change something, so it cannot be used twice at the same time", path)
+            }
             (Access::Change, _) => format!("`{}` cannot be changed while it is borrowed", path),
             (Access::Move, _) => format!("`{}` cannot be moved while it is borrowed", path),
         };
@@ -930,6 +1065,12 @@ impl<'a> Solver<'a> {
         let message = match leaving {
             Leaving::Variable(allowed) => self.other_origin(&path, allowed),
             Leaving::Result(Some(allowed)) if belongs_to_caller => self.other_origin(&path, allowed),
+            _ if self.locals.get(loan.path.root).map_or(false, |local| local.is_captured) => {
+                format!("this borrows from `{}`, which this function can change when it is called again", path)
+            }
+            Leaving::Store if self.is_closure && self.locals.get(loan.path.root).map_or(false, |local| local.is_param) => {
+                format!("`{}` is only lent to this function while it runs, so it cannot be kept", path)
+            }
             Leaving::Result(_) => format!("this borrows from `{}`, which ends with the function", path),
             Leaving::Store => format!("this borrows from `{}`, which ends before what it is stored in", path),
         };

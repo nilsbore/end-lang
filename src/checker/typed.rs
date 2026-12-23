@@ -112,12 +112,20 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone)]
 pub struct Closure {
-    /// Variables of the function around it that the body uses, and what they are in the body.
-    pub captures: Vec<(Expr, LocalId)>,
+    pub captures: Vec<Capture>,
     /// The first of its variables are the parameters.
     pub params: usize,
     pub result: Ty,
     pub body: Body,
+}
+
+/// A variable of the function around it that the body uses, or a field of one.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    pub place: Expr,
+    /// What it is in the body.
+    pub id: LocalId,
+    pub changes: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -165,7 +173,7 @@ impl Expr {
                 items.iter().for_each(each)
             }
             // The body has variables of its own, so it is not a part of this expression.
-            ExprKind::Closure(closure) => closure.captures.iter().for_each(|(place, _)| each(place)),
+            ExprKind::Closure(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)
@@ -219,7 +227,7 @@ impl Expr {
                 items.iter_mut().for_each(each)
             }
             // The body has variables of its own, so it is not a part of this expression.
-            ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|(place, _)| each(place)),
+            ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)

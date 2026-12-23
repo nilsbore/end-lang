@@ -169,6 +169,8 @@ impl<'a> Infer<'a> {
         }
         let ty = self.resolve(ty);
         let fits = match kind {
+            // These can only be used directly, and not by code that knows nothing about them.
+            Kind::Any if ty.any(&mut |part| part.is_changing()) => false,
             Kind::Any => !ty.any(&mut |part| *part == Ty::Meta(index)),
             Kind::Int => matches!(ty, Ty::Prim(prim) if prim.is_number()),
             Kind::Float => matches!(ty, Ty::Prim(Prim::Float(_))),
@@ -400,6 +402,10 @@ impl<'a> Infer<'a> {
     pub fn coerce(&mut self, from: &Ty, to: &Ty) -> bool {
         let (from, to) = (self.shallow(from), self.shallow(to));
         match (&from, &to) {
+            // A function that changes nothing can be used in place of one that could.
+            (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.unify(from, to),
+            (Ty::Held(Hold::Mut, _), _) => matches!(to, Ty::Error | Ty::Never),
+            (Ty::Meta(_), Ty::Held(Hold::Mut, to)) => self.unify(&from, to),
             (Ty::Error | Ty::Never | Ty::Meta(_), _) | (_, Ty::Error | Ty::Never | Ty::Meta(_)) => {
                 self.unify(&from, &to)
             }

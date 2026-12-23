@@ -4,6 +4,7 @@
 //! context expects as a hint. `check` also requires the result to fit that type.
 
 use super::borrows;
+use super::captures;
 use super::infer::{Implementation, Infer, Kind};
 use super::interface::{count, was, Resolver};
 use super::names::Names;
@@ -282,6 +283,7 @@ impl<'a> BodyChecker<'a> {
             }
         };
         value.visit(&mut on_type, &mut on_expr);
+        captures::split(&mut value);
         for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
@@ -382,8 +384,12 @@ impl<'a> BodyChecker<'a> {
     fn fit(&mut self, value: Expr, expected: &Ty) -> Expr {
         if !self.infer.coerce(&value.ty, expected) {
             if !value.ty.has_error() && !expected.has_error() {
-                let message = self.infer.explain(&value.ty, expected);
-                self.error(message, &value.span);
+                if value.ty.is_changing() && !expected.is_changing() {
+                    self.only_called(&value);
+                } else {
+                    let message = self.infer.explain(&value.ty, expected);
+                    self.error(message, &value.span);
+                }
             }
             return Expr { ty: Ty::Error, ..value };
         }
@@ -392,6 +398,37 @@ impl<'a> BodyChecker<'a> {
         }
         let span = value.span.clone();
         Expr { kind: ExprKind::Coerce(Box::new(value)), ty: expected.clone(), span }
+    }
+
+    /// The error for storing or copying a function that changes something.
+    fn only_called(&mut self, value: &Expr) {
+        let what = match &value.kind {
+            ExprKind::Local(id) => format!("`{}` changes what it captured", self.frame.locals[*id].name),
+            ExprKind::Closure(closure) => {
+                let changed = closure.captures.iter().filter(|capture| capture.changes);
+                let name = |capture: &typed::Capture| match capture.place.kind {
+                    ExprKind::Local(id) => format!("`{}`", self.frame.locals[id].name),
+                    _ => "a variable".to_string(),
+                };
+                format!("this function changes {}", changed.map(name).collect::<Vec<_>>().join(" and "))
+            }
+            _ => "this function changes what it captured".to_string(),
+        };
+        let message = format!(
+            "{}, so it can only be called, or passed to a parameter of the type `{}`",
+            what,
+            self.show(&value.ty)
+        );
+        self.error(message, &value.span);
+    }
+
+    /// A value that becomes a part of another one.
+    fn stored(&mut self, value: Expr) -> Expr {
+        if !value.ty.is_changing() {
+            return value;
+        }
+        self.only_called(&value);
+        error_expr(&value.span)
     }
 
     fn check(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty) -> Expr {
@@ -512,6 +549,17 @@ impl<'a> BodyChecker<'a> {
             }
             ast::Expr::Access(object, op) => {
                 let inner = self.expr(object, hint);
+                let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
+                if inner.ty.is_changing() || expects_function {
+                    let op = match op {
+                        ast::AccessOp::Mut => "mut",
+                        ast::AccessOp::Give => "give",
+                        ast::AccessOp::Share => "share",
+                        ast::AccessOp::Ref => "ref",
+                    };
+                    let message = format!("a function that can change something is used without `.{}`", op);
+                    return self.failed(message, &span);
+                }
                 let ty = match op {
                     ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
                     ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
@@ -579,7 +627,10 @@ impl<'a> BodyChecker<'a> {
             Some(expected) => {
                 items.iter().zip(expected).map(|(item, ty)| self.check(item, ty)).collect()
             }
-            None => items.iter().map(|item| self.expr(item, None)).collect(),
+            None => {
+                let values = items.iter().map(|item| self.expr(item, None)).collect::<Vec<_>>();
+                values.into_iter().map(|value| self.stored(value)).collect()
+            }
         };
         let ty = Ty::Tuple(expected.unwrap_or_else(|| items.iter().map(|i| i.ty.clone()).collect()));
         let value = Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() };
@@ -738,15 +789,19 @@ impl<'a> BodyChecker<'a> {
         let frame = std::mem::replace(&mut self.frame, around);
         let capture = |(outer, inner, span): (LocalId, LocalId, Span)| {
             let ty = self.frame.locals[outer].ty.clone();
-            (Expr { kind: ExprKind::Local(outer), ty, span }, inner)
+            let place = Expr { kind: ExprKind::Local(outer), ty, span };
+            typed::Capture { place, id: inner, changes: false }
         };
         let ty = Ty::Func(params, Box::new(result.clone()));
-        let closure = typed::Closure {
+        let mut closure = typed::Closure {
             captures: frame.captures.into_iter().map(capture).collect(),
             params: closure.params.len(),
             result,
             body: typed::Body { locals: frame.locals, value },
         };
+        closure.find_changes();
+        let changes = closure.captures.iter().any(|capture| capture.changes);
+        let ty = if changes { Ty::held(Hold::Mut, ty) } else { ty };
         let kind = ExprKind::Closure(Box::new(closure));
         self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
     }
@@ -765,6 +820,7 @@ impl<'a> BodyChecker<'a> {
                 let mut values = Vec::new();
                 for ((name, name_span), value) in fields {
                     let value = self.expr(value, None);
+                    let value = self.stored(value);
                     if types.fields.insert(name.clone(), value.ty.clone()).is_some() {
                         self.error(format!("field `{}` is repeated", name), name_span);
                     }
@@ -1081,6 +1137,13 @@ impl<'a> BodyChecker<'a> {
                 }
                 Some(Symbol::Func(id)) => {
                     let def = self.env.func(id);
+                    if def.params.iter().any(|param| param.ty.is_changing()) {
+                        let message = format!(
+                            "`{}` takes a function that can change something, so it cannot be used as a value yet",
+                            text
+                        );
+                        return self.failed(message, span);
+                    }
                     let args = self.type_args(text, &def.generics, &name.type_args, span);
                     let params = def.params.iter().map(|param| param.ty.subst(&args)).collect();
                     let ty = Ty::Func(params, Box::new(def.result.subst(&args)));
@@ -1238,7 +1301,8 @@ impl<'a> BodyChecker<'a> {
             return self.failed(message, &function.span);
         };
         let ty = Ty::Func(params.clone(), result.clone());
-        let function = Box::new(self.fit(function, &ty));
+        let function = if function.ty.is_changing() { function } else { self.fit(function, &ty) };
+        let function = Box::new(function);
         let params: Vec<_> = params.into_iter().map(|ty| (None, ty)).collect();
         let args = self.args("this function", &params, args, span);
         Expr { kind: ExprKind::Call(Callee::Value(function), args), ty: *result, span: span.clone() }
@@ -1808,6 +1872,7 @@ impl<'a> BodyChecker<'a> {
     /// A value with the enum or tuple type that patterns can take apart. For
     /// `def type MaybeInt = Option[i32]`, that is `Option[i32]`.
     fn matched(&mut self, value: Expr) -> Expr {
+        let value = self.stored(value);
         if let Some((id, args)) = self.infer.as_enum(&value.ty) {
             return self.fit(value, &Ty::Named(id, args));
         }
@@ -1834,6 +1899,10 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let target = self.expr(&assign.target, None);
+        if target.ty.is_changing() {
+            let message = "this function can change something, so the variable cannot get another one";
+            self.error(message, &assign.target.1);
+        }
         let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
     }

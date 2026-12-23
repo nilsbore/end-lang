@@ -148,7 +148,8 @@ pub enum Value {
     Variant(usize, Vec<Operand>),
     Func(FuncId, Vec<Ty>),
     /// One of the `closures` of this function, and the values that it captures.
-    Closure(usize, Vec<Operand>),
+    /// Those that it changes stay where they are.
+    Closure(usize, Vec<Argument>),
     Const(ConstId),
     Call(Callee, Vec<Argument>),
     /// Where a place is. Makes the target, which is a pointer, point there. So does a call that
@@ -180,6 +181,14 @@ pub enum End {
 impl Value {
     /// Everything it reads, and the places that a call can change.
     pub fn parts(&self) -> (Vec<&Operand>, Vec<&Place>) {
+        fn add<'a>(operands: &mut Vec<&'a Operand>, changed: &mut Vec<&'a Place>, args: &'a [Argument]) {
+            for arg in args {
+                match arg {
+                    Argument::Value(operand) => operands.push(operand),
+                    Argument::Mut(place) => changed.push(place),
+                }
+            }
+        }
         match self {
             Value::Use(a)
             | Value::Negate(a)
@@ -189,8 +198,7 @@ impl Value {
             Value::Binary(a, _, b) => (vec![a, b], Vec::new()),
             Value::Tuple(items)
             | Value::List(items)
-            | Value::Variant(_, items)
-            | Value::Closure(_, items) => {
+            | Value::Variant(_, items) => {
                 (items.iter().collect(), Vec::new())
             }
             Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
@@ -201,12 +209,12 @@ impl Value {
                 if let Callee::Value(function) = callee {
                     operands.push(function);
                 }
-                for arg in args {
-                    match arg {
-                        Argument::Value(operand) => operands.push(operand),
-                        Argument::Mut(place) => changed.push(place),
-                    }
-                }
+                add(&mut operands, &mut changed, args);
+                (operands, changed)
+            }
+            Value::Closure(_, captured) => {
+                let (mut operands, mut changed) = (Vec::new(), Vec::new());
+                add(&mut operands, &mut changed, captured);
                 (operands, changed)
             }
         }
@@ -218,12 +226,11 @@ impl Value {
             Value::Use(a) => vec![a],
             Value::Tuple(items)
             | Value::List(items)
-            | Value::Variant(_, items)
-            | Value::Closure(_, items) => {
+            | Value::Variant(_, items) => {
                 items.iter_mut().collect()
             }
             Value::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
-            Value::Call(_, args) => args
+            Value::Call(_, args) | Value::Closure(_, args) => args
                 .iter_mut()
                 .filter_map(|arg| match arg {
                     Argument::Value(operand) => Some(operand),

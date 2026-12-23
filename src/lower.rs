@@ -25,14 +25,14 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
 /// Whoever calls a function without a name does not know which one it is, so it owns nothing.
 fn lower_closure(env: &Env, closure: &typed::Closure) -> Function {
     let params = vec![LocalKind::Borrowed; closure.params];
-    let captures = closure.captures.iter().map(|(_, id)| *id).collect();
+    let captures = closure.captures.iter().map(|capture| (capture.id, capture.changes)).collect();
     lower_body(env, params, captures, false, &closure.result, &closure.body)
 }
 
 fn lower_body(
     env: &Env,
     params: Vec<LocalKind>,
-    captures: Vec<LocalId>,
+    captures: Vec<(LocalId, bool)>,
     gives_mut: bool,
     result: &Ty,
     body: &typed::Body,
@@ -46,9 +46,10 @@ fn lower_body(
         local.kind = *kind;
     }
     // The function value keeps them, and exists for as long as the call.
-    for id in &captures {
-        locals[*id].kind = LocalKind::Borrowed;
+    for (id, changes) in &captures {
+        locals[*id].kind = if *changes { LocalKind::Pointer } else { LocalKind::Borrowed };
     }
+    let captures = captures.into_iter().map(|(id, _)| id).collect();
     // The result comes last, which is known when all temporaries are. Until then it is this.
     const RESULT: LocalId = usize::MAX;
     let mut lowering = Lowering {
@@ -137,6 +138,10 @@ fn changes(expr: &Expr, id: LocalId) -> bool {
         return matches!(root.kind, ExprKind::Local(other) if other == id);
     }
     let mut found = false;
+    if let ExprKind::Closure(closure) = &expr.kind {
+        let mut changed = closure.captures.iter().filter(|capture| capture.changes);
+        found = changed.any(|capture| root(&capture.place) == Some(id));
+    }
     expr.children(&mut |child| found |= changes(child, id));
     found
 }
@@ -340,9 +345,28 @@ impl<'a> Lowering<'a> {
         self.assign(Place::local(id), Value::Use(Operand::Place(place, Mode::Borrow)), span);
     }
 
+    /// The variables that a function which this expression gives can change.
+    fn changed_by(&self, expr: &Expr, found: &mut Vec<LocalId>) {
+        match &expr.kind {
+            ExprKind::Local(id) if expr.ty.is_changing() => found.push(*id),
+            ExprKind::Closure(closure) => {
+                let changed = closure.captures.iter().filter(|capture| capture.changes);
+                let roots = changed.filter_map(|capture| root(&capture.place));
+                found.extend(roots.map(|id| self.renamed.get(&id).copied().unwrap_or(id)));
+            }
+            _ => expr.children(&mut |child| self.changed_by(child, found)),
+        }
+    }
+
     /// Evaluate an expression and store its value.
     fn store(&mut self, expr: &Expr, target: Place) {
         let span = &expr.span;
+        if expr.ty.is_changing() && target.local != self.result {
+            // What it changes must be there for as long as it can be called.
+            let mut needed = Vec::new();
+            self.changed_by(expr, &mut needed);
+            self.locals[target.local].needs.extend(needed);
+        }
         if self.gives_mut && target.local == self.result {
             match &expr.kind {
                 ExprKind::Access(AccessOp::Mut, place) => {
@@ -376,7 +400,11 @@ impl<'a> Lowering<'a> {
                 self.assign(target, Value::Func(*id, args.clone()), span)
             }
             ExprKind::Closure(closure) => {
-                let captures = self.parts(closure.captures.iter().map(|(place, _)| place));
+                let capture = |capture: &typed::Capture| match capture.changes {
+                    true => Argument::Mut(self.place(&capture.place)),
+                    false => Argument::Value(self.operand(&capture.place, Mode::Copy, &[])),
+                };
+                let captures = closure.captures.iter().map(capture).collect();
                 self.closures.push(lower_closure(self.env, closure));
                 self.assign(target, Value::Closure(self.closures.len() - 1, captures), span);
             }
