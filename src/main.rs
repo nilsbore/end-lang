@@ -7,6 +7,7 @@ mod ast;
 mod checker;
 mod codegen;
 mod diagnostics;
+mod graph;
 mod ir;
 mod lexer;
 mod link;
@@ -14,6 +15,7 @@ mod lower;
 mod module_system;
 mod parallel;
 mod parser;
+mod release;
 
 use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};

@@ -15,7 +15,7 @@ def add_to(x: mut i32, y: i32) -> () =
 def P.rename(self: mut P, name: String) -> () =
     self.name = name
 def set(x: mut T, y: T) -> () for T: type =
-    x = y
+    x = y.give
 def last(a: i32, b: i32, p: mut P) -> i32 =
     p.n = 0
     a + b

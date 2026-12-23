@@ -2,7 +2,7 @@
 
 
 use super::types::*;
-use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
+use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::Span;
 
 /// All modules, checked. This is what later compiler stages work from.
@@ -30,6 +30,9 @@ pub struct Body {
 pub struct Local {
     pub name: String,
     pub ty: Ty,
+    /// As written in a `let`, as in `let x: shared T = ...`.
+    pub permission: Option<Permission>,
+    pub is_param: bool,
 }
 
 /// Position in `Body::locals`.

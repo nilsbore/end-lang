@@ -4,7 +4,8 @@ Goal: finish (and shrink) the type checker, add a Dada-style ownership model ins
 a GC, and compile to native binaries through LLVM.
 
 Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0 to M3 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is not.
+M0 to M4 (section 8) are done: sections 4, 6 and 7 are built, except incremental builds. Section 5 is built
+without borrow checking, with the differences listed under M4.
 Section 3 records the language decisions.
 
 ## 1. Where we started
@@ -357,23 +358,44 @@ Choices made on the way, all open to change:
 - A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
 - `main` gives `i32`, the exit code, or `()`.
 - Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
-- Strings are allocated and never freed until M4, and recursive types do not compile until then.
 - Tuples can be built and passed on, but the language has no way to take one apart. That needs syntax.
 - There are no conversions between number types yet, which M6 should add.
 
-### M4. Ownership and the heap
-- [ ] Permissions in types, with the defaults in section 5. `mut` is so far only for parameters, with exact types
-- [ ] Move checking and drop insertion, including partial moves and branches
-- [ ] Heap buffers, `String`, automatic boxing of recursive types, `.share`
+### M4. Ownership and the heap (done)
+- [x] Permissions on parameters, results and variables, with the defaults in section 5
+- [x] Move checking, including fields, branches, loops and patterns
+- [x] Release after the last use, and moving instead of counting there
+- [x] Counted strings, heap boxes for types that contain themselves, `.share`
 
-*Done when:* string and tree programs run with no leaks or invalid accesses under valgrind.
+String, list and tree programs run without leaks or invalid accesses under valgrind, which is part of the
+test suite. So does `syntax_complete.alg`. How it differs from section 5, all open to change:
+
+- **Every variable owns what it holds at run time.** `let q = p` adds an owner instead of borrowing without
+  counting. That is safe without a borrow checker. Plain parameters are still passed without counting.
+- **Writing to a box that has other owners copies it first.** So a change is never visible through another
+  variable, and a shared value can be stored where an owned one is expected. It costs one comparison per write.
+- **Types without boxes are copyable**, also when they contain strings. Only types that contain themselves, and
+  type parameters, have to be moved with `.give` or shared with `.share`.
+- `.share` leaves the original usable, because a later change to either copies.
+- `self` is borrowed also when its type is a type parameter. `x: ref T` does the same for other parameters.
+- A type is in a box if its definition leads back to it. `Option[Tree]` is not, but `Tree` is.
 
 ### M5. Borrowing
-- [ ] Liveness and conflict checks for `ref` and `mut`
-- [ ] `-> ref[p] T` across calls; reject borrows that outlive their owner
-- [ ] Tests from the dada-model soundness review
+M4 is already safe, so this is about cost and about catching mistakes, and needs a decision first:
 
-*Done when:* the known Dada counterexamples are rejected, and `syntax_complete.alg` runs without leaks.
+- **A.** Keep the M4 model. Only remove counting where the compiler can see that it is not needed. Simple, and
+  nothing that works today is rejected.
+- **B.** Check borrows as in Dada: changing or moving `p` is an error while a `ref[p]` is live. Finds accidental
+  use of outdated copies, and lets structs hold borrows. More rules to learn.
+
+- [ ] Decide between A and B
+- [ ] No counting for variables that only read, such as `let q = p` and the variables of patterns
+- [ ] With B: liveness and conflict checks for `ref` and `mut`, `-> ref[p] T` across calls, and tests from the
+      dada-model soundness review
+- [ ] Permissions inside types, as in `Option[shared T]`
+- [ ] `mut` for variables and results, and for arguments with more fields than the parameter
+
+*Done when:* reading a tree changes no counts and, with B, the known Dada counterexamples are rejected.
 
 ### M6. Usable language
 - [ ] `Array`, `Vec`, iteration, `for` loops, constants, basic I/O

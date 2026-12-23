@@ -227,6 +227,7 @@ pub struct TraitMember {
     pub name: String,
     pub params: Vec<ParamDef>,
     pub result: Ty,
+    pub result_permission: Option<Permission>,
 }
 
 /// Type parameter 0 is the type that implements the trait.
@@ -321,6 +322,8 @@ pub struct Env {
     /// Module 0 is the prelude.
     pub modules: Vec<Interface>,
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// Types whose definition leads back to them. Their values are on the heap.
+    pub recursive: BTreeSet<TypeId>,
     /// Methods that do not belong to a trait.
     pub methods: BTreeMap<(TypeId, String), FuncId>,
     /// The traits that have a member with this name.
@@ -332,6 +335,10 @@ pub const PRELUDE: usize = 0;
 impl Env {
     pub fn type_(&self, id: TypeId) -> &TypeDef {
         &self.modules[id.module].types[id.index]
+    }
+
+    pub fn is_recursive(&self, id: TypeId) -> bool {
+        self.recursive.contains(&id)
     }
 
     pub fn trait_(&self, id: TraitId) -> &TraitDef {

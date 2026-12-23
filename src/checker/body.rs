@@ -62,6 +62,8 @@ pub fn check_func(
         let locals = def.params.iter().map(|param| Local {
             name: param.name.clone().unwrap_or_default(),
             ty: param.ty.clone(),
+            permission: None,
+            is_param: true,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -69,13 +71,14 @@ pub fn check_func(
     }
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
     for param in &def.params {
-        checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
+        let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
+        checker.locals[id].is_param = true;
     }
     let want = Want::Type(def.result.clone());
     let value = checker.assigned(&func.body, want);
     let (body, mut errors) = checker.finish(value);
     if errors.is_empty() {
-        errors = permissions::check(env, &def.params, &body);
+        errors = permissions::check(env, Some(def), &body);
     }
     (body, errors)
 }
@@ -101,7 +104,7 @@ pub fn check_const(
     let value = checker.check(value, ty);
     let (body, mut errors) = checker.finish(value);
     if errors.is_empty() {
-        errors = permissions::check(env, &[], &body);
+        errors = permissions::check(env, None, &body);
     }
     (body, errors)
 }
@@ -210,7 +213,7 @@ impl<'a> BodyChecker<'a> {
 
     fn declare(&mut self, name: String, ty: Ty) -> LocalId {
         let id = self.locals.len();
-        self.locals.push(Local { name: name.clone(), ty });
+        self.locals.push(Local { name: name.clone(), ty, permission: None, is_param: false });
         self.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
     }
@@ -228,11 +231,19 @@ impl<'a> BodyChecker<'a> {
 
     /// A type written inside the body.
     fn annotation(&mut self, ty: &Spanned<ast::Type>) -> Ty {
+        let (result, permission) = self.permitted_annotation(ty);
+        if permission.is_some() {
+            self.error("a permission is not supported here yet", &ty.1);
+        }
+        result
+    }
+
+    fn permitted_annotation(&mut self, ty: &Spanned<ast::Type>) -> (Ty, Option<ast::Permission>) {
         let env = self.env;
         let mut resolver = Resolver::new(self.names, &env.modules[self.module].scope);
         resolver.params = self.infer.generics.iter().map(|param| param.name.clone()).collect();
         let (resolved, permission) = resolver.permitted(ty);
-        if matches!(&permission, Some(permission) if permission.kind == ast::PermissionKind::Mut) {
+        if permissions::is_mut(&permission) {
             self.error("a variable cannot be `mut` yet, only a parameter", &ty.1);
         }
         let ty = resolved;
@@ -241,7 +252,7 @@ impl<'a> BodyChecker<'a> {
         for (problem, span) in self.infer.check_claims(&claims) {
             self.error(problem, &span);
         }
-        ty
+        (ty, permission)
     }
 
     // Types
@@ -1247,18 +1258,19 @@ impl<'a> BodyChecker<'a> {
         let value = match statement {
             Statement::Expr(expr) => return self.assigned(expr, want.clone()),
             Statement::Let(let_) => {
-                let (ty, value) = match &let_.ty {
+                let (ty, permission, value) = match &let_.ty {
                     Some(ty) => {
-                        let ty = self.annotation(ty);
+                        let (ty, permission) = self.permitted_annotation(ty);
                         let value = self.assigned(&let_.value, Want::Type(ty.clone()));
-                        (ty, value)
+                        (ty, permission, value)
                     }
                     None => {
                         let value = self.assigned(&let_.value, Want::Value);
-                        (value.ty.clone(), value)
+                        (value.ty.clone(), None, value)
                     }
                 };
                 let id = self.declare(let_.name.0.clone(), ty);
+                self.locals[id].permission = permission;
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
             Statement::Assign(assign) => self.assign(assign, span),

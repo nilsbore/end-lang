@@ -1,7 +1,7 @@
 //! Step 4: check the signatures of a module, and that its implementations are complete.
 
 use super::infer::Infer;
-use super::permissions::is_mut;
+use super::permissions::{member_passing, passing};
 use super::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 
@@ -78,9 +78,12 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
             error(format!("`{}` must have the type parameters of its implementation", name), &func.span);
             continue;
         }
-        let mutability = |params: &[ParamDef]| params.iter().map(is_mut).collect::<Vec<_>>();
-        if func.params.len() == member.params.len() && mutability(&func.params) != mutability(&member.params) {
-            let message = format!("`{}` must have `mut` on the same parameters as in `{}`", name, trait_.name);
+        let actual = func.params.iter().map(|param| passing(func, param));
+        if func.params.len() == member.params.len() && !actual.eq(member.params.iter().map(member_passing)) {
+            let message = format!(
+                "`{}` must have the same permissions on its parameters as in `{}`, such as `mut` or `given`",
+                name, trait_.name
+            );
             error(message, &func.span);
             continue;
         }

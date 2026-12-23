@@ -3,11 +3,12 @@
 
 use super::infer::Infer;
 use super::names::Names;
-use super::permissions::is_mut;
+use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
-use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, QualifiedType, Type};
+use crate::ast::{self, Generics, Item, LiteralType, Permission, QualifiedType, Type};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
-use std::collections::{BTreeMap, HashSet};
+use crate::graph::cycles;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Resolves the types written in one module.
@@ -361,17 +362,23 @@ impl<'a> Resolver<'a> {
                 let (ty, permission) = self.permitted(ty);
                 ParamDef { name: None, ty, permission }
             });
+            let params = params.collect();
+            let (ty, result_permission) = self.permitted(result);
+            if is_mut(&result_permission) {
+                self.error("returning `mut` is not supported yet", &result.1);
+            }
             members.push(TraitMember {
                 name: item.name.clone(),
-                params: params.collect(),
-                result: self.permitted(result).0,
+                params,
+                result: ty,
+                result_permission,
             });
         }
         let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
         let inheritable = members.iter().all(|member| {
             let plain = |param: &ParamDef| match param.ty {
-                // Changing a value in place needs its exact type.
-                Ty::Param(_) => !is_mut(param),
+                // Changing a value in place, or keeping it, needs its exact type.
+                Ty::Param(_) => member_passing(param) == Passing::Borrow,
                 _ => !mentions_self(&param.ty),
             };
             member.params.iter().all(plain) && !mentions_self(&member.result)
@@ -408,7 +415,7 @@ impl<'a> Resolver<'a> {
             params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
         }
         let (result, result_permission) = self.permitted(&func.rtn);
-        if matches!(&result_permission, Some(permission) if permission.kind == PermissionKind::Mut) {
+        if is_mut(&result_permission) {
             self.error("returning `mut` is not supported yet", &func.rtn.1);
         }
         self.origins(&result_permission, &func.args);
@@ -675,6 +682,7 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
         }
     }
     env.methods = methods;
+    env.recursive = recursive_types(&env);
 
     for module in 0..env.modules.len() {
         for index in 0..env.modules[module].traits.len() {
@@ -700,6 +708,44 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
         }
     }
     (env, errors)
+}
+
+/// Types that contain themselves, looking at definitions only: `List[T]` contains `List`, and so
+/// does a `Tree` with an `Option[Tree]` in it. `Option` itself does not.
+fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
+    let mut edges: HashMap<TypeId, Vec<TypeId>> = HashMap::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, def) in interface.types.iter().enumerate() {
+            let mut mentioned = Vec::new();
+            match &def.body {
+                TypeBody::Opaque => {}
+                TypeBody::Is(ty) => mentions(ty, &mut mentioned),
+                TypeBody::Enum(variants) => variants
+                    .iter()
+                    .flat_map(|variant| &variant.values)
+                    .for_each(|ty| mentions(ty, &mut mentioned)),
+            }
+            edges.insert(TypeId { module, index }, mentioned);
+        }
+    }
+    cycles(&edges).into_iter().collect()
+}
+
+fn mentions(ty: &Ty, found: &mut Vec<TypeId>) {
+    match ty {
+        // A function does not contain values of its types.
+        Ty::Func(..) => {}
+        Ty::Tuple(items) => items.iter().for_each(|ty| mentions(ty, found)),
+        Ty::Named(id, args) => {
+            found.push(*id);
+            args.iter().for_each(|ty| mentions(ty, found));
+        }
+        Ty::Meet(meet) => {
+            found.extend(meet.named.keys());
+            meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(ty, found));
+        }
+        Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
+    }
 }
 
 /// Whether some type matches both implementations.

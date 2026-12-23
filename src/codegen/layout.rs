@@ -13,12 +13,16 @@ pub struct Layout {
     pub size: u64,
     pub align: u64,
     pub kind: Kind,
+    /// Some part of it counts its owners.
+    pub counted: bool,
 }
 
 #[derive(Debug)]
 pub enum Kind {
     /// Fits in a register, as this LLVM type.
     Scalar(&'static str),
+    /// A pointer to the contents on the heap, for types that contain themselves.
+    Boxed,
     Tuple(Vec<(u64, Ty)>),
     /// Offset and type by name.
     Record(BTreeMap<String, (u64, Ty)>),
@@ -33,6 +37,7 @@ impl Layout {
     pub fn scalar(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Scalar(ty) => Some(ty),
+            Kind::Boxed => Some("ptr"),
             _ => None,
         }
     }
@@ -42,32 +47,43 @@ impl Layout {
 pub struct Layouts<'a> {
     env: &'a Env,
     known: HashMap<Ty, Result<Rc<Layout>, String>>,
-    /// The types being laid out, to notice types that contain themselves.
-    current: Vec<Ty>,
+    /// What boxes hold.
+    contents: HashMap<Ty, Result<Rc<Layout>, String>>,
 }
 
 /// Collects fields one after the other.
 struct Packer {
     size: u64,
     align: u64,
+    counted: bool,
 }
 
 impl Packer {
+    fn new(size: u64) -> Self {
+        Packer { size, align: size.max(1), counted: false }
+    }
+
     fn add(&mut self, layout: &Layout) -> u64 {
         let offset = self.size.next_multiple_of(layout.align);
         self.size = offset + layout.size;
         self.align = self.align.max(layout.align);
+        self.counted |= layout.counted;
         offset
     }
 
     fn finish(self, kind: Kind) -> Layout {
-        Layout { size: self.size.next_multiple_of(self.align), align: self.align, kind }
+        Layout {
+            size: self.size.next_multiple_of(self.align),
+            align: self.align,
+            kind,
+            counted: self.counted,
+        }
     }
 }
 
 impl<'a> Layouts<'a> {
     pub fn new(env: &'a Env) -> Self {
-        Layouts { env, known: HashMap::new(), current: Vec::new() }
+        Layouts { env, known: HashMap::new(), contents: HashMap::new() }
     }
 
     /// `Err` says why values of the type cannot be compiled.
@@ -75,28 +91,46 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.known.get(ty) {
             return known.clone();
         }
-        if self.current.contains(ty) {
-            let ty = self.env.show(ty);
-            return Err(format!("`{}` contains itself, which cannot be compiled yet", ty));
-        }
-        self.current.push(ty.clone());
-        let layout = self.compute(ty).map(Rc::new);
-        self.current.pop();
-        // Inside a type that contains itself, the error is about the outer type.
-        if layout.is_ok() || self.current.is_empty() {
-            self.known.insert(ty.clone(), layout.clone());
-        }
+        let layout = match self.plainest(ty) {
+            Ty::Named(id, _) if self.env.is_recursive(id) => {
+                Ok(Rc::new(Layout { size: 8, align: 8, kind: Kind::Boxed, counted: true }))
+            }
+            plain => self.compute(&plain).map(Rc::new),
+        };
+        self.known.insert(ty.clone(), layout.clone());
         layout
     }
 
+    /// The layout of a value itself, when `of` would say that it is in a box.
+    pub fn contents(&mut self, ty: &Ty) -> Result<Rc<Layout>, String> {
+        if let Some(known) = self.contents.get(ty) {
+            return known.clone();
+        }
+        let plain = self.plainest(ty);
+        let layout = self.compute(&plain).map(Rc::new);
+        self.contents.insert(ty.clone(), layout.clone());
+        layout
+    }
+
+    /// `Tree^{size: i32}` is a `Tree` if trees have that field, and must have the same layout.
+    fn plainest(&self, ty: &Ty) -> Ty {
+        let Ty::Meet(meet) = ty else { return ty.clone() };
+        let infer = || Infer::new(self.env, &[]);
+        let named = meet.named.iter().map(|(id, args)| Ty::Named(*id, args.clone()));
+        named.into_iter().find(|named| infer().unify(named, ty)).unwrap_or_else(|| ty.clone())
+    }
+
     fn compute(&mut self, ty: &Ty) -> Result<Layout, String> {
-        let scalar = |size, ty| Ok(Layout { size, align: size, kind: Kind::Scalar(ty) });
-        let mut packer = Packer { size: 0, align: 1 };
+        let scalar =
+            |size, ty| Ok(Layout { size, align: size, kind: Kind::Scalar(ty), counted: false });
+        let mut packer = Packer::new(0);
         match ty {
             Ty::Prim(prim) => match prim {
                 Prim::Bool => scalar(1, "i1"),
                 Prim::Char => scalar(4, "i32"),
-                Prim::String => scalar(8, "ptr"),
+                Prim::String => {
+                    Ok(Layout { size: 8, align: 8, kind: Kind::Scalar("ptr"), counted: true })
+                }
                 Prim::Int(8, _) => scalar(1, "i8"),
                 Prim::Int(16, _) => scalar(2, "i16"),
                 Prim::Int(32, _) => scalar(4, "i32"),
@@ -115,13 +149,14 @@ impl<'a> Layouts<'a> {
                     let variants = self.env.variants(id).unwrap_or_default();
                     let (tag, tag_size) = if variants.len() <= 256 { ("i8", 1) } else { ("i32", 4) };
                     let mut layouts = Vec::new();
-                    let mut largest = Packer { size: tag_size, align: tag_size };
+                    let mut largest = Packer::new(tag_size);
                     for variant in variants {
                         let values: Vec<_> = variant.values.iter().map(|ty| ty.subst(&args)).collect();
-                        let mut packer = Packer { size: tag_size, align: tag_size };
+                        let mut packer = Packer::new(tag_size);
                         layouts.push(self.pack(&mut packer, &values)?);
                         largest.size = largest.size.max(packer.size);
                         largest.align = largest.align.max(packer.align);
+                        largest.counted |= packer.counted;
                     }
                     return Ok(largest.finish(Kind::Enum { tag, variants: layouts }));
                 }
@@ -142,7 +177,12 @@ impl<'a> Layouts<'a> {
                             Kind::Tuple(items) => Kind::Tuple(items.clone()),
                             other => unreachable!("{:?} is not a base", other),
                         };
-                        Ok(Layout { size: layout.size, align: layout.align, kind })
+                        Ok(Layout {
+                            size: layout.size,
+                            align: layout.align,
+                            kind,
+                            counted: layout.counted,
+                        })
                     }
                     None => Err(format!("`{}` is declared, but not defined", self.env.show(ty))),
                 }

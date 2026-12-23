@@ -8,7 +8,7 @@ use super::layout::{Kind, Layout, Layouts};
 use super::{Generated, Program};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
-use crate::checker::permissions::is_mut;
+use crate::checker::permissions::{passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::*;
@@ -16,11 +16,29 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::rc::Rc;
 
+/// Before the contents of a box comes the number of its owners.
+const BOX_HEADER: u64 = 8;
+
+/// What a place is needed for.
+#[derive(Copy, Clone, PartialEq)]
+enum Access {
+    Read,
+    Change,
+}
+
 /// One version of a function to generate.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Instance {
     Func(FuncId, Vec<Ty>),
+    /// The function as a value. All parameters are borrowed, because the type does not tell.
+    Borrowing(FuncId, Vec<Ty>),
     Const(ConstId),
+    /// Adds an owner to everything in a value. Gets a pointer to it.
+    Retain(Ty),
+    Release(Ty),
+    /// For what is in a box.
+    RetainContents(Ty),
+    ReleaseContents(Ty),
 }
 
 /// A generic function that needs itself for ever larger types cannot be compiled.
@@ -72,8 +90,17 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
         if let Err(message) = writer.instance(&instance) {
             let env = program.env;
             let (module, span) = match &instance {
-                Instance::Func(id, _) => (id.module, env.func(*id).span.clone()),
+                Instance::Func(id, _) | Instance::Borrowing(id, _) => {
+                    (id.module, env.func(*id).span.clone())
+                }
                 Instance::Const(id) => (id.module, env.const_(*id).span.clone()),
+                Instance::Retain(ty)
+                | Instance::Release(ty)
+                | Instance::RetainContents(ty)
+                | Instance::ReleaseContents(ty) => match ty {
+                    Ty::Named(id, _) => (id.module, env.type_(*id).span.clone()),
+                    _ => unreachable!("{}: {}", env.show(ty), message),
+                },
             };
             writer.generated.errors.push((module, Diagnostic::new(message, span)));
         }
@@ -92,8 +119,9 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
 
 /// The LLVM types of a function: its result, and parameters. A result in memory is written
 /// through a first parameter.
+#[derive(Debug)]
 struct Signature {
-    params: Vec<(Ty, bool)>,
+    params: Vec<(Ty, Passing)>,
     result: Ty,
 }
 
@@ -152,6 +180,13 @@ impl<'a> ModuleWriter<'a> {
                 let args = if args.is_empty() { args.concat() } else { format!("[{}]", args.join(",")) };
                 format!("{}:{}{}{}", env.modules[id.module].path, owner, def.name, args)
             }
+            Instance::Borrowing(id, args) => {
+                format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))
+            }
+            Instance::Retain(ty) => format!("retain:{}", self.type_symbol(ty)),
+            Instance::Release(ty) => format!("release:{}", self.type_symbol(ty)),
+            Instance::RetainContents(ty) => format!("retain contents:{}", self.type_symbol(ty)),
+            Instance::ReleaseContents(ty) => format!("release contents:{}", self.type_symbol(ty)),
         }
     }
 
@@ -163,9 +198,16 @@ impl<'a> ModuleWriter<'a> {
             }
             Instance::Func(id, args) => {
                 let def = env.func(*id);
-                let params = def.params.iter().map(|param| (param.ty.subst(args), is_mut(param)));
+                let params = def.params.iter();
+                let params = params.map(|param| (param.ty.subst(args), passing(def, param)));
                 Signature { params: params.collect(), result: def.result.subst(args) }
             }
+            Instance::Borrowing(id, args) => {
+                let mut signature = self.signature(&Instance::Func(*id, args.clone()));
+                signature.params.iter_mut().for_each(|(_, passing)| *passing = Passing::Borrow);
+                signature
+            }
+            _ => unreachable!("only of functions and constants"),
         }
     }
 
@@ -182,9 +224,9 @@ impl<'a> ModuleWriter<'a> {
                 "void"
             }
         };
-        for (ty, by_pointer) in &signature.params {
+        for (ty, passing) in &signature.params {
             let layout = self.layouts.of(ty)?;
-            if *by_pointer {
+            if *passing == Passing::Mut {
                 params.push("ptr");
             } else if layout.size > 0 {
                 params.push(layout.scalar().unwrap_or("ptr"));
@@ -197,20 +239,24 @@ impl<'a> ModuleWriter<'a> {
     fn reference(&mut self, instance: Instance) -> Result<String, String> {
         let env = self.program.env;
         let symbol = quote(&self.symbol(&instance));
-        let is_generic = match &instance {
-            Instance::Func(id, args) => {
-                if args.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
-                    let name = &env.func(*id).name;
-                    return Err(format!("this needs versions of `{}` for infinitely many types", name));
+        let (types, home): (&[Ty], usize) = match &instance {
+            Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
+            Instance::Const(id) => (&[], id.module),
+            Instance::Retain(ty)
+            | Instance::Release(ty)
+            | Instance::RetainContents(ty)
+            | Instance::ReleaseContents(ty) => (std::slice::from_ref(ty), self.module),
+        };
+        if types.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
+            let what = match &instance {
+                Instance::Func(id, _) | Instance::Borrowing(id, _) => {
+                    format!("this needs versions of `{}` for infinitely many types", env.func(*id).name)
                 }
-                !args.is_empty()
-            }
-            Instance::Const(_) => false,
-        };
-        let home = match &instance {
-            Instance::Func(id, _) => id.module,
-            Instance::Const(id) => id.module,
-        };
+                _ => "this type contains infinitely many other types".to_string(),
+            };
+            return Err(what);
+        }
+        let is_generic = !types.is_empty();
         if is_generic || home == self.module {
             self.request(instance);
         } else {
@@ -224,6 +270,24 @@ impl<'a> ModuleWriter<'a> {
     /// A function of the runtime, declared like `ptr @end_string_add(ptr, ptr)`.
     fn runtime(&mut self, declaration: &str) {
         self.declarations.insert(format!("declare {}", declaration));
+    }
+
+    /// Counting is done inline. Constants have a count of zero and may not be written to.
+    fn counting(&mut self) {
+        self.declarations.insert(
+            "define linkonce_odr void @\"-retain\"(ptr %object) nounwind {\n  \
+             %count = load i64, ptr %object, align 8\n  %constant = icmp eq i64 %count, 0\n  \
+             br i1 %constant, label %done, label %add\nadd:\n  \
+             %more = add i64 %count, 1\n  store i64 %more, ptr %object, align 8\n  br label %done\n\
+             done:\n  ret void\n}\n\
+             ; Whether that was the last owner.\n\
+             define linkonce_odr i1 @\"-release\"(ptr %object) nounwind {\n  \
+             %count = load i64, ptr %object, align 8\n  %constant = icmp eq i64 %count, 0\n  \
+             br i1 %constant, label %keep, label %subtract\nsubtract:\n  \
+             %less = sub i64 %count, 1\n  store i64 %less, ptr %object, align 8\n  \
+             %last = icmp eq i64 %less, 0\n  ret i1 %last\nkeep:\n  ret i1 false\n}"
+                .to_string(),
+        );
     }
 
     // Constants
@@ -243,6 +307,26 @@ impl<'a> ModuleWriter<'a> {
             length,
             length,
             escape(text.as_bytes())
+        );
+        self.strings.insert(key, name.clone());
+        name
+    }
+
+    /// A variant without values needs no space on the heap.
+    fn constant_box(&mut self, tag: &str, index: usize, contents: &Layout) -> String {
+        let key = format!("b{} {} {} {}", tag, index, contents.size, contents.align).into_bytes();
+        if let Some(name) = self.strings.get(&key) {
+            return name.clone();
+        }
+        let name = format!("@box.{}", self.strings.len());
+        let tag_size = if tag == "i8" { 1 } else { 4 };
+        let _ = writeln!(
+            self.text,
+            "{} = private unnamed_addr constant <{{ i64, {}, [{} x i8] }}> <{{ i64 0, {1} {}, [{2} x i8] zeroinitializer }}>, align 8",
+            name,
+            tag,
+            contents.size - tag_size,
+            index
         );
         self.strings.insert(key, name.clone());
         name
@@ -270,95 +354,148 @@ impl<'a> ModuleWriter<'a> {
 
     fn instance(&mut self, instance: &Instance) -> Result<(), String> {
         let program = self.program;
-        let signature = self.signature(instance);
-        let (result, params) = self.llvm_signature(&signature)?;
-        let (graph, args): (&Function, &[Ty]) = match instance {
-            Instance::Func(id, args) => (&program.modules[id.module].funcs[id.index], args),
-            Instance::Const(id) => (&program.modules[id.module].consts[id.index], &[]),
-        };
         let symbol = self.symbol(instance);
-        let name = quote(&symbol);
-        let home = match instance {
-            Instance::Func(id, _) => id.module,
-            Instance::Const(id) => id.module,
-        };
-        let mut writer = FunctionWriter {
-            module: self,
-            home,
-            graph,
-            args,
-            entry: String::new(),
-            body: String::new(),
-            locals: Vec::new(),
-            next: 0,
-            calls: Vec::new(),
-        };
-        match instance {
-            Instance::Func(id, _) if graph.builtin => {
-                let def = program.env.func(*id);
-                writer.builtin(&def.name, &signature)?;
+        let (id, args) = match instance {
+            Instance::Func(id, args) => {
+                let graph = &program.modules[id.module].funcs[id.index];
+                let signature = self.signature(instance);
+                let mut writer = FunctionWriter::new(self, id.module, graph, args);
+                if graph.builtin {
+                    writer.builtin(&program.env.func(*id).name, &signature)?;
+                } else {
+                    writer.function(&signature)?;
+                }
+                let code = writer.finish();
+                let linkage = if args.is_empty() { "" } else { "linkonce_odr " };
+                return self.define(linkage, &symbol, &symbol, &signature, code);
             }
-            _ => writer.function(&signature)?,
-        }
-        let FunctionWriter { entry, body, calls, .. } = writer;
+            Instance::Const(id) => {
+                let graph = &program.modules[id.module].consts[id.index];
+                let signature = self.signature(instance);
+                let mut writer = FunctionWriter::new(self, id.module, graph, &[]);
+                writer.function(&signature)?;
+                let code = writer.finish();
+                self.define("internal ", &format!("{}.value", symbol), &symbol, &signature, code)?;
+                return self.constant(&symbol, &signature.result);
+            }
+            Instance::Retain(ty) => return self.counting_function(&symbol, ty, Count::Retain, false),
+            Instance::Release(ty) => return self.counting_function(&symbol, ty, Count::Release, false),
+            Instance::RetainContents(ty) => {
+                return self.counting_function(&symbol, ty, Count::Retain, true)
+            }
+            Instance::ReleaseContents(ty) => {
+                return self.counting_function(&symbol, ty, Count::Release, true)
+            }
+            Instance::Borrowing(id, args) => (*id, args),
+        };
+        // Call the real function with values of its own.
+        let owning = self.signature(&Instance::Func(id, args.clone()));
+        let signature = self.signature(instance);
+        let mut locals: Vec<_> = signature
+            .params
+            .iter()
+            .map(|(ty, _)| LocalDef { ty: ty.clone(), kind: LocalKind::Borrowed })
+            .collect();
+        let params = locals.len();
+        locals.push(LocalDef { ty: signature.result.clone(), kind: LocalKind::Owned });
+        let pass = |(local, (_, passing)): (usize, &(Ty, Passing))| {
+            let mode = if *passing == Passing::Own { Mode::Copy } else { Mode::Borrow };
+            Argument::Value(Operand::Place(Place::local(local), mode))
+        };
+        let passed = owning.params.iter().enumerate().map(pass).collect();
+        let call = Statement::Assign {
+            target: Place::local(params),
+            value: Value::Call(Callee::Func(id, args.clone()), passed),
+            span: 0..0,
+        };
+        let block = Block { statements: vec![call], end: End::Return };
+        let graph = Function { locals, params, blocks: vec![block], builtin: false };
+        let mut writer = FunctionWriter::new(self, id.module, &graph, &[]);
+        writer.function(&signature)?;
+        let code = writer.finish();
+        self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
+    }
 
-        let numbered: Vec<_> = params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
-        let linkage = match (instance, args) {
-            (Instance::Const(_), _) => "internal ",
-            (_, []) => "",
-            _ => "linkonce_odr ",
-        };
-        let own_name = match instance {
-            Instance::Const(_) => quote(&format!("{}.value", symbol)),
-            Instance::Func(..) => name.clone(),
-        };
+    fn define(
+        &mut self,
+        linkage: &str,
+        name: &str,
+        symbol: &str,
+        signature: &Signature,
+        code: Code,
+    ) -> Result<(), String> {
+        let (result, params) = self.llvm_signature(signature)?;
+        let numbered: Vec<_> =
+            params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
         let _ = write!(
             self.text,
-            "\ndefine {}{} {}({}) nounwind {{\nentry:\n{}{}}}\n",
+            "\ndefine {}{} {}({}) nounwind {{\nentry:\n{}}}\n",
             linkage,
             result,
-            own_name,
+            quote(name),
             numbered.join(", "),
-            entry,
-            body
+            code.text
         );
-        self.generated.calls.push((symbol, calls));
-        if let Instance::Const(_) = instance {
-            self.constant(&name, &own_name, &signature.result, result)?;
+        self.generated.calls.push((symbol.to_string(), code.calls));
+        Ok(())
+    }
+
+    /// Retains or releases all parts of a value.
+    fn counting_function(&mut self, symbol: &str, ty: &Ty, count: Count, contents: bool) -> Result<(), String> {
+        let layout = if contents { self.layouts.contents(ty)? } else { self.layouts.of(ty)? };
+        let empty = Function { locals: Vec::new(), params: 0, blocks: Vec::new(), builtin: true };
+        let module = self.module;
+        let mut writer = FunctionWriter::new(self, module, &empty, &[]);
+        match layout.scalar() {
+            Some(_) => writer.count("%p0", ty, count)?,
+            None => writer.count_parts("%p0", &layout, count)?,
         }
+        let code = writer.finish();
+        let _ = write!(
+            self.text,
+            "\ndefine linkonce_odr void {}(ptr %p0) nounwind {{\nentry:\n{}  ret void\n}}\n",
+            quote(symbol),
+            code.text
+        );
         Ok(())
     }
 
     /// A constant is computed when it is first used.
-    fn constant(&mut self, name: &str, compute: &str, ty: &Ty, result: &str) -> Result<(), String> {
+    fn constant(&mut self, symbol: &str, ty: &Ty) -> Result<(), String> {
         let layout = self.layouts.of(ty)?;
-        let base = compute.trim_end_matches('"');
-        let (value, ready) = (format!("{}.stored\"", base), format!("{}.ready\"", base));
-        let _ = write!(
-            self.text,
-            "{value} = internal global [{size} x i8] zeroinitializer, align {align}\n\
-             {ready} = internal global i1 false\n",
-            size = layout.size,
-            align = layout.align
-        );
-        let (params, call, give) = match layout.scalar() {
+        let part = |part: &str| quote(&format!("{}.{}", symbol, part));
+        let (compute, stored, ready) = (part("value"), part("stored"), part("ready"));
+        let retain = match layout.counted {
+            true => format!("  call void {}(ptr {})\n", self.reference(Instance::Retain(ty.clone()))?, stored),
+            false => String::new(),
+        };
+        let align = layout.align;
+        let (result, params, call, give) = match layout.scalar() {
             Some(ty) => (
+                ty,
                 "",
-                format!("  %new = call {ty} {compute}()\n  store {ty} %new, ptr {value}, align {}\n", layout.align),
-                format!("  %value = load {ty}, ptr {value}, align {}\n  ret {ty} %value\n", layout.align),
+                format!("  %new = call {ty} {compute}()\n  store {ty} %new, ptr {stored}, align {align}\n"),
+                format!("  %value = load {ty}, ptr {stored}, align {align}\n  ret {ty} %value\n"),
             ),
-            None if layout.size == 0 => ("", format!("  call void {compute}()\n"), "  ret void\n".to_string()),
+            None if layout.size == 0 => {
+                ("void", "", format!("  call void {compute}()\n"), "  ret void\n".to_string())
+            }
             None => (
+                "void",
                 "ptr %p0",
-                format!("  call void {compute}(ptr {value})\n"),
-                format!("  {}\n  ret void\n", self.copy("%p0", &value, &layout)),
+                format!("  call void {compute}(ptr {stored})\n"),
+                format!("  {}\n  ret void\n", self.copy("%p0", &stored, &layout)),
             ),
         };
         let _ = write!(
             self.text,
-            "define {result} {name}({params}) nounwind {{\n  %ready = load i1, ptr {ready}\n  \
+            "{stored} = internal global [{size} x i8] zeroinitializer, align {align}\n\
+             {ready} = internal global i1 false\n\
+             define {result} {name}({params}) nounwind {{\n  %ready = load i1, ptr {ready}\n  \
              br i1 %ready, label %use, label %compute\ncompute:\n{call}  store i1 true, ptr {ready}\n  \
-             br label %use\nuse:\n{give}}}\n"
+             br label %use\nuse:\n{retain}{give}}}\n",
+            size = layout.size,
+            name = quote(symbol),
         );
         Ok(())
     }
@@ -413,7 +550,7 @@ struct FunctionWriter<'m, 'a> {
     module: &'m mut ModuleWriter<'a>,
     /// The module of the source code, for positions.
     home: usize,
-    graph: &'a Function,
+    graph: &'m Function,
     args: &'m [Ty],
     /// Space for variables, which must be made before anything else.
     entry: String,
@@ -424,7 +561,46 @@ struct FunctionWriter<'m, 'a> {
     calls: Vec<String>,
 }
 
+/// The finished code of a function.
+struct Code {
+    text: String,
+    calls: Vec<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Count {
+    Retain,
+    Release,
+}
+
+/// How a value gets from one place to another.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Transfer {
+    /// The new place has owners of its own.
+    Copy,
+    /// The old place is not used any more, or the new one is only borrowed.
+    Bits,
+}
+
 impl<'m, 'a> FunctionWriter<'m, 'a> {
+    fn new(module: &'m mut ModuleWriter<'a>, home: usize, graph: &'m Function, args: &'m [Ty]) -> Self {
+        FunctionWriter {
+            module,
+            home,
+            graph,
+            args,
+            entry: String::new(),
+            body: String::new(),
+            locals: Vec::new(),
+            next: 0,
+            calls: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> Code {
+        Code { text: self.entry + &self.body, calls: self.calls }
+    }
+
     fn layout(&mut self, ty: &Ty) -> Result<Rc<Layout>, String> {
         self.module.layouts.of(ty)
     }
@@ -466,12 +642,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let ty = local.ty.subst(self.args);
             let layout = self.layout(&ty)?;
             let is_param = index < graph.params;
-            let address = if local.by_pointer {
+            let address = if local.kind == LocalKind::Pointer {
                 next_param()
             } else if index == graph.result() && result_pointer.is_some() {
                 result_pointer.clone().unwrap_or_default()
             } else if is_param && layout.scalar().is_none() && layout.size > 0 {
-                // The caller made a copy for this call, so it can be used as a variable.
+                // Either made for this call, or never changed.
                 next_param()
             } else {
                 let space = self.space(&layout);
@@ -497,8 +673,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     self.line(format!("br i1 {}, label %b{}, label %b{}", condition, yes, no));
                 }
                 End::IsVariant(place, index, yes, no) => {
-                    let (address, ty) = self.place(place)?;
-                    let layout = self.layout(&ty)?;
+                    let (address, ty) = self.place(place, Access::Read)?;
+                    let (address, layout) = self.inside(&address, &ty)?;
                     let Kind::Enum { tag, .. } = &layout.kind else {
                         unreachable!("{:?} is not an enum", ty)
                     };
@@ -529,10 +705,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     /// Where a place is, and its type.
-    fn place(&mut self, place: &Place) -> Result<(String, Ty), String> {
+    fn place(&mut self, place: &Place, access: Access) -> Result<(String, Ty), String> {
         let (mut address, mut ty) = self.locals[place.local].clone();
         for step in &place.path {
-            let layout = self.layout(&ty)?;
+            if access == Access::Change {
+                self.own_box(&address, &ty)?;
+            }
+            let (inside, layout) = self.inside(&address, &ty)?;
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
                 (Step::Value(variant, index), Kind::Enum { variants, .. }) => {
@@ -540,15 +719,138 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
                 _ => unreachable!("{:?} in {:?}", step, ty),
             };
-            address = self.offset(&address, offset);
+            address = self.offset(&inside, offset);
             ty = next;
         }
         Ok((address, ty))
     }
 
+    /// Where the parts of a value are, which can be in a box.
+    fn inside(&mut self, address: &str, ty: &Ty) -> Result<(String, Rc<Layout>), String> {
+        let layout = self.layout(ty)?;
+        let Kind::Boxed = layout.kind else { return Ok((address.to_string(), layout)) };
+        let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
+        Ok((self.offset(&pointer, BOX_HEADER), self.module.layouts.contents(ty)?))
+    }
+
+    /// Before changing what is in a box, make sure that nobody else sees it.
+    fn own_box(&mut self, address: &str, ty: &Ty) -> Result<(), String> {
+        let layout = self.layout(ty)?;
+        let Kind::Boxed = layout.kind else { return Ok(()) };
+        let contents = self.module.layouts.contents(ty)?;
+        let label = self.fresh()[1..].to_string();
+        let old = self.value(format!("load ptr, ptr {}, align 8", address));
+        let count = self.value(format!("load i64, ptr {}, align 8", old));
+        let single = self.value(format!("icmp eq i64 {}, 1", count));
+        self.line(format!("br i1 {}, label %{}.owned, label %{1}.copy", single, label));
+        let _ = writeln!(self.body, "{}.copy:", label);
+        let new = self.new_box(&contents);
+        let (from, to) = (self.offset(&old, BOX_HEADER), self.offset(&new, BOX_HEADER));
+        let copy = self.module.copy(&to, &from, &contents);
+        self.line(copy);
+        if contents.counted {
+            let retain = self.reference(Instance::RetainContents(ty.clone()))?;
+            self.line(format!("call void {}(ptr {})", retain, to));
+        }
+        // It has other owners, so this is never the last one.
+        self.module.counting();
+        self.value(format!("call i1 @\"-release\"(ptr {})", old));
+        self.line(format!("store ptr {}, ptr {}, align 8", new, address));
+        self.line(format!("br label %{}.owned", label));
+        let _ = writeln!(self.body, "{}.owned:", label);
+        Ok(())
+    }
+
+    fn new_box(&mut self, contents: &Layout) -> String {
+        self.module.runtime("noalias ptr @end_box(i64)");
+        self.value(format!("call ptr @end_box(i64 {})", contents.size))
+    }
+
+    // Counting
+
+    /// Retain or release a value.
+    fn count(&mut self, address: &str, ty: &Ty, count: Count) -> Result<(), String> {
+        let layout = self.layout(ty)?;
+        if !layout.counted {
+            return Ok(());
+        }
+        if layout.scalar().is_none() {
+            let instance = match count {
+                Count::Retain => Instance::Retain(ty.clone()),
+                Count::Release => Instance::Release(ty.clone()),
+            };
+            let function = self.reference(instance)?;
+            self.line(format!("call void {}(ptr {})", function, address));
+            return Ok(());
+        }
+        let object = self.value(format!("load ptr, ptr {}, align 8", address));
+        self.module.counting();
+        if count == Count::Retain {
+            self.line(format!("call void @\"-retain\"(ptr {})", object));
+            return Ok(());
+        }
+        let last = self.value(format!("call i1 @\"-release\"(ptr {})", object));
+        let label = self.fresh()[1..].to_string();
+        self.line(format!("br i1 {}, label %{}.free, label %{1}.next", last, label));
+        let _ = writeln!(self.body, "{}.free:", label);
+        if let Kind::Boxed = layout.kind {
+            let release = self.reference(Instance::ReleaseContents(ty.clone()))?;
+            self.module.runtime("void @end_free_box(ptr, ptr)");
+            self.line(format!("call void @end_free_box(ptr {}, ptr {})", object, release));
+        } else {
+            self.module.runtime("void @free(ptr)");
+            self.line(format!("call void @free(ptr {})", object));
+        }
+        self.line(format!("br label %{}.next", label));
+        let _ = writeln!(self.body, "{}.next:", label);
+        Ok(())
+    }
+
+    /// Retain or release everything in a value, given its layout.
+    fn count_parts(&mut self, address: &str, layout: &Layout, count: Count) -> Result<(), String> {
+        let parts = |writer: &mut Self, parts: &mut dyn Iterator<Item = &(u64, Ty)>| {
+            for (offset, ty) in parts {
+                if writer.layout(ty)?.counted {
+                    let address = writer.offset(address, *offset);
+                    writer.count(&address, ty, count)?;
+                }
+            }
+            Ok::<(), String>(())
+        };
+        match &layout.kind {
+            Kind::Tuple(items) => parts(self, &mut items.iter()),
+            Kind::Record(fields) => parts(self, &mut fields.values()),
+            Kind::Enum { tag, variants } => {
+                let value = self.value(format!("load {}, ptr {}, align {}", tag, address, layout.align));
+                let label = self.fresh()[1..].to_string();
+                let mut cases = String::new();
+                let mut counted = Vec::new();
+                for (index, values) in variants.iter().enumerate() {
+                    let mut any = false;
+                    for (_, ty) in values {
+                        any |= self.layout(ty)?.counted;
+                    }
+                    if any {
+                        let _ = write!(cases, " {} {}, label %{}.v{}", tag, index, label, index);
+                        counted.push(index);
+                    }
+                }
+                self.line(format!("switch {} {}, label %{}.done [{} ]", tag, value, label, cases));
+                for index in counted {
+                    let _ = writeln!(self.body, "{}.v{}:", label, index);
+                    parts(self, &mut variants[index].iter())?;
+                    self.line(format!("br label %{}.done", label));
+                }
+                let _ = writeln!(self.body, "{}.done:", label);
+                Ok(())
+            }
+            other => unreachable!("{:?} has no parts", other),
+        }
+    }
+
     fn operand_type(&mut self, operand: &Operand) -> Result<Ty, String> {
         match operand {
-            Operand::Place(place) => Ok(self.place(place)?.1),
+            Operand::Place(place, _) => Ok(self.place(place, Access::Read)?.1),
             Operand::Constant(_, ty) => Ok(ty.clone()),
         }
     }
@@ -556,8 +858,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     /// The value of an operand that fits in a register.
     fn scalar(&mut self, operand: &Operand) -> Result<String, String> {
         match operand {
-            Operand::Place(place) => {
-                let (address, ty) = self.place(place)?;
+            Operand::Place(place, _) => {
+                let (address, ty) = self.place(place, Access::Read)?;
                 let layout = self.layout(&ty)?;
                 let Some(llvm) = layout.scalar() else { unreachable!("{:?} is not a scalar", ty) };
                 Ok(self.value(format!("load {}, ptr {}, align {}", llvm, address, layout.align)))
@@ -584,11 +886,17 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         self.line(format!("store {} {}, ptr {}, align {}", ty, value, address, layout.align));
     }
 
+    /// Put a value of its own in a place.
     fn store_operand(&mut self, operand: &Operand, address: &str, ty: &Ty) -> Result<(), String> {
         match operand {
-            Operand::Place(place) => {
-                let (from, from_type) = self.place(place)?;
-                self.convert(&from, &from_type, address, ty)
+            Operand::Place(place, mode) => {
+                let (from, from_type) = self.place(place, Access::Read)?;
+                match mode {
+                    // Only for types that are not counted.
+                    Mode::Borrow => self.convert(&from, &from_type, address, ty, Transfer::Bits),
+                    Mode::Copy => self.convert(&from, &from_type, address, ty, Transfer::Copy),
+                    Mode::Move => self.move_value(&from, &from_type, address, ty),
+                }
             }
             Operand::Constant(..) => {
                 let value = self.scalar(operand)?;
@@ -599,64 +907,109 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         }
     }
 
-    /// Copy a value to where its type may have fewer fields.
-    fn convert(&mut self, from: &str, from_type: &Ty, to: &str, to_type: &Ty) -> Result<(), String> {
+    fn move_value(&mut self, from: &str, from_type: &Ty, to: &str, to_type: &Ty) -> Result<(), String> {
+        if from_type == to_type {
+            return self.convert(from, from_type, to, to_type, Transfer::Bits);
+        }
+        // Some fields may stay behind.
+        self.convert(from, from_type, to, to_type, Transfer::Copy)?;
+        self.count(from, from_type, Count::Release)
+    }
+
+    /// Put a value in a place whose type may have fewer fields.
+    fn convert(
+        &mut self,
+        from: &str,
+        from_type: &Ty,
+        to: &str,
+        to_type: &Ty,
+        transfer: Transfer,
+    ) -> Result<(), String> {
         let (source, target) = (self.layout(from_type)?, self.layout(to_type)?);
         if target.size == 0 || from == to {
             return Ok(());
         }
-        if let Some(ty) = target.scalar() {
-            let value = self.value(format!("load {}, ptr {}, align {}", ty, from, source.align));
-            self.store(&value, to, &target);
-            return Ok(());
-        }
-        match (&source.kind, &target.kind) {
-            (Kind::Record(source), Kind::Record(target)) if from_type != to_type => {
-                for (name, (to_offset, to_type)) in target {
-                    let (from_offset, from_type) = &source[name];
-                    let from = self.offset(from, *from_offset);
-                    let to = self.offset(to, *to_offset);
-                    self.convert(&from, from_type, &to, to_type)?;
-                }
-            }
-            _ => {
-                debug_assert_eq!((source.size, source.align), (target.size, target.align));
+        let boxes = [&source.kind, &target.kind].map(|kind| matches!(kind, Kind::Boxed));
+        if from_type == to_type || boxes == [false, false] && !matches!(target.kind, Kind::Record(_)) {
+            debug_assert_eq!((source.size, source.align), (target.size, target.align));
+            if let Some(ty) = target.scalar() {
+                let value = self.value(format!("load {}, ptr {}, align {}", ty, from, source.align));
+                self.store(&value, to, &target);
+            } else {
                 let copy = self.module.copy(to, from, &target);
                 self.line(copy);
             }
+            return match transfer {
+                Transfer::Copy => self.count(to, to_type, Count::Retain),
+                Transfer::Bits => Ok(()),
+            };
         }
-        Ok(())
+        let (from, source) = self.inside(from, from_type)?;
+        let (to, target) = match boxes[1] {
+            false => (to.to_string(), target),
+            true => {
+                // The new box owns its contents.
+                debug_assert_eq!(transfer, Transfer::Copy);
+                let contents = self.module.layouts.contents(to_type)?;
+                let new = self.new_box(&contents);
+                self.line(format!("store ptr {}, ptr {}, align 8", new, to));
+                (self.offset(&new, BOX_HEADER), contents)
+            }
+        };
+        match (&source.kind, &target.kind) {
+            (Kind::Record(source), Kind::Record(target)) => {
+                for (name, (to_offset, to_type)) in target {
+                    let (from_offset, from_type) = &source[name];
+                    let from = self.offset(&from, *from_offset);
+                    let to = self.offset(&to, *to_offset);
+                    self.convert(&from, from_type, &to, to_type, transfer)?;
+                }
+                Ok(())
+            }
+            _ => {
+                debug_assert_eq!((source.size, source.align), (target.size, target.align));
+                let copy = self.module.copy(&to, &from, &target);
+                self.line(copy);
+                match transfer {
+                    Transfer::Copy if target.counted => self.count_parts(&to, &target, Count::Retain),
+                    _ => Ok(()),
+                }
+            }
+        }
     }
 
     // Statements
 
     fn statement(&mut self, statement: &Statement) -> Result<(), String> {
-        let (address, ty) = self.place(&statement.target)?;
+        let (target, value, span) = match statement {
+            Statement::Assign { target, value, span } => (target, value, span),
+            Statement::Release(place) => {
+                let (address, ty) = self.place(place, Access::Change)?;
+                return self.count(&address, &ty, Count::Release);
+            }
+        };
+        let (address, ty) = self.place(target, Access::Change)?;
         let layout = self.layout(&ty)?;
-        match &statement.value {
+        // New values with parts are built inside their box.
+        if let (Kind::Boxed, Value::Record(_) | Value::Variant(..)) = (&layout.kind, value) {
+            let contents = self.module.layouts.contents(&ty)?;
+            if let (Kind::Enum { tag, .. }, Value::Variant(index, values)) = (&contents.kind, value) {
+                if values.is_empty() {
+                    let constant = self.module.constant_box(tag, *index, &contents);
+                    self.store(&constant, &address, &layout);
+                    return Ok(());
+                }
+            }
+            let new = self.new_box(&contents);
+            let inside = self.offset(&new, BOX_HEADER);
+            self.build(value, &inside, &contents)?;
+            self.store(&new, &address, &layout);
+            return Ok(());
+        }
+        match value {
             Value::Use(operand) => self.store_operand(operand, &address, &ty)?,
-            Value::Tuple(items) => {
-                let Kind::Tuple(slots) = &layout.kind else { unreachable!("{:?}", ty) };
-                for (item, (offset, ty)) in items.iter().zip(slots) {
-                    let address = self.offset(&address, *offset);
-                    self.store_operand(item, &address, ty)?;
-                }
-            }
-            Value::Record(values) => {
-                let Kind::Record(fields) = &layout.kind else { unreachable!("{:?}", ty) };
-                for (name, value) in values {
-                    let (offset, ty) = &fields[name];
-                    let address = self.offset(&address, *offset);
-                    self.store_operand(value, &address, ty)?;
-                }
-            }
-            Value::Variant(index, values) => {
-                let Kind::Enum { tag, variants } = &layout.kind else { unreachable!("{:?}", ty) };
-                self.line(format!("store {} {}, ptr {}, align {}", tag, index, address, layout.align));
-                for (value, (offset, ty)) in values.iter().zip(&variants[*index]) {
-                    let address = self.offset(&address, *offset);
-                    self.store_operand(value, &address, ty)?;
-                }
+            Value::Tuple(_) | Value::Record(_) | Value::Variant(..) => {
+                self.build(value, &address, &layout)?;
             }
             Value::Not(operand) => {
                 let value = self.scalar(operand)?;
@@ -671,23 +1024,31 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                         let llvm = layout.scalar().unwrap_or_default();
                         self.value(format!("fneg {} {}", llvm, value))
                     }
-                    _ => self.checked("sub", prim, "0", &value, &statement.span),
+                    _ => self.checked("sub", prim, "0", &value, span),
                 };
                 self.store(&value, &address, &layout);
             }
             Value::Binary(left, op, right) => {
-                let value = self.binary(left, *op, right, &statement.span)?;
+                let value = self.binary(left, *op, right, span)?;
                 self.store(&value, &address, &layout);
             }
             Value::Func(id, args) => {
                 let args = args.iter().map(|ty| ty.subst(self.args)).collect();
-                let name = self.reference(Instance::Func(*id, args))?;
+                let env = self.module.program.env;
+                let owns = |param: &ParamDef| passing(env.func(*id), param) == Passing::Own;
+                let instance = match env.func(*id).params.iter().any(owns) {
+                    true => Instance::Borrowing(*id, args),
+                    false => Instance::Func(*id, args),
+                };
+                let name = self.reference(instance)?;
                 self.store(&name, &address, &layout);
             }
             Value::Const(id) => {
                 let graph = &self.module.program.modules[id.module].consts[id.index];
                 if let [Block { statements, .. }] = &graph.blocks[..] {
-                    if let [Statement { value: Value::Use(constant @ Operand::Constant(..)), .. }] = &statements[..] {
+                    if let [Statement::Assign { value: Value::Use(constant @ Operand::Constant(..)), .. }] =
+                        &statements[..]
+                    {
                         return self.store_operand(constant, &address, &ty);
                     }
                 }
@@ -704,6 +1065,26 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         Ok(())
     }
 
+    /// Fill in the parts of a new value.
+    fn build(&mut self, value: &Value, address: &str, layout: &Layout) -> Result<(), String> {
+        let slots: Vec<(&Operand, &(u64, Ty))> = match (value, &layout.kind) {
+            (Value::Tuple(items), Kind::Tuple(slots)) => items.iter().zip(slots).collect(),
+            (Value::Record(values), Kind::Record(fields)) => {
+                values.iter().map(|(name, value)| (value, &fields[name])).collect()
+            }
+            (Value::Variant(index, values), Kind::Enum { tag, variants }) => {
+                self.line(format!("store {} {}, ptr {}, align {}", tag, index, address, layout.align));
+                values.iter().zip(&variants[*index]).collect()
+            }
+            _ => unreachable!("{:?} as {:?}", value, layout),
+        };
+        for (value, (offset, ty)) in slots {
+            let address = self.offset(address, *offset);
+            self.store_operand(value, &address, ty)?;
+        }
+        Ok(())
+    }
+
     fn reference(&mut self, instance: Instance) -> Result<String, String> {
         self.calls.push(self.module.symbol(&instance));
         self.module.reference(instance)
@@ -715,7 +1096,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let Ty::Func(params, result) = self.operand_type(operand)? else {
                     unreachable!("{:?} is not a function", operand)
                 };
-                let params = params.into_iter().map(|ty| (ty, false)).collect();
+                let params = params.into_iter().map(|ty| (ty, Passing::Borrow)).collect();
                 return Ok((self.scalar(operand)?, Signature { params, result: *result }));
             }
             Callee::Func(id, args) => {
@@ -755,10 +1136,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         if result.scalar().is_none() && result.size > 0 {
             passed.push(format!("ptr {}", destination));
         }
-        for (arg, (ty, _)) in args.iter().zip(&signature.params) {
+        // Converted for the call, but only borrowed by it.
+        let mut converted: Vec<(String, Ty)> = Vec::new();
+        for (arg, (ty, passing)) in args.iter().zip(&signature.params) {
             let operand = match arg {
                 Argument::Mut(place) => {
-                    let (address, actual) = self.place(place)?;
+                    let (address, actual) = self.place(place, Access::Change)?;
                     let same = Infer::new(self.module.program.env, &[]).unify(&actual, ty);
                     assert!(same, "{:?} is changed as a {:?}", actual, ty);
                     passed.push(format!("ptr {}", address));
@@ -770,20 +1153,28 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             if layout.size == 0 {
                 continue;
             }
-            // Arguments are temporaries, so the callee can have them.
             let address = match operand {
                 Operand::Constant(..) => {
                     let value = self.scalar(operand)?;
                     passed.push(format!("{} {}", layout.scalar().unwrap_or_default(), value));
                     continue;
                 }
-                Operand::Place(place) => {
-                    let (address, actual) = self.place(place)?;
-                    if actual == *ty {
+                Operand::Place(place, mode) => {
+                    let owns = *passing == Passing::Own;
+                    debug_assert_eq!(*mode != Mode::Borrow, owns, "{:?} for {:?}", arg, signature);
+                    let (address, actual) = self.place(place, Access::Read)?;
+                    if actual == *ty && *mode != Mode::Copy {
                         address
                     } else {
                         let space = self.space(&layout);
-                        self.convert(&address, &actual, &space, ty)?;
+                        if *mode == Mode::Move {
+                            self.move_value(&address, &actual, &space, ty)?;
+                        } else {
+                            self.convert(&address, &actual, &space, ty, Transfer::Copy)?;
+                        }
+                        if !owns {
+                            converted.push((space.clone(), ty.clone()));
+                        }
                         space
                     }
                 }
@@ -804,8 +1195,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.store(&value, &destination, &result);
             }
         }
+        for (address, ty) in converted {
+            self.count(&address, &ty, Count::Release)?;
+        }
         if destination != target {
-            self.convert(&destination, &signature.result, target, target_type)?;
+            self.move_value(&destination, &signature.result, target, target_type)?;
         }
         Ok(())
     }
@@ -931,7 +1325,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let root = self.value("call double @llvm.sqrt.f64(double %p0)");
                 self.line(format!("ret double {}", root));
             }
-            ("toString", Prim::String) => self.line("ret ptr %p0"),
+            ("toString", Prim::String) => {
+                self.module.counting();
+                self.line("call void @\"-retain\"(ptr %p0)");
+                self.line("ret ptr %p0");
+            }
             ("toString", Prim::Float(64)) => to_string("end_f64_to_string", "double", "%p0"),
             ("toString", Prim::Float(_)) => to_string("end_f32_to_string", "float", "%p0"),
             ("toString", Prim::Char) => to_string("end_char_to_string", "i32", "%p0"),

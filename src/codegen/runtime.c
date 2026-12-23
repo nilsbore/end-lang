@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Values of type `String` point to one of these. Strings are never changed. Constants have a
-// count of zero. Counting is not implemented yet, so strings are never freed.
+// Everything on the heap starts with the number of its owners. Constants are not on the heap, and
+// have a count of zero that never changes.
+
+// Values of type `String` point to one of these. Strings are never changed.
 typedef struct {
     int64_t count;
     int64_t length;
@@ -18,6 +20,47 @@ _Noreturn void end_panic(const char *message) {
     fflush(stdout);
     fprintf(stderr, "%s\n", message);
     exit(101);
+}
+
+// A box holds a value whose type contains itself.
+typedef struct {
+    int64_t count;
+    char contents[];
+} Box;
+
+void *end_box(size_t size) {
+    Box *box = malloc(sizeof(Box) + size);
+    if (!box) end_panic("out of memory");
+    box->count = 1;
+    return box;
+}
+
+// Boxes that have no owners left, and how to release what is in them. Doing this one by one
+// instead of recursively keeps long lists from overflowing the stack.
+typedef struct {
+    Box *box;
+    void (*release)(void *contents);
+} Unowned;
+
+static Unowned *unowned;
+static size_t unowned_length, unowned_capacity;
+
+void end_free_box(Box *box, void (*release)(void *contents)) {
+    static int busy;
+    if (unowned_length == unowned_capacity) {
+        unowned_capacity = unowned_capacity ? unowned_capacity * 2 : 64;
+        unowned = realloc(unowned, unowned_capacity * sizeof(Unowned));
+        if (!unowned) end_panic("out of memory");
+    }
+    unowned[unowned_length++] = (Unowned){box, release};
+    if (busy) return;
+    busy = 1;
+    while (unowned_length) {
+        Unowned next = unowned[--unowned_length];
+        next.release(next.box->contents);
+        free(next.box);
+    }
+    busy = 0;
 }
 
 static String *allocate(size_t length) {

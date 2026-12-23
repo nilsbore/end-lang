@@ -37,11 +37,13 @@ This is **end-lang**, an experimental programming language that combines structu
    - `mod.rs` runs the steps, `names.rs` and `interface.rs` collect definitions, `body.rs` checks function bodies
    - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
+   - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `verify.rs` re-checks every typed tree in debug builds
    - `prelude.alg` declares what every module can use: `print`, `range`, `sqrt`, `ToString`, `pass`
 
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
+   - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
    - `src/link.rs` runs `clang` on all modules in parallel and links them
@@ -198,6 +200,7 @@ cargo check          # Fast syntax/type checking
 Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - A `tests/fail` program lists its expected errors as `# error: line: text`
 - A `tests/run` program must print its `.out` file, and end with the code in `# exit: N`
+- `memory_is_released` runs the same programs under valgrind, if it is installed
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `cargo test --test programs -- --nocapture` lists the known failures
@@ -258,14 +261,25 @@ Rules that are easy to miss:
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
 - In a pattern, a name that starts with a capital letter must be a variant
+- Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
+  `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves
+- That only matters for types that contain themselves, such as lists and trees, and for type parameters. All
+  other types are copyable, also with strings in them
+- Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
+  and in trait implementations. `x: ref T` borrows
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
   Only `mut` and `given` parameters, and those whose type is a type parameter, can be changed
 - A trait is not a type: write `x: T` with `for T: Show`
 
 ### How Compiled Programs Work
 
-- Values are copied, and those larger than a register are passed as pointers to a copy. `mut` passes a pointer
-  to the caller's variable
+- Values larger than a register are passed as pointers. The caller releases what it passes to a borrowed
+  parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
+- Strings, and types that contain themselves, are on the heap behind a count of their owners. Constants have a
+  count of zero, which never changes
+- Before writing into a box with other owners, a program copies it. So changes are only visible through the
+  variable that was changed
+- Variables release what they hold after their last use, not at the end of their block
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - Constants are computed when first used
@@ -287,15 +301,13 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 
 ## Status
 
-`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker) and
-M3 (first binaries) are done. M4, ownership and the heap, is next.
+`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
+M3 (first binaries) and M4 (ownership and the heap) are done. M5, borrowing, starts with a decision.
 
-**Permissions are mostly not checked.** `mut` parameters work. `given`, `shared`, `ref`, `.give` and `.share` are
-recorded and otherwise ignored, so using a value after giving it away is accepted. That is M4 and M5.
+**Borrows are not checked.** After `let q = p`, changing `p` is accepted and `q` keeps the old value. This is
+safe, because `q` has its own count, but Dada would reject it. See M5.
 
-**Strings are never freed**, which is also M4.
-
-**Not supported yet**, and reported as errors: compiling types that contain themselves, `mut` variables and results,
+**Not supported yet**, and reported as errors: `mut` variables and results,
 `for` over anything but `range(...)`, sizes as type parameters
 (`tensor[T, M, N]`), traits with several type parameters, permissions on fields and inside other types,
 `==` on structs and enums.

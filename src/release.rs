@@ -1,0 +1,254 @@
+//! Decides when variables release what they hold.
+//!
+//! A variable is live while something may still read it. At its last use it is moved if the use
+//! needs a value of its own, and released otherwise. A variable that is only needed on one side of
+//! a branch is released at the start of the other.
+//!
+//! This relies on every live variable having a value, which the type checker made sure of.
+
+use crate::checker::types::{Prim, Ty};
+use crate::ir::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+type Live = BTreeSet<LocalId>;
+
+pub fn release(function: &mut Function) {
+    if function.blocks.is_empty() {
+        return;
+    }
+    let result = function.result();
+    let tracked: Vec<bool> = function
+        .locals
+        .iter()
+        .enumerate()
+        // The caller gets the result. Most other types could hold something, once their type
+        // parameters are known.
+        .map(|(id, local)| {
+            let plain = matches!(local.ty, Ty::Prim(prim) if prim != Prim::String);
+            local.kind == LocalKind::Owned && id != result && !plain && !local.ty.is_unit()
+        })
+        .collect();
+    let live_at_start = liveness(function, &tracked);
+
+    let count = function.blocks.len();
+    for index in 0..count {
+        // Where control goes, something may have to be released on the way.
+        let block = &function.blocks[index];
+        let mut at_end = end_uses(&block.end, &tracked);
+        let mut end = std::mem::take(&mut function.blocks[index].end);
+        let targets: Vec<BlockId> = end.targets_mut().into_iter().map(|target| *target).collect();
+        for target in &targets {
+            at_end.extend(&live_at_start[*target]);
+        }
+        let mut detours: HashMap<BlockId, BlockId> = HashMap::new();
+        for target in end.targets_mut() {
+            let dead: Vec<LocalId> = at_end.difference(&live_at_start[*target]).copied().collect();
+            if dead.is_empty() {
+                continue;
+            }
+            let blocks = &mut function.blocks;
+            let old = *target;
+            *target = *detours.entry(old).or_insert_with(|| {
+                let statements = dead.into_iter().map(|id| Statement::Release(Place::local(id)));
+                blocks.push(Block { statements: statements.collect(), end: End::Goto(old) });
+                blocks.len() - 1
+            });
+        }
+        function.blocks[index].end = end;
+
+        let statements = std::mem::take(&mut function.blocks[index].statements);
+        let mut live = at_end;
+        let mut reversed = Vec::new();
+        for mut statement in statements.into_iter().rev() {
+            let uses = uses(&statement, &tracked);
+            let defined = defined(&statement).filter(|id| tracked[*id]);
+            debug_assert!(defined.map_or(true, |id| !uses.contains_key(&id)), "{:?}", statement);
+            let mut dead: Vec<LocalId> = Vec::new();
+            if let Some(id) = defined {
+                if !live.remove(&id) {
+                    dead.push(id);
+                }
+            }
+            for (id, times) in &uses {
+                if live.insert(*id) && !(*times == 1 && try_move(&mut statement, *id)) {
+                    dead.push(*id);
+                }
+            }
+            reversed.extend(dead.into_iter().map(|id| Statement::Release(Place::local(id))));
+            reversed.push(statement);
+        }
+        if index == 0 {
+            // Parameters that nothing reads.
+            let unused = (0..function.params).filter(|id| tracked[*id] && !live.contains(id));
+            reversed.extend(unused.map(|id| Statement::Release(Place::local(id))));
+        }
+        reversed.reverse();
+        function.blocks[index].statements = reversed;
+    }
+}
+
+/// The variables that are live at the start of each block.
+fn liveness(function: &Function, tracked: &[bool]) -> Vec<Live> {
+    let mut before: Vec<Vec<BlockId>> = vec![Vec::new(); function.blocks.len()];
+    for (index, block) in function.blocks.iter().enumerate() {
+        for target in block.end.targets() {
+            before[target].push(index);
+        }
+    }
+    let mut live: Vec<Live> = vec![Live::new(); function.blocks.len()];
+    let mut work: Vec<BlockId> = (0..function.blocks.len()).collect();
+    while let Some(index) = work.pop() {
+        let block = &function.blocks[index];
+        let mut now = end_uses(&block.end, tracked);
+        for target in block.end.targets() {
+            now.extend(&live[target]);
+        }
+        for statement in block.statements.iter().rev() {
+            if let Some(id) = defined(statement) {
+                now.remove(&id);
+            }
+            now.extend(uses(statement, tracked).keys());
+        }
+        if now != live[index] {
+            live[index] = now;
+            work.extend(&before[index]);
+        }
+    }
+    live
+}
+
+/// The variable that gets a new value as a whole.
+fn defined(statement: &Statement) -> Option<LocalId> {
+    match statement {
+        Statement::Assign { target, .. } if target.path.is_empty() => Some(target.local),
+        _ => None,
+    }
+}
+
+/// How often each variable is used.
+fn uses(statement: &Statement, tracked: &[bool]) -> BTreeMap<LocalId, usize> {
+    let mut found = BTreeMap::new();
+    let mut add = |place: &Place| {
+        if tracked[place.local] {
+            *found.entry(place.local).or_insert(0) += 1;
+        }
+    };
+    match statement {
+        Statement::Release(place) => add(place),
+        Statement::Assign { target, value, .. } => {
+            if !target.path.is_empty() {
+                add(target);
+            }
+            let (operands, changed) = value.parts();
+            for operand in operands {
+                if let Operand::Place(place, _) = operand {
+                    add(place);
+                }
+            }
+            changed.into_iter().for_each(add);
+        }
+    }
+    found
+}
+
+fn end_uses(end: &End, tracked: &[bool]) -> Live {
+    let place = match end {
+        End::Branch(Operand::Place(place, _), ..) | End::IsVariant(place, ..) => place,
+        _ => return Live::new(),
+    };
+    Some(place.local).filter(|id| tracked[*id]).into_iter().collect()
+}
+
+/// Turn a copy of a whole variable into a move.
+fn try_move(statement: &mut Statement, id: LocalId) -> bool {
+    let Statement::Assign { value, .. } = statement else { return false };
+    for operand in value.operands_mut() {
+        if let Operand::Place(place, mode @ Mode::Copy) = operand {
+            if place.local == id && place.path.is_empty() {
+                *mode = Mode::Move;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copy(id: LocalId) -> Operand {
+        Operand::Place(Place::local(id), Mode::Copy)
+    }
+
+    fn assign(target: LocalId, value: Value) -> Statement {
+        Statement::Assign { target: Place::local(target), value, span: 0..0 }
+    }
+
+    /// Locals are strings, `r` is the last, and the first `params` are owned parameters.
+    fn run(locals: usize, params: usize, blocks: Vec<(Vec<Statement>, End)>) -> Vec<String> {
+        let string = LocalDef { ty: Ty::Prim(Prim::String), kind: LocalKind::Owned };
+        let blocks = blocks.into_iter().map(|(statements, end)| Block { statements, end }).collect();
+        let mut function = Function { locals: vec![string; locals], params, blocks, builtin: false };
+        release(&mut function);
+        let show = |statement: &Statement| match statement {
+            Statement::Release(place) => format!("release {}", place.local),
+            Statement::Assign { target, value, .. } => {
+                let operands: Vec<_> = value
+                    .parts()
+                    .0
+                    .into_iter()
+                    .map(|operand| match operand {
+                        Operand::Place(place, mode) => format!("{:?} {}", mode, place.local),
+                        Operand::Constant(..) => "constant".to_string(),
+                    })
+                    .collect();
+                format!("{} = {}", target.local, operands.join(", "))
+            }
+        };
+        let block = |block: &Block| {
+            let statements: Vec<_> = block.statements.iter().map(show).collect();
+            statements.join("; ")
+        };
+        function.blocks.iter().map(block).collect()
+    }
+
+    #[test]
+    fn the_last_use_moves() {
+        let statements = vec![assign(1, Value::Use(copy(0))), assign(2, Value::Tuple(vec![copy(0), copy(1)]))];
+        assert_eq!(run(3, 1, vec![(statements, End::Return)]), ["1 = Copy 0; 2 = Move 0, Move 1"]);
+        // The same variable twice needs two owners.
+        let statements = vec![assign(1, Value::Tuple(vec![copy(0), copy(0)]))];
+        assert_eq!(run(2, 1, vec![(statements, End::Return)]), ["1 = Copy 0, Copy 0; release 0"]);
+    }
+
+    #[test]
+    fn unused_values_are_released() {
+        let constant = Value::Use(Operand::Constant(Constant::Str(String::new()), Ty::Prim(Prim::String)));
+        let blocks = vec![(vec![assign(1, constant)], End::Return)];
+        assert_eq!(run(3, 1, blocks), ["release 0; 1 = constant; release 1"]);
+    }
+
+    #[test]
+    fn a_branch_releases_what_the_other_one_uses() {
+        let condition = Operand::Constant(Constant::Bool(true), Ty::Prim(Prim::Bool));
+        let blocks = vec![
+            (vec![], End::Branch(condition, 1, 2)),
+            (vec![assign(1, Value::Use(copy(0)))], End::Goto(2)),
+            (vec![], End::Return),
+        ];
+        assert_eq!(run(2, 1, blocks), ["", "1 = Move 0", "", "release 0"]);
+    }
+
+    #[test]
+    fn loops_keep_what_the_next_round_needs() {
+        let condition = Operand::Constant(Constant::Bool(true), Ty::Prim(Prim::Bool));
+        let blocks = vec![
+            (vec![], End::Goto(1)),
+            (vec![], End::Branch(condition, 2, 3)),
+            (vec![assign(1, Value::Use(copy(0)))], End::Goto(1)),
+            (vec![], End::Return),
+        ];
+        assert_eq!(run(3, 1, blocks), ["", "", "1 = Copy 0; release 1", "", "release 0"]);
+    }
+}

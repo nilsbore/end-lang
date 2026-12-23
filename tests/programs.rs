@@ -175,6 +175,37 @@ fn running_programs() {
     run("tests/run", check_run);
 }
 
+/// Everything that is allocated must be released, and nothing used after that.
+#[test]
+fn memory_is_released() {
+    if Command::new("valgrind").arg("--version").output().is_err() {
+        println!("skipped, because valgrind is not installed");
+        return;
+    }
+    run("tests/run", |path| {
+        // A program that is stopped by an error releases nothing.
+        if directives(path, "exit") == ["101"] {
+            return Ok(());
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("program");
+        let built = compile(path, &["build", "--opt=0", "-o", executable.to_str().unwrap()]);
+        if built.code != Some(0) {
+            return Err(built.stderr);
+        }
+        let output = Command::new("valgrind")
+            .args(["-q", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible"])
+            .arg("--error-exitcode=99")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        match output.status.code() {
+            Some(99) | None => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+            Some(_) => Ok(()),
+        }
+    });
+}
+
 #[test]
 fn programs_that_cannot_be_compiled() {
     run("tests/build_fail", check_build_fail);

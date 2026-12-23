@@ -1,7 +1,7 @@
 //! Programs from the tests of the previous type checker.
 //!
 //! That checker accepted some of them only because it missed mistakes. Those are now expected
-//! to fail, or were corrected.
+//! to fail, or were corrected. Generic code now also says where it moves values.
 
 use super::tests::{accepts, rejects};
 
@@ -136,8 +136,8 @@ close Add^Number
 def increment(x: T) -> T for T: Add = x.add(x)
 
 def quadruple(x: T) -> T for T: Add =
-    let doubled = increment(x)
-    increment(doubled)
+    let doubled = increment(x.give)
+    increment(doubled.give)
 
 def test() -> Number =
     let n = Number(value = 5)
@@ -302,7 +302,7 @@ def addTwice(x: T, y: T) -> T for T: Add =
 
 def multiplyAndAdd(x: T, y: T) -> T for T: Add^Multiply =
     let prod = x.multiply(y)
-    addTwice(prod, x)
+    addTwice(prod.give, x.give)
 
 def test() -> Number =
     let n1 = Number(value = 5)

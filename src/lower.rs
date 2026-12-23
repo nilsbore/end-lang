@@ -1,44 +1,64 @@
 //! Turns a typed tree into a control-flow graph.
 
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
-use crate::checker::permissions::is_mut;
+use crate::checker::permissions::{member_passing, passing, Passing};
 use crate::checker::typed::{self, Expr, ExprKind, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
 use crate::ir::*;
+use crate::release::release;
+use std::collections::HashMap;
 
-/// `params` are empty for a constant, which is like a function without parameters.
-pub fn lower(params: &[ParamDef], result: &Ty, body: &typed::Body) -> Function {
+/// `func` is `None` for a constant, which is like a function without parameters.
+pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body) -> Function {
     let mut locals: Vec<LocalDef> = body
         .locals
         .iter()
-        .map(|local| LocalDef { ty: local.ty.clone(), by_pointer: false })
+        .map(|local| LocalDef { ty: local.ty.clone(), kind: LocalKind::Owned })
         .collect();
-    for (local, param) in locals.iter_mut().zip(params) {
-        local.by_pointer = is_mut(param);
+    if let Some(func) = func {
+        for (local, param) in locals.iter_mut().zip(&func.params) {
+            local.kind = match passing(func, param) {
+                Passing::Own => LocalKind::Owned,
+                Passing::Borrow => LocalKind::Borrowed,
+                Passing::Mut => LocalKind::Pointer,
+            };
+        }
     }
     // The result comes last, which is known when all temporaries are. Until then it is this.
     const RESULT: LocalId = usize::MAX;
-    let mut lowering =
-        Lowering { locals, blocks: vec![Block::default()], current: 0, result: RESULT };
+    let mut lowering = Lowering {
+        env,
+        locals,
+        renamed: HashMap::new(),
+        blocks: vec![Block::default()],
+        current: 0,
+        result: RESULT,
+    };
     let builtin = matches!(body.value.kind, ExprKind::Builtin);
     if !builtin {
+        lowering.own_changed_params(&body.value);
         lowering.store(&body.value, Place::local(RESULT));
         lowering.end(End::Return);
     }
     let Lowering { mut locals, blocks, .. } = lowering;
     let result_id = locals.len();
-    locals.push(LocalDef { ty: result.clone(), by_pointer: false });
+    locals.push(LocalDef { ty: result.clone(), kind: LocalKind::Owned });
     let mut blocks = if builtin { Vec::new() } else { reachable(blocks) };
     for block in &mut blocks {
         for statement in &mut block.statements {
             // Nothing reads the result, so it only appears as a target.
-            if statement.target.local == RESULT {
-                statement.target.local = result_id;
+            if let Statement::Assign { target, .. } = statement {
+                if target.local == RESULT {
+                    target.local = result_id;
+                }
             }
         }
     }
-    Function { locals, params: params.len(), blocks, builtin }
+    let params = func.map_or(0, |func| func.params.len());
+    let mut function = Function { locals, params, blocks, builtin };
+    release(&mut function);
+    function
 }
 
 /// Drop the blocks that follow a `return`, and renumber the others.
@@ -65,14 +85,49 @@ fn reachable(mut blocks: Vec<Block>) -> Vec<Block> {
     kept
 }
 
-struct Lowering {
+struct Lowering<'a> {
+    env: &'a Env,
     locals: Vec<LocalDef>,
+    /// Borrowed parameters that are assigned to, and the variables that replace them.
+    renamed: HashMap<LocalId, LocalId>,
     blocks: Vec<Block>,
     current: BlockId,
     result: LocalId,
 }
 
-impl Lowering {
+/// Whether evaluating an expression can change a variable.
+fn changes(expr: &Expr, id: LocalId) -> bool {
+    if let ExprKind::Access(AccessOp::Mut, place) = &expr.kind {
+        let mut root = &**place;
+        while let ExprKind::Field(object, _) = &root.kind {
+            root = object;
+        }
+        return matches!(root.kind, ExprKind::Local(other) if other == id);
+    }
+    let mut found = false;
+    expr.children(&mut |child| found |= changes(child, id));
+    found
+}
+
+/// Without conversions that whoever uses the value does as well.
+fn unconverted(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Coerce(inner) | ExprKind::Access(AccessOp::Give | AccessOp::Share, inner) => {
+            unconverted(inner)
+        }
+        _ => expr,
+    }
+}
+
+fn root(expr: &Expr) -> Option<LocalId> {
+    match &expr.kind {
+        ExprKind::Local(id) => Some(*id),
+        ExprKind::Field(object, _) => root(object),
+        _ => None,
+    }
+}
+
+impl<'a> Lowering<'a> {
     fn new_block(&mut self) -> BlockId {
         self.blocks.push(Block::default());
         self.blocks.len() - 1
@@ -91,29 +146,67 @@ impl Lowering {
     }
 
     fn temporary(&mut self, ty: &Ty) -> Place {
-        self.locals.push(LocalDef { ty: ty.clone(), by_pointer: false });
+        self.locals.push(LocalDef { ty: ty.clone(), kind: LocalKind::Owned });
         Place::local(self.locals.len() - 1)
     }
 
     fn assign(&mut self, target: Place, value: Value, span: &Span) {
-        let statement = Statement { target, value, span: span.clone() };
+        let statement = Statement::Assign { target, value, span: span.clone() };
         self.blocks[self.current].statements.push(statement);
     }
 
-    /// The value of an expression, as it is now. Later changes to variables do not affect it.
-    fn operand(&mut self, expr: &Expr) -> Operand {
+    /// A parameter that is assigned to needs a value of its own.
+    fn own_changed_params(&mut self, expr: &Expr) {
+        if let ExprKind::Assign(target, _) = &expr.kind {
+            if let ExprKind::Local(id) = target.kind {
+                if self.locals[id].kind == LocalKind::Borrowed && !self.renamed.contains_key(&id) {
+                    let own = self.temporary(&self.locals[id].ty.clone());
+                    self.renamed.insert(id, own.local);
+                    let param = Operand::Place(Place::local(id), Mode::Copy);
+                    self.assign(own, Value::Use(param), &expr.span);
+                }
+            }
+        }
+        expr.children(&mut |child| self.own_changed_params(child));
+    }
+
+    /// The value of an expression. A variable is read where the operand is used, so `later` are
+    /// the expressions that are evaluated in between, or could change it during the call.
+    fn operand(&mut self, expr: &Expr, mode: Mode, later: &[&Expr]) -> Operand {
         if let Some(constant) = constant(expr) {
             return constant;
+        }
+        let source = unconverted(expr);
+        if let Some(id) = root(source) {
+            if !later.iter().any(|other| changes(other, id)) {
+                return Operand::Place(self.place(source), mode);
+            }
         }
         // An expression that never finishes still needs something to stand for its value.
         let ty = if expr.ty == Ty::Never { Ty::unit() } else { expr.ty.clone() };
         let target = self.temporary(&ty);
         self.store(expr, target.clone());
-        Operand::Place(target)
+        Operand::Place(target, mode)
     }
 
-    fn operands(&mut self, exprs: &[Expr]) -> Vec<Operand> {
-        exprs.iter().map(|expr| self.operand(expr)).collect()
+    /// Operands of built-in operators, which need their exact type.
+    fn exact(&mut self, expr: &Expr, later: &[&Expr]) -> Operand {
+        if unconverted(expr).ty == expr.ty {
+            return self.operand(expr, Mode::Borrow, later);
+        }
+        let target = self.temporary(&expr.ty);
+        self.store(expr, target.clone());
+        Operand::Place(target, Mode::Borrow)
+    }
+
+    /// The parts of a new value.
+    fn parts<'e>(&mut self, exprs: impl Iterator<Item = &'e Expr>) -> Vec<Operand> {
+        let exprs: Vec<&Expr> = exprs.collect();
+        exprs
+            .iter()
+            .enumerate()
+            .map(|(index, expr)| self.operand(expr, Mode::Copy, &exprs[index + 1..]))
+            .collect()
     }
 
     /// Evaluate an expression and ignore its value.
@@ -121,7 +214,7 @@ impl Lowering {
         match &expr.kind {
             ExprKind::Literal(_) | ExprKind::Local(_) => {}
             _ => {
-                self.operand(expr);
+                self.operand(expr, Mode::Borrow, &[]);
             }
         }
     }
@@ -138,7 +231,7 @@ impl Lowering {
     /// The place that an expression names. Values without a place get a temporary one.
     fn place(&mut self, expr: &Expr) -> Place {
         match &expr.kind {
-            ExprKind::Local(id) => Place::local(*id),
+            ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
             ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
             ExprKind::Access(_, inner) => self.place(inner),
             _ => {
@@ -160,7 +253,7 @@ impl Lowering {
             ExprKind::Builtin | ExprKind::Error => unreachable!("{:?}", expr),
             ExprKind::Local(_) | ExprKind::Field(..) => {
                 let place = self.place(expr);
-                self.assign(target, Value::Use(Operand::Place(place)), span);
+                self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
             }
             ExprKind::Access(_, inner) => self.store(inner, target),
             ExprKind::Const(id) => self.assign(target, Value::Const(*id), span),
@@ -168,33 +261,24 @@ impl Lowering {
                 self.assign(target, Value::Func(*id, args.clone()), span)
             }
             ExprKind::Tuple(items) => {
-                let items = self.operands(items);
+                let items = self.parts(items.iter());
                 self.assign(target, Value::Tuple(items), span);
             }
             ExprKind::Record(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, value)| (name.clone(), self.operand(value)))
-                    .collect();
+                let values = self.parts(fields.iter().map(|(_, value)| value));
+                let fields = fields.iter().map(|(name, _)| name.clone()).zip(values).collect();
                 self.assign(target, Value::Record(fields), span);
             }
             ExprKind::Variant(index, values) => {
-                let values = self.operands(values);
+                let values = self.parts(values.iter());
                 self.assign(target, Value::Variant(*index, values), span);
             }
-            ExprKind::Name(inner) => {
-                let value = self.operand(inner);
-                self.assign(target, Value::Use(value), span);
-            }
-            ExprKind::Coerce(inner) => {
-                let value = match inner.kind {
-                    ExprKind::Local(_) | ExprKind::Field(..) => Operand::Place(self.place(inner)),
-                    _ => self.operand(inner),
-                };
+            ExprKind::Name(inner) | ExprKind::Coerce(inner) => {
+                let value = self.operand(inner, Mode::Copy, &[]);
                 self.assign(target, Value::Use(value), span);
             }
             ExprKind::Unary(op, inner) => {
-                let inner = self.operand(inner);
+                let inner = self.exact(inner, &[]);
                 let value = match op {
                     UnaryOp::Neg => Value::Negate(inner),
                     UnaryOp::Not => Value::Not(inner),
@@ -206,7 +290,7 @@ impl Lowering {
                 let both = self.temporary(&expr.ty);
                 self.store(left, both.clone());
                 let (more, done) = (self.new_block(), self.new_block());
-                let left = Operand::Place(both.clone());
+                let left = Operand::Place(both.clone(), Mode::Borrow);
                 let end = match op {
                     BinaryOp::And => End::Branch(left, more, done),
                     _ => End::Branch(left, done, more),
@@ -214,29 +298,41 @@ impl Lowering {
                 self.end_then(end, more);
                 self.store(right, both.clone());
                 self.end_then(End::Goto(done), done);
-                self.assign(target, Value::Use(Operand::Place(both)), span);
+                self.assign(target, Value::Use(Operand::Place(both, Mode::Copy)), span);
             }
             ExprKind::Binary(left, op, right) => {
-                let left = self.operand(left);
-                let right = self.operand(right);
+                let left = self.exact(left, &[&**right]);
+                let right = self.exact(right, &[]);
                 self.assign(target, Value::Binary(left, *op, right), span);
             }
             ExprKind::Call(callee, args) => {
-                let callee = match callee {
-                    typed::Callee::Func(id, args) => Callee::Func(*id, args.clone()),
-                    typed::Callee::TraitMember { trait_, member, ty } => {
-                        Callee::Member { trait_: *trait_, member: *member, ty: ty.clone() }
+                let env = self.env;
+                let all: Vec<&Expr> = args.iter().map(|(_, arg)| arg).collect();
+                let (callee, passed): (Callee, Vec<Passing>) = match callee {
+                    typed::Callee::Func(id, type_args) => {
+                        let func = env.func(*id);
+                        let passed = func.params.iter().map(|param| passing(func, param)).collect();
+                        (Callee::Func(*id, type_args.clone()), passed)
                     }
-                    typed::Callee::Value(function) => Callee::Value(self.operand(function)),
+                    typed::Callee::TraitMember { trait_, member, ty } => {
+                        let params = &env.trait_(*trait_).members[*member].params;
+                        let callee = Callee::Member { trait_: *trait_, member: *member, ty: ty.clone() };
+                        (callee, params.iter().map(member_passing).collect())
+                    }
+                    typed::Callee::Value(function) => {
+                        let function = self.operand(function, Mode::Borrow, &all);
+                        (Callee::Value(function), vec![Passing::Borrow; args.len()])
+                    }
                 };
                 // Evaluated in the order they are written, passed in the order of the parameters.
                 let mut args: Vec<_> = args
                     .iter()
-                    .map(|(index, arg)| match &arg.kind {
-                        ExprKind::Access(AccessOp::Mut, place) => {
+                    .map(|(index, arg)| match (&arg.kind, passed[*index]) {
+                        (ExprKind::Access(AccessOp::Mut, place), _) => {
                             (*index, Argument::Mut(self.place(place)))
                         }
-                        _ => (*index, Argument::Value(self.operand(arg))),
+                        (_, Passing::Own) => (*index, Argument::Value(self.operand(arg, Mode::Copy, &all))),
+                        _ => (*index, Argument::Value(self.operand(arg, Mode::Borrow, &all))),
                     })
                     .collect();
                 args.sort_by_key(|(index, _)| *index);
@@ -258,9 +354,15 @@ impl Lowering {
                 self.store(value, Place::local(*id));
             }
             ExprKind::Assign(variable, value) => {
-                let value = self.operand(value);
+                // Finish the new value before the old one is released, which it may be made from.
+                let new = self.temporary(&variable.ty);
+                self.store(value, new.clone());
                 let variable = self.place(variable);
-                self.assign(variable, Value::Use(value), span);
+                let is_whole = variable.path.is_empty();
+                if !is_whole || self.locals[variable.local].kind == LocalKind::Pointer {
+                    self.blocks[self.current].statements.push(Statement::Release(variable.clone()));
+                }
+                self.assign(variable, Value::Use(Operand::Place(new, Mode::Copy)), span);
             }
             ExprKind::Return(value) => {
                 if let Some(value) = value {
@@ -269,7 +371,7 @@ impl Lowering {
                 self.end(End::Return);
             }
             ExprKind::If(condition, then, otherwise) => {
-                let condition = self.operand(condition);
+                let condition = self.operand(condition, Mode::Borrow, &[]);
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.end_then(End::Branch(condition, yes, no), yes);
                 self.branch(then, &expr.ty, &target);
@@ -282,22 +384,15 @@ impl Lowering {
             ExprKind::While(condition, body) => {
                 let (start, again, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.end_then(End::Goto(start), start);
-                let condition = self.operand(condition);
+                let condition = self.operand(condition, Mode::Borrow, &[]);
                 self.end_then(End::Branch(condition, again, done), again);
                 self.effect(body);
                 self.end_then(End::Goto(start), done);
             }
             ExprKind::For(id, values, body) => self.for_(*id, values, body, span),
             ExprKind::Match(value, arms) => {
-                let value = match value.kind {
-                    // The arms may change a variable that is being matched, so use a copy.
-                    ExprKind::Local(_) | ExprKind::Field(..) => {
-                        let copy = self.temporary(&value.ty);
-                        self.store(value, copy.clone());
-                        copy
-                    }
-                    _ => self.place(value),
-                };
+                // The variables of a pattern are set before its arm can change the value.
+                let value = self.place(unconverted(value));
                 let done = self.new_block();
                 for (pattern, body) in arms {
                     let next = self.new_block();
@@ -327,7 +422,7 @@ impl Lowering {
         match pattern {
             Pattern::Any => {}
             Pattern::Bind(id) => {
-                let value = Value::Use(Operand::Place(value.clone()));
+                let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
             Pattern::Variant { index, values, .. } => {
@@ -340,11 +435,8 @@ impl Lowering {
 
     fn for_(&mut self, id: LocalId, values: &Expr, body: &Expr, span: &Span) {
         let i32_ = Ty::Prim(Prim::Int(32, true));
-        let range = Operand::Place(self.place(values));
-        let field = |name: &str| match &range {
-            Operand::Place(place) => Operand::Place(place.clone().then(Step::Field(name.into()))),
-            Operand::Constant(..) => unreachable!("a range is not a constant"),
-        };
+        let range = self.place(values);
+        let field = |name: &str| Operand::Place(range.clone().then(Step::Field(name.into())), Mode::Copy);
         // The body can change its variable without affecting the loop.
         let (next, end) = (self.temporary(&i32_), self.temporary(&i32_));
         self.assign(next.clone(), Value::Use(field("start")), span);
@@ -353,15 +445,14 @@ impl Lowering {
 
         let (start, again, done) = (self.new_block(), self.new_block(), self.new_block());
         self.end_then(End::Goto(start), start);
-        let next = Operand::Place(next);
-        let compare = Value::Binary(next.clone(), BinaryOp::Less, Operand::Place(end));
+        let read = |place: &Place| Operand::Place(place.clone(), Mode::Borrow);
+        let compare = Value::Binary(read(&next), BinaryOp::Less, read(&end));
         self.assign(more.clone(), compare, span);
-        self.end_then(End::Branch(Operand::Place(more), again, done), again);
-        self.assign(Place::local(id), Value::Use(next.clone()), span);
+        self.end_then(End::Branch(read(&more), again, done), again);
+        self.assign(Place::local(id), Value::Use(read(&next)), span);
         // Cannot overflow, because `next` is less than `end`.
         let one = Operand::Constant(Constant::Int(1), i32_);
-        let Operand::Place(target) = next.clone() else { unreachable!() };
-        self.assign(target, Value::Binary(next, BinaryOp::Add, one), span);
+        self.assign(next.clone(), Value::Binary(read(&next), BinaryOp::Add, one), span);
         self.effect(body);
         self.end_then(End::Goto(start), done);
     }

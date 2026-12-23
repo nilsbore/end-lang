@@ -11,6 +11,7 @@ use crate::checker::typed::Checked;
 use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::Diagnostic;
+use crate::graph::cycles;
 use crate::ir::Function;
 use crate::lower::lower;
 use crate::parallel;
@@ -78,8 +79,8 @@ pub fn generate(
         let funcs = interface.funcs.iter().zip(&bodies.funcs);
         let consts = interface.consts.iter().zip(&bodies.consts);
         ModuleGraphs {
-            funcs: funcs.map(|(def, body)| lower(&def.params, &def.result, body)).collect(),
-            consts: consts.map(|(def, body)| lower(&[], &def.ty, body)).collect(),
+            funcs: funcs.map(|(def, body)| lower(env, Some(def), &def.result, body)).collect(),
+            consts: consts.map(|(def, body)| lower(env, None, &def.ty, body)).collect(),
         }
     });
     if trace {
@@ -129,9 +130,9 @@ fn main_function(env: &Env) -> Result<FuncId, Diagnostic> {
 
 /// Constants whose value needs the constant itself, directly or through functions.
 fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
-    let mut calls: HashMap<&str, &Vec<String>> = HashMap::new();
+    let mut calls: HashMap<&str, Vec<&str>> = HashMap::new();
     for (caller, callees) in generated.iter().flat_map(|generated| &generated.calls) {
-        calls.insert(caller, callees);
+        calls.insert(caller, callees.iter().map(String::as_str).collect());
     }
     let groups = cycles(&calls);
     let mut errors = Vec::new();
@@ -145,79 +146,9 @@ fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     errors
 }
 
-/// The nodes that can reach themselves, by Tarjan's algorithm without recursion.
-fn cycles<'a>(edges: &HashMap<&'a str, &'a Vec<String>>) -> std::collections::HashSet<&'a str> {
-    #[derive(Clone, Copy)]
-    struct Node {
-        index: usize,
-        low: usize,
-        on_stack: bool,
-    }
-    let mut nodes: HashMap<&str, Node> = HashMap::new();
-    let mut stack: Vec<&str> = Vec::new();
-    let mut found = std::collections::HashSet::new();
-    for root in edges.keys() {
-        if nodes.contains_key(root) {
-            continue;
-        }
-        // Each entry is a node, and how many of its edges were followed.
-        let mut work: Vec<(&str, usize)> = vec![(root, 0)];
-        while let Some((name, next)) = work.pop() {
-            if next == 0 {
-                let index = nodes.len();
-                nodes.insert(name, Node { index, low: index, on_stack: true });
-                stack.push(name);
-            }
-            let callees = edges.get(name).map_or(&[][..], |callees| callees);
-            if let Some(callee) = callees.get(next) {
-                work.push((name, next + 1));
-                match nodes.get(callee.as_str()).copied() {
-                    None => work.push((callee, 0)),
-                    Some(other) if other.on_stack => {
-                        let node = nodes.get_mut(name).expect("visited");
-                        node.low = node.low.min(other.index);
-                    }
-                    Some(_) => {}
-                }
-                continue;
-            }
-            let node = nodes[name];
-            if let Some((parent, _)) = work.last() {
-                let parent = nodes.get_mut(parent).expect("visited");
-                parent.low = parent.low.min(node.low);
-            }
-            if node.low == node.index {
-                let start = stack.iter().rposition(|other| *other == name).expect("on the stack");
-                let group = stack.split_off(start);
-                let calls_itself = callees.iter().any(|callee| callee == name);
-                for member in &group {
-                    nodes.get_mut(member).expect("visited").on_stack = false;
-                    if group.len() > 1 || calls_itself {
-                        found.insert(*member);
-                    }
-                }
-            }
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_cycles() {
-        let graph = [("a", "b c"), ("b", "d"), ("c", "e"), ("d", "b"), ("e", ""), ("f", "f"), ("g", "a x")];
-        let graph: Vec<(&str, Vec<String>)> = graph
-            .iter()
-            .map(|(from, to)| (*from, to.split_whitespace().map(str::to_string).collect()))
-            .collect();
-        let edges = graph.iter().map(|(from, to)| (*from, to)).collect();
-        let mut found: Vec<_> = cycles(&edges).into_iter().collect();
-        found.sort();
-        assert_eq!(found, ["b", "d", "f"]);
-    }
 
     #[test]
     fn positions_count_characters() {

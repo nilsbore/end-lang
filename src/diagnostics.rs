@@ -13,6 +13,8 @@ pub type Spanned<T> = (T, Span);
 pub struct Diagnostic {
     pub message: String,
     pub span: Span,
+    /// Another place that explains the error.
+    pub note: Option<Spanned<String>>,
 }
 
 impl Diagnostic {
@@ -20,7 +22,13 @@ impl Diagnostic {
         Diagnostic {
             message: message.into(),
             span,
+            note: None,
         }
+    }
+
+    pub fn with_note(mut self, message: impl Into<String>, span: Span) -> Self {
+        self.note = Some((message.into(), span));
+        self
     }
 }
 
@@ -45,12 +53,18 @@ pub fn report(diagnostic: &Diagnostic, path: &str, source: &str, format: ErrorFo
             if color {
                 label = label.with_color(Color::Red);
             }
-            let result = Report::build(ReportKind::Error, path, diagnostic.span.start)
+            let mut report = Report::build(ReportKind::Error, path, diagnostic.span.start)
                 .with_config(Config::default().with_color(color))
                 .with_message(&diagnostic.message)
-                .with_label(label)
-                .finish()
-                .eprint((path, Source::from(source)));
+                .with_label(label);
+            if let Some((message, span)) = &diagnostic.note {
+                let mut label = Label::new((path, span.clone())).with_message(message);
+                if color {
+                    label = label.with_color(Color::Yellow);
+                }
+                report = report.with_label(label);
+            }
+            let result = report.finish().eprint((path, Source::from(source)));
             if result.is_err() {
                 eprintln!("{}: error: {}", path, diagnostic.message);
             }

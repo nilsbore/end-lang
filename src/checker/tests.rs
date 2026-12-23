@@ -290,8 +290,8 @@ fn type_arguments_are_inferred() {
     accepts_with_common(
         "
 def same(x: T) -> T for T: type = x
-def pair(x: T, y: U) -> (T, U) for T: type, U: type = [x, y]
-def or(x: Option[T], y: T) -> T for T: type = match x:
+def pair(x: T, y: U) -> (T, U) for T: type, U: type = [x.give, y.give]
+def or(x: given Option[T], y: T) -> T for T: type = match x:
     | None => y
     | Some(z) => z
 def a() -> i64 = same(5)
@@ -333,7 +333,7 @@ fn circular_bounds_and_types_end() {
     accepts_with_common(
         "
 def type A = {x: i32, next: Option[A^{x: i32}]}
-def f(a: A, b: Option[A]) -> Option[A^{x: i32}] = if a.x > 0: a.next
+def f(a: given A, b: given Option[A]) -> Option[A^{x: i32}] = if a.x > 0: a.next
 else: b
 ",
     );
@@ -494,7 +494,7 @@ def zero() -> i32 = 0
 close Zero^i32
 def Person.new(name: String) -> Person = {name = name, age = 0}
 def Option[T].empty() -> Option[T] for T: type = None
-def zero_or(x: Option[T]) -> T for T: Zero = match x:
+def zero_or(x: given Option[T]) -> T for T: Zero = match x:
     | None => T.zero()
     | Some(y) => y
 def f() -> i32 = i32.zero() + zero_or(None) + (zero_or(None) + 1) + Person.new(\"a\").age
@@ -643,7 +643,7 @@ fn a_field_that_could_be_more_specific_stays() {
 fn implementations_agree_on_mut() {
     let trait_ = "def type A = {x: i32}\ndef trait R for T: type = {r: (mut T) -> ()}\n";
     accepts(&format!("{}def R^A.r(a: mut A) -> () = pass", trait_));
-    rejects(&format!("{}def R^A.r(a: A) -> () = pass", trait_), "must have `mut` on the same parameters");
+    rejects(&format!("{}def R^A.r(a: A) -> () = pass", trait_), "must have the same permissions on its parameters");
     rejects(
         &format!(
             "{}def R^A.r(a: mut A) -> () = pass\ndef type B = A^{{y: i32}}\n\
@@ -652,6 +652,149 @@ fn implementations_agree_on_mut() {
         ),
         "`B` does not implement `R`. `A` does",
     );
+}
+
+// Moves
+
+/// `Tree` cannot be copied without saying so, because it contains itself.
+const TREES: &str = "
+def type Option for T: type = | None | Some(T)
+def type Tree = {n: i32, left: Option[Tree], right: Option[Tree]}
+def type Plain = {n: i32, name: String}
+def leaf() -> Tree = {n = 1, left = None, right = None}
+def eat(t: given Tree) -> i32 = t.n
+def see(t: Tree) -> i32 = t.n
+def change(t: mut Tree) -> () =
+    t.n = 1
+def change_two(a: mut Tree, b: mut Tree) -> () = pass
+";
+
+/// A function body, with `a: given Tree`, `b: Tree`, `c: mut Tree` and `x: bool`.
+fn body(lines: &[&str]) -> String {
+    let lines = lines.join("\n    ");
+    format!("{}def f(a: given Tree, b: Tree, c: mut Tree, x: bool) -> i32 =\n    {}\n    1", TREES, lines)
+}
+
+#[test]
+fn values_are_moved_once() {
+    accepts(&body(&["eat(a.give)"]));
+    accepts(&body(&["eat(a.share)", "eat(a.give)"]));
+    accepts(&body(&["see(a)", "let t = a.give", "see(t)", "eat(t.give)"]));
+    accepts(&body(&["eat(a.give)", "a = leaf()", "eat(a.give)"]));
+    accepts(&body(&["eat(leaf())"]));
+    rejects(&body(&["eat(a.give)", "see(a)"]), "`a` is used after it was moved");
+    rejects(&body(&["eat(a.give)", "eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["let t = a.give", "a.n = 2"]), "`a` is used after it was moved");
+    rejects(&body(&["eat(a)"]), "`a` gets a new owner here. Write `a.give` to move it, or `a.share`");
+    rejects(&body(&["let t: Option[Tree] = Some(a)"]), "`a` gets a new owner here");
+    rejects(&body(&["a = b"]), "`b` is only borrowed here, so it cannot be moved. Use `b.share` for another owner, or take `b: given ...`");
+    // Moving something that could be copied is still a move.
+    rejects("def f(s: given String) -> i32 =\n    let t = s.give\n    print(s)\n    1", "`s` is used after it was moved");
+}
+
+#[test]
+fn moves_follow_the_flow_of_control() {
+    accepts(&body(&["if x: eat(a.give)", "else: eat(a.give)"]));
+    accepts(&body(&["if x:", "    eat(a.give)", "    return 1", "eat(a.give)"]));
+    accepts(&body(&["for i in range(0, 3):", "    let t = leaf()", "    eat(t.give)"]));
+    accepts(&body(&["while x:", "    eat(a.give)", "    a = leaf()"]));
+    accepts(&body(&["while x:", "    eat(a.give)", "    return 1"]));
+    rejects(&body(&["if x: eat(a.give)", "see(a)"]), "`a` is used after it was moved");
+    rejects(&body(&["while x:", "    eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["for i in range(0, 3):", "    see(a)", "    eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["let t = x && eat(a.give) == 1", "see(a)"]), "`a` is used after it was moved");
+    let errors = run(&[("", &body(&["while x:", "    eat(a.give)"]))], 1).unwrap_err();
+    assert_eq!(errors.len(), 1, "{:?}", errors);
+}
+
+#[test]
+fn fields_move_on_their_own() {
+    accepts(&body(&["let l = a.left.give", "let r = a.right.give", "see(a.left.share.n.toString() == \"\")"]).replace("see(a.left.share.n.toString() == \"\")", "print(a.n)"));
+    accepts(&body(&["let l = a.left.give", "a.left = None", "eat(a.give)"]));
+    rejects(&body(&["let l = a.left.give", "see(a)"]), "`a` is used after `a.left` was moved");
+    rejects(&body(&["let l = a.left.give", "let m = a.left.give"]), "`a.left` is used after it was moved");
+    rejects(&body(&["eat(a.give)", "print(a.n)"]), "`a.n` is used after `a` was moved");
+    rejects(&body(&["eat(a.give)", "a.left = None"]), "`a` is used after it was moved");
+}
+
+#[test]
+fn only_owners_can_move() {
+    accepts(&body(&["eat(b.share)", "eat(c.share)", "let n = c.n.give"]));
+    rejects(&body(&["eat(b.give)"]), "`b` is only borrowed here");
+    rejects(&body(&["eat(c.give)"]), "`c` belongs to the caller");
+    rejects(&body(&["let l = c.left.give"]), "`c.left` belongs to the caller");
+    rejects(&body(&["let t = a", "eat(t.give)"]), "`t` is only borrowed here");
+    rejects(&body(&["let t = b", "t.n = 1"]), "`t` is only borrowed here, so it cannot be changed");
+    accepts(&body(&["let t: shared Tree = a.give", "eat(t)", "eat(t)"]));
+    rejects(&body(&["let t = a.share", "t.n = 1"]), "`t` is shared, so it cannot be changed");
+    accepts(&body(&["let t: given Tree = a.share", "t.n = 1"]));
+    rejects(&body(&["let t: given Tree = a"]), "`a` gets a new owner here");
+}
+
+#[test]
+fn results_move_by_themselves() {
+    let with = |source: &str| format!("{}{}", TREES, source);
+    accepts(&with("def f(a: given Tree) -> Tree = a"));
+    accepts(&with("def f(a: given Tree, x: bool) -> Tree =\n    if x: return a\n    let b = a.give\n    b"));
+    accepts(&with("def f(a: given Tree) -> Option[Tree] = a.left"));
+    accepts(&with("def f() -> Tree =\n    let b =\n        let c = leaf()\n        c\n    b"));
+    accepts(&with("def f(a: Tree) -> Tree = a.share\ndef g(a: Plain) -> Plain = a"));
+    rejects(&with("def f(a: Tree) -> Tree = a"), "`a` is only borrowed here");
+    rejects(&with("def f(a: Tree) -> Option[Tree] =\n    let b = a.left\n    b"), "`b` is only borrowed here");
+    accepts(&with("def f(a: Tree, b: Tree, x: bool) -> ref[a, b] Tree =\n    if x: a\n    else: b"));
+    rejects(
+        &with("def f(a: Tree) -> ref[a] Tree = a\ndef g(a: Tree) -> Tree = f(a)"),
+        "this is only borrowed, use `.share`",
+    );
+}
+
+#[test]
+fn patterns_move_parts() {
+    let with = |source: &str| format!("{}{}", TREES, source);
+    accepts(&with("def f(o: given Option[Tree]) -> Tree = match o:\n    | None => leaf()\n    | Some(t) => t"));
+    rejects(
+        &with("def f(o: Option[Tree]) -> Tree = match o:\n    | None => leaf()\n    | Some(t) => t"),
+        "`t` is only borrowed here",
+    );
+    accepts(&with("def f() -> i32 =\n    let t = match Some(leaf()):\n        | None => leaf()\n        | Some(t) => t\n    eat(t.give)"));
+    let two = "def type Two = | Two(Tree, Tree)\n";
+    accepts(&with(&format!("{}def f(t: given Two) -> i32 = match t:\n    | Two(a, b) => eat(a.give) + eat(b.give)", two)));
+    rejects(
+        &with(&format!(
+            "{}def f(t: given Two) -> i32 =\n    match t:\n    | Two(a, b) => eat(a.give)\n    match t:\n    | Two(a, b) => see(a)",
+            two
+        )),
+        "`t` is used after it was moved",
+    );
+    rejects(
+        &with(&format!(
+            "{}def g(t: given Two) -> i32 = 1\ndef f(t: given Two) -> i32 = match t:\n    | Two(a, b) => g(t.give) + eat(a.give)",
+            two
+        )),
+        "`t` was already moved",
+    );
+}
+
+#[test]
+fn a_call_changes_each_value_once() {
+    accepts(&body(&["change_two(a.mut, c.mut)"]));
+    rejects(&body(&["change_two(a.mut, a.mut)"]), "`a` is passed as `mut` twice in one call");
+    rejects(
+        &format!("{}def g(a: mut Tree, b: given Tree) -> () = pass\ndef f(a: given Tree) -> () = g(a.mut, a.give)", TREES),
+        "`a` is used after it was moved",
+    );
+}
+
+#[test]
+fn type_parameters_may_not_be_copyable() {
+    rejects("def f(x: T) -> (T, T) for T: type = [x, x]", "`x` gets a new owner here");
+    accepts("def f(x: T) -> (T, T) for T: type = [x.share, x.give]");
+    // `ref` borrows, and so does the receiver of a method.
+    rejects("def f(x: ref T) -> T for T: type = x", "`x` is only borrowed here");
+    accepts(
+        "def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef A.twice(self: T) -> i32 for T: S = self.s() + self.s()",
+    );
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef S^A.s(a: given A) -> i32 = 1", "the same permissions");
 }
 
 // Match
@@ -727,7 +870,7 @@ export def shout(x: T) -> String for T: Show = x.show()
 open Show^Box[T] for T: Show
 def show(x: Box[T]) -> String = x.value.show()
 close Show^Box[T]
-export def Box[T].get(self: Box[T]) -> T for T: type = self.value
+export def Box[T].get(self: given Box[T]) -> T for T: type = self.value
 ",
         ),
         (

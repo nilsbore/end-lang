@@ -58,7 +58,7 @@ open ToString^f64
 def toString(value: f64) -> String = builtin
 close ToString^f64
 
-export def print(value: T) -> () for T: ToString = printLine(value.toString())
+export def print(value: ref T) -> () for T: ToString = printLine(value.toString())
 
 def printLine(line: String) -> () = builtin
 

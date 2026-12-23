@@ -13,7 +13,7 @@ def move(p: Point[i32], by: i32) -> Point[i32] =
     let q = p
     q.x = q.x + by
     q
-def swap(p: Point[T]) -> Point[T] for T: type = {x = p.y, y = p.x}
+def swap(p: given Point[T]) -> Point[T] for T: type = {x = p.y.give, y = p.x.give}
 def order(x: i32) -> i32 =
     print(x)
     x

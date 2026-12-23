@@ -21,8 +21,17 @@ pub struct Function {
 #[derive(Debug, Clone)]
 pub struct LocalDef {
     pub ty: Ty,
+    pub kind: LocalKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LocalKind {
+    /// Releases what it holds after its last use.
+    Owned,
+    /// A parameter that belongs to the caller. It is never changed.
+    Borrowed,
     /// A `mut` parameter: it points at a variable of the caller.
-    pub by_pointer: bool,
+    Pointer,
 }
 
 pub type LocalId = usize;
@@ -75,8 +84,19 @@ pub enum Constant {
 
 #[derive(Debug, Clone)]
 pub enum Operand {
-    Place(Place),
+    Place(Place, Mode),
     Constant(Constant, Ty),
+}
+
+/// What happens to a place when it is read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// The value is only used by this statement.
+    Borrow,
+    /// The value gets another owner.
+    Copy,
+    /// The new owner replaces this variable. Added by `release`, at the last use.
+    Move,
 }
 
 #[derive(Debug)]
@@ -89,6 +109,7 @@ pub enum Callee {
 
 #[derive(Debug)]
 pub enum Argument {
+    /// Borrowed when the function borrows it, else copied or moved.
     Value(Operand),
     /// For a `mut` parameter.
     Mut(Place),
@@ -110,10 +131,10 @@ pub enum Value {
 }
 
 #[derive(Debug)]
-pub struct Statement {
-    pub target: Place,
-    pub value: Value,
-    pub span: Span,
+pub enum Statement {
+    /// Whatever was in the target is overwritten without releasing it.
+    Assign { target: Place, value: Value, span: Span },
+    Release(Place),
 }
 
 /// How control leaves a block.
@@ -130,7 +151,58 @@ pub enum End {
     Unreachable,
 }
 
+impl Value {
+    /// Everything it reads, and the places that a call can change.
+    pub fn parts(&self) -> (Vec<&Operand>, Vec<&Place>) {
+        match self {
+            Value::Use(a) | Value::Negate(a) | Value::Not(a) => (vec![a], Vec::new()),
+            Value::Binary(a, _, b) => (vec![a, b], Vec::new()),
+            Value::Tuple(items) | Value::Variant(_, items) => (items.iter().collect(), Vec::new()),
+            Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
+            Value::Func(..) | Value::Const(_) => (Vec::new(), Vec::new()),
+            Value::Call(callee, args) => {
+                let (mut operands, mut changed) = (Vec::new(), Vec::new());
+                if let Callee::Value(function) = callee {
+                    operands.push(function);
+                }
+                for arg in args {
+                    match arg {
+                        Argument::Value(operand) => operands.push(operand),
+                        Argument::Mut(place) => changed.push(place),
+                    }
+                }
+                (operands, changed)
+            }
+        }
+    }
+
+    /// The operands that can be moved into the value.
+    pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
+        match self {
+            Value::Use(a) => vec![a],
+            Value::Tuple(items) | Value::Variant(_, items) => items.iter_mut().collect(),
+            Value::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
+            Value::Call(_, args) => args
+                .iter_mut()
+                .filter_map(|arg| match arg {
+                    Argument::Value(operand) => Some(operand),
+                    Argument::Mut(_) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl End {
+    pub fn targets(&self) -> Vec<BlockId> {
+        match self {
+            End::Goto(block) => vec![*block],
+            End::Branch(_, a, b) | End::IsVariant(_, _, a, b) => vec![*a, *b],
+            End::Return | End::Unreachable => Vec::new(),
+        }
+    }
+
     pub fn targets_mut(&mut self) -> Vec<&mut BlockId> {
         match self {
             End::Goto(block) => vec![block],
