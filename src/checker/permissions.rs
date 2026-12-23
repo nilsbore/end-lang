@@ -195,8 +195,10 @@ impl Path {
     /// As it would be written, except for indices.
     pub fn show(&self, variable: &str) -> String {
         let mut text = variable.to_string();
-        for field in &self.fields {
+        for (index, field) in self.fields.iter().enumerate() {
             match field.as_str() {
+                // `map[key]` is an element of this private field.
+                "allValues" if self.fields.get(index + 1).map_or(false, |next| next == ELEMENT) => {}
                 ELEMENT => text.push_str("[...]"),
                 field => {
                     text.push('.');

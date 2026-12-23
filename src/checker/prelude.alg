@@ -274,7 +274,7 @@ export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
 # An iterator, for functions that take any of them.
 export def Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
 
-export def type Items for T: type = {vec: Vec[T], at: i32}
+export def type Items for T: type = {private vec: Vec[T], private at: i32}
 
 def Iterate[T]^Items[T].next(self: mut Items[T]) -> Option[T] for T: type =
     if self.at >= self.vec.len(): return None
@@ -521,25 +521,30 @@ def firstSlot(hash: u64, size: i32) -> i32 = builtin
 #
 # `slots` is a table that is never full. A slot has the position of a key, or -1. Each key is in the
 # first slot for its hash, or in one of those that follow without a gap.
-export def type Map for K: type, V: type = {keys: Vec[K], values: Vec[V], hashes: Vec[u64], slots: Vec[i32]}
+export def type Map for K: type, V: type = {
+    private allKeys: Vec[K],
+    private allValues: Vec[V],
+    private hashes: Vec[u64],
+    private slots: Vec[i32],
+}
 
-export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {keys = [], values = [], hashes = [], slots = []}
+export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {allKeys = [], allValues = [], hashes = [], slots = []}
 
 export def toMap(entries: Vec[(K, V)]) -> Map[K, V] for K: Hash, V: type =
     let result: given Map[K, V] = Map[K, V].new()
     for (key, value) in entries: result.mut.set(key.share, value.share)
     result
 
-export def Map[K, V].len(self: Map[K, V]) -> i32 for K: type, V: type = self.keys.len()
+export def Map[K, V].len(self: Map[K, V]) -> i32 for K: type, V: type = self.allKeys.len()
 
-export def Map[K, V].isEmpty(self: Map[K, V]) -> bool for K: type, V: type = self.keys.isEmpty()
+export def Map[K, V].isEmpty(self: Map[K, V]) -> bool for K: type, V: type = self.allKeys.isEmpty()
 
 export def Map[K, V].contains(self: Map[K, V], key: ref K) -> bool for K: Hash, V: type = self.slotOf(key, key.hash()) >= 0
 
 export def Map[K, V].get(self: Map[K, V], key: ref K) -> Option[ref[self] V] for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
     if slot < 0: None
-    else: Some(self.values[self.slots[slot]].ref)
+    else: Some(self.allValues[self.slots[slot]].ref)
 
 # Add a value, or replace the one that has this key.
 export def Map[K, V].set(self: mut Map[K, V], key: K, value: V) -> () for K: Hash, V: type =
@@ -547,7 +552,7 @@ export def Map[K, V].set(self: mut Map[K, V], key: K, value: V) -> () for K: Has
     let slot = self.slotOf(key, hash)
     if slot < 0: self.mut.add(key.give, value.give, hash)
     else:
-        self.values[self.slots[slot]] = value.give
+        self.allValues[self.slots[slot]] = value.give
 
 # The value of a key, which can be changed. If there is none, it is added first:
 # `groups.mut.at(name, []).push(item)`.
@@ -557,7 +562,12 @@ export def Map[K, V].at(self: mut Map[K, V], key: K, initial: V) -> mut[self] V 
     let position = if slot < 0: self.len()
     else: self.slots[slot]
     if slot < 0: self.mut.add(key.give, initial.give, hash)
-    self.values[position].mut
+    self.allValues[position].mut
+
+# In the order of a loop.
+export def Map[K, V].keys(self: Map[K, V]) -> ref[self] Vec[K] for K: type, V: type = self.allKeys
+
+export def Map[K, V].values(self: Map[K, V]) -> ref[self] Vec[V] for K: type, V: type = self.allValues
 
 # Take out the value of a key.
 export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K: Hash, V: type =
@@ -570,16 +580,16 @@ export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K:
         let other = firstSlot(self.hashes[last], self.slots.len())
         while self.slots[other] != last: other = nextSlot(other, self.slots.len())
         self.slots[other] = position
-        self.keys.mut.swap(position, last)
-        self.values.mut.swap(position, last)
+        self.allKeys.mut.swap(position, last)
+        self.allValues.mut.swap(position, last)
         self.hashes.mut.swap(position, last)
     self.hashes.mut.pop()
-    self.keys.mut.pop()
-    self.values.mut.pop()
+    self.allKeys.mut.pop()
+    self.allValues.mut.pop()
 
 export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
-    self.keys = []
-    self.values = []
+    self.allKeys = []
+    self.allValues = []
     self.hashes = []
     self.slots = []
 
@@ -602,7 +612,7 @@ def Map[K, V].slotOf(self: Map[K, V], key: ref K, hash: u64) -> i32 for K: Hash,
     while self.slots[slot] >= 0:
         let position = self.slots[slot]
         if self.hashes[position] == hash:
-            if self.keys[position] == key: return slot
+            if self.allKeys[position] == key: return slot
         slot = nextSlot(slot, self.slots.len())
     -1
 
@@ -615,8 +625,8 @@ def Map[K, V].add(self: mut Map[K, V], key: K, value: V, hash: u64) -> () for K:
         for _ in range(0, max(8, size * 2)): self.slots.mut.push(-1)
         for position in range(0, self.len()): self.mut.place(position, self.hashes[position])
     self.mut.place(self.len(), hash)
-    self.keys.mut.push(key.give)
-    self.values.mut.push(value.give)
+    self.allKeys.mut.push(key.give)
+    self.allValues.mut.push(value.give)
     self.hashes.mut.push(hash)
 
 def Map[K, V].place(self: mut Map[K, V], position: i32, hash: u64) -> () for K: type, V: type =
@@ -654,7 +664,7 @@ def Equal^Map[K, V].equals(a: Map[K, V], b: Map[K, V]) -> bool for K: Hash, V: E
     true
 
 # Every value once. `for item in set` loops like a `Map` does.
-export def type Set for T: type = {map: Map[T, ()]}
+export def type Set for T: type = {private map: Map[T, ()]}
 
 export def Set[T].new() -> Set[T] for T: type = {map = Map[T, ()].new()}
 
@@ -683,7 +693,7 @@ def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
     for item in self: parts.mut.push(item.toString())
     "{" + join(parts, ", ") + "}"
 
-def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() && a.map.keys.all(fn(item) => b.contains(item))
+def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() && a.map.allKeys.all(fn(item) => b.contains(item))
 
 # Threads
 
@@ -781,7 +791,7 @@ export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
 def Iterate[T]^Receiver[T].next(self: mut Receiver[T]) -> Option[T] for T: type = self.get()
 
 # A value that several tasks can change, one after the other. All copies of a mutex mean the same one.
-export def type Mutex for T: type = {value: Receiver[T], back: Sender[T]}
+export def type Mutex for T: type = {private value: Receiver[T], private back: Sender[T]}
 
 export def Mutex[T].new(value: given T) -> Mutex[T] for T: type =
     let (back, taken) = boundedChannel(1)
@@ -873,7 +883,7 @@ def tryRemoveFile(path: String) -> (bool, String) = builtin
 
 # An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. All copies
 # mean the same file, and using it after `close` stops the program.
-export def type File = {path: String, number: i64, cleanup: Cleanup}
+export def type File = {path: String, private number: i64, private cleanup: Cleanup}
 
 # To read it, or why it cannot be opened.
 export def File.open(path: String) -> Result[File, String] = openFile(path, 0)

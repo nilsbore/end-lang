@@ -36,6 +36,8 @@ pub struct Resolver<'a> {
     pub params: Vec<TypeParam>,
     /// Inside the type of a result, the origins of each `ref`.
     origins: Option<Vec<Option<Spanned<Place>>>>,
+    /// Directly in the definition of a type, the private fields so far.
+    private: Option<BTreeSet<String>>,
     pub claims: Claims,
     pub errors: Vec<Diagnostic>,
 }
@@ -59,6 +61,7 @@ impl<'a> Resolver<'a> {
             prelude: &names[PRELUDE],
             params: Vec::new(),
             origins: None,
+            private: None,
             claims: Claims::default(),
             errors: Vec::new(),
         }
@@ -76,7 +79,9 @@ impl<'a> Resolver<'a> {
 
     /// The type of a value. Its claims are recorded.
     pub fn value(&mut self, ty: &Spanned<Type>) -> Ty {
+        let private = self.private.take();
         let (result, traits) = self.value_and_traits(ty);
+        self.private = private;
         for (trait_, span) in traits {
             self.claims.trait_args.push((result.clone(), trait_.clone(), span.clone()));
             self.claims.traits.push((result.clone(), trait_, span));
@@ -243,7 +248,14 @@ impl<'a> Resolver<'a> {
                     parts.failed = true;
                 }
                 for field in fields {
+                    // The types inside of this one are not definitions.
+                    let mut private = self.private.take();
+                    if field.private && private.as_mut().map(|all| all.insert(field.name.clone())).is_none() {
+                        let message = "only the fields in the definition of a type can be private";
+                        self.error(message, &field.name_span);
+                    }
                     let ty = self.value(&field.ty);
+                    self.private = private;
                     if parts.meet.fields.insert(field.name.clone(), ty).is_some() {
                         self.error(format!("field `{}` is repeated", field.name), &field.name_span);
                         parts.failed = true;
@@ -434,9 +446,18 @@ impl<'a> Resolver<'a> {
         std::mem::take(&mut self.claims)
     }
 
+    /// Like `value_and_traits`, where fields can be private.
+    fn definition(&mut self, ty: &Spanned<Type>, private: &mut BTreeSet<String>) -> (Ty, Vec<(TraitRef, Span)>) {
+        self.private = Some(BTreeSet::new());
+        let result = self.value_and_traits(ty);
+        *private = self.private.take().unwrap_or_default();
+        result
+    }
+
     fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
         let generics = self.generics(&def.generics);
         let mut required_traits = Vec::new();
+        let mut private = BTreeSet::new();
         let body = match &def.ty.0 {
             Type::Opaque => TypeBody::Opaque,
             Type::Enum(variants) => {
@@ -453,7 +474,7 @@ impl<'a> Resolver<'a> {
                 };
                 TypeBody::Enum(variants.iter().map(resolve).collect())
             }
-            _ => match self.value_and_traits(&def.ty) {
+            _ => match self.definition(&def.ty, &mut private) {
                 (Ty::Error, _) => TypeBody::Opaque,
                 (ty, traits) => {
                     required_traits = traits.into_iter().map(|(trait_, _)| trait_).collect();
@@ -466,6 +487,7 @@ impl<'a> Resolver<'a> {
             span: def.name.1.clone(),
             generics,
             body,
+            private,
             required_traits,
             claims: self.finish(),
         }

@@ -329,6 +329,8 @@ pub struct TypeDef {
     pub span: Span,
     pub generics: Vec<GenericParam>,
     pub body: TypeBody,
+    /// Fields that only the module of the type can see.
+    pub private: BTreeSet<String>,
     /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
     /// before a value of the type can be built.
     pub required_traits: Vec<TraitRef>,

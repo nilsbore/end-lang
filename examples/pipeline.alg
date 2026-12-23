@@ -29,7 +29,7 @@ def main() -> () =
     # Ends when all workers are done, because nobody can send anything after that
     let total = 0
     for (path, counts) in results:
-        total = total + counts.values.fold(0, fn(a, b) => a + b)
+        total = total + counts.values().fold(0, fn(a, b) => a + b)
     print(total.toString() + " words")
 
     # The simpler way, when there is nothing to do in between

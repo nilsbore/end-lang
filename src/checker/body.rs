@@ -216,7 +216,7 @@ impl<'a> BodyChecker<'a> {
             env,
             names,
             module,
-            infer: Infer::new(env, generics),
+            infer: Infer::seen_from(env, generics, module),
             frame: Frame::new(result),
             endless: Vec::new(),
             deciding: Vec::new(),
@@ -745,7 +745,7 @@ impl<'a> BodyChecker<'a> {
             return Expr { kind: ExprKind::Block(vec![let_, value]), ty, span: span.clone() };
         }
         let position = self.map_method(object.clone(), map, &args, "positionOf", &[(None, key.clone())], &key.1);
-        let values = self.part(object, "values");
+        let values = self.part(object, "allValues");
         let ty = args.into_iter().nth(1).unwrap_or(Ty::Error);
         Expr { kind: ExprKind::Index(Box::new(values), Box::new(position)), ty, span: span.clone() }
     }
@@ -819,14 +819,14 @@ impl<'a> BodyChecker<'a> {
 
             let mut items = Vec::new();
             checker.frame.scopes.push(HashMap::new());
-            let parts = if is_set { &["keys"][..] } else { &["keys", "values"] };
+            let parts = if is_set { &["allKeys"][..] } else { &["allKeys", "allValues"] };
             for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
                 let place = map(checker);
                 let place = Box::new(checker.part(place, name));
                 let at = Expr { kind: ExprKind::Local(index), ty: i32_.clone(), span: start.clone() };
                 let span = pattern.span().clone();
                 let mut value = Expr { kind: ExprKind::Index(place, Box::new(at)), ty: ty.clone(), span: span.clone() };
-                if is_mut && *name == "values" {
+                if is_mut && *name == "allValues" {
                     let kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(value));
                     value = Expr { kind, ty: ty.clone(), span: span.clone() };
                 }
@@ -855,7 +855,8 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn part(&mut self, object: Expr, name: &str) -> Expr {
-        let ty = self.infer.facts(&object.ty).fields.remove(name).unwrap_or(Ty::Error);
+        let fields = self.infer.unhidden(|infer| infer.facts(&object.ty).fields);
+        let ty = fields.get(name).cloned().unwrap_or(Ty::Error);
         let span = object.span.clone();
         Expr { kind: ExprKind::Field(Box::new(object), name.to_string()), ty, span }
     }
@@ -1013,6 +1014,12 @@ impl<'a> BodyChecker<'a> {
         hint: Option<&Ty>,
     ) -> Expr {
         let expected = hint.map(|hint| self.infer.shallow(hint).unheld().clone());
+        if let Some(ty) = &expected {
+            if let Some(error) = self.cannot_make(ty, span) {
+                fields.iter().for_each(|(_, value)| drop(self.expr(value, None)));
+                return error;
+            }
+        }
         let expected = match expected {
             Some(ty @ (Ty::Named(..) | Ty::Meet(_))) if !self.infer.facts(&ty).fields.is_empty() => ty,
             _ => {
@@ -1243,13 +1250,53 @@ impl<'a> BodyChecker<'a> {
                 Expr { kind, ty, span: span.clone() }
             }
             None => {
-                let message = match self.has_method(&object.ty, &name.0) {
-                    true => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
-                    false => self.no_member("field", &object.ty, &name.0),
+                let private = self.private_field(&object.ty, &name.0);
+                let message = match (private, self.has_method(&object.ty, &name.0)) {
+                    (Some(message), true) => format!("{}. There is also a method `{}(...)`", message, name.0),
+                    (Some(message), false) => message,
+                    (None, true) => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
+                    (None, false) => self.no_member("field", &object.ty, &name.0),
                 };
                 self.failed(message, &name.1)
             }
         }
+    }
+
+    /// The error for a field that another module cannot see.
+    fn private_field(&mut self, ty: &Ty, name: &str) -> Option<String> {
+        let named = self.infer.facts(ty).named;
+        let id = named.iter().map(|(id, ..)| *id).find(|id| {
+            id.module != self.module && self.env.type_(*id).private.contains(name)
+        })?;
+        Some(format!("field `{}` of `{}` is private to {}", name, self.env.type_(id).name, self.home(id)))
+    }
+
+    fn home(&self, id: TypeId) -> String {
+        match self.env.modules[id.module].path.as_str() {
+            _ if id.module == PRELUDE => "the library".to_string(),
+            "" => "the main module".to_string(),
+            path => format!("the module `{}`", path),
+        }
+    }
+
+    /// The error for making a value whose private fields could not be filled in.
+    fn cannot_make(&mut self, ty: &Ty, span: &Span) -> Option<Expr> {
+        let id = self.infer.hidden_part(ty)?;
+        let name = &self.env.type_(id).name;
+        let mut message = format!("`{}` has private fields, so only {} can make one", name, self.home(id));
+        // Functions of the type that give one.
+        let makes = |func: &FuncDef| {
+            let gives = func.result.any(&mut |ty| matches!(ty, Ty::Named(other, _) if *other == id));
+            let is_method = func.params.first().map_or(false, |param| param.name.as_deref() == Some("self"));
+            func.exported && gives && !is_method
+        };
+        let methods = self.env.methods.iter().filter(|((head, _), _)| *head == Head::Named(id));
+        let makers = methods.filter(|(_, func)| makes(self.env.func(**func)));
+        let makers: Vec<_> = makers.map(|((_, func), _)| format!("`{}.{}`", name, func)).collect();
+        if !makers.is_empty() {
+            message += &format!(". Use {}", makers.join(" or "));
+        }
+        Some(self.failed(message, span))
     }
 
     fn no_member(&self, what: &str, ty: &Ty, name: &str) -> String {
@@ -1669,6 +1716,10 @@ impl<'a> BodyChecker<'a> {
             return Expr { kind: ExprKind::Variant(index, args), ty, span: span.clone() };
         }
 
+        if let Some(error) = self.cannot_make(&ty, span) {
+            self.infer_args(args);
+            return error;
+        }
         let facts = self.infer.facts(&ty);
         if !facts.fields.is_empty() {
             if let Some((_, value)) = args.iter().find(|(name, _)| name.is_none()) {

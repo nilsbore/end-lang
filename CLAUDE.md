@@ -85,6 +85,20 @@ def main() -> () =
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
+### Private Fields
+
+```python
+# bank.alg
+export def type Account = {owner: String, private balance: i64}
+export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
+export def Account.balance(self: Account) -> i64 = self.balance
+```
+
+- Other modules do not see a field that is marked `private`. They cannot read, change or ask for it, as with
+  `{balance: i64}`, and only the module itself can make values of such a type
+- In the same module, `private` makes no difference
+- Inside its module, `x.balance` is the field, also if there is a method with the same name
+
 ### Sizes
 
 ```python
@@ -183,7 +197,7 @@ def main() -> () =
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, ...
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
-- `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, and `for (key, value) in m`. `Map.new()`
+- `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
@@ -375,10 +389,12 @@ Rules that are easy to miss:
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
+- `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
+  other `Infer` sees all fields, since layouts and copies need them. `private` is only a special word in front of a name
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
-- `m[key]` of a `Map` is `m.values[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
+- `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types

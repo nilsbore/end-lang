@@ -84,6 +84,6 @@ def main() -> () =
     print((seen.mut.remove("cat"), seen.contains("cat")))
     print(toSet([3, 1, 3]) == toSet([1, 3]))
     let total = 0
-    ages.values.each(fn(age) =>
+    ages.values().each(fn(age) =>
         total = total + age)
     print(total)

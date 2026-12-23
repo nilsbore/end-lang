@@ -44,6 +44,8 @@ pub struct Item {
     pub name: String,
     pub name_span: Span,
     pub ty: Spanned<Type>,
+    /// Only for a field: other modules do not see it.
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

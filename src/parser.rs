@@ -444,7 +444,18 @@ impl Parser {
         let (name, name_span) = self.name(what)?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
-        Ok(Item { name, name_span, ty })
+        Ok(Item { name, name_span, ty, private: false })
+    }
+
+    /// `name: Type`, or `private name: Type`.
+    fn field(&mut self) -> Parse<Item> {
+        // Only a special word in front of a name, so a field can still be called `private`.
+        let is_marked = matches!(self.peek(), Token::Ident(word) if word == "private")
+            && matches!(self.peek_at(1), Token::Ident(_));
+        if is_marked {
+            self.advance();
+        }
+        Ok(Item { private: is_marked, ..self.typed_name("a field name")? })
     }
 }
 
@@ -591,7 +602,7 @@ impl Parser {
             }
             Token::LBrace => {
                 self.advance();
-                Type::Struct(self.list(Token::RBrace, |parser| parser.typed_name("a field name"))?)
+                Type::Struct(self.list(Token::RBrace, Self::field)?)
             }
             _ => return self.unexpected("a type"),
         };
@@ -1470,6 +1481,15 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn private_fields() {
+        let program = parse_program("def type A = {x: B, private y: B, private: C, private private: D}").unwrap();
+        let [Def::Type(def)] = &program.defs[..] else { panic!("{:?}", program) };
+        let Type::Struct(fields) = &def.ty.0 else { panic!("{:?}", def) };
+        let fields: Vec<_> = fields.iter().map(|field| (field.name.as_str(), field.private)).collect();
+        assert_eq!(fields, [("x", false), ("y", true), ("private", false), ("private", true)]);
     }
 
     #[test]

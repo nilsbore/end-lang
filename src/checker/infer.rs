@@ -28,6 +28,9 @@ pub struct Infer<'a> {
     /// The type parameters of the definition being checked.
     pub generics: &'a [GenericParam],
     slots: Vec<Slot>,
+    /// The module that is being checked, for which types of other modules do not have their private
+    /// fields. `None` sees everything.
+    viewer: Option<usize>,
     /// How many `attempt`s are running, and what they have to undo.
     attempts: usize,
     changed: Vec<(usize, Slot)>,
@@ -65,7 +68,12 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new(), attempts: 0, changed: Vec::new(), erased: false }
+        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false }
+    }
+
+    /// For the code of a module, which does not see the private fields of others.
+    pub fn seen_from(env: &'a Env, generics: &'a [GenericParam], module: usize) -> Self {
+        Infer { viewer: Some(module), ..Infer::new(env, generics) }
     }
 
     /// For types from which `ref` and `shared` were removed.
@@ -230,6 +238,24 @@ impl<'a> Infer<'a> {
             })
     }
 
+    /// Whether a type has fields that the module being checked cannot see.
+    fn hides(&self, id: TypeId) -> bool {
+        self.viewer.map_or(false, |viewer| viewer != id.module) && !self.env.type_(id).private.is_empty()
+    }
+
+    /// The first name of a type that has hidden fields. Only its module can make values of it.
+    pub fn hidden_part(&self, ty: &Ty) -> Option<TypeId> {
+        self.facts(ty).named.iter().map(|(id, ..)| *id).find(|id| self.hides(*id))
+    }
+
+    /// Do something with everything in view.
+    pub fn unhidden<T>(&mut self, look: impl FnOnce(&mut Self) -> T) -> T {
+        let viewer = self.viewer.take();
+        let result = look(self);
+        self.viewer = viewer;
+        result
+    }
+
     pub fn facts(&self, ty: &Ty) -> Facts {
         let mut facts = Facts::default();
         // Breadth first, so that nearer names come first.
@@ -310,6 +336,13 @@ impl<'a> Infer<'a> {
             return;
         }
         match &self.env.type_(id).body {
+            TypeBody::Is(ty) if self.hides(id) => {
+                let mut ty = ty.subst(&args);
+                if let Ty::Meet(meet) = &mut ty {
+                    meet.fields.retain(|name, _| !self.env.type_(id).private.contains(name));
+                }
+                next.push(ty);
+            }
             TypeBody::Is(ty) => next.push(self.shallow(&ty.subst(&args))),
             TypeBody::Enum(_) => {
                 let is_enum = |id: &TypeId| self.env.variants(*id).is_some();
@@ -796,11 +829,21 @@ impl<'a> Infer<'a> {
             .map(|name| format!("`{}`", name))
             .collect();
         let name = needed.named.iter().find(|(id, ..)| find(&provided.named, *id).is_none());
-        if provided.fields.is_empty() || needed.fields.is_empty() {
+        let hides_all = provided.named.iter().any(|(id, ..)| self.hides(*id));
+        if provided.fields.is_empty() && !hides_all || needed.fields.is_empty() {
             return message;
         }
         if !missing.is_empty() {
-            message += &format!(", which has no field {}", missing.join(" or "));
+            // Fields that are there, but not for this module.
+            let is_hidden = |name: &&String| {
+                let mut hidden = provided.named.iter().filter(|(id, ..)| self.hides(*id));
+                hidden.any(|(id, ..)| self.env.type_(*id).private.contains(*name))
+            };
+            let mut hidden = needed.fields.keys().filter(is_hidden);
+            match hidden.next() {
+                Some(name) => message += &format!(", whose field `{}` is private", name),
+                None => message += &format!(", which has no field {}", missing.join(" or ")),
+            }
         } else if let Some((id, ..)) = name {
             let name = &self.env.type_(*id).name;
             message += &format!(". It has the fields, but it was not declared as `{}`", name);
@@ -856,7 +899,7 @@ impl<'a> Infer<'a> {
                 }
             }
         }
-        self.facts(ty).conflict
+        self.unhidden(|infer| infer.facts(ty).conflict)
     }
 }
 

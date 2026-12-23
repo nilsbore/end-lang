@@ -426,7 +426,7 @@ Choices made on the way, all open to change:
 - [x] Threads: `parallelMap`, `parallelEach`, `both`, tasks, channels and `Mutex`
 - [x] `mut` parameters in function types: `(mut T) -> ()`
 - [x] Destructors: `onRelease`, and `File`
-- [ ] Private fields
+- [x] Private fields: `{path: String, private number: i64}`
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
@@ -513,6 +513,16 @@ How it works, all open to change:
 - A `File` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
   the program, and never reaches another file.
 
+How private fields work, all open to change:
+
+- **Decided (2026-12-23):** fields are visible unless they are marked with `private`, each for itself.
+- For other modules, a type does not have its private fields at all. So a function that asks for `{balance: i64}` does not
+  accept an `Account` there. Otherwise, structural types would be a way around it.
+- They can also not make values of the type, because they could not fill in all fields. That is what makes a function like
+  `Account.new` the only way, so whatever it promises is true for every value.
+- Private means private to the module, not to the type or its methods.
+- There is no way to let other modules read a field but not change it, except for a method that borrows it.
+
 How sizes work, all open to change:
 
 - `N: size` is a type parameter, so it is found out like a type: from arguments, the expected type, or written as
@@ -532,7 +542,7 @@ How `Map` works, all open to change:
 - It is written in End, with a table of positions next to a `Vec` of keys and one of values. The compiler only knows
   `m[key]` and loops.
 - `m[key]` stops the program if there is no such key, like an index of a `Vec`. `m.get(key)` gives an `Option`.
-- The fields can be used from outside, as those of every type. Changing `m.keys` breaks the map, but not memory safety.
+- Its fields are private, since changing the keys would break it. `m.keys()` and `m.values()` borrow them.
 - `f64` cannot be a key, because it has values that do not equal themselves.
 - Hashes are the same in every run, so who chooses the keys can make a map slow. A server should not rely on it yet.
 - Counting numbers takes 1.8 times as long as with `std::unordered_map` in C++, and counting words 1.2 times.

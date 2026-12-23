@@ -760,6 +760,46 @@ def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
     rejects("def f(g: (mut (i32) -> i32) -> ()) -> () = ()", "`mut` cannot be used inside another type yet");
 }
 
+#[test]
+fn private_fields() {
+    const BANK: &str = "
+export def type Account = {owner: String, private balance: i64, private log: Vec[String]}
+export def Account.new(owner: String) -> Account = {owner = owner, balance = 0, log = []}
+export def Account.balance(self: Account) -> i64 = self.balance
+export def balance_of(x: {balance: i64}) -> i64 = x.balance
+export def inside(a: Account) -> i64 = balance_of(a) + Account(owner = \"\", balance = 1, log = []).balance
+export def type Token = {private secret: i32}
+";
+    let with = |code: &str| {
+        let main = "from bank import Account, balance_of, inside, Token\n";
+        format!("{}def type Sub = Account^{{n: i32}}\ndef f(a: given Account) -> () =\n    {}", main, code)
+    };
+    let accepts = |code: &str| accepts_modules(&[("", &with(code)), ("bank", BANK)]);
+    let rejects = |code: &str, message: &str| rejects_modules(&[("", &with(code)), ("bank", BANK)], message);
+    accepts("a.owner = \"x\"\n    print(a.balance() + inside(a))\n    let b: {owner: String} = a\n    let c = Account.new(\"y\")");
+    rejects("print(a.log.len())", "field `log` of `Account` is private to the module `bank`");
+    rejects("a.balance = 1", "is private to the module `bank`. There is also a method `balance(...)`");
+    rejects("a.log.mut.push(\"\")", "field `log` of `Account` is private");
+    rejects("let g = fn() => a.log.len()", "field `log` of `Account` is private");
+    let make = "`Account` has private fields, so only the module `bank` can make one. Use `Account.new`";
+    rejects("let b = Account(owner = \"\", balance = 1, log = [])", make);
+    rejects("let b = Account(owner = \"\")", make);
+    rejects("let b: Account = {owner = \"\", balance = 1, log = []}", make);
+    rejects("let b: Sub = {owner = \"\", n = 1}", make);
+    rejects("let t = Token(secret = 1)", "so only the module `bank` can make one");
+    // Types that only ask for fields do not get at them either.
+    let hidden = "expected `{balance: i64}`, found `Account`, whose field `balance` is private";
+    rejects("print(balance_of(a))", hidden);
+    rejects("let b: {balance: i64} = a", hidden);
+    rejects("print(toMap([(1, 2)]).allKeys)", "field `allKeys` of `Map` is private to the library");
+
+    // In its own module, a private field is like any other.
+    super::tests::accepts("def type T = {private x: i32}\ndef f(t: T) -> i32 = t.x + T(x = 1).x");
+    let misplaced = "only the fields in the definition of a type can be private";
+    super::tests::rejects("def f(x: {private a: i32}) -> () = ()", misplaced);
+    super::tests::rejects("def type T = {a: {private b: i32}}", misplaced);
+}
+
 const TENSORS: &str = "
 def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
 def tensor[T, M, N].build(f: mut (i32, i32) -> T) -> tensor[T, M, N] for T: type, M: size, N: size =
