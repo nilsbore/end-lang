@@ -232,7 +232,7 @@ checker runs on it.
 Initially moving a borrowed owner is an error, as in Rust. Following the move, and borrows between
 fields, are a later step.
 
-**Not in the first version:** user destructors, interior mutability, permission generics,
+**Not in the first version:** destructors, interior mutability, permission generics,
 closures that change what they capture, stored trait objects.
 
 ## 6. Compiling through LLVM
@@ -425,7 +425,7 @@ Choices made on the way, all open to change:
 - [x] Size parameters (`tensor[T, M, N]`), and `Array[T, N]`
 - [x] Threads: `parallelMap`, `parallelEach`, `both`, tasks, channels and `Mutex`
 - [x] `mut` parameters in function types: `(mut T) -> ()`
-- [ ] Destructors: a separate design
+- [ ] Destructors. Designs below, not decided
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 
@@ -480,6 +480,68 @@ How `mut` parameters in function types work:
   own `change` waits for itself, which stops the program with a message.
 - `parallelEach` does something that the borrow checker cannot check, because it counts all elements of a `Vec` as one
   place. So it is trusted, like the functions of the library that are `builtin`. It was 3.7 times as fast with 4 cores.
+
+#### Destructors: designs
+
+Code that runs when a value is not used any more, such as removing a temporary file or giving back a connection. Memory
+does not need it, and a channel already closes when its last sender is released. Files are only read and written as a
+whole today, so a type for open files would be the first real use, and should come with whatever is chosen.
+
+Three things make this harder here than in other languages:
+
+- A value can have several owners, and must be cleaned up once, after the last one.
+- A value that has several owners is copied before a change. The copy must not clean up a second time.
+- Values are released after their last use, and not at the end of their block. For memory, nobody can tell.
+
+**Design A: no destructors, only functions that lend something.**
+
+```python
+let lines = withFile("a.txt", fn(file) => file.readLine())
+```
+
+This can be written today, and `Mutex.change` works like that. The end is always clear, and an error when closing can
+be part of the result. But an open file cannot be a field, be returned, or be sent to a task. And a copy of `file`
+can still get out, so using it later has to be an error when the program runs.
+
+**Design B: a value that does something when it is released (recommended).**
+
+```python
+def type Temp = {path: String, cleanup: Cleanup}
+
+def newTemp(path: String) -> Temp =
+    {path = path, cleanup = onRelease(fn() => removeFile(path))}
+```
+
+A `Cleanup` is like a `Task`: copies mean the same one. So `Temp` can be copied and changed as every other type, and the
+function runs once, when no copy is left. It does not get the value itself, only what it captured, so it cannot keep the
+value alive. This needs no change to the language. A prototype took about 20 lines in the runtime, and worked for
+copies, fields, a `Vec`, a `Map`, and tasks.
+
+**Design C: a trait,** as in `def Release^Temp.release(self: Temp) -> () = removeFile(self.path)`. This is familiar from other
+languages, and easy to find. But a `Temp` that is changed while it has two owners becomes two, and each would remove the
+file. So such types would have to be shared like a `Task`, and could not be changed at all. The compiler would also have
+to know everywhere which types have the trait, since their layout is different.
+
+**Design D: types with exactly one owner,** as in Rust. The compiler knows where each value ends, and `.share` is an error for
+them. It is the most precise. But every generic function would have to say whether it shares its values. Many functions of the
+library do, and so does every `Vec` that is copied before a change.
+
+**When does it run?** This matters for B, C and D. In the prototype, it ran after the last use, like all releases. That gave
+three surprises:
+
+- `let guard = onRelease(...)` runs at once if nothing uses `guard` later.
+- After `let path = temp.path`, the last use of `temp` is over, so the file is removed while `path` is still needed.
+- `v.mut.pop()` also cleaned up the other elements, because it was the last use of `v`.
+
+The alternative is the end of the block for variables whose type has a `Cleanup` in it, unless they are given away with
+`.give`. Other variables stay as they are, so memory is still released early. Inside generic functions, the compiler does not
+know the type yet, so there it stays the last use. Suggestion: the end of the block.
+
+Whatever is chosen:
+
+- It runs on the thread that releases the last owner.
+- It does not run after a `panic` or `exit`, and never for constants, which are not released.
+- It cannot report an error. So a type for files needs a `close` that can, and only closes by itself if nobody did.
 
 How sizes work, all open to change:
 
