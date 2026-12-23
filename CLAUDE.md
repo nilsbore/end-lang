@@ -15,7 +15,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **No automatic trait propagation**: Generic code can use a field's trait implementation, but the containing type does not implement the trait itself
 - **Full type annotations at function boundaries**: All function parameters and return types must be explicitly annotated - no type inference across function boundaries
 - **Complete type information at module boundaries**: All top-level definitions have explicit types, so modules can be checked independently
-- **Tuple-first collection literals**: `[1, 2, 3]` creates tuple expressions using square bracket syntax - there are no built-in list types
+- **Tuples look the same everywhere**: `(a, b)` is a tuple as a value, as a type and in a pattern. `[a, b]` is a `Vec`
 
 ## Architecture Overview
 
@@ -64,35 +64,23 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Trait implementation**: Open/close blocks for retroactive implementation
 - **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
-- **Tuple literals**: `[1, 2, 3]` creates tuple expressions (square brackets, not lists)
+- **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
 - **Module system**: Export-at-definition with `export def`, Python-style imports with `from module import item`
 - **Cross-module type checking**: Full intersection type system works across module boundaries
 
-### Tuple Design Philosophy
+### Tuples
 
-End-lang uses a distinctive approach to collection literals with different syntax for types vs expressions:
+```python
+def divide(a: i32, b: i32) -> (i32, i32) = (a / b, a % b)
 
-- **Tuple expressions**: `[1, 2, 3]` creates tuple values using square bracket syntax
-- **Tuple types**: `(i32, i32, i32)` defines tuple types using parentheses syntax
-- **No built-in lists**: There is no built-in `List[T]` type - collections must be user-defined
-- **Type annotations**: Tuples have explicit arity - `[1, 2, 3]: (i32, i32, i32)` not `List[i32]`
-- **Parser design**: Square brackets `[...]` map to `Expr::Tuple`, parentheses `(...)` map to `Type::Tuple`
-- **Structural typing**: Tuples participate in the intersection type system like other types
-
-**Key Distinction - Expression vs Type Syntax**:
-```rust
-# Type definitions use parentheses
-def type Dataset = {values: (Number, Number, Number), count: i32}
-
-# Expressions use square brackets
-def dataset: Dataset = Dataset(values = [Number(value = 1), Number(value = 2), Number(value = 3)], count = 3)
-
-# Complete example
-def coordinates: (f64, f64, f64) = [1.0, 2.0, 3.0]  # Correct
-def invalid: List[i32] = [1, 2, 3]                  # Error: List undefined
+def main() -> () =
+    let (quotient, rest) = divide(17, 5)
 ```
 
-**Rationale**: This design emphasizes explicit typing and structural composition over convenient but potentially ambiguous collection types, while maintaining clear separation between type and expression syntax.
+- `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
+- `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
+- Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
+- `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
 ## Module System Architecture
 
@@ -162,7 +150,6 @@ before they appear. The output does not depend on the number of threads.
 **Parser Features**:
 - **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
 - **Permission words**: `mut`, `give`, `given`, `share`, `shared` and `ref` are reserved, so they cannot be names
-- **Tuple syntax**: Square brackets `[]` for expressions, parentheses `()` for types
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
@@ -319,7 +306,6 @@ M3 (first binaries), M4 (ownership and the heap) and M5 (borrowing) are done. M6
 
 ## Contributor Guidelines
 
-- **Tuple syntax**: `(T, U)` for types, `[a, b]` for values. `(a, b)` as a value is a syntax error
 - **Nothing may depend on a function body** other than the checking of that body. That is what allows
   modules to be compiled in parallel
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs

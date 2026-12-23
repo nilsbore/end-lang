@@ -260,6 +260,8 @@ pub enum ImportStatement {
 pub enum Expr {
     Literal(Literal),
     Tuple(Vec<Spanned<Self>>),
+    /// `[a, b]`: a `Vec`.
+    List(Vec<Spanned<Self>>),
     Object(Vec<(Spanned<String>, Spanned<Self>)>),
     QualifiedIdent(QualifiedType),
     Unary(UnaryOp, Box<Spanned<Self>>),
@@ -307,14 +309,14 @@ pub struct Assign {
 
 #[derive(Debug)]
 pub struct Let {
-    pub name: Spanned<String>,
+    pub pattern: Pattern,
     pub ty: Option<Spanned<Type>>,
     pub value: Box<AssignExpr>,
 }
 
 #[derive(Debug)]
 pub struct ForExpr {
-    pub ident: Spanned<String>,
+    pub pattern: Pattern,
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
 }
@@ -326,9 +328,18 @@ pub struct WhileExpr {
 }
 
 #[derive(Debug)]
-pub struct Pattern {
-    pub ident: Spanned<String>,
-    pub members: Option<Vec<Self>>,
+pub enum Pattern {
+    /// `_`, a variable, or a variant with patterns for its values.
+    Name(Spanned<String>, Option<Vec<Self>>),
+    Tuple(Vec<Self>, Span),
+}
+
+impl Pattern {
+    pub fn span(&self) -> &Span {
+        match self {
+            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) => span,
+        }
+    }
 }
 
 #[derive(Debug)]

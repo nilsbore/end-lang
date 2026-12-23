@@ -555,8 +555,7 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 let mut items = self.list(Token::RParen, Self::type_)?;
-                let trailing_comma = matches!(self.tokens[self.pos - 2].0, Token::Comma);
-                if items.len() == 1 && !trailing_comma {
+                if items.len() == 1 && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
                     Type::Tuple(items)
@@ -608,11 +607,11 @@ impl Parser {
                 }
                 Token::For => {
                     parser.advance();
-                    let ident = parser.name("a loop variable")?;
+                    let pattern = parser.variable()?;
                     parser.expect(Token::In)?;
                     let expr = Box::new(parser.expression()?);
                     let body = Box::new(parser.body()?);
-                    BlockExpr::For(ForExpr { ident, expr, body })
+                    BlockExpr::For(ForExpr { pattern, expr, body })
                 }
                 Token::Newline => BlockExpr::Block(parser.block()?),
                 _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
@@ -640,7 +639,7 @@ impl Parser {
         let statement = match self.peek() {
             Token::Let => {
                 self.advance();
-                let name = self.name("a variable name")?;
+                let pattern = self.variable()?;
                 let ty = if self.eat(&Token::Colon) {
                     Some(self.type_()?)
                 } else {
@@ -648,7 +647,7 @@ impl Parser {
                 };
                 self.expect(Token::Assign)?;
                 let value = Box::new(self.block_or_expression()?);
-                Statement::Let(Box::new(Let { name, ty, value }))
+                Statement::Let(Box::new(Let { pattern, ty, value }))
             }
             Token::Return => {
                 self.advance();
@@ -762,10 +761,15 @@ impl Parser {
         self.nested(|parser| {
             let span = parser.span();
             if parser.eat(&Token::Wildcard) {
-                return Ok(Pattern {
-                    ident: ("_".to_string(), span),
-                    members: None,
-                });
+                return Ok(Pattern::Name(("_".to_string(), span), None));
+            }
+            if parser.eat(&Token::LParen) {
+                let mut items = parser.list(Token::RParen, Self::pattern)?;
+                // Like a type or a value, `(a)` is only `a`.
+                if items.len() == 1 && !parser.has_trailing_comma() {
+                    return Ok(items.remove(0));
+                }
+                return Ok(Pattern::Tuple(items, parser.span_from(span.start)));
             }
             let ident = parser.name("a pattern")?;
             let members = if parser.eat(&Token::LParen) {
@@ -773,8 +777,21 @@ impl Parser {
             } else {
                 None
             };
-            Ok(Pattern { ident, members })
+            Ok(Pattern::Name(ident, members))
         })
+    }
+
+    /// What `let` and `for` give a value to: a name, or a pattern in parentheses.
+    fn variable(&mut self) -> Parse<Pattern> {
+        match self.peek() {
+            Token::LParen | Token::Wildcard => self.pattern(),
+            _ => Ok(Pattern::Name(self.name("a variable name")?, None)),
+        }
+    }
+
+    /// Whether the list that was just parsed ended in `,)`.
+    fn has_trailing_comma(&self) -> bool {
+        matches!(self.tokens[self.pos - 2].0, Token::Comma)
     }
 }
 
@@ -909,7 +926,7 @@ impl Parser {
             Token::Ident(_) => Expr::QualifiedIdent(self.qualified_name("an expression")?),
             Token::LBracket => {
                 self.advance();
-                Expr::Tuple(self.list(Token::RBracket, Self::expression)?)
+                Expr::List(self.list(Token::RBracket, Self::expression)?)
             }
             Token::LBrace => {
                 self.advance();
@@ -919,16 +936,12 @@ impl Parser {
             }
             Token::LParen => {
                 self.advance();
-                // `()` is the only value of the type `()`.
-                if self.eat(&Token::RParen) {
-                    Expr::Tuple(Vec::new())
+                // `()` is the only value of the type `()`, and `(a)` is only `a`.
+                let mut items = self.list(Token::RParen, Self::expression)?;
+                if items.len() == 1 && !self.has_trailing_comma() {
+                    items.remove(0).0
                 } else {
-                    let inner = self.expression()?;
-                    if self.at(&Token::Comma) {
-                        return self.error("tuples are written with square brackets: `[a, b]`");
-                    }
-                    self.expect(Token::RParen)?;
-                    inner.0
+                    Expr::Tuple(items)
                 }
             }
             Token::If | Token::Match | Token::While | Token::For => {
@@ -1261,7 +1274,8 @@ def localHelper() -> i32 = 42
             Expr::Literal(Literal::Nat(n)) => n.to_string(),
             Expr::Literal(literal) => format!("{:?}", literal),
             Expr::QualifiedIdent(name) => name.to_string(),
-            Expr::Tuple(items) => format!("[{}]", list(items)),
+            Expr::Tuple(items) => format!("({},)", list(items)),
+            Expr::List(items) => format!("[{}]", list(items)),
             Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),
             Expr::Member(e, name) => format!("{}.{}", show(&e.0), name.0),
@@ -1332,7 +1346,10 @@ def localHelper() -> i32 = 42
         assert_eq!(expr("f(a.b.ref).ref"), "f(a.b.Ref).Ref");
         assert_eq!(expr("Vec3[f32].ones()"), "Vec3[f32].ones()");
         assert_eq!(expr("[]"), "[]");
-        assert_eq!(expr("()"), "[]");
+        assert_eq!(expr("()"), "(,)");
+        assert_eq!(expr("(a, b.c)"), "(a, b.c,)");
+        assert_eq!(expr("((a, b), (c,), (d))"), "((a, b,), (c,), d,)");
+        assert_eq!(expr("f((a, b), c)"), "f((a, b,), c)");
     }
 
     #[test]
@@ -1356,6 +1373,8 @@ def localHelper() -> i32 = 42
     fn a_line_break_ends_a_statement() {
         let statements = body(&["let a = g", "(a)"]);
         assert!(matches!(statements[..], [Statement::Let(_), Statement::Expr(_)]));
+        let statements = body(&["let (a, _) = g", "(a, b)", "for (x, (y, z)) in w: ()"]);
+        assert_eq!(statements.len(), 3);
         let statements = body(&["let a = g", "[1, 2]", "-a"]);
         assert_eq!(statements.len(), 3);
     }
@@ -1458,7 +1477,6 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn helpful_errors() {
-        assert_eq!(error("def x: i32 = (1, 2)"), "tuples are written with square brackets: `[a, b]` @ ,");
         assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word @ ref");
         assert_eq!(error("def x: i32 = 1 +"), "expected an expression, found end of line @ ");
         assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block @ def");

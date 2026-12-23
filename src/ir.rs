@@ -66,6 +66,8 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Field(String),
+    /// The position in a tuple.
+    Item(usize),
     /// A value of a variant, once its tag was checked: the variant, and the position in it.
     Value(usize, usize),
 }

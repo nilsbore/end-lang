@@ -295,6 +295,21 @@ impl<'a> Builder<'a> {
                 }
                 Vec::new()
             }
+            ExprKind::Destructure(pattern, value) => {
+                let sources = self.value(value);
+                let held = self.hold(sources);
+                let mut variables = Vec::new();
+                bound(pattern, &mut variables);
+                for id in variables {
+                    let sources = held.map(Source::Held).into_iter().collect();
+                    let sources = match self.modes[id] {
+                        Mode::Mut => sources,
+                        _ => self.keep(&self.locals[id].ty, sources),
+                    };
+                    self.add(Event::Define(id, sources));
+                }
+                Vec::new()
+            }
             ExprKind::Assign(target, value) => {
                 self.assign(target, value, span);
                 Vec::new()
@@ -481,7 +496,7 @@ impl<'a> Builder<'a> {
         }
         let held = self.hold(sources);
         for item in items {
-            if let ExprKind::Let(id, _) = item.kind {
+            for id in declared(item) {
                 self.end(id, &expr.span);
             }
         }
@@ -591,7 +606,9 @@ pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
     match pattern {
         Pattern::Any => {}
         Pattern::Bind(id) => found.push(*id),
-        Pattern::Variant { values, .. } => values.iter().for_each(|value| bound(value, found)),
+        Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
+            values.iter().for_each(|value| bound(value, found))
+        }
     }
 }
 

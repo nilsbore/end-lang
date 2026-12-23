@@ -85,7 +85,7 @@ def d(n: u32) -> () =
     while i < n:
         i = i + 1
 def e() -> f32 = 1 + 2.5
-def f() -> (u8, f64) = [1, 2]
+def f() -> (u8, f64) = (1, 2)
 ",
     );
     rejects("def a(x: i64, y: i32) -> i64 = x + y", "`+` cannot be applied to `i64` and `i32`");
@@ -175,7 +175,7 @@ fn type_arguments_do_not_convert() {
         "expected `(Person) -> i32`, found `({age: i32}) -> i32`",
     );
     // A literal is checked part by part, so its parts do convert.
-    accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = [Some(a), a]");
+    accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = (Some(a), a)");
 }
 
 #[test]
@@ -224,7 +224,7 @@ def a: Metres = 3.5
 def b(x: f64) -> Metres = Metres(x)
 def c(x: Metres) -> f64 = x + 1.0
 def d(x: Metres) -> String = x.toString()
-def e: Pair = [1, \"a\"]
+def e: Pair = (1, \"a\")
 def f(x: Pair) -> (i32, String) = x
 def g: Metres = -2
 ",
@@ -290,7 +290,7 @@ fn type_arguments_are_inferred() {
     accepts_with_common(
         "
 def same(x: T) -> T for T: type = x
-def pair(x: T, y: U) -> (T, U) for T: type, U: type = [x.give, y.give]
+def pair(x: T, y: U) -> (T, U) for T: type, U: type = (x.give, y.give)
 def or(x: given Option[T], y: T) -> T for T: type = match x:
     | None => y
     | Some(z) => z
@@ -806,8 +806,8 @@ fn a_call_changes_each_value_once() {
 
 #[test]
 fn type_parameters_may_not_be_copyable() {
-    rejects("def f(x: T) -> (T, T) for T: type = [x, x]", "`x` gets a new owner here");
-    accepts("def f(x: T) -> (T, T) for T: type = [x.share, x.give]");
+    rejects("def f(x: T) -> (T, T) for T: type = (x, x)", "`x` gets a new owner here");
+    accepts("def f(x: T) -> (T, T) for T: type = (x.share, x.give)");
     // `ref` borrows, and so does the receiver of a method.
     rejects("def f(x: ref T) -> T for T: type = x", "`x` is only borrowed here");
     accepts(
@@ -887,10 +887,10 @@ fn values_under_construction_keep_their_borrows() {
     let lines = with(&["let p = Pair(one = a.ref, two = {", "    n = eat(a.give), left = None, right = None", "}.ref)", "see(p.one)"]);
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     borrow_rejects(&lines, "`a` cannot be moved while it is borrowed");
-    borrow_rejects(&["let p = [a.ref, eat(a.give)]", "print(1)"], "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["let p = (a.ref, eat(a.give))", "print(1)"], "`a` cannot be moved while it is borrowed");
     borrow_rejects(&["see_two(a, pick(a, leaf()).share)", "let r = a.ref", "print(eat(a.give) + see(r))"], "`a` cannot be moved");
     borrow_rejects(&["change_two(a.mut, a.mut)"], "passed as `mut` twice");
-    borrow_accepts(&["let p = [a.ref, a.ref]", "print(1)"]);
+    borrow_accepts(&["let p = (a.ref, a.ref)", "print(1)"]);
     borrow_accepts(&["let p = Pair(one = a.ref, two = b.ref)", "print(see(p.one) + see(p.two))", "change(a.mut)"]);
 }
 
@@ -959,6 +959,15 @@ fn pointers_are_exclusive() {
 }
 
 #[test]
+fn tuples_borrow_and_move_like_other_values() {
+    borrow_accepts(&["let p = (a.give, leaf())", "let (t, u) = p.give", "eat(t.give) + eat(u.give)"]);
+    borrow_rejects(&["let p = (a.give, leaf())", "let (t, u) = p", "eat(t.give)"], "`t` is only borrowed here");
+    borrow_rejects(&["let p = (a.give, 1)", "let (t, u) = p", "p = (leaf(), 2)", "see(t)"], "`p` cannot be changed while it is borrowed");
+    borrow_accepts(&["let p = (a.give, 1)", "let (t, u) = p.mut", "u = u + 1", "t.n = u", "p = (leaf(), 2)"]);
+    borrow_rejects(&["let r = a.left.ref", "match r:", "| None => ()", "| Some(t) => print(eat(t.give))"], "`t` is only borrowed here");
+}
+
+#[test]
 fn nothing_changes_or_moves_through_a_ref() {
     borrow_rejects(&["let v = give_view(a)", "v.tree.n = 1"], "this is behind a `ref` or `shared`");
     borrow_rejects(&["let v = give_view(a)", "eat(v.tree)"], "this is only borrowed, use `.share`");
@@ -1009,6 +1018,31 @@ fn matches_must_cover_everything() {
     rejects_with_common(&match_("| Nome => 0"), "`Option[Option[i32]]` has no variant `Nome`");
     rejects_with_common(&match_("| None => 0/| Some => 1"), "`Some` has 1 value, but 0 were given");
     rejects_with_common(&match_("| None => \"\"/| Some(_) => 1"), "expected `i32`, found `String`");
+}
+
+#[test]
+fn tuples_can_be_taken_apart() {
+    accepts_with_common(
+        "
+def type Pair = (i32, (String, bool))
+def f(p: Pair) -> String =
+    let (n, (s, _)) = p
+    let (m, n) = (n, s)
+    n + m.toString()
+def g(o: Option[(i32, Option[i32])]) -> i32 = match o:
+    | None => 0
+    | Some((n, None)) => n
+    | Some((n, Some(m))) => n + m
+def h(p: (i32,)) -> i32 =
+    let (n,) = p
+    n
+",
+    );
+    rejects("def f() -> i32 =\n    let (a, b) = (1, 2, 3)\n    a", "this tuple has 3 values, but 2 were given");
+    rejects("def f() -> i32 =\n    let (a, b) = 1\n    a", "is not a tuple");
+    rejects("def f() -> i32 =\n    let (a, a) = (1, 2)\n    a", "`a` is already used in this pattern");
+    rejects_with_common("def f(p: (Option[i32], i32)) -> i32 =\n    let (Some(a), b) = p\n    a", "this does not cover `(None, _)`");
+    rejects_with_common("def f(p: (Option[i32], bool)) -> i32 = match p:\n    | (Some(a), _) => a", "does not cover `(None, _)`");
 }
 
 #[test]

@@ -70,7 +70,7 @@ My reading of the examples and notes:
 
 ## 3. Decisions
 
-The sources contradicted each other or were silent here. All six were settled on 2026-12-23.
+The sources contradicted each other or were silent here. All were settled on 2026-12-23.
 
 **D1. Does a type name in a signature mean the name, or just its structure? Decided: the name.**
 (Author's decision, 2026-12-23.) Asking for `NamedEntity` requires the `NamedEntity` tag, so a
@@ -103,6 +103,9 @@ local dies there anyway. Moves elsewhere are written `x.give`.
 
 **D6. Is `def type Point2D = Point[f64]` an alias? Decided: no, a new type**, like every other
 `def type`. A `Point2D` is a `Point[f64]`, but a `Point[f64]` is not a `Point2D`.
+
+**D7. How are tuples written? Decided: `(a, b, c)`** for values, types and patterns (2026-12-23). `[a, b, c]` was
+the old syntax for values, and is now a `Vec`.
 
 ## 4. Type checker design
 
@@ -358,7 +361,6 @@ Choices made on the way, all open to change:
 - A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
 - `main` gives `i32`, the exit code, or `()`.
 - Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
-- Tuples can be built and passed on, but the language has no way to take one apart. That needs syntax.
 - There are no conversions between number types yet, which M6 should add.
 
 ### M4. Ownership and the heap (done)

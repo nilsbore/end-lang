@@ -736,6 +736,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let (inside, layout) = self.inside(&address, &ty)?;
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
+                (Step::Item(index), Kind::Tuple(items)) => items[*index].clone(),
                 (Step::Value(variant, index), Kind::Enum { variants, .. }) => {
                     variants[*variant][*index].clone()
                 }

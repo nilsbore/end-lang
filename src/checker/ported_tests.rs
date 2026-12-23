@@ -162,7 +162,7 @@ fn complete_expr_coverage() {
     accepts(
         r#"
 def testAllExprs() -> i32 =
-    let tuple = [1, 2, 3]          # Expr::Tuple
+    let tuple = (1, 2, 3)          # Expr::Tuple
     let obj = {x = 5, y = 10}      # Expr::Object  
     let sum = obj.x + obj.y        # Expr::Member + Expr::Binary
     let result = add(sum, 42)      # Expr::Call

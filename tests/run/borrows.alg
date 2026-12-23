@@ -131,7 +131,7 @@ def main() -> () =
     push(refs.mut, p.a.ref)
     print(keys(refs))
     let owners: Option[shared Tree] = Some(t.share)
-    let twice = [owners, owners]
+    let twice = (owners, owners)
     match owners:
     | None => ()
     | Some(s) => print(s.key)

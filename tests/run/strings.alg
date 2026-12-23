@@ -12,7 +12,7 @@ def pick(first: bool, a: String, b: String) -> String =
     if first: return a
     b
 
-def entry(word: String) -> Entry = {word = word, notes = [word + "1", word + "2"]}
+def entry(word: String) -> Entry = {word = word, notes = (word + "1", word + "2")}
 
 def describe(shape: Shape) -> String = match shape:
     | Dot => "dot"

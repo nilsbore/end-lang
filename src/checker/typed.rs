@@ -83,6 +83,8 @@ pub enum ExprKind {
     /// The value is that of the last expression, or none if the block has the type `()`.
     Block(Vec<Expr>),
     Let(LocalId, Box<Expr>),
+    /// `let (a, b) = value`. The pattern matches every value.
+    Destructure(Pattern, Box<Expr>),
     /// The first is a `Local` or a `Field` of one.
     Assign(Box<Expr>, Box<Expr>),
     Return(Option<Box<Expr>>),
@@ -110,6 +112,7 @@ pub enum Callee {
 pub enum Pattern {
     Any,
     Bind(LocalId),
+    Tuple(Vec<Pattern>),
     Variant { enum_: TypeId, index: usize, values: Vec<Pattern> },
 }
 
@@ -134,6 +137,7 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
+            | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Assign(a, b)
@@ -181,6 +185,7 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
+            | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => child(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Assign(a, b)

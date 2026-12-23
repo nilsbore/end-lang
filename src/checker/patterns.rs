@@ -26,7 +26,7 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
     let select = |row: &Vec<&'p Pattern>| {
         let mut selected: Vec<&'p Pattern> = match row[0] {
             Pattern::Variant { index, .. } if *index != variant => return None,
-            Pattern::Variant { values, .. } => values.iter().collect(),
+            Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
             Pattern::Any | Pattern::Bind(_) => vec![&ANY; values],
         };
         selected.extend(&row[1..]);
@@ -35,31 +35,56 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
     rows.iter().filter_map(select).collect()
 }
 
-fn enum_of(rows: &[Vec<&Pattern>]) -> Option<TypeId> {
-    rows.iter().find_map(|row| match row[0] {
-        Pattern::Variant { enum_, .. } => Some(*enum_),
-        _ => None,
-    })
+/// What kind of values a column has.
+#[derive(Copy, Clone)]
+enum Head {
+    Enum(TypeId),
+    /// Like an enum with a single variant.
+    Tuple(usize),
+}
+
+impl Head {
+    fn of(pattern: &Pattern) -> Option<Head> {
+        match pattern {
+            Pattern::Variant { enum_, .. } => Some(Head::Enum(*enum_)),
+            Pattern::Tuple(values) => Some(Head::Tuple(values.len())),
+            Pattern::Any | Pattern::Bind(_) => None,
+        }
+    }
+
+    fn of_column(rows: &[Vec<&Pattern>]) -> Option<Head> {
+        rows.iter().find_map(|row| Head::of(row[0]))
+    }
+
+    /// The name and number of values of each variant.
+    fn variants(self, env: &Env) -> Vec<(&str, usize)> {
+        match self {
+            Head::Enum(id) => {
+                let variants = env.variants(id).unwrap_or_default().iter();
+                variants.map(|variant| (variant.name.as_str(), variant.values.len())).collect()
+            }
+            Head::Tuple(values) => vec![("", values)],
+        }
+    }
 }
 
 fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<String>> {
     if width == 0 {
         return if rows.is_empty() { vec![Vec::new()] } else { Vec::new() };
     }
-    let Some(enum_) = enum_of(&rows) else {
+    let Some(head) = Head::of_column(&rows) else {
         let rest = rows.iter().map(|row| row[1..].to_vec()).collect();
         let mut found = uncovered(env, rest, width - 1);
         found.iter_mut().for_each(|row| row.insert(0, "_".to_string()));
         return found;
     };
     let mut found = Vec::new();
-    for (index, variant) in env.variants(enum_).unwrap_or_default().iter().enumerate() {
-        let values = variant.values.len();
+    for (index, (name, values)) in head.variants(env).into_iter().enumerate() {
         for mut row in uncovered(env, select(&rows, index, values), values + width - 1) {
             let rest = row.split_off(values);
-            let first = match values {
-                0 => variant.name.clone(),
-                _ => format!("{}({})", variant.name, row.join(", ")),
+            let first = match (head, values) {
+                (Head::Enum(_), 0) => name.to_string(),
+                _ => format!("{}({})", name, row.join(", ")),
             };
             found.push([vec![first], rest].concat());
         }
@@ -68,21 +93,16 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
 }
 
 fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
-    if pattern.is_empty() {
-        return rows.is_empty();
-    }
-    let values_of = |enum_: TypeId, index: usize| {
-        env.variants(enum_).and_then(|variants| variants.get(index)).map_or(0, |v| v.values.len())
-    };
+    let Some(first) = pattern.first() else { return rows.is_empty() };
     let of_variant = |index: usize, values: usize| {
         let selected = select(&[pattern.clone()], index, values).remove(0);
         useful(env, select(&rows, index, values), selected)
     };
-    match (pattern[0], enum_of(&rows)) {
-        (Pattern::Variant { enum_, index, .. }, _) => of_variant(*index, values_of(*enum_, *index)),
-        (_, Some(enum_)) => {
-            let variants = env.variants(enum_).unwrap_or_default();
-            (0..variants.len()).any(|index| of_variant(index, values_of(enum_, index)))
+    match (first, Head::of(first).or_else(|| Head::of_column(&rows))) {
+        (Pattern::Variant { index, values, .. }, _) => of_variant(*index, values.len()),
+        (_, Some(head)) => {
+            let variants = head.variants(env).into_iter().enumerate();
+            variants.into_iter().any(|(index, (_, values))| of_variant(index, values))
         }
         (_, None) => {
             let rest = rows.iter().map(|row| row[1..].to_vec()).collect();

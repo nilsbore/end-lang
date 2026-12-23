@@ -370,6 +370,7 @@ impl<'a> BodyChecker<'a> {
         match expr {
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
+            ast::Expr::List(_) => self.failed("lists are not supported yet. Write tuples as `(a, b)`", &span),
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
@@ -1295,7 +1296,10 @@ impl<'a> BodyChecker<'a> {
                         (value.ty.clone(), None, value)
                     }
                 };
-                let id = self.declare(let_.name.0.clone(), ty);
+                let ast::Pattern::Name((name, _), None) = &let_.pattern else {
+                    return self.destructure(&let_.pattern, value, span);
+                };
+                let id = self.declare(name.clone(), ty);
                 self.locals[id].permission = permission;
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
@@ -1320,6 +1324,32 @@ impl<'a> BodyChecker<'a> {
                 let message = format!("expected a value of type `{}` at the end of this block", self.show(ty));
                 self.failed(message, span)
             }
+            _ => value,
+        }
+    }
+
+    /// `let (a, b) = value`
+    fn destructure(&mut self, pattern: &ast::Pattern, value: Expr, span: &Span) -> Expr {
+        let value = self.matched(value);
+        // The variables of the pattern may hide others, but not each other.
+        self.scopes.push(HashMap::new());
+        let pattern = self.pattern(pattern, &value.ty);
+        let names = self.scopes.pop().expect("it was just added");
+        self.scopes.last_mut().expect("there is always a scope").extend(names);
+        if let Some(missing) = patterns::missing(self.env, std::slice::from_ref(&pattern)).first() {
+            self.error(format!("this does not cover `{}`, use `match` instead", missing), span);
+        }
+        unit_expr(ExprKind::Destructure(pattern, Box::new(value)), span)
+    }
+
+    /// A value with the enum or tuple type that patterns can take apart. For
+    /// `def type MaybeInt = Option[i32]`, that is `Option[i32]`.
+    fn matched(&mut self, value: Expr) -> Expr {
+        if let Some((id, args)) = self.infer.as_enum(&value.ty) {
+            return self.fit(value, &Ty::Named(id, args));
+        }
+        match self.infer.facts(&value.ty).base {
+            Some(ty @ Ty::Tuple(_)) => self.fit(value, &ty),
             _ => value,
         }
     }
@@ -1391,18 +1421,18 @@ impl<'a> BodyChecker<'a> {
             ty = Ty::Error;
         }
         self.scoped(|checker| {
-            let id = checker.declare(for_.ident.0.clone(), ty);
+            let ast::Pattern::Name((name, _), None) = &for_.pattern else {
+                return checker.failed("a range only gives numbers", for_.pattern.span());
+            };
+            let id = checker.declare(name.clone(), ty);
             let body = checker.control(&for_.body, span, Want::Nothing);
             unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), span)
         })
     }
 
     fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
-        let mut value = self.expr(&match_.expr, None);
-        // For `def type MaybeInt = Option[i32]`, match on the `Option[i32]`.
-        if let Some((id, args)) = self.infer.as_enum(&value.ty) {
-            value = self.fit(value, &Ty::Named(id, args));
-        }
+        let value = self.expr(&match_.expr, None);
+        let value = self.matched(value);
         let mut branches = Branches::new(want);
         let mut covered: Vec<Pattern> = Vec::new();
         let mut arms = Vec::new();
@@ -1415,7 +1445,7 @@ impl<'a> BodyChecker<'a> {
                 (pattern, body)
             });
             if !patterns::reachable(self.env, &covered, &arm.0) {
-                self.error("the arms above already cover this", &branch.pattern.ident.1);
+                self.error("the arms above already cover this", branch.pattern.span());
             }
             covered.push(arm.0.clone());
             arms.push(arm);
@@ -1430,15 +1460,39 @@ impl<'a> BodyChecker<'a> {
         Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
     }
 
+    fn tuple_pattern(&mut self, items: &[ast::Pattern], ty: &Ty, span: &Span) -> Pattern {
+        let types = match self.infer.facts(ty).base {
+            Some(Ty::Tuple(types)) => types,
+            _ => Vec::new(),
+        };
+        if types.len() == items.len() && !items.is_empty() {
+            let items = items.iter().zip(&types);
+            return Pattern::Tuple(items.map(|(item, ty)| self.pattern(item, ty)).collect());
+        }
+        if !ty.has_error() {
+            let message = match types.len() {
+                0 => format!("`{}` is not a tuple", self.show(ty)),
+                values => format!("this tuple has {}, but {} given", count(values, "value"), was(items.len())),
+            };
+            self.error(message, span);
+        }
+        for item in items {
+            self.pattern(item, &Ty::Error);
+        }
+        Pattern::Any
+    }
+
     fn pattern(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
-        let (name, span) = &pattern.ident;
+        let (name, span, members) = match pattern {
+            ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
+            ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
+        };
         if name == "_" {
             return Pattern::Any;
         }
         let enum_ = self.infer.as_enum(ty);
         let env = self.env;
         let variants = enum_.as_ref().and_then(|(id, _)| env.variants(*id)).unwrap_or_default();
-        let members = pattern.members.as_deref();
         let Some(index) = variants.iter().position(|variant| variant.name == *name) else {
             // A capital letter marks a variant, so that a misspelled one is not taken for a
             // variable that matches everything.

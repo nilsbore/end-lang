@@ -354,6 +354,12 @@ impl<'a> Checker<'a> {
                 self.let_(*id, value);
                 Mode::Owned
             }
+            ExprKind::Destructure(pattern, value) => {
+                let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
+                let mode = self.expr(value, if is_mut { Need::Change } else { Need::Read });
+                self.bind(pattern, mode, &None);
+                Mode::Owned
+            }
             ExprKind::Assign(target, value) => {
                 self.own(value);
                 self.assign(target);
@@ -470,7 +476,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             // Variables of the block end with it, so they can be moved out like results.
-            let own = |path: Path| items.iter().any(|item| matches!(item.kind, ExprKind::Let(id, _) if id == path.root));
+            let own = |path: Path| items.iter().any(|item| declared(item).contains(&path.root));
             let ends_here = value_path(item).map_or(false, own);
             let movable = ends_here && self.modes[value_path(item).expect("a path").root] == Mode::Owned;
             mode = self.expr(item, if movable { Need::Result } else { need });
@@ -768,6 +774,14 @@ impl<'a> Checker<'a> {
         if hold_on_the_way(unconverted(value)).is_some() {
             source = None;
         }
+        // The variable has a `ref`, but not what is behind it.
+        let mode = match unconverted(value).ty {
+            Ty::Held(hold, _) => {
+                source = None;
+                if hold == Hold::Ref { Mode::Borrowed } else { Mode::Shared }
+            }
+            _ => mode,
+        };
         let need = if ty.is_unit() { Need::Read } else { need };
         let before = self.state.clone();
         let mut after = State { moved: Vec::new(), unreachable: true };
@@ -820,11 +834,22 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
-            Pattern::Variant { values, .. } => {
+            Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
             }
         }
     }
+}
+
+/// The variables that a statement adds to its block.
+pub fn declared(item: &Expr) -> Vec<LocalId> {
+    let mut found = Vec::new();
+    match &item.kind {
+        ExprKind::Let(id, _) => found.push(*id),
+        ExprKind::Destructure(pattern, _) => bound(pattern, &mut found),
+        _ => {}
+    }
+    found
 }
 
 /// Whether the value could be changed through the result: a `.mut`, or something that ends in one.
@@ -875,7 +900,9 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any => false,
         Pattern::Bind(other) => *other == id,
-        Pattern::Variant { values, .. } => values.iter().any(|value| binds(value, id)),
+        Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
+            values.iter().any(|value| binds(value, id))
+        }
     }
 }
 

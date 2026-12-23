@@ -120,12 +120,14 @@ fn changes(expr: &Expr, id: LocalId) -> bool {
 /// keeps the place itself from changing. Behind a type parameter, a field can have a more specific
 /// type than the expression says, and would have to be converted.
 fn can_be_borrowed(place: &Expr) -> bool {
-    match &place.kind {
+    let is_direct = match &place.kind {
         ExprKind::Field(object, _) => {
             !matches!(object.ty, Ty::Param(_) | Ty::Held(..)) && can_be_borrowed(object)
         }
         _ => true,
-    }
+    };
+    // The variable itself can hold a `ref`, and get another one while its contents are used.
+    is_direct && !matches!(place.ty, Ty::Held(..))
 }
 
 /// Without conversions that whoever uses the value does as well.
@@ -409,6 +411,11 @@ impl<'a> Lowering<'a> {
                     _ => self.store(value, Place::local(*id)),
                 }
             }
+            ExprKind::Destructure(pattern, value) => {
+                let exact = unconverted_place(value).map_or(false, can_be_borrowed);
+                let value = self.place(unconverted(value));
+                self.bind(pattern, &value, span, exact);
+            }
             ExprKind::Assign(variable, value) => {
                 // Finish the new value before the old one is released, which it may be made from.
                 let new = self.temporary(&variable.ty);
@@ -502,6 +509,11 @@ impl<'a> Lowering<'a> {
 
     /// Go to `otherwise` if the value does not match.
     fn test(&mut self, pattern: &Pattern, value: &Place, otherwise: BlockId) {
+        if let Pattern::Tuple(values) = pattern {
+            for (position, pattern) in values.iter().enumerate() {
+                self.test(pattern, &value.clone().then(Step::Item(position)), otherwise);
+            }
+        }
         if let Pattern::Variant { index, values, .. } = pattern {
             let matched = self.new_block();
             self.end_then(End::IsVariant(value.clone(), *index, matched, otherwise), matched);
@@ -526,6 +538,11 @@ impl<'a> Lowering<'a> {
             Pattern::Bind(id) => {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
+            }
+            Pattern::Tuple(values) => {
+                for (position, pattern) in values.iter().enumerate() {
+                    self.bind(pattern, &value.clone().then(Step::Item(position)), span, exact);
+                }
             }
             Pattern::Variant { index, values, .. } => {
                 for (position, pattern) in values.iter().enumerate() {

@@ -136,8 +136,8 @@ def let_examples() -> () =
     let i = 2 # let g = fn(x: i32) => x + 1
     let i = 3
     
-    let l: (i32, i32, i32, i32, i32) = [1, 2, 3, 4, 5]
-    # TODO: let l: (i32, i32, i32, i32, i32) = [2*i for i in range(0, 9) if i != 5]  # Note: [1,2,3] creates tuples, not lists
+    let l: (i32, i32, i32, i32, i32) = (1, 2, 3, 4, 5)
+    # TODO: let l: (i32, i32, i32, i32, i32) = [2*i for i in range(0, 9) if i != 5]
     
     let p = Person(name="joe", address="Main str 1", age=42)
     let p2: Person = {

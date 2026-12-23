@@ -180,6 +180,10 @@ impl<'a> Verifier<'a> {
                 self.expr(value);
                 self.gives(value, &self.locals[*id].ty);
             }
+            ExprKind::Destructure(pattern, value) => {
+                self.expr(value);
+                self.pattern(pattern, &value.ty);
+            }
             ExprKind::Assign(target, value) => {
                 let mut root = &**target;
                 while let ExprKind::Field(inner, _) | ExprKind::Access(_, inner) = &root.kind {
@@ -284,6 +288,13 @@ impl<'a> Verifier<'a> {
         match pattern {
             Pattern::Any => {}
             Pattern::Bind(id) => self.equal(&self.locals[*id].ty, ty),
+            Pattern::Tuple(values) => {
+                let Ty::Tuple(types) = ty else { panic!("{:?} for {:?}", pattern, ty) };
+                assert_eq!(values.len(), types.len());
+                for (value, ty) in values.iter().zip(types) {
+                    self.pattern(value, ty);
+                }
+            }
             Pattern::Variant { enum_, index, values } => {
                 let Ty::Named(id, args) = ty else { panic!("{:?} for {:?}", pattern, ty) };
                 assert_eq!(id, enum_);
