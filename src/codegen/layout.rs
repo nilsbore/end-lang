@@ -36,6 +36,9 @@ pub enum Kind {
     Record(BTreeMap<String, (u64, Ty)>),
     Enum {
         tag: &'static str,
+        /// The tag of each variant. For an `A | B` it depends on the name of the type, and values always
+        /// start at the same offset. So an `A | B | C` that is an `A` can be read as an `A | B`.
+        numbers: Vec<i64>,
         /// The values of each variant.
         variants: Vec<Vec<(u64, Ty)>>,
     },
@@ -50,6 +53,9 @@ impl Layout {
         }
     }
 }
+
+/// The size of the tag of an `A | B`, which is also the largest alignment of a value.
+const UNION_TAG: u64 = 8;
 
 /// In bytes.
 const LARGEST_ARRAY: u64 = 1 << 20;
@@ -155,6 +161,24 @@ impl<'a> Layouts<'a> {
                 let items = self.pack(&mut packer, items)?;
                 Ok(packer.finish(Kind::Tuple(items)))
             }
+            Ty::Union(types) => {
+                let (mut variants, mut numbers): (Vec<Vec<(u64, Ty)>>, Vec<i64>) = Default::default();
+                let mut largest = Packer::new(UNION_TAG);
+                for ty in types {
+                    let mut packer = Packer::new(UNION_TAG);
+                    let offset = packer.add(&*self.of(ty)?);
+                    debug_assert_eq!(offset, UNION_TAG);
+                    largest.size = largest.size.max(packer.size);
+                    largest.counted |= packer.counted;
+                    variants.push(vec![(offset, ty.clone())]);
+                    let number = self.number(ty);
+                    if numbers.contains(&number) {
+                        return Err(format!("two types in `{}` got the same number. Rename one", self.env.show(&Ty::Union(types.clone()))));
+                    }
+                    numbers.push(number);
+                }
+                Ok(largest.finish(Kind::Enum { tag: "i64", numbers, variants }))
+            }
             Ty::Named(..) | Ty::Meet(_) => {
                 let infer = Infer::new(self.env, &[]);
                 if let Some(element) = infer.as_vec(ty) {
@@ -194,7 +218,8 @@ impl<'a> Layouts<'a> {
                         largest.align = largest.align.max(packer.align);
                         largest.counted |= packer.counted;
                     }
-                    return Ok(largest.finish(Kind::Enum { tag, variants: layouts }));
+                    let numbers = (0..layouts.len() as i64).collect();
+                    return Ok(largest.finish(Kind::Enum { tag, numbers, variants: layouts }));
                 }
                 let facts = infer.facts(ty);
                 if !facts.fields.is_empty() {
@@ -230,6 +255,16 @@ impl<'a> Layouts<'a> {
                 unreachable!("{:?} has no layout", ty)
             }
         }
+    }
+
+    /// Tells a type in an `A | B` apart, in the same way in all modules (FNV-1a).
+    fn number(&self, ty: &Ty) -> i64 {
+        let name = match ty {
+            Ty::Named(id, _) => format!("{}:{}", self.env.modules[id.module].path, self.env.type_(*id).name),
+            ty => self.env.show(ty),
+        };
+        let step = |hash: u64, byte: u8| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3);
+        name.bytes().fold(0xcbf2_9ce4_8422_2325, step) as i64
     }
 
     fn pack(&mut self, packer: &mut Packer, types: &[Ty]) -> Result<Vec<(u64, Ty)>, String> {

@@ -771,7 +771,7 @@ pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
     match pattern {
         Pattern::Any => {}
         Pattern::Bind(id) => found.push(*id),
-        Pattern::Held(_, inner) => bound(inner, found),
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) => bound(inner, found),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().for_each(|value| bound(value, found))
         }

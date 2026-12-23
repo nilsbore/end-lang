@@ -39,6 +39,9 @@ pub struct Infer<'a> {
     changed: Vec<(usize, Slot)>,
     /// Compiled programs do not have `ref` and `shared`, so implementations are found without.
     erased: bool,
+    /// While bounds are checked. Generic code finds fields where the type of its argument has them, so
+    /// nothing can become an `A | B` there, or the other way around.
+    in_place: bool,
 }
 
 /// Everything that holds for the values of a type.
@@ -71,7 +74,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false }
+        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false }
     }
 
     /// For the code of a module, which does not see the private fields of others.
@@ -206,6 +209,9 @@ impl<'a> Infer<'a> {
             (Ty::Size(a), Ty::Size(b)) => a == b,
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
+            (Ty::Union(a), Ty::Union(b)) => {
+                a.iter().map(Ty::head).eq(b.iter().map(Ty::head)) && self.unify_all(a, b)
+            }
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
@@ -454,6 +460,62 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// The type in an `A | B` that a value becomes: the nearest name that it has, or the built-in type that
+    /// it is based on.
+    pub fn which(&mut self, from: &Ty, types: &[Ty]) -> Option<usize> {
+        let from = self.shallow(from).unheld().clone();
+        if let Some(index) = self.number_in(&from, types) {
+            return Some(index);
+        }
+        if let Ty::Param(_) = from {
+            return None;
+        }
+        let facts = self.facts(&from);
+        let position = |head: Head| types.iter().position(|ty| ty.head() == Some(head));
+        let found = |(id, args, distance): &(TypeId, Vec<Ty>, usize)| {
+            Some((position(Head::Named(*id))?, args.clone(), *distance))
+        };
+        let mut found = facts.named.iter().filter_map(found);
+        if let Some((index, args, distance)) = found.next() {
+            // Something that is both an `A` and a `B` does not say which one is meant.
+            let is_clear = found.all(|(_, _, other)| other > distance);
+            let Ty::Named(_, expected) = &types[index] else { unreachable!("{:?}", types) };
+            return Some(index).filter(|_| is_clear && self.unify_all(&args, expected));
+        }
+        match facts.base {
+            Some(Ty::Prim(prim)) => position(Head::Prim(prim)),
+            _ => None,
+        }
+    }
+
+    /// The type in an `A | B` for a literal whose type is still open: the usual one, or the only one.
+    fn number_in(&self, ty: &Ty, types: &[Ty]) -> Option<usize> {
+        let (usual, kinds): (Prim, &[fn(Prim) -> bool]) = match self.open_kind(ty)? {
+            Kind::Int => (Prim::Int(32, true), &[|prim| matches!(prim, Prim::Int(..)), Prim::is_number]),
+            Kind::Float => (Prim::Float(64), &[|prim| matches!(prim, Prim::Float(_))]),
+            Kind::Any => return None,
+        };
+        if let Some(index) = types.iter().position(|ty| *ty == Ty::Prim(usual)) {
+            return Some(index);
+        }
+        for is_kind in kinds {
+            let fits = |(_, ty): &(usize, &Ty)| matches!(ty, Ty::Prim(prim) if is_kind(*prim));
+            let found: Vec<usize> = types.iter().enumerate().filter(fits).map(|(index, _)| index).collect();
+            if !found.is_empty() {
+                return Some(found[0]).filter(|_| found.len() == 1);
+            }
+        }
+        None
+    }
+
+    /// Like `coerce`, for what generic code can do with a type argument.
+    fn satisfies(&mut self, ty: &Ty, bound: &Ty) -> bool {
+        let before = std::mem::replace(&mut self.in_place, true);
+        let result = self.coerce(ty, bound);
+        self.in_place = before;
+        result
+    }
+
     /// Whether a value of type `from` can be used where `to` is expected.
     pub fn coerce(&mut self, from: &Ty, to: &Ty) -> bool {
         let (from, to) = (self.shallow(from), self.shallow(to));
@@ -462,12 +524,22 @@ impl<'a> Infer<'a> {
             (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.unify(from, to),
             (Ty::Held(Hold::Mut, _), _) => matches!(to, Ty::Error | Ty::Never),
             (Ty::Meta(_), Ty::Held(Hold::Mut, to)) => self.unify(&from, to),
+            (Ty::Meta(_), Ty::Union(types)) if matches!(self.open_kind(&from), Some(Kind::Int | Kind::Float)) => {
+                match self.number_in(&from, types) {
+                    Some(index) => self.unify(&from, &types[index]),
+                    None => false,
+                }
+            }
             (Ty::Error | Ty::Never | Ty::Meta(_), _) | (_, Ty::Error | Ty::Never | Ty::Meta(_)) => {
                 self.unify(&from, &to)
             }
             // Whether borrowing is enough is checked later, when it is known what for.
             (_, Ty::Held(_, to)) => self.coerce(from.unheld(), to),
             (Ty::Held(_, from), _) => self.coerce(from, &to),
+            (Ty::Union(_), _) | (_, Ty::Union(_)) if self.in_place => self.unify(&from, &to),
+            (Ty::Union(from), Ty::Union(_)) => from.iter().all(|ty| self.coerce(ty, &to)),
+            (Ty::Union(from), _) => from.iter().all(|ty| self.coerce(ty, &to)),
+            (_, Ty::Union(types)) => self.which(&from, types).is_some(),
             (_, Ty::Named(..) | Ty::Meet(_)) => {
                 let provided = self.facts(&from);
                 let needed = match to {
@@ -721,7 +793,7 @@ impl<'a> Infer<'a> {
                     self.implementation_at(arg, trait_, depth + 1).ok()?;
                 }
                 if let Some(bound) = &bound.ty {
-                    if !self.coerce(arg, bound) {
+                    if !self.satisfies(arg, bound) {
                         return None;
                     }
                 }
@@ -737,8 +809,13 @@ impl<'a> Infer<'a> {
     pub fn unsatisfied(&mut self, ty: &Ty, bound: &Bound) -> Option<String> {
         let shown = self.env.show(&self.resolve(ty));
         if let Some(needed) = &bound.ty {
-            if !self.coerce(ty, needed) {
-                return Some(self.explain(ty, needed));
+            if !self.satisfies(ty, needed) {
+                let mut message = self.explain(ty, needed);
+                if self.attempt(|infer| infer.coerce(ty, needed)) {
+                    let needed = self.env.show(&self.resolve(needed));
+                    message += &format!(". Convert it first, as in `let x: {} = ...`", needed);
+                }
+                return Some(message);
             }
         }
         for trait_ in &bound.traits {
@@ -827,6 +904,37 @@ impl<'a> Infer<'a> {
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
         if let Some(difference) = self.namesakes(&to, &from) {
             return message + &difference;
+        }
+        if let Ty::Union(types) = to.unheld() {
+            let missing: Vec<Ty> = match from.unheld() {
+                Ty::Union(from) => {
+                    let is_new = |ty: &&Ty| !types.iter().any(|other| other.head() == ty.head());
+                    from.iter().filter(is_new).cloned().collect()
+                }
+                Ty::Meet(meet) if meet.named.is_empty() => {
+                    let name = self.env.head_name(&types[0]);
+                    return message + &format!(". Say which one it is, as in `{}(...)`", name);
+                }
+                _ => Vec::new(),
+            };
+            if !missing.is_empty() {
+                let missing = missing.iter().map(|ty| format!("`{}`", self.env.show(ty)));
+                message += &format!(", which can also be {}", missing.collect::<Vec<_>>().join(" or "));
+            }
+            return message;
+        }
+        if let Ty::Union(types) = from.unheld() {
+            let mut infer = Infer { slots: self.slots.clone(), ..Infer::new(self.env, self.generics) };
+            infer.viewer = self.viewer;
+            if let Some(ty) = types.iter().find(|ty| !infer.coerce(ty, &to)) {
+                if matches!(to.unheld(), Ty::Named(..) | Ty::Prim(_)) {
+                    return message + ". Find out which one it is with `match`";
+                }
+                let reason = self.explain(ty, &to);
+                let reason = reason.find(", wh").map_or("", |start| &reason[start..]);
+                return message + &format!(". It can be a `{}`{}", self.env.show(ty), reason);
+            }
+            return message;
         }
         let (provided, needed) = (self.facts(&from), self.facts(&to));
         let missing: Vec<_> = needed
@@ -931,6 +1039,7 @@ fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
         },
         (Ty::Held(a, pattern), Ty::Held(b, ty)) => a == b && matches(pattern, ty, args),
         (Ty::Tuple(patterns), Ty::Tuple(types)) => all(patterns, types, args),
+        (Ty::Union(patterns), Ty::Union(types)) => all(patterns, types, args),
         (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
             all(patterns, types, args) && matches(result, ty, args)
         }

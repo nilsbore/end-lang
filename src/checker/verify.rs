@@ -142,6 +142,7 @@ impl<'a> Verifier<'a> {
                     let types: Vec<_> = variant.values.iter().map(|ty| ty.subst(args)).collect();
                     self.all(values, &types);
                 }
+                Ty::Union(types) => self.all(values, &types[*index..=*index]),
                 _ => panic!("{:?}", expr),
             },
             ExprKind::Name(inner) => {
@@ -351,7 +352,15 @@ impl<'a> Verifier<'a> {
                     self.pattern(value, ty);
                 }
             }
-            Pattern::Variant { enum_, index, values } => {
+            Pattern::Part(indices, inner) => {
+                let Ty::Union(types) = ty else { panic!("{:?} for {:?}", pattern, ty) };
+                self.pattern(inner, &part(types, indices));
+            }
+            Pattern::Variant { of: Cases::Union(cases), index, values } => {
+                self.equal(&Ty::Union(cases.clone()), ty);
+                self.pattern(&values[0], &cases[*index]);
+            }
+            Pattern::Variant { of: Cases::Enum(enum_), index, values } => {
                 let Ty::Named(id, args) = ty else { panic!("{:?} for {:?}", pattern, ty) };
                 assert_eq!(id, enum_);
                 let variant = &self.env.variants(*enum_).expect("an enum")[*index];

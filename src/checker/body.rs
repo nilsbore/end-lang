@@ -67,6 +67,8 @@ pub struct BodyChecker<'a> {
     deciding: Vec<usize>,
     /// Values that nothing is done with. If they are a `Result`, that is a mistake.
     ignored: Vec<(Ty, Span)>,
+    /// The variables of the current pattern that are for an `A | B`.
+    unions: Vec<(LocalId, Vec<Ty>)>,
     /// A constant has no function that `?` could return from.
     is_constant: bool,
     /// Arguments that were checked to find out which method is called, by their address.
@@ -228,6 +230,7 @@ impl<'a> BodyChecker<'a> {
             checked: HashMap::new(),
             ignored: Vec::new(),
             is_constant: false,
+            unions: Vec::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -391,7 +394,7 @@ impl<'a> BodyChecker<'a> {
 
     fn resolved(&mut self, ty: &Spanned<ast::Type>, is_size: bool) -> (Ty, Option<ast::Permission>) {
         let env = self.env;
-        let mut resolver = Resolver::new(self.names, &env.modules[self.module].scope);
+        let mut resolver = Resolver::new(self.names, self.module, &env.modules[self.module].scope);
         resolver.params = self.infer.generics.iter().map(TypeParam::of).collect();
         let (ty, permission) = match is_size {
             true => (resolver.arg(ty, true), None),
@@ -424,7 +427,51 @@ impl<'a> BodyChecker<'a> {
             return value;
         }
         let span = value.span.clone();
+        // `A` as `A | B` is a new value, like that of an enum.
+        if let Ty::Union(types) = self.infer.shallow(expected) {
+            let from = self.infer.shallow(&value.ty);
+            if !matches!(from.unheld(), Ty::Union(_) | Ty::Meta(_) | Ty::Error) {
+                if let Some(index) = self.infer.which(&from, &types) {
+                    let value = self.fit(value, &types[index]);
+                    return Expr { kind: ExprKind::Variant(index, vec![value]), ty: expected.clone(), span };
+                }
+            }
+        }
         Expr { kind: ExprKind::Coerce(Box::new(value)), ty: expected.clone(), span }
+    }
+
+    /// Where an `A | B` is expected, what a literal or a variant is meant to be.
+    fn meant(&mut self, expr: &ast::Expr, types: &[Ty]) -> Option<Ty> {
+        let mut fitting: Vec<Ty> = Vec::new();
+        for ty in types {
+            let fits = match expr {
+                ast::Expr::Object(fields) => {
+                    let expected = self.infer.unhidden(|infer| infer.facts(ty).fields);
+                    expected.len() == fields.len() && fields.iter().all(|((name, _), _)| expected.contains_key(name))
+                }
+                ast::Expr::List(_) => self.infer.element(ty).is_some(),
+                ast::Expr::QualifiedIdent(name) => self.has_variant(ty, name),
+                ast::Expr::Call(callee, _) => match &callee.0 {
+                    ast::Expr::QualifiedIdent(name) => self.has_variant(ty, name) || self.is_name_of(ty, name),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if fits {
+                fitting.push(ty.clone());
+            }
+        }
+        fitting.pop().filter(|_| fitting.is_empty())
+    }
+
+    fn has_variant(&self, ty: &Ty, name: &ast::QualifiedType) -> bool {
+        let variants = self.infer.as_enum(ty).and_then(|(id, _)| self.env.variants(id));
+        name.path.len() == 1 && variants.map_or(false, |all| all.iter().any(|variant| variant.name == name.path[0].0))
+    }
+
+    fn is_name_of(&self, ty: &Ty, name: &ast::QualifiedType) -> bool {
+        let found = self.env.lookup(self.module, &name.path[0].0);
+        name.path.len() == 1 && matches!((ty, found), (Ty::Named(id, _), Some(Symbol::Type(other))) if *id == other)
     }
 
     /// The error for storing or copying a function that changes something.
@@ -532,7 +579,12 @@ impl<'a> BodyChecker<'a> {
     /// `Option[Point]`. Type arguments never convert, so this rules nothing out.
     fn use_hint(&mut self, result: &Ty, hint: Option<&Ty>) {
         let (Ty::Named(id, args), Some(hint)) = (self.infer.shallow(result), hint) else { return };
-        let facts = self.infer.facts(hint);
+        let mut hint = self.infer.shallow(hint);
+        if let Ty::Union(types) = &hint {
+            let found = types.iter().find(|ty| ty.head() == Some(Head::Named(id)));
+            hint = found.cloned().unwrap_or(Ty::Error);
+        }
+        let facts = self.infer.facts(&hint);
         if let Some((_, hinted, _)) = facts.named.iter().find(|(other, ..)| *other == id) {
             self.infer.unify_all(&args, hinted);
         }
@@ -559,6 +611,12 @@ impl<'a> BodyChecker<'a> {
         }
         let (expr, span) = expr;
         let span = span.clone();
+        let types = match hint.map(|hint| self.infer.shallow(hint)) {
+            Some(Ty::Union(types)) => types,
+            _ => Vec::new(),
+        };
+        let meant = self.meant(expr, &types);
+        let hint = meant.as_ref().or(hint);
         match expr {
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
@@ -1258,6 +1316,9 @@ impl<'a> BodyChecker<'a> {
         if object.ty.has_error() {
             return error_expr(span);
         }
+        if let Ty::Union(types) = self.infer.shallow(&object.ty).unheld().clone() {
+            return self.common_field(object, &types, name, span);
+        }
         match self.infer.facts(&object.ty).fields.remove(&name.0) {
             Some(ty) => {
                 let kind = ExprKind::Field(Box::new(object), name.0.clone());
@@ -1274,6 +1335,40 @@ impl<'a> BodyChecker<'a> {
                 self.failed(message, &name.1)
             }
         }
+    }
+
+    /// A field of an `A | B`, which all of the types have.
+    fn common_field(&mut self, object: Expr, types: &[Ty], name: &Spanned<String>, span: &Span) -> Expr {
+        let mut common: Option<(Ty, Ty)> = None;
+        for ty in types {
+            let Some(found) = self.infer.facts(ty).fields.remove(&name.0) else {
+                let message = match self.has_method(ty, &name.0) {
+                    true => format!("`{}` is a method of `{}`", name.0, self.show(ty)),
+                    false => self.private_field(ty, &name.0).unwrap_or_else(|| self.no_member("field", ty, &name.0)),
+                };
+                let message = format!("{}, and this can be one. Use `match` to find out", message);
+                return self.failed(message, &name.1);
+            };
+            match &common {
+                Some((other, first)) if !self.infer.unify(other, &found) => {
+                    let message = format!(
+                        "field `{}` is `{}` in `{}`, but `{}` in `{}`. Use `match` to find out which one it is",
+                        name.0,
+                        self.show(other),
+                        self.show(first),
+                        self.show(&found),
+                        self.show(ty)
+                    );
+                    return self.failed(message, &name.1);
+                }
+                Some(_) => {}
+                None => common = Some((found, ty.clone())),
+            }
+        }
+        let (ty, _) = common.expect("an `A | B` has at least two types");
+        let fields = [(name.0.clone(), ty.clone())].into();
+        let object = self.fit(object, &Ty::Meet(Meet { named: Default::default(), fields }));
+        Expr { kind: ExprKind::Field(Box::new(object), name.0.clone()), ty, span: span.clone() }
     }
 
     /// The error for a field that another module cannot see.
@@ -1318,6 +1413,9 @@ impl<'a> BodyChecker<'a> {
             return format!("the type must be known before `.{}`, add a type annotation", name);
         }
         let mut message = format!("`{}` has no {} `{}`", self.show(ty), what, name);
+        if let Ty::Union(_) = self.infer.shallow(ty).unheld() {
+            return message + ". Find out which one it is with `match`";
+        }
         let fields = self.infer.facts(ty).fields;
         if !fields.is_empty() {
             let fields: Vec<_> = fields.keys().map(|field| format!("`{}`", field)).collect();
@@ -2250,7 +2348,7 @@ impl<'a> BodyChecker<'a> {
             let failure = checker.name_literal(failure, Some(&returned));
             let failure = checker.fit(failure, &returned);
             let leave = Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() };
-            let pattern = |index: usize, values: Vec<Pattern>| Pattern::Variant { enum_: id, index, values };
+            let pattern = |index: usize, values: Vec<Pattern>| Pattern::Variant { of: Cases::Enum(id), index, values };
             let arms = vec![
                 (pattern(good, vec![Pattern::Bind(found)]), give(found, &args[0])),
                 (pattern(bad, errors), leave),
@@ -2270,7 +2368,7 @@ impl<'a> BodyChecker<'a> {
             return self.fit(value, &Ty::Named(id, args));
         }
         match self.infer.facts(&value.ty).base {
-            Some(ty @ Ty::Tuple(_)) => self.fit(value, &ty),
+            Some(ty @ (Ty::Tuple(_) | Ty::Union(_))) => self.fit(value, &ty),
             _ => value,
         }
     }
@@ -2455,7 +2553,7 @@ impl<'a> BodyChecker<'a> {
             let variants = checker.env.variants(option).unwrap_or_default();
             let arm = |name: &str, values: Vec<Pattern>| {
                 let index = variants.iter().position(|variant| variant.name == name).unwrap_or_default();
-                Pattern::Variant { enum_: option, index, values }
+                Pattern::Variant { of: Cases::Enum(option), index, values }
             };
             let stop = unit_expr(ExprKind::Assign(Box::new(local(more, &bool_)), Box::new(literal(false))), span);
             let arms = vec![(arm("Some", vec![Pattern::Bind(id)]), body), (arm("None", Vec::new()), stop)];
@@ -2478,16 +2576,26 @@ impl<'a> BodyChecker<'a> {
         let mut arms = Vec::new();
         let before = self.errors.len();
         for branch in &match_.branches {
+            let known = self.errors.len();
+            let mut is_valid = true;
             let arm = self.scoped(|checker| {
-                let pattern = checker.pattern(&branch.pattern, &value.ty);
+                let outside = std::mem::take(&mut checker.unions);
+                let mut pattern = checker.pattern(&branch.pattern, &value.ty);
+                for (id, types) in std::mem::replace(&mut checker.unions, outside) {
+                    checker.narrow(&mut pattern, id, &types, &covered);
+                }
+                is_valid = checker.errors.len() == known;
                 let body = branches
                     .check(checker, |checker, want| checker.control(&branch.body, span, want));
                 (pattern, body)
             });
-            if !patterns::reachable(self.env, &covered, &arm.0) {
-                self.error("the arms above already cover this", branch.pattern.span());
+            // A pattern with a mistake covers nothing, so that it does not lead to others.
+            if is_valid {
+                if !patterns::reachable(self.env, &covered, &arm.0) {
+                    self.error("the arms above already cover this", branch.pattern.span());
+                }
+                covered.push(arm.0.clone());
             }
-            covered.push(arm.0.clone());
             arms.push(arm);
         }
         let missing = patterns::missing(self.env, &covered);
@@ -2498,6 +2606,72 @@ impl<'a> BodyChecker<'a> {
         }
         let ty = branches.ty();
         Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
+    }
+
+    /// After an arm for `NotFound`, the variable in `| Err(rest)` can only be one of the other types.
+    fn narrow(&mut self, pattern: &mut Pattern, id: LocalId, types: &[Ty], covered: &[Pattern]) {
+        let env = self.env;
+        let possible = |index: &usize| {
+            let mut one = pattern.clone();
+            let of = Cases::Union(types.to_vec());
+            replace_bind(&mut one, id, &mut |_| Pattern::Variant { of: of.clone(), index: *index, values: vec![Pattern::Any] });
+            patterns::reachable(env, covered, &one)
+        };
+        let left: Vec<usize> = (0..types.len()).filter(possible).collect();
+        if left.is_empty() || left.len() == types.len() {
+            return;
+        }
+        let ty = part(types, &left);
+        let local = &mut self.frame.locals[id];
+        local.ty = match &local.ty {
+            Ty::Held(hold, _) => Ty::held(*hold, ty),
+            _ => ty,
+        };
+        replace_bind(pattern, id, &mut |bind| Pattern::Part(left.clone(), Box::new(bind)));
+    }
+
+    /// `NotFound(e)` for an `A | B`, or only `NotFound` if the value does not matter.
+    fn type_pattern(
+        &mut self,
+        name: &str,
+        members: Option<&[ast::Pattern]>,
+        ty: &Ty,
+        types: &[Ty],
+        span: &Span,
+    ) -> Pattern {
+        let head = match self.env.lookup(self.module, name) {
+            Some(Symbol::Type(id)) => Some(Head::Named(id)),
+            Some(_) => None,
+            None => Prim::from_name(name).map(Head::Prim),
+        };
+        // The type does not have to be imported.
+        let index = match head.and_then(|head| types.iter().position(|ty| ty.head() == Some(head))) {
+            None if types.iter().filter(|ty| self.env.head_name(ty) == name).count() == 1 => {
+                types.iter().position(|ty| self.env.head_name(ty) == name)
+            }
+            index => index,
+        };
+        let value = match (index, members) {
+            (Some(index), Some([member])) => self.pattern(member, &types[index]),
+            (Some(_), None) => Pattern::Any,
+            (Some(_), Some(_)) => {
+                let message = format!("`{0}` is a type here, and has one value: `{0}(x)`", name);
+                self.error(message, span);
+                Pattern::Any
+            }
+            (None, _) => {
+                let mut message = format!("`{}` is not one of the types in `{}`", name, self.show(ty));
+                let path = ast::QualifiedType { path: vec![(name.to_string(), span.clone())], type_args: Vec::new() };
+                if let Some(enum_) = types.iter().find(|ty| self.has_variant(ty, &path)) {
+                    let values = if members.is_some() { "(...)" } else { "" };
+                    message += &format!(". Write `{}({}{})`", self.env.head_name(enum_), name, values);
+                }
+                self.error(message, span);
+                members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                return Pattern::Any;
+            }
+        };
+        Pattern::Variant { of: Cases::Union(types.to_vec()), index: index.unwrap_or_default(), values: vec![value] }
     }
 
     fn tuple_pattern(&mut self, items: &[ast::Pattern], ty: &Ty, span: &Span) -> Pattern {
@@ -2541,6 +2715,13 @@ impl<'a> BodyChecker<'a> {
         if name == "_" {
             return Pattern::Any;
         }
+        if let Ty::Union(types) = self.infer.shallow(ty) {
+            let is_type = Prim::from_name(name).is_some() || name.starts_with(char::is_uppercase);
+            if members.is_some() || is_type {
+                return self.type_pattern(name, members, ty, &types, span);
+            }
+            self.unions.push((self.frame.locals.len(), types));
+        }
         let enum_ = self.infer.as_enum(ty);
         let env = self.env;
         let variants = enum_.as_ref().and_then(|(id, _)| env.variants(*id)).unwrap_or_default();
@@ -2581,7 +2762,19 @@ impl<'a> BodyChecker<'a> {
             .zip(values)
             .map(|(member, value)| self.pattern(member, &value.subst(&args)))
             .collect();
-        Pattern::Variant { enum_, index, values }
+        Pattern::Variant { of: Cases::Enum(enum_), index, values }
+    }
+}
+
+/// Replace the variable in a pattern by something else.
+fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) -> Pattern) {
+    match pattern {
+        Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
+        Pattern::Any | Pattern::Bind(_) => {}
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) => replace_bind(inner, id, by),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
+            values.iter_mut().for_each(|value| replace_bind(value, id, by))
+        }
     }
 }
 

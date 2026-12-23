@@ -35,7 +35,7 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
         let mut selected: Vec<&'p Pattern> = match plain(row[0]) {
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
         };
         selected.extend(&row[1..]);
         Some(selected)
@@ -44,34 +44,31 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
 }
 
 /// What kind of values a column has.
-#[derive(Copy, Clone)]
-enum Head {
-    Enum(TypeId),
+#[derive(Clone)]
+enum Kind {
+    Cases(Cases),
     /// Like an enum with a single variant.
     Tuple(usize),
 }
 
-impl Head {
-    fn of(pattern: &Pattern) -> Option<Head> {
+impl Kind {
+    fn of(pattern: &Pattern) -> Option<Kind> {
         match plain(pattern) {
-            Pattern::Variant { enum_, .. } => Some(Head::Enum(*enum_)),
-            Pattern::Tuple(values) => Some(Head::Tuple(values.len())),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Held(..) => None,
+            Pattern::Variant { of, .. } => Some(Kind::Cases(of.clone())),
+            Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
+            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => None,
         }
     }
 
-    fn of_column(rows: &[Vec<&Pattern>]) -> Option<Head> {
-        rows.iter().find_map(|row| Head::of(row[0]))
+    fn of_column(rows: &[Vec<&Pattern>]) -> Option<Kind> {
+        rows.iter().find_map(|row| Kind::of(row[0]))
     }
 
     /// The name and number of values of each variant.
-    fn variants(self, env: &Env) -> Vec<(&str, usize)> {
+    fn variants(&self, env: &Env) -> Vec<(String, usize)> {
         match self {
-            Head::Enum(id) => {
-                let variants = env.variants(id).unwrap_or_default().iter();
-                variants.map(|variant| (variant.name.as_str(), variant.values.len())).collect()
-            }
-            Head::Tuple(values) => vec![("", values)],
+            Kind::Cases(cases) => env.cases(cases),
+            Kind::Tuple(values) => vec![(String::new(), *values)],
         }
     }
 }
@@ -80,18 +77,18 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
     if width == 0 {
         return if rows.is_empty() { vec![Vec::new()] } else { Vec::new() };
     }
-    let Some(head) = Head::of_column(&rows) else {
+    let Some(kind) = Kind::of_column(&rows) else {
         let rest = rows.iter().map(|row| row[1..].to_vec()).collect();
         let mut found = uncovered(env, rest, width - 1);
         found.iter_mut().for_each(|row| row.insert(0, "_".to_string()));
         return found;
     };
     let mut found = Vec::new();
-    for (index, (name, values)) in head.variants(env).into_iter().enumerate() {
+    for (index, (name, values)) in kind.variants(env).into_iter().enumerate() {
         for mut row in uncovered(env, select(&rows, index, values), values + width - 1) {
             let rest = row.split_off(values);
-            let first = match (head, values) {
-                (Head::Enum(_), 0) => name.to_string(),
+            let first = match (&kind, values) {
+                (Kind::Cases(_), 0) => name.to_string(),
                 _ => format!("{}({})", name, row.join(", ")),
             };
             found.push([vec![first], rest].concat());
@@ -106,10 +103,10 @@ fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
         let selected = select(&[pattern.clone()], index, values).remove(0);
         useful(env, select(&rows, index, values), selected)
     };
-    match (plain(first), Head::of(first).or_else(|| Head::of_column(&rows))) {
+    match (plain(first), Kind::of(first).or_else(|| Kind::of_column(&rows))) {
         (Pattern::Variant { index, values, .. }, _) => of_variant(*index, values.len()),
-        (_, Some(head)) => {
-            let variants = head.variants(env).into_iter().enumerate();
+        (_, Some(kind)) => {
+            let variants = kind.variants(env).into_iter().enumerate();
             variants.into_iter().any(|(index, (_, values))| of_variant(index, values))
         }
         (_, None) => {

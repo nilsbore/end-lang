@@ -32,6 +32,12 @@ pub struct Resolver<'a> {
     names: &'a [Names<'a>],
     scope: &'a BTreeMap<String, Symbol>,
     prelude: &'a Names<'a>,
+    module: usize,
+    /// The names for an `A | B` that are being looked up, and those that were.
+    expanding: Vec<TypeId>,
+    expanded: HashMap<TypeId, Ty>,
+    /// One of them led back to itself.
+    is_cyclic: bool,
     /// The type parameters that can be used at this point.
     pub params: Vec<TypeParam>,
     /// Inside the type of a result, the origins of each `ref`.
@@ -54,11 +60,15 @@ struct Parts {
 }
 
 impl<'a> Resolver<'a> {
-    pub fn new(names: &'a [Names<'a>], scope: &'a BTreeMap<String, Symbol>) -> Self {
+    pub fn new(names: &'a [Names<'a>], module: usize, scope: &'a BTreeMap<String, Symbol>) -> Self {
         Resolver {
             names,
             scope,
             prelude: &names[PRELUDE],
+            module,
+            expanding: Vec::new(),
+            expanded: HashMap::new(),
+            is_cyclic: false,
             params: Vec::new(),
             origins: None,
             private: None,
@@ -93,6 +103,9 @@ impl<'a> Resolver<'a> {
         if let Type::Permission(permission, inner) = &ty.0 {
             return (self.held(permission, inner, &ty.1), Vec::new());
         }
+        if let Type::Union(types) = &ty.0 {
+            return (self.union(types), Vec::new());
+        }
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
         if parts.failed {
@@ -119,6 +132,69 @@ impl<'a> Resolver<'a> {
                 (Ty::Error, Vec::new())
             }
         }
+    }
+
+    /// `A | B`
+    fn union(&mut self, types: &[Spanned<Type>]) -> Ty {
+        let mut found: Vec<Ty> = Vec::new();
+        let mut failed = false;
+        for written in types {
+            let ty = self.value(written);
+            // One of them can have a name for several.
+            let parts = if let Ty::Union(parts) = ty { parts } else { vec![ty] };
+            for ty in parts {
+                let same = found.iter().find(|other| other.head() == ty.head());
+                match (ty.head(), same) {
+                    (None, _) => {
+                        if ty != Ty::Error {
+                            let message = "only types with a name can be in an `A | B`. Define one with `def type`";
+                            self.error(message, &written.1);
+                        }
+                        failed = true;
+                    }
+                    (_, Some(same)) if *same != ty => {
+                        let message = "an `A | B` cannot have the same type with different arguments, because a \
+                                       pattern could not tell them apart";
+                        self.error(message, &written.1);
+                        failed = true;
+                    }
+                    (_, Some(_)) => {}
+                    (_, None) => found.push(ty),
+                }
+            }
+        }
+        found.sort_by_key(Ty::head);
+        match found.len() {
+            _ if failed => Ty::Error,
+            1 => found.remove(0),
+            _ => Ty::Union(found),
+        }
+    }
+
+    /// If this is a name for an `A | B`, that is what it means everywhere.
+    fn expand(&mut self, id: TypeId, args: &[Ty]) -> Option<Ty> {
+        let names = self.names;
+        let def = names[id.module].types[id.index];
+        let Type::Union(types) = &def.ty.0 else { return None };
+        if !self.expanded.contains_key(&id) {
+            let ty = if self.expanding.contains(&id) {
+                Ty::Error
+            } else {
+                let scope = match id.module == self.module {
+                    true => self.scope.clone(),
+                    false => scope(id.module, names, &mut Vec::new()),
+                };
+                // Mistakes are reported where it is defined.
+                let mut resolver = Resolver::new(names, id.module, &scope);
+                resolver.expanding = [&self.expanding[..], &[id]].concat();
+                resolver.generics(&def.generics);
+                let ty = resolver.union(types);
+                self.is_cyclic |= resolver.is_cyclic;
+                ty
+            };
+            self.expanded.insert(id, ty);
+        }
+        Some(self.expanded[&id].subst(args))
     }
 
     /// A parameter of a function type, which can be `mut`.
@@ -194,6 +270,10 @@ impl<'a> Resolver<'a> {
             Type::Intersection(a, b) => {
                 self.parts(a, parts);
                 self.parts(b, parts);
+            }
+            Type::Union(_) => {
+                self.error("an `A | B` cannot be combined with other types or bounds", span);
+                parts.failed = true;
             }
             Type::UniverseType => parts.universe = true,
             Type::Size(_) | Type::AnySize => {
@@ -321,6 +401,19 @@ impl<'a> Resolver<'a> {
                 Some(Symbol::Type(id)) => {
                     let expected = sizes.len();
                     if expected == args.len() {
+                        if self.expanding.contains(&id) {
+                            self.is_cyclic = true;
+                            parts.failed = true;
+                            return;
+                        }
+                        match self.expand(id, &args) {
+                            Some(Ty::Error) => {
+                                parts.failed = true;
+                                return;
+                            }
+                            Some(ty) => return self.set_base(parts, ty, span),
+                            None => {}
+                        }
                         if parts.meet.named.get(&id).map_or(false, |other| *other != args) {
                             self.error("no value can have both of these types", span);
                             parts.failed = true;
@@ -410,6 +503,10 @@ impl<'a> Resolver<'a> {
             traits.push(trait_);
         }
         let mut ty_bound = self.combine(parts);
+        if let Some(Ty::Union(_)) = ty_bound {
+            self.error("an `A | B` cannot be a bound. Use it as the type of a parameter", &ty.1);
+            ty_bound = Some(Ty::Error);
+        }
         if let Some(Ty::Param(_)) = ty_bound {
             self.error("a type parameter cannot be the bound of another", &ty.1);
             ty_bound = Some(Ty::Error);
@@ -454,6 +551,11 @@ impl<'a> Resolver<'a> {
         result
     }
 
+    fn own_id(&self, def: &ast::DefType) -> Option<TypeId> {
+        let index = self.names[self.module].types.iter().position(|other| std::ptr::eq(*other, def))?;
+        Some(TypeId { module: self.module, index })
+    }
+
     fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
         let generics = self.generics(&def.generics);
         let mut required_traits = Vec::new();
@@ -473,6 +575,17 @@ impl<'a> Resolver<'a> {
                     values: variant.values.iter().map(|ty| self.value(ty)).collect(),
                 };
                 TypeBody::Enum(variants.iter().map(resolve).collect())
+            }
+            // Whoever uses the name gets the types instead.
+            Type::Union(types) => {
+                self.expanding = self.own_id(def).into_iter().collect();
+                self.union(types);
+                self.expanding.clear();
+                if std::mem::take(&mut self.is_cyclic) {
+                    let message = format!("`{}` is defined as itself. Use an enum", def.name.0);
+                    self.error(message, &def.name.1);
+                }
+                TypeBody::Opaque
             }
             _ => match self.definition(&def.ty, &mut private) {
                 (Ty::Error, _) => TypeBody::Opaque,
@@ -722,7 +835,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
     }
 
-    let mut resolver = Resolver::new(names, &scope);
+    let mut resolver = Resolver::new(names, module, &scope);
     let types = own.types.iter().map(|def| resolver.type_def(def)).collect();
     let traits: Vec<_> = own.traits.iter().map(|def| resolver.trait_def(def)).collect();
     let consts = own.consts.iter().map(|def| {
@@ -825,6 +938,9 @@ fn add_owner(
         resolver.error(message, span);
         None
     };
+    if let Ty::Union(_) = target {
+        return error(resolver, "an `A | B` cannot have methods of its own. Use a function that takes one");
+    }
     let home = match &target {
         Ty::Named(id, _) => Some(id.module),
         Ty::Error => return None,
@@ -968,7 +1084,7 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
         Ty::Func(..) => {}
         Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
-        Ty::Tuple(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
+        Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
         Ty::Named(id, args) => {
             found.push(*id);
             args.iter().for_each(|ty| mentions(env, ty, found));

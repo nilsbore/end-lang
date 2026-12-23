@@ -145,6 +145,8 @@ pub enum Type {
     Enum(Vec<EnumVariant>),
     /// `A^B`
     Intersection(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    /// `A | B`, a value of one of these types.
+    Union(Vec<Spanned<Type>>),
     /// Parameters and result.
     Func(Vec<Spanned<Self>>, Box<Spanned<Self>>),
     Permission(Permission, Box<Spanned<Self>>),
@@ -195,6 +197,12 @@ impl fmt::Display for Type {
                 Ok(())
             }
             Type::Intersection(a, b) => write!(f, "{}^{}", a.0, b.0),
+            Type::Union(types) => {
+                for (index, ty) in types.iter().enumerate() {
+                    write!(f, "{}{}", if index == 0 { "" } else { " | " }, ty.0)?;
+                }
+                Ok(())
+            }
             Type::Func(parameters, result) => {
                 write!(f, "(")?;
                 write_list(f, parameters, |f, ty| write!(f, "{}", ty.0))?;

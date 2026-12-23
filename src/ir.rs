@@ -76,6 +76,8 @@ pub enum Step {
     Item(usize),
     /// A value of a variant, once its tag was checked: the variant, and the position in it.
     Value(usize, usize),
+    /// The same place, whose `A | B | C` can only be one of these types here.
+    Part(Vec<usize>),
 }
 
 impl Place {

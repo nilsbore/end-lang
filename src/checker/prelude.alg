@@ -245,9 +245,13 @@ def endWithText(result: given Result[(), E]) -> i32 for E: ToString = match resu
     | Ok(_) => 0
     | Err(error) => failMain(error.toString())
 
-def endWithMessage(result: given Result[(), E]) -> i32 for E: {message: String} = match result:
+def endWithMessage(result: given Result[(), E]) -> i32 for E: Message = match result:
     | Ok(_) => 0
-    | Err(error) => failMain(error.message)
+    | Err(error) => failMain(error.messageText())
+
+# A trait, because an `A | B` does not have the field in the same place as other types.
+def trait Message for T: type = {messageText: (T) -> String}
+def Message^{message: String}.messageText(error: {message: String}) -> String = error.message
 
 def failMain(message: String) -> i32 =
     printErrorLine("error: " + message)

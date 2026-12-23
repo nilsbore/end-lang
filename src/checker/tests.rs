@@ -795,6 +795,70 @@ def id(x: T) -> Result[T, String] for T: type = Ok(x.give)
 }
 
 #[test]
+fn one_of_several_types() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def type C = {c: String}
+def type E = | X(i32) | Y
+def type AB = A | B
+def ab() -> Result[i32, AB] = Ok(1)
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    // The order does not matter, and neither does a name.
+    accepts("def f(x: given Vec[A | B]) -> Vec[B | A] = x\ndef g(x: given Vec[B | A | A]) -> Vec[AB] = x");
+    accepts("def f(x: A | B) -> C | B | A = x");
+    rejects("def f(x: A | B | C) -> AB = x", "expected `A | B`, found `A | B | C`, which can also be `C`");
+    rejects("def f(x: A | B) -> A = x", "Find out which one it is with `match`");
+    rejects("def f(x: C) -> A | B = x", "expected `A | B`, found `C`");
+    rejects("def f(x: Vec[A]) -> Vec[A | B] = x", "expected `Vec[A | B]`, found `Vec[A]`");
+    // Literals become the only type that fits, or the usual one.
+    accepts("def f() -> AB = {message = \"\", a = 1}");
+    rejects("def f() -> AB = {message = \"\"}", "Say which one it is, as in `A(...)`");
+    accepts("def f() -> i32 | f64 | u8 = 1\ndef g() -> f64 | String = 1\ndef h() -> Vec[i32 | Option[u8]] = [1, None, Some(2)]");
+    rejects("def f() -> u8 | i64 = 1", "expected `u8 | i64`, found an integer");
+    // Nothing becomes one of several types by itself.
+    rejects("def f(b: bool) -> () =\n    let x = if b: 1 else: \"a\"\n    print(1)", "expected an integer, found `String`");
+
+    // Fields that all of them have.
+    accepts("def f(x: AB) -> String = x.message\ndef g(x: AB) -> {message: String} = x");
+    accepts("def f() -> Result[i32, {message: String}] = Ok(ab()?)");
+    rejects("def f(x: A | C) -> String = x.message", "`C` has no field `message`");
+    rejects("def type D = {a: String}\ndef f(x: A | D) -> () = print(x.a)", "field `a` is `i32` in `A`, but `String` in `D`");
+    rejects("def f(x: given AB) -> () =\n    x.message = \"\"", "the fields of an `A | B` can only be read");
+    // Generic code finds fields in their place, which these do not have.
+    let generic = "def g(x: T) -> String for T: {message: String} = x.message\n";
+    rejects(&format!("{}def f(x: AB) -> String = g(x.give)", generic), "Convert it first, as in `let x: {message: String} = ...`");
+    let nested = "def g(x: T) -> String for T: {e: {message: String}} = x.e.message\n";
+    rejects(&format!("{}def f(x: AB) -> String = g({{e = x.give}})", nested), "Convert it first");
+
+    // Patterns.
+    accepts("def f(x: AB | i32) -> i32 = match x:\n    | A(a) => a.a\n    | i32(n) => n\n    | B => 0");
+    rejects("def f(x: AB) -> i32 = match x:\n    | A(a) => a.a", "this `match` does not cover `B(_)`");
+    rejects("def f(x: AB) -> i32 = match x:\n    | A => 1\n    | B => 2\n    | _ => 3", "the arms above already cover this");
+    rejects("def f(x: AB) -> i32 = match x:\n    | C(c) => 1\n    | _ => 2", "`C` is not one of the types in `A | B`");
+    rejects("def f(x: E | i32) -> i32 = match x:\n    | X(n) => n\n    | _ => 2", "Write `E(X(...))`");
+    accepts("def f(x: E | i32) -> i32 = match x:\n    | E(X(n)) => n\n    | E(Y) => 0\n    | i32(n) => n");
+    // A variable is what the arms above leave over.
+    accepts("def f(x: AB | C) -> AB = match x:\n    | C(c) => {message = c.c, a = 1}\n    | rest => rest");
+    accepts("def f(x: AB) -> B = match x:\n    | A(a) => {message = \"\", b = a.a}\n    | rest => rest");
+    accepts("def f(r: Result[i32, AB]) -> Result[i32, B] = match r:\n    | Ok(n) => Ok(n)\n    | Err(A) => Ok(0)\n    | Err(b) => Err(b)");
+    rejects("def f(x: E | i32) -> i32 = match x:\n    | E(Y) => 0\n    | rest => rest", "expected `i32`, found `E | i32`");
+
+    // What can be in one.
+    rejects("def f(x: {a: i32} | i32) -> () = ()", "only types with a name can be in an `A | B`");
+    rejects("def f(x: T | i32) -> () for T: type = ()", "only types with a name can be in an `A | B`");
+    rejects("def f(x: Vec[i32] | Vec[u8]) -> () = ()", "cannot have the same type with different arguments");
+    rejects("def f(x: T) -> () for T: i32 | String = ()", "cannot be combined with other types or bounds");
+    rejects("def f(x: T) -> () for T: AB = ()", "an `A | B` cannot be a bound");
+    rejects("def AB.f(self: AB) -> () = ()", "an `A | B` cannot have methods of its own");
+    rejects("def type J = i32 | Vec[J]", "`J` is defined as itself. Use an enum");
+    rejects("def type J = i32 | K\ndef type K = String | J", "`K` is defined as itself. Use an enum");
+    accepts("def type J = {value: i32 | String | Vec[J]}");
+}
+
+#[test]
 fn results_are_not_ignored() {
     let ignored = "this can fail, but nothing is done then";
     let with = |code: &str| format!("def g() -> Result[i32, String] = Ok(1)\ndef f() -> () =\n    {}", code);

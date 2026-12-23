@@ -76,7 +76,7 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     /// Every field of the expression's type, in the order they are evaluated.
     Record(Vec<(String, Expr)>),
-    /// Position of the variant in the enum.
+    /// Position of the variant in the enum, or of the type in an `A | B`.
     Variant(usize, Vec<Expr>),
     /// Gives the value a name. The representation stays the same.
     Name(Box<Expr>),
@@ -93,7 +93,8 @@ pub enum ExprKind {
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
     /// Each argument with the position of its parameter, in the order they are evaluated.
     Call(Callee, Vec<(usize, Expr)>),
-    /// Converts a value to a supertype, by keeping only the fields that the type has.
+    /// Converts a value to a supertype, by keeping only the fields that the type has. Or from an
+    /// `A | B` to one with more types, or to something that all of its types are.
     Coerce(Box<Expr>),
     /// The value is that of the last expression, or none if the block has the type `()`.
     Block(Vec<Expr>),
@@ -148,7 +149,11 @@ pub enum Pattern {
     Tuple(Vec<Pattern>),
     /// The value is behind a `ref` or `shared`.
     Held(Hold, Box<Pattern>),
-    Variant { enum_: TypeId, index: usize, values: Vec<Pattern> },
+    /// For an `A | B`, the only value is the one of that type.
+    Variant { of: Cases, index: usize, values: Vec<Pattern> },
+    /// The value of an `A | B | C` can only have these of its types here, since the arms above have the
+    /// others. If there is only one, the pattern is for a value of that type.
+    Part(Vec<usize>, Box<Pattern>),
 }
 
 impl Expr {

@@ -678,6 +678,13 @@ impl<'a> Lowering<'a> {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
+            Pattern::Part(indices, inner) => {
+                let step = match indices[..] {
+                    [index] => Step::Value(index, 0),
+                    _ => Step::Part(indices.clone()),
+                };
+                self.bind(inner, &value.clone().then(step), span, exact);
+            }
             // What it came from may get another `ref` while this is used.
             Pattern::Held(_, inner) => self.bind(inner, value, span, false),
             Pattern::Tuple(values) => {

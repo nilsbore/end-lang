@@ -95,6 +95,9 @@ pub enum Ty {
     Size(u64),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
+    /// `A | B`, one of these types. Each has another `head`, and they are in the order of those. So the
+    /// order in which they were written does not matter.
+    Union(Vec<Ty>),
     /// `ref T` or `shared T` inside another type, which can be copied freely. Or `mut (A) -> B`.
     Held(Hold, Box<Ty>),
     /// Not known yet. Only exists while a body is being checked.
@@ -163,6 +166,15 @@ impl Ty {
         }
     }
 
+    /// What tells the types of an `A | B` apart. Only these can be in one.
+    pub fn head(&self) -> Option<Head> {
+        match self {
+            Ty::Named(id, _) => Some(Head::Named(*id)),
+            Ty::Prim(prim) => Some(Head::Prim(*prim)),
+            _ => None,
+        }
+    }
+
     /// Without any `ref` and `shared`, which make no difference when a program runs.
     pub fn erased(&self) -> Ty {
         self.map(&mut |ty| match ty {
@@ -187,6 +199,8 @@ impl Ty {
         }
         match self {
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|ty| ty.map(replace)).collect()),
+            // Only the arguments of these can change, and not their order.
+            Ty::Union(items) => Ty::Union(items.iter().map(|ty| ty.map(replace)).collect()),
             Ty::Func(params, result) => Ty::Func(
                 params.iter().map(|ty| ty.map(replace)).collect(),
                 Box::new(result.map(replace)),
@@ -213,7 +227,7 @@ impl Ty {
             return true;
         }
         match self {
-            Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
+            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
             Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
             Ty::Meet(meet) => {
                 meet.named.values().flatten().any(|ty| ty.any(test))
@@ -244,6 +258,14 @@ impl Ty {
 
     pub fn has_error(&self) -> bool {
         self.any(&mut |ty| matches!(ty, Ty::Error))
+    }
+}
+
+/// An `A | B | C` of which only these are left.
+pub fn part(types: &[Ty], indices: &[usize]) -> Ty {
+    match indices {
+        [index] => types[*index].clone(),
+        _ => Ty::Union(indices.iter().map(|index| types[*index].clone()).collect()),
     }
 }
 
@@ -312,6 +334,13 @@ pub struct Claims {
 pub struct Variant {
     pub name: String,
     pub values: Vec<Ty>,
+}
+
+/// What a pattern distinguishes: the variants of an enum, or the types of an `A | B`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cases {
+    Enum(TypeId),
+    Union(Vec<Ty>),
 }
 
 #[derive(Debug)]
@@ -415,7 +444,7 @@ pub enum Symbol {
     Const(ConstId),
 }
 
-/// What a method belongs to.
+/// What a method belongs to, and what tells the types of an `A | B` apart.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Head {
     Named(TypeId),
@@ -521,7 +550,7 @@ impl Env {
                 meet.named.iter().any(|(id, args)| named(*id, args))
                     || meet.fields.values().any(|ty| self.finds_cleanup(ty, seen))
             }
-            Ty::Tuple(items) => items.iter().any(|ty| self.finds_cleanup(ty, seen)),
+            Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, seen)),
             Ty::Held(_, ty) => self.finds_cleanup(ty, seen),
             _ => false,
         }
@@ -574,6 +603,25 @@ impl Env {
         own.or_else(|| self.modules[PRELUDE].variants.get(name)).map_or(&[], |found| found)
     }
 
+    /// The name and number of values of each case.
+    pub fn cases(&self, cases: &Cases) -> Vec<(String, usize)> {
+        match cases {
+            Cases::Enum(id) => {
+                let variants = self.variants(*id).unwrap_or_default().iter();
+                variants.map(|variant| (variant.name.clone(), variant.values.len())).collect()
+            }
+            Cases::Union(types) => types.iter().map(|ty| (self.head_name(ty), 1)).collect(),
+        }
+    }
+
+    /// The name of a type without its arguments, as it is in a pattern.
+    pub fn head_name(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Named(id, _) => self.type_(*id).name.clone(),
+            ty => self.show(ty),
+        }
+    }
+
     pub fn variants(&self, id: TypeId) -> Option<&[Variant]> {
         match &self.type_(id).body {
             TypeBody::Enum(variants) => Some(variants),
@@ -606,6 +654,7 @@ impl Env {
                 [item] => format!("({},)", self.show(item)),
                 items => format!("({})", list(items)),
             },
+            Ty::Union(items) => items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(" | "),
             Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
             Ty::Param(param) => param.name.to_string(),
             Ty::Size(size) => size.to_string(),

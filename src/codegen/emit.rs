@@ -203,6 +203,7 @@ impl<'a> ModuleWriter<'a> {
         };
         match ty {
             Ty::Tuple(items) => format!("({})", list(items)),
+            Ty::Union(items) => format!("<{}>", list(items)),
             Ty::Func(params, result) => format!("({})->{}", list(params), self.type_symbol(result)),
             Ty::Named(id, args) => named(id, args),
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.type_symbol(ty)),
@@ -900,11 +901,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 End::IsVariant(place, index, yes, no) => {
                     let (address, ty) = self.place(place, Access::Read)?;
                     let (address, layout) = self.inside(&address, &ty)?;
-                    let Kind::Enum { tag, .. } = &layout.kind else {
+                    let Kind::Enum { tag, numbers, .. } = &layout.kind else {
                         unreachable!("{:?} is not an enum", ty)
                     };
                     let value = self.value(format!("load {}, ptr {}, align {}", tag, address, layout.align));
-                    let same = self.value(format!("icmp eq {} {}, {}", tag, value, index));
+                    let same = self.value(format!("icmp eq {} {}, {}", tag, value, numbers[*index]));
                     self.line(format!("br i1 {}, label %b{}, label %b{}", same, yes, no));
                 }
                 End::Return if signature.gives_mut => {
@@ -967,6 +968,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
                 (Step::Item(index), Kind::Tuple(items)) => items[*index].clone(),
+                (Step::Part(indices), Kind::Enum { variants, .. }) => {
+                    let types = indices.iter().map(|index| variants[*index][0].1.clone());
+                    (0, Ty::Union(types.collect()))
+                }
                 (Step::Value(variant, index), Kind::Enum { variants, .. }) => {
                     variants[*variant][*index].clone()
                 }
@@ -1206,7 +1211,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             Kind::Tuple(items) => parts(self, &mut items.iter()),
             Kind::Record(fields) => parts(self, &mut fields.values()),
-            Kind::Enum { tag, variants } => {
+            Kind::Enum { tag, numbers, variants } => {
                 let value = self.value(format!("load {}, ptr {}, align {}", tag, address, layout.align));
                 let label = self.fresh()[1..].to_string();
                 let mut cases = String::new();
@@ -1217,7 +1222,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                         any |= self.layout(ty)?.counted;
                     }
                     if any {
-                        let _ = write!(cases, " {} {}, label %{}.v{}", tag, index, label, index);
+                        let _ = write!(cases, " {} {}, label %{}.v{}", tag, numbers[index], label, index);
                         counted.push(index);
                     }
                 }
@@ -1297,6 +1302,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         if from_type == to_type {
             return self.convert(from, from_type, to, to_type, Transfer::Bits);
         }
+        if let (Ty::Union(from_types), Ty::Union(to_types)) = (from_type, to_type) {
+            if from_types.iter().all(|ty| to_types.contains(ty)) {
+                return self.convert(from, from_type, to, to_type, Transfer::Bits);
+            }
+        }
         // Some fields may stay behind.
         self.convert(from, from_type, to, to_type, Transfer::Copy)?;
         self.count(from, from_type, Count::Release)
@@ -1314,6 +1324,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let (source, target) = (self.layout(from_type)?, self.layout(to_type)?);
         if target.size == 0 || from == to {
             return Ok(());
+        }
+        if from_type != to_type && [from_type, to_type].iter().any(|ty| matches!(ty, Ty::Union(_))) {
+            return self.convert_union(from, from_type, to, to_type, transfer);
         }
         let boxes = [&source.kind, &target.kind].map(|kind| matches!(kind, Kind::Boxed));
         if from_type == to_type || boxes == [false, false] && !matches!(target.kind, Kind::Record(_)) {
@@ -1362,6 +1375,59 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
             }
         }
+    }
+
+    /// To an `A | B`, or from one.
+    fn convert_union(
+        &mut self,
+        from: &str,
+        from_type: &Ty,
+        to: &str,
+        to_type: &Ty,
+        transfer: Transfer,
+    ) -> Result<(), String> {
+        let env = self.module.program.env;
+        let target = self.layout(to_type)?;
+        let Ty::Union(types) = from_type else {
+            let Ty::Union(types) = to_type else { unreachable!("{:?}", to_type) };
+            let index = Infer::erased(env).which(from_type, types).expect("one of the types");
+            let Kind::Enum { tag, numbers, variants } = &target.kind else { unreachable!("{:?}", target) };
+            let (offset, ty) = &variants[index][0];
+            self.line(format!("store {} {}, ptr {}, align {}", tag, numbers[index], to, target.align));
+            let to = self.offset(to, *offset);
+            return self.convert(from, from_type, &to, ty, transfer);
+        };
+        let source = self.layout(from_type)?;
+        if let Ty::Union(others) = to_type {
+            // Both start in the same way, if the types are the same and not based on them.
+            if types.iter().all(|ty| others.contains(ty)) {
+                let copy = self.module.copy(to, from, &source);
+                self.line(copy);
+                return match transfer {
+                    Transfer::Copy => self.count(to, to_type, Count::Retain),
+                    Transfer::Bits => Ok(()),
+                };
+            }
+        }
+        let Kind::Enum { tag, numbers, variants } = &source.kind else { unreachable!("{:?}", source) };
+        let value = self.value(format!("load {}, ptr {}, align {}", tag, from, source.align));
+        let label = self.fresh()[1..].to_string();
+        let mut cases = String::new();
+        for (index, number) in numbers.iter().enumerate() {
+            let _ = write!(cases, " {} {}, label %{}.v{}", tag, number, label, index);
+        }
+        self.line(format!("switch {} {}, label %{}.none [{} ]", tag, value, label, cases));
+        for (index, values) in variants.iter().enumerate() {
+            let _ = writeln!(self.body, "{}.v{}:", label, index);
+            let (offset, ty) = &values[0];
+            let from = self.offset(from, *offset);
+            self.convert(&from, ty, to, to_type, transfer)?;
+            self.line(format!("br label %{}.done", label));
+        }
+        let _ = writeln!(self.body, "{}.none:", label);
+        self.line("unreachable");
+        let _ = writeln!(self.body, "{}.done:", label);
+        Ok(())
     }
 
     // Statements
@@ -1566,8 +1632,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             (Value::Record(values), Kind::Record(fields)) => {
                 values.iter().map(|(name, value)| (value, &fields[name])).collect()
             }
-            (Value::Variant(index, values), Kind::Enum { tag, variants }) => {
-                self.line(format!("store {} {}, ptr {}, align {}", tag, index, address, layout.align));
+            (Value::Variant(index, values), Kind::Enum { tag, numbers, variants }) => {
+                self.line(format!("store {} {}, ptr {}, align {}", tag, numbers[*index], address, layout.align));
                 values.iter().zip(&variants[*index]).collect()
             }
             _ => unreachable!("{:?} as {:?}", value, layout),

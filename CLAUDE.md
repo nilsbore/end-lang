@@ -66,6 +66,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32]^Countdown`
 - **Trait implementation**: Open/close blocks for retroactive implementation
 - **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
+- **One of several types**: `NotFound | BadNumber`, taken apart with `match`
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
 - **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
 - **Module system**: Export-at-definition with `export def`, Python-style imports with `from module import item`
@@ -108,6 +109,27 @@ def main() -> Result[(), {message: String}] =
 - A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
 - If `main` returns an error, the program prints it to the error output and ends with code 1. It needs `ToString`, or a
   field `message: String`
+
+### One of Several Types
+
+```python
+def type LoadError = NotFound | BadNumber          # a name for them
+
+def total(path: String) -> Result[i32, LoadError] = Ok(parse(load(path)?)? + 1)
+
+def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
+    | Ok(n) => Ok(n)
+    | Err(NotFound) => Ok(0)                       # or `NotFound(e)`, where `e` is a `NotFound`
+    | Err(rest) => Err(rest)                       # `rest` is a `BadNumber`
+```
+
+- `A | B` is the same as `B | A`. An `A` can be used where it is expected, and so can an `A | B` where `A | B | C` is
+- It works for all types with a name, and built-in ones such as `i32 | String`. In a pattern, `i32(n)` is for the `i32`
+- A field that all of them have can be read, as in `e.message`. An `A | B` is also a `{message: String}` then
+- A variable in a pattern has the types that the arms above leave over
+- It has to be written. `if b: 1 else: "a"` is an error, unless an `i32 | String` is expected
+- A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
+- It implements no traits, so it cannot be printed. It cannot be the bound of a type parameter, or contain one, as in `T | i32`
 
 ### Private Fields
 
@@ -357,6 +379,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
+- `errors.alg` - Different types of errors, `?` and `A | B`
 - `log_lines.alg` - Reads and writes files line by line
 - `pipeline.alg` - Counts words of files on several threads, with channels
 - `matrix.alg` - Matrices with sizes that are checked
@@ -416,6 +439,10 @@ Rules that are easy to miss:
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
   other `Infer` sees all fields, since layouts and copies need them. `private` is only a special word in front of a name
+- `A | B` is a `Ty::Union`, sorted by the `head` of its types, so that equal ones look the same. `Resolver::expand` replaces
+  the names of such types. In the typed tree, `A` becomes an `A | B` with `ExprKind::Variant`, as for enums
+- While `Infer::in_place` is set, nothing converts to an `A | B` or from it. Bounds need that, since generic code reads the
+  fields of an argument where its type has them
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
@@ -475,6 +502,8 @@ Rules that are easy to miss:
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   if they are given away anywhere, and inside generic functions, which do not know the type
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
+- An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
+  can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::Part` does
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - Constants are computed when first used

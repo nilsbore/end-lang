@@ -522,7 +522,7 @@ impl Parser {
             Token::Shared => PermissionKind::Shared,
             Token::Ref => PermissionKind::Ref,
             Token::Mut => PermissionKind::Mut,
-            _ => return self.intersection_type(),
+            _ => return self.union_type(),
         };
         self.advance();
         let mut origins = Vec::new();
@@ -540,7 +540,7 @@ impl Parser {
             return self.error("a type can only have one permission");
         }
         // `given (A) -> B` is about the function, and not its parameter.
-        let ty = if self.at_function_type() { self.type_()? } else { self.intersection_type()? };
+        let ty = if self.at_function_type() { self.type_()? } else { self.union_type()? };
         let ty = Box::new(ty);
         let span = self.span_from(start);
         Ok((Type::Permission(Permission { kind, origins }, ty), span))
@@ -554,6 +554,20 @@ impl Parser {
             fields.push(self.name("a field name")?.0);
         }
         Ok((Place { root, fields }, self.span_from(start)))
+    }
+
+    /// `A | B^C` is an `A`, or something that is both `B` and `C`.
+    fn union_type(&mut self) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        let first = self.intersection_type()?;
+        if !self.at(&Token::Pipe) {
+            return Ok(first);
+        }
+        let mut types = vec![first];
+        while self.eat(&Token::Pipe) {
+            types.push(self.intersection_type()?);
+        }
+        Ok((Type::Union(types), self.span_from(start)))
     }
 
     fn intersection_type(&mut self) -> Parse<Spanned<Type>> {
@@ -822,7 +836,15 @@ impl Parser {
                 }
                 return Ok(Pattern::Tuple(items, parser.span_from(span.start)));
             }
-            let ident = parser.name("a pattern")?;
+            // The other built-in types are not words of their own.
+            let ident = match parser.peek() {
+                Token::BoolType | Token::CharType => {
+                    let name = parser.peek().to_string().trim_matches('`').to_string();
+                    parser.advance();
+                    (name, span)
+                }
+                _ => parser.name("a pattern")?,
+            };
             let members = if parser.eat(&Token::LParen) {
                 Some(parser.list(Token::RParen, Self::pattern)?)
             } else {
@@ -1485,6 +1507,20 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn one_of_several_types() {
+        let program = parse_program("def type A = B | C^D |\n    E[F | G]\ndef type H = | B | C").unwrap();
+        let shown = |index: usize| match &program.defs[index] {
+            Def::Type(def) => def.ty.0.to_string(),
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(shown(0), "B | C^D | E[F | G]");
+        // With a `|` in front, it is an enum.
+        assert!(matches!(&program.defs[1], Def::Type(def) if matches!(def.ty.0, Type::Enum(_))));
+        assert!(parse_program("def f(x: given A | B) -> (C | D) -> E | F = match x:\n    | bool(y) => y").is_ok());
+        assert!(error("def f(x: A |) -> B = x").contains("expected a type"));
     }
 
     #[test]

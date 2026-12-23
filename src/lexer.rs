@@ -237,6 +237,7 @@ impl Token {
                 | Token::Not
                 | Token::Dot
                 | Token::Hat
+                | Token::Pipe
                 | Token::Arrow
                 | Token::Comma
         )

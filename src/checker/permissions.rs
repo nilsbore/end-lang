@@ -67,7 +67,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
         Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) => false,
-        Ty::Tuple(items) => items.iter().all(|ty| copyable(env, ty)),
+        Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) || env.vec == Some(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
             let infer = Infer::new(env, &[]);
@@ -853,7 +853,7 @@ impl<'a> Checker<'a> {
     fn assign(&mut self, target: &Expr) {
         self.indices(target);
         let Some(path) = Path::of(target) else {
-            self.fail("only a variable or its fields can be changed", &target.span);
+            self.fail(unchangeable(target), &target.span);
             return;
         };
         if path.fields.is_empty() {
@@ -890,7 +890,7 @@ impl<'a> Checker<'a> {
             root = object;
         }
         let ExprKind::Local(id) = root.kind else {
-            self.fail("only a variable or its fields can be changed", &place.span);
+            self.fail(unchangeable(place), &place.span);
             return false;
         };
         if hold_on_the_way(place).is_some() {
@@ -983,11 +983,26 @@ impl<'a> Checker<'a> {
                 }
             }
             Pattern::Held(Hold::Ref | Hold::Mut | Hold::MutParam, inner) => self.bind(inner, Mode::Borrowed, &None),
+            Pattern::Part(_, inner) => self.bind(inner, mode, source),
             Pattern::Held(Hold::Shared, inner) => self.bind(inner, Mode::Shared, &None),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
             }
         }
+    }
+}
+
+/// Why something cannot be changed that is not a variable or a part of one.
+fn unchangeable(place: &Expr) -> &'static str {
+    let mut root = place;
+    while let Some(whole) = root.whole() {
+        root = whole;
+    }
+    match &root.kind {
+        ExprKind::Coerce(inner) if matches!(inner.ty.unheld(), Ty::Union(_)) => {
+            "the fields of an `A | B` can only be read. Use `match x.mut` to change them"
+        }
+        _ => "only a variable or its fields can be changed",
     }
 }
 
@@ -1054,7 +1069,7 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any => false,
         Pattern::Bind(other) => *other == id,
-        Pattern::Held(_, inner) => binds(inner, id),
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) => binds(inner, id),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))
         }

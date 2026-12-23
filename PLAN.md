@@ -428,7 +428,7 @@ Choices made on the way, all open to change:
 - [x] Destructors: `onRelease`, and `File`
 - [x] Private fields: `{path: String, private number: i64}`
 - [x] Errors, step 1: `?`, no ignored results, and `main` that returns a `Result`
-- [ ] Errors, step 2: `A | B`, with `match`, also of only a part of it
+- [x] Errors, step 2: `A | B`, with `match`, also of only a part of it
 - [ ] Errors, step 3: types for the errors of the library instead of texts
 - [ ] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
@@ -526,6 +526,15 @@ two ways. `{message: String}` is what they have in common, and `NotFound | BadNu
   for types that exist already, often in other modules.
 - At first only types with a name can be in it, and built-in ones. With `{a: i32} | {b: i32}`, a value could be both.
 - Nothing becomes `A | B` by itself. It has to be written, or a mistake would be found far away from where it is.
+
+How `A | B` works, all open to change:
+
+- A name for one, such as `def type LoadError = NotFound | BadNumber`, is not a new type, unlike other definitions. Otherwise, a
+  `NotFound` would not be a `LoadError`, and two modules could not combine their errors without knowing of each other.
+- Each type can only be in it once, whatever its arguments are. `Vec[i32] | Vec[u8]` could not be told apart in a pattern.
+- If a value has several names, the nearest one counts. An `Employee` in a `Person | String` is a `Person`.
+- It could implement a trait that all of its types implement, at least for methods such as `toString`. It does not yet.
+- In step 4, `E | Timeout` has to become only `Timeout` if `E` is that. Tags that do not depend on the position help with it.
 
 How `?` works, all open to change:
 
