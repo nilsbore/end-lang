@@ -10,6 +10,7 @@
 //!
 //! This runs after `permissions`, and uses what that found out.
 
+use super::infer::Infer;
 use super::permissions::*;
 use super::typed::*;
 use super::types::*;
@@ -274,6 +275,7 @@ impl<'a> Builder<'a> {
             ExprKind::Local(_) => unreachable!("a path"),
             ExprKind::Literal(_)
             | ExprKind::Const(_)
+            | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Builtin
             | ExprKind::Error => Vec::new(),
@@ -421,7 +423,12 @@ impl<'a> Builder<'a> {
                 Vec::new()
             }
             ExprKind::For(id, values, body) => {
-                let sources = self.value(values);
+                let mut sources = self.value(values);
+                // An `Array` can be copyable, but the loop still looks at the variable itself.
+                let is_array = Infer::new(self.env, &[]).as_array(&values.ty).is_some();
+                if let (Some(path), true) = (Path::of(values), is_array && sources.is_empty()) {
+                    sources = self.borrow(&path, values, false, &values.span);
+                }
                 // What is looped over stays borrowed until the loop is done.
                 let held = self.hold(sources);
                 let start = self.add(Event::Join);

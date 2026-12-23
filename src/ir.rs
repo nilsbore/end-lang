@@ -142,7 +142,7 @@ pub enum Value {
     /// A new `Vec`.
     List(Vec<Operand>),
     Convert(Operand),
-    /// The number of elements in a `Vec`.
+    /// The number of elements in a `Vec` or `Array`.
     Length(Operand),
     Record(Vec<(String, Operand)>),
     Variant(usize, Vec<Operand>),
@@ -151,6 +151,8 @@ pub enum Value {
     /// Those that it changes stay where they are.
     Closure(usize, Vec<Argument>),
     Const(ConstId),
+    /// A type parameter for a size, as a number.
+    Size(Ty),
     Call(Callee, Vec<Argument>),
     /// Where a place is. Makes the target, which is a pointer, point there. So does a call that
     /// gives a `mut`.
@@ -202,7 +204,7 @@ impl Value {
                 (items.iter().collect(), Vec::new())
             }
             Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
-            Value::Func(..) | Value::Const(_) => (Vec::new(), Vec::new()),
+            Value::Func(..) | Value::Const(_) | Value::Size(_) => (Vec::new(), Vec::new()),
             Value::Address(place) => (Vec::new(), vec![place]),
             Value::Call(callee, args) => {
                 let (mut operands, mut changed) = (Vec::new(), Vec::new());

@@ -120,11 +120,16 @@ impl<'a> Names<'a> {
         }
     }
 
-    pub fn trait_params(&self, id: TraitId) -> usize {
-        self.traits[id.index].generics.args.len()
+    /// For each type parameter, whether it is a size.
+    pub fn trait_params(&self, id: TraitId) -> Vec<bool> {
+        self.traits[id.index].generics.args.iter().map(is_size).collect()
     }
 
-    pub fn type_params(&self, id: TypeId) -> usize {
-        self.types[id.index].generics.as_ref().map_or(0, |generics| generics.args.len())
+    pub fn type_params(&self, id: TypeId) -> Vec<bool> {
+        self.types[id.index].generics.iter().flat_map(|generics| &generics.args).map(is_size).collect()
     }
+}
+
+fn is_size(param: &Item) -> bool {
+    matches!(param.ty.0, Type::AnySize)
 }

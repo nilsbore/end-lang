@@ -411,7 +411,7 @@ What could be better:
 
 Choices made on the way, all open to change:
 
-- There is no separate `Array`. `Vec` is built in, and most of its methods are written in End.
+- `Vec` is built in, and most of its methods are written in End.
 - Lengths and indices are `i32`, like undecided literals. A `Vec` can have 2147483647 elements.
 - Compiled modules are found by a hash of their LLVM code, not of the interfaces they use. That cannot go
   stale, but checking and generating code still happen for all modules.
@@ -422,9 +422,22 @@ Choices made on the way, all open to change:
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
 - [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
 - [x] Functions that change what they capture, with the type `mut (A) -> B`
-- [ ] Size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
+- [x] Size parameters (`tensor[T, M, N]`), and `Array[T, N]`
+- [ ] Destructors, threads: separate designs
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
+
+How sizes work, all open to change:
+
+- `N: size` is a type parameter, so it is found out like a type: from arguments, the expected type, or written as
+  `f[3]()`. Each size gets its own version of a function, as each type does. That makes matrix multiplication as fast
+  as in C, but a program that uses many sizes gets larger.
+- `Array[T, N]` was added with it, because only something that has a size makes checking one useful. A literal is a
+  `Vec` unless an `Array` is expected.
+- There is no arithmetic with sizes, so joining two arrays cannot say `Array[T, M + N]`. Sizes that are equal would
+  otherwise have to be proven equal. Literals and equal parameters cover matrices.
+- A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body.
+- An `Array` can have at most 1 MB, because variables are on the stack. Assigning and capturing one copies it.
 
 How `Map` works, all open to change:
 

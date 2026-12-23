@@ -643,7 +643,7 @@ fn vecs_are_borrowed_and_changed_like_fields() {
     accepts(&with(&["let t = v[0]", "see(t)", "v[1] = leaf()"]));
     rejects(&with(&["let t = v[0]", "v[1] = leaf()", "see(t)"]), "`v[...]` cannot be changed while it is borrowed");
     rejects(&with(&["let t = v[0]", "v.mut.push(leaf())", "see(t)"]), "`v` cannot be changed while it is borrowed");
-    rejects(&with(&["eat(v[0].give)"]), "`v[...]` cannot be moved out of its `Vec`");
+    rejects(&with(&["eat(v[0].give)"]), "`v[...]` cannot be moved out, because the other elements stay");
     rejects(&with(&["eat(v[0])"]), "`v[...]` gets a new owner here");
     rejects(&with(&["w[0] = leaf()"]), "`w` can only be read here");
     rejects(&with(&["for t in v: v.mut.push(t.share)"]), "`v` cannot be changed while it is borrowed");
@@ -677,6 +677,72 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
 fn many_constant_conditions_are_fast() {
     let conditions = vec!["(true && false) || true"; 100].join(" && ");
     accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
+}
+
+const TENSORS: &str = "
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+def tensor[T, M, N].build(f: mut (i32, i32) -> T) -> tensor[T, M, N] for T: type, M: size, N: size =
+    {rows = Array.build(fn(i) => Array.build(fn(j) => f(i, j)))}
+def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size =
+    tensor.build(fn(i, j) => a.rows[i][0].share)
+def same(a: Array[i32, N], b: Array[i32, N]) -> i32 for N: size = N
+";
+
+#[test]
+fn sizes() {
+    let with = |code: &str| format!("{}{}", TENSORS, code);
+    accepts(&with(
+        "
+def a: tensor[f64, 2, 3] = {rows = [[1, 2, 3], [4, 5, 6]]}
+def b: tensor[i32, 1, 2] = tensor.build(fn(i, j) => i + j)
+def c() -> tensor[i32, 1, 4] = mmul(b, tensor.build(fn(i, j) => i * j))
+def d() -> i32 = same([1, 2], [3, 4]) + same[1]([1], [2])
+def e() -> i32 for N: size =
+    let f = fn(x: i32) => x + N
+    if N > 3: f(N) else: N
+def g: i32 = e[3]()
+def type Shape for N: size = | Polygon(Array[f64, N]) | Dot
+def h(s: Shape[N]) -> i32 for N: size = match s:
+    | Polygon(points) => points.len()
+    | Dot => N
+def trait Flat for A: type, T: type, N: size = {flat: (A) -> Array[T, N]}
+def Flat[T, 2]^tensor[T, 2, 1].flat(a: tensor[T, 2, 1]) -> Array[T, 2] for T: type = [a.rows[0][0].share, a.rows[1][0].share]
+def i(size: i32) -> i32 = size
+".replace("if N > 3: f(N) else: N", "if N > 3: f(N)\n    else: N").as_str(),
+    ));
+    rejects(&with("def f(a: tensor[f64, 2, 3]) -> tensor[f64, 2, 3] = mmul(a, a)"), "found `tensor[f64, 2, 3]`");
+    rejects(&with("def f() -> i32 = same([1, 2], [1, 2, 3])"), "expected 2 elements, found 3");
+    rejects(&with("def f: tensor[i32, 2, 2] = {rows = [[1, 2], [3]]}"), "expected 2 elements, found 1");
+    rejects(&with("def f: Array[i32, 1] = []"), "expected 1 element, found 0");
+    rejects(&with("def f(a: Array[i32, N]) -> () for N: size =\n    let b: Array[i32, N] = [1, 2]"), "expected `N` elements, found 2");
+    rejects(&with("def f(a: Array[i32, i32]) -> () = ()"), "expected a size, such as `3` or a parameter `N: size`, found `i32`");
+    rejects(&with("def f(a: Array[i32, T]) -> () for T: type = ()"), "expected a size, such as `3` or a parameter `N: size`, found `T`");
+    rejects(&with("def f() -> i32 = same[i32]([1], [2])"), "expected a size");
+    rejects(&with("def f(a: Vec[N]) -> () for N: size = ()"), "`N` is a size, not a type");
+    rejects(&with("def f(a: Array[3, 3]) -> () = ()"), "`3` is a size, not a type");
+    rejects(&with("def f(a: 3) -> () = ()"), "`3` is a size, not a type");
+    rejects(&with("def f(a: Array[i32, 3000000000]) -> () = ()"), "a size can be at most 2147483647");
+    rejects(&with("def f() -> () for N: size =\n    N = 3"), "`N` is a size, so it cannot be changed");
+    rejects(&with("def f() -> i32 for N: size = N\ndef g() -> i32 = f()"), "cannot tell what `N` of `f` is here");
+    rejects("def trait Q for N: size = {q: (i32) -> i32}", "a trait is implemented for a type, not for a size");
+    rejects(
+        "def trait Q for T: type = {q: (T) -> i32}\ndef Q^Array[i32, 2].q(a: Array[i32, 2]) -> i32 = 2\ndef Q^Array[i32, N].q(a: Array[i32, N]) -> i32 for N: size = 3",
+        "`Q` is already implemented for `Array[i32, 2]`",
+    );
+}
+
+#[test]
+fn arrays_are_values() {
+    let with = |lines: &[&str]| {
+        format!("def f(v: given Array[i32, 3], s: given Array[Vec[i32], 2]) -> () =\n    {}", lines.join("\n    "))
+    };
+    accepts(&with(&["let w = v", "v[0] = 1", "print(w)", "for x in v.mut: x = 2", "let e = s[0].mut", "e.mut.push(1)", "print(s)"]));
+    rejects(&with(&["print(v[3])"]), "index 3 is outside of an `Array` with 3 elements");
+    rejects(&with(&["for x in v: v[0] = x"]), "`v[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = s", "s[0] = []", "print(t)"]), "`s[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = (s, 1)"]), "`s` gets a new owner here");
+    rejects(&with(&["let e = s[0].give"]), "cannot be moved out");
+    rejects(&with(&["let a = v[0].mut", "let b = v[1].mut", "a = 1"]), "`v[...]` cannot be changed while it is borrowed");
 }
 
 #[test]

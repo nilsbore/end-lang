@@ -6,7 +6,7 @@
 use super::borrows;
 use super::captures;
 use super::infer::{Implementation, Infer, Kind};
-use super::interface::{count, was, Resolver};
+use super::interface::{count, was, Resolver, TypeParam};
 use super::names::Names;
 use super::patterns;
 use super::permissions;
@@ -365,11 +365,17 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn permitted_annotation(&mut self, ty: &Spanned<ast::Type>) -> (Ty, Option<ast::Permission>) {
+        self.resolved(ty, false)
+    }
+
+    fn resolved(&mut self, ty: &Spanned<ast::Type>, is_size: bool) -> (Ty, Option<ast::Permission>) {
         let env = self.env;
         let mut resolver = Resolver::new(self.names, &env.modules[self.module].scope);
-        resolver.params = self.infer.generics.iter().map(|param| param.name.clone()).collect();
-        let (resolved, permission) = resolver.permitted(ty);
-        let ty = resolved;
+        resolver.params = self.infer.generics.iter().map(TypeParam::of).collect();
+        let (ty, permission) = match is_size {
+            true => (resolver.arg(ty, true), None),
+            false => resolver.permitted(ty),
+        };
         let claims = std::mem::take(&mut resolver.claims);
         self.errors.append(&mut resolver.errors);
         for (problem, span) in self.infer.check_claims(&claims) {
@@ -456,7 +462,10 @@ impl<'a> BodyChecker<'a> {
             return generics.iter().map(|_| Ty::Error).collect();
         }
         // The implicit ones come last.
-        let mut args: Vec<Ty> = written.iter().map(|ty| self.annotation(ty)).collect();
+        let mut args = Vec::new();
+        for (ty, param) in written.iter().zip(generics) {
+            args.push(if param.is_size { self.resolved(ty, true).0 } else { self.annotation(ty) });
+        }
         args.resize_with(generics.len(), || self.infer.fresh_any());
         self.require(name, generics, &args, span);
         args
@@ -639,6 +648,20 @@ impl<'a> BodyChecker<'a> {
 
     /// `[a, b]`
     fn list(&mut self, items: &[Spanned<ast::Expr>], span: &Span, hint: Option<&Ty>) -> Expr {
+        if let Some((element, size)) = hint.and_then(|hint| self.infer.as_array(hint)) {
+            let items: Vec<Expr> = items.iter().map(|item| self.check(item, &element)).collect();
+            if !self.infer.unify(&size, &Ty::Size(items.len() as u64)) {
+                let expected = match self.infer.shallow(&size) {
+                    Ty::Size(size) => count(size as usize, "element"),
+                    size => format!("`{}` elements", self.show(&size)),
+                };
+                let message = format!("expected {}, found {}", expected, items.len());
+                return self.failed(message, span);
+            }
+            let array = self.env.array.expect("the prelude has an `Array`");
+            let ty = Ty::Named(array, vec![element, size]);
+            return self.name_literal(Expr { kind: ExprKind::List(items), ty, span: span.clone() }, hint);
+        }
         let expected = hint.and_then(|hint| self.infer.as_vec(hint));
         let element = expected.unwrap_or_else(|| {
             let element = self.infer.fresh_any();
@@ -661,7 +684,7 @@ impl<'a> BodyChecker<'a> {
         if object.ty.has_error() || index.ty.has_error() {
             return error_expr(span);
         }
-        let Some(ty) = self.infer.as_vec(&object.ty) else {
+        let Some(ty) = self.infer.element(&object.ty) else {
             let mut message = format!("`{}` has no elements to index", self.show(&object.ty));
             if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
                 message += ". For its characters, use `.chars()`";
@@ -675,6 +698,14 @@ impl<'a> BodyChecker<'a> {
             let message = format!("an index must be an integer, not `{}`", self.show(&index.ty));
             return self.failed(message, &index.span);
         };
+        if let (ExprKind::Literal(Literal::Nat(value)), Some((_, size))) = (&index.kind, self.infer.as_array(&object.ty)) {
+            if let Ty::Size(size) = self.infer.shallow(&size) {
+                if *value >= size {
+                    let message = format!("index {} is outside of an `Array` with {}", value, count(size as usize, "element"));
+                    self.error(message, &index.span);
+                }
+            }
+        }
         let index = Box::new(self.fit(index, &integer));
         Expr { kind: ExprKind::Index(Box::new(object), index), ty, span: span.clone() }
     }
@@ -1275,6 +1306,11 @@ impl<'a> BodyChecker<'a> {
                 let ty = self.frame.locals[id].ty.clone();
                 return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
             }
+            if let Some(size) = self.size_param(text) {
+                let kind = ExprKind::Size(size);
+                let ty = Ty::Prim(Prim::Int(32, true));
+                return self.indexed(Expr { kind, ty, span: span.clone() }, name);
+            }
             match self.env.lookup(self.module, text) {
                 Some(Symbol::Const(id)) => {
                     let ty = self.env.const_(id).ty.clone();
@@ -1349,11 +1385,17 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    /// `N` of `for N: size`, which can be used like a constant.
+    fn size_param(&self, name: &str) -> Option<Ty> {
+        let index = self.infer.generics.iter().position(|param| param.is_size && *param.name == *name)?;
+        Some(Ty::Param(Param { index, name: self.infer.generics[index].name.clone() }))
+    }
+
     /// When a type is used like a value, as in `Vec[T].new()`, the type and how it was written.
     fn type_receiver(&mut self, (expr, span): &Spanned<ast::Expr>) -> Option<(Ty, String)> {
         let ast::Expr::QualifiedIdent(name) = expr else { return None };
         let [(text, _)] = &name.path[..] else { return None };
-        if self.local(text, span).is_some() {
+        if self.local(text, span).is_some() || self.size_param(text).is_some() {
             return None;
         }
         let is_param = self.infer.generics.iter().any(|param| *param.name == **text);
@@ -2036,6 +2078,7 @@ impl<'a> BodyChecker<'a> {
             let text = &name.path[0].0;
             if self.local(text, &assign.target.1).is_none() {
                 let message = match self.env.lookup(self.module, text) {
+                    _ if self.size_param(text).is_some() => format!("`{}` is a size, so it cannot be changed", text),
                     Some(_) => format!("`{}` is not a variable, so it cannot be changed", text),
                     None => format!("`{0}` is not defined, use `let {0} = ...`", text),
                 };
@@ -2099,7 +2142,7 @@ impl<'a> BodyChecker<'a> {
             return self.for_next(for_, values, trait_, way, span);
         }
         let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
-        let ty = match self.infer.as_vec(&values.ty) {
+        let ty = match self.infer.element(&values.ty) {
             _ if values.ty.has_error() => Ty::Error,
             Some(element) => element,
             None if range.map_or(false, |range| self.infer.coerce(&values.ty, &range)) => {
@@ -2153,7 +2196,7 @@ impl<'a> BodyChecker<'a> {
     /// How a type implements `Iterate` of the prelude.
     fn iterator(&mut self, ty: &Ty) -> Option<(TraitRef, Implementation)> {
         let trait_ = TraitRef { id: self.env.prelude_trait("Iterate")?, args: vec![self.infer.fresh_any()] };
-        let is_built_in = self.infer.as_vec(ty).is_some()
+        let is_built_in = self.infer.element(ty).is_some()
             || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
         if is_built_in || ty.has_error() || self.infer.open_kind(ty).is_some() {
             return None;
@@ -2340,6 +2383,7 @@ impl<'a> BodyChecker<'a> {
 fn type_as_expr((ty, span): &Spanned<ast::Type>) -> Option<Spanned<ast::Expr>> {
     match ty {
         ast::Type::Ident(name) => Some((ast::Expr::QualifiedIdent(name.clone()), span.clone())),
+        ast::Type::Size(size) => Some((ast::Expr::Literal(Literal::Nat(*size)), span.clone())),
         ast::Type::Tuple(items) => {
             let items = items.iter().map(type_as_expr).collect::<Option<_>>()?;
             Some((ast::Expr::Tuple(items), span.clone()))

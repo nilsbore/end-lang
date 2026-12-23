@@ -132,6 +132,10 @@ pub enum Type {
     Ident(QualifiedType),
     /// The bound in `for T: type`.
     UniverseType,
+    /// The bound in `for N: size`.
+    AnySize,
+    /// A number as a type argument, as in `Array[f64, 3]`.
+    Size(u64),
     /// `pass`: a type that is declared but not defined yet.
     Opaque,
     Tuple(Vec<Spanned<Self>>),
@@ -164,6 +168,8 @@ impl fmt::Display for Type {
             Type::Literal(literal) => write!(f, "{}", literal),
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
+            Type::AnySize => write!(f, "size"),
+            Type::Size(size) => write!(f, "{}", size),
             Type::Opaque => write!(f, "pass"),
             Type::Tuple(items) => {
                 write!(f, "(")?;

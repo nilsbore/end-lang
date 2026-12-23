@@ -396,6 +396,7 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Access(_, inner) => self.store(inner, target),
             ExprKind::Const(id) => self.assign(target, Value::Const(*id), span),
+            ExprKind::Size(size) => self.assign(target, Value::Size(size.clone()), span),
             ExprKind::Func(id, args) => {
                 self.assign(target, Value::Func(*id, args.clone()), span)
             }
@@ -642,7 +643,7 @@ impl<'a> Lowering<'a> {
 
     fn for_(&mut self, id: LocalId, values: &Expr, body: &Expr, span: &Span) {
         let i32_ = Ty::Prim(Prim::Int(32, true));
-        let is_range = Infer::new(self.env, &[]).as_vec(&values.ty).is_none();
+        let is_range = Infer::new(self.env, &[]).element(&values.ty).is_none();
         let exact = match &values.kind {
             ExprKind::Access(AccessOp::Mut, _) => false,
             _ => unconverted_place(values).map_or(false, can_be_borrowed),

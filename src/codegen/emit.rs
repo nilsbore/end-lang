@@ -933,9 +933,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         span: &Span,
     ) -> Result<(String, Ty), String> {
         let layout = self.layout(ty)?;
-        let Kind::Vec(element) = &layout.kind else { unreachable!("{:?} is not a `Vec`", ty) };
+        let (Kind::Vec(element) | Kind::Array(element, _)) = &layout.kind else {
+            unreachable!("{:?} is not a `Vec`", ty)
+        };
         let size = self.layout(element)?.size;
-        if access == Access::Change {
+        if let (Kind::Vec(_), Access::Change) = (&layout.kind, access) {
             self.own_vec(address, element)?;
         }
         let Ty::Prim(Prim::Int(bits, signed)) = self.operand_type(index)? else {
@@ -947,14 +949,20 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             (_, true) => self.value(format!("sext i{} {} to i64", bits, index)),
             (_, false) => self.value(format!("zext i{} {} to i64", bits, index)),
         };
-        let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
-        let length = self.length(&pointer);
+        let (elements, length) = match layout.kind {
+            // The elements are the value itself.
+            Kind::Array(_, count) => (address.to_string(), count.to_string()),
+            _ => {
+                let pointer = self.value(format!("load ptr, ptr {}, align 8", address));
+                let length = self.length(&pointer);
+                (self.offset(&pointer, VEC_ELEMENTS), length)
+            }
+        };
         // Negative ones are very large without a sign.
         let outside = self.value(format!("icmp uge i64 {}, {}", index, length));
         let position = self.position(span);
         self.module.runtime("void @end_bad_index(ptr, i64, i64) cold noreturn");
         self.stop_if(&outside, &format!("call void @end_bad_index(ptr {}, i64 {}, i64 {})", position, index, length));
-        let elements = self.offset(&pointer, VEC_ELEMENTS);
         let offset = self.value(format!("mul i64 {}, {}", index, size));
         let address = self.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", elements, offset));
         Ok((address, element.clone()))
@@ -1076,6 +1084,29 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         Ok(())
     }
 
+    /// Do something for every number below `times`.
+    fn repeat(
+        &mut self,
+        times: u64,
+        each: impl FnOnce(&mut Self, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (counter, label) = (self.fresh(), self.fresh()[1..].to_string());
+        let _ = writeln!(self.entry, "  {} = alloca i64, align 8", counter);
+        self.line(format!("store i64 0, ptr {}, align 8", counter));
+        self.line(format!("br label %{}.start", label));
+        let _ = writeln!(self.body, "{}.start:", label);
+        let index = self.value(format!("load i64, ptr {}, align 8", counter));
+        let more = self.value(format!("icmp ult i64 {}, {}", index, times));
+        self.line(format!("br i1 {}, label %{}.again, label %{1}.done", more, label));
+        let _ = writeln!(self.body, "{}.again:", label);
+        each(self, &index)?;
+        let next = self.value(format!("add nuw i64 {}, 1", index));
+        self.line(format!("store i64 {}, ptr {}, align 8", next, counter));
+        self.line(format!("br label %{}.start", label));
+        let _ = writeln!(self.body, "{}.done:", label);
+        Ok(())
+    }
+
     /// Retain or release everything in a value, given its layout.
     fn count_parts(&mut self, address: &str, layout: &Layout, count: Count) -> Result<(), String> {
         let parts = |writer: &mut Self, parts: &mut dyn Iterator<Item = &(u64, Ty)>| {
@@ -1088,6 +1119,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             Ok::<(), String>(())
         };
         match &layout.kind {
+            Kind::Array(element, size) => {
+                let (stride, element) = (self.layout(element)?.size, element.clone());
+                self.repeat(*size, |writer, index| {
+                    let offset = writer.value(format!("mul i64 {}, {}", index, stride));
+                    let address = writer.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", address, offset));
+                    writer.count(&address, &element, count)
+                })
+            }
             Kind::Tuple(items) => parts(self, &mut items.iter()),
             Kind::Record(fields) => parts(self, &mut fields.values()),
             Kind::Enum { tag, variants } => {
@@ -1309,6 +1348,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             Value::Tuple(_) | Value::Record(_) | Value::Variant(..) => {
                 self.build(value, &address, &layout)?;
             }
+            Value::List(items) if matches!(layout.kind, Kind::Array(..)) => {
+                let Kind::Array(element, _) = &layout.kind else { unreachable!("{:?}", ty) };
+                let size = self.layout(element)?.size;
+                for (index, item) in items.iter().enumerate() {
+                    let place = self.offset(&address, index as u64 * size);
+                    self.store_operand(item, &place, element)?;
+                }
+            }
             Value::List(items) => {
                 let Kind::Vec(element) = &layout.kind else { unreachable!("{:?}", ty) };
                 let size = self.layout(element)?.size;
@@ -1320,7 +1367,16 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
                 self.store(&new, &address, &layout);
             }
+            Value::Size(size) => {
+                let Ty::Size(size) = size.subst(self.args) else { unreachable!("{:?} is not known", size) };
+                self.store(&size.to_string(), &address, &layout);
+            }
             Value::Length(operand) => {
+                let ty = self.operand_type(operand)?;
+                if let Kind::Array(_, count) = self.layout(&ty)?.kind {
+                    self.store(&count.to_string(), &address, &layout);
+                    return Ok(());
+                }
                 let pointer = self.scalar(operand)?;
                 let length = self.length(&pointer);
                 let length = self.value(format!("trunc i64 {} to i32", length));
@@ -1819,6 +1875,32 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let slot = self.value(format!("lshr i128 {}, 64", product));
                 let slot = self.value(format!("trunc i128 {} to i32", slot));
                 self.line(format!("ret i32 {}", slot));
+                return Ok(());
+            }
+            // An `Array` without elements, which has no bytes that could be filled in.
+            ("noElements", _) => {
+                self.line("ret void");
+                return Ok(());
+            }
+            ("filled", _) => {
+                let array = self.layout(&signature.result)?;
+                let Kind::Array(element, count) = &array.kind else { unreachable!("{:?}", signature) };
+                let layout = self.layout(element)?;
+                if array.size > 0 {
+                    self.repeat(*count, |writer, index| {
+                        let offset = writer.value(format!("mul i64 {}, {}", index, layout.size));
+                        let address = writer.value(format!("getelementptr inbounds i8, ptr %p0, i64 {}", offset));
+                        match layout.scalar() {
+                            Some(_) => writer.store("%p1", &address, &layout),
+                            None => {
+                                let copy = writer.module.copy(&address, "%p1", &layout);
+                                writer.line(copy);
+                            }
+                        }
+                        writer.count(&address, element, Count::Retain)
+                    })?;
+                }
+                self.line("ret void");
                 return Ok(());
             }
             // Calls go to the runtime directly, and say where they are.

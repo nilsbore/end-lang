@@ -179,7 +179,7 @@ _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length
         fprintf(stderr, "%s: there is no such key in this Map with %lld entries\n", position, (long long)length);
         exit(101);
     }
-    fprintf(stderr, "%s: index %lld is outside of a Vec with %lld elements\n", position,
+    fprintf(stderr, "%s: index %lld is outside of the %lld elements\n", position,
             (long long)index, (long long)length);
     exit(101);
 }

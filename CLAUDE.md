@@ -85,6 +85,20 @@ def main() -> () =
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
+### Sizes
+
+```python
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+def same(a: Array[i32, N], b: Array[i32, N]) -> i32 for N: size = N
+
+def main() -> () =
+    let t = tensor(rows = [[1, 2, 3], [4, 5, 6]])  # tensor[i32, 2, 3]
+```
+
+- `N: size` is a type parameter that stands for a number. In a function it is an `i32`, as in `range(0, N)`
+- `Array[T, N]` has N elements, which are part of the value. Where one is expected, `[a, b]` is an `Array[T, 2]`
+- Sizes are literals or type parameters. There is no arithmetic such as `N + 1`
+
 ### Functions Without a Name
 
 ```python
@@ -128,6 +142,7 @@ def main() -> () =
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, ...
+- `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
@@ -258,6 +273,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
+- `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
 - `types.alg`, `struct.alg`, `enum.alg` - Type system examples
@@ -309,6 +325,9 @@ Rules that are easy to miss:
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
+- A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
+  never are the type of a value. `size` is only a special word as the bound of a type parameter
+- An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - `m[key]` of a `Map` is `m.values[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
@@ -350,6 +369,7 @@ Rules that are easy to miss:
 - A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
   last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
   changes, it only knows the address, and such a function is on the stack if it owns nothing
+- The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
@@ -379,7 +399,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-**Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`),
+**Not supported yet**, and reported as errors: arithmetic with sizes (`Array[T, N + 1]`),
 returning functions that change what they captured, and `mut` inside other types.
 
 ## Contributor Guidelines

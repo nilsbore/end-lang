@@ -65,6 +65,8 @@ pub enum ExprKind {
     Literal(Literal),
     Local(LocalId),
     Const(ConstId),
+    /// The number that a type parameter like `N: size` stands for.
+    Size(Ty),
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
     /// A function without a name.
@@ -162,6 +164,7 @@ impl Expr {
             ExprKind::Literal(_)
             | ExprKind::Local(_)
             | ExprKind::Const(_)
+            | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Builtin
@@ -216,6 +219,7 @@ impl Expr {
             ExprKind::Literal(_)
             | ExprKind::Local(_)
             | ExprKind::Const(_)
+            | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Builtin
@@ -272,6 +276,7 @@ impl Expr {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
+            ExprKind::Size(ty) => on_type(ty),
             ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));

@@ -93,6 +93,10 @@ impl<'a> Verifier<'a> {
                 expr
             ),
             ExprKind::Local(id) => self.equal(&self.locals[*id].ty, ty),
+            ExprKind::Size(size) => {
+                assert!(matches!(size, Ty::Size(_) | Ty::Param(_)), "{:?}", size);
+                self.equal(&Ty::Prim(Prim::Int(32, true)), ty);
+            }
             ExprKind::Const(id) => self.equal(&env.const_(*id).ty, ty),
             ExprKind::Func(id, args) => {
                 let (params, result) = self.signature(*id, args);
@@ -144,12 +148,15 @@ impl<'a> Verifier<'a> {
             ExprKind::Index(object, index) => {
                 self.expr(object);
                 self.expr(index);
-                let element = self.infer.as_vec(&object.ty).expect("a `Vec`");
+                let element = self.infer.element(&object.ty).expect("a `Vec`");
                 self.equal(&element, ty);
                 assert!(matches!(index.ty, Ty::Prim(Prim::Int(..))));
             }
             ExprKind::List(items) => {
-                let element = self.infer.as_vec(ty).expect("a `Vec`");
+                let element = self.infer.element(ty).expect("a `Vec`");
+                if let Some((_, size)) = self.infer.as_array(ty) {
+                    self.equal(&size, &Ty::Size(items.len() as u64));
+                }
                 self.all(items, &vec![element; items.len()]);
             }
             ExprKind::Convert(inner) => {
@@ -253,7 +260,7 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::For(id, values, body) => {
                 self.expr(values);
-                let element = self.infer.as_vec(&values.ty).unwrap_or(Ty::Prim(Prim::Int(32, true)));
+                let element = self.infer.element(&values.ty).unwrap_or(Ty::Prim(Prim::Int(32, true)));
                 self.equal(&element, &self.locals[*id].ty);
                 self.expr(body);
             }

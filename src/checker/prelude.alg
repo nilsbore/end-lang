@@ -409,6 +409,60 @@ def Equal^Vec[T].equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
         if a[i] != b[i]: return false
     true
 
+# Array: so many elements that the type says how many. It is as large as they are, and needs no space on
+# the heap. A literal like `[1, 2, 3]` is an `Array[i32, 3]` where one is expected.
+
+export def type Array for T: type, N: size = pass
+
+# With the same value everywhere.
+export def Array[T, N].filled(value: ref T) -> Array[T, N] for T: type, N: size = builtin
+
+# Only if N is 0.
+def noElements() -> Array[T, N] for T: type, N: size = builtin
+
+# With what a function gives for each index.
+export def Array[T, N].build(f: mut (i32) -> T) -> Array[T, N] for T: type, N: size =
+    if N == 0: return noElements[T, N]()
+    let result: given Array[T, N] = Array[T, N].filled(f(0))
+    for i in range(1, N): result[i] = f(i)
+    result
+
+export def Array[T, N].len(self: Array[T, N]) -> i32 for T: type, N: size = N
+
+export def Array[T, N].map(self: Array[T, N], f: mut (T) -> U) -> Array[U, N] for T: type, N: size, U: type =
+    if N == 0: return noElements[U, N]()
+    let result: given Array[U, N] = Array[U, N].filled(f(self[0]))
+    for i in range(1, N): result[i] = f(self[i])
+    result
+
+export def Array[T, N].each(self: Array[T, N], f: mut (T) -> ()) -> () for T: type, N: size =
+    for item in self: f(item)
+
+export def Array[T, N].fold(self: Array[T, N], start: U, f: mut (U, T) -> U) -> U for T: type, N: size, U: type =
+    let result: given U = start.give
+    for item in self: result = f(result, item)
+    result
+
+export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
+    let result: given Vec[T] = []
+    for item in self: result.mut.push(item.share)
+    result
+
+# `None` if the number of elements is another one.
+export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: size =
+    if self.len() != N: return None
+    Some(Array[T, N].build(fn(i) => self[i].share))
+
+def ToString^Array[T, N].toString(self: Array[T, N]) -> String for T: ToString, N: size =
+    let parts: given Vec[String] = []
+    for item in self: parts.mut.push(item.toString())
+    "[" + join(parts, ", ") + "]"
+
+def Equal^Array[T, N].equals(a: Array[T, N], b: Array[T, N]) -> bool for T: Equal, N: size =
+    for i in range(0, N):
+        if a[i] != b[i]: return false
+    true
+
 # Hash maps
 
 # A number that is the same for equal values, and mostly differs for others. For a type with fields,
@@ -439,6 +493,11 @@ def Hash^(A, B, C).hash(x: (A, B, C)) -> u64 for A: Hash, B: Hash, C: Hash =
 
 def Hash^Vec[T].hash(x: Vec[T]) -> u64 for T: Hash =
     let result = x.len().hash()
+    for item in x: result = combinedHash(result, item.hash())
+    result
+
+def Hash^Array[T, N].hash(x: Array[T, N]) -> u64 for T: Hash, N: size =
+    let result: u64 = 0
     for item in x: result = combinedHash(result, item.hash())
     result
 

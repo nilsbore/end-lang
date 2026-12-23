@@ -91,6 +91,8 @@ pub enum Ty {
     Func(Vec<Ty>, Box<Ty>),
     Param(Param),
     Named(TypeId, Vec<Ty>),
+    /// Not a type, but what a type parameter like `N: size` stands for.
+    Size(u64),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
     /// `ref T` or `shared T` inside another type, which can be copied freely. Or `mut (A) -> B`.
@@ -187,7 +189,7 @@ impl Ty {
                 Ty::Meet(result)
             }
             Ty::Held(hold, ty) => Ty::held(*hold, ty.map(replace)),
-            Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
+            Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
         }
     }
 
@@ -203,7 +205,7 @@ impl Ty {
                     || meet.fields.values().any(|ty| ty.any(test))
             }
             Ty::Held(_, ty) => ty.any(test),
-            Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
+            Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
         }
     }
 
@@ -263,6 +265,8 @@ impl Bound {
 pub struct GenericParam {
     pub name: Arc<str>,
     pub bound: Bound,
+    /// `N: size`
+    pub is_size: bool,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
@@ -424,6 +428,8 @@ pub struct Env {
     pub methods: BTreeMap<(Head, String), FuncId>,
     /// `Vec` of the prelude, which the compiler knows about.
     pub vec: Option<TypeId>,
+    /// `Array`, whose elements are part of the value.
+    pub array: Option<TypeId>,
     /// The traits that have a member with this name.
     pub traits_with: BTreeMap<String, Vec<TraitId>>,
 }
@@ -531,6 +537,7 @@ impl Env {
             },
             Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
             Ty::Param(param) => param.name.to_string(),
+            Ty::Size(size) => size.to_string(),
             Ty::Named(id, args) => named(*id, args),
             Ty::Meet(meet) => {
                 let mut parts: Vec<_> =

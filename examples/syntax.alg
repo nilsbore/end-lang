@@ -13,8 +13,15 @@ def times_lambda: (i32, i32) -> i32 = fn(a, b) => a*b
 # A function can give a function, which keeps what it uses
 def add_to(n: i32) -> (i32) -> i32 = fn(x) => x + n
 
-# TODO: sizes as type parameters
-#def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size
+# Sizes as type parameters. In the body they are numbers
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+
+def mmul(a: tensor[f64, M, N], b: tensor[f64, N, L]) -> tensor[f64, M, L] for L: size, M: size, N: size =
+    let result: given tensor[f64, M, L] = {rows = Array.filled(Array.filled(0))}
+    for i in range(0, M):
+        for j in range(0, L):
+            for k in range(0, N): result.rows[i][j] = result.rows[i][j] + a.rows[i][k] * b.rows[k][j]
+    result
 
 def type Person = {
     name: String,

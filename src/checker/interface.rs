@@ -11,6 +11,21 @@ use crate::graph::cycles;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+#[derive(Clone)]
+pub struct TypeParam {
+    pub name: Arc<str>,
+    pub is_size: bool,
+}
+
+impl TypeParam {
+    pub fn of(param: &GenericParam) -> Self {
+        TypeParam { name: param.name.clone(), is_size: param.is_size }
+    }
+}
+
+/// Sizes are used as an `i32`.
+const LARGEST_SIZE: u64 = i32::MAX as u64;
+
 /// Resolves the types written in one module.
 pub struct Resolver<'a> {
     /// All modules, as `names[module]`.
@@ -18,7 +33,7 @@ pub struct Resolver<'a> {
     scope: &'a BTreeMap<String, Symbol>,
     prelude: &'a Names<'a>,
     /// The type parameters that can be used at this point.
-    pub params: Vec<Arc<str>>,
+    pub params: Vec<TypeParam>,
     /// Inside the type of a result, the origins of each `ref`.
     origins: Option<Vec<Option<Spanned<Place>>>>,
     pub claims: Claims,
@@ -161,6 +176,10 @@ impl<'a> Resolver<'a> {
                 self.parts(b, parts);
             }
             Type::UniverseType => parts.universe = true,
+            Type::Size(_) | Type::AnySize => {
+                self.error(format!("`{}` is a size, not a type", ty), span);
+                parts.failed = true;
+            }
             Type::Opaque => {
                 self.error("`pass` is only allowed as the whole definition of a type", span);
                 parts.failed = true;
@@ -220,22 +239,60 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A type argument, which is a size if the parameter is one.
+    pub fn arg(&mut self, ty: &Spanned<Type>, is_size: bool) -> Ty {
+        let size = match &ty.0 {
+            Type::Size(size) => Some(Ty::Size(*size)),
+            Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
+                let is_param = |param: &TypeParam| param.is_size && *param.name == *name.path[0].0;
+                let index = self.params.iter().position(is_param);
+                index.map(|index| Ty::Param(Param { index, name: self.params[index].name.clone() }))
+            }
+            _ => None,
+        };
+        match size {
+            Some(Ty::Size(size)) if is_size && size > LARGEST_SIZE => {
+                self.error(format!("a size can be at most {}", LARGEST_SIZE), &ty.1);
+                Ty::Error
+            }
+            Some(size) if is_size => size,
+            None if is_size => {
+                let message = format!("expected a size, such as `3` or a parameter `N: size`, found `{}`", ty.0);
+                self.error(message, &ty.1);
+                Ty::Error
+            }
+            _ => self.value(ty),
+        }
+    }
+
     fn name(&mut self, name: &QualifiedType, span: &Span, parts: &mut Parts) {
-        let args: Vec<Ty> = name.type_args.iter().map(|ty| self.value(ty)).collect();
+        let sizes = match name.path.first().and_then(|(text, _)| self.lookup(text)) {
+            Some(Symbol::Type(id)) => self.names[id.module].type_params(id),
+            Some(Symbol::Trait(id)) => self.names[id.module].trait_params(id).split_off(1),
+            _ => Vec::new(),
+        };
+        let is_size = |index: usize| sizes.get(index).copied().unwrap_or(false);
+        let args = name.type_args.iter().enumerate();
+        let args: Vec<Ty> = args.map(|(index, ty)| self.arg(ty, is_size(index))).collect();
         if name.path.len() > 1 {
             self.error(format!("`{}` is not a type", name), span);
             parts.failed = true;
             return;
         }
         let text = &name.path[0].0;
-        let expected = if let Some(index) = self.params.iter().position(|param| **param == **text) {
-            let param = Param { index, name: self.params[index].clone() };
+        let expected = if let Some(index) = self.params.iter().position(|param| *param.name == **text) {
+            if self.params[index].is_size {
+                self.error(format!("`{}` is a size, not a type", text), span);
+                parts.failed = true;
+                return;
+            }
+            let param = Param { index, name: self.params[index].name.clone() };
             self.set_base(parts, Ty::Param(param), span);
             0
         } else {
             match self.lookup(text) {
                 Some(Symbol::Type(id)) => {
-                    let expected = self.names[id.module].type_params(id);
+                    let expected = sizes.len();
                     if expected == args.len() {
                         if parts.meet.named.get(&id).map_or(false, |other| *other != args) {
                             self.error("no value can have both of these types", span);
@@ -248,7 +305,7 @@ impl<'a> Resolver<'a> {
                 }
                 Some(Symbol::Trait(id)) => {
                     // The type that implements it is written before or after the `^`.
-                    let expected = self.names[id.module].trait_params(id).saturating_sub(1);
+                    let expected = sizes.len();
                     if expected == args.len() {
                         parts.traits.push((TraitRef { id, args }, span.clone()));
                         return;
@@ -311,12 +368,15 @@ impl<'a> Resolver<'a> {
 
     /// The bound of the type parameter at this position.
     fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
+        if let Type::AnySize = ty.0 {
+            return Bound::default();
+        }
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
         if parts.failed {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
-        let param = Ty::Param(Param { index, name: self.params[index].clone() });
+        let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
         let mut traits = Vec::new();
         for (trait_, span) in std::mem::take(&mut parts.traits) {
             self.claims.trait_args.push((param.clone(), trait_.clone(), span));
@@ -338,15 +398,16 @@ impl<'a> Resolver<'a> {
         let args: &[Item] = generics.as_ref().map_or(&[], |generics| &generics.args);
         let first = self.params.len();
         for arg in args {
-            if self.params.iter().any(|param| **param == *arg.name) {
+            if self.params.iter().any(|param| *param.name == *arg.name) {
                 self.error(format!("type parameter `{}` is repeated", arg.name), &arg.name_span);
             }
-            self.params.push(arg.name.as_str().into());
+            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize) });
         }
         args.iter()
             .enumerate()
             .map(|(index, arg)| GenericParam {
-                name: self.params[first + index].clone(),
+                name: self.params[first + index].name.clone(),
+                is_size: self.params[first + index].is_size,
                 bound: self.bound(first + index, &arg.ty),
                 is_implicit: false,
             })
@@ -397,6 +458,9 @@ impl<'a> Resolver<'a> {
 
     fn trait_def(&mut self, def: &ast::Trait) -> TraitDef {
         let generics = self.generics(&Some(def.generics.clone()));
+        if generics.first().map_or(false, |param| param.is_size) {
+            self.error("a trait is implemented for a type, not for a size", &def.generics.args[0].ty.1);
+        }
         let mut members: Vec<TraitMember> = Vec::new();
         for item in &def.members {
             if members.iter().any(|member| member.name == item.name) {
@@ -449,7 +513,7 @@ impl<'a> Resolver<'a> {
 
     /// `generics` are those of the surrounding `open` block.
     fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
-        self.params = generics.iter().map(|param| param.name.clone()).collect();
+        self.params = generics.iter().map(TypeParam::of).collect();
         generics.extend(self.generics(&func.generics));
         let mut params: Vec<ParamDef> = Vec::new();
         for item in &func.args {
@@ -704,7 +768,7 @@ fn add_implicit_generics(func: &mut FuncDef, types: &[String]) {
         let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone() });
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
-        func.generics.push(GenericParam { name, bound, is_implicit: true });
+        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true });
     }
 }
 
@@ -783,6 +847,7 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     }
     env.methods = methods;
     env.vec = env.prelude_type("Vec");
+    env.array = env.prelude_type("Array");
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 
@@ -873,7 +938,7 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
             found.extend(meet.named.keys());
             meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(env, ty, found));
         }
-        Ty::Prim(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
+        Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
     }
 }
 

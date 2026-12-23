@@ -61,7 +61,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
         Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
-        Ty::Param(_) | Ty::Meta(_) => false,
+        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) => false,
         Ty::Tuple(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) || env.vec == Some(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
@@ -75,6 +75,9 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
             }
             if infer.as_vec(ty).is_some() {
                 return false;
+            }
+            if let Some((element, _)) = infer.as_array(ty) {
+                return copyable(env, &element);
             }
             let facts = infer.facts(ty);
             let base = facts.base.as_ref().map_or(!facts.fields.is_empty(), |ty| copyable(env, ty));
@@ -325,7 +328,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
-            ExprKind::Literal(_) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
+            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
             ExprKind::Const(_) => Mode::Shared,
             ExprKind::Func(id, _) => {
                 let func = self.env.func(*id);
@@ -720,7 +723,7 @@ impl<'a> Checker<'a> {
     fn give(&mut self, path: &Path, expr: &Expr, span: &Span) {
         if path.is_element() {
             let message = format!(
-                "`{}` cannot be moved out of its `Vec`. Use `.share` for another owner, or take it out \
+                "`{}` cannot be moved out, because the other elements stay. Use `.share` for another owner, or take it out \
                  with `pop`, `remove` or `replace`",
                 self.show(path)
             );

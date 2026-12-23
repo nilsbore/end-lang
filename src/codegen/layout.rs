@@ -27,6 +27,8 @@ pub enum Kind {
     Func,
     /// A pointer to the elements on the heap, which have this type.
     Vec(Ty),
+    /// So many elements of this type, one after the other.
+    Array(Ty, u64),
     Tuple(Vec<(u64, Ty)>),
     /// Offset and type by name.
     Record(BTreeMap<String, (u64, Ty)>),
@@ -46,6 +48,9 @@ impl Layout {
         }
     }
 }
+
+/// In bytes.
+const LARGEST_ARRAY: u64 = 1 << 20;
 
 /// Remembers the layouts of types without type parameters.
 pub struct Layouts<'a> {
@@ -154,6 +159,23 @@ impl<'a> Layouts<'a> {
                     let kind = Kind::Vec(element.erased());
                     return Ok(Layout { size: 8, align: 8, kind, counted: true });
                 }
+                if let Some((element, size)) = infer.as_array(ty) {
+                    let Ty::Size(count) = size else { unreachable!("{:?} is not known", size) };
+                    let element = element.erased();
+                    let layout = self.of(&element)?;
+                    // Variables are on the stack, which is not very large.
+                    let size = layout.size.saturating_mul(count);
+                    if size > LARGEST_ARRAY {
+                        return Err(format!(
+                            "`{}` needs {} bytes, but an `Array` can have at most {}. Use a `Vec`",
+                            self.env.show(ty),
+                            size,
+                            LARGEST_ARRAY
+                        ));
+                    }
+                    let (align, counted) = (layout.align, layout.counted && count > 0);
+                    return Ok(Layout { size, align, kind: Kind::Array(element, count), counted });
+                }
                 if let Some((id, args)) = infer.as_enum(ty) {
                     let variants = self.env.variants(id).unwrap_or_default();
                     let (tag, tag_size) = if variants.len() <= 256 { ("i8", 1) } else { ("i32", 4) };
@@ -199,7 +221,7 @@ impl<'a> Layouts<'a> {
                     None => Err(format!("`{}` is declared, but not defined", self.env.show(ty))),
                 }
             }
-            Ty::Held(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
+            Ty::Held(..) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

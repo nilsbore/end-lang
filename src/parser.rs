@@ -411,11 +411,20 @@ impl Parser {
         if !self.eat(&Token::For) {
             return Ok(None);
         }
-        let mut args = vec![self.typed_name("a type parameter")?];
+        let mut args = vec![self.type_parameter()?];
         while self.eat(&Token::Comma) {
-            args.push(self.typed_name("a type parameter")?);
+            args.push(self.type_parameter()?);
         }
         Ok(Some(Generics { args }))
+    }
+
+    fn type_parameter(&mut self) -> Parse<Item> {
+        let mut item = self.typed_name("a type parameter")?;
+        // Only a special word here, because it is a good name for a variable.
+        if matches!(&item.ty.0, Type::Ident(name) if name.to_string() == "size") {
+            item.ty.0 = Type::AnySize;
+        }
+        Ok(item)
     }
 
     /// `name: Type`
@@ -547,6 +556,11 @@ impl Parser {
             Token::Type => {
                 self.advance();
                 Type::UniverseType
+            }
+            Token::Int(size) => {
+                let size = *size;
+                self.advance();
+                Type::Size(size)
             }
             // A type that is declared but not defined yet.
             Token::Ident(name) if name == "pass" => {
@@ -1406,7 +1420,7 @@ def localHelper() -> i32 = 42
         assert_eq!(expr("f(a.b.ref).ref"), "f(a.b.Ref).Ref");
         assert_eq!(expr("Vec3[f32].ones()"), "Vec3[f32].ones()");
         assert_eq!(expr("[]"), "[]");
-        assert_eq!(expr("v[0][i + 1].x[f(2)]"), "v<0><(i Add 1)>.x<f(2)>");
+        assert_eq!(expr("v[0][i + 1].x[f(2)]"), "v[0]<(i Add 1)>.x<f(2)>");
         assert_eq!(expr("f(v)[i]"), "f(v)<i>");
         // Only the type checker can tell what `v` is.
         assert_eq!(expr("v[i][j]"), "v[i]<j>");
@@ -1431,6 +1445,16 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn sizes() {
+        let program = parse_program("def f(a: Array[i32, 3], size: i32) -> A[N, 0] for N: size, T: type = size").unwrap();
+        let [Def::Func(func)] = &program.defs[..] else { panic!("{:?}", program) };
+        assert_eq!(func.args[0].ty.0.to_string(), "Array[i32, 3]");
+        assert_eq!(func.rtn.0.to_string(), "A[N, 0]");
+        let bounds: Vec<_> = func.generics.iter().flat_map(|generics| &generics.args).collect();
+        assert!(matches!(bounds[0].ty.0, Type::AnySize) && matches!(bounds[1].ty.0, Type::UniverseType));
     }
 
     #[test]

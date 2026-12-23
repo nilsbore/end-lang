@@ -192,6 +192,7 @@ impl<'a> Infer<'a> {
             (Ty::Meta(index), _) => self.solve(*index, &b),
             (_, Ty::Meta(index)) => self.solve(*index, &a),
             (Ty::Prim(a), Ty::Prim(b)) => a == b,
+            (Ty::Size(a), Ty::Size(b)) => a == b,
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
@@ -385,6 +386,17 @@ impl<'a> Infer<'a> {
         let facts = self.facts(ty);
         let mut args = facts.named.into_iter().find(|(id, ..)| self.env.vec == Some(*id))?.1;
         args.pop()
+    }
+
+    /// The element type and the size of an `Array`.
+    pub fn as_array(&self, ty: &Ty) -> Option<(Ty, Ty)> {
+        let args = self.facts(ty).named.into_iter().find(|(id, ..)| self.env.array == Some(*id))?.1;
+        <[Ty; 2]>::try_from(args).ok().map(|[element, size]| (element, size))
+    }
+
+    /// What an index gives, for a `Vec` or an `Array`.
+    pub fn element(&self, ty: &Ty) -> Option<Ty> {
+        self.as_vec(ty).or_else(|| Some(self.as_array(ty)?.0))
     }
 
     /// For `def type Names = Vec[String]`, the type that a value is made from. Types with fields
