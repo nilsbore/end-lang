@@ -62,6 +62,10 @@ pub struct BodyChecker<'a> {
     frame: Frame,
     /// Results of functions without a name that never return. Nothing may say what they are.
     endless: Vec<Ty>,
+    /// Obligations whose traits have arguments, which can decide types that are not known yet.
+    deciding: Vec<usize>,
+    /// Arguments that were checked to find out which method is called, by their address.
+    checked: HashMap<*const Spanned<ast::Expr>, Expr>,
     /// The functions around the one that is being checked, outermost first.
     outer: Vec<Frame>,
     obligations: Vec<Obligation>,
@@ -207,6 +211,8 @@ impl<'a> BodyChecker<'a> {
             infer: Infer::new(env, generics),
             frame: Frame::new(result),
             endless: Vec::new(),
+            deciding: Vec::new(),
+            checked: HashMap::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -225,7 +231,9 @@ impl<'a> BodyChecker<'a> {
                 self.infer.coerce(&ty, &needed);
             }
         }
+        self.decide_bounds();
         self.infer.default_all_literals();
+        self.decide_bounds();
         for ty in std::mem::take(&mut self.endless) {
             if self.infer.open_kind(&ty) == Some(Kind::Any) {
                 self.infer.unify(&ty, &Ty::unit());
@@ -419,16 +427,36 @@ impl<'a> BodyChecker<'a> {
 
     fn require(&mut self, name: &str, generics: &[GenericParam], args: &[Ty], span: &Span) {
         for (param, arg) in generics.iter().zip(args) {
-            let bound = Bound {
-                ty: param.bound.ty.as_ref().map(|ty| ty.subst(args)),
-                traits: param.bound.traits.clone(),
-            };
+            let bound = param.bound.subst(args);
+            if bound.traits.iter().any(|trait_| !trait_.args.is_empty()) {
+                self.deciding.push(self.obligations.len());
+            }
             if bound.ty.is_some() || !bound.traits.is_empty() {
                 self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone() });
             }
             if self.infer.open_kind(arg).is_some() {
                 let what = format!("`{}` of `{}`", param.name, name);
                 self.unknowns.push((arg.clone(), what, span.clone()));
+            }
+        }
+    }
+
+    /// With `for I: Iterate[T], T: type`, the type of an iterator decides what `T` is.
+    fn decide_bounds(&mut self) {
+        loop {
+            let mut decided = false;
+            for index in std::mem::take(&mut self.deciding) {
+                let Obligation { ty, bound, .. } = &self.obligations[index];
+                let (ty, traits) = (ty.clone(), bound.traits.clone());
+                let is_known = self.infer.open_kind(&ty).is_none()
+                    && traits.iter().all(|trait_| self.infer.implementation(&ty, trait_).is_ok());
+                match is_known {
+                    true => decided = true,
+                    false => self.deciding.push(index),
+                }
+            }
+            if !decided || self.deciding.is_empty() {
+                return;
             }
         }
     }
@@ -458,7 +486,11 @@ impl<'a> BodyChecker<'a> {
 
     // Expressions
 
-    fn expr(&mut self, (expr, span): &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
+    fn expr(&mut self, expr: &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
+        if let Some(value) = self.checked.remove(&(expr as *const _)) {
+            return value;
+        }
+        let (expr, span) = expr;
         let span = span.clone();
         match expr {
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
@@ -860,7 +892,7 @@ impl<'a> BodyChecker<'a> {
             // `a + b` is `a.add(b)` for everything that is not built in.
             if self.infer.open_kind(&left.ty).is_none() && self.has_method(&left.ty, method) {
                 let name = (method.to_string(), span.clone());
-                let value = self.method_call(left, &name, &[(None, right.clone())], span);
+                let value = self.method_call(left, &name, &[(None, right.clone())], span, None);
                 return self.compared(value, op, span);
             }
         }
@@ -868,6 +900,21 @@ impl<'a> BodyChecker<'a> {
             op,
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
         );
+        let right_type = self.type_of(right);
+        // `2.0 * v`, when it is implemented for `f64`.
+        if let (Some(method), None, None) =
+            (method, self.operand_type(&right_type), self.infer.open_kind(&right_type))
+        {
+            if !right_type.has_error() && self.has_method(&left.ty, method) {
+                let name = (method.to_string(), span.clone());
+                let args = [(None, right.clone())];
+                if let Some(value) = self.checked.remove(&(right as *const _)) {
+                    self.checked.insert(&args[0].1, value);
+                }
+                let value = self.method_call(left, &name, &args, span, None);
+                return self.compared(value, op, span);
+            }
+        }
         let right = self.expr(right, None);
         if right.ty.has_error() {
             return error_expr(span);
@@ -1130,7 +1177,7 @@ impl<'a> BodyChecker<'a> {
                     return self.associated_call(&ty, &shown, name, args, span, hint);
                 }
                 let object = self.expr(object, None);
-                return self.method_call(object, name, args, span);
+                return self.method_call(object, name, args, span, hint);
             }
             ast::Expr::QualifiedIdent(name) => {
                 let text = &name.path[0].0;
@@ -1247,10 +1294,14 @@ impl<'a> BodyChecker<'a> {
             _ => false,
         };
         passed.sort_by_key(|(_, _, value)| is_open(value));
-        let mut checked: Vec<_> = passed
-            .into_iter()
-            .map(|(position, index, value)| (position, index, self.check(value, &params[index].1)))
-            .collect();
+        let mut checked = Vec::new();
+        for (position, index, value) in passed {
+            if is_open(value) {
+                self.decide_bounds();
+            }
+            checked.push((position, index, self.check(value, &params[index].1)));
+        }
+        self.decide_bounds();
         // They are still evaluated in the order they are written.
         checked.sort_by_key(|(position, ..)| *position);
         checked.into_iter().map(|(_, index, value)| (index, value)).collect()
@@ -1372,8 +1423,16 @@ impl<'a> BodyChecker<'a> {
     // Methods
 
     /// Find what `value.name(...)` calls: a method of the type itself, then of a trait. `Ok(None)`
-    /// means there is no such method.
-    fn find_method(&mut self, ty: &Ty, name: &str) -> Result<Option<Method>, String> {
+    /// means there is no such method. The arguments can tell which implementation of a trait is
+    /// meant, and so can the expected type. `skipped` is the number of parameters before them.
+    fn find_method(
+        &mut self,
+        ty: &Ty,
+        name: &str,
+        args: &Args,
+        skipped: usize,
+        hint: Option<&Ty>,
+    ) -> Result<Option<Method>, String> {
         self.infer.default_literals(ty);
         let ty = self.infer.resolve(ty);
         for (id, args, _) in self.infer.facts(&ty).named {
@@ -1388,27 +1447,21 @@ impl<'a> BodyChecker<'a> {
         }
         let traits = self.env.traits_with.get(name).cloned().unwrap_or_default();
         let mut found = Vec::new();
-        for trait_ in traits {
-            match self.infer.implementation(&ty, trait_) {
-                Ok(implementation) => found.push((trait_, implementation)),
-                Err(targets) if targets.is_empty() => {}
-                Err(targets) => {
-                    return Err(format!(
-                        "`{}` implements `{}` in several ways: for `{}`",
-                        self.show(&ty),
-                        self.env.trait_(trait_).name,
-                        targets.join("` and `")
-                    ))
-                }
+        for id in traits {
+            let extra = self.env.trait_(id).generics.len().saturating_sub(1);
+            let trait_ = TraitRef { id, args: (0..extra).map(|_| self.infer.fresh_any()).collect() };
+            let ways = self.infer.implementations(&ty, &trait_, 0);
+            if !ways.is_empty() {
+                found.push((trait_, ways));
             }
         }
         // Like other names, the traits of a program hide those of the prelude.
-        if found.iter().any(|(id, _)| id.module != PRELUDE) {
-            found.retain(|(id, _)| id.module != PRELUDE);
+        if found.iter().any(|(trait_, _)| trait_.id.module != PRELUDE) {
+            found.retain(|(trait_, _)| trait_.id.module != PRELUDE);
         }
         if found.len() > 1 {
             let names: Vec<_> =
-                found.iter().map(|(id, _)| format!("`{}`", self.env.trait_(*id).name)).collect();
+                found.iter().map(|(trait_, _)| format!("`{}`", self.env.trait_(trait_.id).name)).collect();
             return Err(format!(
                 "`{}` has several methods `{}`, from the traits {}",
                 self.show(&ty),
@@ -1416,11 +1469,82 @@ impl<'a> BodyChecker<'a> {
                 names.join(" and ")
             ));
         }
-        Ok(found.pop().map(|(trait_, implementation)| Method::Trait(trait_, implementation)))
+        let Some((trait_, mut ways)) = found.pop() else { return Ok(None) };
+        if ways.len() > 1 && args.iter().all(|(name, _)| name.is_none()) {
+            let types: Vec<Ty> = args.iter().map(|(_, arg)| self.type_of(arg)).collect();
+            // First what the arguments say, then the expected type, and last the types that literals
+            // have when nothing else decides.
+            for (step, (hint, defaults)) in [(None, false), (hint, false), (hint, true)].into_iter().enumerate() {
+                let fits = |way: &&Implementation| {
+                    self.accepts(&ty, &trait_, way, name, &types, skipped, hint, defaults)
+                };
+                let fitting: Vec<_> = ways.iter().filter(fits).cloned().collect();
+                if !fitting.is_empty() {
+                    ways = fitting;
+                } else if step == 0 {
+                    let message = self.infer.several_ways(&ty, &trait_, &ways);
+                    return Err(message + ". None of them takes these arguments");
+                }
+            }
+        }
+        if ways.len() > 1 {
+            let mut message = self.infer.several_ways(&ty, &trait_, &ways);
+            if !trait_.args.is_empty() {
+                message += ". Nothing here tells which one is meant";
+            }
+            return Err(message);
+        }
+        let way = self.infer.decide(ways.remove(0), &trait_, 0);
+        Ok(Some(Method::Trait(trait_, way)))
+    }
+
+    /// The type of an argument before it is known what is expected. It is only checked once.
+    fn type_of(&mut self, arg: &Spanned<ast::Expr>) -> Ty {
+        let value = self.expr(arg, None);
+        let ty = value.ty.clone();
+        self.checked.insert(arg, value);
+        ty
+    }
+
+    /// Whether a method of this implementation can be called with these arguments, for this result.
+    #[allow(clippy::too_many_arguments)]
+    fn accepts(
+        &mut self,
+        ty: &Ty,
+        trait_: &TraitRef,
+        way: &Implementation,
+        name: &str,
+        args: &[Ty],
+        skipped: usize,
+        hint: Option<&Ty>,
+        defaults: bool,
+    ) -> bool {
+        let env = self.env;
+        self.infer.attempt(|infer| {
+            if defaults {
+                args.iter().for_each(|ty| infer.default_literals(ty));
+            }
+            let method = match infer.decide(way.clone(), trait_, 0) {
+                Implementation::Bound(_) => {
+                    let member = env.trait_(trait_.id).members.iter().find(|member| member.name == name);
+                    member.map(|member| (&member.params, &member.result, trait_.with(ty)))
+                }
+                Implementation::Impl { id, args, .. } => {
+                    let func = env.impl_(id).methods.get(name).map(|id| env.func(*id));
+                    func.map(|func| (&func.params, &func.result, args))
+                }
+            };
+            // A missing method is reported where the trait is implemented.
+            let Some((params, result, all)) = method else { return true };
+            let mut params = params.iter().skip(skipped);
+            params.len() == args.len()
+                && args.iter().all(|arg| params.next().map_or(false, |param| infer.coerce(arg, &param.ty.subst(&all))))
+                && hint.map_or(true, |hint| infer.coerce(&result.subst(&all), hint))
+        })
     }
 
     fn has_method(&mut self, ty: &Ty, name: &str) -> bool {
-        !matches!(self.find_method(ty, name), Ok(None))
+        !matches!(self.find_method(ty, name, &[], 0, None), Ok(None))
     }
 
     fn method_call(
@@ -1429,6 +1553,7 @@ impl<'a> BodyChecker<'a> {
         name: &Spanned<String>,
         args: &Args,
         span: &Span,
+        hint: Option<&Ty>,
     ) -> Expr {
         if object.ty.has_error() {
             self.infer_args(args);
@@ -1439,8 +1564,11 @@ impl<'a> BodyChecker<'a> {
             let kind = ExprKind::Field(Box::new(object), name.0.clone());
             return self.call_value(Expr { kind, ty, span: field_span }, args, span);
         }
-        match self.find_method(&object.ty, &name.0) {
-            Err(message) => self.failed(message, &name.1),
+        match self.find_method(&object.ty, &name.0, args, 1, hint) {
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, &name.1)
+            }
             Ok(None) => {
                 self.infer_args(args);
                 let message = self.no_member("method", &object.ty, &name.0);
@@ -1467,8 +1595,11 @@ impl<'a> BodyChecker<'a> {
             self.infer_args(args);
             return error_expr(span);
         }
-        match self.find_method(ty, &name.0) {
-            Err(message) => self.failed(message, &name.1),
+        match self.find_method(ty, &name.0, args, 0, hint) {
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, &name.1)
+            }
             Ok(None) => {
                 self.infer_args(args);
                 self.failed(format!("`{}` has no function `{}`", shown, name.0), &name.1)
@@ -1515,7 +1646,7 @@ impl<'a> BodyChecker<'a> {
                 let def = env.impl_(id);
                 match def.methods.get(&name.0) {
                     Some(func) => {
-                        self.require(&env.trait_(trait_).name, &def.generics, &type_args, &name.1);
+                        self.require(&env.trait_(trait_.id).name, &def.generics, &type_args, &name.1);
                         self.call_func(*func, type_args, receiver, args, span, hint)
                     }
                     // The missing method is reported where the trait is implemented.
@@ -1525,14 +1656,15 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            Method::Trait(trait_, Implementation::Bound) => {
+            Method::Trait(trait_, Implementation::Bound(trait_args)) => {
                 let ty = self.infer.resolve(ty).unheld().clone();
-                let members = &env.trait_(trait_).members;
+                let members = &env.trait_(trait_.id).members;
                 let Some(index) = members.iter().position(|member| member.name == name.0) else {
                     unreachable!("the trait was found by the name of its member");
                 };
                 let member = &members[index];
-                let self_type = [ty.clone()];
+                let trait_ = TraitRef { id: trait_.id, args: trait_args };
+                let self_type = trait_.with(&ty);
                 let params: Vec<_> =
                     member.params.iter().map(|param| (None, param.ty.subst(&self_type))).collect();
                 let result = member.result.subst(&self_type);
@@ -1743,6 +1875,9 @@ impl<'a> BodyChecker<'a> {
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
         let values = self.expr(&for_.expr, None);
+        if let Some((trait_, way)) = self.iterator(&values.ty) {
+            return self.for_next(for_, values, trait_, way, span);
+        }
         let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
         let ty = match self.infer.as_vec(&values.ty) {
             _ if values.ty.has_error() => Ty::Error,
@@ -1752,34 +1887,117 @@ impl<'a> BodyChecker<'a> {
             }
             None => {
                 let ty = self.show(&values.ty);
-                self.error(format!("cannot loop over `{}`, only over a `Vec` or `range(...)`", ty), &for_.expr.1);
+                let message = format!(
+                    "cannot loop over `{}`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`",
+                    ty
+                );
+                self.error(message, &for_.expr.1);
                 Ty::Error
             }
         };
+        let op = match &values.kind {
+            ExprKind::Access(ast::AccessOp::Mut, _) => Some(ast::AccessOp::Mut),
+            ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => None,
+            _ => Some(ast::AccessOp::Give),
+        };
         self.scoped(|checker| {
-            let span = span.clone();
-            if let ast::Pattern::Name((name, _), None) = &for_.pattern {
-                let id = checker.declare(name.clone(), ty);
-                let body = checker.control(&for_.body, &span, Want::Nothing);
-                return unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), &span);
+            let (id, body) = checker.loop_body(for_, ty, op, span);
+            unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), span)
+        })
+    }
+
+    /// Declares what a loop gives a value to. A pattern takes it apart at the start of the body.
+    fn loop_body(
+        &mut self,
+        for_: &ast::ForExpr,
+        ty: Ty,
+        op: Option<ast::AccessOp>,
+        span: &Span,
+    ) -> (LocalId, Expr) {
+        if let ast::Pattern::Name((name, _), None) = &for_.pattern {
+            let id = self.declare(name.clone(), ty);
+            return (id, self.control(&for_.body, span, Want::Nothing));
+        }
+        let id = self.declare(String::new(), ty.clone());
+        let place = for_.pattern.span();
+        let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: place.clone() };
+        let value = match op {
+            Some(op) => Expr { kind: ExprKind::Access(op, Box::new(value)), ty, span: place.clone() },
+            None => value,
+        };
+        let take_apart = self.destructure(&for_.pattern, value, place);
+        let body = self.control(&for_.body, span, Want::Nothing);
+        (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
+    }
+
+    /// How a type implements `Iterate` of the prelude.
+    fn iterator(&mut self, ty: &Ty) -> Option<(TraitRef, Implementation)> {
+        let trait_ = TraitRef { id: self.env.prelude_trait("Iterate")?, args: vec![self.infer.fresh_any()] };
+        let is_built_in = self.infer.as_vec(ty).is_some()
+            || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
+        if is_built_in || ty.has_error() || self.infer.open_kind(ty).is_some() {
+            return None;
+        }
+        let way = self.infer.implementation(ty, &trait_).ok()?;
+        Some((trait_, way))
+    }
+
+    /// A loop over an iterator asks for the next value until there is none:
+    ///
+    ///     let iterator = values
+    ///     let more = true
+    ///     while more:
+    ///         match iterator.mut.next():
+    ///         | Some(x) => body
+    ///         | None => more = false
+    fn for_next(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        let bool_ = Ty::Prim(Prim::Bool);
+        let start = values.span.clone();
+        let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: start.clone() };
+        let literal =
+            |value: bool| Expr { kind: ExprKind::Literal(Literal::Bool(value)), ty: bool_.clone(), span: start.clone() };
+        self.scoped(|checker| {
+            let ty = values.ty.clone();
+            let iterator = checker.declare(String::new(), ty.clone());
+            // Only for messages. Nothing can be written that finds it.
+            checker.frame.locals[iterator].name = "the iterator of this loop".to_string();
+            // With `it.mut`, the variable knows how far the loop got. Otherwise the loop has its own.
+            if !matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
+                let kind = ast::PermissionKind::Given;
+                checker.frame.locals[iterator].permission = Some(Permission { kind, origins: Vec::new() });
             }
-            // Take each value apart at the start of the body.
-            let id = checker.declare(String::new(), ty.clone());
-            let place = for_.pattern.span();
-            let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: place.clone() };
-            let op = match &values.kind {
-                ExprKind::Access(ast::AccessOp::Mut, _) => Some(ast::AccessOp::Mut),
-                ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => None,
-                _ => Some(ast::AccessOp::Give),
+            let more = checker.declare(String::new(), bool_.clone());
+            let place = Box::new(local(iterator, &ty));
+            let changed = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, place), ty: ty.clone(), span: start.clone() };
+            let name = ("next".to_string(), start.clone());
+            let next = checker.call_method(Method::Trait(trait_, way), &ty, Some(changed), &name, &[], &start, None);
+            let next = checker.matched(next);
+            let Ty::Named(option, args) = checker.infer.shallow(&next.ty) else { return error_expr(span) };
+            let element = args.first().cloned().unwrap_or(Ty::Error);
+
+            let (id, body) = checker.scoped(|checker| checker.loop_body(for_, element, Some(ast::AccessOp::Give), span));
+            let variants = checker.env.variants(option).unwrap_or_default();
+            let arm = |name: &str, values: Vec<Pattern>| {
+                let index = variants.iter().position(|variant| variant.name == name).unwrap_or_default();
+                Pattern::Variant { enum_: option, index, values }
             };
-            let value = match op {
-                Some(op) => Expr { kind: ExprKind::Access(op, Box::new(value)), ty, span: place.clone() },
-                None => value,
-            };
-            let take_apart = checker.destructure(&for_.pattern, value, place);
-            let body = checker.control(&for_.body, &span, Want::Nothing);
-            let body = unit_expr(ExprKind::Block(vec![take_apart, body]), &span);
-            unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), &span)
+            let stop = unit_expr(ExprKind::Assign(Box::new(local(more, &bool_)), Box::new(literal(false))), span);
+            let arms = vec![(arm("Some", vec![Pattern::Bind(id)]), body), (arm("None", Vec::new()), stop)];
+            let match_ = unit_expr(ExprKind::Match(Box::new(next), arms), span);
+            let while_ = ExprKind::While(Box::new(local(more, &bool_)), Box::new(match_));
+            let items = vec![
+                unit_expr(ExprKind::Let(iterator, Box::new(values)), &start),
+                unit_expr(ExprKind::Let(more, Box::new(literal(true))), &start),
+                unit_expr(while_, span),
+            ];
+            unit_expr(ExprKind::Block(items), span)
         })
     }
 
@@ -1915,7 +2133,7 @@ enum Constructor {
 enum Method {
     /// The function, and the type that has the method: the receiver's, or a supertype.
     Own(FuncId, Ty),
-    Trait(TraitId, Implementation),
+    Trait(TraitRef, Implementation),
 }
 
 /// The branches of an `if` or `match`. When nothing outside says which type they have, the first

@@ -62,6 +62,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
 - **Traits**: `def trait Print for T: type = { print: (T) -> str }`
+- **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32]^Countdown`
 - **Trait implementation**: Open/close blocks for retroactive implementation
 - **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
@@ -111,6 +112,8 @@ def main() -> () =
 - `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`
+- Implement `Iterate[T]` to loop over a type with `for`. `for x in it.mut` continues with `it` where another loop stopped.
+  `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
 
 A definition of the program with the same name hides the one of the library.
 
@@ -231,6 +234,7 @@ The `examples/` directory contains various language examples:
 - `syntax_complete.alg` - The reference for the language's syntax
 - `syntax.alg` - More syntax
 - `word_count.alg` - A small program that reads files
+- `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
 - `types.alg`, `struct.alg`, `enum.alg` - Type system examples
 - `trait.alg` - Trait definition and implementation examples
@@ -281,6 +285,11 @@ Rules that are easy to miss:
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
+- The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
+  implement a trait several times with different ones. If only one implementation fits, it decides types that are not
+  known yet. Otherwise the arguments of the call choose, then the expected type
+- Implementations that only differ in `ref` or `shared` count as the same, because compiled programs have neither
+- A `for` over a type that implements `Iterate` becomes a `while` with a `match` in the typed tree
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
   block lasts until the end of the file
@@ -342,7 +351,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
 **Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`),
-functions that change what they captured, `for` over types of your own, traits with several type parameters, and `mut` inside other types.
+functions that change what they captured, and `mut` inside other types.
 
 ## Contributor Guidelines
 

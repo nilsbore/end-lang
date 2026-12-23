@@ -633,7 +633,7 @@ def j(v: Vec[String]) -> Names = Names(v.share)
     rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");
     rejects("def f() -> i32 =\n    let v = []\n    1", "cannot tell what the type of the elements is here");
     rejects("def f() -> i32 = Vec[0]", "`Vec` is a type, not a value");
-    rejects_with_common("def f(v: Vec[i32]) -> Option[i32] = v.first()", "The first is the one of the main module, the second the built-in one");
+    rejects_with_common("def f(v: Vec[i32]) -> Option[i32] = v.first()", "The first `Option` is the one of the main module, the second the built-in one");
 }
 
 #[test]
@@ -671,6 +671,95 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
 ",
     );
     rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
+}
+
+const COUNTDOWN: &str = "
+def type Countdown = {n: i32}
+def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] = None
+def trait Into for A: type, B: type = {into: (A) -> B}
+def Into[i32]^Countdown.into(a: Countdown) -> i32 = 1
+def Into[String]^Countdown.into(a: Countdown) -> String = \"\"
+def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
+def Multiply[f64, Countdown]^Countdown.multiply(a: Countdown, b: f64) -> Countdown = a
+def Multiply[Countdown, f64]^Countdown.multiply(a: Countdown, b: Countdown) -> f64 = 1.0
+def Multiply[Countdown, bool]^f64.multiply(a: f64, b: Countdown) -> bool = true
+";
+
+#[test]
+fn traits_with_arguments() {
+    let with = |code: &str| format!("{}{}", COUNTDOWN, code);
+    accepts(&with(
+        "
+def a(c: Countdown) -> Vec[i32] = collect(c)
+def b(x: given I) -> Option[T] for I: Iterate[T], T: type =
+    let own: given I = x.give
+    own.mut.next()
+def c(c: Countdown) -> Option[i32] = b(c)
+def d(c: Countdown) -> f64 = c * c
+def e(c: Countdown) -> f64 = (c * 2.0) * (c * 2)
+def f(c: Countdown) -> bool = 2.0 * c
+def g(c: Countdown) -> String = c.into()
+def h(x: T) -> i32 for T: Into[i32]^Into[String] = x.into()
+def i(c: Countdown) -> i32 = h(c)
+def type Twice for I: type = {values: I}
+def Iterate[(T, T)]^Twice[I].next(self: mut Twice[I]) -> Option[(T, T)] for I: Iterate[T], T: type =
+    match self.values.mut.next():
+    | Some(x) => Some((x.share, x.share))
+    | None => None
+def j(c: Countdown) -> i32 =
+    for ((a, b), (c, d)) in Twice(values = Twice(values = c)): return a + b + c + d
+    0
+",
+    ));
+    rejects(&with("def f(x: T) -> () for T: Iterate = ()"), "`Iterate` takes 1 type argument, but 0 were given");
+    rejects(&with("def f(x: T) -> () for T: Equal[i32] = ()"), "`Equal` takes 0 type arguments, but 1 was given");
+    rejects(&with("def f(x: Iterate[i32]) -> () = ()"), "`Iterate[i32]` is a trait, not a type");
+    rejects(
+        &with("def f(x: T) -> () for T: Iterate[String] = ()\ndef g(c: Countdown) -> () = f(c)"),
+        "`Countdown` does not implement `Iterate[String]`, only `Iterate[i32]^Countdown`",
+    );
+    rejects(&with("def f(c: Countdown) -> () =\n    let x = c.into()"), "Nothing here tells which one is meant");
+    rejects(&with("def f(c: Countdown) -> f64 = c * true"), "None of them takes these arguments");
+    rejects(&with("def Into[B]^Countdown.into(a: Countdown) -> B for B: type = panic(\"\")"), "is already implemented for `Countdown`");
+    rejects(&with("def Into[ref Countdown]^i32.into(a: i32) -> ref Countdown = panic(\"\")\ndef Into[Countdown]^i32.into(a: i32) -> Countdown = panic(\"\")"), "is already implemented for `i32`");
+    rejects(&with("def type D = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[String] = None"), "must have the type `(D) -> Option[i32]`");
+    rejects(
+        &with("def type Option for T: type = | None | Some(T)\ndef type D = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[i32] = None"),
+        "The first `Option` is the built-in one, the second the one of the main module",
+    );
+    rejects(&with("def Equal^Countdown.equals(a: Countdown, b: Countdown) -> bool for U: type = true"), "nothing decides what `U` is");
+    rejects(&with("def trait P for T: type, U: Order = {p: (T) -> U}\ndef f(x: T) -> () for T: P[Countdown] = ()"), "`Countdown` does not implement `Order` (needed by `P`)");
+}
+
+#[test]
+fn loops_over_own_types() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree = {{n: i32, kids: Vec[Tree]}}
+def type Kids = {{of: ref Tree, at: i32}}
+def Iterate[ref Tree]^Kids.next(self: mut Kids) -> Option[ref Tree] = Some(self.of.kids[0].ref)
+def Tree.items(self: Tree) -> Kids = {{of = self, at = 0}}
+def type Queue = {{waiting: Vec[i32]}}
+def Iterate[i32]^Queue.next(self: mut Queue) -> Option[i32] = self.waiting.mut.pop()
+def f(t: given Tree, q: given Queue) -> () =
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts(&with(&["for k in t.items(): print(k.n)", "t.n = 2"]));
+    accepts(&with(&["for x in q.mut: print(x)", "for x in q.share: print(x)", "for x in q.give: print(x)"]));
+    rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in q: print(x)"]), "`q` gets a new owner here");
+    rejects(&with(&["for x in q.mut: q.waiting.mut.push(x)"]), "`q.waiting` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
+    rejects(
+        &with(&["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"]),
+        "`the iterator of this loop` cannot be changed while it is borrowed",
+    );
+    rejects(&with(&["for x in t: print(1)"]), "cannot loop over `Tree`");
 }
 
 #[test]
@@ -758,7 +847,7 @@ fn panic_and_exit_never_return() {
 #[test]
 fn loops() {
     accepts("def f() -> i32 =\n    let sum = 0\n    for i in range(0, 5):\n        sum = sum + i\n    sum");
-    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec` or `range(...)`");
+    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`");
 }
 
 // Mut

@@ -222,8 +222,12 @@ impl<'a> ModuleWriter<'a> {
                     Owner::Type(ty) => format!("{}.", self.type_symbol(ty)),
                     Owner::Impl(id) => {
                         let def = env.impl_(*id);
-                        let trait_ = &env.trait_(def.trait_).name;
-                        let path = &env.modules[def.trait_.module].path;
+                        let mut trait_ = env.trait_(def.trait_.id).name.clone();
+                        if !def.trait_.args.is_empty() {
+                            let args: Vec<_> = def.trait_.args.iter().map(|ty| self.type_symbol(ty)).collect();
+                            trait_ += &format!("[{}]", args.join(","));
+                        }
+                        let path = &env.modules[def.trait_.id.module].path;
                         format!("{}.{}^{}.", path, trait_, self.type_symbol(&def.target))
                     }
                 };
@@ -1446,9 +1450,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             Callee::Member { trait_, member, ty } => {
                 let env = self.module.program.env;
                 let ty = ty.subst(self.args).erased();
-                match Infer::new(env, &[]).implementation(&ty, *trait_) {
+                let args = trait_.args.iter().map(|ty| ty.subst(self.args).erased()).collect();
+                let trait_ = TraitRef { id: trait_.id, args };
+                match Infer::erased(env).implementation(&ty, &trait_) {
                     Ok(Implementation::Impl { id, args, .. }) => {
-                        let name = &env.trait_(*trait_).members[*member].name;
+                        let name = &env.trait_(trait_.id).members[*member].name;
                         Instance::Func(env.impl_(id).methods[name], args)
                     }
                     other => unreachable!("{:?} for {:?}", other, ty),
@@ -1743,6 +1749,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         match (name, prim) {
             ("toString", Some(prim)) => {
                 self.to_string(prim);
+                return Ok(());
+            }
+            // Calls go to the runtime directly, and say where they are.
+            ("panic", _) => {
+                let position = self.module.message("panic");
+                self.module.runtime("void @end_stop(ptr, ptr) cold noreturn");
+                self.line(format!("call void @end_stop(ptr {}, ptr %p0)", position));
+                self.line("unreachable");
                 return Ok(());
             }
             ("sqrt" | "floor" | "ceil" | "sin" | "cos" | "exp" | "log" | "pow", _) => {

@@ -280,17 +280,17 @@ impl<'a> Verifier<'a> {
             Callee::Func(id, type_args) => {
                 let generics = &env.func(*id).generics;
                 for (param, arg) in generics.iter().zip(type_args) {
-                    let needed = param.bound.ty.as_ref().map(|ty| ty.subst(type_args));
-                    let bound = Bound { ty: needed, traits: param.bound.traits.clone() };
+                    let bound = param.bound.subst(type_args);
                     assert_eq!(self.infer.unsatisfied(arg, &bound), None);
                 }
                 self.signature(*id, type_args)
             }
             Callee::TraitMember { trait_, member, ty } => {
                 self.known(ty);
-                assert!(self.infer.implementation(ty, *trait_).is_ok());
-                let member = &env.trait_(*trait_).members[*member];
-                let self_type = [ty.clone()];
+                assert!(self.infer.implementation(ty, trait_).is_ok());
+                let member = &env.trait_(trait_.id).members[*member];
+                trait_.args.iter().for_each(|ty| self.known(ty));
+                let self_type = trait_.with(ty);
                 let params = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
                 (params, member.result.subst(&self_type))
             }

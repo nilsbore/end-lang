@@ -31,7 +31,7 @@ struct Parts {
     /// A type that cannot be combined with named types or fields.
     base: Option<(Ty, Span)>,
     meet: Meet,
-    traits: Vec<(TraitId, Span)>,
+    traits: Vec<(TraitRef, Span)>,
     universe: bool,
     failed: bool,
 }
@@ -63,12 +63,13 @@ impl<'a> Resolver<'a> {
     pub fn value(&mut self, ty: &Spanned<Type>) -> Ty {
         let (result, traits) = self.value_and_traits(ty);
         for (trait_, span) in traits {
+            self.claims.trait_args.push((result.clone(), trait_.clone(), span.clone()));
             self.claims.traits.push((result.clone(), trait_, span));
         }
         result
     }
 
-    fn value_and_traits(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitId, Span)>) {
+    fn value_and_traits(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitRef, Span)>) {
         if let Type::Permission(permission, inner) = &ty.0 {
             return (self.held(permission, inner, &ty.1), Vec::new());
         }
@@ -246,8 +247,13 @@ impl<'a> Resolver<'a> {
                     expected
                 }
                 Some(Symbol::Trait(id)) => {
-                    parts.traits.push((id, span.clone()));
-                    0
+                    // The type that implements it is written before or after the `^`.
+                    let expected = self.names[id.module].trait_params(id).saturating_sub(1);
+                    if expected == args.len() {
+                        parts.traits.push((TraitRef { id, args }, span.clone()));
+                        return;
+                    }
+                    expected
                 }
                 Some(_) => {
                     self.error(format!("`{}` is not a type", text), span);
@@ -287,13 +293,19 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn bound(&mut self, ty: &Spanned<Type>) -> Bound {
+    /// The bound of the type parameter at this position.
+    fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
         if parts.failed {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
-        let traits = std::mem::take(&mut parts.traits).into_iter().map(|(id, _)| id).collect();
+        let param = Ty::Param(Param { index, name: self.params[index].clone() });
+        let mut traits = Vec::new();
+        for (trait_, span) in std::mem::take(&mut parts.traits) {
+            self.claims.trait_args.push((param.clone(), trait_.clone(), span));
+            traits.push(trait_);
+        }
         let mut ty_bound = self.combine(parts);
         if let Some(Ty::Param(_)) = ty_bound {
             self.error("a type parameter cannot be the bound of another", &ty.1);
@@ -319,7 +331,7 @@ impl<'a> Resolver<'a> {
             .enumerate()
             .map(|(index, arg)| GenericParam {
                 name: self.params[first + index].clone(),
-                bound: self.bound(&arg.ty),
+                bound: self.bound(first + index, &arg.ty),
                 is_implicit: false,
             })
             .collect()
@@ -352,7 +364,7 @@ impl<'a> Resolver<'a> {
             _ => match self.value_and_traits(&def.ty) {
                 (Ty::Error, _) => TypeBody::Opaque,
                 (ty, traits) => {
-                    required_traits = traits.into_iter().map(|(id, _)| id).collect();
+                    required_traits = traits.into_iter().map(|(trait_, _)| trait_).collect();
                     TypeBody::Is(ty)
                 }
             },
@@ -369,9 +381,6 @@ impl<'a> Resolver<'a> {
 
     fn trait_def(&mut self, def: &ast::Trait) -> TraitDef {
         let generics = self.generics(&Some(def.generics.clone()));
-        if let Some(extra) = def.generics.args.get(1) {
-            self.error("traits with several type parameters are not supported yet", &extra.name_span);
-        }
         let mut members: Vec<TraitMember> = Vec::new();
         for item in &def.members {
             if members.iter().any(|member| member.name == item.name) {
@@ -472,7 +481,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// The `Trait^Type` or `Type` that methods are defined for.
-    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitId>, Ty)> {
+    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitRef>, Ty)> {
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
         if parts.failed {
@@ -486,7 +495,10 @@ impl<'a> Resolver<'a> {
                 None
             }
             ([], Some(target)) => Some((None, target)),
-            ([(trait_, _)], Some(target)) => Some((Some(*trait_), target)),
+            ([(trait_, span)], Some(target)) => {
+                self.claims.trait_args.push((target.clone(), trait_.clone(), span.clone()));
+                Some((Some(trait_.clone()), target))
+            }
             (_, Some(_)) => {
                 self.error("implement one trait at a time", &ty.1);
                 None
@@ -509,6 +521,18 @@ pub fn was(number: usize) -> String {
     }
 }
 
+/// `Iterate^List` for `Iterate[T]^List[T]`.
+fn without_args(ty: &str) -> String {
+    let mut depth = 0;
+    let is_outside = |c: &char| {
+        depth += (*c == '[') as i32;
+        let is_outside = depth == 0;
+        depth -= (*c == ']') as i32;
+        is_outside
+    };
+    ty.chars().filter(is_outside).collect()
+}
+
 /// The names that can be used in a module.
 fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeMap<String, Symbol> {
     let own = &names[module];
@@ -528,14 +552,11 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
             if let Some((ty, trait_)) = item.split_once('^') {
                 // Implementations apply everywhere. The import only documents the dependency.
                 let implements = source.opens.iter().any(|open| {
-                    let opened = open.ty.0.to_string();
-                    let head = opened.split('[').next().unwrap_or_default();
+                    let head = without_args(&open.ty.0.to_string());
                     head == format!("{}^{}", trait_, ty) || head == format!("{}^{}", ty, trait_)
                 }) || source.funcs.iter().any(|func| {
                     let owner = func.func.ty.as_ref().map(|ty| ty.0.to_string());
-                    owner.map_or(false, |owner| {
-                        owner.split('[').next() == Some(&format!("{}^{}", trait_, ty))
-                    })
+                    owner.map_or(false, |owner| without_args(&owner) == format!("{}^{}", trait_, ty))
                 });
                 if !implements {
                     error(format!(
@@ -677,7 +698,7 @@ fn add_owner(
     resolver: &mut Resolver,
     impls: &mut Vec<ImplDef>,
     module: usize,
-    owner: Option<(Option<TraitId>, Ty)>,
+    owner: Option<(Option<TraitRef>, Ty)>,
     generics: &[GenericParam],
     span: &Span,
 ) -> Option<Owner> {
@@ -698,7 +719,7 @@ fn add_owner(
         }
         return Some(Owner::Type(target));
     };
-    if module != trait_.module && home != Some(module) {
+    if module != trait_.id.module && home != Some(module) {
         return error(resolver, "either the trait or the type must be defined in this module");
     }
     let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target);
@@ -758,12 +779,12 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
         }
         for index in 0..env.modules[module].impls.len() {
             let id = ImplId { module, index };
-            let trait_ = env.impl_(id).trait_;
+            let trait_ = env.impl_(id).trait_.id;
             let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
             if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
                 let message = format!(
                     "`{}` is already implemented for `{}`",
-                    env.trait_(trait_).name,
+                    env.show_trait(&env.impl_(*other).trait_),
                     env.show(&env.impl_(*other).target)
                 );
                 errors.push((module, Diagnostic::new(message, env.impl_(id).span.clone())));
@@ -843,13 +864,14 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
 /// Whether some type matches both implementations.
 fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
     let mut infer = Infer::new(env, &[]);
-    let mut target = |id: ImplId| {
+    let mut types = |id: ImplId| {
         let def = env.impl_(id);
         let args: Vec<_> = def.generics.iter().map(|_| infer.fresh_any()).collect();
-        def.target.subst(&args)
+        // Compiled programs cannot tell `ref T` from `T`.
+        def.trait_.subst(&args).erased().with(&def.target.subst(&args).erased())
     };
-    let (a, b) = (target(a), target(b));
-    infer.unify(&a, &b)
+    let (a, b) = (types(a), types(b));
+    infer.unify_all(&a, &b)
 }
 
 /// `def type A = B` with `def type B = A` has no meaning. Types may still contain themselves.

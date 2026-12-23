@@ -170,6 +170,23 @@ export def type Range = {start: i32, end: i32}
 
 export def range(start: i32, end: i32) -> Range = {start = start, end = end}
 
+# Implement this to loop over a type with `for`. Each call gives the next value, and `None` after the last.
+export def trait Iterate for T: type, Item: type = {
+    next: (mut T) -> Option[Item],
+}
+
+def Iterate[i32]^Range.next(self: mut Range) -> Option[i32] =
+    if self.start >= self.end: return None
+    let value = self.start
+    self.start = value + 1
+    Some(value)
+
+# Everything that an iterator still gives.
+export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
+    let result: given Vec[T] = []
+    for value in values.give: result.mut.push(value.give)
+    result
+
 # Values that may not be there
 
 export def type Option for T: type = | None | Some(T)
@@ -239,6 +256,16 @@ export def type Vec for T: type = pass
 export def Vec[T].new() -> Vec[T] for T: type = []
 
 export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
+
+# An iterator, for functions that take any of them.
+export def Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
+
+export def type Items for T: type = {vec: Vec[T], at: i32}
+
+def Iterate[T]^Items[T].next(self: mut Items[T]) -> Option[T] for T: type =
+    if self.at >= self.vec.len(): return None
+    self.at = self.at + 1
+    Some(self.vec[self.at - 1].share)
 
 export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
 

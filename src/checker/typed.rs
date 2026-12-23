@@ -125,7 +125,7 @@ pub enum Callee {
     Func(FuncId, Vec<Ty>),
     /// A member of a trait, for a type that is or contains a type parameter. The function is
     /// known once the type arguments are.
-    TraitMember { trait_: TraitId, member: usize, ty: Ty },
+    TraitMember { trait_: TraitRef, member: usize, ty: Ty },
     Value(Box<Expr>),
 }
 
@@ -264,7 +264,10 @@ impl Expr {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
-            ExprKind::Call(Callee::TraitMember { ty, .. }, _) => on_type(ty),
+            ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
+                on_type(ty);
+                trait_.args.iter_mut().for_each(|ty| on_type(ty));
+            }
             ExprKind::Closure(closure) => {
                 closure.body.value.visit(on_type, on_expr);
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));

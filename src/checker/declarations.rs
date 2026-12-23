@@ -35,19 +35,43 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
 
 fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     let mut error = |message: String, span: &Span| errors.push(Diagnostic::new(message, span.clone()));
-    let trait_ = env.trait_(def.trait_);
+    let trait_ = env.trait_(def.trait_.id);
     let target = env.show(&def.target);
     let mut infer = Infer::new(env, &def.generics);
-    let self_type = [def.target.clone()];
+    let self_type = def.trait_.with(&def.target);
 
     if let Some(param) = trait_.generics.first() {
-        let bound = Bound {
-            ty: param.bound.ty.as_ref().map(|ty| ty.subst(&self_type)),
-            traits: param.bound.traits.clone(),
-        };
-        if let Some(problem) = infer.unsatisfied(&def.target, &bound) {
+        if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)) {
             error(format!("{} (needed by `{}`)", problem, trait_.name), &def.span);
         }
+    }
+
+    // Whoever uses the implementation has to be able to tell what its type parameters are.
+    let mut known = vec![false; def.generics.len()];
+    let mark = |known: &mut Vec<bool>, ty: &Ty| {
+        ty.any(&mut |ty| {
+            if let Ty::Param(param) = ty {
+                known[param.index] = true;
+            }
+            false
+        })
+    };
+    self_type.iter().for_each(|ty| {
+        mark(&mut known, ty);
+    });
+    for _ in 0..def.generics.len() {
+        for index in 0..def.generics.len() {
+            if known[index] {
+                let args = def.generics[index].bound.traits.iter().flat_map(|trait_| &trait_.args);
+                args.for_each(|ty| {
+                    mark(&mut known, ty);
+                });
+            }
+        }
+    }
+    if let Some(index) = known.iter().position(|known| !known) {
+        let message = format!("nothing decides what `{}` is in this implementation", def.generics[index].name);
+        error(message, &def.span);
     }
 
     let missing: Vec<_> = trait_
@@ -98,12 +122,16 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
             let show = |params: Vec<Ty>, result: &Ty| {
                 env.show(&Ty::Func(params, Box::new(result.clone())))
             };
+            let (needed, found) = (Ty::Func(params.clone(), Box::new(result.clone())), &func.result);
+            let found = Ty::Func(actual.clone(), Box::new(found.clone()));
+            let difference = infer.namesakes(&needed, &found).unwrap_or_default();
             let message = format!(
-                "`{}` must have the type `{}` to implement `{}`, not `{}`",
+                "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
                 name,
                 show(params, &result),
                 trait_.name,
-                show(actual, &func.result)
+                show(actual, &func.result),
+                difference
             );
             error(message, &func.span);
         }

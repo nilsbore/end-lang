@@ -28,6 +28,8 @@ pub struct Infer<'a> {
     /// The type parameters of the definition being checked.
     pub generics: &'a [GenericParam],
     slots: Vec<Slot>,
+    /// Compiled programs do not have `ref` and `shared`, so implementations are found without.
+    erased: bool,
 }
 
 /// Everything that holds for the values of a type.
@@ -45,8 +47,8 @@ pub struct Facts {
 /// How a type satisfies a trait.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Implementation {
-    /// Through the bound of a type parameter.
-    Bound,
+    /// Through the bound of a type parameter, which has these arguments for the trait.
+    Bound(Vec<Ty>),
     Impl {
         id: ImplId,
         args: Vec<Ty>,
@@ -60,7 +62,21 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new() }
+        Infer { env, generics, slots: Vec::new(), erased: false }
+    }
+
+    /// For types from which `ref` and `shared` were removed.
+    pub fn erased(env: &'a Env) -> Self {
+        Infer { erased: true, ..Infer::new(env, &[]) }
+    }
+
+    /// What an implementation is for.
+    fn implemented(&self, id: ImplId) -> (TraitRef, Ty) {
+        let def = self.env.impl_(id);
+        match self.erased {
+            true => (def.trait_.erased(), def.target.erased()),
+            false => (def.trait_.clone(), def.target.clone()),
+        }
     }
 
     pub fn fresh(&mut self, kind: Kind) -> Ty {
@@ -424,34 +440,54 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// How a type satisfies a trait. `Err` holds the names of types with competing
-    /// implementations, and is empty when there is none.
-    pub fn implementation(&mut self, ty: &Ty, trait_: TraitId) -> Result<Implementation, Vec<String>> {
+    /// How a type satisfies a trait. Unknown arguments of the trait are decided, if only one
+    /// implementation fits them. `Err` has the competing ones, and is empty when there is none.
+    pub fn implementation(&mut self, ty: &Ty, trait_: &TraitRef) -> Result<Implementation, Vec<Implementation>> {
         self.implementation_at(ty, trait_, 0)
     }
 
     fn implementation_at(
         &mut self,
         ty: &Ty,
-        trait_: TraitId,
+        trait_: &TraitRef,
         depth: usize,
-    ) -> Result<Implementation, Vec<String>> {
+    ) -> Result<Implementation, Vec<Implementation>> {
+        let mut found = self.implementations(ty, trait_, depth);
+        match found.len() {
+            1 => {
+                let found = found.remove(0);
+                Ok(self.decide(found, trait_, depth))
+            }
+            _ => Err(found),
+        }
+    }
+
+    /// Everything that could satisfy the trait and is equally near. Decides nothing yet.
+    pub fn implementations(&mut self, ty: &Ty, trait_: &TraitRef, depth: usize) -> Vec<Implementation> {
         if depth > MAX_DEPTH {
-            return Err(Vec::new());
+            return Vec::new();
         }
         let ty = self.resolve(ty).unheld().clone();
         if let Ty::Param(param) = &ty {
-            let bound = self.generics.get(param.index).map(|param| &param.bound.traits[..]);
-            if self.includes(bound.unwrap_or_default(), trait_) {
-                return Ok(Implementation::Bound);
+            let bound = self.generics.get(param.index).map(|param| param.bound.traits.clone());
+            let mut found = Vec::new();
+            for args in self.included(&ty, bound.unwrap_or_default(), trait_.id) {
+                let fits = self.attempt(|infer| infer.unify_all(&args, &trait_.args));
+                if fits && !found.contains(&Implementation::Bound(args.clone())) {
+                    found.push(Implementation::Bound(args));
+                }
+            }
+            if !found.is_empty() {
+                return found;
             }
         }
-        let candidates = self.env.impls_of.get(&trait_).cloned().unwrap_or_default();
+        let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // The type itself, then what it is based on, nearest first.
         let facts = self.facts(&ty);
         let mut levels: Vec<(usize, Ty)> = vec![(0, ty.clone())];
         for (id, args, distance) in &facts.named {
-            levels.push((distance + 1, Ty::Named(*id, args.clone())));
+            let named = Ty::Named(*id, args.clone());
+            levels.push((distance + 1, if self.erased { named.erased() } else { named }));
         }
         let furthest = levels.iter().map(|(distance, _)| *distance).max().unwrap_or(0);
         if let Some(base) = facts.base.clone().filter(|base| *base != ty) {
@@ -461,7 +497,17 @@ impl<'a> Infer<'a> {
             let mut found: Vec<Implementation> = Vec::new();
             for (_, level_type) in levels.iter().filter(|(other, _)| *other == distance) {
                 for id in &candidates {
-                    let Some(args) = self.matches(*id, level_type, depth) else { continue };
+                    let count = self.env.impl_(*id).generics.len();
+                    if !matches(&self.implemented(*id).1, level_type, &mut vec![None; count]) {
+                        continue;
+                    }
+                    let mut args = None;
+                    self.attempt(|infer| {
+                        let found = infer.matches(*id, level_type, &trait_.args, depth);
+                        args = found.map(|args| args.iter().map(|ty| infer.resolve(ty)).collect());
+                        args.is_some()
+                    });
+                    let Some(args) = args else { continue };
                     let implementation =
                         Implementation::Impl { id: *id, args, target: level_type.clone() };
                     if !found.contains(&implementation) {
@@ -469,10 +515,8 @@ impl<'a> Infer<'a> {
                     }
                 }
             }
-            match found.len() {
-                0 => {}
-                1 => return Ok(found.remove(0)),
-                _ => return Err(self.targets(&found)),
+            if !found.is_empty() {
+                return found;
             }
         }
         // Last, implementations for anything with certain fields.
@@ -480,66 +524,145 @@ impl<'a> Infer<'a> {
         for id in candidates {
             let def = self.env.impl_(id);
             if let (Ty::Meet(_), true) = (&def.target, def.generics.is_empty()) {
-                if self.coerce(&ty, &def.target) {
+                let fits = |infer: &mut Self| {
+                    let (own, target) = infer.implemented(id);
+                    infer.unify_all(&own.args, &trait_.args) && infer.coerce(&ty, &target)
+                };
+                if self.attempt(fits) {
                     let target = def.target.clone();
                     found.push(Implementation::Impl { id, args: Vec::new(), target });
                 }
             }
         }
-        match found.len() {
-            1 => Ok(found.remove(0)),
-            _ => Err(self.targets(&found)),
+        found
+    }
+
+    /// Use one of the `implementations`, which can decide unknown arguments of the trait.
+    pub fn decide(&mut self, found: Implementation, trait_: &TraitRef, depth: usize) -> Implementation {
+        if let Implementation::Impl { id, args, .. } = &found {
+            // Unknowns that only existed while looking have to be made again.
+            let known = self.slots.len();
+            let is_lost = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Meta(index) if *index >= known));
+            if !args.iter().any(is_lost) {
+                let own = self.implemented(*id).0.subst(args);
+                self.unify_all(&own.args, &trait_.args);
+                return found;
+            }
+        }
+        match found {
+            Implementation::Bound(args) => {
+                self.unify_all(&args, &trait_.args);
+                Implementation::Bound(args)
+            }
+            Implementation::Impl { id, target, .. } => {
+                if let Some(args) = self.matches(id, &target, &trait_.args, depth) {
+                    return Implementation::Impl { id, args, target };
+                }
+                // It is for anything with certain fields.
+                self.unify_all(&self.implemented(id).0.args, &trait_.args);
+                Implementation::Impl { id, args: Vec::new(), target }
+            }
         }
     }
 
-    fn targets(&self, found: &[Implementation]) -> Vec<String> {
-        let target = |implementation: &Implementation| match implementation {
-            Implementation::Impl { target, .. } => Some(self.env.show(target)),
-            Implementation::Bound => None,
-        };
-        found.iter().filter_map(target).collect()
+    /// See if something works, without deciding any types.
+    pub fn attempt(&mut self, test: impl FnOnce(&mut Self) -> bool) -> bool {
+        if self.slots.iter().all(|slot| matches!(slot, Slot::Solved(_))) {
+            let known = self.slots.len();
+            let result = test(self);
+            self.slots.truncate(known);
+            return result;
+        }
+        let slots = self.slots.clone();
+        let result = test(self);
+        self.slots = slots;
+        result
     }
 
-    /// Whether these traits, or the traits that they require, include `wanted`.
-    pub fn includes(&self, traits: &[TraitId], wanted: TraitId) -> bool {
-        let mut stack = traits.to_vec();
-        let mut seen = Vec::new();
-        while let Some(id) = stack.pop() {
-            if id == wanted {
-                return true;
+    /// Tells implementations of one trait apart.
+    fn describe(&self, found: &Implementation, id: TraitId) -> String {
+        match found {
+            Implementation::Bound(args) => {
+                let trait_ = self.resolve_trait(&TraitRef { id, args: args.clone() });
+                format!("`{}`", self.env.show_trait(&trait_))
             }
-            if !seen.contains(&id) {
-                seen.push(id);
-                let own = self.env.trait_(id).generics.first();
-                stack.extend(own.iter().flat_map(|param| &param.bound.traits));
+            Implementation::Impl { id, target, args } => {
+                let trait_ = &self.env.impl_(*id).trait_;
+                if trait_.args.is_empty() {
+                    return format!("`{}`", self.env.show(target));
+                }
+                format!("`{}^{}`", self.env.show_trait(&trait_.subst(args)), self.env.show(target))
             }
         }
-        false
+    }
+
+    /// The error for a type with competing implementations.
+    pub fn several_ways(&self, ty: &Ty, trait_: &TraitRef, ways: &[Implementation]) -> String {
+        let name = self.env.show_trait(&self.resolve_trait(trait_));
+        let ways: Vec<_> = ways.iter().map(|way| self.describe(way, trait_.id)).collect();
+        let for_ = if trait_.args.is_empty() { "for " } else { "" };
+        let ty = self.env.show(&self.resolve(ty));
+        format!("`{}` implements `{}` in several ways: {}{}", ty, name, for_, ways.join(" and "))
+    }
+
+    /// The arguments for `wanted` in these traits of a type, or in the traits that they require.
+    fn included(&self, ty: &Ty, traits: Vec<TraitRef>, wanted: TraitId) -> Vec<Vec<Ty>> {
+        let mut stack = traits;
+        let mut seen: Vec<TraitRef> = Vec::new();
+        let mut found = Vec::new();
+        while let Some(trait_) = stack.pop() {
+            // Each could require the next with larger arguments, without an end.
+            if seen.contains(&trait_) || seen.len() > MAX_DEPTH {
+                continue;
+            }
+            if trait_.id == wanted {
+                found.push(trait_.args.clone());
+            }
+            let own = self.env.trait_(trait_.id).generics.first();
+            stack.extend(own.iter().flat_map(|param| param.bound.subst(&trait_.with(ty)).traits));
+            seen.push(trait_);
+        }
+        found
     }
 
     /// The type arguments with which an implementation is for exactly this type.
-    fn matches(&mut self, id: ImplId, ty: &Ty, depth: usize) -> Option<Vec<Ty>> {
+    fn matches(&mut self, id: ImplId, ty: &Ty, trait_args: &[Ty], depth: usize) -> Option<Vec<Ty>> {
         let def = self.env.impl_(id);
         let mut args = vec![None; def.generics.len()];
-        if !matches(&def.target, ty, &mut args) {
+        let (own, target) = self.implemented(id);
+        if !matches(&target, ty, &mut args) {
             return None;
         }
-        let args: Vec<Ty> = args.into_iter().map(|arg| arg.unwrap_or(Ty::Error)).collect();
-        for (param, arg) in def.generics.iter().zip(&args) {
-            // An open argument is checked once it is known.
-            if self.open_kind(arg).is_some() {
-                continue;
-            }
-            for trait_ in &param.bound.traits {
-                self.implementation_at(arg, *trait_, depth + 1).ok()?;
-            }
-            if let Some(bound) = &param.bound.ty {
-                if !self.coerce(arg, &bound.subst(&args)) {
-                    return None;
+        // The arguments of the trait, or a bound, can decide the others.
+        let args: Vec<Ty> = args.into_iter().map(|arg| arg.unwrap_or_else(|| self.fresh_any())).collect();
+        if !self.unify_all(&own.subst(&args).args, trait_args) {
+            return None;
+        }
+        let mut waiting: Vec<usize> = (0..args.len()).collect();
+        while !waiting.is_empty() {
+            let before = waiting.len();
+            for index in std::mem::take(&mut waiting) {
+                let arg = &args[index];
+                // An open argument is checked once it is known.
+                if self.open_kind(arg).is_some() {
+                    waiting.push(index);
+                    continue;
+                }
+                let bound = def.generics[index].bound.subst(&args);
+                for trait_ in &bound.traits {
+                    self.implementation_at(arg, trait_, depth + 1).ok()?;
+                }
+                if let Some(bound) = &bound.ty {
+                    if !self.coerce(arg, bound) {
+                        return None;
+                    }
                 }
             }
+            if waiting.len() == before {
+                break;
+            }
         }
-        Some(args)
+        Some(args.iter().map(|ty| self.resolve(ty)).collect())
     }
 
     /// Why a type does not satisfy a bound, or `None` when it does.
@@ -551,15 +674,17 @@ impl<'a> Infer<'a> {
             }
         }
         for trait_ in &bound.traits {
-            let def = self.env.trait_(*trait_);
-            match self.implementation(ty, *trait_) {
-                Ok(Implementation::Bound) if def.inheritable => {}
-                Ok(Implementation::Bound) => {
+            let def = self.env.trait_(trait_.id);
+            let found = self.implementation(ty, trait_);
+            let name = self.env.show_trait(&self.resolve_trait(trait_));
+            match found {
+                Ok(Implementation::Bound(_)) if def.inheritable => {}
+                Ok(Implementation::Bound(_)) => {
                     if let ty @ Ty::Held(..) = self.resolve(ty) {
                         return Some(format!(
                             "`{}` does not implement `{}`, whose methods return, contain or change the type",
                             self.env.show(&ty),
-                            def.name
+                            name
                         ));
                     }
                 }
@@ -570,25 +695,52 @@ impl<'a> Infer<'a> {
                             "`{}` does not implement `{}`. `{}` does, but its methods also return, \
                              contain or change that type",
                             shown,
-                            def.name,
+                            name,
                             self.env.show(&target)
                         ));
                     }
                 }
-                Err(targets) if targets.is_empty() => {
-                    return Some(format!("`{}` does not implement `{}`", shown, def.name));
+                Err(ways) if ways.is_empty() => {
+                    let mut message = format!("`{}` does not implement `{}`", shown, name);
+                    let args = trait_.args.iter().map(|_| self.fresh_any()).collect();
+                    let any = TraitRef { id: trait_.id, args };
+                    let others = self.implementations(ty, &any, 0);
+                    if !others.is_empty() && !trait_.args.is_empty() {
+                        let others: Vec<_> = others.iter().map(|other| self.describe(other, trait_.id)).collect();
+                        message += &format!(", only {}", others.join(" and "));
+                    }
+                    return Some(message);
                 }
-                Err(targets) => {
-                    return Some(format!(
-                        "`{}` implements `{}` in several ways: for `{}`",
-                        shown,
-                        def.name,
-                        targets.join("` and `")
-                    ));
-                }
+                Err(ways) => return Some(self.several_ways(ty, trait_, &ways)),
             }
         }
         None
+    }
+
+    pub fn resolve_trait(&self, trait_: &TraitRef) -> TraitRef {
+        TraitRef { id: trait_.id, args: trait_.args.iter().map(|ty| self.resolve(ty)).collect() }
+    }
+
+    /// Explains types that look the same, such as an own `Option` and the one of the prelude.
+    pub fn namesakes(&self, a: &Ty, b: &Ty) -> Option<String> {
+        let all = |a: &[Ty], b: &[Ty]| a.iter().zip(b).find_map(|(a, b)| self.namesakes(a, b));
+        match (a, b) {
+            (Ty::Named(a, _), Ty::Named(b, _)) if a != b && self.env.type_(*a).name == self.env.type_(*b).name => {
+                let place = |id: &TypeId| match self.env.modules[id.module].path.as_str() {
+                    _ if id.module == PRELUDE => "the built-in one".to_string(),
+                    "" => "the one of the main module".to_string(),
+                    path => format!("the one of `{}`", path),
+                };
+                let name = &self.env.type_(*a).name;
+                Some(format!(". The first `{}` is {}, the second {}", name, place(a), place(b)))
+            }
+            (Ty::Named(_, a), Ty::Named(_, b)) | (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
+            (Ty::Func(a, a_result), Ty::Func(b, b_result)) => {
+                all(a, b).or_else(|| self.namesakes(a_result, b_result))
+            }
+            (Ty::Held(_, a), Ty::Held(_, b)) => self.namesakes(a, b),
+            _ => None,
+        }
     }
 
     /// The error for a value of type `from` where `to` was expected.
@@ -601,16 +753,8 @@ impl<'a> Infer<'a> {
             _ => format!("`{}`", self.env.show(ty)),
         };
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
-        if let (Ty::Named(to, _), Ty::Named(from, _)) = (&to, &from) {
-            // Such as an own `Option` and the one of the prelude.
-            if to != from && self.env.type_(*to).name == self.env.type_(*from).name {
-                let place = |id: &TypeId| match self.env.modules[id.module].path.as_str() {
-                    _ if id.module == PRELUDE => "the built-in one".to_string(),
-                    "" => "the one of the main module".to_string(),
-                    path => format!("the one of `{}`", path),
-                };
-                return message + &format!(". The first is {}, the second {}", place(to), place(from));
-            }
+        if let Some(difference) = self.namesakes(&to, &from) {
+            return message + &difference;
         }
         let (provided, needed) = (self.facts(&from), self.facts(&to));
         let missing: Vec<_> = needed
@@ -647,9 +791,18 @@ impl<'a> Infer<'a> {
             }
         }
         for (ty, trait_, span) in &claims.traits {
-            let bound = Bound { ty: None, traits: vec![*trait_] };
+            let bound = Bound { ty: None, traits: vec![trait_.clone()] };
             if !ty.has_error() {
                 problems.extend(self.unsatisfied(ty, &bound).map(|problem| (problem, span.clone())));
+            }
+        }
+        for (ty, trait_, span) in &claims.trait_args {
+            let def = self.env.trait_(trait_.id);
+            let args = trait_.with(ty);
+            for (param, arg) in def.generics.iter().zip(&args).skip(1) {
+                if let Some(problem) = self.unsatisfied(arg, &param.bound.subst(&args)) {
+                    problems.push((format!("{} (needed by `{}`)", problem, def.name), span.clone()));
+                }
             }
         }
         problems
@@ -665,10 +818,7 @@ impl<'a> Infer<'a> {
         for (id, args) in named {
             let def = self.env.type_(id);
             for (param, arg) in def.generics.iter().zip(&args) {
-                let bound = Bound {
-                    ty: param.bound.ty.as_ref().map(|ty| ty.subst(&args)),
-                    traits: param.bound.traits.clone(),
-                };
+                let bound = param.bound.subst(&args);
                 if let Some(problem) = self.unsatisfied(arg, &bound) {
                     return Some(format!("{} (needed by `{}`)", problem, def.name));
                 }

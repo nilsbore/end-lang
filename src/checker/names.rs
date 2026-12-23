@@ -120,6 +120,10 @@ impl<'a> Names<'a> {
         }
     }
 
+    pub fn trait_params(&self, id: TraitId) -> usize {
+        self.traits[id.index].generics.args.len()
+    }
+
     pub fn type_params(&self, id: TypeId) -> usize {
         self.types[id.index].generics.as_ref().map_or(0, |generics| generics.args.len())
     }

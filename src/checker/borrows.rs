@@ -441,7 +441,7 @@ impl<'a> Builder<'a> {
                 (&func.params, &func.result_permission, origins)
             }
             Callee::TraitMember { trait_, member, .. } => {
-                let member = &env.trait_(*trait_).members[*member];
+                let member = &env.trait_(trait_.id).members[*member];
                 (&member.params, &member.result_permission, None)
             }
             Callee::Value(_) => (&[], &None, None),

@@ -1,60 +1,106 @@
-def trait Show for T: type = {show: (T) -> String}
-def trait Add for T: type = {add: (T, T) -> T}
-def trait Zero for T: type = {zero: () -> T}
-def trait Loud for T: Show = {shout: (T) -> String}
-def type Option for T: type = | None | Some(T)
-def type V = {x: i32, y: i32}
-def type Named = V^{name: String}
+# Traits with arguments, and loops over types of the program
+def type Countdown = {left_: i32}
+def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
+    if self.left_ == 0: return None
+    self.left_ = self.left_ - 1
+    Some(self.left_ + 1)
 
-open Show^V
-def show(v: V) -> String = "(" + v.x.toString() + ", " + v.y.toString() + ")"
-close Show^V
+# An iterator around another one, whose values it does not name
+def type Every for I: type = {values: I, step: i32}
+open Iterate[T]^Every[I] for I: Iterate[T], T: type
+def next(self: mut Every[I]) -> Option[T] =
+    let result = self.values.mut.next()
+    for _ in range(1, self.step): self.values.mut.next()
+    result
+close Iterate[T]^Every[I]
 
-open Show^i32
-def show(n: i32) -> String = n.toString()
-close Show^i32
+def type Mapped for A: type, B: type, I: type = {values: I, f: (A) -> B}
+def Iterate[B]^Mapped[A, B, I].next(self: mut Mapped[A, B, I]) -> Option[B] for A: type, B: type, I: Iterate[A] =
+    match self.values.mut.next():
+    | Some(x) => Some((self.f)(x))
+    | None => None
 
-open Show^Option[T] for T: Show
-def show(o: Option[T]) -> String = match o:
-    | None => "none"
-    | Some(x) => "some " + x.show()
-close Show^Option[T]
+# A tree gives its values in order. The iterator keeps the trees that are still to come
+def type Tree = {n: i32, left: Option[Tree], right: Option[Tree]}
+def type Walk = {waiting: Vec[Tree]}
+def leaf(n: i32) -> Tree = {n = n, left = None, right = None}
+def Walk.go(self: mut Walk, tree: Option[Tree]) -> () =
+    match tree:
+    | None => ()
+    | Some(t) =>
+        self.waiting.mut.push(t.share)
+        self.mut.go(t.left)
+def Tree.walk(self: Tree) -> Walk =
+    let walk = Walk(waiting = [])
+    walk.mut.go(Some(self.share))
+    walk
+def Iterate[Tree]^Walk.next(self: mut Walk) -> Option[Tree] = match self.waiting.mut.pop():
+    | None => None
+    | Some(t) =>
+        self.mut.go(t.right)
+        Some(t.give)
 
-open Loud^T for T: Show
-def shout(x: T) -> String = x.show() + "!"
-close Loud^T
+def total(values: given I) -> i32 for I: Iterate[i32] =
+    let sum = 0
+    for x in values.give: sum = sum + x
+    sum
+def each(values: given I, f: (T) -> ()) -> () for I: Iterate[T], T: type =
+    for x in values.give: f(x)
+def firstOf(values: mut I) -> Option[T] for I: Iterate[T], T: type = values.mut.next()
 
-def Add^V.add(a: V, b: V) -> V = {x = a.x + b.x, y = a.y + b.y}
-def Zero^V.zero() -> V = {x = 0, y = 0}
-def V.scaled(self: V, by: i32) -> V = {x = self.x * by, y = self.y * by}
-def V.unit() -> V = {x = 1, y = 1}
+# One trait, implemented several times
+def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
+def type Vec2 = {x: f64, y: f64}
+def Multiply[f64, Vec2]^Vec2.multiply(a: Vec2, b: f64) -> Vec2 = {x = a.x * b, y = a.y * b}
+def Multiply[Vec2, f64]^Vec2.multiply(a: Vec2, b: Vec2) -> f64 = a.x * b.x + a.y * b.y
+def Multiply[Vec2, Vec2]^f64.multiply(a: f64, b: Vec2) -> Vec2 = b * a
+def square(x: T) -> R for T: Multiply[T, R], R: type = x * x
+def scaled(x: T, by: S) -> T for T: Multiply[S, T], S: type = x * by
 
-open ToString^V
-def toString(v: V) -> String = v.show()
-close ToString^V
+def trait Into for A: type, B: type = {into: (A) -> B}
+def Into[String]^Vec2.into(a: Vec2) -> String = "(" + a.x.toString() + " " + a.y.toString() + ")"
+def Into[f64]^Vec2.into(a: Vec2) -> f64 = a.x + a.y
+def text(a: T) -> String for T: Into[String] = a.into()
+def number(a: T) -> f64 for T: Into[f64]^Into[String] = a.into()
 
-def sum(a: T, b: T, c: T) -> T for T: Add^Zero = a + b + c + T.zero()
-def label(x: T) -> String for T: Show^{name: String} = x.name + ": " + x.show()
-def loud(x: T) -> String for T: Loud = x.shout() + x.show()
-def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))
-def double(x: i32) -> i32 = x * 2
-def same(x: T) -> T for T: type = x
-def type Op = {name: String, run: (i32) -> i32}
+# A trait that needs another with arguments
+def trait Sized for C: Iterate[E], E: type = {size: (C) -> E}
+def Sized[i32]^Countdown.size(c: Countdown) -> i32 = c.left_
+def both(c: given C) -> E for C: Sized[E], E: type =
+    let size = c.size()
+    match c.mut.next():
+    | Some(x) => x
+    | None => size
 
 def main() -> () =
-    let v = V(x = 1, y = 2)
-    print(v)
-    print(sum(v, v.scaled(3), V.unit()).show())
-    print(Some(Some(v)).show())
-    print(Some(7).shout())
-    print(loud(v))
-    let n: Named = {x = 5, y = 6, name = "n"}
-    print(label(n))
-    print(n.show() + n.scaled(2).show())
-    print(twice(double, 5))
-    print(twice(same, "id"))
-    let op: Op = {name = "double", run = double}
-    print(op.name + " " + op.run(21).toString())
-    let f = if v.x > 0: double
-    else: same
-    print(f(4))
+    for x in Countdown(left_ = 3): print(x)
+    let c = Countdown(left_ = 5)
+    for x in c.mut: print(x)
+    print(c.left_)
+    let d = Countdown(left_ = 2)
+    for x in d: print(x)
+    print(d.left_)
+    print(collect(Every(values = Countdown(left_ = 10), step = 3)))
+    print(total(Every(values = [1, 2, 3, 4].items(), step = 2)))
+    print(total(range(0, 5)) + total(Countdown(left_ = 3)))
+    each(Countdown(left_ = 2), fn(x) => print(x + 100))
+    print(collect(Mapped(values = range(0, 3), f = fn(x: i32) => "n" + x.toString())))
+    let tree: Tree = {n = 2, left = Some(leaf(1)), right = Some({n = 4, left = Some(leaf(3)), right = None})}
+    for t in tree.walk(): print(t.n)
+    let walk: given Walk = tree.walk()
+    print(firstOf(walk.mut).map(fn(t) => t.n))
+    for t in walk.give: print(t.n)
+
+    let v = Vec2(x = 1, y = 2)
+    print((v * 2.0).y)
+    print(v * v)
+    print((0.5 * v).x + (v * 3).x)
+    print(square(v))
+    print(scaled(v, 4.0).y)
+    print(text(v))
+    print(number(v))
+    print(both(Countdown(left_ = 7)))
+    for (i, word) in [(1, "one"), (2, "two")].items(): print(word + i.toString())
+    for x in Countdown(left_ = 100):
+        if x == 98: return
+        print(x)

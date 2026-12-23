@@ -314,7 +314,7 @@ impl<'a> Lowering<'a> {
         let permission = match callee {
             typed::Callee::Func(id, _) => &self.env.func(*id).result_permission,
             typed::Callee::TraitMember { trait_, member, .. } => {
-                &self.env.trait_(*trait_).members[*member].result_permission
+                &self.env.trait_(trait_.id).members[*member].result_permission
             }
             typed::Callee::Value(_) => return false,
         };
@@ -536,8 +536,8 @@ impl<'a> Lowering<'a> {
                 (Callee::Func(*id, type_args.clone()), passed)
             }
             typed::Callee::TraitMember { trait_, member, ty } => {
-                let params = &env.trait_(*trait_).members[*member].params;
-                let callee = Callee::Member { trait_: *trait_, member: *member, ty: ty.clone() };
+                let params = &env.trait_(trait_.id).members[*member].params;
+                let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone() };
                 (callee, params.iter().map(member_passing).collect())
             }
             typed::Callee::Value(function) => {

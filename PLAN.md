@@ -422,8 +422,17 @@ Choices made on the way, all open to change:
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
 - [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
 - [ ] Size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
-- [ ] Traits with several type parameters, which loops over types of a program need
+- [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [ ] A hash map, which is easy once there is a trait for hashing
+
+How traits with several type parameters work, all open to change:
+
+- `Iterate[i32]^Countdown` implements `Iterate` for `Countdown`. The arguments of the trait do not have to follow from
+  the type, so `Multiply[f64, Vec2]^Vec2` and `Multiply[Vec2, f64]^Vec2` can exist together.
+- Where only one implementation fits, it decides the unknown arguments. So adding a second one can make code
+  ambiguous that was not before, which is then an error. Nothing silently changes its meaning.
+- An iterator gives `Option[Item]`. An `Item` can be a `ref`, but the loop then counts as its owner: such values cannot
+  be kept in a variable outside of the loop. `collect(...)` can do that.
 
 How functions without a name work, all open to change:
 

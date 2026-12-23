@@ -735,7 +735,7 @@ impl<'a> Checker<'a> {
                 (passed, &func.result_permission)
             }
             Callee::TraitMember { trait_, member, .. } => {
-                let member = &env.trait_(*trait_).members[*member];
+                let member = &env.trait_(trait_.id).members[*member];
                 (member.params.iter().map(member_passing).collect(), &member.result_permission)
             }
             Callee::Value(function) => {

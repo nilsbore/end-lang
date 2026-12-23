@@ -212,11 +212,42 @@ impl Ty {
     }
 }
 
+/// A trait with its arguments, as in `Iterate[i32]`. The type that implements it is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitRef {
+    pub id: TraitId,
+    pub args: Vec<Ty>,
+}
+
+impl TraitRef {
+    pub fn subst(&self, args: &[Ty]) -> TraitRef {
+        TraitRef { id: self.id, args: self.args.iter().map(|ty| ty.subst(args)).collect() }
+    }
+
+    pub fn erased(&self) -> TraitRef {
+        TraitRef { id: self.id, args: self.args.iter().map(Ty::erased).collect() }
+    }
+
+    /// The arguments for all type parameters of the trait, when this type implements it.
+    pub fn with(&self, ty: &Ty) -> Vec<Ty> {
+        std::iter::once(ty).chain(&self.args).cloned().collect()
+    }
+}
+
 /// What a type parameter's argument must provide.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bound {
     pub ty: Option<Ty>,
-    pub traits: Vec<TraitId>,
+    pub traits: Vec<TraitRef>,
+}
+
+impl Bound {
+    pub fn subst(&self, args: &[Ty]) -> Bound {
+        Bound {
+            ty: self.ty.as_ref().map(|ty| ty.subst(args)),
+            traits: self.traits.iter().map(|trait_| trait_.subst(args)).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,7 +266,9 @@ pub struct Claims {
     /// Type arguments must satisfy their bounds, and intersections must not conflict.
     pub types: Vec<(Ty, Span)>,
     /// `Person^Printable` claims that `Person` implements `Printable`.
-    pub traits: Vec<(Ty, TraitId, Span)>,
+    pub traits: Vec<(Ty, TraitRef, Span)>,
+    /// The arguments of a trait must satisfy its bounds, when it is implemented for this type.
+    pub trait_args: Vec<(Ty, TraitRef, Span)>,
 }
 
 #[derive(Debug)]
@@ -261,7 +294,7 @@ pub struct TypeDef {
     pub body: TypeBody,
     /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
     /// before a value of the type can be built.
-    pub required_traits: Vec<TraitId>,
+    pub required_traits: Vec<TraitRef>,
     pub claims: Claims,
 }
 
@@ -273,7 +306,7 @@ pub struct TraitMember {
     pub result_permission: Option<Permission>,
 }
 
-/// Type parameter 0 is the type that implements the trait.
+/// Type parameter 0 is the type that implements the trait. The others are its arguments.
 #[derive(Debug)]
 pub struct TraitDef {
     pub name: String,
@@ -327,7 +360,7 @@ pub struct ConstDef {
 
 #[derive(Debug)]
 pub struct ImplDef {
-    pub trait_: TraitId,
+    pub trait_: TraitRef,
     pub generics: Vec<GenericParam>,
     pub target: Ty,
     pub methods: BTreeMap<String, FuncId>,
@@ -430,6 +463,13 @@ impl Env {
         self.modules[module].scope.get(name).or_else(shared).copied()
     }
 
+    pub fn prelude_trait(&self, name: &str) -> Option<TraitId> {
+        match self.lookup(PRELUDE, name) {
+            Some(Symbol::Trait(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     /// A type that the prelude defines.
     pub fn prelude_type(&self, name: &str) -> Option<TypeId> {
         match self.lookup(PRELUDE, name) {
@@ -453,6 +493,16 @@ impl Env {
             TypeBody::Enum(variants) => Some(variants),
             _ => None,
         }
+    }
+
+    /// A trait with its arguments. Leaves them out when none is known.
+    pub fn show_trait(&self, trait_: &TraitRef) -> String {
+        let name = &self.trait_(trait_.id).name;
+        if trait_.args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
+            return name.clone();
+        }
+        let args: Vec<_> = trait_.args.iter().map(|ty| self.show(ty)).collect();
+        format!("{}[{}]", name, args.join(", "))
     }
 
     /// A type as the programmer would write it.
