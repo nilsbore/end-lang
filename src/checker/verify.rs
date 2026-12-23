@@ -98,6 +98,16 @@ impl<'a> Verifier<'a> {
                 let (params, result) = self.signature(*id, args);
                 self.equal(&Ty::Func(params, Box::new(result)), ty);
             }
+            ExprKind::Closure(closure) => {
+                let locals = &closure.body.locals;
+                for (place, id) in &closure.captures {
+                    self.expr(place);
+                    self.gives(place, &locals[*id].ty);
+                }
+                let params = locals[..closure.params].iter().map(|local| local.ty.clone());
+                self.equal(&Ty::Func(params.collect(), Box::new(closure.result.clone())), ty);
+                Verifier::run(env, self.infer.generics, &closure.result, &closure.body);
+            }
             ExprKind::Tuple(items) => match ty {
                 Ty::Tuple(types) => self.all(items, types),
                 _ => panic!("{:?}", expr),

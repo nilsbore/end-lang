@@ -19,7 +19,7 @@ pub struct CheckedModule {
     pub consts: Vec<Body>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Body {
     /// The parameters, then the variables in the order they appear.
     pub locals: Vec<Local>,
@@ -32,7 +32,10 @@ pub struct Local {
     pub ty: Ty,
     /// As written in a `let`, as in `let x: shared T = ...`.
     pub permission: Option<Permission>,
+    /// Its value comes from outside, also if it is captured.
     pub is_param: bool,
+    /// It is a variable of the function around this one.
+    pub is_captured: bool,
     pub holding: Holding,
 }
 
@@ -64,6 +67,8 @@ pub enum ExprKind {
     Const(ConstId),
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
+    /// A function without a name.
+    Closure(Box<Closure>),
     Tuple(Vec<Expr>),
     /// Every field of the expression's type, in the order they are evaluated.
     Record(Vec<(String, Expr)>),
@@ -103,6 +108,16 @@ pub enum ExprKind {
     Builtin,
     /// An error was reported here.
     Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Closure {
+    /// Variables of the function around it that the body uses, and what they are in the body.
+    pub captures: Vec<(Expr, LocalId)>,
+    /// The first of its variables are the parameters.
+    pub params: usize,
+    pub result: Ty,
+    pub body: Body,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +164,8 @@ impl Expr {
             | ExprKind::Block(items) => {
                 items.iter().for_each(each)
             }
+            // The body has variables of its own, so it is not a part of this expression.
+            ExprKind::Closure(closure) => closure.captures.iter().for_each(|(place, _)| each(place)),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)
@@ -185,24 +202,25 @@ impl Expr {
         }
     }
 
-    /// Visit every type and expression below and including this one, children first.
-    pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
-        let mut child = |expr: &mut Expr| expr.visit(on_type, on_expr);
+    /// Like `children`, to change them.
+    pub fn children_mut(&mut self, each: &mut dyn FnMut(&mut Expr)) {
         match &mut self.kind {
             ExprKind::Literal(_)
             | ExprKind::Local(_)
             | ExprKind::Const(_)
+            | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Builtin
             | ExprKind::Error => {}
-            ExprKind::Func(_, args) => args.iter_mut().for_each(|ty| on_type(ty)),
             ExprKind::Tuple(items)
             | ExprKind::List(items)
             | ExprKind::Variant(_, items)
             | ExprKind::Block(items) => {
-                items.iter_mut().for_each(child)
+                items.iter_mut().for_each(each)
             }
-            ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| child(expr)),
+            // The body has variables of its own, so it is not a part of this expression.
+            ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|(place, _)| each(place)),
+            ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Convert(inner)
@@ -211,35 +229,48 @@ impl Expr {
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Destructure(_, inner)
-            | ExprKind::Return(Some(inner)) => child(inner),
+            | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Index(a, b)
             | ExprKind::Assign(a, b)
             | ExprKind::While(a, b)
             | ExprKind::For(_, a, b) => {
-                child(a);
-                child(b);
+                each(a);
+                each(b);
             }
             ExprKind::If(condition, then, otherwise) => {
-                child(condition);
-                child(then);
-                otherwise.iter_mut().for_each(|expr| child(expr));
+                each(condition);
+                each(then);
+                otherwise.iter_mut().for_each(|expr| each(expr));
             }
             ExprKind::Match(value, arms) => {
-                child(value);
-                arms.iter_mut().for_each(|(_, expr)| child(expr));
+                each(value);
+                arms.iter_mut().for_each(|(_, expr)| each(expr));
             }
             ExprKind::Call(callee, args) => {
                 if let Callee::Value(function) = callee {
-                    child(function);
+                    each(function);
                 }
-                args.iter_mut().for_each(|(_, expr)| child(expr));
-                match callee {
-                    Callee::Func(_, args) => args.iter_mut().for_each(|ty| on_type(ty)),
-                    Callee::TraitMember { ty, .. } => on_type(ty),
-                    Callee::Value(_) => {}
-                }
+                args.iter_mut().for_each(|(_, expr)| each(expr));
             }
+        }
+    }
+
+    /// Visit every type and expression below and including this one, children first. Also goes into
+    /// the bodies of functions without a name.
+    pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
+        self.children_mut(&mut |child| child.visit(on_type, on_expr));
+        match &mut self.kind {
+            ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
+                args.iter_mut().for_each(|ty| on_type(ty))
+            }
+            ExprKind::Call(Callee::TraitMember { ty, .. }, _) => on_type(ty),
+            ExprKind::Closure(closure) => {
+                closure.body.value.visit(on_type, on_expr);
+                closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
+                on_type(&mut closure.result);
+            }
+            _ => {}
         }
         on_type(&mut self.ty);
         on_expr(self);

@@ -65,6 +65,19 @@ void end_free_box(Box *box, void (*release)(void *contents)) {
     busy = 0;
 }
 
+// What a function captured, counting from the end of the header. `release` is NULL if there is
+// nothing to do.
+typedef struct {
+    void *code;
+    void (*release)(void *captures);
+    char captures[];
+} Closure;
+
+void end_release_closure(void *contents) {
+    Closure *closure = contents;
+    if (closure->release) closure->release(closure->captures);
+}
+
 static String *allocate(size_t length) {
     String *string = malloc(sizeof(String) + length);
     if (!string) end_panic("out of memory");
@@ -158,9 +171,6 @@ _Noreturn void end_stop(const char *position, const String *message) {
     fputc('\n', stderr);
     exit(101);
 }
-
-// When `panic` is used as a value, its position is not known.
-_Noreturn void end_panic_value(const String *message) { end_stop("panic", message); }
 
 _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length) {
     fflush(stdout);

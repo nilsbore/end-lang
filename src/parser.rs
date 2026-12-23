@@ -507,7 +507,9 @@ impl Parser {
         if matches!(self.peek(), Token::Given | Token::Shared | Token::Ref | Token::Mut) {
             return self.error("a type can only have one permission");
         }
-        let ty = Box::new(self.intersection_type()?);
+        // `given (A) -> B` is about the function, and not its parameter.
+        let ty = if self.at_function_type() { self.type_()? } else { self.intersection_type()? };
+        let ty = Box::new(ty);
         let span = self.span_from(start);
         Ok((Type::Permission(Permission { kind, origins }, ty), span))
     }
@@ -841,7 +843,7 @@ impl Parser {
         let start = self.span().start;
         let mut left = self.unary()?;
         while let Some((op, precedence)) = binary_operator(self.peek()) {
-            if precedence < min_precedence {
+            if precedence < min_precedence || self.is_after_block() {
                 break;
             }
             self.advance();
@@ -883,10 +885,18 @@ impl Parser {
         })
     }
 
+    /// A function without a name can end with a block, and what follows is on a line of its own.
+    fn is_after_block(&self) -> bool {
+        self.pos > 0 && matches!(self.tokens[self.pos - 1].0, Token::Dedent)
+    }
+
     fn postfix(&mut self) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
         let mut expr = self.atom()?;
         loop {
+            if self.is_after_block() {
+                return Ok(expr);
+            }
             let inner = Box::new(expr);
             let next = match self.peek() {
                 Token::LParen => {
@@ -980,7 +990,23 @@ impl Parser {
             Token::If | Token::Match | Token::While | Token::For => {
                 return self.error(format!("{} cannot be used inside an expression", self.peek()));
             }
-            Token::Fn => return self.error("anonymous functions are not supported yet"),
+            Token::Fn => {
+                self.advance();
+                // `fn x => ...` is short for `fn(x) => ...`.
+                let params = if self.eat(&Token::LParen) {
+                    self.list(Token::RParen, |parser| {
+                        let pattern = parser.variable()?;
+                        let ty = if parser.eat(&Token::Colon) { Some(parser.type_()?) } else { None };
+                        Ok((pattern, ty))
+                    })?
+                } else {
+                    vec![(self.variable()?, None)]
+                };
+                let result = if self.eat(&Token::Arrow) { Some(self.type_()?) } else { None };
+                self.expect(Token::FatArrow)?;
+                let body = self.block_or_expression()?;
+                Expr::Closure(Box::new(Closure { params, result, body }))
+            }
             _ => return self.unexpected("an expression"),
         };
         Ok((expr, self.span_from(start)))
@@ -1405,6 +1431,41 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn permissions_of_functions() {
+        let program = parse_program("def f(g: given (A) -> B, h: ref () -> B, i: ref A -> B) -> ref[g] (A) -> B = g").unwrap();
+        let [Def::Func(func)] = &program.defs[..] else { panic!("{:?}", program) };
+        let is_permission: Vec<_> =
+            func.args.iter().map(|arg| matches!(arg.ty.0, Type::Permission(..))).collect();
+        assert_eq!(is_permission, [true, true, false]);
+        assert!(matches!(func.rtn.0, Type::Permission(..)));
+    }
+
+    #[test]
+    fn closures() {
+        for source in [
+            "f(fn(x) => x + 1, 2)",
+            "f(fn x => x, 2)",
+            "f(fn(x, (y, _): (i32, i32)) -> i32 => x, 2)",
+            "f(fn() =>\n        g()\n        1, 2)",
+            "f(\n        fn(x) =>\n            let y = x\n            y\n        , 2)",
+            "f(\n        fn(x) =>\n            g(fn(z) =>\n                z)\n            1,\n        2,\n    )",
+            "f(fn(x) => if x: 1\n        else: 2, 2)",
+        ] {
+            let statements = body(&[source, "z"]);
+            assert_eq!(statements.len(), 2, "{}", source);
+            let Statement::Expr(call) = &statements[0] else { panic!("{}", source) };
+            let AssignExpr::Expr(call) = &**call else { panic!("{}", source) };
+            assert!(matches!(&call.0, Expr::Call(_, args) if args.len() == 2), "{}: {:?}", source, call);
+        }
+        let statements = body(&["let f = fn(x) =>", "    let y = x", "    y", "f(1)"]);
+        assert_eq!(statements.len(), 2);
+        for next in ["(1, 2)", "[1]", "-1"] {
+            assert_eq!(body(&["let f = fn(x) =>", "    x", next]).len(), 2, "{}", next);
+        }
+        assert!(error("def f() -> i32 = g(fn(x) =>\nx)").starts_with("expected an indented block"));
     }
 
     #[test]

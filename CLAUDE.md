@@ -23,6 +23,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
 1. **Lexer** (`src/lexer.rs`): Hand-written and indentation-aware
    - Emits `Newline`, `Indent` and `Dedent` tokens, except inside brackets and after an operator or comma
+   - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
 
 2. **Parser** (`src/parser.rs`): Hand-written recursive descent. `parse_program(source)` is the only entry point
@@ -82,12 +83,30 @@ def main() -> () =
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
+### Functions Without a Name
+
+```python
+def adder(n: i32) -> (i32) -> i32 = fn(x) => x + n
+
+def main() -> () =
+    print([1, 2, 3].map(adder(10)))
+    let sum = [1, 2, 3].fold(0, fn(total, x) =>
+        let double = x * 2
+        total + double)
+```
+
+- `fn x => ...` is short for `fn(x) => ...`. Types can be written, as in `fn(x: i32) -> i32 => ...`, and must be
+  if nothing says what they are
+- They can use the variables around them, and borrow the ones that are not copyable. They cannot change or move them
+- They can be returned and stored, because they keep what they use
+
 ### Library
 
 `src/checker/prelude.alg` is short and readable, and lists everything. The main parts:
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
-- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`, ...
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
+  `sortBy`, `fold`, `any`, `all`, ...
 - `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
 - `Option` and `Result`, `min` and `max`, `readLine`, `readFile`, `writeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
@@ -260,6 +279,8 @@ Rules that are easy to miss:
   `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
+- `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
+- Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
   block lasts until the end of the file
@@ -289,6 +310,8 @@ Rules that are easy to miss:
   parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
 - Strings, a `Vec`, and types that contain themselves are on the heap behind a count of their owners. Constants have a
   count of zero, which never changes
+- A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
+  last argument. The value owns what it captured, although the borrow checker treats it as borrowed
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
@@ -318,8 +341,8 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-**Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`), functions without a name,
-`for` over types of your own, traits with several type parameters, and `mut` inside other types.
+**Not supported yet**, and reported as errors: sizes as type parameters (`tensor[T, M, N]`),
+functions that change what they captured, `for` over types of your own, traits with several type parameters, and `mut` inside other types.
 
 ## Contributor Guidelines
 

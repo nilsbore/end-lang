@@ -222,7 +222,7 @@ mod tests {
     fn run(locals: usize, params: usize, blocks: Vec<(Vec<Statement>, End)>) -> Vec<String> {
         let string = LocalDef::new(Ty::Prim(Prim::String), LocalKind::Owned);
         let blocks = blocks.into_iter().map(|(statements, end)| Block { statements, end }).collect();
-        let mut function = Function { locals: vec![string; locals], params, blocks, builtin: false };
+        let mut function = Function { locals: vec![string; locals], params, blocks, ..Function::default() };
         release(&mut function);
         let show = |statement: &Statement| match statement {
             Statement::Release(place) => format!("release {}", place.local),

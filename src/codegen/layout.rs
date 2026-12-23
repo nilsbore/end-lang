@@ -23,6 +23,8 @@ pub enum Kind {
     Scalar(&'static str),
     /// A pointer to the contents on the heap, for types that contain themselves.
     Boxed,
+    /// A pointer to a function with the values that it captured.
+    Func,
     /// A pointer to the elements on the heap, which have this type.
     Vec(Ty),
     Tuple(Vec<(u64, Ty)>),
@@ -39,7 +41,7 @@ impl Layout {
     pub fn scalar(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Scalar(ty) => Some(ty),
-            Kind::Boxed | Kind::Vec(_) => Some("ptr"),
+            Kind::Boxed | Kind::Func | Kind::Vec(_) => Some("ptr"),
             _ => None,
         }
     }
@@ -141,7 +143,7 @@ impl<'a> Layouts<'a> {
                 Prim::Float(32) => scalar(4, "float"),
                 Prim::Float(_) => scalar(8, "double"),
             },
-            Ty::Func(..) => scalar(8, "ptr"),
+            Ty::Func(..) => Ok(Layout { size: 8, align: 8, kind: Kind::Func, counted: true }),
             Ty::Tuple(items) => {
                 let items = self.pack(&mut packer, items)?;
                 Ok(packer.finish(Kind::Tuple(items)))
@@ -183,6 +185,7 @@ impl<'a> Layouts<'a> {
                         let layout = self.of(&base)?;
                         let kind = match &layout.kind {
                             Kind::Scalar(ty) => Kind::Scalar(ty),
+                            Kind::Func => Kind::Func,
                             Kind::Tuple(items) => Kind::Tuple(items.clone()),
                             other => unreachable!("{:?} is not a base", other),
                         };

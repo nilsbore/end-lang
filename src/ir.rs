@@ -7,7 +7,7 @@ use crate::ast::BinaryOp;
 use crate::checker::types::*;
 use crate::diagnostics::Span;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Function {
     /// The parameters, then variables and temporaries. The last one holds the result.
     pub locals: Vec<LocalDef>,
@@ -16,6 +16,10 @@ pub struct Function {
     pub blocks: Vec<Block>,
     /// The compiler supplies the code, and there are no blocks.
     pub builtin: bool,
+    /// For a function without a name, the variables whose values come with it.
+    pub captures: Vec<LocalId>,
+    /// The functions without a name inside this one.
+    pub closures: Vec<Function>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +147,8 @@ pub enum Value {
     Record(Vec<(String, Operand)>),
     Variant(usize, Vec<Operand>),
     Func(FuncId, Vec<Ty>),
+    /// One of the `closures` of this function, and the values that it captures.
+    Closure(usize, Vec<Operand>),
     Const(ConstId),
     Call(Callee, Vec<Argument>),
     /// Where a place is. Makes the target, which is a pointer, point there. So does a call that
@@ -181,7 +187,10 @@ impl Value {
             | Value::Convert(a)
             | Value::Length(a) => (vec![a], Vec::new()),
             Value::Binary(a, _, b) => (vec![a, b], Vec::new()),
-            Value::Tuple(items) | Value::List(items) | Value::Variant(_, items) => {
+            Value::Tuple(items)
+            | Value::List(items)
+            | Value::Variant(_, items)
+            | Value::Closure(_, items) => {
                 (items.iter().collect(), Vec::new())
             }
             Value::Record(fields) => (fields.iter().map(|(_, value)| value).collect(), Vec::new()),
@@ -207,7 +216,10 @@ impl Value {
     pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
         match self {
             Value::Use(a) => vec![a],
-            Value::Tuple(items) | Value::List(items) | Value::Variant(_, items) => {
+            Value::Tuple(items)
+            | Value::List(items)
+            | Value::Variant(_, items)
+            | Value::Closure(_, items) => {
                 items.iter_mut().collect()
             }
             Value::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),

@@ -89,19 +89,28 @@ pub struct Ownership {
     pub modes: Vec<Mode>,
     /// The variables and fields that are moved where they are used.
     pub moves: HashSet<*const Expr>,
+    /// What each function without a name can do with the variables that it captures.
+    pub captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
 }
 
 /// `func` is `None` for a constant.
-pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body) -> Ownership {
+pub fn check(
+    env: &Env,
+    func: Option<&FuncDef>,
+    body: &Body,
+    captured: &[(LocalId, Mode)],
+) -> Ownership {
     let mut checker = Checker {
         env,
         locals: &body.locals,
         modes: vec![Mode::Owned; body.locals.len()],
         aliases: HashMap::new(),
         state: State::default(),
+        is_closure: func.map_or(false, |func| func.name.is_empty()),
         gives: Need::Result,
         copyable: HashMap::new(),
         moves: HashSet::new(),
+        captured: HashMap::new(),
         errors: Vec::new(),
     };
     if let Some(func) = func {
@@ -121,8 +130,12 @@ pub fn check(env: &Env, func: Option<&FuncDef>, body: &Body) -> Ownership {
             };
         }
     }
+    for (id, mode) in captured {
+        checker.modes[*id] = *mode;
+    }
     checker.result(&body.value);
-    Ownership { errors: checker.errors, modes: checker.modes, moves: checker.moves }
+    let Checker { errors, modes, moves, captured, .. } = checker;
+    Ownership { errors, modes, moves, captured }
 }
 
 /// What a function may do with a variable.
@@ -248,10 +261,13 @@ struct Checker<'a> {
     /// What the variables of a pattern are part of.
     aliases: HashMap<LocalId, Path>,
     state: State,
+    /// The function has no name, so its parameters cannot say how they are passed.
+    is_closure: bool,
     /// What a function needs from the value that it returns.
     gives: Need,
     copyable: HashMap<Ty, bool>,
     moves: HashSet<*const Expr>,
+    captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
     errors: Vec<Diagnostic>,
 }
 
@@ -319,6 +335,19 @@ impl<'a> Checker<'a> {
                     );
                     self.fail(message, &expr.span);
                 }
+                Mode::Owned
+            }
+            ExprKind::Closure(closure) => {
+                let mut captured = Vec::new();
+                for (place, id) in &closure.captures {
+                    // Copies and other owners are made with the function. The rest is borrowed.
+                    let mode = match self.expr(place, Need::Read) {
+                        Mode::Shared => Mode::Shared,
+                        _ => Mode::Borrowed,
+                    };
+                    captured.push((*id, mode));
+                }
+                self.captured.insert(&**closure, captured);
                 Mode::Owned
             }
             ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
@@ -588,7 +617,16 @@ impl<'a> Checker<'a> {
 
     fn not_owned(&mut self, path: &Path, span: &Span) {
         let name = &self.locals[path.root].name;
+        let is_given = |checker: &Self| {
+            // The parameters of a function without a name are always borrowed.
+            checker.is_param(path.root) && path.fields.is_empty() && !checker.is_closure
+        };
         let message = match self.modes[path.root] {
+            _ if self.locals[path.root].is_captured => format!(
+                "`{}` is borrowed from the function around this one, so it cannot be moved. Use `{0}.share` \
+                 for another owner",
+                self.show(path)
+            ),
             Mode::Mut if self.is_param(path.root) => format!(
                 "`{}` belongs to the caller, so it cannot be moved. Use `{0}.share` for another owner",
                 self.show(path)
@@ -596,7 +634,7 @@ impl<'a> Checker<'a> {
             _ => format!(
                 "`{}` is only borrowed here, so it cannot be moved. Use `{0}.share` for another owner{}",
                 self.show(path),
-                match self.is_param(path.root) && path.fields.is_empty() {
+                match is_given(self) {
                     true => format!(", or take `{}: given ...`", name),
                     false => String::new(),
                 }
@@ -774,6 +812,9 @@ impl<'a> Checker<'a> {
             self.fail("only a variable or its fields can be changed", &target.span);
             return;
         };
+        if self.locals[path.root].is_captured {
+            return self.captured_change(path.root, &target.span);
+        }
         if path.fields.is_empty() {
             // The variable gets a value of its own, which was checked to be owned.
             if self.modes[path.root] != Mode::Mut {
@@ -788,6 +829,12 @@ impl<'a> Checker<'a> {
             }
         }
         self.state.moved.retain(|moved| !path.contains(&moved.path));
+    }
+
+    fn captured_change(&mut self, id: LocalId, span: &Span) {
+        let name = &self.locals[id].name;
+        let message = format!("`{}` belongs to the function around this one, so it cannot be changed here", name);
+        self.fail(message, span);
     }
 
     /// Whether this function may change a variable, or a field of one.
@@ -815,11 +862,15 @@ impl<'a> Checker<'a> {
             self.fail("this is behind a `ref` or `shared`, so it cannot be changed", &place.span);
             return false;
         }
+        if self.locals[id].is_captured {
+            self.captured_change(id, &place.span);
+            return false;
+        }
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
             Mode::Shared => format!("`{}` is shared, so it cannot be changed", name),
-            Mode::Borrowed if self.is_param(id) => {
+            Mode::Borrowed if self.is_param(id) && !self.is_closure => {
                 format!("`{0}` can only be read here. To change it, declare it as `{0}: mut ...`", name)
             }
             Mode::Borrowed => format!("`{}` is only borrowed here, so it cannot be changed", name),

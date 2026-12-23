@@ -187,6 +187,10 @@ export def Option[T].or(self: given Option[T], other: T) -> T for T: type = matc
     | None => other
     | Some(value) => value
 
+export def Option[T].map(self: Option[T], f: (T) -> U) -> Option[U] for T: type, U: type = match self:
+    | None => None
+    | Some(value) => Some(f(value))
+
 def ToString^Option[T].toString(self: Option[T]) -> String for T: ToString = match self:
     | None => "None"
     | Some(value) => "Some(" + value.toString() + ")"
@@ -296,6 +300,22 @@ export def Vec[T].filter(self: Vec[T], keep: (T) -> bool) -> Vec[T] for T: type 
         if keep(item): result.mut.push(item.share)
     result
 
+# Combine all elements, as in `v.fold(0, fn(sum, x) => sum + x)`.
+export def Vec[T].fold(self: Vec[T], start: U, f: (U, T) -> U) -> U for T: type, U: type =
+    let result: given U = start.give
+    for item in self: result = f(result, item)
+    result
+
+export def Vec[T].any(self: Vec[T], test: (T) -> bool) -> bool for T: type =
+    for item in self:
+        if test(item): return true
+    false
+
+export def Vec[T].all(self: Vec[T], test: (T) -> bool) -> bool for T: type =
+    for item in self:
+        if !test(item): return false
+    true
+
 # The position of the first element that equals this one.
 export def Vec[T].find(self: Vec[T], item: ref T) -> Option[i32] for T: Equal =
     for i in range(0, self.len()):
@@ -305,24 +325,31 @@ export def Vec[T].find(self: Vec[T], item: ref T) -> Option[i32] for T: Equal =
 export def Vec[T].contains(self: Vec[T], item: ref T) -> bool for T: Equal = self.find(item).isSome()
 
 # Smallest first. Equal elements can change their order.
-export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order =
+export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order = self.mut.sortWith(fn(a, b) => a.compare(b))
+
+# By a key, as in `people.mut.sortBy(fn(p) => p.age)`.
+export def Vec[T].sortBy(self: mut Vec[T], key: (T) -> K) -> () for T: type, K: Order =
+    self.mut.sortWith(fn(a, b) => key(a).compare(key(b)))
+
+# `compare` gives a negative number if the first comes before the second, and a positive one if after.
+export def Vec[T].sortWith(self: mut Vec[T], compare: (T, T) -> i32) -> () for T: type =
     let start = self.len() / 2
     while start > 0:
         start = start - 1
-        siftDown[T](self.mut, start, self.len())
+        siftDown(self.mut, start, self.len(), compare)
     let end = self.len()
     while end > 1:
         end = end - 1
         self.mut.swap(0, end)
-        siftDown[T](self.mut, 0, end)
+        siftDown(self.mut, 0, end, compare)
 
 # Part of sorting: move an element down until it is larger than the ones below it.
-def siftDown(heap: mut Vec[T], start: i32, end: i32) -> () for T: Order =
+def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: (T, T) -> i32) -> () for T: type =
     let root = start
     while 2 * root + 1 < end:
         let child = 2 * root + 1
-        if child + 1 < end && heap[child] < heap[child + 1]: child = child + 1
-        if heap[root] >= heap[child]: return
+        if child + 1 < end && compare(heap[child], heap[child + 1]) < 0: child = child + 1
+        if compare(heap[root], heap[child]) >= 0: return
         heap.mut.swap(root, child)
         root = child
 

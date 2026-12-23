@@ -12,23 +12,45 @@ use std::collections::HashMap;
 
 /// `func` is `None` for a constant, which is like a function without parameters.
 pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body) -> Function {
+    let kind = |func: &FuncDef, param: &ParamDef| match passing(func, param) {
+        Passing::Own => LocalKind::Owned,
+        Passing::Borrow => LocalKind::Borrowed,
+        Passing::Mut => LocalKind::Pointer,
+    };
+    let params = func.iter().flat_map(|func| func.params.iter().map(|param| kind(*func, param)));
+    let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
+    lower_body(env, params.collect(), Vec::new(), gives_mut, result, body)
+}
+
+/// Whoever calls a function without a name does not know which one it is, so it owns nothing.
+fn lower_closure(env: &Env, closure: &typed::Closure) -> Function {
+    let params = vec![LocalKind::Borrowed; closure.params];
+    let captures = closure.captures.iter().map(|(_, id)| *id).collect();
+    lower_body(env, params, captures, false, &closure.result, &closure.body)
+}
+
+fn lower_body(
+    env: &Env,
+    params: Vec<LocalKind>,
+    captures: Vec<LocalId>,
+    gives_mut: bool,
+    result: &Ty,
+    body: &typed::Body,
+) -> Function {
     let mut locals: Vec<LocalDef> = body
         .locals
         .iter()
         .map(|local| LocalDef::new(local.ty.clone(), LocalKind::Owned))
         .collect();
-    if let Some(func) = func {
-        for (local, param) in locals.iter_mut().zip(&func.params) {
-            local.kind = match passing(func, param) {
-                Passing::Own => LocalKind::Owned,
-                Passing::Borrow => LocalKind::Borrowed,
-                Passing::Mut => LocalKind::Pointer,
-            };
-        }
+    for (local, kind) in locals.iter_mut().zip(&params) {
+        local.kind = *kind;
+    }
+    // The function value keeps them, and exists for as long as the call.
+    for id in &captures {
+        locals[*id].kind = LocalKind::Borrowed;
     }
     // The result comes last, which is known when all temporaries are. Until then it is this.
     const RESULT: LocalId = usize::MAX;
-    let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
     let mut lowering = Lowering {
         env,
         variables: &body.locals,
@@ -38,6 +60,7 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
         blocks: vec![Block::default()],
         current: 0,
         result: RESULT,
+        closures: Vec::new(),
     };
     let builtin = matches!(body.value.kind, ExprKind::Builtin);
     if !builtin {
@@ -45,7 +68,7 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
         lowering.store(&body.value, Place::local(RESULT));
         lowering.end(End::Return);
     }
-    let Lowering { mut locals, blocks, .. } = lowering;
+    let Lowering { mut locals, blocks, closures, .. } = lowering;
     let result_id = locals.len();
     let kind = if gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
     locals.push(LocalDef::new(result.clone(), kind));
@@ -60,8 +83,8 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
             }
         }
     }
-    let params = func.map_or(0, |func| func.params.len());
-    let mut function = Function { locals, params, blocks, builtin };
+    let params = params.len();
+    let mut function = Function { locals, params, blocks, builtin, captures, closures };
     release(&mut function);
     function
 }
@@ -101,6 +124,7 @@ struct Lowering<'a> {
     blocks: Vec<Block>,
     current: BlockId,
     result: LocalId,
+    closures: Vec<Function>,
 }
 
 /// Whether evaluating an expression can change a variable.
@@ -350,6 +374,11 @@ impl<'a> Lowering<'a> {
             ExprKind::Const(id) => self.assign(target, Value::Const(*id), span),
             ExprKind::Func(id, args) => {
                 self.assign(target, Value::Func(*id, args.clone()), span)
+            }
+            ExprKind::Closure(closure) => {
+                let captures = self.parts(closure.captures.iter().map(|(place, _)| place));
+                self.closures.push(lower_closure(self.env, closure));
+                self.assign(target, Value::Closure(self.closures.len() - 1, captures), span);
             }
             ExprKind::Tuple(items) => {
                 let items = self.parts(items.iter());

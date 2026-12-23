@@ -376,7 +376,7 @@ pub struct Env {
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
-    /// Types with a `ref` somewhere in their definition.
+    /// Types with a `ref` or function somewhere in their definition.
     pub borrowing: BTreeSet<TypeId>,
     /// Methods that do not belong to a trait.
     pub methods: BTreeMap<(Head, String), FuncId>,
@@ -400,7 +400,8 @@ impl Env {
     /// Whether values can contain something borrowed.
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
-            Ty::Held(Hold::Ref, _) => true,
+            // A function can hold what it borrowed from the place where it was made.
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,

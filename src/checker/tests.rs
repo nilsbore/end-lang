@@ -674,6 +674,82 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
 }
 
 #[test]
+fn closures() {
+    accepts(
+        "
+def type Op = (i32) -> i32
+def apply(f: (T) -> U, x: T) -> U for T: type, U: type = f(x)
+def a: Op = fn(x) => x + 1
+def b(n: i32) -> (i32) -> i32 = fn(x) => x + n
+def c() -> String = apply(fn(x) => x.toString(), 1)
+def d() -> i32 = apply(fn(x: i32) => apply(fn(y) => x + y, 2), 1)
+def e(v: Vec[(i32, String)]) -> Vec[String] = v.map(fn((n, s)) => s + n.toString())
+def f() -> i64 =
+    let g = fn(x) => x
+    g(3000000000)
+def g(x: T) -> () -> T for T: type = fn() => x.share
+def h(v: Vec[i32]) -> Vec[i32] = v.filter(fn(x) =>
+    if x < 0: return false
+    x % 2 == 0
+)
+def i() -> i32 = (fn(x) => x + 1)(2)
+def j: () -> i32 = fn() => panic(\"no\")
+def k() -> () =
+    let never = fn() => panic(\"no\")
+    never()
+",
+    );
+    rejects("def f() -> () =\n    let g = fn(x) => x", "cannot tell what the type of `x` is here");
+    rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `Vec[bool]`, found `Vec[i32]`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `(i32) -> _`, found `(String) -> _`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "expected `(i32) -> _`, found `(_, _) -> _`");
+    rejects("def f() -> i32 = (fn(a: i32, a: i32) => a)(1, 2)", "parameter `a` is repeated");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x) => y)", "`y` is not defined");
+}
+
+#[test]
+fn closures_borrow_what_they_capture() {
+    let with = |lines: &[&str]| {
+        format!("{}def g(t: given Tree, w: Tree, n: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "))
+    };
+    accepts(&with(&["let f = fn() => t.n", "print(f())", "change(t.mut)"]));
+    accepts(&with(&["let f = fn() => eat(t.share)", "print(f())"]));
+    accepts(&with(&["let m = 1", "let f = fn() => m + n", "m = 2", "print(f())"]));
+    rejects(&with(&["let f = fn() => t.n", "change(t.mut)", "print(f())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn() => t.n", "eat(t.give)", "print(f())"]), "`t` cannot be moved while it is borrowed");
+    rejects(&with(&["let f = (1, fn() => t.n)", "change(t.mut)", "let (_, g) = f", "print(g())"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: i32) => fn(b: i32) => t.n + a + b", "let g = f(1)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: Tree) => fn(b: i32) => a.n + b", "let g = f(t)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn() => eat(t.give)"]), "`t` is borrowed from the function around this one");
+    rejects(&with(&["let f = fn() => eat(t)"]), "`t` is borrowed from the function around this one");
+    rejects(&with(&["let f = fn() => change(t.mut)"]), "`t` belongs to the function around this one, so it cannot be changed here");
+    rejects(&with(&["let m = 1", "let f = fn() =>", "    m = 2"]), "`m` belongs to the function around this one");
+    rejects(&with(&["let f = fn(a: Tree) => eat(a.give)"]), "`a` is only borrowed here, so it cannot be moved");
+    rejects(&with(&["let f = fn(a: Tree) => change(a.mut)"]), "`a`");
+    rejects(&with(&["let f = fn(a: Tree) =>", "    a.n = 2"]), "`a`");
+}
+
+#[test]
+fn closures_can_leave_the_function() {
+    let with = |code: &str| format!("{}{}", TREES, code);
+    // They keep what they capture.
+    accepts(&with("def g(t: given Tree) -> () -> i32 = fn() => t.n"));
+    accepts(&with("def g() -> () -> i32 =\n    let t = leaf()\n    fn() => t.n"));
+    accepts(&with("def g(t: Tree) -> () -> i32 = fn() => t.n"));
+    // Nothing may change them all the same.
+    rejects(
+        &with("def g(t: Tree) -> () -> i32 = fn() => t.n\ndef h(t: given Tree) -> i32 =\n    let f = g(t)\n    change(t.mut)\n    f()"),
+        "`t` cannot be changed while it is borrowed",
+    );
+    rejects(
+        &with("def g(fs: mut Vec[() -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push(fn() => t.n)\n    change(t.mut)\n    print(fs[0]())"),
+        "`t` cannot be changed while it is borrowed",
+    );
+    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] () -> i32 = fn() => b.n"), "its type only names `a`");
+    rejects(&with("def g(t: given Tree) -> () -> i32 =\n    let o = (t.ref, 1)\n    fn() =>\n        let (x, _) = o\n        x.n"), "this borrows from `t`, which ends with the function");
+}
+
+#[test]
 fn panic_and_exit_never_return() {
     accepts("def f(x: i32) -> i32 =\n    if x > 0: x\n    else: panic(\"negative\")\ndef g() -> i32 = exit(1)");
     accepts(&body(&["if x:", "    eat(a.give)", "    exit(1)", "eat(a.give)"]));

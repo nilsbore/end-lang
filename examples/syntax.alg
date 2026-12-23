@@ -8,7 +8,10 @@ def answer: i32 = 42
 
 def times(a: T, b: T) -> T for T: Multiply = a.multiply(b)
 
-#def times_lambda: (T, T) -> T for T: type = fn(a, b) => a*b
+def times_lambda: (i32, i32) -> i32 = fn(a, b) => a*b
+
+# A function can give a function, which keeps what it uses
+def add_to(n: i32) -> (i32) -> i32 = fn(x) => x + n
 
 # TODO: sizes as type parameters
 #def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size
@@ -128,13 +131,18 @@ def let_examples() -> () =
     # identical to
     # let v: Vec3 of f32 = Vec3(x=1, y=2, z=3)
 
-    # TODO: let f = fn x => x + 1
-    let i = 2 # let g = fn(x: i32) => x + 1
+    # functions without a name. The type of x comes from how f is used
+    let f = fn x => x + 1
+    let g = fn(x: i32) -> i32 =>
+        let y = f(x)
+        y * 2
+    let i = g(2)
     let i = 3
     
     let t: (i32, String) = (1, "one")
     let (number, word) = t
     let l: Vec[i32] = [1, 2, 3, 4, 5]
+    let doubled = l.filter(fn(x) => x != 5).map(fn(x) => 2*x)
     # TODO: let l: Vec[i32] = [2*i for i in range(0, 9) if i != 5]
     
     let p = Person(name="joe", address="Main str 1", age=42)

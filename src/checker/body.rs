@@ -11,7 +11,7 @@ use super::patterns;
 use super::permissions;
 use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
 use super::types::*;
-use crate::ast::{self, AssignExpr, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
+use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::collections::HashMap;
 
@@ -34,14 +34,36 @@ struct Obligation {
     span: Span,
 }
 
+/// The variables of one function.
+struct Frame {
+    locals: Vec<Local>,
+    scopes: Vec<HashMap<String, LocalId>>,
+    result: Ty,
+    /// What a function without a name uses of the one around it: the variable there, the variable
+    /// here, and where.
+    captures: Vec<(LocalId, LocalId, Span)>,
+}
+
+impl Frame {
+    fn new(result: Ty) -> Self {
+        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new() }
+    }
+
+    fn find(&self, name: &str) -> Option<LocalId> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied()
+    }
+}
+
 pub struct BodyChecker<'a> {
     env: &'a Env,
     names: &'a [Names<'a>],
     module: usize,
     infer: Infer<'a>,
-    locals: Vec<Local>,
-    scopes: Vec<HashMap<String, LocalId>>,
-    result: Ty,
+    frame: Frame,
+    /// Results of functions without a name that never return. Nothing may say what they are.
+    endless: Vec<Ty>,
+    /// The functions around the one that is being checked, outermost first.
+    outer: Vec<Frame>,
     obligations: Vec<Obligation>,
     /// Integer literals, to check that they fit their type.
     integers: Vec<(Ty, u64, bool, Span)>,
@@ -65,6 +87,7 @@ pub fn check_func(
             ty: param.ty.clone(),
             permission: None,
             is_param: true,
+            is_captured: false,
             holding: Holding::Own,
         });
         let value =
@@ -74,7 +97,7 @@ pub fn check_func(
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
-        checker.locals[id].is_param = true;
+        checker.frame.locals[id].is_param = true;
     }
     let want = Want::Type(def.result.clone());
     let value = checker.assigned(&func.body, want);
@@ -86,7 +109,17 @@ pub fn check_func(
 }
 
 fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
-    let found = permissions::check(env, func, body);
+    check_ownership_with(env, func, body, &[])
+}
+
+/// `captured` says what a function without a name can do with the variables of the one around it.
+fn check_ownership_with(
+    env: &Env,
+    func: Option<&FuncDef>,
+    body: &mut typed::Body,
+    captured: &[(LocalId, permissions::Mode)],
+) -> Vec<Diagnostic> {
+    let found = permissions::check(env, func, body, captured);
     if !found.errors.is_empty() {
         return found.errors;
     }
@@ -97,7 +130,40 @@ fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) ->
             permissions::Mode::Mut => Holding::Pointer,
         };
     }
-    borrows::check(env, func, body, &found)
+    let mut errors = borrows::check(env, func, body, &found);
+    check_closures(env, &mut body.value, &found, &mut errors);
+    errors
+}
+
+/// Functions without a name are checked like others, once it is known what they capture.
+fn check_closures(
+    env: &Env,
+    expr: &mut Expr,
+    found: &permissions::Ownership,
+    errors: &mut Vec<Diagnostic>,
+) {
+    expr.children_mut(&mut |child| check_closures(env, child, found, errors));
+    let ExprKind::Closure(closure) = &mut expr.kind else { return };
+    let captured = found.captured.get(&(&**closure as *const _)).cloned().unwrap_or_default();
+    let borrowed = Permission { kind: ast::PermissionKind::Ref, origins: Vec::new() };
+    let param = |local: &Local| ParamDef {
+        name: Some(local.name.clone()),
+        ty: local.ty.clone(),
+        permission: Some(borrowed.clone()),
+    };
+    let func = FuncDef {
+        name: String::new(),
+        span: expr.span.clone(),
+        exported: false,
+        owner: Owner::Module,
+        generics: Vec::new(),
+        params: closure.body.locals[..closure.params].iter().map(param).collect(),
+        result: closure.result.clone(),
+        result_permission: None,
+        origins: None,
+        claims: Claims::default(),
+    };
+    errors.append(&mut check_ownership_with(env, Some(&func), &mut closure.body, &captured));
 }
 
 fn is_builtin(body: &AssignExpr) -> bool {
@@ -139,9 +205,9 @@ impl<'a> BodyChecker<'a> {
             names,
             module,
             infer: Infer::new(env, generics),
-            locals: Vec::new(),
-            scopes: vec![HashMap::new()],
-            result,
+            frame: Frame::new(result),
+            endless: Vec::new(),
+            outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
             unknowns: Vec::new(),
@@ -160,6 +226,11 @@ impl<'a> BodyChecker<'a> {
             }
         }
         self.infer.default_all_literals();
+        for ty in std::mem::take(&mut self.endless) {
+            if self.infer.open_kind(&ty) == Some(Kind::Any) {
+                self.infer.unify(&ty, &Ty::unit());
+            }
+        }
 
         for (ty, what, span) in std::mem::take(&mut self.unknowns) {
             if self.errors.is_empty() && self.infer.open_kind(&ty).is_some() {
@@ -203,10 +274,10 @@ impl<'a> BodyChecker<'a> {
             }
         };
         value.visit(&mut on_type, &mut on_expr);
-        for local in &mut self.locals {
+        for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
-        (typed::Body { locals: self.locals, value }, self.errors)
+        (typed::Body { locals: self.frame.locals, value }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -229,26 +300,48 @@ impl<'a> BodyChecker<'a> {
     // Variables
 
     fn declare(&mut self, name: String, ty: Ty) -> LocalId {
-        let id = self.locals.len();
-        self.locals.push(Local {
+        let id = self.frame.locals.len();
+        self.frame.locals.push(Local {
             name: name.clone(),
             ty,
             permission: None,
             is_param: false,
+            is_captured: false,
             holding: Holding::Own,
         });
-        self.scopes.last_mut().expect("there is always a scope").insert(name, id);
+        self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
     }
 
-    fn local(&self, name: &str) -> Option<LocalId> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied()
+    fn local(&mut self, name: &str, span: &Span) -> Option<LocalId> {
+        self.local_at(self.outer.len(), name, span)
+    }
+
+    /// Find a variable in a function or, by capturing it, in the ones around that.
+    fn local_at(&mut self, level: usize, name: &str, span: &Span) -> Option<LocalId> {
+        let frame = self.outer.get(level).unwrap_or(&self.frame);
+        if let Some(id) = frame.find(name) {
+            return Some(id);
+        }
+        let outer = self.local_at(level.checked_sub(1)?, name, span)?;
+        let local = Local {
+            is_param: true,
+            is_captured: true,
+            permission: None,
+            ..self.outer[level - 1].locals[outer].clone()
+        };
+        let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
+        let id = frame.locals.len();
+        frame.locals.push(local);
+        frame.scopes[0].insert(name.to_string(), id);
+        frame.captures.push((outer, id, span.clone()));
+        Some(id)
     }
 
     fn scoped<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
-        self.scopes.push(HashMap::new());
+        self.frame.scopes.push(HashMap::new());
         let result = check(self);
-        self.scopes.pop();
+        self.frame.scopes.pop();
         result
     }
 
@@ -372,6 +465,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
             ast::Expr::List(items) => self.list(items, &span, hint),
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
+            ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
             ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
@@ -540,6 +634,89 @@ impl<'a> BodyChecker<'a> {
         };
         let value = Box::new(self.fit(value, &from));
         Expr { kind: ExprKind::Convert(value), ty: target, span: span.clone() }
+    }
+
+    /// `fn(x) => x + 1`. What is not written comes from the expected type, or from the body.
+    fn closure(&mut self, closure: &ast::Closure, span: &Span, hint: Option<&Ty>) -> Expr {
+        let expected = hint.and_then(|hint| match self.infer.shallow(hint).unheld().clone() {
+            ty @ Ty::Named(..) => self.infer.underlying(&ty),
+            ty => Some(ty),
+        });
+        let (expected, expected_result) = match expected {
+            Some(Ty::Func(params, result)) if params.len() == closure.params.len() => {
+                (params.into_iter().map(Some).collect(), Some(*result))
+            }
+            _ => (vec![None; closure.params.len()], None),
+        };
+        let mut params = Vec::new();
+        for ((pattern, written), expected) in closure.params.iter().zip(expected) {
+            let ty = match (written, expected) {
+                (Some(ty), _) => self.annotation(ty),
+                (None, Some(ty)) => ty,
+                (None, None) => self.infer.fresh_any(),
+            };
+            if self.infer.open_kind(&ty) == Some(Kind::Any) {
+                let name = match pattern {
+                    ast::Pattern::Name((name, _), None) => format!("the type of `{}`", name),
+                    _ => "the type of this parameter".to_string(),
+                };
+                self.unknowns.push((ty.clone(), name, pattern.span().clone()));
+            }
+            params.push(ty);
+        }
+        let result = match &closure.result {
+            Some(ty) => self.annotation(ty),
+            None => expected_result.unwrap_or_else(|| self.infer.fresh_any()),
+        };
+
+        let around = std::mem::replace(&mut self.frame, Frame::new(result.clone()));
+        self.outer.push(around);
+        let mut taken_apart = Vec::new();
+        for ((pattern, _), ty) in closure.params.iter().zip(&params) {
+            let name = match pattern {
+                ast::Pattern::Name((name, _), None) if name != "_" => name.clone(),
+                _ => String::new(),
+            };
+            if !name.is_empty() && self.frame.find(&name).is_some() {
+                self.error(format!("parameter `{}` is repeated", name), pattern.span());
+            }
+            let id = self.declare(name.clone(), ty.clone());
+            self.frame.locals[id].is_param = true;
+            if name.is_empty() {
+                taken_apart.push((id, pattern, ty));
+            }
+        }
+        let mut items = Vec::new();
+        for (id, pattern, ty) in taken_apart {
+            let span = pattern.span();
+            let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            items.push(self.destructure(pattern, value, span));
+        }
+        let mut value = self.assigned(&closure.body, Want::Type(result.clone()));
+        if !items.is_empty() {
+            let (ty, span) = (value.ty.clone(), value.span.clone());
+            items.push(value);
+            value = Expr { kind: ExprKind::Block(items), ty, span };
+        }
+
+        if value.ty == Ty::Never {
+            self.endless.push(result.clone());
+        }
+        let around = self.outer.pop().expect("it was just added");
+        let frame = std::mem::replace(&mut self.frame, around);
+        let capture = |(outer, inner, span): (LocalId, LocalId, Span)| {
+            let ty = self.frame.locals[outer].ty.clone();
+            (Expr { kind: ExprKind::Local(outer), ty, span }, inner)
+        };
+        let ty = Ty::Func(params, Box::new(result.clone()));
+        let closure = typed::Closure {
+            captures: frame.captures.into_iter().map(capture).collect(),
+            params: closure.params.len(),
+            result,
+            body: typed::Body { locals: frame.locals, value },
+        };
+        let kind = ExprKind::Closure(Box::new(closure));
+        self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
     }
 
     fn object(
@@ -846,8 +1023,8 @@ impl<'a> BodyChecker<'a> {
     fn name(&mut self, name: &ast::QualifiedType, span: &Span, hint: Option<&Ty>) -> Expr {
         let text = &name.path[0].0;
         if name.path.len() == 1 {
-            if let Some(id) = self.local(text) {
-                let ty = self.locals[id].ty.clone();
+            if let Some(id) = self.local(text, span) {
+                let ty = self.frame.locals[id].ty.clone();
                 return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
             }
             match self.env.lookup(self.module, text) {
@@ -921,7 +1098,7 @@ impl<'a> BodyChecker<'a> {
     fn type_receiver(&mut self, (expr, span): &Spanned<ast::Expr>) -> Option<(Ty, String)> {
         let ast::Expr::QualifiedIdent(name) = expr else { return None };
         let [(text, _)] = &name.path[..] else { return None };
-        if self.local(text).is_some() {
+        if self.local(text, span).is_some() {
             return None;
         }
         let is_param = self.infer.generics.iter().any(|param| *param.name == **text);
@@ -957,7 +1134,7 @@ impl<'a> BodyChecker<'a> {
             }
             ast::Expr::QualifiedIdent(name) => {
                 let text = &name.path[0].0;
-                let is_local = name.path.len() == 1 && self.local(text).is_some();
+                let is_local = name.path.len() == 1 && self.local(text, &callee.1).is_some();
                 let symbol = self.env.lookup(self.module, text);
                 match symbol {
                     Some(Symbol::Func(id)) if !is_local && name.path.len() == 1 => {
@@ -1040,7 +1217,7 @@ impl<'a> BodyChecker<'a> {
             return Vec::new();
         }
         let mut used = vec![false; params.len()];
-        let mut checked = Vec::new();
+        let mut passed = Vec::new();
         for (position, (name, value)) in args.iter().enumerate() {
             let index = match name {
                 None => position,
@@ -1062,9 +1239,21 @@ impl<'a> BodyChecker<'a> {
                 };
                 self.error(message, &value.1);
             }
-            checked.push((index, self.check(value, &params[index].1)));
+            passed.push((position, index, value));
         }
-        checked
+        // The other arguments can tell what the parameters of a function without a name are.
+        let is_open = |value: &Spanned<ast::Expr>| match &value.0 {
+            ast::Expr::Closure(closure) => closure.params.iter().any(|(_, ty)| ty.is_none()),
+            _ => false,
+        };
+        passed.sort_by_key(|(_, _, value)| is_open(value));
+        let mut checked: Vec<_> = passed
+            .into_iter()
+            .map(|(position, index, value)| (position, index, self.check(value, &params[index].1)))
+            .collect();
+        // They are still evaluated in the order they are written.
+        checked.sort_by_key(|(position, ..)| *position);
+        checked.into_iter().map(|(_, index, value)| (index, value)).collect()
     }
 
     /// Call a known function. For a method, `receiver` is the first argument.
@@ -1442,12 +1631,12 @@ impl<'a> BodyChecker<'a> {
                     return self.destructure(&let_.pattern, value, span);
                 };
                 let id = self.declare(name.clone(), ty);
-                self.locals[id].permission = permission;
+                self.frame.locals[id].permission = permission;
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
             Statement::Assign(assign) => self.assign(assign, span),
             Statement::Return(value) => {
-                let result = self.result.clone();
+                let result = self.frame.result.clone();
                 let value = match value {
                     Some(value) => Some(Box::new(self.assigned(value, Want::Type(result)))),
                     None => {
@@ -1474,10 +1663,10 @@ impl<'a> BodyChecker<'a> {
     fn destructure(&mut self, pattern: &ast::Pattern, value: Expr, span: &Span) -> Expr {
         let value = self.matched(value);
         // The variables of the pattern may hide others, but not each other.
-        self.scopes.push(HashMap::new());
+        self.frame.scopes.push(HashMap::new());
         let pattern = self.pattern(pattern, &value.ty);
-        let names = self.scopes.pop().expect("it was just added");
-        self.scopes.last_mut().expect("there is always a scope").extend(names);
+        let names = self.frame.scopes.pop().expect("it was just added");
+        self.frame.scopes.last_mut().expect("there is always a scope").extend(names);
         if let Some(missing) = patterns::missing(self.env, std::slice::from_ref(&pattern)).first() {
             self.error(format!("this does not cover `{}`, use `match` instead", missing), span);
         }
@@ -1503,7 +1692,7 @@ impl<'a> BodyChecker<'a> {
         }
         if let ast::Expr::QualifiedIdent(name) = root {
             let text = &name.path[0].0;
-            if self.local(text).is_none() {
+            if self.local(text, &assign.target.1).is_none() {
                 let message = match self.env.lookup(self.module, text) {
                     Some(_) => format!("`{}` is not a variable, so it cannot be changed", text),
                     None => format!("`{0}` is not defined, use `let {0} = ...`", text),
@@ -1652,7 +1841,7 @@ impl<'a> BodyChecker<'a> {
             return match self.pattern(pattern, &inner) {
                 Pattern::Any => Pattern::Any,
                 Pattern::Bind(id) => {
-                    self.locals[id].ty = ty.clone();
+                    self.frame.locals[id].ty = ty.clone();
                     Pattern::Bind(id)
                 }
                 found => Pattern::Held(hold, Box::new(found)),
@@ -1672,7 +1861,7 @@ impl<'a> BodyChecker<'a> {
             // A capital letter marks a variant, so that a misspelled one is not taken for a
             // variable that matches everything.
             if members.is_none() && !name.starts_with(char::is_uppercase) {
-                if self.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
+                if self.frame.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
                     self.error(format!("`{}` is already used in this pattern", name), span);
                 }
                 return Pattern::Bind(self.declare(name.clone(), ty.clone()));

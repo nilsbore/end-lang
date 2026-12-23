@@ -2,7 +2,8 @@
 //!
 //! Layout matters in End, so line structure is part of the token stream: `Newline` ends a
 //! logical line, and `Indent`/`Dedent` surround an indented block. None of the three is
-//! produced inside brackets, or after a token that cannot end a line, such as `+`.
+//! produced inside brackets, or after a token that cannot end a line, such as `+`. The exception
+//! is a function without a name inside brackets, whose body can be a block.
 
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
@@ -249,6 +250,7 @@ pub fn lex(source: &str) -> Result<Vec<Spanned<Token>>, Vec<Diagnostic>> {
         errors: Vec::new(),
         indents: Vec::new(),
         brackets: Vec::new(),
+        layouts: Vec::new(),
     };
     lexer.run();
     if lexer.errors.is_empty() {
@@ -267,6 +269,8 @@ struct Lexer {
     indents: Vec<usize>,
     /// Brackets that have not been closed yet.
     brackets: Vec<(char, Span)>,
+    /// Blocks inside brackets: how many brackets and indentation levels there were outside.
+    layouts: Vec<(usize, usize)>,
 }
 
 impl Lexer {
@@ -322,8 +326,11 @@ impl Lexer {
     }
 
     fn end_line(&mut self, newline_at: usize) {
-        if !self.brackets.is_empty() {
-            return;
+        if !self.has_layout() {
+            if !matches!(self.tokens.last(), Some((Token::FatArrow, _))) {
+                return;
+            }
+            self.layouts.push((self.brackets.len(), self.indents.len()));
         }
         match self.tokens.last() {
             Some((token, _)) if token.continues_line() => return,
@@ -331,6 +338,29 @@ impl Lexer {
             None => {}
         }
         self.start_line();
+    }
+
+    /// Whether lines and indentation count here.
+    fn has_layout(&self) -> bool {
+        let layout = self.layouts.last().map_or(0, |(brackets, _)| *brackets);
+        self.brackets.len() == layout
+    }
+
+    /// End a block inside brackets, because of a `,` or closing bracket that is not part of it.
+    fn end_layout(&mut self) {
+        let Some((brackets, indents)) = self.layouts.last().copied() else { return };
+        if self.brackets.len() != brackets {
+            return;
+        }
+        let here = self.pos..self.pos;
+        if !matches!(self.tokens.last(), Some((Token::Newline | Token::Dedent, _))) {
+            self.push(Token::Newline, here.clone());
+        }
+        while self.indents.len() > indents {
+            self.indents.pop();
+            self.push(Token::Dedent, here.clone());
+        }
+        self.layouts.pop();
     }
 
     /// Measure the indentation of the next line that has code on it.
@@ -368,9 +398,15 @@ impl Lexer {
             self.indents.push(width);
             self.push(Token::Indent, here);
         } else {
-            while self.indents.len() > 1 && width < *self.indents.last().unwrap() {
+            let outside = self.layouts.last().map_or(1, |(_, indents)| *indents);
+            while self.indents.len() > outside && width < *self.indents.last().unwrap() {
                 self.indents.pop();
                 self.push(Token::Dedent, here.clone());
+            }
+            // Back between the brackets, where indentation has no meaning.
+            if !self.layouts.is_empty() && self.indents.len() == outside {
+                self.layouts.pop();
+                return;
             }
             if width != *self.indents.last().unwrap() {
                 self.error("this line's indentation does not match any open block", here);
@@ -522,6 +558,9 @@ impl Lexer {
     }
 
     fn symbol(&mut self, c: char) {
+        if let ',' | ')' | ']' | '}' = c {
+            self.end_layout();
+        }
         let start = self.pos;
         let (token, len) = match (c, self.peek_at(1)) {
             ('=', Some('>')) => (Token::FatArrow, 2),

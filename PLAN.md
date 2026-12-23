@@ -233,7 +233,7 @@ Initially moving a borrowed owner is an error, as in Rust. Following the move, a
 fields, are a later step.
 
 **Not in the first version:** threads, user destructors, interior mutability, permission generics,
-closures that capture borrows, stored trait objects.
+closures that change what they capture, stored trait objects.
 
 ## 6. Compiling through LLVM
 
@@ -420,9 +420,23 @@ Choices made on the way, all open to change:
 
 ### M7. Beyond Rust
 - [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
-- [ ] Closures, size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
+- [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
+- [ ] Size parameters (`tensor[T, M, N]`), destructors, threads: separate designs
 - [ ] Traits with several type parameters, which loops over types of a program need
 - [ ] A hash map, which is easy once there is a trait for hashing
+
+How functions without a name work, all open to change:
+
+- They have the same type as other functions, `(A) -> B`, so whatever takes one accepts both.
+- Capturing is like `let`: copyable values are copied, and others borrowed. What is borrowed cannot be
+  changed or moved while the function may still be called.
+- A function value has a count of owners and keeps what it captured, so it can be returned or stored, also
+  when it captured a `Vec` that belongs to the function that made it.
+- It cannot change or move what it captured. That needs a second kind of function type, for functions that
+  can only be called through a `mut`.
+- Its parameters are borrowed, like those of every function that is called through a value.
+- It cannot call itself, since its name is only known after it is made.
+- One that captures nothing needs no memory. The others are one allocation each.
 
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
 the ownership work can then be checked by running programs instead of only by reading traces.

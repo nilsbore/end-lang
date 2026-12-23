@@ -274,6 +274,15 @@ pub enum Expr {
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
     Access(Box<Spanned<Self>>, AccessOp),
+    Closure(Box<Closure>),
+}
+
+/// `fn(x, y: i32) => x + y`
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub params: Vec<(Pattern, Option<Spanned<Type>>)>,
+    pub result: Option<Spanned<Type>>,
+    pub body: AssignExpr,
 }
 
 /// How a value is taken from a place: `x.give`, `x.share`, `x.ref`, `x.mut`.
@@ -302,34 +311,34 @@ pub struct Const {
     pub exported: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Assign {
     /// A variable or a field of one. The parser accepts nothing else.
     pub target: Spanned<Expr>,
     pub value: Box<AssignExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Let {
     pub pattern: Pattern,
     pub ty: Option<Spanned<Type>>,
     pub value: Box<AssignExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ForExpr {
     pub pattern: Pattern,
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct WhileExpr {
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Pattern {
     /// `_`, a variable, or a variant with patterns for its values.
     Name(Spanned<String>, Option<Vec<Self>>),
@@ -344,19 +353,19 @@ impl Pattern {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatchBranch {
     pub pattern: Pattern,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatchExpr {
     pub expr: Box<Spanned<Expr>>,
     pub branches: Vec<MatchBranch>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct IfExpr {
     pub main_expr: Box<Spanned<Expr>>,
     pub main_body: Box<ControlExpr>,
@@ -364,7 +373,7 @@ pub struct IfExpr {
     pub else_body: Box<Option<ControlExpr>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Statement {
     Expr(Box<AssignExpr>),
     Let(Box<Let>),
@@ -372,12 +381,12 @@ pub enum Statement {
     Return(Option<Box<AssignExpr>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Block {
     pub body: Vec<Spanned<Statement>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum BlockExpr {
     For(ForExpr),
     While(WhileExpr),
@@ -386,13 +395,13 @@ pub enum BlockExpr {
     Block(Block),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ControlExpr {
     Expr(Box<Spanned<Expr>>),
     Block(Block),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum AssignExpr {
     Expr(Box<Spanned<Expr>>),
     BlockExpr(Box<BlockExpr>, Span),

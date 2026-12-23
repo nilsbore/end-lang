@@ -37,6 +37,9 @@ struct Loan {
     is_mut: bool,
     /// From what a parameter was borrowed from. Nothing in this function can change that.
     is_outside: bool,
+    /// Whoever holds the loan keeps the value alive, so only changes matter. A function without a
+    /// name does that for what it captures.
+    is_kept: bool,
     span: Span,
 }
 
@@ -127,14 +130,13 @@ impl<'a> Builder<'a> {
     }
 
     fn loan(&mut self, path: Path, is_mut: bool, is_outside: bool, span: &Span) -> Source {
-        self.loans.push(Loan { path, is_mut, is_outside, span: span.clone() });
+        self.loans.push(Loan { path, is_mut, is_outside, is_kept: false, span: span.clone() });
         Source::New(self.loans.len() - 1)
     }
 
     fn params(&mut self) {
-        let func = self.func;
-        for (id, param) in func.iter().flat_map(|func| &func.params).enumerate() {
-            if self.env.is_borrowing(&param.ty) {
+        for (id, local) in self.locals.iter().enumerate() {
+            if local.is_param && self.env.is_borrowing(&local.ty) {
                 let path = Path { root: id, fields: Vec::new() };
                 let loan = self.loan(path, false, true, &(0..0));
                 self.add(Event::Define(id, vec![loan]));
@@ -298,6 +300,12 @@ impl<'a> Builder<'a> {
                 let sources = self.release(held, span);
                 self.keep(&expr.ty, sources)
             }
+            ExprKind::Closure(closure) => {
+                let first = self.loans.len();
+                let sources = self.parts(closure.captures.iter().map(|(place, _)| place), span);
+                self.loans[first..].iter_mut().for_each(|loan| loan.is_kept = true);
+                sources
+            }
             ExprKind::Convert(inner) => {
                 self.value(inner);
                 Vec::new()
@@ -436,10 +444,15 @@ impl<'a> Builder<'a> {
                 let member = &env.trait_(*trait_).members[*member];
                 (&member.params, &member.result_permission, None)
             }
+            Callee::Value(_) => (&[], &None, None),
+        };
+        // What a function captured can be in its result.
+        let function = match callee {
             Callee::Value(function) => {
-                self.value(function);
-                (&[], &None, None)
+                let sources = self.value(function);
+                self.hold(sources)
             }
+            _ => None,
         };
         let is_mut = |index: usize| {
             let permission = params.get(index).and_then(|param| param.permission.as_ref());
@@ -452,8 +465,8 @@ impl<'a> Builder<'a> {
             let sources = self.value(arg);
             held.push((*index, self.hold(sources)));
         }
-        for (_, held) in &held {
-            self.release(*held, span);
+        for held in held.iter().map(|(_, held)| *held).chain([function]) {
+            self.release(held, span);
         }
         // The function can put anything that it gets into something that it changes.
         for (index, arg) in changed {
@@ -473,6 +486,7 @@ impl<'a> Builder<'a> {
             .iter()
             .filter(|(index, _)| origins.as_ref().map_or(true, |origins| origins.contains(index)))
             .filter_map(|(_, held)| held.map(Source::Held))
+            .chain(function.map(Source::Held))
             .collect();
         match gives_borrowed {
             Some(PermissionKind::Mut) => from,
@@ -827,7 +841,11 @@ impl<'a> Solver<'a> {
     ) -> Option<(&Loan, LocalId)> {
         for (holder, loans) in held.iter().filter(|(holder, _)| live.contains(holder)) {
             for loan in loans.iter().map(|loan| &self.loans[*loan]) {
-                let matters = loan.is_mut || access != Access::Read;
+                let matters = match access {
+                    Access::Read => loan.is_mut,
+                    Access::Change | Access::Move => true,
+                    Access::End => !loan.is_kept,
+                };
                 if matters && !loan.is_outside && loan.path.overlaps(path) {
                     return Some((loan, *holder));
                 }
@@ -841,6 +859,10 @@ impl<'a> Solver<'a> {
         let root = loan.path.root;
         // What a pointer points at is not a part of it. The loans that made it count instead.
         if self.locals.get(root).map_or(false, |local| !local.is_param && local.holding == Holding::Pointer) {
+            return true;
+        }
+        let is_own = self.locals.get(root).map_or(false, |local| local.holding == Holding::Own);
+        if loan.is_kept && !loan.is_outside && is_own && !matches!(leaving, Leaving::Variable(_)) {
             return true;
         }
         let belongs_to_caller = self.locals.get(root).map_or(false, |local| local.is_param)

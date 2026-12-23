@@ -23,6 +23,12 @@ const BOX_HEADER: u64 = 8;
 const VEC_LENGTH: u64 = 8;
 const VEC_ELEMENTS: u64 = 24;
 
+/// A function value points at an object with, after the header, the code, the function that releases
+/// what it captured, and those values as a tuple. The code gets the object as its last argument.
+const CLOSURE_CODE: u64 = BOX_HEADER;
+const CLOSURE_RELEASE: u64 = BOX_HEADER + 8;
+const CLOSURE_CAPTURES: u64 = BOX_HEADER + 16;
+
 /// What a place is needed for.
 #[derive(Copy, Clone, PartialEq)]
 enum Access {
@@ -36,6 +42,8 @@ enum Instance {
     Func(FuncId, Vec<Ty>),
     /// The function as a value. All parameters are borrowed, because the type does not tell.
     Borrowing(FuncId, Vec<Ty>),
+    /// A function without a name.
+    Closure(ClosureId, Vec<Ty>),
     Const(ConstId),
     /// Adds an owner to everything in a value. Gets a pointer to it.
     Retain(Ty),
@@ -43,6 +51,37 @@ enum Instance {
     /// For what is in a box.
     RetainContents(Ty),
     ReleaseContents(Ty),
+}
+
+/// A definition with a graph.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Definition {
+    Func(FuncId),
+    Const(ConstId),
+}
+
+/// Where a function without a name is: the definition, and its position in each function around it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClosureId {
+    definition: Definition,
+    path: Vec<usize>,
+}
+
+impl ClosureId {
+    fn module(&self) -> usize {
+        match self.definition {
+            Definition::Func(id) => id.module,
+            Definition::Const(id) => id.module,
+        }
+    }
+
+    fn graph<'a>(&self, program: &'a Program) -> &'a Function {
+        let graph = match self.definition {
+            Definition::Func(id) => &program.modules[id.module].funcs[id.index],
+            Definition::Const(id) => &program.modules[id.module].consts[id.index],
+        };
+        self.path.iter().fold(graph, |graph, index| &graph.closures[*index])
+    }
 }
 
 /// A generic function that needs itself for ever larger types cannot be compiled.
@@ -98,6 +137,10 @@ pub fn module(program: &Program, module: usize, main: Option<FuncId>) -> Generat
                     (id.module, env.func(*id).span.clone())
                 }
                 Instance::Const(id) => (id.module, env.const_(*id).span.clone()),
+                Instance::Closure(id, _) => match id.definition {
+                    Definition::Func(id) => (id.module, env.func(id).span.clone()),
+                    Definition::Const(id) => (id.module, env.const_(id).span.clone()),
+                },
                 Instance::Retain(ty)
                 | Instance::Release(ty)
                 | Instance::RetainContents(ty)
@@ -129,6 +172,8 @@ struct Signature {
     result: Ty,
     /// The result is a pointer to something that can be changed.
     gives_mut: bool,
+    /// The last parameter is the function value itself.
+    is_value: bool,
 }
 
 impl<'a> ModuleWriter<'a> {
@@ -189,6 +234,14 @@ impl<'a> ModuleWriter<'a> {
             Instance::Borrowing(id, args) => {
                 format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))
             }
+            Instance::Closure(id, args) => {
+                let definition = match id.definition {
+                    Definition::Func(id) => Instance::Func(id, args.clone()),
+                    Definition::Const(id) => Instance::Const(id),
+                };
+                let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
+                format!("fn {} in {}", path.join("."), self.symbol(&definition))
+            }
             Instance::Retain(ty) => format!("retain:{}", self.type_symbol(ty)),
             Instance::Release(ty) => format!("release:{}", self.type_symbol(ty)),
             Instance::RetainContents(ty) => format!("retain contents:{}", self.type_symbol(ty)),
@@ -200,7 +253,8 @@ impl<'a> ModuleWriter<'a> {
         let env = self.program.env;
         match instance {
             Instance::Const(id) => {
-                Signature { params: Vec::new(), result: env.const_(*id).ty.erased(), gives_mut: false }
+                let result = env.const_(*id).ty.erased();
+                Signature { params: Vec::new(), result, gives_mut: false, is_value: false }
             }
             Instance::Func(id, args) => {
                 let def = env.func(*id);
@@ -210,12 +264,25 @@ impl<'a> ModuleWriter<'a> {
                     params: params.collect(),
                     result: def.result.subst(args).erased(),
                     gives_mut: is_mut(&def.result_permission),
+                    is_value: false,
                 }
             }
             Instance::Borrowing(id, args) => {
                 let mut signature = self.signature(&Instance::Func(*id, args.clone()));
                 signature.params.iter_mut().for_each(|(_, passing)| *passing = Passing::Borrow);
+                signature.is_value = true;
                 signature
+            }
+            Instance::Closure(id, args) => {
+                let graph = id.graph(self.program);
+                let ty = |local: &LocalDef| local.ty.subst(args).erased();
+                let params = graph.locals[..graph.params].iter();
+                Signature {
+                    params: params.map(|local| (ty(local), Passing::Borrow)).collect(),
+                    result: ty(&graph.locals[graph.result()]),
+                    gives_mut: false,
+                    is_value: true,
+                }
             }
             _ => unreachable!("only of functions and constants"),
         }
@@ -243,6 +310,9 @@ impl<'a> ModuleWriter<'a> {
                 params.push(layout.scalar().unwrap_or("ptr"));
             }
         }
+        if signature.is_value {
+            params.push("ptr");
+        }
         Ok((result, params))
     }
 
@@ -253,6 +323,7 @@ impl<'a> ModuleWriter<'a> {
         let (types, home): (&[Ty], usize) = match &instance {
             Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
             Instance::Const(id) => (&[], id.module),
+            Instance::Closure(id, args) => (args, id.module()),
             Instance::Retain(ty)
             | Instance::Release(ty)
             | Instance::RetainContents(ty)
@@ -263,12 +334,14 @@ impl<'a> ModuleWriter<'a> {
                 Instance::Func(id, _) | Instance::Borrowing(id, _) => {
                     format!("this needs versions of `{}` for infinitely many types", env.func(*id).name)
                 }
+                Instance::Closure(..) => "this needs versions of a function for infinitely many types".to_string(),
                 _ => "this type contains infinitely many other types".to_string(),
             };
             return Err(what);
         }
-        let is_generic = !types.is_empty();
-        if is_generic || home == self.module {
+        // Every module has its own copy of these, and the linker keeps one.
+        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..));
+        if is_copied || home == self.module {
             self.request(instance);
         } else {
             let signature = self.signature(&instance);
@@ -343,6 +416,22 @@ impl<'a> ModuleWriter<'a> {
         name
     }
 
+    /// The value for a function that captures nothing.
+    fn constant_closure(&mut self, code: &str) -> String {
+        let key = [b"f", code.as_bytes()].concat();
+        if let Some(name) = self.strings.get(&key) {
+            return name.clone();
+        }
+        let name = format!("@function.{}", self.strings.len());
+        let _ = writeln!(
+            self.text,
+            "{} = private unnamed_addr constant {{ i64, ptr, ptr }} {{ i64 0, ptr {}, ptr null }}, align 8",
+            name, code
+        );
+        self.strings.insert(key, name.clone());
+        name
+    }
+
     fn message(&mut self, text: &str) -> String {
         let bytes = [text.as_bytes(), b"\0"].concat();
         let key = [b"m", &bytes[..]].concat();
@@ -371,6 +460,7 @@ impl<'a> ModuleWriter<'a> {
                 let graph = &program.modules[id.module].funcs[id.index];
                 let signature = self.signature(instance);
                 let mut writer = FunctionWriter::new(self, id.module, graph, args);
+                writer.definition = Some(ClosureId { definition: Definition::Func(*id), path: Vec::new() });
                 if graph.builtin {
                     writer.builtin(&program.env.func(*id).name, &signature)?;
                 } else {
@@ -384,10 +474,20 @@ impl<'a> ModuleWriter<'a> {
                 let graph = &program.modules[id.module].consts[id.index];
                 let signature = self.signature(instance);
                 let mut writer = FunctionWriter::new(self, id.module, graph, &[]);
+                writer.definition = Some(ClosureId { definition: Definition::Const(*id), path: Vec::new() });
                 writer.function(&signature)?;
                 let code = writer.finish();
                 self.define("internal ", &format!("{}.value", symbol), &symbol, &signature, code)?;
                 return self.constant(&symbol, &signature.result);
+            }
+            Instance::Closure(id, args) => {
+                let signature = self.signature(instance);
+                let mut writer = FunctionWriter::new(self, id.module(), id.graph(program), args);
+                writer.definition = Some(id.clone());
+                writer.function(&signature)?;
+                let code = writer.finish();
+                let linkage = if args.is_empty() { "internal " } else { "linkonce_odr " };
+                return self.define(linkage, &symbol, &symbol, &signature, code);
             }
             Instance::Retain(ty) => return self.counting_function(&symbol, ty, Count::Retain, false),
             Instance::Release(ty) => return self.counting_function(&symbol, ty, Count::Release, false),
@@ -421,7 +521,7 @@ impl<'a> ModuleWriter<'a> {
             span: 0..0,
         };
         let block = Block { statements: vec![call], end: End::Return };
-        let graph = Function { locals, params, blocks: vec![block], builtin: false };
+        let graph = Function { locals, params, blocks: vec![block], ..Function::default() };
         let mut writer = FunctionWriter::new(self, id.module, &graph, &[]);
         writer.function(&signature)?;
         let code = writer.finish();
@@ -485,7 +585,7 @@ impl<'a> ModuleWriter<'a> {
         if let (Kind::Vec(element), true) = (&layout.kind, contents) {
             return self.counting_elements(symbol, element, count);
         }
-        let empty = Function { locals: Vec::new(), params: 0, blocks: Vec::new(), builtin: true };
+        let empty = Function { builtin: true, ..Function::default() };
         let module = self.module;
         let mut writer = FunctionWriter::new(self, module, &empty, &[]);
         match layout.scalar() {
@@ -598,6 +698,8 @@ struct FunctionWriter<'m, 'a> {
     /// The module of the source code, for positions.
     home: usize,
     graph: &'m Function,
+    /// Where the graph is from, if it is in the program.
+    definition: Option<ClosureId>,
     args: &'m [Ty],
     /// Space for variables, which must be made before anything else.
     entry: String,
@@ -635,6 +737,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             module,
             home,
             graph,
+            definition: None,
             args,
             entry: String::new(),
             body: String::new(),
@@ -686,10 +789,19 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         };
         let in_memory = result.scalar().is_none() && result.size > 0 && !signature.gives_mut;
         let result_pointer = in_memory.then(&mut next_param);
+        let captured = self.captured(graph)?;
         for (index, local) in graph.locals.iter().enumerate() {
             let ty = local.ty.subst(self.args).erased();
             let layout = self.layout(&ty)?;
             let is_param = index < graph.params;
+            if let Some(position) = graph.captures.iter().position(|id| *id == index) {
+                let Kind::Tuple(slots) = &captured.kind else { unreachable!("{:?}", captured) };
+                // They stay where they are. The object is the last parameter.
+                let object = format!("%p{}", self.module.llvm_signature(signature)?.1.len() - 1);
+                let address = self.offset(&object, CLOSURE_CAPTURES + slots[position].0);
+                self.locals.push((address, ty));
+                continue;
+            }
             let address = if local.kind == LocalKind::Pointer && is_param {
                 next_param()
             } else if local.kind == LocalKind::Pointer {
@@ -750,6 +862,16 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// How a function without a name stores what it captured.
+    fn captured(&mut self, graph: &Function) -> Result<Rc<Layout>, String> {
+        self.layout(&self.captured_type(graph))
+    }
+
+    fn captured_type(&self, graph: &Function) -> Ty {
+        let types = graph.captures.iter().map(|id| graph.locals[*id].ty.subst(self.args).erased());
+        Ty::Tuple(types.collect())
     }
 
     // Places and operands
@@ -926,7 +1048,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.free, label %{1}.next", last, label));
         let _ = writeln!(self.body, "{}.free:", label);
-        if let Kind::Boxed | Kind::Vec(_) = layout.kind {
+        if let Kind::Func = layout.kind {
+            self.module.runtime("void @end_free_box(ptr, ptr)");
+            self.module.runtime("void @end_release_closure(ptr)");
+            self.line(format!("call void @end_free_box(ptr {}, ptr @end_release_closure)", object));
+        } else if let Kind::Boxed | Kind::Vec(_) = layout.kind {
             let release = self.reference(Instance::ReleaseContents(ty.clone()))?;
             self.module.runtime("void @end_free_box(ptr, ptr)");
             self.line(format!("call void @end_free_box(ptr {}, ptr {})", object, release));
@@ -1220,14 +1346,39 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             Value::Func(id, args) => {
                 let args = args.iter().map(|ty| ty.subst(self.args).erased()).collect();
-                let env = self.module.program.env;
-                let owns = |param: &ParamDef| passing(env.func(*id), param) == Passing::Own;
-                let instance = match env.func(*id).params.iter().any(owns) {
-                    true => Instance::Borrowing(*id, args),
-                    false => Instance::Func(*id, args),
+                let code = self.reference(Instance::Borrowing(*id, args))?;
+                let object = self.module.constant_closure(&code);
+                self.store(&object, &address, &layout);
+            }
+            Value::Closure(index, values) => {
+                let mut id = self.definition.clone().expect("only definitions have functions inside");
+                id.path.push(*index);
+                let graph = &self.graph.closures[*index];
+                let code = self.reference(Instance::Closure(id, self.args.to_vec()))?;
+                if values.is_empty() {
+                    let object = self.module.constant_closure(&code);
+                    self.store(&object, &address, &layout);
+                    return Ok(());
+                }
+                let ty = self.captured_type(graph);
+                let captured = self.layout(&ty)?;
+                let release = match captured.counted {
+                    true => self.reference(Instance::Release(ty))?,
+                    false => "null".to_string(),
                 };
-                let name = self.reference(instance)?;
-                self.store(&name, &address, &layout);
+                self.module.runtime("noalias ptr @end_box(i64)");
+                let size = CLOSURE_CAPTURES - BOX_HEADER + captured.size;
+                let object = self.value(format!("call ptr @end_box(i64 {})", size));
+                for (offset, function) in [(CLOSURE_CODE, code), (CLOSURE_RELEASE, release)] {
+                    let slot = self.offset(&object, offset);
+                    self.line(format!("store ptr {}, ptr {}, align 8", function, slot));
+                }
+                let Kind::Tuple(slots) = &captured.kind else { unreachable!("{:?}", captured) };
+                for (value, (offset, ty)) in values.iter().zip(slots) {
+                    let slot = self.offset(&object, CLOSURE_CAPTURES + offset);
+                    self.store_operand(value, &slot, ty)?;
+                }
+                self.store(&object, &address, &layout);
             }
             Value::Const(id) => {
                 let graph = &self.module.program.modules[id.module].consts[id.index];
@@ -1276,11 +1427,17 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     fn callee(&mut self, callee: &Callee) -> Result<(String, Signature), String> {
         let instance = match callee {
             Callee::Value(operand) => {
-                let Ty::Func(params, result) = self.operand_type(operand)? else {
-                    unreachable!("{:?} is not a function", operand)
+                let ty = self.operand_type(operand)?;
+                // Its type can have a name.
+                let plain = match &ty {
+                    Ty::Func(..) => Some(ty.clone()),
+                    _ => Infer::new(self.module.program.env, &[]).facts(&ty).base,
+                };
+                let Some(Ty::Func(params, result)) = plain.map(|ty| ty.erased()) else {
+                    unreachable!("{:?} is not a function", ty)
                 };
                 let params = params.into_iter().map(|ty| (ty, Passing::Borrow)).collect();
-                let signature = Signature { params, result: *result, gives_mut: false };
+                let signature = Signature { params, result: *result, gives_mut: false, is_value: true };
                 return Ok((self.scalar(operand)?, signature));
             }
             Callee::Func(id, args) => {
@@ -1371,6 +1528,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     format!("{} {}", ty, value)
                 }
             });
+        }
+        let mut name = name.to_string();
+        if signature.is_value {
+            passed.push(format!("ptr {}", name));
+            let code = self.offset(&name, CLOSURE_CODE);
+            name = self.value(format!("load ptr, ptr {}, align 8", code));
         }
         let passed = passed.join(", ");
         let mut pointer = String::new();
