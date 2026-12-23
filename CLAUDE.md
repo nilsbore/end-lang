@@ -130,7 +130,9 @@ def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
 - A variable in a pattern has the types that the arms above leave over
 - It has to be written. `if b: 1 else: "a"` is an error, unless an `i32 | String` is expected
 - A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
-- It implements no traits, so it cannot be printed. It cannot be the bound of a type parameter, or contain one, as in `T | i32`
+- It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
+  so there is no `==`
+- It cannot be the bound of a type parameter, or contain one, as in `T | i32`
 
 ### Private Fields
 
@@ -446,9 +448,11 @@ Rules that are easy to miss:
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
   other `Infer` sees all fields, since layouts and copies need them. `private` is only a special word in front of a name
 - `A | B` is a `Ty::Union`, sorted by the `head` of its types, so that equal ones look the same. `Resolver::expand` replaces
-  the names of such types. In the typed tree, `A` becomes an `A | B` with `ExprKind::Variant`, as for enums
+  the names of such types. In the typed tree, `A` becomes an `A | B` with `ExprKind::OneOf`. Everything names
+  its types and never their positions, which can be others once type parameters are known
 - While `Infer::in_place` is set, nothing converts to an `A | B` or from it. Bounds need that, since generic code reads the
   fields of an argument where its type has them
+- How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same

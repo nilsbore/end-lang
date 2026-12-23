@@ -923,6 +923,11 @@ export def type NotText = {path: String, message: String}
 # Everything else, such as a full disk.
 export def type IoError = {path: String, message: String}
 
+def ToString^NotFound.toString(self: NotFound) -> String = self.message
+def ToString^NoPermission.toString(self: NoPermission) -> String = self.message
+def ToString^NotText.toString(self: NotText) -> String = self.message
+def ToString^IoError.toString(self: IoError) -> String = self.message
+
 # All of them. Most functions only have some of these.
 export def type FileError = NotFound | NoPermission | NotText | IoError
 

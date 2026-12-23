@@ -298,7 +298,7 @@ impl<'a> BodyChecker<'a> {
         let mut on_type = |ty: &mut Ty| *ty = infer.resolve(ty);
         let mut on_expr = |expr: &mut Expr| {
             // Conversions are added before types are known. Drop those that do nothing.
-            if let ExprKind::Coerce(inner) = &mut expr.kind {
+            if let ExprKind::Coerce(inner) | ExprKind::OneOf(inner) = &mut expr.kind {
                 if inner.ty == expr.ty {
                     let inner = std::mem::replace(&mut **inner, error_expr(&expr.span));
                     *expr = inner;
@@ -436,7 +436,7 @@ impl<'a> BodyChecker<'a> {
             if !matches!(from.unheld(), Ty::Union(_) | Ty::Meta(_) | Ty::Error) {
                 if let Some(index) = self.infer.which(&from, &types) {
                     let value = self.fit(value, &types[index]);
-                    return Expr { kind: ExprKind::Variant(index, vec![value]), ty: expected.clone(), span };
+                    return Expr { kind: ExprKind::OneOf(Box::new(value)), ty: expected.clone(), span };
                 }
             }
         }
@@ -1970,7 +1970,7 @@ impl<'a> BodyChecker<'a> {
                 args.iter().for_each(|ty| infer.default_literals(ty));
             }
             let method = match infer.decide(way.clone(), trait_, 0) {
-                Implementation::Bound(_) => {
+                Implementation::Bound(_) | Implementation::Each => {
                     let member = env.trait_(trait_.id).members.iter().find(|member| member.name == name);
                     member.map(|member| (&member.params, &member.result, trait_.with(ty)))
                 }
@@ -2101,7 +2101,8 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            Method::Trait(trait_, Implementation::Bound(trait_args)) => {
+            Method::Trait(trait_, way @ (Implementation::Bound(_) | Implementation::Each)) => {
+                let trait_args = if let Implementation::Bound(args) = way { args } else { Vec::new() };
                 let ty = self.infer.resolve(ty).unheld().clone();
                 let members = &env.trait_(trait_.id).members;
                 let Some(index) = members.iter().position(|member| member.name == name.0) else {
@@ -2676,13 +2677,14 @@ impl<'a> BodyChecker<'a> {
         if left.is_empty() || left.len() == types.len() {
             return;
         }
-        let ty = part(types, &left);
+        let ty = Ty::union(left.iter().map(|index| types[*index].clone()));
+        let only = ty.clone();
         let local = &mut self.frame.locals[id];
         local.ty = match &local.ty {
             Ty::Held(hold, _) => Ty::held(*hold, ty),
             _ => ty,
         };
-        replace_bind(pattern, id, &mut |bind| Pattern::Part(left.clone(), Box::new(bind)));
+        replace_bind(pattern, id, &mut |bind| Pattern::Part(only.clone(), Box::new(bind)));
     }
 
     /// `NotFound(e)` for an `A | B`, or only `NotFound` if the value does not matter.

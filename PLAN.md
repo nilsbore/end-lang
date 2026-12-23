@@ -533,7 +533,8 @@ How `A | B` works, all open to change:
   `NotFound` would not be a `LoadError`, and two modules could not combine their errors without knowing of each other.
 - Each type can only be in it once, whatever its arguments are. `Vec[i32] | Vec[u8]` could not be told apart in a pattern.
 - If a value has several names, the nearest one counts. An `Employee` in a `Person | String` is a `Person`.
-- It could implement a trait that all of its types implement, at least for methods such as `toString`. It does not yet.
+- It implements a trait if all of its types do. Containing types do not get that, but an `A | B` does not contain an `A`, it is
+  one. Methods with two values of the type, such as `equals`, are left out: the values could have different types.
 - In step 4, `E | Timeout` has to become only `Timeout` if `E` is that. Tags that do not depend on the position help with it.
 
 How the errors of the library work, all open to change:

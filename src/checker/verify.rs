@@ -142,9 +142,12 @@ impl<'a> Verifier<'a> {
                     let types: Vec<_> = variant.values.iter().map(|ty| ty.subst(args)).collect();
                     self.all(values, &types);
                 }
-                Ty::Union(types) => self.all(values, &types[*index..=*index]),
                 _ => panic!("{:?}", expr),
             },
+            ExprKind::OneOf(inner) => {
+                self.expr(inner);
+                assert!(matches!(ty, Ty::Union(types) if types.contains(&inner.ty)), "{:?}", expr);
+            }
             ExprKind::Name(inner) => {
                 self.expr(inner);
                 assert!(matches!(ty, Ty::Named(..)));
@@ -352,9 +355,9 @@ impl<'a> Verifier<'a> {
                     self.pattern(value, ty);
                 }
             }
-            Pattern::Part(indices, inner) => {
-                let Ty::Union(types) = ty else { panic!("{:?} for {:?}", pattern, ty) };
-                self.pattern(inner, &part(types, indices));
+            Pattern::Part(part, inner) => {
+                assert!(part.members().iter().all(|part| ty.members().contains(part)), "{:?} for {:?}", pattern, ty);
+                self.pattern(inner, part);
             }
             Pattern::Variant { of: Cases::Union(cases), index, values } => {
                 self.equal(&Ty::Union(cases.clone()), ty);

@@ -2,6 +2,7 @@
 
 use crate::ast::{Permission, Place};
 use crate::diagnostics::Span;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -70,6 +71,18 @@ pub struct Param {
     pub name: Arc<str>,
 }
 
+impl PartialOrd for Param {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Param {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.index.cmp(&other.index)
+    }
+}
+
 impl PartialEq for Param {
     fn eq(&self, other: &Self) -> bool {
         self.index == other.index
@@ -84,7 +97,7 @@ impl Hash for Param {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Ty {
     Prim(Prim),
     Tuple(Vec<Ty>),
@@ -95,8 +108,8 @@ pub enum Ty {
     Size(u64),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
-    /// `A | B`, one of these types. Each has another `head`, and they are in the order of those. So the
-    /// order in which they were written does not matter.
+    /// `A | B`, one of these types. Only made by `Ty::union`, so that the order in which they were
+    /// written does not matter.
     Union(Vec<Ty>),
     /// `ref T` or `shared T` inside another type, which can be copied freely. Or `mut (A) -> B`.
     Held(Hold, Box<Ty>),
@@ -108,7 +121,7 @@ pub enum Ty {
     Error,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Hold {
     /// Borrowed from a variable, which cannot be changed as long as this is used.
     Ref,
@@ -123,7 +136,7 @@ pub enum Hold {
 }
 
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Meet {
     pub named: BTreeMap<TypeId, Vec<Ty>>,
     pub fields: BTreeMap<String, Ty>,
@@ -166,11 +179,28 @@ impl Ty {
         }
     }
 
-    /// What tells the types of an `A | B` apart. Only these can be in one.
+    /// One of these types, or the only one that is left. They can be an `A | B` themselves.
+    pub fn union(types: impl IntoIterator<Item = Ty>) -> Ty {
+        let types = types.into_iter().flat_map(|ty| ty.members().to_vec());
+        let types: BTreeSet<Ty> = types.collect();
+        let mut types: Vec<Ty> = types.into_iter().collect();
+        if types.len() == 1 { types.remove(0) } else { Ty::Union(types) }
+    }
+
+    /// The types that a value can have: those of an `A | B`, or only this one.
+    pub fn members(&self) -> &[Ty] {
+        match self {
+            Ty::Union(types) => types,
+            ty => std::slice::from_ref(ty),
+        }
+    }
+
+    /// How patterns name the types of an `A | B`.
     pub fn head(&self) -> Option<Head> {
         match self {
             Ty::Named(id, _) => Some(Head::Named(*id)),
             Ty::Prim(prim) => Some(Head::Prim(*prim)),
+            Ty::Held(_, ty) => ty.head(),
             _ => None,
         }
     }
@@ -199,8 +229,7 @@ impl Ty {
         }
         match self {
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|ty| ty.map(replace)).collect()),
-            // Only the arguments of these can change, and not their order.
-            Ty::Union(items) => Ty::Union(items.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Union(items) => Ty::union(items.iter().map(|ty| ty.map(replace))),
             Ty::Func(params, result) => Ty::Func(
                 params.iter().map(|ty| ty.map(replace)).collect(),
                 Box::new(result.map(replace)),
@@ -258,14 +287,6 @@ impl Ty {
 
     pub fn has_error(&self) -> bool {
         self.any(&mut |ty| matches!(ty, Ty::Error))
-    }
-}
-
-/// An `A | B | C` of which only these are left.
-pub fn part(types: &[Ty], indices: &[usize]) -> Ty {
-    match indices {
-        [index] => types[*index].clone(),
-        _ => Ty::Union(indices.iter().map(|index| types[*index].clone()).collect()),
     }
 }
 
@@ -618,7 +639,31 @@ impl Env {
     pub fn head_name(&self, ty: &Ty) -> String {
         match ty {
             Ty::Named(id, _) => self.type_(*id).name.clone(),
+            Ty::Held(_, ty) => self.head_name(ty),
             ty => self.show(ty),
+        }
+    }
+
+    /// The full name of a type, which is the same in all modules.
+    pub fn symbol(&self, ty: &Ty) -> String {
+        let list = |items: &[Ty]| items.iter().map(|ty| self.symbol(ty)).collect::<Vec<_>>().join(",");
+        let named = |id: &TypeId, args: &[Ty]| {
+            let name = format!("{}.{}", self.modules[id.module].path, self.type_(*id).name);
+            if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
+        };
+        match ty {
+            Ty::Tuple(items) => format!("({})", list(items)),
+            Ty::Union(items) => format!("<{}>", list(items)),
+            Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
+            Ty::Named(id, args) => named(id, args),
+            Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
+            Ty::Meet(meet) => {
+                let names = meet.named.iter().map(|(id, args)| named(id, args));
+                let fields = meet.fields.iter().map(|(name, ty)| format!("{}:{}", name, self.symbol(ty)));
+                let names = names.collect::<Vec<_>>().join("^");
+                format!("{}{{{}}}", names, fields.collect::<Vec<_>>().join(","))
+            }
+            _ => self.show(ty),
         }
     }
 

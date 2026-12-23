@@ -851,7 +851,16 @@ def ab() -> Result[i32, AB] = Ok(1)
     accepts("def f(x: AB | C) -> AB = match x:\n    | C(c) => {message = c.c, a = 1}\n    | rest => rest");
     accepts("def f(x: AB) -> B = match x:\n    | A(a) => {message = \"\", b = a.a}\n    | rest => rest");
     accepts("def f(r: Result[i32, AB]) -> Result[i32, B] = match r:\n    | Ok(n) => Ok(n)\n    | Err(A) => Ok(0)\n    | Err(b) => Err(b)");
-    rejects("def f(x: E | i32) -> i32 = match x:\n    | E(Y) => 0\n    | rest => rest", "expected `i32`, found `E | i32`");
+    rejects("def f(x: E | i32) -> i32 = match x:\n    | E(Y) => 0\n    | rest => rest", "expected `i32`, found `i32 | E`");
+
+    // A trait that all of them implement, if its methods only read one value of the type.
+    let traits = "def trait Show for T: type = {show: (T) -> String}\ndef trait Same for T: type = {same: (T, T) -> bool}
+def Show^A.show(x: A) -> String = \"\"\ndef Show^B.show(x: B) -> String = \"\"
+def Same^A.same(x: A, y: A) -> bool = true\ndef Same^B.same(x: B, y: B) -> bool = true
+def g(x: T) -> String for T: Show = x.show()\ndef s(x: T) -> bool for T: Same = true\n";
+    accepts(&format!("{}def f(x: AB) -> String = x.show() + g(x.give)", traits));
+    rejects(&format!("{}def f(x: AB | C) -> String = g(x.give)", traits), "`A | B | C` does not implement `Show`");
+    rejects(&format!("{}def f(x: AB) -> bool = s(x.give)", traits), "`A | B` does not implement `Same`");
 
     // What can be in one.
     rejects("def f(x: {a: i32} | i32) -> () = ()", "only types with a name can be in an `A | B`");

@@ -4,6 +4,7 @@
 //! one type provides every fact of another. Inside a type argument, a tuple or a function type
 //! there is no conversion, so types must be the same there, which is what `unify` checks.
 
+use super::permissions::{member_passing, Passing};
 use super::types::*;
 use std::collections::BTreeMap;
 
@@ -59,6 +60,8 @@ pub struct Facts {
 /// How a type satisfies a trait.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Implementation {
+    /// All types of an `A | B` do, and its methods only have to find out which one it is.
+    Each,
     /// Through the bound of a type parameter, which has these arguments for the trait.
     Bound(Vec<Ty>),
     Impl {
@@ -615,6 +618,15 @@ impl<'a> Infer<'a> {
                 return found;
             }
         }
+        if let (Ty::Union(types), true) = (&ty, trait_.args.is_empty() && self.can_choose(trait_.id)) {
+            let first = &self.env.trait_(trait_.id).generics[0];
+            let required = first.bound.subst(std::slice::from_ref(&ty)).traits;
+            if types.iter().all(|ty| self.implementation_at(ty, trait_, depth + 1).is_ok())
+                && required.iter().all(|trait_| self.implementation_at(&ty, trait_, depth + 1).is_ok())
+            {
+                return vec![Implementation::Each];
+            }
+        }
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // The type itself, then what it is based on, nearest first.
         let facts = self.facts(&ty);
@@ -671,6 +683,19 @@ impl<'a> Infer<'a> {
         found
     }
 
+    /// Whether all methods of a trait get exactly one value of the type, and only read it. Then the type
+    /// of that value says which function to call.
+    fn can_choose(&self, id: TraitId) -> bool {
+        let mentions = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.index == 0));
+        self.env.trait_(id).members.iter().all(|member| {
+            let Some((first, others)) = member.params.split_first() else { return false };
+            matches!(&first.ty, Ty::Param(param) if param.index == 0)
+                && member_passing(first) == Passing::Borrow
+                && !others.iter().any(|param| mentions(&param.ty))
+                && !mentions(&member.result)
+        })
+    }
+
     /// Use one of the `implementations`, which can decide unknown arguments of the trait.
     pub fn decide(&mut self, found: Implementation, trait_: &TraitRef, depth: usize) -> Implementation {
         if let Implementation::Impl { id, args, .. } = &found {
@@ -684,6 +709,7 @@ impl<'a> Infer<'a> {
             }
         }
         match found {
+            Implementation::Each => found,
             Implementation::Bound(args) => {
                 self.unify_all(&args, &trait_.args);
                 Implementation::Bound(args)
@@ -722,6 +748,7 @@ impl<'a> Infer<'a> {
     /// Tells implementations of one trait apart.
     fn describe(&self, found: &Implementation, id: TraitId) -> String {
         match found {
+            Implementation::Each => format!("`{}`", self.env.trait_(id).name),
             Implementation::Bound(args) => {
                 let trait_ = self.resolve_trait(&TraitRef { id, args: args.clone() });
                 format!("`{}`", self.env.show_trait(&trait_))
@@ -823,6 +850,7 @@ impl<'a> Infer<'a> {
             let found = self.implementation(ty, trait_);
             let name = self.env.show_trait(&self.resolve_trait(trait_));
             match found {
+                Ok(Implementation::Each) => {}
                 Ok(Implementation::Bound(_)) if def.inheritable => {}
                 Ok(Implementation::Bound(_)) => {
                     if let ty @ Ty::Held(..) = self.resolve(ty) {

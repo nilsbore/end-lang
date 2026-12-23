@@ -4,11 +4,11 @@
 //! LLVM moves what it can into registers. Code only deals with sizes and offsets, not with LLVM's
 //! own aggregate types.
 
-use super::layout::{Kind, Layout, Layouts};
+use super::layout::{Kind, Layout, Layouts, UNION_TAG};
 use super::{Ending, Generated, Program};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
-use crate::checker::permissions::{is_mut, passing, value_passing, Passing};
+use crate::checker::permissions::{is_mut, member_passing, passing, value_passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::*;
@@ -48,6 +48,8 @@ enum Instance {
     /// A function without a name.
     Closure(ClosureId, Vec<Ty>),
     Const(ConstId),
+    /// A method of a trait for an `A | B`, which calls the one of the type that the value has.
+    Choose(TraitId, usize, Ty),
     /// Adds an owner to everything in a value. Gets a pointer to it.
     Retain(Ty),
     Release(Ty),
@@ -89,6 +91,17 @@ impl ClosureId {
 
 /// A generic function that needs itself for ever larger types cannot be compiled.
 const MAX_TYPE_SIZE: usize = 500;
+
+/// The variables of a function that passes its parameters on to another one.
+fn passed_on(signature: &Signature) -> Vec<LocalDef> {
+    let param = |(ty, passing): &(Ty, Passing)| {
+        let kind = if *passing == Passing::Mut { LocalKind::Pointer } else { LocalKind::Borrowed };
+        LocalDef::new(ty.clone(), kind)
+    };
+    let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
+    let result = LocalDef::new(signature.result.clone(), kind);
+    signature.params.iter().map(param).chain([result]).collect()
+}
 
 struct ModuleWriter<'a> {
     program: &'a Program<'a>,
@@ -151,6 +164,7 @@ pub fn module(program: &Program, module: usize, main: Option<(FuncId, Ending)>) 
                     Definition::Func(id) => (id.module, env.func(id).span.clone()),
                     Definition::Const(id) => (id.module, env.const_(id).span.clone()),
                 },
+                Instance::Choose(id, ..) => (id.module, 0..0),
                 Instance::Retain(ty)
                 | Instance::Release(ty)
                 | Instance::RetainContents(ty)
@@ -193,28 +207,7 @@ impl<'a> ModuleWriter<'a> {
     // Symbols
 
     fn type_symbol(&self, ty: &Ty) -> String {
-        let env = self.program.env;
-        let list = |items: &[Ty]| {
-            items.iter().map(|ty| self.type_symbol(ty)).collect::<Vec<_>>().join(",")
-        };
-        let named = |id: &TypeId, args: &[Ty]| {
-            let name = format!("{}.{}", env.modules[id.module].path, env.type_(*id).name);
-            if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
-        };
-        match ty {
-            Ty::Tuple(items) => format!("({})", list(items)),
-            Ty::Union(items) => format!("<{}>", list(items)),
-            Ty::Func(params, result) => format!("({})->{}", list(params), self.type_symbol(result)),
-            Ty::Named(id, args) => named(id, args),
-            Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.type_symbol(ty)),
-            Ty::Meet(meet) => {
-                let names = meet.named.iter().map(|(id, args)| named(id, args));
-                let fields = meet.fields.iter().map(|(name, ty)| format!("{}:{}", name, self.type_symbol(ty)));
-                let names = names.collect::<Vec<_>>().join("^");
-                format!("{}{{{}}}", names, fields.collect::<Vec<_>>().join(","))
-            }
-            _ => env.show(ty),
-        }
+        self.program.env.symbol(ty)
     }
 
     /// Always contains a `:`, so it never collides with names from C.
@@ -255,6 +248,11 @@ impl<'a> ModuleWriter<'a> {
                 let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
                 format!("fn {} in {}", path.join("."), self.symbol(&definition))
             }
+            Instance::Choose(id, member, ty) => {
+                let trait_ = env.trait_(*id);
+                let path = &env.modules[id.module].path;
+                format!("choose:{}.{}.{} for {}", path, trait_.name, trait_.members[*member].name, self.type_symbol(ty))
+            }
             Instance::Retain(ty) => format!("retain:{}", self.type_symbol(ty)),
             Instance::Release(ty) => format!("release:{}", self.type_symbol(ty)),
             Instance::RetainContents(ty) => format!("retain contents:{}", self.type_symbol(ty)),
@@ -277,6 +275,18 @@ impl<'a> ModuleWriter<'a> {
                     params: params.collect(),
                     result: def.result.subst(args).erased(),
                     gives_mut: is_mut(&def.result_permission),
+                    is_value: false,
+                }
+            }
+            Instance::Choose(id, member, ty) => {
+                let member = &env.trait_(*id).members[*member];
+                let args = std::slice::from_ref(ty);
+                let params = member.params.iter();
+                let params = params.map(|param| (param.ty.subst(args).erased(), member_passing(param)));
+                Signature {
+                    params: params.collect(),
+                    result: member.result.subst(args).erased(),
+                    gives_mut: is_mut(&member.result_permission),
                     is_value: false,
                 }
             }
@@ -346,7 +356,8 @@ impl<'a> ModuleWriter<'a> {
             Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
             Instance::Const(id) => (&[], id.module),
             Instance::Closure(id, args) => (args, id.module()),
-            Instance::Retain(ty)
+            Instance::Choose(_, _, ty)
+            | Instance::Retain(ty)
             | Instance::Release(ty)
             | Instance::RetainContents(ty)
             | Instance::ReleaseContents(ty) => (std::slice::from_ref(ty), self.module),
@@ -529,22 +540,14 @@ impl<'a> ModuleWriter<'a> {
             Instance::ReleaseContents(ty) => {
                 return self.counting_function(&symbol, ty, Count::Release, true)
             }
+            Instance::Choose(id, member, ty) => return self.choose(&symbol, *id, *member, ty),
             Instance::Borrowing(id, args) => (*id, args),
         };
         // Call the real function with values of its own.
         let owning = self.signature(&Instance::Func(id, args.clone()));
         let signature = self.signature(instance);
-        let mut locals: Vec<_> = signature
-            .params
-            .iter()
-            .map(|(ty, passing)| {
-                let kind = if *passing == Passing::Mut { LocalKind::Pointer } else { LocalKind::Borrowed };
-                LocalDef::new(ty.clone(), kind)
-            })
-            .collect();
-        let params = locals.len();
-        let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
-        locals.push(LocalDef::new(signature.result.clone(), kind));
+        let locals = passed_on(&signature);
+        let params = signature.params.len();
         let pass = |(local, (_, passing)): (usize, &(Ty, Passing))| match passing {
             Passing::Own => Argument::Value(Operand::Place(Place::local(local), Mode::Copy)),
             Passing::Borrow => Argument::Value(Operand::Place(Place::local(local), Mode::Borrow)),
@@ -562,6 +565,38 @@ impl<'a> ModuleWriter<'a> {
         writer.function(&signature)?;
         let code = writer.finish();
         self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
+    }
+
+    fn choose(&mut self, symbol: &str, id: TraitId, member: usize, ty: &Ty) -> Result<(), String> {
+        let signature = self.signature(&Instance::Choose(id, member, ty.clone()));
+        let params = signature.params.len();
+        let mut blocks = Vec::new();
+        let types = ty.members();
+        for (index, ty) in types.iter().enumerate() {
+            let first = Place::local(0).then(Step::As(ty.clone()));
+            let mut args = vec![Argument::Value(Operand::Place(first, Mode::Borrow))];
+            for (local, (_, passing)) in signature.params.iter().enumerate().skip(1) {
+                args.push(match passing {
+                    Passing::Mut => Argument::Mut(Place::local(local)),
+                    Passing::Own => Argument::Value(Operand::Place(Place::local(local), Mode::Move)),
+                    Passing::Borrow => Argument::Value(Operand::Place(Place::local(local), Mode::Borrow)),
+                });
+            }
+            let callee = Callee::Member { trait_: TraitRef { id, args: Vec::new() }, member, ty: ty.clone() };
+            let value = Value::Call(callee, args);
+            let call = Statement::Assign { target: Place::local(params), value, span: 0..0 };
+            let next = blocks.len() + 1;
+            if index + 1 < types.len() {
+                let end = End::IsType(Place::local(0), ty.clone(), next, next + 1);
+                blocks.push(Block { statements: Vec::new(), end });
+            }
+            blocks.push(Block { statements: vec![call], end: End::Return });
+        }
+        let graph = Function { locals: passed_on(&signature), params, blocks, ..Function::default() };
+        let mut writer = FunctionWriter::new(self, self.module, &graph, &[]);
+        writer.function(&signature)?;
+        let code = writer.finish();
+        self.define("linkonce_odr ", symbol, symbol, &signature, code)
     }
 
     /// Retains or releases all elements of a `Vec`. Gets a pointer to what follows the count.
@@ -898,14 +933,35 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     let condition = self.scalar(condition)?;
                     self.line(format!("br i1 {}, label %b{}, label %b{}", condition, yes, no));
                 }
+                End::IsType(place, part, yes, no) => {
+                    let (address, ty) = self.place(place, Access::Read)?;
+                    let part = part.subst(self.args).erased();
+                    if ty == part {
+                        self.line(format!("br label %b{}", yes));
+                        continue;
+                    }
+                    let layout = self.layout(&ty)?;
+                    let Kind::Enum { tag, numbers, .. } = &layout.kind else {
+                        unreachable!("{:?} in {:?}", part, ty)
+                    };
+                    let value = self.value(format!("load {}, ptr {}, align {}", tag, address, layout.align));
+                    let mut found = "false".to_string();
+                    for (ty, number) in ty.members().iter().zip(numbers) {
+                        if part.members().contains(ty) {
+                            let same = self.value(format!("icmp eq {} {}, {}", tag, value, number));
+                            found = self.value(format!("or i1 {}, {}", found, same));
+                        }
+                    }
+                    self.line(format!("br i1 {}, label %b{}, label %b{}", found, yes, no));
+                }
                 End::IsVariant(place, index, yes, no) => {
                     let (address, ty) = self.place(place, Access::Read)?;
                     let (address, layout) = self.inside(&address, &ty)?;
-                    let Kind::Enum { tag, numbers, .. } = &layout.kind else {
+                    let Kind::Enum { tag, .. } = &layout.kind else {
                         unreachable!("{:?} is not an enum", ty)
                     };
                     let value = self.value(format!("load {}, ptr {}, align {}", tag, address, layout.align));
-                    let same = self.value(format!("icmp eq {} {}, {}", tag, value, numbers[*index]));
+                    let same = self.value(format!("icmp eq {} {}, {}", tag, value, index));
                     self.line(format!("br i1 {}, label %b{}, label %b{}", same, yes, no));
                 }
                 End::Return if signature.gives_mut => {
@@ -960,6 +1016,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             if access == Access::Change {
                 self.own_box(&address, &ty)?;
             }
+            if let Step::As(part) = step {
+                let part = part.subst(self.args).erased();
+                // An `A | B | C` that is a `B | C` can be read as one where it is.
+                if ty != part && !matches!(part, Ty::Union(_)) {
+                    address = self.offset(&address, UNION_TAG);
+                }
+                ty = part;
+                continue;
+            }
             if let Step::Element(index, span) = step {
                 (address, ty) = self.element(&address, &ty, index, access, span)?;
                 continue;
@@ -968,10 +1033,6 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
                 (Step::Item(index), Kind::Tuple(items)) => items[*index].clone(),
-                (Step::Part(indices), Kind::Enum { variants, .. }) => {
-                    let types = indices.iter().map(|index| variants[*index][0].1.clone());
-                    (0, Ty::Union(types.collect()))
-                }
                 (Step::Value(variant, index), Kind::Enum { variants, .. }) => {
                     variants[*variant][*index].clone()
                 }
@@ -1489,6 +1550,17 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         }
         match value {
             Value::Use(operand) => self.store_operand(operand, &address, &ty)?,
+            Value::OneOf(member, operand) => {
+                let member = member.subst(self.args).erased();
+                // A type parameter can be an `A | B` itself, or all that there is.
+                let Some(index) = ty.members().iter().position(|ty| *ty == member).filter(|_| ty != member) else {
+                    return self.store_operand(operand, &address, &ty);
+                };
+                let Kind::Enum { tag, numbers, .. } = &layout.kind else { unreachable!("{:?}", layout) };
+                self.line(format!("store {} {}, ptr {}, align {}", tag, numbers[index], address, layout.align));
+                let address = self.offset(&address, UNION_TAG);
+                self.store_operand(operand, &address, &member)?;
+            }
             Value::Tuple(_) | Value::Record(_) | Value::Variant(..) => {
                 self.build(value, &address, &layout)?;
             }
@@ -1679,6 +1751,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                         let name = &env.trait_(trait_.id).members[*member].name;
                         Instance::Func(env.impl_(id).methods[name], args)
                     }
+                    Ok(Implementation::Each) => Instance::Choose(trait_.id, *member, ty),
                     other => unreachable!("{:?} for {:?}", other, ty),
                 }
             }

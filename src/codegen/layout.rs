@@ -55,7 +55,7 @@ impl Layout {
 }
 
 /// The size of the tag of an `A | B`, which is also the largest alignment of a value.
-const UNION_TAG: u64 = 8;
+pub const UNION_TAG: u64 = 8;
 
 /// In bytes.
 const LARGEST_ARRAY: u64 = 1 << 20;
@@ -259,10 +259,7 @@ impl<'a> Layouts<'a> {
 
     /// Tells a type in an `A | B` apart, in the same way in all modules (FNV-1a).
     fn number(&self, ty: &Ty) -> i64 {
-        let name = match ty {
-            Ty::Named(id, _) => format!("{}:{}", self.env.modules[id.module].path, self.env.type_(*id).name),
-            ty => self.env.show(ty),
-        };
+        let name = self.env.symbol(ty);
         let step = |hash: u64, byte: u8| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3);
         name.bytes().fold(0xcbf2_9ce4_8422_2325, step) as i64
     }

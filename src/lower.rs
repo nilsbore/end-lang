@@ -467,6 +467,10 @@ impl<'a> Lowering<'a> {
                 let values = self.parts(values.iter());
                 self.assign(target, Value::Variant(*index, values), span);
             }
+            ExprKind::OneOf(inner) => {
+                let value = self.operand(inner, Mode::Copy, &[]);
+                self.assign(target, Value::OneOf(inner.ty.clone(), value), span);
+            }
             ExprKind::Name(inner) | ExprKind::Coerce(inner) => {
                 let value = self.operand(inner, Mode::Copy, &[]);
                 self.assign(target, Value::Use(value), span);
@@ -653,6 +657,13 @@ impl<'a> Lowering<'a> {
                 self.test(pattern, &value.clone().then(Step::Item(position)), otherwise);
             }
         }
+        if let Pattern::Variant { of: Cases::Union(types), index, values } = pattern {
+            let matched = self.new_block();
+            let ty = &types[*index];
+            self.end_then(End::IsType(value.clone(), ty.clone(), matched, otherwise), matched);
+            self.test(&values[0], &value.clone().then(Step::As(ty.clone())), otherwise);
+            return;
+        }
         if let Pattern::Variant { index, values, .. } = pattern {
             let matched = self.new_block();
             self.end_then(End::IsVariant(value.clone(), *index, matched, otherwise), matched);
@@ -678,12 +689,8 @@ impl<'a> Lowering<'a> {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
-            Pattern::Part(indices, inner) => {
-                let step = match indices[..] {
-                    [index] => Step::Value(index, 0),
-                    _ => Step::Part(indices.clone()),
-                };
-                self.bind(inner, &value.clone().then(step), span, exact);
+            Pattern::Part(ty, inner) => {
+                self.bind(inner, &value.clone().then(Step::As(ty.clone())), span, exact);
             }
             // What it came from may get another `ref` while this is used.
             Pattern::Held(_, inner) => self.bind(inner, value, span, false),
@@ -691,6 +698,9 @@ impl<'a> Lowering<'a> {
                 for (position, pattern) in values.iter().enumerate() {
                     self.bind(pattern, &value.clone().then(Step::Item(position)), span, exact);
                 }
+            }
+            Pattern::Variant { of: Cases::Union(types), index, values } => {
+                self.bind(&values[0], &value.clone().then(Step::As(types[*index].clone())), span, exact);
             }
             Pattern::Variant { index, values, .. } => {
                 for (position, pattern) in values.iter().enumerate() {

@@ -187,7 +187,7 @@ fn uses(statement: &Statement, tracked: &Tracked) -> BTreeMap<LocalId, usize> {
 
 fn end_uses(end: &End, tracked: &Tracked) -> Live {
     let place = match end {
-        End::Branch(Operand::Place(place, _), ..) | End::IsVariant(place, ..) => place,
+        End::Branch(Operand::Place(place, _), ..) | End::IsVariant(place, ..) | End::IsType(place, ..) => place,
         _ => return Live::new(),
     };
     tracked.owners[place.local].iter().copied().collect()

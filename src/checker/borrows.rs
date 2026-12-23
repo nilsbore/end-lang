@@ -351,7 +351,11 @@ impl<'a> Builder<'a> {
                 self.value(inner);
                 Vec::new()
             }
-            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
+            ExprKind::OneOf(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+            | ExprKind::Variant(..) => {
+                let items = expr.parts();
                 self.parts(items.iter(), span)
             }
             ExprKind::Record(fields) => self.parts(fields.iter().map(|(_, value)| value), span),

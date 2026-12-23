@@ -76,8 +76,8 @@ pub enum Step {
     Item(usize),
     /// A value of a variant, once its tag was checked: the variant, and the position in it.
     Value(usize, usize),
-    /// The same place, whose `A | B | C` can only be one of these types here.
-    Part(Vec<usize>),
+    /// An `A | B | C` as the type that it has, or as an `A | B` if it is known to be one of those.
+    As(Ty),
 }
 
 impl Place {
@@ -148,6 +148,8 @@ pub enum Value {
     Length(Operand),
     Record(Vec<(String, Operand)>),
     Variant(usize, Vec<Operand>),
+    /// A value of this type as an `A | B`.
+    OneOf(Ty, Operand),
     Func(FuncId, Vec<Ty>),
     /// One of the `closures` of this function, and the values that it captures.
     /// Those that it changes stay where they are.
@@ -179,6 +181,8 @@ pub enum End {
     Branch(Operand, BlockId, BlockId),
     /// Whether an enum value is this variant.
     IsVariant(Place, usize, BlockId, BlockId),
+    /// Whether an `A | B` is of this type, which can be one itself.
+    IsType(Place, Ty, BlockId, BlockId),
     Return,
     /// Control never gets here.
     #[default]
@@ -198,6 +202,7 @@ impl Value {
         }
         match self {
             Value::Use(a)
+            | Value::OneOf(_, a)
             | Value::Negate(a)
             | Value::Not(a)
             | Value::Convert(a)
@@ -230,7 +235,7 @@ impl Value {
     /// The operands that can be moved into the value.
     pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
         match self {
-            Value::Use(a) => vec![a],
+            Value::Use(a) | Value::OneOf(_, a) => vec![a],
             Value::Tuple(items)
             | Value::List(items)
             | Value::Variant(_, items) => {
@@ -253,7 +258,7 @@ impl End {
     pub fn targets(&self) -> Vec<BlockId> {
         match self {
             End::Goto(block) => vec![*block],
-            End::Branch(_, a, b) | End::IsVariant(_, _, a, b) => vec![*a, *b],
+            End::Branch(_, a, b) | End::IsVariant(_, _, a, b) | End::IsType(_, _, a, b) => vec![*a, *b],
             End::Return | End::Unreachable => Vec::new(),
         }
     }
@@ -261,7 +266,7 @@ impl End {
     pub fn targets_mut(&mut self) -> Vec<&mut BlockId> {
         match self {
             End::Goto(block) => vec![block],
-            End::Branch(_, a, b) | End::IsVariant(_, _, a, b) => vec![a, b],
+            End::Branch(_, a, b) | End::IsVariant(_, _, a, b) | End::IsType(_, _, a, b) => vec![a, b],
             End::Return | End::Unreachable => Vec::new(),
         }
     }

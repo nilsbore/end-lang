@@ -76,8 +76,10 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     /// Every field of the expression's type, in the order they are evaluated.
     Record(Vec<(String, Expr)>),
-    /// Position of the variant in the enum, or of the type in an `A | B`.
+    /// Position of the variant in the enum.
     Variant(usize, Vec<Expr>),
+    /// An `A` as an `A | B`. The type of the value is exactly one of those.
+    OneOf(Box<Expr>),
     /// Gives the value a name. The representation stays the same.
     Name(Box<Expr>),
     Field(Box<Expr>, String),
@@ -151,9 +153,9 @@ pub enum Pattern {
     Held(Hold, Box<Pattern>),
     /// For an `A | B`, the only value is the one of that type.
     Variant { of: Cases, index: usize, values: Vec<Pattern> },
-    /// The value of an `A | B | C` can only have these of its types here, since the arms above have the
-    /// others. If there is only one, the pattern is for a value of that type.
-    Part(Vec<usize>, Box<Pattern>),
+    /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
+    /// have the others.
+    Part(Ty, Box<Pattern>),
 }
 
 impl Expr {
@@ -162,6 +164,15 @@ impl Expr {
         match &self.kind {
             ExprKind::Field(object, _) | ExprKind::Index(object, _) => Some(object),
             _ => None,
+        }
+    }
+
+    /// The values that a new one is made from.
+    pub fn parts(&self) -> &[Expr] {
+        match &self.kind {
+            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => items,
+            ExprKind::OneOf(inner) => std::slice::from_ref(inner),
+            _ => &[],
         }
     }
 
@@ -186,6 +197,7 @@ impl Expr {
             ExprKind::Closure(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
+            | ExprKind::OneOf(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Convert(inner)
             | ExprKind::Access(_, inner)
@@ -241,6 +253,7 @@ impl Expr {
             ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
+            | ExprKind::OneOf(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Convert(inner)
             | ExprKind::Access(_, inner)
@@ -293,9 +306,31 @@ impl Expr {
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
                 on_type(&mut closure.result);
             }
+            ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.types(on_type)),
+            ExprKind::Destructure(pattern, _) => pattern.types(on_type),
             _ => {}
         }
         on_type(&mut self.ty);
         on_expr(self);
+    }
+}
+
+impl Pattern {
+    fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+        match self {
+            Pattern::Any | Pattern::Bind(_) => {}
+            Pattern::Held(_, inner) => inner.types(on_type),
+            Pattern::Part(ty, inner) => {
+                on_type(ty);
+                inner.types(on_type);
+            }
+            Pattern::Tuple(values) => values.iter_mut().for_each(|value| value.types(on_type)),
+            Pattern::Variant { of, values, .. } => {
+                if let Cases::Union(types) = of {
+                    types.iter_mut().for_each(|ty| on_type(ty));
+                }
+                values.iter_mut().for_each(|value| value.types(on_type));
+            }
+        }
     }
 }

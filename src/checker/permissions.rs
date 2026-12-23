@@ -391,6 +391,10 @@ impl<'a> Checker<'a> {
                 self.captured.insert(&**closure, captured);
                 Mode::Owned
             }
+            ExprKind::OneOf(inner) => {
+                self.own(inner);
+                Mode::Owned
+            }
             ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => {
                 items.iter().for_each(|item| self.own(item));
                 Mode::Owned

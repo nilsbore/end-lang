@@ -163,12 +163,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        found.sort_by_key(Ty::head);
-        match found.len() {
-            _ if failed => Ty::Error,
-            1 => found.remove(0),
-            _ => Ty::Union(found),
-        }
+        if failed { Ty::Error } else { Ty::union(found) }
     }
 
     /// If this is a name for an `A | B`, that is what it means everywhere.
