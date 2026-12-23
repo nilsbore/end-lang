@@ -400,6 +400,8 @@ The `examples/` directory contains various language examples:
 - `errors.alg` - Different types of errors, also of the library, `?` and `A | B`
 - `log_lines.alg` - Reads and writes files line by line
 - `pipeline.alg` - Counts words of files on several threads, with channels
+- `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
+  results that do not depend on timing
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
@@ -527,7 +529,7 @@ Rules that are easy to miss:
   if they are given away anywhere, and inside generic functions, which do not know the type
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
-  can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::Part` does
+  can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - Constants are computed when first used

@@ -517,6 +517,18 @@ How it works, all open to change:
 - A `File` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
   the program, and never reaches another file.
 
+#### Found while writing `examples/sales`
+
+What got in the way of an ordinary program of 470 lines. Nothing here is decided:
+
+- [ ] `Ok(rows)` at the end of a function needs `Ok(rows.give)`, although `rows` alone moves by itself. This came up most often
+- [ ] No patterns for numbers and texts, as in `| 1 =>`
+- [ ] `if` and `match` cannot be arguments or parts of other expressions
+- [ ] A line that starts with an operator does not continue the one before
+- [ ] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
+- [ ] No list of the files in a directory, and no way to make a directory
+- [ ] No way to measure time
+
 #### Errors
 
 **Decided (2026-12-23):** functions return a `Result`, as in Rust. Structural types combine the errors of several functions, in

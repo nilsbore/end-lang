@@ -449,6 +449,59 @@ def check(file: Result[File, FileError]) -> () = match file:
 }
 
 #[test]
+fn the_sales_pipeline_does_not_depend_on_threads() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let program = directory.path().join("sales");
+    let built = compiler()
+        .args(["build", "-o"])
+        .args([&program, &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sales")])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let made = Command::new(&program).arg("make").arg(&data).args(["4", "5000"]).output().unwrap();
+    assert!(made.status.success(), "{:?}", made);
+    // One shop did not send its file. The others still count.
+    fs::remove_file(data.join("shop2.csv")).unwrap();
+    // One row of each kind, with a result that is easy to check.
+    let rows = "order,date,product,customer,quantity,price\n\
+                a,2024-02-29,P1001,\"Smith,  \"\"Al\"\"\",2,\"EUR 1,234.5\"\n\
+                a,2024-02-29,P1001,x,2,1\n\
+                b,29.02.2023,P1001,x,1,1\n\
+                c,1/2/2024,p1000,-,1,0.05\n\
+                d,1/2/2024,P1,x,1,1\n\
+                e,1/2/2024,P1001,x,0,1\n\
+                f,1/2/2024,P1001,x,1,\n\
+                g,1/2/2024\n\
+                h,1/2/2024,P1001,\"x,1,1\n";
+    fs::write(data.join("shop3.csv"), rows).unwrap();
+
+    let run = |threads: &str| {
+        let output = Command::new(&program).arg("run").arg(&data).env("END_THREADS", threads).output().unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        let warning = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(warning.contains("shop2.csv: No such file"), "{}", warning);
+        ["clean.csv", "rejected.csv", "report.txt"].map(|name| fs::read_to_string(data.join(name)).unwrap())
+    };
+    let first = run("1");
+    let ends_with = |text: &str, end: &str| assert!(text.ends_with(end), "{}", &text[text.len() - end.len()..]);
+    ends_with(
+        &first[0],
+        "\na,2024-02-29,Shop 3,Garden,Garden item 1,\"Smith, \"\"Al\"\"\",2,2469.00\n\
+         c,2024-01-02,Shop 3,Kitchen,\"Kitchen item 0, large\",(guest),1,0.05\n",
+    );
+    ends_with(
+        &first[1],
+        "\nshop3.csv,4,date is invalid: 29.02.2023\nshop3.csv,6,unknown product P1\nshop3.csv,7,quantity is invalid: 0\n\
+         shop3.csv,8,price is missing\nshop3.csv,9,\"expected 6 columns, found 2\"\n\
+         shop3.csv,10,quotes of field 4 are not closed\n",
+    );
+    assert!(first[0].lines().count() > 9000);
+    assert!(run("2") == first && run("7") == first);
+}
+
+#[test]
 fn examples() {
     // An early sketch of a different syntax, kept for reference.
     const OLD_SYNTAX: &str = "simplified.alg";
