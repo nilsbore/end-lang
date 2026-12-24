@@ -10,7 +10,7 @@ fn run(modules: &[(&str, &str)], threads: usize) -> Result<Checked, Vec<String>>
     let sources: Vec<_> = modules
         .iter()
         .zip(&programs)
-        .map(|((path, _), program)| Source { path: path.to_string(), program })
+        .map(|((path, _), program)| Source { path: path.to_string(), imports: Default::default(), program })
         .collect();
     check(&sources, threads).map_err(|errors| {
         let show = |(module, error): (usize, crate::diagnostics::Diagnostic)| {
@@ -1930,7 +1930,7 @@ fn a_changed_part_is_taken_out() {
 #[test]
 fn errors_explain_borrows() {
     let program = parse_program(&body(&["let t = a", "change(a.mut)", "see(t)"])).unwrap();
-    let error = check(&[Source { path: String::new(), program: &program }], 1).unwrap_err().remove(0).1;
+    let error = check(&[Source { path: String::new(), imports: Default::default(), program: &program }], 1).unwrap_err().remove(0).1;
     let notes: Vec<_> = error.notes.iter().map(|(note, _)| note.as_str()).collect();
     assert_eq!(notes, ["borrowed here", "and used later here"]);
 }

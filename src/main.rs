@@ -13,6 +13,7 @@ mod lexer;
 mod link;
 mod lower;
 mod module_system;
+mod packages;
 mod parallel;
 mod parser;
 mod release;
@@ -20,14 +21,19 @@ mod release;
 use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};
 use crate::module_system::SourceFile;
+use crate::packages::Problem;
 
 const USAGE: &str = "\
-usage: alg-lang [command] [options] <file.alg | directory> [-- arguments]
+usage: alg-lang [command] [options] [file.alg | directory] [-- arguments]
+
+Without a file or directory, it is the package around the current one, which has an end.toml.
 
 commands:
   check                   report errors in the program (this is the default)
   build                   compile it to an executable
   run                     compile it and run it, with the arguments after `--`
+  add FROM [NAME]         add a dependency to end.toml: the address of a git repository, or a directory.
+                          If it is there already, use the newest version
 
 options:
   -o FILE                 with `build`: where to put the executable
@@ -119,8 +125,19 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
             _ => path = Some(PathBuf::from(&arg)),
         }
     }
-    options.path = path.ok_or("expected a file or a directory")?;
+    options.path = match path {
+        Some(path) => path,
+        None => package_here().ok_or("expected a file or a directory, or an end.toml here")?,
+    };
     Ok(options)
+}
+
+/// The package around the current directory, as seen from there.
+fn package_here() -> Option<PathBuf> {
+    let here = env::current_dir().ok()?;
+    let found = packages::around(&here)?;
+    let up: PathBuf = here.strip_prefix(&found).ok()?.components().map(|_| "..").collect();
+    Some(if up.as_os_str().is_empty() { PathBuf::from(".") } else { up })
 }
 
 enum Failure {
@@ -143,7 +160,7 @@ impl From<String> for Failure {
 }
 
 /// Compile as far as the options ask. Returns the exit code.
-fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure> {
+fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
     let parsed = parallel::map(options.threads, files, |file| parser::parse_program(&file.text));
     let mut programs = Vec::new();
     let mut errors = Vec::new();
@@ -165,7 +182,7 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
 
     let source = |(file, program)| {
         let file: &SourceFile = file;
-        Source { path: file.module.clone(), program }
+        Source { path: file.module.clone(), imports: file.imports.clone(), program }
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
     let checked = checker::check(&sources, options.threads)?;
@@ -178,10 +195,14 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
 
     // Files are ordered by module, and the main module has the empty name.
     if !files[0].module.is_empty() {
-        return Err(format!("there is no main.alg in {}", options.path.display()).into());
+        return Err(match package {
+            Some(name) => format!("`{}` has no main.alg, so it can only be checked, or used by other packages", name),
+            None => format!("there is no main.alg in {}", options.path.display()),
+        }
+        .into());
     }
     let texts: Vec<_> =
-        files.iter().map(|file| (file.path.display().to_string(), file.text.as_str())).collect();
+        files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
     let code = codegen::generate(&checked, &texts, options.threads, options.trace)?;
     let mut modules = vec![("-prelude".to_string(), code[0].as_str())];
     for (file, code) in files.iter().zip(&code[1..]) {
@@ -195,7 +216,7 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
     if options.action == Action::Build {
         let output = match &options.output {
             Some(output) => output.clone(),
-            None => default_output(&options.path)?,
+            None => default_output(&options.path, package)?,
         };
         link::build(&modules, &output, options.optimize, options.threads, cache.as_ref())?;
         return Ok(ExitCode::SUCCESS);
@@ -211,26 +232,53 @@ fn compile(files: &[SourceFile], options: &Options) -> Result<ExitCode, Failure>
     }
 }
 
-/// `math.alg` or the directory `math` give `./math`.
-fn default_output(path: &Path) -> Result<PathBuf, String> {
+/// `math.alg`, the directory `math` or a package with this name give `./math`.
+fn default_output(path: &Path, package: Option<&str>) -> Result<PathBuf, String> {
     let full = path.canonicalize().map_err(|error| error.to_string())?;
     let name = if full.is_dir() { full.file_name() } else { full.file_stem() };
-    let output = PathBuf::from(name.ok_or("cannot tell how to name the executable, use `-o`")?);
+    let output = package.map(PathBuf::from).or(name.map(PathBuf::from));
+    let output = output.ok_or("cannot tell how to name the executable, use `-o`")?;
     if output.is_dir() {
         return Err(format!("`{}` is a directory, use `-o` for another name", output.display()));
     }
     Ok(output)
 }
 
-fn run(options: &Options) -> ExitCode {
-    let files = match module_system::load(&options.path) {
-        Ok(files) => files,
-        Err(error) => {
-            eprintln!("error: {}", error);
-            return ExitCode::FAILURE;
+fn failed(problem: &Problem, format: ErrorFormat) -> ExitCode {
+    match &problem.place {
+        Some((path, text, span)) => {
+            report(&Diagnostic::new(&problem.message[..], span.clone()), &path.to_string_lossy(), text, format)
+        }
+        None => eprintln!("error: {}", problem.message),
+    }
+    ExitCode::FAILURE
+}
+
+/// `alg-lang add FROM [NAME]`
+fn add(arguments: &[String]) -> ExitCode {
+    let (from, name) = match arguments {
+        [from] if !from.starts_with('-') => (from, None),
+        [from, name] if !from.starts_with('-') => (from, Some(&name[..])),
+        _ => {
+            eprintln!("error: expected `add FROM`, or `add FROM NAME`\n\n{}", USAGE);
+            return ExitCode::from(2);
         }
     };
-    match compile(&files, options) {
+    match packages::add(from, name, 8) {
+        Ok(message) => {
+            println!("{}", message);
+            ExitCode::SUCCESS
+        }
+        Err(problem) => failed(&problem, ErrorFormat::Pretty),
+    }
+}
+
+fn run(options: &Options) -> ExitCode {
+    let (package, files) = match packages::load(&options.path, options.threads) {
+        Ok(program) => (program.name, program.files),
+        Err(problem) => return failed(&problem, options.error_format),
+    };
+    match compile(&files, package.as_deref(), options) {
         Ok(code) => code,
         Err(Failure::Other(message)) => {
             eprintln!("error: {}", message);
@@ -247,7 +295,11 @@ fn run(options: &Options) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let options = match parse_arguments(env::args().skip(1)) {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments.first().map_or(false, |first| first == "add") {
+        return add(&arguments[1..]);
+    }
+    let options = match parse_arguments(arguments.into_iter()) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("error: {}\n\n{}", error, USAGE);

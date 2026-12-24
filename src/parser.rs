@@ -231,8 +231,7 @@ impl Parser {
                     exported: false,
                 })
             }
-            _ if exported => return self.unexpected("`def` or `open` after `export`"),
-            Token::Close => {
+            Token::Close if !exported => {
                 self.advance();
                 Def::Close(Close {
                     ty: self.intersection_type()?,
@@ -244,7 +243,7 @@ impl Parser {
                 self.expect(Token::Import)?;
                 let items = self.imported_items()?;
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::From(FromImport { module_path, items, span }))
+                Def::Import(ImportStatement::From(FromImport { module_path, items, span, exported }))
             }
             Token::Import => {
                 self.advance();
@@ -257,8 +256,9 @@ impl Parser {
                     ));
                 }
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, span }))
+                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, span, exported }))
             }
+            _ if exported => return self.unexpected("`def`, `open` or `from` after `export`"),
             Token::Indent => return self.error("unexpected indentation"),
             _ => return self.unexpected("a definition"),
         };
@@ -1257,6 +1257,17 @@ mod tests {
                 assert_eq!(from_import.items, vec!["Number", "Vector"]);
             }
             _ => panic!("Expected from import"),
+        }
+    }
+
+    #[test]
+    fn imports_can_be_passed_on() {
+        let import = parse_test_import("export from math import Number,\n    Vector").unwrap();
+        assert!(matches!(import, ImportStatement::From(FromImport { exported: true, items, .. }) if items.len() == 2));
+        assert!(matches!(parse_test_import("import a.b").unwrap(), ImportStatement::Direct(import) if !import.exported));
+        for wrong in ["export close Number", "export 1", "export"] {
+            let errors = parse_test_program(wrong).unwrap_err();
+            assert!(errors[0].message.contains("after `export`"), "{:?}", errors);
         }
     }
 

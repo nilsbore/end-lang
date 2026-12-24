@@ -1401,7 +1401,7 @@ impl<'a> BodyChecker<'a> {
         match self.env.modules[id.module].path.as_str() {
             _ if id.module == PRELUDE => "the library".to_string(),
             "" => "the main module".to_string(),
-            path => format!("the module `{}`", path),
+            path => format!("the module `{}`", shown_module(path)),
         }
     }
 

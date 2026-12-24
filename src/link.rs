@@ -15,7 +15,9 @@ pub fn write_modules(directory: &Path, modules: &[(String, &str)]) -> Result<Vec
     fs::create_dir_all(directory).map_err(|e| error(directory, e))?;
     let mut paths = Vec::new();
     for (name, code) in modules {
+        // Those of dependencies have names such as `toml/parse`.
         let path = directory.join(format!("{}.ll", name));
+        fs::create_dir_all(path.parent().unwrap_or(directory)).map_err(|e| error(&path, e))?;
         fs::write(&path, code).map_err(|e| error(&path, e))?;
         paths.push(path);
     }
@@ -72,6 +74,23 @@ pub struct Cache {
     directory: PathBuf,
 }
 
+/// Also has the packages that were downloaded.
+pub fn cache_directory() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    variable("END_CACHE")
+        .or_else(|| Some(variable("XDG_CACHE_HOME")?.join("end-lang")))
+        .or_else(|| Some(variable("HOME")?.join(".cache/end-lang")))
+}
+
+pub fn hash_of(parts: &[&str]) -> String {
+    let hash = |seed: u8| {
+        let mut hasher = DefaultHasher::new();
+        (seed, parts).hash(&mut hasher);
+        hasher.finish()
+    };
+    format!("{:016x}{:016x}", hash(0), hash(1))
+}
+
 /// Files that were not used for this long are removed.
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -79,10 +98,7 @@ impl Cache {
     /// In `END_CACHE`, or where the system wants caches. `None` if there is no such place, which
     /// is not an error.
     pub fn open() -> Option<Cache> {
-        let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-        let directory = variable("END_CACHE")
-            .or_else(|| Some(variable("XDG_CACHE_HOME")?.join("end-lang")))
-            .or_else(|| Some(variable("HOME")?.join(".cache/end-lang")))?;
+        let directory = cache_directory()?;
         fs::create_dir_all(&directory).ok()?;
         let cache = Cache { directory };
         cache.clean();
@@ -95,12 +111,7 @@ impl Cache {
         parts: &[&str],
         compile: impl Fn(&Path) -> Result<(), String>,
     ) -> Result<PathBuf, String> {
-        let hash = |seed: u8| {
-            let mut hasher = DefaultHasher::new();
-            (seed, parts).hash(&mut hasher);
-            hasher.finish()
-        };
-        let path = self.directory.join(format!("{:016x}{:016x}.o", hash(0), hash(1)));
+        let path = self.directory.join(format!("{}.o", hash_of(parts)));
         if let Ok(file) = fs::File::options().append(true).open(&path) {
             let _ = file.set_modified(SystemTime::now());
             return Ok(path);

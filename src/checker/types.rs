@@ -135,6 +135,11 @@ pub enum Hold {
     MutParam,
 }
 
+/// How to call a module in messages: `toml/mod` is what others import as `toml`.
+pub fn shown_module(path: &str) -> String {
+    path.strip_suffix("/mod").unwrap_or(path).replace('/', ".")
+}
+
 /// The parts are kept as written. `Infer::facts` adds what the named types imply.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Meet {

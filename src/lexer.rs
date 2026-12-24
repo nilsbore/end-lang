@@ -97,6 +97,11 @@ pub enum Token {
     Question,
 }
 
+/// Whether this can never be a name.
+pub fn is_reserved(word: &str) -> bool {
+    keyword(word).is_some()
+}
+
 fn keyword(word: &str) -> Option<Token> {
     Some(match word {
         "true" => Token::Bool(true),

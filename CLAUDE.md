@@ -54,6 +54,9 @@ This is **end-lang**, an experimental programming language that combines structu
 
 6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
+   - `src/packages.rs` reads `end.toml`, chooses versions, runs `git` and writes `end.lock`. Modules of a dependency are called
+     `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
+
 7. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
 
 8. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
@@ -343,6 +346,35 @@ examples/module_system/
     └── mod.alg                 # graphics module
 ```
 
+### Packages
+
+```toml
+# end.toml
+name = "report"
+version = "0.1.0"
+
+[dependencies]
+gui = { path = "../gui" }
+toml = { git = "https://github.com/someone/end-toml", version = "1.2.0" }
+```
+
+```python
+from toml import parseToml, Value       # the name on the left in [dependencies]
+
+# mod.alg of the package `toml`: all that others can import
+export from value import Value, Part
+export from parse import parseToml
+```
+
+- A package is a directory with an `end.toml`. With `main.alg` it is a program, with `mod.alg` a library, and it can be both. Files and
+  directories without an `end.toml` still work, but have no dependencies
+- Methods of a type come along with it, if they are exported. `export from` works in every module
+- Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
+  The highest that any package asks for is used, never a newer one. 1.x and 2.x together are an error
+- `end.lock` has the commits, and belongs into the repository of the program. With it, builds need no network once everything is in
+  the cache, and a tag that was moved is an error. `alg-lang add URL` gets the newest version
+- A dependency cannot run anything while it is compiled. There is no registry, and there are no features or build scripts
+
 ### Export/Import Syntax
 
 **Export-at-definition syntax**:
@@ -405,6 +437,8 @@ cargo run <directory>          # Check all modules in a directory
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
 cargo run -- run <path> -- a b # Pass arguments to the program
 cargo run -- build -o x <path> # Compile to the executable x
+cargo run -- run               # The package around the current directory
+cargo run -- add <url | dir>   # Add a dependency to end.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
 cargo run -- --parse-only <p>  # Stop after parsing
 cargo run -- --trace <p>       # Also print the syntax tree and the typed tree
@@ -432,6 +466,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `memory_is_released` runs the same programs under valgrind, if it is installed
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
+- `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `cargo test --test programs -- --nocapture` lists the known failures
 
 ### Example Files
@@ -444,10 +479,10 @@ The `examples/` directory contains various language examples:
 - `pipeline.alg` - Counts words of files on several threads, with channels
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
-- `gui/` - An interface in the style of SwiftUI, with 5 modules: `State`, `Binding`, views that are described once, and a tree
-  that stays and only updates what depends on a changed state
-- `toml/` - Reads and writes TOML 1.1, with 6 modules: a parser with exact errors, and `Part`, which reads settings with types.
-  `tests/toml_cases.txt` has the official tests
+- `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
+  stays and only updates what depends on a changed state. `todo/` is an app that uses it
+- `toml/` - A package that reads and writes TOML 1.1, with exact errors, and `Part`, which reads settings with types. It is also a
+  program that checks files. `tests/toml_cases.txt` has the official tests. `settings/` uses it
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse

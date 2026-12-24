@@ -383,7 +383,7 @@ def main() -> () =
 fn the_interface_only_updates_what_changed() {
     let directory = tempfile::tempdir().unwrap();
     let program = directory.path().join("gui");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gui");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/todo");
     let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 
@@ -736,13 +736,14 @@ def main() -> () =
 #[test]
 fn toml_is_read_as_its_tests_say() {
     let directory = tempfile::tempdir().unwrap();
-    let program = directory.path().join("toml");
-    let output = compiler()
-        .args(["build", "-o"])
-        .args([&program, &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/toml")])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let build = |name: &str| {
+        let program = directory.path().join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
+        let output = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        program
+    };
+    let (program, settings) = (build("toml"), build("settings"));
     let run = |command: &str, content: &[u8]| {
         let file = directory.path().join("file.toml");
         std::fs::write(&file, content).unwrap();
@@ -806,7 +807,13 @@ fn toml_is_read_as_its_tests_say() {
     let deep = format!("[{}a]", "a.".repeat(100_000));
     assert!(run("check", deep.as_bytes()).2.contains("more than 200 tables and lists"));
 
-    let servers = |text: &str| run("servers", text.as_bytes());
+    // A program that uses the library.
+    let servers = |text: &str| {
+        let file = directory.path().join("servers.toml");
+        std::fs::write(&file, text).unwrap();
+        let output = Command::new(&settings).arg(&file).output().unwrap();
+        (output.status.code(), output.stdout, String::from_utf8(output.stderr).unwrap())
+    };
     let good = "[[server]]\nhost = 'a.org'\n[[server]]\nhost = 'b.org'\nname = 'B'\nport = 8080\ntimeout = 1\ntags = ['x', 'y']";
     assert_eq!(String::from_utf8(servers(good).1).unwrap(), "a.org: a.org:80 []\nB: b.org:8080 [x, y]\n");
     let fails = |text: &str, message: &str| assert_eq!(servers(text).2, format!("error: {}\n", message));

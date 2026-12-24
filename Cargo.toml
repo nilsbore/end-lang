@@ -8,6 +8,7 @@ edition = "2021"
 [dependencies]
 ariadne = "0.1.2"
 tempfile = "3.0"
+toml_edit = "0.25"
 
 # Only for `tests/unicode.rs`. These versions know the same characters as Rust, with Unicode 17.
 [dev-dependencies]

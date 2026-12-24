@@ -970,7 +970,7 @@ impl<'a> Infer<'a> {
                 let place = |id: &TypeId| match self.env.modules[id.module].path.as_str() {
                     _ if id.module == PRELUDE => "the built-in one".to_string(),
                     "" => "the one of the main module".to_string(),
-                    path => format!("the one of `{}`", path),
+                    path => format!("the one of `{}`", shown_module(path)),
                 };
                 let name = &self.env.type_(*a).name;
                 Some(format!(". The first `{}` is {}, the second {}", name, place(a), place(b)))

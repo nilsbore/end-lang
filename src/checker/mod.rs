@@ -26,14 +26,17 @@ mod verify;
 
 use crate::ast::Program;
 use crate::diagnostics::Diagnostic;
+use crate::packages::Imports;
 use crate::parallel;
 use names::Names;
+use std::sync::Arc;
 use typed::{Checked, CheckedModule};
 use types::*;
 
 /// A parsed module. Its path is empty for the main module.
 pub struct Source<'a> {
     pub path: String,
+    pub imports: Arc<Imports>,
     pub program: &'a Program,
 }
 
@@ -59,12 +62,13 @@ enum Done {
 pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
     let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");
-    let mut programs: Vec<(usize, String, &Program)> = vec![(PRELUDE, "-prelude".to_string(), &prelude)];
+    let mut programs: Vec<(usize, String, Arc<Imports>, &Program)> =
+        vec![(PRELUDE, "-prelude".to_string(), Arc::default(), &prelude)];
     for source in sources {
-        programs.push((programs.len(), source.path.clone(), source.program));
+        programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.program));
     }
-    let names = parallel::map(threads, &programs, |(module, path, program)| {
-        Names::collect(*module, path.clone(), program)
+    let names = parallel::map(threads, &programs, |(module, path, imports, program)| {
+        Names::collect(*module, path.clone(), imports.clone(), program)
     });
     let modules: Vec<usize> = (0..names.len()).collect();
 

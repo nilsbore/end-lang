@@ -1,18 +1,23 @@
 //! Finds the modules of a program and gives them their names.
 //!
 //! In a directory, `main.alg` is the main module, `math.alg` or `math/mod.alg` is `math`, and
-//! `math/geometry.alg` or `math/geometry/mod.alg` is `math.geometry`.
+//! `math/geometry.alg` or `math/geometry/mod.alg` is `math.geometry`. In a package, `mod.alg` is what others import.
 
+use crate::packages::{Imports, MANIFEST};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
     /// The module's path, such as `math.geometry`. Empty for the main module.
     pub module: String,
     pub path: PathBuf,
+    /// What compiled programs call it, so that it does not matter where a dependency is.
+    pub shown: String,
     pub text: String,
+    pub imports: Arc<Imports>,
 }
 
 /// The file at `path`, or all modules in the directory at `path`, ordered by name.
@@ -46,7 +51,8 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
 fn read(path: &Path, module: String) -> Result<SourceFile, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
-    Ok(SourceFile { module, path: path.to_path_buf(), text })
+    let shown = path.display().to_string();
+    Ok(SourceFile { module, path: path.to_path_buf(), shown, text, imports: Arc::default() })
 }
 
 fn load_directory(directory: &Path, module: &str, files: &mut Vec<SourceFile>) -> Result<(), String> {
@@ -59,7 +65,8 @@ fn load_directory(directory: &Path, module: &str, files: &mut Vec<SourceFile>) -
             module => format!("{}.{}", module, name),
         };
         if path.is_dir() {
-            if !name.starts_with('.') {
+            // Other packages are not a part of this one.
+            if !name.starts_with('.') && !path.join(MANIFEST).is_file() {
                 load_directory(&path, &submodule(name), files)?;
             }
         } else if let Some(name) = name.strip_suffix(".alg") {

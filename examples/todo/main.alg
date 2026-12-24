@@ -1,13 +1,11 @@
 # An interface that is described once, and updates only what depends on a state that changed.
 #
-#     alg-lang run examples/gui             # then type a number to press something, or `2 text` to write something
-#     alg-lang run examples/gui -- bench    # how much work changes are in a list with 10000 rows
-#     alg-lang run examples/gui -- check    # makes random changes, and compares with a screen that is made anew
+#     alg-lang run examples/todo            # then type a number to press something, or `2 text` to write something
+#     alg-lang run examples/todo -- bench    # how much work changes are in a list with 10000 rows
+#     alg-lang run examples/todo -- check    # makes random changes, and compares with a screen that is made anew
 #
 # There is no real window. The screen is printed after each command, with the work that it took.
-from state import Ui, State, Message, Binding
-from screen import Screen
-from view import View, each, live, column, either, text, toggle, field
+from gui import Ui, State, Message, Binding, Screen, View, each, live, column, either, text, toggle, field
 from todo import todoApp, Todo
 
 def main() -> () =

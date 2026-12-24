@@ -2,7 +2,7 @@
 //! other modules define. Step 3: merge the interfaces.
 
 use super::infer::Infer;
-use super::names::Names;
+use super::names::{self, Names};
 use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
@@ -758,6 +758,36 @@ fn without_args(ty: &str) -> String {
     ty.chars().filter(is_outside).collect()
 }
 
+fn imported_module<'n, 'a>(names: &'n [Names<'a>], own: &Names, import: &names::Import) -> Option<&'n Names<'a>> {
+    let path = own.imported(&import.module);
+    // The prelude cannot be imported.
+    names.iter().skip(PRELUDE + 1).find(|other| other.path == path)
+}
+
+/// What others get when they import `item` from a module. It can come from another one through `export from`.
+fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>) -> Result<Symbol, String> {
+    if let Some(definition) = source.defined.get(item) {
+        return match definition.exported {
+            true => Ok(definition.symbol),
+            false => Err(format!("`{}` is private to module `{{module}}`", item)),
+        };
+    }
+    let missing = || format!("module `{{module}}` does not define `{}`", item);
+    let Some(import) = source.imports.iter().find(|import| import.items.contains(&item)) else {
+        return Err(missing());
+    };
+    if !import.exported {
+        return Err(format!("{}. It only imports it, and would pass it on with `export from {}`", missing(), import.module));
+    }
+    // Modules can pass on names to each other in a circle.
+    if seen.contains(&source.path) {
+        return Err(missing());
+    }
+    seen.push(source.path.clone());
+    let source = imported_module(names, source, import).ok_or_else(missing)?;
+    exported(names, source, item, seen).map_err(|_| missing())
+}
+
 /// The names that can be used in a module.
 fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeMap<String, Symbol> {
     let own = &names[module];
@@ -767,10 +797,12 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
     }
     for import in &own.imports {
         let mut error = |message| errors.push(Diagnostic::new(message, import.span.clone()));
-        // The prelude cannot be imported.
-        let source = names.iter().skip(PRELUDE + 1).find(|other| other.path == import.module);
-        let Some(source) = source else {
-            error(format!("there is no module `{}`", import.module));
+        let Some(source) = imported_module(names, own, import) else {
+            let package = import.module.split('.').next().unwrap_or_default();
+            error(match own.visible.dependencies.contains_key(package) {
+                true => format!("import from `{0}`, since other packages only see what the mod.alg of `{0}` exports", package),
+                false => format!("there is no module `{}`", import.module),
+            });
             continue;
         };
         for item in &import.items {
@@ -791,17 +823,14 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                 }
                 continue;
             }
-            match source.defined.get(item) {
-                None => error(format!("module `{}` does not define `{}`", import.module, item)),
-                Some(definition) if !definition.exported => {
-                    error(format!("`{}` is private to module `{}`", item, import.module))
-                }
-                Some(definition) => {
-                    let previous = scope.insert(item.to_string(), definition.symbol);
-                    if previous.map_or(false, |symbol| symbol != definition.symbol) {
+            match exported(names, source, item, &mut Vec::new()) {
+                Ok(symbol) => {
+                    let previous = scope.insert(item.to_string(), symbol);
+                    if previous.map_or(false, |previous| previous != symbol) {
                         error(format!("`{}` is already defined", item));
                     }
                 }
+                Err(message) => error(message.replace("{module}", &import.module)),
             }
         }
     }

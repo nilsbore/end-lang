@@ -3,11 +3,15 @@
 use super::types::*;
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::packages::Imports;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The definitions of one module, in the order that their ids follow.
 pub struct Names<'a> {
     pub path: String,
+    /// What the package of the module can import.
+    pub visible: Arc<Imports>,
     pub types: Vec<&'a DefType>,
     pub traits: Vec<&'a Trait>,
     pub consts: Vec<&'a Const>,
@@ -29,6 +33,8 @@ pub struct Import<'a> {
     /// `Add^Number` is stored as `Number^Add`.
     pub items: Vec<&'a str>,
     pub span: Span,
+    /// Others can import these names from here as well.
+    pub exported: bool,
 }
 
 #[derive(Clone)]
@@ -38,9 +44,10 @@ pub struct Definition {
 }
 
 impl<'a> Names<'a> {
-    pub fn collect(module: usize, path: String, program: &'a Program) -> Self {
+    pub fn collect(module: usize, path: String, visible: Arc<Imports>, program: &'a Program) -> Self {
         let mut names = Names {
             path,
+            visible,
             types: Vec::new(),
             traits: Vec::new(),
             consts: Vec::new(),
@@ -100,11 +107,13 @@ impl<'a> Names<'a> {
                     module: import.module_path.join("."),
                     items: import.items.iter().map(String::as_str).collect(),
                     span: import.span.clone(),
+                    exported: import.exported,
                 }),
                 Def::Import(ImportStatement::Direct(import)) => names.imports.push(Import {
                     module: import.module_path.join("."),
                     items: vec![&import.item],
                     span: import.span.clone(),
+                    exported: import.exported,
                 }),
             }
         }
@@ -117,6 +126,14 @@ impl<'a> Names<'a> {
             self.errors.push(Diagnostic::new(message, span.clone()));
         } else {
             self.defined.insert(name, Definition { symbol, exported });
+        }
+    }
+
+    /// The full path of a module that is written like this in this one.
+    pub fn imported(&self, module: &str) -> String {
+        match self.visible.dependencies.get(module) {
+            Some(prefix) => format!("{}mod", prefix),
+            None => format!("{}{}", self.visible.prefix, module),
         }
     }
 

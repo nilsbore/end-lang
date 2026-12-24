@@ -555,7 +555,25 @@ A parser of 570 lines passes all official tests of TOML 1.1. What got in the way
 - [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
   next to its type. That is on purpose, since implementations apply everywhere
 
-#### Interfaces: `examples/gui`
+#### Packages
+
+How they work is in `CLAUDE.md`. What was decided, all open to change:
+
+- **The highest version that anyone asks for**, as in Go. Cargo looks for the newest that fits, which needs a search, and a lock file
+  to say what it found. Here the files say it. The lock file only makes sure that a version is still the same. It also has what
+  was asked for, to tell without a network if it still fits.
+- **One version of each package in a program.** Names are strict, so a `Value` of 1.x would not be one of 2.x.
+- **Only what `mod.alg` exports** can be imported by others. So everything else can change without a new major version.
+- The names of packages have to be different within a program, since they are in the names of compiled functions.
+- Modules of a dependency are compiled like all others, in parallel, and come from the same cache.
+
+Not there yet:
+
+- [ ] A package has to be at the top of its repository
+- [ ] No way to replace a dependency by a folder while working on both, other than changing `end.toml` in all that use it
+- [ ] Modules of a dependency are checked and compiled also if nothing uses them
+
+#### Interfaces: `examples/gui` and `examples/todo`
 
 A pattern that the language should support well: views that are described once, and a tree that stays and updates itself. How
 the example does it, all open to change:

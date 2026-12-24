@@ -1,5 +1,5 @@
 # Settings of a program, from a document. This is how the parser is meant to be used.
-from value import Value, Part, Missing, WrongType
+from toml import Value, Part, Missing, WrongType
 
 export def type Server = {name: String, host: String, port: i32, timeout: f64, tags: Vec[String]}
 

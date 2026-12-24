@@ -257,6 +257,8 @@ pub struct FromImport {
     pub module_path: Vec<String>,
     pub items: Vec<String>,
     pub span: Span,
+    /// Whether others can import the names from this module as well.
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,6 +266,7 @@ pub struct DirectImport {
     pub module_path: Vec<String>,
     pub item: String,
     pub span: Span,
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
