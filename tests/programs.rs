@@ -2,7 +2,7 @@
 //!
 //! `tests/pass` must compile. `tests/fail` must be rejected with the errors listed at the top of
 //! the file, as `# error: line: text`.
-//! A directory is a program with several modules, described by its `main.alg`.
+//! A directory is a program with several modules, described by its `main.end`.
 //!
 //! `# args: a b` are passed to the program, and `# stdin: text` is its input.
 //! `tests/run` must compile and print what is in the `.out` file with the same name. `# exit: N`
@@ -50,7 +50,7 @@ fn programs(directory: &str) -> Vec<PathBuf> {
     let mut paths: Vec<_> = fs::read_dir(root.join(directory))
         .expect(directory)
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir() || path.extension().map_or(false, |e| e == "alg"))
+        .filter(|path| path.is_dir() || path.extension().map_or(false, |e| e == "end"))
         .map(|path| path.strip_prefix(root).unwrap().to_path_buf())
         .collect();
     paths.sort();
@@ -61,7 +61,7 @@ fn programs(directory: &str) -> Vec<PathBuf> {
 /// The values of the `# name: value` comments at the top of a program.
 fn directives(path: &Path, name: &str) -> Vec<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
-    let file = if path.is_dir() { path.join("main.alg") } else { path };
+    let file = if path.is_dir() { path.join("main.end") } else { path };
     let prefix = format!("# {}: ", name);
     fs::read_to_string(file)
         .unwrap()
@@ -234,7 +234,7 @@ fn programs_that_cannot_be_compiled() {
 #[test]
 fn the_syntax_example_runs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = fs::read_to_string(root.join("examples/syntax_complete.alg")).unwrap();
+    let example = fs::read_to_string(root.join("examples/syntax_complete.end")).unwrap();
     let main = "
 def main() -> () =
     print(example1())
@@ -248,7 +248,7 @@ def main() -> () =
     print(p.greet())
 ";
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("example.alg");
+    let path = directory.path().join("example.end");
     fs::write(&path, example + main).unwrap();
     let executable = directory.path().join("example");
     let built = compile(&path, &["build", "-o", executable.to_str().unwrap()]);
@@ -272,7 +272,7 @@ fn the_module_example_runs() {
 #[test]
 fn the_word_count_example_counts() {
     let mut command = compiler();
-    command.args(["run", "examples/word_count.alg"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    command.args(["run", "examples/word_count.end"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"b a c a\n  a b\n").unwrap();
@@ -287,7 +287,7 @@ fn threads_give_the_same_results() {
     let root = env!("CARGO_MANIFEST_DIR");
     for name in ["threads", "mut_params"] {
         let executable = directory.path().join(name);
-        let source = format!("tests/run/{}.alg", name);
+        let source = format!("tests/run/{}.end", name);
         let mut build = compiler();
         build.args(["build", "-o"]).arg(&executable).arg(&source).current_dir(root);
         assert!(build.status().unwrap().success());
@@ -305,7 +305,7 @@ fn threads_give_the_same_results() {
 #[test]
 fn the_pipeline_example_counts() {
     let mut command = compiler();
-    command.args(["run", "examples/pipeline.alg", "--", "a.txt", "b.txt"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    command.args(["run", "examples/pipeline.end", "--", "a.txt", "b.txt"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     let directory = tempfile::tempdir().unwrap();
     for (name, text) in [("a.txt", "one two"), ("b.txt", "three\n four  five")] {
         fs::write(directory.path().join(name), text).unwrap();
@@ -324,7 +324,7 @@ fn files_are_closed_and_report_problems() {
     fs::write(path("bad.txt"), b"ok\n\xff\xfe\nmore\n").unwrap();
     let run = |word: &str, source: &Path, target: &Path| {
         let mut command = compiler();
-        command.args(["run", "examples/log_lines.alg", "--", word]).args([source, target]);
+        command.args(["run", "examples/log_lines.end", "--", word]).args([source, target]);
         let output = command.current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         (output.status.code().unwrap(), text(&output.stdout), text(&output.stderr))
@@ -349,7 +349,7 @@ fn files_are_closed_and_report_problems() {
 #[test]
 fn directories_can_be_made_and_listed() {
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("directories.alg");
+    let source = directory.path().join("directories.end");
     let program = r#"
 def show(r: Result[T, FileError]) -> () for T: ToString = match r:
     | Ok(x) => print(x)
@@ -447,7 +447,7 @@ fn files_have_types_for_errors() {
     let directory = tempfile::tempdir().unwrap();
     let path = |name: &str| directory.path().join(name);
     fs::write(path("bad"), b"ok\n\xff\n").unwrap();
-    let source = path("files.alg");
+    let source = path("files.end");
     let program = r#"
 def kind(e: FileError) -> String = match e:
     | NotFound(e) => "NotFound " + e.message
@@ -484,7 +484,7 @@ def main() -> Result[(), FileError] =
 "#;
     fs::write(&source, program).unwrap();
     let mut command = compiler();
-    command.current_dir(directory.path()).args(["run", "files.alg", "--"]);
+    command.current_dir(directory.path()).args(["run", "files.end", "--"]);
     let has_proc = Path::new("/proc/version").exists();
     if has_proc {
         // Nobody can remove this.
@@ -506,7 +506,7 @@ def main() -> Result[(), FileError] =
 #[test]
 fn files_can_be_shared_and_not_used_after_closing() {
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("files.alg");
+    let source = directory.path().join("files.end");
     fs::write(
         &source,
         "
@@ -599,7 +599,7 @@ fn the_sales_pipeline_does_not_depend_on_threads() {
 #[test]
 fn examples() {
     // An early sketch of a different syntax, kept for reference.
-    const OLD_SYNTAX: &str = "simplified.alg";
+    const OLD_SYNTAX: &str = "simplified.end";
 
     for path in programs("examples") {
         let name = path.file_name().unwrap().to_str().unwrap();
@@ -616,15 +616,15 @@ fn examples() {
 
 #[test]
 fn bad_command_lines_are_errors() {
-    assert_eq!(compile(Path::new("does/not/exist.alg"), &[]).code, Some(1));
+    assert_eq!(compile(Path::new("does/not/exist.end"), &[]).code, Some(1));
     for wrong in [&["--nonsense"][..], &["--opt=4"], &["--threads=0"], &["-o", "x"], &["run", "-o", "x"]] {
-        assert_eq!(compile(Path::new("examples/const.alg"), wrong).code, Some(2), "{:?}", wrong);
+        assert_eq!(compile(Path::new("examples/const.end"), wrong).code, Some(2), "{:?}", wrong);
     }
 }
 
 #[test]
 fn threads_do_not_change_the_output() {
-    for path in ["examples/module_system", "examples/syntax_complete.alg", "examples/syntax.alg"] {
+    for path in ["examples/module_system", "examples/syntax_complete.end", "examples/syntax.end"] {
         let outputs = ["--threads=1", "--threads=2", "--threads=8"].map(|threads| {
             let output = compiler()
                 .args(["check", "--trace", threads, path])
@@ -678,19 +678,19 @@ fn only_changed_modules_are_compiled_again() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
         fs::read_dir(&cache).map_or(0, |files| files.count())
     };
-    write("main.alg", "from a import f\nfrom b import g\ndef main() -> () = print(f() + g())\n");
-    write("a.alg", "export def f() -> i32 = 1\n");
-    write("b.alg", "export def g() -> i32 = 10\n");
+    write("main.end", "from a import f\nfrom b import g\ndef main() -> () = print(f() + g())\n");
+    write("a.end", "export def f() -> i32 = 1\n");
+    write("b.end", "export def g() -> i32 = 10\n");
     assert_eq!(build(&["--no-cache"], "11\n"), 0);
     // Three modules, the prelude and the runtime.
     assert_eq!(build(&[], "11\n"), 5);
     assert_eq!(build(&[], "11\n"), 5);
-    write("a.alg", "export def f() -> i32 = 2\n");
+    write("a.end", "export def f() -> i32 = 2\n");
     assert_eq!(build(&[], "12\n"), 6);
     // A generic function is part of the modules that use it.
-    write("a.alg", "export def f() -> i32 = 2\nexport def h(x: T) -> T for T: type = x\n");
+    write("a.end", "export def f() -> i32 = 2\nexport def h(x: T) -> T for T: type = x\n");
     assert_eq!(build(&[], "12\n"), 6);
-    write("b.alg", "from a import h\nexport def g() -> i32 = h(20)\n");
+    write("b.end", "from a import h\nexport def g() -> i32 = h(20)\n");
     assert_eq!(build(&[], "22\n"), 7);
     assert_eq!(build(&["--opt=0"], "22\n"), 12);
 }
@@ -698,7 +698,7 @@ fn only_changed_modules_are_compiled_again() {
 #[test]
 fn a_full_stack_ends_the_program() {
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("deep.alg");
+    let source = directory.path().join("deep.end");
     std::fs::write(
         &source,
         r#"

@@ -1,7 +1,7 @@
 //! Finds the modules of a program and gives them their names.
 //!
-//! In a directory, `main.alg` is the main module, `math.alg` or `math/mod.alg` is `math`, and
-//! `math/geometry.alg` or `math/geometry/mod.alg` is `math.geometry`. In a package, `mod.alg` is what others import.
+//! In a directory, `main.end` is the main module, `math.end` or `math/mod.end` is `math`, and
+//! `math/geometry.end` or `math/geometry/mod.end` is `math.geometry`. In a package, `mod.end` is what others import.
 
 use crate::packages::{Imports, MANIFEST};
 use std::collections::HashMap;
@@ -28,11 +28,11 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
     let mut files = Vec::new();
     load_directory(path, "", &mut files)?;
     if files.is_empty() {
-        return Err(format!("no .alg files in {}", path.display()));
+        return Err(format!("no .end files in {}", path.display()));
     }
     files.sort_by(|a, b| (&a.module, &a.path).cmp(&(&b.module, &b.path)));
     if let Some(file) = files.iter().find(|file| file.module == "main") {
-        return Err(format!("{} cannot be named `main`, which is main.alg", file.path.display()));
+        return Err(format!("{} cannot be named `main`, which is main.end", file.path.display()));
     }
     let mut seen: HashMap<&str, &Path> = HashMap::new();
     for file in &files {
@@ -69,7 +69,7 @@ fn load_directory(directory: &Path, module: &str, files: &mut Vec<SourceFile>) -
             if !name.starts_with('.') && !path.join(MANIFEST).is_file() {
                 load_directory(&path, &submodule(name), files)?;
             }
-        } else if let Some(name) = name.strip_suffix(".alg") {
+        } else if let Some(name) = name.strip_suffix(".end") {
             let is_whole_module = match module {
                 "" => name == "main",
                 _ => name == "mod",
@@ -99,27 +99,27 @@ mod tests {
     #[test]
     fn files_become_modules() {
         let project = project(&[
-            "main.alg",
-            "math/mod.alg",
-            "math/statistics.alg",
-            "math/utils/mod.alg",
-            "math/utils/helpers.alg",
-            "graphics.alg",
+            "main.end",
+            "math/mod.end",
+            "math/statistics.end",
+            "math/utils/mod.end",
+            "math/utils/helpers.end",
+            "graphics.end",
             "math/notes.txt",
-            ".hidden/mod.alg",
+            ".hidden/mod.end",
         ]);
         let files = load(project.path()).unwrap();
         let modules: Vec<_> = files.iter().map(|file| file.module.as_str()).collect();
         let expected =
             ["", "graphics", "math", "math.statistics", "math.utils", "math.utils.helpers"];
         assert_eq!(modules, expected);
-        assert!(files[2].path.ends_with("math/mod.alg"));
+        assert!(files[2].path.ends_with("math/mod.end"));
     }
 
     #[test]
     fn a_module_has_one_file() {
-        let error = load(project(&["math.alg", "math/mod.alg"]).path()).unwrap_err();
+        let error = load(project(&["math.end", "math/mod.end"]).path()).unwrap_err();
         assert!(error.contains("are both the module `math`"), "{}", error);
-        assert!(load(project(&["notes.txt"]).path()).unwrap_err().contains("no .alg files"));
+        assert!(load(project(&["notes.txt"]).path()).unwrap_err().contains("no .end files"));
     }
 }

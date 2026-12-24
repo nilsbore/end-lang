@@ -2,7 +2,7 @@
 
 ## Understanding the Real Mechanism
 
-From examples/syntax.alg lines 88-95:
+From examples/syntax.end lines 88-95:
 ```python
 open Add^i32
 def add(a: i32, b: i32) -> i32 = a + b
@@ -189,5 +189,5 @@ This plan correctly implements the open/close block system from the spec - where
 ## References
 
 - **lang-design-spec.md**: Complete specification for intersection-based type system
-- **examples/syntax.alg**: Shows actual open/close block syntax and semantics
+- **examples/syntax.end**: Shows actual open/close block syntax and semantics
 - **CLAUDE.md**: Current type checker status and architecture

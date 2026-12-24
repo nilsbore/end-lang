@@ -800,7 +800,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
         let Some(source) = imported_module(names, own, import) else {
             let package = import.module.split('.').next().unwrap_or_default();
             error(match own.visible.dependencies.contains_key(package) {
-                true => format!("import from `{0}`, since other packages only see what the mod.alg of `{0}` exports", package),
+                true => format!("import from `{0}`, since other packages only see what the mod.end of `{0}` exports", package),
                 false => format!("there is no module `{}`", import.module),
             });
             continue;

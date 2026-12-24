@@ -1,6 +1,6 @@
 # Counts words in files on several threads. Without arguments, it uses its own source.
 #
-#     alg-lang run examples/pipeline.alg -- PLAN.md CLAUDE.md
+#     alg-lang run examples/pipeline.end -- PLAN.md CLAUDE.md
 
 def count_words(text: String) -> Map[String, i32] =
     let counts: given Map[String, i32] = Map.new()
@@ -22,7 +22,7 @@ def main() -> () =
     let (put_file, files) = channel()
     let (put_result, results) = channel()
     for _ in range(0, threads()): spawn(fn() => worker(files, put_result))
-    let paths = if args().isEmpty(): ["examples/pipeline.alg"]
+    let paths = if args().isEmpty(): ["examples/pipeline.end"]
     else: args()
     for path in paths: put_file.put(path)
 

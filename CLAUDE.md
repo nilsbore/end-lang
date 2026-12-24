@@ -43,7 +43,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
    - `verify.rs` re-checks every typed tree in debug builds
-   - `prelude.alg` is the library that every module can use. Mostly written in End, except what is `builtin`
+   - `prelude.end` is the library that every module can use. Mostly written in End, except what is `builtin`
 
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
@@ -167,7 +167,7 @@ def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: ty
 ### Private Fields
 
 ```python
-# bank.alg
+# bank.end
 export def type Account = {owner: String, private balance: i64}
 export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
 export def Account.balance(self: Account) -> i64 = self.balance
@@ -274,7 +274,7 @@ def main() -> () =
 
 ### Library
 
-`src/checker/prelude.alg` is short and readable, and lists everything. The main parts:
+`src/checker/prelude.end` is short and readable, and lists everything. The main parts:
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
@@ -333,17 +333,17 @@ End-lang features a complete multi-module compilation system that supports the f
 **Directory Structure**:
 ```
 examples/module_system/
-├── main.alg                    # Root module
+├── main.end                    # Root module
 ├── math/
-│   ├── mod.alg                 # math module
+│   ├── mod.end                 # math module
 │   ├── geometry/
-│   │   └── mod.alg            # math.geometry module
-│   ├── statistics.alg          # math.statistics module
+│   │   └── mod.end            # math.geometry module
+│   ├── statistics.end          # math.statistics module
 │   └── utils/
-│       ├── mod.alg            # math.utils module
-│       └── helpers.alg        # math.utils.helpers module
+│       ├── mod.end            # math.utils module
+│       └── helpers.end        # math.utils.helpers module
 └── graphics/
-    └── mod.alg                 # graphics module
+    └── mod.end                 # graphics module
 ```
 
 ### Packages
@@ -361,12 +361,12 @@ toml = { git = "https://github.com/someone/end-toml", version = "1.2.0" }
 ```python
 from toml import parseToml, Value       # the name on the left in [dependencies]
 
-# mod.alg of the package `toml`: all that others can import
+# mod.end of the package `toml`: all that others can import
 export from value import Value, Part
 export from parse import parseToml
 ```
 
-- A package is a directory with an `end.toml`. With `main.alg` it is a program, with `mod.alg` a library, and it can be both. Files and
+- A package is a directory with an `end.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
   directories without an `end.toml` still work, but have no dependencies
 - Methods of a type come along with it, if they are exported. `export from` works in every module
 - Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
@@ -379,7 +379,7 @@ export from parse import parseToml
 
 **Export-at-definition syntax**:
 ```rust
-# math/mod.alg
+# math/mod.end
 export def type Number = {value: i32}
 export def add(x: Number, y: Number) -> Number = Number(value = x.value + y.value)
 export def multiply(x: Number, y: Number) -> Number = Number(value = x.value * y.value)
@@ -387,7 +387,7 @@ export def multiply(x: Number, y: Number) -> Number = Number(value = x.value * y
 
 **Python-style import syntax**:
 ```rust
-# main.alg
+# main.end
 from math import Number, add, multiply, subtract
 from graphics import Color, Shape, Drawable
 
@@ -432,7 +432,7 @@ before they appear. The output does not depend on the number of threads.
 ### Build and Run
 ```bash
 cargo build                    # Build the project
-cargo run <file.alg>           # Check a single source file
+cargo run <file.end>           # Check a single source file
 cargo run <directory>          # Check all modules in a directory
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
 cargo run -- run <path> -- a b # Pass arguments to the program
@@ -448,7 +448,7 @@ cargo run -- --threads=1 <p>   # Do not run anything in parallel
 ### Module System Examples
 ```bash
 # Single file mode
-cargo run examples/struct.alg
+cargo run examples/struct.end
 
 # Module collection mode
 cargo run examples/module_system    # A program with 7 modules
@@ -471,24 +471,24 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 
 ### Example Files
 The `examples/` directory contains various language examples:
-- `syntax_complete.alg` - The reference for the language's syntax
-- `syntax.alg` - More syntax
-- `word_count.alg` - A small program that reads files
-- `errors.alg` - Different types of errors, also of the library, `?` and `A | B`
-- `log_lines.alg` - Reads and writes files line by line
-- `pipeline.alg` - Counts words of files on several threads, with channels
+- `syntax_complete.end` - The reference for the language's syntax
+- `syntax.end` - More syntax
+- `word_count.end` - A small program that reads files
+- `errors.end` - Different types of errors, also of the library, `?` and `A | B`
+- `log_lines.end` - Reads and writes files line by line
+- `pipeline.end` - Counts words of files on several threads, with channels
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
   stays and only updates what depends on a changed state. `todo/` is an app that uses it
 - `toml/` - A package that reads and writes TOML 1.1, with exact errors, and `Part`, which reads settings with types. It is also a
   program that checks files. `tests/toml_cases.txt` has the official tests. `settings/` uses it
-- `matrix.alg` - Matrices with sizes that are checked
-- `iterator.alg` - A trait with several type parameters, and loops over an own type
-- `simplified.alg` - A sketch of an older syntax. Does not parse
-- `types.alg`, `struct.alg`, `enum.alg` - Type system examples
-- `trait.alg` - Trait definition and implementation examples
-- `generic_*.alg` - Generic programming examples
+- `matrix.end` - Matrices with sizes that are checked
+- `iterator.end` - A trait with several type parameters, and loops over an own type
+- `simplified.end` - A sketch of an older syntax. Does not parse
+- `types.end`, `struct.end`, `enum.end` - Type system examples
+- `trait.end` - Trait definition and implementation examples
+- `generic_*.end` - Generic programming examples
 - `module_system/` - A program with 7 modules demonstrating:
   - Cross-module imports and exports
   - Complex type definitions and trait implementations
@@ -646,7 +646,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 
 - `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
 - `lang-design-summary.md` - Comprehensive language design document
-- `examples/syntax_complete.alg` - Most current syntax examples
+- `examples/syntax_complete.end` - Most current syntax examples
 - `src/main.rs` - Entry point showing parsing pipeline
 - `src/ast.rs` - Complete AST definitions
 - `src/parser.rs` - Parser implementation

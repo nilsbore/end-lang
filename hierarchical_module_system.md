@@ -31,24 +31,24 @@ The language uses a hierarchical module system with **explicit imports** and **e
 
 ```
 project/
-├── main.alg
+├── main.end
 └── math/
-    ├── mod.alg                    # Root math module
+    ├── mod.end                    # Root math module
     ├── geometry/
-    │   ├── mod.alg                # geometry submodule
+    │   ├── mod.end                # geometry submodule
     │   └── shapes/
-    │       └── mod.alg            # deep submodule
-    ├── statistics.alg             # Single file submodule
+    │       └── mod.end            # deep submodule
+    ├── statistics.end             # Single file submodule
     └── utils/
-        ├── mod.alg                # Directory module
-        └── helpers.alg            # Single file submodule
+        ├── mod.end                # Directory module
+        └── helpers.end            # Single file submodule
 ```
 
 **Module Path Mapping**:
-- `math/mod.alg` → `math`
-- `math/geometry/mod.alg` → `math.geometry`
-- `math/statistics.alg` → `math.statistics`
-- `math/utils/helpers.alg` → `math.utils.helpers`
+- `math/mod.end` → `math`
+- `math/geometry/mod.end` → `math.geometry`
+- `math/statistics.end` → `math.statistics`
+- `math/utils/helpers.end` → `math.utils.helpers`
 
 ## Export Syntax
 
@@ -120,14 +120,14 @@ from math import Number, Vector, Print^Number, Scale^Vector
 Complex types automatically inherit enhancements from simpler constituent types:
 
 ```rust
-# Module A: math/mod.alg
+# Module A: math/mod.end
 export def type Point = {x: f64, y: f64}
 export open Print^Point
 def print(p: Point) -> String =
     "Point(" + p.x.toString() + ", " + p.y.toString() + ")"
 close Print^Point
 
-# Module B: graphics/mod.alg
+# Module B: graphics/mod.end
 from math import Point, Print^Point
 
 # ColoredPoint automatically inherits Print^Point
@@ -144,7 +144,7 @@ def example(cp: ColoredPoint) -> String =
 
 ## Example Implementation
 
-### Root Module: `math/mod.alg`
+### Root Module: `math/mod.end`
 
 ```rust
 # Core type definitions with exports
@@ -178,7 +178,7 @@ def addTwoNumbers(a: Number, b: Number) -> Number =
     a.localAdd(b)  # ✅ Works - LocalAdd^Number available locally
 ```
 
-### Submodule: `math/geometry/mod.alg`
+### Submodule: `math/geometry/mod.end`
 
 ```rust
 # Explicit imports from parent module
@@ -214,7 +214,7 @@ def distance(v1: Vector, v2: Vector) -> Number =
     Number(value = sqrt(dx_squared.value + dy_squared.value))
 ```
 
-### Single File Submodule: `math/statistics.alg`
+### Single File Submodule: `math/statistics.end`
 
 ```rust
 # Explicit imports - only gets what it asks for

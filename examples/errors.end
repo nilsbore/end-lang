@@ -1,6 +1,6 @@
 # Adds up the numbers in files, and tells different errors apart.
 #
-#     alg-lang run examples/errors.alg -- a.txt b.txt
+#     alg-lang run examples/errors.end -- a.txt b.txt
 
 def type BadNumber = {path: String, line: i32, text: String, message: String}
 def type TooLarge = {message: String}

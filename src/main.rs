@@ -24,7 +24,7 @@ use crate::module_system::SourceFile;
 use crate::packages::Problem;
 
 const USAGE: &str = "\
-usage: alg-lang [command] [options] [file.alg | directory] [-- arguments]
+usage: alg-lang [command] [options] [file.end | directory] [-- arguments]
 
 Without a file or directory, it is the package around the current one, which has an end.toml.
 
@@ -196,8 +196,8 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
     // Files are ordered by module, and the main module has the empty name.
     if !files[0].module.is_empty() {
         return Err(match package {
-            Some(name) => format!("`{}` has no main.alg, so it can only be checked, or used by other packages", name),
-            None => format!("there is no main.alg in {}", options.path.display()),
+            Some(name) => format!("`{}` has no main.end, so it can only be checked, or used by other packages", name),
+            None => format!("there is no main.end in {}", options.path.display()),
         }
         .into());
     }
@@ -232,7 +232,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
     }
 }
 
-/// `math.alg`, the directory `math` or a package with this name give `./math`.
+/// `math.end`, the directory `math` or a package with this name give `./math`.
 fn default_output(path: &Path, package: Option<&str>) -> Result<PathBuf, String> {
     let full = path.canonicalize().map_err(|error| error.to_string())?;
     let name = if full.is_dir() { full.file_name() } else { full.file_stem() };

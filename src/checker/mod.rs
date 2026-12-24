@@ -51,7 +51,7 @@ enum Work {
 }
 
 /// The library that every module can use.
-pub const PRELUDE_SOURCE: &str = include_str!("prelude.alg");
+pub const PRELUDE_SOURCE: &str = include_str!("prelude.end");
 
 enum Done {
     Declarations,

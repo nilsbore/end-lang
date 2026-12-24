@@ -584,8 +584,8 @@ fn packages(
                 Some((_, version, _)) => downloaded(&manifest, dependency, *version, &found)?,
                 None => Manifest::read(&found)?,
             };
-            if !found.join("mod.alg").is_file() {
-                let message = format!("`{}` has no mod.alg, which has what others can import", dependency.name);
+            if !found.join("mod.end").is_file() {
+                let message = format!("`{}` has no mod.end, which has what others can import", dependency.name);
                 return Err(manifest.problem(message, dependency.span.clone()));
             }
             packages.push(Package { key, manifest: found_manifest, directory: found, chosen, dependencies: Vec::new() });

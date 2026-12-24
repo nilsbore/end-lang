@@ -183,7 +183,7 @@ fn tables_are_those_of_rust() {
 /// Runs a program with one argument, and gives what it prints.
 fn run(code: &str, argument: &Path) -> String {
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("program.alg");
+    let source = directory.path().join("program.end");
     std::fs::write(&source, code).unwrap();
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_alg-lang"));
     let output = command.arg("run").arg(&source).arg("--").arg(argument).output().unwrap();

@@ -197,8 +197,8 @@ mod tests {
 
     #[test]
     fn positions_count_characters() {
-        let file = File::new("a.alg", "é\nxy\n\nz");
+        let file = File::new("a.end", "é\nxy\n\nz");
         let positions = [0, 1, 2, 4, 5, 6].map(|offset| file.position(offset));
-        assert_eq!(positions, ["a.alg:1:1", "a.alg:1:2", "a.alg:2:1", "a.alg:2:3", "a.alg:3:1", "a.alg:4:1"]);
+        assert_eq!(positions, ["a.end:1:1", "a.end:1:2", "a.end:2:1", "a.end:2:3", "a.end:3:1", "a.end:4:1"]);
     }
 }

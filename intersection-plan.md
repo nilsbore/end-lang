@@ -29,7 +29,7 @@
 - **Forward declaration syntax**: `def type tensor = pass` creates `Type::Unknown` placeholders
 - **Universal subtyping**: `Type::Unknown <: AnyType` for seamless compatibility
 - **Function body type checking**: Complete support for let bindings, function calls, member access
-- **Real-world program support**: `examples/syntax.alg` processes complex function bodies successfully
+- **Real-world program support**: `examples/syntax.end` processes complex function bodies successfully
 
 **Phase 4b**: Advanced Type Features & Pattern Matching ✅ (COMPLETED)
 - **Pattern matching & sum types**: Complete pattern variable type extraction from sum type variants
@@ -438,7 +438,7 @@ All planned development phases have been successfully implemented:
 - **True retroactive enhancement** across entire module scope
 - **Hierarchical module system** with export-at-definition and Python-style imports
 - **Parser hang resolution** enabling complex module compilation
-- **Real-world program support** (`examples/syntax.alg` and module examples working)
+- **Real-world program support** (`examples/syntax.end` and module examples working)
 
 **Module System Architecture Ready**:
 - **Export/import syntax functional**: `export def type`, `from module import items`
@@ -491,7 +491,7 @@ def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type,
 - ✅ **Object literals**: `{field = value}` synthesis with intersection types
 
 ### 4a.3 Real-World Program Support ✅
-**Achievement**: `examples/syntax.alg` processes successfully with 150+ lines of complex end-lang code including:
+**Achievement**: `examples/syntax.end` processes successfully with 150+ lines of complex end-lang code including:
 
 - **Forward-declared types**: `tensor[T,M,N]`, `Vec[T]`, `size`
 - **Generic functions**: `def times(a: T, b: T) -> T for T: type = a * b`
@@ -666,7 +666,7 @@ All Phase 4b features integrate seamlessly with existing intersection type syste
 Export syntax successfully implemented and working in hierarchical module system:
 
 ```rust
-# Type definitions - examples/module_system/math/mod.alg
+# Type definitions - examples/module_system/math/mod.end
 export def type Number = {value: i32}
 export def type Vector = {x: Number, y: Number}
 
@@ -689,7 +689,7 @@ export open Print^Number                       # Ready for implementation
 Python-style import syntax successfully implemented and parsing correctly:
 
 ```rust
-# Real working examples from examples/module_system/main.alg
+# Real working examples from examples/module_system/main.end
 from math import Number, Vector, add, multiply, subtract, vector_add, vector_scale
 from graphics import Color, ColorName, Shape, DrawStyle, Drawable, rgb, rgba
 
@@ -699,7 +699,7 @@ from math.simple import helper  # Submodule imports working
 
 **Implementation Evidence**:
 - ✅ **Import parsing**: `from module import item1, item2` parses successfully
-- ✅ **Module resolution**: File system mapping works (`math/mod.alg` → `math`)
+- ✅ **Module resolution**: File system mapping works (`math/mod.end` → `math`)
 - ✅ **Hierarchical imports**: Submodule imports (`math.simple`) functional
 - ✅ **Type checker integration**: Imported symbols available during type checking
 - ✅ **Error handling**: Missing imports properly reported as "variable not found"
@@ -734,11 +734,11 @@ struct ExportRegistry {
 Implement enhancement inheritance across module boundaries:
 
 ```rust
-# Module A: math/mod.alg
+# Module A: math/mod.end
 export def type Point = {x: f64, y: f64}
 export open Print^Point
 
-# Module B: graphics/mod.alg
+# Module B: graphics/mod.end
 from math import Point, Print^Point
 
 # ColoredPoint automatically inherits Print^Point
@@ -806,17 +806,17 @@ Complete module system with proper file structure support:
 **Directory Structure**:
 ```
 project/
-├── main.alg
+├── main.end
 └── math/
-    ├── mod.alg                    # Root math module → math
+    ├── mod.end                    # Root math module → math
     ├── geometry/
-    │   ├── mod.alg                # Submodule → math.geometry
+    │   ├── mod.end                # Submodule → math.geometry
     │   └── shapes/
-    │       └── mod.alg            # Deep submodule → math.geometry.shapes
-    ├── statistics.alg             # Single file → math.statistics
+    │       └── mod.end            # Deep submodule → math.geometry.shapes
+    ├── statistics.end             # Single file → math.statistics
     └── utils/
-        ├── mod.alg                # Directory module → math.utils
-        └── helpers.alg            # File submodule → math.utils.helpers
+        ├── mod.end                # Directory module → math.utils
+        └── helpers.end            # File submodule → math.utils.helpers
 ```
 
 **Technical Implementation**:
@@ -844,7 +844,7 @@ Ensure cross-module support works seamlessly with existing features:
 - **Root cause identified**: Infinite recursion in `match_parser` pattern parsing logic
 - **Critical fix applied**: Restructured pattern parser with explicit base and recursive cases
 - **Result**: Module compilation completes in ~1 second (was hanging indefinitely)
-- **Evidence**: `cargo run examples/module_system/main.alg` now processes and shows specific parsing errors instead of hanging
+- **Evidence**: `cargo run examples/module_system/main.end` now processes and shows specific parsing errors instead of hanging
 
 **4c.2 Module System Architecture Validation ✅**
 - **Design verification**: Confirmed hierarchical structure matches `hierarchical_module_system.md` specification
@@ -856,7 +856,7 @@ Ensure cross-module support works seamlessly with existing features:
 - **Complex module examples**: Enhanced `examples/module_system/` with comprehensive cross-module function usage
 - **Import syntax functional**: `from math import Number, add` parses and processes correctly
 - **Hierarchical imports**: `from math.simple import helper` works for submodule imports
-- **Let statements supported**: Function bodies with multiple `let` statements parse correctly (confirmed by `examples/syntax.alg`)
+- **Let statements supported**: Function bodies with multiple `let` statements parse correctly (confirmed by `examples/syntax.end`)
 
 **4c.4 Type Checker Integration Status ✅**
 - **Single-file mode limitation**: Type checker correctly reports "variable not found: Number" for imported types
@@ -869,7 +869,7 @@ Ensure cross-module support works seamlessly with existing features:
 **✅ Working Features**:
 - Export-at-definition syntax (`export def type`, `export def`)
 - Python-style imports (`from module import item1, item2`)
-- Hierarchical module structure (`math/geometry/mod.alg` → `math.geometry`)
+- Hierarchical module structure (`math/geometry/mod.end` → `math.geometry`)
 - Complex function bodies with let statements and pattern matching
 - Module discovery and file system mapping
 - Parser no longer hangs on complex module examples
@@ -886,12 +886,12 @@ Ensure cross-module support works seamlessly with existing features:
 **Debug Output Demonstrates Functionality**:
 ```bash
 # Module parsing works correctly
-cargo run examples/module_system/main.alg
-Single file mode: parsing "examples/module_system/main.alg"
+cargo run examples/module_system/main.end
+Single file mode: parsing "examples/module_system/main.end"
 # Parses successfully, shows import statements, let bindings, function calls
 
 # Minimal test confirms module system architecture
-cargo run /tmp/minimal_test/main.alg
+cargo run /tmp/minimal_test/main.end
 from math import Number, add  # ✅ Parses correctly
 let a = Number(value = 5)     # ✅ Let statements work
 let result = add(a, b)        # ✅ Function calls work
@@ -899,9 +899,9 @@ let result = add(a, b)        # ✅ Function calls work
 ```
 
 **Comprehensive Module Examples Created**:
-- `examples/module_system/main.alg`: 102 lines of cross-module function usage
-- `examples/module_system/math/mod.alg`: 43 lines with multiline vector operations
-- `examples/module_system/graphics/mod.alg`: 100+ lines with enums and pattern matching
+- `examples/module_system/main.end`: 102 lines of cross-module function usage
+- `examples/module_system/math/mod.end`: 43 lines with multiline vector operations
+- `examples/module_system/graphics/mod.end`: 100+ lines with enums and pattern matching
 - All files have proper export syntax and complex function bodies
 
 ## Phase 5a: Method Dispatch Through Enhanced Types ✅ COMPLETED
@@ -1212,7 +1212,7 @@ if let Some(exported_type) = source_interface.exports.types.get(item) {
 
 **Complete Example**:
 ```rust
-// lib.alg
+// lib.end
 export def type Counter = {value: i32}
 
 export open Add^Counter
@@ -1223,7 +1223,7 @@ close Add^Counter
 export def create_counter(val: i32) -> Counter =
     Counter(value = val)
 
-// main.alg
+// main.end
 from lib import Counter, create_counter, add
 
 def main() -> i32 =

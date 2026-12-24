@@ -1,6 +1,6 @@
 # Counts the words in the files that are given as arguments, or in the input if there are none.
 #
-#     alg-lang run examples/word_count.alg -- PLAN.md
+#     alg-lang run examples/word_count.end -- PLAN.md
 
 def type Count = {word: String, times: i32}
 

@@ -15,8 +15,8 @@ But the checker accepts most wrong programs, and the two main example files do n
 
 | Input | Result |
 |---|---|
-| `examples/syntax_complete.alg` | Parse error at line 9 (`3.14159`), never reaches the checker |
-| `examples/syntax.alg` | Type checking fails (`variable not found: N` in `mmul`), although `CLAUDE.md` says it passes |
+| `examples/syntax_complete.end` | Parse error at line 9 (`3.14159`), never reaches the checker |
+| `examples/syntax.end` | Type checking fails (`variable not found: N` in `mmul`), although `CLAUDE.md` says it passes |
 | `examples/module_system` | Passes |
 | Any failing single file | Process still exits 0 (directory mode does exit 1) |
 
@@ -83,7 +83,7 @@ def processNamed(entity: NamedEntity) -> String = entity.name      # rejects Ful
 ```
 
 An object literal still constructs a named type when one is expected (`let p: Person = {...}`).
-`syntax_complete.alg` assumed the opposite in `distance2D`, `processNamed` and
+`syntax_complete.end` assumed the opposite in `distance2D`, `processNamed` and
 `processTimestamped`, which now take structural parameters.
 
 **D2. Do traits propagate through structure automatically? Decided: no.** Implementing `Add` for
@@ -217,7 +217,7 @@ def main() -> i32 =
     return q.age
 ```
 
-In `syntax_complete.alg`, the one signature I found that needs a permission is `unwrapOrDefault`: it
+In `syntax_complete.end`, the one signature I found that needs a permission is `unwrapOrDefault`: it
 returns the payload of its argument, so it takes `opt: given Option[T]`. More may turn up once the
 checker runs on it.
 
@@ -325,7 +325,7 @@ deleted once the module example passes on the new one.
 - [x] Parser: precedence, parentheses, unary and logical operators, postfix chains, `return`,
       field assignment, nested patterns, permission syntax, spans on statements, names and expressions
 
-Every example parses except `simplified.alg`, a sketch of an older syntax. The current checker does
+Every example parses except `simplified.end`, a sketch of an older syntax. The current checker does
 not handle the new syntax: it rejects `return`, unary operators and permissions. M2 replaces it.
 
 ### M2. Type checker (done)
@@ -353,7 +353,7 @@ Choices made on the way, all open to change:
 - [x] Numbers, functions, control flow, structs, enums, `match`, generics, traits, constants, `print`
 - [x] `mut` parameters as pointers, with the checks that this needs
 
-`syntax_complete.alg` and the module example already run. Choices made on the way, all open to change:
+`syntax_complete.end` and the module example already run. Choices made on the way, all open to change:
 
 - Integer overflow and division by zero stop the program with a message, the position and exit code 101.
 - Integer division rounds towards zero, and the remainder has the sign of the left operand.
@@ -368,7 +368,7 @@ Choices made on the way, all open to change:
 - [x] Counted strings, heap boxes for types that contain themselves, `.share`
 
 String, list and tree programs run without leaks or invalid accesses under valgrind, which is part of the
-test suite. So does `syntax_complete.alg`. How it differs from section 5, all open to change:
+test suite. So does `syntax_complete.end`. How it differs from section 5, all open to change:
 
 - **Writing to a box that has other owners copies it first.** So a change is never visible through another
   variable, and a shared value can be stored where an owned one is expected. It costs one comparison per write.
@@ -466,7 +466,7 @@ channel takes 0.9 microseconds. A tiny task that is waited for at once takes up 
 wake up all the time. Many threads that add owners to the same values slow each other down, so borrow instead.
 
 How it was tested: random functions ran 16 times at once on the same arguments, and had to do the same as one after the
-other. Those, a pipeline of channels and `tests/run/threads.alg` also ran under ThreadSanitizer, which found no data
+other. Those, a pipeline of channels and `tests/run/threads.end` also ran under ThreadSanitizer, which found no data
 race in the end. It does find them if counts are not atomic.
 
 What could be better:
@@ -563,7 +563,7 @@ How they work is in `CLAUDE.md`. What was decided, all open to change:
   to say what it found. Here the files say it. The lock file only makes sure that a version is still the same. It also has what
   was asked for, to tell without a network if it still fits.
 - **One version of each package in a program.** Names are strict, so a `Value` of 1.x would not be one of 2.x.
-- **Only what `mod.alg` exports** can be imported by others. So everything else can change without a new major version.
+- **Only what `mod.end` exports** can be imported by others. So everything else can change without a new major version.
 - The names of packages have to be different within a program, since they are in the names of compiled functions.
 - Modules of a dependency are compiled like all others, in parallel, and come from the same cache.
 
