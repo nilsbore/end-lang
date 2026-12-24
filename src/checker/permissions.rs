@@ -648,7 +648,7 @@ impl<'a> Checker<'a> {
             }
             AccessOp::Share => {
                 self.expr(inner, Need::Read);
-                Mode::Shared
+                Mode::Owned
             }
             AccessOp::Ref => {
                 self.expr(inner, Need::Read);

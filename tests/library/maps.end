@@ -27,7 +27,7 @@ def test "values that are not copied" =
     groups[1][0] = "z"
     let twos = groups[2].share
     groups[2] = []
-    assertEqual((twos, groups.toString()), (["bb", "cc"], "{1: [z, d], 2: [], 3: [eee]}"))
+    assertEqual((twos.give, groups.toString()), (["bb", "cc"], "{1: [z, d], 2: [], 3: [eee]}"))
 
 def test "copies are independent" =
     let trees: given Map[String, Tree] = Map.new()

@@ -50,7 +50,7 @@ def test "picking and shuffling" =
     # All orders come up equally often
     let orders: given Map[String, i32] = Map.new()
     for _ in range(0, 6000):
-        let own: given Vec[String] = words.share
+        let own = words.share
         random.mut.shuffle(own.mut)
         let count = orders.mut.at(join(own, ""), 0)
         count = count + 1

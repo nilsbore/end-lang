@@ -16,7 +16,7 @@ export def plan(jobs: Vec[Job], wanted: Vec[String]) -> Result[Vec[Job], BadPlan
 
 def add(name: String, known: Map[String, Job], around: Vec[String], done: mut Set[String], ordered: mut Vec[Job]) -> Result[(), BadPlan] =
     if done.contains(name): return Ok(())
-    let path: given Vec[String] = around.share
+    let path = around.share
     path.mut.push(name)
     if around.contains(name): return Err(BadPlan(message = "these need each other: " + join(path, " -> ")))
     match known.get(name):

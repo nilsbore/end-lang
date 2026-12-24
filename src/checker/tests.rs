@@ -1161,6 +1161,21 @@ fn one_of_several_types_can_have_the_fields_of_a_bound() {
 }
 
 #[test]
+fn shares_are_checked_like_other_values() {
+    let with = |lines: &[&str]| format!("def main() -> () =\n    let a = [[1], [2]]\n    let b = a.share\n    {}", lines.join("\n    "));
+    accepts(&with(&["let first = b[0].ref", "a.mut.clear()", "print(first)"]));
+    let borrowed = "`b` cannot be changed while it is borrowed";
+    rejects(&with(&["let first = b[0].ref", "b.mut.clear()", "print(first)"]), borrowed);
+    rejects(&with(&["let c = b", "b.mut.clear()", "print(c)"]), borrowed);
+    rejects(&with(&["for x in b: b.mut.push(x.share)"]), borrowed);
+    rejects(&with(&["let f = fn() => b.len()", "b.mut.clear()", "print(f())"]), borrowed);
+    // The list is another one, but what is in it is still borrowed.
+    let refs = ["let x = [1]", "let refs = [x.ref]", "let more = refs.share", "x.mut.push(1)", "print(more.len())"];
+    rejects(&with(&refs), "`x` cannot be changed while it is borrowed");
+    rejects(&with(&["let n = 0", "let f = fn() => n = n + 1", "let g = f.share"]), "is used without `.share`");
+}
+
+#[test]
 fn one_mistake_gives_one_error() {
     for (source, message) in [
         ("def type P = {birthYear: i32}\ndef f() -> P = P(birthyear = 1)", ":2: `P` has no field `birthyear`. Did you mean `birthYear`?"),
@@ -1924,8 +1939,17 @@ fn only_owners_can_move() {
     rejects(&body(&["let t = a", "eat(t.give)"]), "`t` is only borrowed here");
     rejects(&body(&["let t = b", "t.n = 1"]), "`t` is only borrowed here, so it cannot be changed");
     accepts(&body(&["let t: shared Tree = a.give", "eat(t)", "eat(t)"]));
-    rejects(&body(&["let t = a.share", "t.n = 1"]), "`t` is shared, so it cannot be changed");
+    rejects(&body(&["let t: shared Tree = a.share", "t.n = 1"]), "`t` is shared, so it cannot be changed");
     accepts(&body(&["let t: given Tree = a.share", "t.n = 1"]));
+
+    // What `.share` gives belongs to the variable, whatever it is a share of.
+    for value in ["a.share", "a.share.give", "b.share", "c.share", "leaf().share", "b.ref.share"] {
+        accepts(&body(&[&format!("let t = {}", value), "t.n = 1", "change(t.mut)", "eat(t.share)", "eat(t.give)", "see(b)"]));
+    }
+    rejects(&body(&["let t = a.share", "eat(t)"]), "`t` gets a new owner here. Write `t.give` to move it, or `t.share`");
+    rejects(&body(&["let t = a.share", "eat(t.give)", "see(t)"]), "`t` is used after it was moved");
+    accepts(&body(&["match b.left.share:\n    | Some(t) =>\n        t.n = 2\n        eat(t.give)\n    | None => 0"]));
+    rejects(&body(&["let t = if x: a.share\n    else: b", "t.n = 1"]), "`t` is only borrowed here");
     rejects(&body(&["let t: given Tree = a"]), "`a` gets a new owner here");
 }
 

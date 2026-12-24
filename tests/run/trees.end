@@ -52,7 +52,7 @@ def main() -> () =
     let a = leaf(1)
     a.left = Some(leaf(0))
     let b = a.share
-    let c: given Tree = a.share
+    let c = a.share
     c.name = "changed"
     rename_all(a.mut, "?")
     print(a.name + " " + b.name + " " + c.name)

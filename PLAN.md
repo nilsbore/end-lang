@@ -212,7 +212,7 @@ def birthday(p: mut Person) -> () =
 def main() -> i32 =
     let p: Person = {name="Alice", age=30, address="123 Main St"}
     birthday(p.mut)
-    let q = p.share      # q can be copied freely, p is moved
+    let q = p.share      # q is another owner, and p can still be used
     let n = q.name       # String: count incremented, not copied
     return q.age
 ```
@@ -597,7 +597,7 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `Path`, `Duration` and `Instant`, and `Reader` and `Writer` instead of one type for files
 - [x] Modules that have to be imported, such as `std.random`. Every program checks what needs no import, so that part should not grow much
 - [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` still does. Only
-  `without share` could prevent that
+  `without share` could prevent that. It matters more since a share can be changed without writing its type
 - [x] `std.process`: programs with a list of arguments, and never a shell. One that is not run is an error (`MustUse`)
 - [x] `std.json`: reads into types. Numbers keep their digits, and a key that is there twice is an error
 - [x] `std.toml`, which was `examples/toml` before. It has the errors of `std.json`, and the dates of `std.date`
@@ -616,8 +616,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] Settings that can be missing took four lines each: `optional` and `listOf`
 - [x] `output` of a program showed its warnings, whoever they came from: `capture`
 - [x] Options could only be texts and numbers, and nothing suggested a name that looks alike
-- [ ] `let copy = list.share` cannot be changed. `let copy: given Vec[String] = list.share` can, although both are copies. That was needed
-  in ten places so far
+- [x] `let copy = list.share` could not be changed. `let copy: given Vec[String] = list.share` could, although both are copies. Now
+  `x.share` is owned, like the result of a function. So passing it to several functions that keep it needs `.share` or `.give`, unless
+  its type is written as `shared T`. `x.share.give` is the same as `x.share`
 - [ ] `def f(x: mut T) -> () = x.n = 1` has to be on two lines, but `fn(x) => x.n = 1` does not
 
 #### Messages

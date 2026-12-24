@@ -1,0 +1,79 @@
+# What `.share` gives can be changed, and nobody else sees that
+def type P without copy = {v: Vec[String], w: Vec[String]}
+def type Tree without copy = {n: i32, kids: Vec[Tree]}
+def type A without copy = {v: Vec[i32]}
+def type B without copy = {w: Vec[i32]}
+def names: Vec[i32] = [1, 2]
+def keep(v: given Vec[String]) -> i32 = v.len()
+def grow(v: ref Vec[i32]) -> Vec[i32] =
+    let own = v.share
+    own.mut.push(4)
+    own
+def swap(x: ref T, other: T) -> (T, T) for T: type =
+    let y = x.share
+    let old = replace(y.mut, other.give)
+    (old.give, y.give)
+def before(v: mut Vec[i32]) -> Vec[i32] =
+    let old = v.share
+    v.mut.push(0)
+    old.mut.push(9)
+    old
+
+def main() -> () =
+    let a = [[1], [2]]
+    let b = a.share
+    b.mut.push([3])
+    b[0].mut.push(9)
+    let c = a[1].share.give
+    c.mut.push(8)
+    print((a.share, b.share, c.share))
+    let t: given Tree = {n = 1, kids = [{n = 2, kids = []}]}
+    let u = t.share
+    u.kids[0].n = 5
+    print((t.kids[0].n, u.kids[0].n))
+    let m = toMap([(1, "x".repeat(2))])
+    let n = m.share
+    n[1] = "y"
+    n[2] = "z"
+    print((m.share, n.share))
+    print((grow(a[0]), before(a[0].mut), a[0].share, swap(a[0].ref, [7])))
+    let more = names.share
+    more.mut.push(3)
+    print((names.len(), more.len()))
+    let p = P(v = ["a".repeat(2)], w = ["b".repeat(2)])
+    let q = p.share
+    print(keep(q.v.give))
+    q.v = ["c"]
+    q.w[0] = "d".repeat(2)
+    print((p.v.share, p.w.share, q.v.share, q.w.share))
+    let e: A | B = A(v = [1])
+    let f = e.share
+    match f.mut:
+    | A(x) => x.v.mut.push(2)
+    | B(x) => x.w.mut.push(3)
+    match (e.share, f.share):
+    | (A(x), A(y)) => print((x.v.share, y.v.share))
+    | _ => ()
+    let r: Array[Vec[i32], 2] = [[1], [2]]
+    let s = r.share
+    s[0].mut.push(7)
+    print((r[0].share, s[0].share))
+    let some = Some(["o".repeat(2)])
+    match some.share:
+    | Some(x) =>
+        x.mut.push("k")
+        print((x.len(), keep(x.give)))
+    | None => ()
+    print(some)
+    # The list is another one, but its elements are the same
+    let locks = [Mutex.new(1)]
+    let others = locks.share
+    others[0].change(fn(k) => k = 5)
+    others.mut.push(Mutex.new(6))
+    print((locks.map(fn(k) => k.get()), others.map(fn(k) => k.get())))
+    let last = onRelease(fn() => print("released"))
+    if true:
+        let inner = last.share
+        let moved = inner.give
+        print("inner")
+    print("outer")

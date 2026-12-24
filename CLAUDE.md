@@ -722,7 +722,9 @@ Rules that are easy to miss:
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
   is still needed, so that is an error
 - While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
-  Different fields do not conflict. `let q = p.share` is independent
+  Different fields do not conflict. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
+  `Reader`, `Task` or `Cleanup`, both mean the same one
+- Only a variable, parameter or result whose type says `shared T` is `Mode::Shared`. It can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter

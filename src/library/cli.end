@@ -67,7 +67,7 @@ export def parseArgs(words: Vec[String], about: String, read: mut (mut Cli) -> T
 
 def Cli.help(self: Cli, about: String) -> String =
     let lines = [about, "", "usage: PROGRAM " + (if self.usage.first() == Some("COMMAND"): "" else: "[options] ") + join(self.usage, " ")]
-    let shown: given Vec[(String, String)] = self.shown.share
+    let shown = self.shown.share
     shown.mut.push(("--help -h", "show this"))
     let width = shown.fold(0, fn(width, (name, _)) => max(width, name.graphemes().count()))
     lines.mut.push("")

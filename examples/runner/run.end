@@ -48,7 +48,7 @@ def run(job: Job, inputs: String) -> Outcome =
 # `last` has the inputs with which each job worked before. `report` gets every outcome as soon as there is one.
 export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forced: bool, report: mut (Job, Outcome) -> ()) -> bool =
     let (put, outcomes) = channel()
-    let waiting: given Vec[Job] = jobs.share
+    let waiting = jobs.share
     let worked: given Set[String] = Set.new()
     let failed: given Set[String] = Set.new()
     let running = 0

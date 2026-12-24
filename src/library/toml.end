@@ -716,7 +716,7 @@ def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () =
             if !has_header(value): lines.mut.push(keyText(key) + " = " + inline(value))
         for (key, value) in entries:
             if has_header(value):
-                let inner: given Vec[String] = path.share
+                let inner = path.share
                 inner.mut.push(keyText(key))
                 match value:
                 | List(items) =>

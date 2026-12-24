@@ -148,7 +148,7 @@ def Numbers[f64]^Vec[f64].mean(self: Vec[f64]) -> Option[f64] = if self.isEmpty(
 else: Some(self.sum() / f64(self.len()))
 def Numbers[f64]^Vec[f64].median(self: Vec[f64]) -> Option[f64] =
     if self.isEmpty(): return None
-    let sorted: given Vec[f64] = self.share
+    let sorted = self.share
     sorted.mut.sort()
     let middle = sorted.len() / 2
     if sorted.len() % 2 == 1: Some(sorted[middle]) else: Some((sorted[middle - 1] + sorted[middle]) / 2.0)

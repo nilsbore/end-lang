@@ -78,7 +78,7 @@ def main() -> () =
     # Every thread changes its own copy
     let shared_: Vec[Vec[String]] = range_vec(50).map(fn(i) => ["a" + i.toString(), "b"])
     let lengths = range_vec(2000).parallelMap(fn(i) =>
-        let own: given Vec[Vec[String]] = shared_.share
+        let own = shared_.share
         own[i % 50][0] = "changed"
         own[(i + 1) % 50].mut.push("x")
         own.fold(0, fn(sum, row) => sum + row.len()))

@@ -41,7 +41,7 @@ def shown(text: String) -> String = match parseToml(text):
 def test "values go into types" =
     let fine = ["name = 'a'", "port = 80", "ratio = 1", "day = 2024-02-29", "start = 2024-02-29T12:00:00.5+01:00"]
     let change = fn(at: i32, line: String) =>
-        let lines: given Vec[String] = fine.share
+        let lines = fine.share
         lines[at] = line
         shown(join(lines, "\n"))
     assertEqual(change(0, fine[0]), "a 80 1.0 Thursday 2024-02-29T11:00:00.5Z")

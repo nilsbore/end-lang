@@ -33,7 +33,7 @@ def dice(random: Random, state: Vec[i32]) -> () =
     random.mut.next()
     let own = Random.new()
     own.within(range(1, 7))
-    let other = state.share
+    let other: shared Vec[i32] = state.share
     other.mut.push(1)
 
 def numbers() -> () =

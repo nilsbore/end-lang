@@ -7,7 +7,7 @@ def test "elements are changed, and copies are independent" =
     let v = [3, 1, 2]
     v[1] = v[1] + 10
     v.mut.push(7)
-    let w: given Vec[i32] = v.share
+    let w = v.share
     w[0] = 100
     assertEqual(v, [3, 11, 2, 7])
     assertEqual(w.mut.pop(), Some(7))
