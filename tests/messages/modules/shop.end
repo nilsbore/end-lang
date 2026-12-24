@@ -17,3 +17,9 @@ export def restock(items: mut Vec[i32], more: given Vec[i32]) -> () = items.mut.
 
 export def type Box = {width: i32, label: String}
 def internal() -> i32 = 1
+
+export def cheapest(items: Vec[T]) -> Option[ref T] for T: Order =
+    items.first()
+export def type Shelf for T: Describe = {item: T}
+export def rename(x: mut {name: String}) -> () =
+    x.name = "new"

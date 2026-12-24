@@ -335,6 +335,19 @@ impl Bound {
     }
 }
 
+/// Where something is written, only for errors. So two things that differ in nothing else are the same.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub module: usize,
+    pub span: Span,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericParam {
     pub name: Arc<str>,
@@ -344,6 +357,7 @@ pub struct GenericParam {
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
+    pub written: Written,
 }
 
 /// Claims made by the types written in a signature. They need the implementations of all

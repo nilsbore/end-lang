@@ -566,6 +566,7 @@ impl<'a> Resolver<'a> {
                 is_size: self.params[first + index].is_size,
                 bound: self.bound(first + index, &arg.ty),
                 is_implicit: false,
+                written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
             })
             .collect()
     }
@@ -1058,7 +1059,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             resolver.error("a test cannot be in an `open` block", &func.span);
         }
         if !matches!(func.owner, Owner::Impl(_)) {
-            add_implicit_generics(&mut func, &types);
+            add_implicit_generics(module, &mut func, &types);
         }
         funcs.push(func);
     }
@@ -1074,7 +1075,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
 }
 
 /// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
-fn add_implicit_generics(func: &mut FuncDef, types: &[String]) {
+fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
     for (param, written) in func.params.iter_mut().zip(types) {
         if !is_mut(&param.permission) || !matches!(&param.ty, Ty::Meet(meet) if meet.named.is_empty()) {
             continue;
@@ -1083,7 +1084,8 @@ fn add_implicit_generics(func: &mut FuncDef, types: &[String]) {
         let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone() });
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
-        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true });
+        let written = Written { module, span: param.span.clone() };
+        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true, written });
     }
 }
 

@@ -199,7 +199,7 @@ Error: `Person` does not implement `ToString`
     │
  37 │     print(Person(name = "Ada", age = 1))
     │     ──┬──
-    │       ╰──── here
+    │       ╰──── `print` asks for it
     │
     │ Help: Write `def ToString^Person.toString(self: Person) -> String = ...`
 ────╯

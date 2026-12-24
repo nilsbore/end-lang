@@ -595,7 +595,8 @@ mistakes, and all names in it still mean the same.
   Names that look alike are suggested, and the syntax of other languages is recognized. `ariadne` is at 0.6
 - `chumsky` is not coming back for that. Good messages came from knowing what was expected and found, which the parser does anyway
 - [x] Notes can show places in other files: the parameter, field, variant or trait that a mistake is about (2026-12-24)
-- [ ] They cannot show the library, which is no file. And if a type parameter needs a trait, nothing shows which function asks for it
+- [x] If a type lacks a trait or field that a type parameter needs, they show the function or type that asks for it
+- [ ] They cannot show the library, which is no file. Only its name is mentioned
 
 #### Tests
 

@@ -1,7 +1,7 @@
 Error: `internal` is private to module `shop`
     ╭─[ tests/messages/modules/main.end:2:61 ]
     │
-  2 │ from shop import Item, Size, Describe, Box, total, restock, internal
+  2 │ from shop import Item, Size, Describe, Box, total, restock, internal, cheapest, Shelf, rename
     │                                                             ────┬───
     │                                                                 ╰───── here
     │
@@ -232,5 +232,69 @@ Error: `Describe` for `Other` is missing `rank`
   5 │     rank: (T, i32) -> i32,
     │     ──┬─
     │       ╰─── the trait asks for it here
+────╯
+
+Error: `Plain` does not implement `Order`
+    ╭─[ tests/messages/modules/main.end:34:16 ]
+    │
+ 34 │     let best = cheapest([plain])
+    │                ────┬───
+    │                    ╰───── here
+    │
+    ├─[ tests/messages/modules/shop.end:21:57 ]
+    │
+ 21 │ export def cheapest(items: Vec[T]) -> Option[ref T] for T: Order =
+    │                                                         ────┬───
+    │                                                             ╰───── `cheapest` asks for it here
+    │
+    │ Help: Write `def Order^Plain.compare(a: Plain, b: Plain) -> i32 = ...`
+────╯
+
+Error: `Plain` does not implement `Describe`
+    ╭─[ tests/messages/modules/main.end:35:17 ]
+    │
+ 35 │     let shelf = Shelf(item = plain)
+    │                 ─────────┬─────────
+    │                          ╰─────────── here
+    │
+    ├─[ tests/messages/modules/shop.end:23:27 ]
+    │
+ 23 │ export def type Shelf for T: Describe = {item: T}
+    │                           ─────┬─────
+    │                                ╰─────── `Shelf` asks for it here
+────╯
+
+Error: expected `{name: String}`, found `Plain`, which has no field `name`
+    ╭─[ tests/messages/modules/main.end:36:5 ]
+    │
+ 36 │     rename(plain.mut)
+    │     ───┬──
+    │        ╰──── this is `Plain`, which has no field `name`
+    │
+    ├─[ tests/messages/modules/shop.end:24:19 ]
+    │
+ 24 │ export def rename(x: mut {name: String}) -> () =
+    │                   ──────────┬──────────
+    │                             ╰──────────── `rename` asks for it here
+────╯
+
+Error: `Plain` does not implement `ToString`
+    ╭─[ tests/messages/modules/main.end:37:5 ]
+    │
+ 37 │     print(plain)
+    │     ──┬──
+    │       ╰──── `print` asks for it
+    │
+    │ Help: Write `def ToString^Plain.toString(self: Plain) -> String = ...`
+────╯
+
+Error: `Plain` does not implement `Order`
+    ╭─[ tests/messages/modules/main.end:39:13 ]
+    │
+ 39 │     all.mut.sort()
+    │             ──┬─
+    │               ╰─── `sort` asks for it
+    │
+    │ Help: Write `def Order^Plain.compare(a: Plain, b: Plain) -> i32 = ...`
 ────╯
 

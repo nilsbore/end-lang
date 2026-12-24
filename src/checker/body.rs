@@ -38,6 +38,8 @@ struct Obligation {
     ty: Ty,
     bound: Bound,
     span: Span,
+    /// What asks for it, and where it says so.
+    asked_by: (String, Written),
 }
 
 /// The variables of one function.
@@ -398,7 +400,7 @@ impl<'a> BodyChecker<'a> {
             };
             self.error(message, &span);
         }
-        for Obligation { ty, bound, span } in std::mem::take(&mut self.obligations) {
+        for Obligation { ty, bound, span, asked_by: (name, written) } in std::mem::take(&mut self.obligations) {
             let ty = self.infer.resolve(&ty);
             // An `E | Timeout` with an unknown `E` is reported as that.
             let is_open = ty.members().iter().any(|ty| self.infer.open_kind(ty).is_some());
@@ -407,6 +409,10 @@ impl<'a> BodyChecker<'a> {
             }
             if let Some(problem) = self.infer.unsatisfied(&ty, &bound) {
                 self.error(problem, &span);
+                match (written.module, self.errors.last_mut()) {
+                    (PRELUDE, Some(error)) => error.label = Some(format!("`{}` asks for it", name)),
+                    _ => self.add_note(Some(Note::within(format!("`{}` asks for it here", name), written.span, written.module))),
+                }
             }
         }
         for (ty, value, negative, span) in std::mem::take(&mut self.integers) {
@@ -831,7 +837,7 @@ impl<'a> BodyChecker<'a> {
                 self.deciding.push(self.obligations.len());
             }
             if bound.ty.is_some() || !bound.traits.is_empty() {
-                self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone() });
+                self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone(), asked_by: (name.to_string(), param.written.clone()) });
             }
             if self.infer.open_kind(arg).is_some() {
                 let what = format!("`{}` of `{}`", param.name, name);
@@ -1004,10 +1010,12 @@ impl<'a> BodyChecker<'a> {
     /// A type defined with traits needs their implementations before it can have values.
     fn require_traits(&mut self, ty: &Ty, span: &Span) {
         for (id, ..) in self.infer.facts(ty).named {
-            let traits = self.env.type_(id).required_traits.clone();
+            let def = self.env.type_(id);
+            let traits = def.required_traits.clone();
             if !traits.is_empty() {
+                let asked_by = (def.name.clone(), Written { module: id.module, span: def.span.clone() });
                 let bound = Bound { ty: None, traits };
-                self.obligations.push(Obligation { ty: ty.clone(), bound, span: span.clone() });
+                self.obligations.push(Obligation { ty: ty.clone(), bound, span: span.clone(), asked_by });
             }
         }
     }

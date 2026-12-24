@@ -1,5 +1,5 @@
 # Errors about definitions in another file, which they show
-from shop import Item, Size, Describe, Box, total, restock, internal
+from shop import Item, Size, Describe, Box, total, restock, internal, cheapest, Shelf, rename
 
 def arguments() -> () =
     print(total([1], "2"))
@@ -27,5 +27,15 @@ def Describe^Own.describe(self: Own) -> i32 = 1
 
 def type Other = {x: i32}
 def Describe^Other.describe(self: Other) -> String = "other"
+
+def type Plain = {x: i32}
+
+def traits(plain: Plain) -> () =
+    let best = cheapest([plain])
+    let shelf = Shelf(item = plain)
+    rename(plain.mut)
+    print(plain)
+    let all = [plain]
+    all.mut.sort()
 
 def main() -> () = ()
