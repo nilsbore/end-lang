@@ -969,9 +969,15 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                 Err(message) => {
                     let known = source.defined.iter().filter(|(_, def)| def.exported).map(|(name, _)| *name);
                     let passed_on = source.imports.iter().filter(|import| import.exported).flat_map(|import| import.items.iter().copied());
-                    let near = match message.contains(". ") {
-                        true => String::new(),
-                        false => hints::did_you_mean(item, known.chain(passed_on)),
+                    let has_variant = |def: &&&ast::DefType| match &def.ty.0 {
+                        Type::Enum(variants) => variants.iter().any(|variant| variant.name.0 == *item),
+                        _ => false,
+                    };
+                    let owner = source.types.iter().find(has_variant);
+                    let near = match (owner, message.contains(". ")) {
+                        (Some(owner), _) => format!(". It comes with its type: import `{}`", owner.name.0),
+                        (None, true) => String::new(),
+                        (None, false) => hints::did_you_mean(item, known.chain(passed_on)),
                     };
                     // It is there, but private.
                     let module = names.iter().position(|other| other.path == source.path);

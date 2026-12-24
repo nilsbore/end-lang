@@ -1,0 +1,157 @@
+# More mathematics. `sqrt`, `floor`, `ceil`, `pow`, `exp`, `log`, `sin`, `cos`, `min` and `max` need no import.
+#
+# Angles are in radians. A function that has no result for a number, such as `asin(2)`, stops the program.
+
+export def pi: f64 = 3.141592653589793
+export def e: f64 = 2.718281828459045
+
+export def radians(degrees: f64) -> f64 = degrees * (pi / 180.0)
+export def degrees(radians: f64) -> f64 = radians * (180.0 / pi)
+
+export def tan(angle: f64) -> f64 = mathTan(angle)
+def mathTan(x: f64) -> f64 = builtin
+
+def inOne(name: String, x: f64) -> () = if !(x >= -1.0 && x <= 1.0):
+    panic(name + " is only defined from -1 to 1, not for " + x.toString())
+
+export def asin(x: f64) -> f64 =
+    inOne("asin", x)
+    mathAsin(x)
+def mathAsin(x: f64) -> f64 = builtin
+
+export def acos(x: f64) -> f64 =
+    inOne("acos", x)
+    mathAcos(x)
+def mathAcos(x: f64) -> f64 = builtin
+
+export def atan(x: f64) -> f64 = mathAtan(x)
+def mathAtan(x: f64) -> f64 = builtin
+
+# The angle of the point at (x, y). As in other languages, `y` comes first, so better write `atan2(y = 1, x = 0)`.
+export def atan2(y: f64, x: f64) -> f64 = mathAtan2(y, x)
+def mathAtan2(y: f64, x: f64) -> f64 = builtin
+
+# The distance of the point at (x, y).
+export def hypot(x: f64, y: f64) -> f64 = mathHypot(x, y)
+def mathHypot(x: f64, y: f64) -> f64 = builtin
+
+def positive(name: String, x: f64) -> () = if !(x > 0.0): panic(name + " is only defined for numbers above 0, not for " + x.toString())
+
+export def log2(x: f64) -> f64 =
+    positive("log2", x)
+    mathLog2(x)
+def mathLog2(x: f64) -> f64 = builtin
+
+export def log10(x: f64) -> f64 =
+    positive("log10", x)
+    mathLog10(x)
+def mathLog10(x: f64) -> f64 = builtin
+
+export def cbrt(x: f64) -> f64 = mathCbrt(x)
+def mathCbrt(x: f64) -> f64 = builtin
+
+# The nearest whole number. A half goes away from zero.
+export def round(x: f64) -> f64 = mathRound(x)
+def mathRound(x: f64) -> f64 = builtin
+
+# With so many digits after the point, as in `roundTo(2.345, 1)`. For something exact, such as money, count the smallest unit as an
+# integer instead.
+export def roundTo(x: f64, digits: i32) -> f64 =
+    let factor = pow(10.0, f64(digits))
+    let moved = round(x * factor) / factor
+    if isFinite(moved): moved else: x
+
+# Without what is after the point.
+export def truncate(x: f64) -> f64 = if x < 0.0: ceil(x) else: floor(x)
+
+# Neither infinite nor the result of something like `0.0 / 0.0`.
+export def isFinite(x: f64) -> bool = x - x == 0.0
+
+export def clamp(x: T, low: T, high: T) -> T for T: Order =
+    if high < low: panic("the lower limit is above the upper one")
+    if x < low: low
+    elif high < x: high
+    else: x
+
+# What is left of `a / b`, from 0 up to `b`, also if `a` is negative. `-1 % 7` is -1, and `modulo(-1, 7)` is 6.
+export def modulo(a: i64, b: i64) -> i64 =
+    if b <= 0: panic("modulo needs a second number above 0, not " + b.toString())
+    let rest = a % b
+    if rest < 0: rest + b else: rest
+
+# The largest number that divides both.
+export def gcd(a: i64, b: i64) -> i64 =
+    let (x, y) = (a.abs(), b.abs())
+    while y != 0:
+        let rest = x % y
+        x = y
+        y = rest
+    x
+
+# The smallest number that both divide.
+export def lcm(a: i64, b: i64) -> i64 = if a == 0 || b == 0: 0
+else: a.abs() / gcd(a, b) * b.abs()
+
+# `base` to the power of `exponent`, exactly. If that is too large, the program stops, as for `*`.
+export def power(base: i64, exponent: i32) -> i64 =
+    if exponent < 0: panic("a negative exponent has no integer as its result. Use `pow`")
+    let (result, factor, left) = (i64(1), base, exponent)
+    while left > 0:
+        if left % 2 == 1: result = result * factor
+        left = left / 2
+        if left > 0: factor = factor * factor
+    result
+
+export def trait Signed for T: type = {
+    # Without its sign.
+    abs: (T) -> T,
+    # -1, 0 or 1.
+    sign: (T) -> i32,
+}
+
+def Signed^i32.abs(self: i32) -> i32 = if self < 0: -self else: self
+def Signed^i32.sign(self: i32) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
+def Signed^i64.abs(self: i64) -> i64 = if self < 0: -self else: self
+def Signed^i64.sign(self: i64) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
+def Signed^f64.abs(self: f64) -> f64 = if self < 0.0: -self else: self + 0.0
+def Signed^f64.sign(self: f64) -> i32 = if self < 0.0: -1 elif self > 0.0: 1 else: 0
+
+# For a `Vec` of numbers. An empty one has a sum, but no mean.
+export def trait Numbers for V: type, T: type = {
+    sum: (V) -> T,
+    mean: (V) -> Option[f64],
+    # The one in the middle, or the mean of the two that are there.
+    median: (V) -> Option[f64],
+    # How far they are from their mean. This is for all of something, and not for a sample of it.
+    deviation: (V) -> Option[f64],
+}
+
+def Numbers[i32]^Vec[i32].sum(self: Vec[i32]) -> i32 = self.fold(0, fn(sum, x) => sum + x)
+def Numbers[i32]^Vec[i32].mean(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
+def Numbers[i32]^Vec[i32].median(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
+def Numbers[i32]^Vec[i32].deviation(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
+
+def Numbers[i64]^Vec[i64].sum(self: Vec[i64]) -> i64 = self.fold(0, fn(sum, x) => sum + x)
+def Numbers[i64]^Vec[i64].mean(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
+def Numbers[i64]^Vec[i64].median(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
+def Numbers[i64]^Vec[i64].deviation(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
+
+# Remembers what is lost with each addition (Neumaier), so that ten times 0.1 is 1.
+def Numbers[f64]^Vec[f64].sum(self: Vec[f64]) -> f64 =
+    let (sum, lost) = (0.0, 0.0)
+    for x in self:
+        let next = sum + x
+        if isFinite(next): lost = lost + (if sum.abs() >= x.abs(): sum - next + x else: x - next + sum)
+        sum = next
+    sum + lost
+def Numbers[f64]^Vec[f64].mean(self: Vec[f64]) -> Option[f64] = if self.isEmpty(): None
+else: Some(self.sum() / f64(self.len()))
+def Numbers[f64]^Vec[f64].median(self: Vec[f64]) -> Option[f64] =
+    if self.isEmpty(): return None
+    let sorted: given Vec[f64] = self.share
+    sorted.mut.sort()
+    let middle = sorted.len() / 2
+    if sorted.len() % 2 == 1: Some(sorted[middle]) else: Some((sorted[middle - 1] + sorted[middle]) / 2.0)
+def Numbers[f64]^Vec[f64].deviation(self: Vec[f64]) -> Option[f64] =
+    let mean = self.mean()?
+    self.map(fn(x) => (x - mean) * (x - mean)).mean().map(fn(x) => sqrt(x))

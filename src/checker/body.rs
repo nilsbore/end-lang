@@ -2735,7 +2735,7 @@ impl<'a> BodyChecker<'a> {
         match want {
             Want::Type(ty) if is_call && self.infer.shallow(ty).is_unit() => {
                 let value = self.expr(expr, None);
-                let is_open = self.infer.open_kind(&value.ty).is_some();
+                let is_open = self.infer.open_kind(&value.ty) == Some(Kind::Any);
                 if is_open || value.ty.is_changing() || self.infer.coerce(&value.ty, ty) {
                     return self.fit(value, ty);
                 }

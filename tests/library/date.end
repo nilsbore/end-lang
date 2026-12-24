@@ -1,0 +1,70 @@
+from std.date import Date, DateTime, Moment, Zone, Weekday, parseDate, parseDateTime, parseMoment, daysInMonth, isLeapYear, today, BadDate
+
+def date(year: i32, month: i32, day: i32) -> Date = match Date.of(year, month, day):
+    | Some(date) => date
+    | None => panic("there is no such day")
+
+def test "every day follows the one before" =
+    let expected = date(1, 1, 1)
+    let count = 0
+    for year in range(1, 10000):
+        for month in range(1, 13):
+            for day in range(1, daysInMonth(year, month) + 1):
+                let found = date(year, month, day)
+                if found != expected.plusDays(count) || found.parts() != (year, month, day): panic(found.toString())
+                count = count + 1
+    assertEqual((count, date(1, 1, 1).daysUntil(date(9999, 12, 31))), (3652059, 3652058))
+
+def test "days that do not exist" =
+    assertEqual([(2023, 2, 29), (2024, 13, 1), (2024, 0, 1), (2024, 4, 31), (0, 1, 1), (10000, 1, 1), (2024, 1, 0)].map(fn((y, m, d)) => Date.of(y, m, d)), [None, None, None, None, None, None, None])
+    assertEqual((isLeapYear(2000), isLeapYear(1900), isLeapYear(2024), isLeapYear(2023)), (true, false, true, false))
+
+def test "days of the week" =
+    assertEqual([date(1970, 1, 1), date(2024, 2, 29), date(1, 1, 1), date(9999, 12, 31)].map(fn(d) => d.weekday()), [Thursday, Thursday, Monday, Friday])
+    assertEqual(date(2024, 3, 3).weekday().toString(), "Sunday")
+
+def test "calculating with dates" =
+    let start = date(2024, 1, 31)
+    assertEqual([1, 2, 12, 13, -1, -2, -11].map(fn(n) => start.plusMonths(n).toString()), ["2024-02-29", "2024-03-31", "2025-01-31", "2025-02-28", "2023-12-31", "2023-11-30", "2023-02-28"])
+    assertEqual((start.plusDays(30), start.plusDays(-31), start.daysUntil(date(2023, 12, 31))), (date(2024, 3, 1), date(2023, 12, 31), -31))
+    assert(start < date(2024, 2, 1) && toSet([start, date(2024, 1, 31)]).len() == 1)
+
+def test "beyond the calendar" =
+    shouldStop("only dates from the year 1 to 9999 can be used")
+    date(9999, 12, 31).plusDays(1)
+
+def test "reading dates" =
+    assertEqual(parseDate("2024-02-29").ok(), Some(date(2024, 2, 29)))
+    for text in ["2023-02-29", "2024-2-29", "24-02-29", "2024/02/29", "2024-02-29 ", "+024-02-29", "2024-02-2é", "", "29.02.2024"]:
+        match parseDate(text):
+        | Ok(date) => panic(date.toString())
+        | Err(e) => assertEqual(e.message, "`" + text + "` is not a date such as `2024-03-31`")
+    assertEqual(parseDateTime("2024-02-29T23:59:58").map(fn(t) => (t.date.day(), t.hour(), t.minute(), t.second())).ok(), Some((29, 23, 59, 58)))
+    assert(parseDateTime("2024-02-29T24:00:00").isErr() && parseDateTime("2024-02-29T12:00:00Z").isErr())
+
+def test "moments" =
+    let read = fn(text: String) => match parseMoment(text):
+        | Ok(moment) => moment.toString()
+        | Err(e) => e.message
+    assertEqual(read("2024-03-31T12:00:00Z"), "2024-03-31T12:00:00Z")
+    assertEqual(read("2024-03-31T00:30:00.250+02:00"), "2024-03-30T22:30:00.25Z")
+    assertEqual(read("1969-12-31 23:59:59.123456789123-01:30"), "1970-01-01T01:29:59.123456789Z")
+    assertEqual(read("2024-03-31T12:00:00"), "`2024-03-31T12:00:00` does not say its time zone, such as `Z` or `+02:00`")
+    for text in ["2024-03-31T12:00:00.Z", "2024-03-31T12:00:00+2:00", "2024-03-31T12:00:00+25:00", "2024-03-31T12:00Z", "2024-03-31", "2024-03-31T12:00:00Zé"]:
+        assert(read(text).contains("is not a time such as"))
+    assertEqual((Moment.ofUnix(0).toString(), Moment.ofUnix(-1).toString()), ("1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"))
+
+def test "calculating with moments" =
+    let start = Moment.ofUnix(1000000000)
+    assertEqual((start + hours(24)).toString(), "2001-09-10T01:46:40Z")
+    assertEqual((start + milliseconds(1500) + milliseconds(700)).toString(), "2001-09-09T01:46:42.2Z")
+    assertEqual((start + seconds(90) - start, start - (start + seconds(1))), (seconds(90), seconds(0)))
+    assert(start < start + microseconds(1))
+    let now = Moment.now()
+    assert(now.toUnix() > 1700000000 && Moment.now() >= now && now.text(Local).startsWith(today(Local).year().toString()))
+
+def test "zones" =
+    let moment = Moment.ofUnix(1000000000)
+    assertEqual((moment.text(Offset(330)), moment.text(Offset(-570))), ("2001-09-09T07:16:40+05:30", "2001-09-08T16:16:40-09:30"))
+    let shown = moment.dateTime(Offset(330))
+    assertEqual((shown.toString(), shown.moment(Offset(330)), shown.moment(Utc)), ("2001-09-09T07:16:40", Some(moment), Some(Moment.ofUnix(1000019800))))

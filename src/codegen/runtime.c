@@ -2002,6 +2002,39 @@ int32_t end_pathKind(const String *path) {
 
 int64_t end_clock(void) { return now(); }
 
+// Dates
+
+typedef struct {
+    int64_t seconds;
+    int32_t nanoseconds;
+} SystemTime;
+
+void end_systemTime(SystemTime *result) {
+    struct timespec time;
+    clock_gettime(CLOCK_REALTIME, &time);
+    *result = (SystemTime){time.tv_sec, (int32_t)time.tv_nsec};
+}
+
+// How many seconds the time zone of this computer is ahead of UTC at a time.
+int32_t end_localOffset(int64_t seconds) {
+    time_t time = seconds;
+    struct tm local;
+    return localtime_r(&time, &local) ? (int32_t)local.tm_gmtoff : 0;
+}
+
+// Mathematics
+
+double end_mathTan(double x) { return tan(x); }
+double end_mathAsin(double x) { return asin(x); }
+double end_mathAcos(double x) { return acos(x); }
+double end_mathAtan(double x) { return atan(x); }
+double end_mathAtan2(double y, double x) { return atan2(y, x); }
+double end_mathHypot(double x, double y) { return hypot(x, y); }
+double end_mathLog2(double x) { return log2(x); }
+double end_mathLog10(double x) { return log10(x); }
+double end_mathCbrt(double x) { return cbrt(x); }
+double end_mathRound(double x) { return round(x); }
+
 // Random numbers
 
 static uint64_t rotated(uint64_t x, int by) { return x << by | x >> (64 - by); }

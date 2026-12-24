@@ -1,0 +1,254 @@
+# Dates, and moments in time.
+#
+#     from std.date import Moment, Zone, today, parseDate
+#
+#     let due = parseDate("2024-03-31")?.plusMonths(1)       # 2024-04-30
+#     print(today(Local).daysUntil(due))
+#     print(Moment.now().text(Local))                        # 2024-03-31T12:00:00+02:00
+#
+# A `Date` is a day in the calendar, which is not the same time everywhere. A `Moment` is the same everywhere, and only has a date
+# in some time zone. So everything that goes from one to the other needs a `Zone`. To measure how long something takes, there is
+# `Instant`, since the clock of the system can be set to another time.
+
+# From the year 1 to 9999, in the calendar of today, also for times when it was not in use yet.
+export def type Date = {private days: i32}
+
+export def type BadDate = {message: String}
+def ToString^BadDate.toString(self: BadDate) -> String = self.message
+
+export def isLeapYear(year: i32) -> bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+export def daysInMonth(year: i32, month: i32) -> i32 =
+    if month < 1 || month > 12: panic("a month is from 1 to 12, not " + month.toString())
+    if month == 2: if isLeapYear(year): 29 else: 28
+    elif month == 4 || month == 6 || month == 9 || month == 11: 30
+    else: 31
+
+# The days since 1970-01-01, with years that start in March, so that a leap day is the last one.
+# https://howardhinnant.github.io/date_algorithms.html
+def dayNumber(year: i32, month: i32, day: i32) -> i32 =
+    let y = if month <= 2: year - 1 else: year
+    let era = y / 400
+    let ofEra = y - era * 400
+    let ofYear = (153 * (if month > 2: month - 3 else: month + 9) + 2) / 5 + day - 1
+    era * 146097 + ofEra * 365 + ofEra / 4 - ofEra / 100 + ofYear - 719468
+
+def firstDay: i32 = -719162
+def lastDay: i32 = 2932896
+
+def inCalendar(days: i64) -> Date =
+    if days < i64(firstDay) || days > i64(lastDay): panic("only dates from the year 1 to 9999 can be used")
+    {days = i32(days)}
+
+# `None` if there is no such day, as in `Date.of(2023, 2, 29)`.
+export def Date.of(year: i32, month: i32, day: i32) -> Option[Date] =
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month): None
+    else: Some({days = dayNumber(year, month, day)})
+
+# The year, month and day.
+export def Date.parts(self: Date) -> (i32, i32, i32) =
+    let days = self.days + 719468
+    let era = days / 146097
+    let ofEra = days - era * 146097
+    let year = (ofEra - ofEra / 1460 + ofEra / 36524 - ofEra / 146096) / 365
+    let ofYear = ofEra - (365 * year + year / 4 - year / 100)
+    let month = (5 * ofYear + 2) / 153
+    let day = ofYear - (153 * month + 2) / 5 + 1
+    let year = year + era * 400
+    if month < 10: (year, month + 3, day) else: (year + 1, month - 9, day)
+
+export def Date.year(self: Date) -> i32 =
+    let (year, _, _) = self.parts()
+    year
+export def Date.month(self: Date) -> i32 =
+    let (_, month, _) = self.parts()
+    month
+export def Date.day(self: Date) -> i32 =
+    let (_, _, day) = self.parts()
+    day
+
+export def type Weekday = | Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
+def Equal^Weekday
+def ToString^Weekday.toString(self: Weekday) -> String = match self:
+    | Monday => "Monday"
+    | Tuesday => "Tuesday"
+    | Wednesday => "Wednesday"
+    | Thursday => "Thursday"
+    | Friday => "Friday"
+    | Saturday => "Saturday"
+    | Sunday => "Sunday"
+
+export def Date.weekday(self: Date) -> Weekday =
+    # 1970-01-01 was a Thursday
+    [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday][(self.days - firstDay) % 7]
+
+export def Date.plusDays(self: Date, days: i32) -> Date = inCalendar(i64(self.days) + i64(days))
+
+# The same day of another month, or its last one if it is shorter. So a month after January 31 is February 28 or 29.
+export def Date.plusMonths(self: Date, months: i32) -> Date =
+    let (year, month, day) = self.parts()
+    let all = i64(year) * 12 + i64(month) - 1 + i64(months)
+    if all < 12 || all >= 120000: panic("only dates from the year 1 to 9999 can be used")
+    let (year, month) = (i32(all / 12), i32(all % 12) + 1)
+    {days = dayNumber(year, month, min(day, daysInMonth(year, month)))}
+
+# Negative if the other one is earlier.
+export def Date.daysUntil(self: Date, other: Date) -> i32 = other.days - self.days
+
+def Equal^Date
+def Order^Date.compare(a: Date, b: Date) -> i32 = a.days.compare(b.days)
+def Hash^Date.hash(date: Date) -> u64 = date.days.hash()
+
+def padded(n: i32, width: i32) -> String =
+    let text = n.toString()
+    "0".repeat(width - text.len()) + text
+
+# Such as `2024-03-31`.
+def ToString^Date.toString(self: Date) -> String =
+    let (year, month, day) = self.parts()
+    padded(year, 4) + "-" + padded(month, 2) + "-" + padded(day, 2)
+
+# Only digits, and exactly as many as there should be.
+def digits(text: String, start: i32, end: i32) -> Option[i32] =
+    let part = text.get(start, end)?
+    if part.chars().all(fn(c) => c.isDigit()): part.toInt().map(fn(n) => i32(n)) else: None
+
+def readDate(text: String) -> Option[Date] =
+    if text.len() != 10 || text.get(4, 5) != Some("-") || text.get(7, 8) != Some("-"): return None
+    Date.of(digits(text, 0, 4)?, digits(text, 5, 7)?, digits(text, 8, 10)?)
+
+# Only in the order of `2024-03-31`, since `03/04/2024` is another day in other countries.
+export def parseDate(text: String) -> Result[Date, BadDate] =
+    readDate(text).okOr(BadDate(message = "`" + text + "` is not a date such as `2024-03-31`"))
+
+# What a calendar and a clock on the wall show, without saying where.
+export def type DateTime = {date: Date, private second_of_day: i32}
+
+# `None` if there is no such time.
+export def Date.at(self: Date, hour: i32, minute: i32, second: i32) -> Option[DateTime] =
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59: None
+    else: Some({date = self, second_of_day = hour * 3600 + minute * 60 + second})
+
+export def DateTime.hour(self: DateTime) -> i32 = self.second_of_day / 3600
+export def DateTime.minute(self: DateTime) -> i32 = self.second_of_day / 60 % 60
+export def DateTime.second(self: DateTime) -> i32 = self.second_of_day % 60
+
+def Equal^DateTime
+def Order^DateTime.compare(a: DateTime, b: DateTime) -> i32 = (a.date, a.second_of_day).compare((b.date, b.second_of_day))
+def Hash^DateTime.hash(time: DateTime) -> u64 = (time.date, time.second_of_day).hash()
+
+# Such as `2024-03-31T12:00:00`.
+def ToString^DateTime.toString(self: DateTime) -> String =
+    self.date.toString() + "T" + padded(self.hour(), 2) + ":" + padded(self.minute(), 2) + ":" + padded(self.second(), 2)
+
+def readDateTime(text: String) -> Option[DateTime] =
+    let is_like_one = text.len() == 19 && ["T", "t", " "].contains(text.get(10, 11)?) && text.get(13, 14)? == ":" && text.get(16, 17)? == ":"
+    if !is_like_one: return None
+    readDate(text.get(0, 10)?)?.at(digits(text, 11, 13)?, digits(text, 14, 16)?, digits(text, 17, 19)?)
+
+# `2024-03-31T12:00:00`, without a time zone.
+export def parseDateTime(text: String) -> Result[DateTime, BadDate] =
+    readDateTime(text).okOr(BadDate(message = "`" + text + "` is not a time such as `2024-03-31T12:00:00`"))
+
+export def type Zone =
+    | Utc
+    # That of the computer, with its summer time
+    | Local
+    # Always so many minutes ahead of UTC, or behind it if this is negative
+    | Offset(i32)
+
+# The same everywhere. The clock of the computer can be set, so a later one can come out earlier.
+export def type Moment = {private seconds: i64, private nanoseconds: i32}
+
+export def Moment.now() -> Moment =
+    let (seconds, nanoseconds) = systemTime()
+    {seconds = seconds, nanoseconds = nanoseconds}
+def systemTime() -> (i64, i32) = builtin
+
+# Seconds since the start of 1970 in UTC, which many other programs count.
+export def Moment.ofUnix(seconds: i64) -> Moment =
+    if seconds < i64(firstDay) * 86400 || seconds >= i64(lastDay + 1) * 86400: panic("only times from the year 1 to 9999 can be used")
+    {seconds = seconds, nanoseconds = 0}
+export def Moment.toUnix(self: Moment) -> i64 = self.seconds
+
+export def Moment.add(self: Moment, time: Duration) -> Moment =
+    let whole = floor(time.toSeconds())
+    let rest = self.nanoseconds + i32(floor((time.toSeconds() - whole) * 1000000000.0 + 0.5))
+    let moment = Moment.ofUnix(self.seconds + i64(whole) + i64(rest / 1000000000))
+    moment.nanoseconds = rest % 1000000000
+    moment
+
+# The time between them, or nothing if `earlier` is the later one.
+export def Moment.subtract(self: Moment, earlier: Moment) -> Duration =
+    if self < earlier: return seconds(0)
+    seconds(f64(self.seconds - earlier.seconds) + f64(self.nanoseconds - earlier.nanoseconds) / 1000000000.0)
+
+def Equal^Moment
+def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
+def Hash^Moment.hash(moment: Moment) -> u64 = (moment.seconds, moment.nanoseconds).hash()
+
+# The seconds that a zone is ahead of UTC at some time.
+def Zone.ahead(self: Zone, seconds: i64) -> i32 = match self:
+    | Utc => 0
+    | Local => localOffset(seconds)
+    | Offset(minutes) =>
+        if minutes < -1440 || minutes > 1440: panic("a zone is not more than 1440 minutes from UTC, not " + minutes.toString())
+        minutes * 60
+def localOffset(seconds: i64) -> i32 = builtin
+
+# What a clock shows there at this moment.
+export def Moment.dateTime(self: Moment, zone: Zone) -> DateTime =
+    let seconds = self.seconds + i64(zone.ahead(self.seconds)) - i64(firstDay) * 86400
+    let date = inCalendar(i64(firstDay) + (if seconds < 0: i64(-1) else: seconds / 86400))
+    {date = date, second_of_day = i32(seconds % 86400)}
+
+# When a clock there shows this. `None` if it never does, since summer time starts and it skips an hour. If it does so twice, since
+# summer time ends, it is the first one.
+export def DateTime.moment(self: DateTime, zone: Zone) -> Option[Moment] =
+    let shown = i64(self.date.days) * 86400 + i64(self.second_of_day)
+    # The zone changes at most once in a day
+    let (before, after) = (zone.ahead(shown - 86400), zone.ahead(shown + 86400))
+    for ahead in [max(before, after), min(before, after)]:
+        let seconds = shown - i64(ahead)
+        if zone.ahead(seconds) == ahead: return Some({seconds = seconds, nanoseconds = 0})
+    None
+
+export def today(zone: Zone) -> Date = Moment.now().dateTime(zone).date
+
+# With the time zone, such as `2024-03-31T12:00:00+02:00`, or `Z` for UTC.
+export def Moment.text(self: Moment, zone: Zone) -> String =
+    let ahead = zone.ahead(self.seconds) / 60
+    let size = max(ahead, -ahead)
+    let offset = if ahead == 0: "Z"
+    else: (if ahead < 0: "-" else: "+") + padded(size / 60, 2) + ":" + padded(size % 60, 2)
+    let fraction = padded(self.nanoseconds, 9)
+    while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
+    self.dateTime(zone).toString() + (if fraction.isEmpty(): "" else: "." + fraction) + offset
+
+def ToString^Moment.toString(self: Moment) -> String = self.text(Utc)
+
+def readMoment(text: String) -> Option[Moment] =
+    let shown = readDateTime(text.get(0, 19)?)?
+    let rest = text.get(19, text.len())?
+    let nanoseconds = 0
+    if rest.startsWith("."):
+        let length = 0
+        while digits(rest, length + 1, length + 2).isSome(): length = length + 1
+        if length == 0: return None
+        let digits_ = rest.slice(1, min(length, 9) + 1)
+        nanoseconds = i32(digits_.toInt()?) * i32(pow(10.0, f64(9 - digits_.len())))
+        rest = rest.slice(length + 1, rest.len())
+    let minutes = if rest == "Z" || rest == "z": 0
+    else:
+        if rest.len() != 6 || rest.get(3, 4)? != ":" || !["+", "-"].contains(rest.get(0, 1)?): return None
+        let (hours, minutes) = (digits(rest, 1, 3)?, digits(rest, 4, 6)?)
+        if hours > 23 || minutes > 59: return None
+        (hours * 60 + minutes) * (if rest.startsWith("-"): -1 else: 1)
+    let moment = shown.moment(Offset(minutes))?
+    moment.nanoseconds = nanoseconds
+    Some(moment)
+
+# A time with its zone, as in https://www.rfc-editor.org/rfc/rfc3339: `2024-03-31T12:00:00Z` or `2024-03-31T12:00:00.5+02:00`.
+export def parseMoment(text: String) -> Result[Moment, BadDate] =
+    if readDateTime(text).isSome(): return Err(BadDate(message = "`" + text + "` does not say its time zone, such as `Z` or `+02:00`"))
+    readMoment(text).okOr(BadDate(message = "`" + text + "` is not a time such as `2024-03-31T12:00:00Z`"))

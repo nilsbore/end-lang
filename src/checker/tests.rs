@@ -1314,6 +1314,7 @@ fn endings_without_a_result() {
     accepts(&with("g()"));
     accepts(&with("\n    if b: g()\n    else: print(1)"));
     accepts(&with("[1].each(fn(x) => g())"));
+    accepts(&with("max(1, 2)"));
     rejects(&with("5"), "expected no value, found an integer");
     rejects(&with("b"), "expected no value, found `bool`");
     rejects(&with("u(g())"), "expected no value, found `i32`");
@@ -2244,6 +2245,14 @@ fn modules_can_import_each_other() {
         ("a", "from b import B\nexport def type A = {b: i32}\nexport def f(x: B) -> i32 = x.a.b"),
         ("b", "from a import A, f\nexport def type B = {a: A}\ndef g(x: B) -> i32 = f(x)"),
     ]);
+}
+
+#[test]
+fn a_variant_cannot_be_imported_alone() {
+    rejects_modules(
+        &[("other", "export def type Zone = | Utc | Local"), ("main", "from other import Local")],
+        "module `other` does not define `Local`. It comes with its type: import `Zone`",
+    );
 }
 
 #[test]

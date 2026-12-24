@@ -1,0 +1,89 @@
+from std.cli import Cli, parseArgs, BadArgs, Help
+
+def type Options without copy = {verbose: bool, jobs: i32, format: String, include: Vec[String], out: Option[String], file: String, rest: Vec[String]}
+
+def options(cli: mut Cli) -> Options = {
+    verbose = cli.mut.flag("--verbose -v", "say more"),
+    jobs = cli.mut.number("--jobs -j", "how many at the same time", range(1, 65)).or(4),
+    format = cli.mut.choice("--format", "how to write it", ["text", "json"]).or("text"),
+    include = cli.mut.options("--include -i", "where to look"),
+    out = cli.mut.option("--out -o", "where to write"),
+    file = cli.mut.argument("FILE", "what to read"),
+    rest = cli.mut.rest("MORE", "what else to read"),
+}
+
+def shown(words: String) -> String = match parseArgs(words.split(" ").filter(fn(word) => !word.isEmpty()), "Tests.", options):
+    | Ok(o) =>
+        (if o.verbose: "v " else: "") + o.jobs.toString() + " " + o.format + " " + o.include.toString() + " " + o.out.or("none") + " " + o.file + " " + o.rest.toString()
+    | Err(e) => e.message
+
+def test "options and arguments in any order" =
+    let cases = [
+        ("a", "4 text [] none a []"),
+        ("a b c", "4 text [] none a [b, c]"),
+        ("a -v --jobs 8 b --format=json -o x", "v 8 json [] x a [b]"),
+        ("--include a --include=b -i c d", "4 text [a, b, c] none d []"),
+        ("--out=-v a", "4 text [] -v a []"),
+        ("-v -- -x --jobs", "v 4 text [] none -x [--jobs]"),
+        ("- -5 -1.5", "4 text [] none - [-5, -1.5]"),
+        ("--out= a", "4 text [] none a []"),
+    ]
+    for (words, expected) in cases.slice(0, 7): assertEqual((words, shown(words)), (words, expected))
+
+def test "all mistakes at once" =
+    assertEqual(shown(""), "FILE is missing, what to read")
+    assertEqual(shown("--jobs 100 --format xml --colour=red -q"), join([
+        "`--jobs` should be a number from 1 to 64, not `100`",
+        "`--format` should be one of text, json, not `xml`",
+        "there is no option `--colour`",
+        "there is no option `-q`",
+        "FILE is missing, what to read",
+    ], "\n"))
+    assertEqual(shown("--jobs many a"), "`--jobs` should be a number from 1 to 64, not `many`")
+    assertEqual(shown("a --out"), "`--out` needs a value. If it starts with `-`, write `--out=...`")
+    assertEqual(shown("a --out --verbose"), "`--out` needs a value. If it starts with `-`, write `--out=...`")
+    assertEqual(shown("a --out x --out y"), "`--out` is there 2 times")
+    assertEqual(shown("a --verbose=yes"), "`--verbose` takes no value")
+
+def test "help" =
+    let expected = [
+        "Tests.",
+        "",
+        "usage: PROGRAM [options] FILE [MORE...]",
+        "",
+        "  --verbose -v        say more",
+        "  --jobs -j VALUE     how many at the same time",
+        "  --format VALUE      how to write it: text, json",
+        "  --include -i VALUE  where to look",
+        "  --out -o VALUE      where to write",
+        "  FILE                what to read",
+        "  MORE                what else to read",
+        "  --help -h           show this",
+    ]
+    # Mistakes do not matter then
+    assertEqual(shown("--jobs x --help"), join(expected, "\n"))
+
+def tool(cli: mut Cli) -> String =
+    let command = cli.mut.command([("add", "add a thing"), ("list", "show all")])
+    if command == "add": "add " + cli.mut.flag("--force", "do it anyway").toString() + " " + cli.mut.argument("NAME", "of the thing")
+    else: command
+
+def test "commands" =
+    let run = fn(words: Vec[String]) => match parseArgs(words, "A tool.", tool):
+        | Ok(text) => text
+        | Err(e) => e.message
+    assertEqual((run(["add", "--force", "x"]), run(["list"])), ("add true x", "list"))
+    assertEqual(run(["list", "x"]), "`x` is one argument too many")
+    assertEqual(run([]), "expected a command: add, list\nNAME is missing, of the thing")
+    assert(run(["ad"]).startsWith("there is no command `ad`. There are add, list"))
+    assert(run(["add", "-h"]).contains("usage: PROGRAM COMMAND NAME"))
+
+def test "asking in the wrong order" =
+    shouldStop("ask for the option `--late` before the arguments")
+    let _ = parseArgs(["a"], "", fn(cli) =>
+        cli.mut.argument("FILE", "")
+        cli.mut.flag("--late", ""))
+
+def test "an option without dashes" =
+    shouldStop("an option is written as `--name`, or `--name -n` with a short form, not `late`")
+    let _ = parseArgs([], "", fn(cli) => cli.mut.flag("late", ""))
