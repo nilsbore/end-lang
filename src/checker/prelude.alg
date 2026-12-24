@@ -393,6 +393,18 @@ export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] for T: type, U: t
     for item in self: result.mut.push(f(item))
     result
 
+# Pairs of the elements at the same position, as many as the shorter one has.
+export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)] for T: type, U: type =
+    let result: given Vec[(T, U)] = []
+    for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
+    result
+
+# The elements of all elements, one after the other.
+export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] for T: type =
+    let result: given Vec[T] = []
+    for part in self: result.mut.extend(part)
+    result
+
 export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] for T: type =
     let result: given Vec[T] = []
     for item in self:
@@ -882,6 +894,21 @@ export def String.startsWith(self: String, part: String) -> bool = builtin
 export def String.split(self: String, separator: String) -> Vec[String] = splitAt(self, separator)
 def splitAt(text: String, separator: String) -> Vec[String] = builtin
 
+# With `other` in every place where `part` is.
+export def String.replace(self: String, part: String, other: String) -> String =
+    if part.isEmpty(): panic("an empty text cannot be replaced")
+    joined(splitAt(self, part), other)
+
+export def String.repeat(self: String, times: i32) -> String = joined(collect(range(0, times)).map(fn(_) => self), "")
+
+# In all scripts that have them. A character that would become several, such as `ß`, stays the same.
+export def String.toUpper(self: String) -> String = fromChars(self.chars().map(fn(c) => upperCase(c)))
+export def String.toLower(self: String) -> String = fromChars(self.chars().map(fn(c) => lowerCase(c)))
+export def char.toUpper(self: char) -> char = upperCase(self)
+export def char.toLower(self: char) -> char = lowerCase(self)
+def upperCase(c: char) -> char = builtin
+def lowerCase(c: char) -> char = builtin
+
 # Without spaces and line breaks at the start and end.
 export def String.trim(self: String) -> String = trimmed(self)
 def trimmed(text: String) -> String = builtin
@@ -965,6 +992,21 @@ export def removeFile(path: String) -> Result[(), AccessError] =
     fileResult(problem, path, reason)
 def tryRemoveFile(path: String) -> (i32, String) = builtin
 
+# The names of the files and directories in a directory, in the order of the alphabet.
+export def listDirectory(path: String) -> Result[Vec[String], AccessError] =
+    let (problem, names, reason) = tryListDirectory(path)
+    if problem != 0: return Err(fileError(problem, path, reason))
+    let sorted: given Vec[String] = names.share
+    sorted.mut.sort()
+    Ok(sorted)
+def tryListDirectory(path: String) -> (i32, Vec[String], String) = builtin
+
+# Also makes the directories around it, if they are not there. If it exists already, nothing happens.
+export def makeDirectory(path: String) -> Result[(), AccessError] =
+    let (problem, reason) = tryMakeDirectory(path)
+    fileResult(problem, path, reason)
+def tryMakeDirectory(path: String) -> (i32, String) = builtin
+
 # An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. All copies
 # mean the same file, and using it after `close` stops the program.
 export def type File = {path: String, private number: i64, private cleanup: Cleanup}
@@ -1022,6 +1064,9 @@ export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(f
 export def type Cleanup = pass
 
 def cleanupWith(work: given () -> ()) -> Cleanup = builtin
+
+# A clock to measure how long something takes, as in `seconds() - start`. It does not say what time it is.
+export def seconds() -> f64 = builtin
 
 # What was written after the name of the program when it was started.
 export def args() -> Vec[String] = builtin

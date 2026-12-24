@@ -67,11 +67,12 @@ def entries(map: Map[K, V]) -> Vec[(K, V)] for K: type, V: type =
     found
 
 def line(name: String, sum: Sum) -> String =
-    "  " + padded(name, 20, false) + padded(sum.sales.toString(), 9, true) + " sales" +
-        padded(money(sum.cents), 16, true) + " EUR"
+    "  " + padded(name, 20, false)
+        + padded(sum.sales.toString(), 9, true) + " sales"
+        + padded(money(sum.cents), 16, true) + " EUR"
 
 def padded(text: String, width: i32, before: bool) -> String =
-    let space = join(collect(range(0, max(0, width - text.len()))).map(fn(_) => " "), "")
+    let space = " ".repeat(width - text.len())
     if before: space + text
     else: text + space
 

@@ -23,6 +23,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
 1. **Lexer** (`src/lexer.rs`): Hand-written and indentation-aware
    - Emits `Newline`, `Indent` and `Dedent` tokens, except inside brackets and after an operator or comma
+   - A line that starts with an operator or `.` continues the one before, if it is indented more
    - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
 
@@ -270,15 +271,16 @@ def main() -> () =
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
 - `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
-  `sortBy`, `each`, `fold`, `any`, `all`, ...
+  `sortBy`, `each`, `fold`, `any`, `all`, `zip`, `flatten`, ...
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
-- `String`: `chars`, `split`, `trim`, `contains`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
+- `String`: `chars`, `split`, `trim`, `contains`, `replace`, `repeat`, `toUpper`, `toLower`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
+- `listDirectory(path)` gives sorted names, `makeDirectory(path)` also makes the ones around it. `seconds() - start` measures time
 - `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file` reads, `file.write(text)` writes,
   and `file.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to

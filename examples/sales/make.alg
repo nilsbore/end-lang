@@ -14,6 +14,7 @@ def first_names: Vec[String] = ["Ann", "Bo", "Carla", "Deniz", "Emil", "Freja", 
 def last_names: Vec[String] = ["Smith", "Nilsson", "O'Hara", "Garcia", "Yilmaz", "Novak"]
 
 export def make(dir: String, shops: i32, rows: i32) -> Result[(), FileError] =
+    makeDirectory(dir)?
     let products = File.create(dir + "/products.csv")?
     products.write("code,name,category\n")
     for i in range(0, 200):

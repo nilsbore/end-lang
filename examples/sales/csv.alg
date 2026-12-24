@@ -34,5 +34,5 @@ export def fields(line: String) -> Result[Vec[String], BadQuotes] =
 export def row(values: Vec[String]) -> String = join(values.map(fn(value) => quote(value)), ",")
 
 def quote(value: String) -> String =
-    if value.contains(",") || value.contains("\""): "\"" + join(value.split("\""), "\"\"") + "\""
+    if value.contains(",") || value.contains("\""): "\"" + value.replace("\"", "\"\"") + "\""
     else: value

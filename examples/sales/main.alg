@@ -1,6 +1,6 @@
 # Cleans the sales of several shops, and sums them up.
 #
-#     alg-lang run examples/sales -- make data 6 50000     # makes data to try it with. `data` must exist
+#     alg-lang run examples/sales -- make data 6 50000     # makes data to try it with
 #     alg-lang run examples/sales -- run data
 #
 # `shops.csv` lists the shops and their files, and `products.csv` the products. The result is `clean.csv`,
@@ -40,6 +40,7 @@ def main() -> Result[(), FileError | BadTable | Usage] =
     Ok(())
 
 def pipeline(dir: String) -> Result[(), FileError | BadTable] =
+    let start = seconds()
     let (shops, catalog) = both(fn() => read_shops(dir), fn() => read_catalog(dir))
     let shops = shops.give?
     let catalog = catalog.give?
@@ -49,7 +50,7 @@ def pipeline(dir: String) -> Result[(), FileError | BadTable] =
     for _ in range(0, threads()): spawn(fn() => clean_all(lines, shops, catalog, put_batch))
     let sorted = in_order(batches)
 
-    for (shop, reader) in zip(shops, readers):
+    for (shop, reader) in shops.zip(readers):
         match reader.wait():
         | Ok(count) => print(shop.name + ": " + count.toString() + " rows")
         # The others still count
@@ -67,6 +68,7 @@ def pipeline(dir: String) -> Result[(), FileError | BadTable] =
     writeFile(dir + "/rejected.csv", "file,line,reason\n" + join(parts.map(fn(part) => part.rejected), ""))?
     writeFile(dir + "/report.txt", report.toString())?
     print(report)
+    printError("took " + i32((seconds() - start) * 1000).toString() + " ms")
     Ok(())
 
 # Reading
@@ -166,6 +168,3 @@ def clean_row(sale: Sale) -> String =
     let product = sale.product
     let values = [sale.order, sale.date.toString(), sale.shop, product.category, product.name, sale.customer]
     row(values) + "," + sale.quantity.toString() + "," + money(sale.cents) + "\n"
-
-def zip(a: Vec[A], b: Vec[B]) -> Vec[(A, B)] for A: type, B: type =
-    collect(range(0, min(a.len(), b.len()))).map(fn(i) => (a[i].share, b[i].share))

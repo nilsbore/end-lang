@@ -519,15 +519,16 @@ How it works, all open to change:
 
 #### Found while writing `examples/sales`
 
-What got in the way of an ordinary program of 470 lines. What is left is not decided:
+What got in the way of an ordinary program of 470 lines. What is left is not done:
 
 - [x] `Ok(rows)` at the end of a function needs `Ok(rows.give)`, although `rows` alone moves by itself. This came up most often
 - [x] No patterns for numbers and texts, as in `| 1 =>`
 - [x] `if` and `match` cannot be arguments or parts of other expressions
-- [ ] A line that starts with an operator does not continue the one before
-- [ ] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
-- [ ] No list of the files in a directory, and no way to make a directory
-- [ ] No way to measure time
+- [x] A line that starts with an operator does not continue the one before
+- [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
+- [x] No list of the files in a directory, and no way to make a directory
+- [x] No way to measure time
+- [ ] Tuples with four or more values cannot be printed or compared
 
 #### Errors
 

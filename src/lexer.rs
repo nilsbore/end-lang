@@ -217,6 +217,27 @@ impl fmt::Display for Token {
 }
 
 impl Token {
+    /// Whether a value can end here. After anything else, a line that is indented more is a block.
+    fn ends_expression(&self) -> bool {
+        matches!(
+            self,
+            Token::Ident(_)
+                | Token::Int(_)
+                | Token::Float(_)
+                | Token::Str(_)
+                | Token::Char(_)
+                | Token::Bool(_)
+                | Token::RParen
+                | Token::RBracket
+                | Token::RBrace
+                | Token::Question
+                | Token::Give
+                | Token::Share
+                | Token::Ref
+                | Token::Mut
+        )
+    }
+
     /// A line ending in one of these continues on the next line.
     fn continues_line(&self) -> bool {
         matches!(
@@ -337,10 +358,37 @@ impl Lexer {
         }
         match self.tokens.last() {
             Some((token, _)) if token.continues_line() => return,
+            Some((token, _)) if token.ends_expression() && self.is_continued() => return,
             Some(_) => self.push(Token::Newline, newline_at..newline_at),
             None => {}
         }
         self.start_line();
+    }
+
+    /// Whether the next line starts with an operator or a `.`, and is indented more than this one.
+    fn is_continued(&self) -> bool {
+        let mut line_start = self.pos;
+        let mut at = self.pos;
+        loop {
+            match self.chars.get(at) {
+                Some('\n') => line_start = at + 1,
+                Some(' ' | '\t' | '\r') => {}
+                Some('#') => {
+                    while self.chars.get(at + 1).map_or(false, |c| *c != '\n') {
+                        at += 1;
+                    }
+                }
+                _ => break,
+            }
+            at += 1;
+        }
+        let is_operator = match (self.chars.get(at), self.chars.get(at + 1)) {
+            (Some('+' | '-' | '*' | '/' | '%' | '<' | '>' | '.'), _) => true,
+            (Some('='), Some('=')) | (Some('!'), Some('=')) => true,
+            (Some('&'), Some('&')) | (Some('|'), Some('|')) => true,
+            _ => false,
+        };
+        is_operator && self.indents.last().map_or(false, |current| at - line_start > *current)
     }
 
     /// Whether lines and indentation count here.
@@ -697,6 +745,10 @@ mod tests {
         assert!(!tokens("f(\n  a,\n      b\n)")[..6].contains(&Newline));
         assert_eq!(tokens("a +\n    b"), vec![id("a"), Plus, id("b"), Newline, Eof]);
         assert_eq!(tokens("a\n-b"), vec![id("a"), Newline, Minus, id("b"), Newline, Eof]);
+        // A line that starts with one has to be indented more.
+        assert_eq!(tokens("a\n  # b\n\n  -b\n  .c\nd"), vec![id("a"), Minus, id("b"), Dot, id("c"), Newline, id("d"), Newline, Eof]);
+        assert_eq!(tokens("a =\n  -b")[..4], [id("a"), Assign, Newline, Indent]);
+        assert_eq!(tokens("a\n  | b")[..3], [id("a"), Newline, Indent]);
         // `=` starts a block instead.
         assert_eq!(tokens("a =\n  b")[..4], [id("a"), Assign, Newline, Indent]);
     }

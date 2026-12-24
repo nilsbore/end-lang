@@ -347,6 +347,39 @@ fn files_are_closed_and_report_problems() {
 }
 
 #[test]
+fn directories_can_be_made_and_listed() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("directories.alg");
+    let program = r#"
+def show(r: Result[T, FileError]) -> () for T: ToString = match r:
+    | Ok(x) => print(x)
+    | Err(NotFound(e)) => print("NotFound " + e.message)
+    | Err(NoPermission(e)) => print("NoPermission " + e.message)
+    | Err(e) => print("other " + e.message)
+def main() -> () =
+    let d = args()[0]
+    show(makeDirectory(d + "/a/b/c"))
+    show(makeDirectory(d + "/a/b/c/"))
+    show(makeDirectory(d + "//a//x"))
+    show(writeFile(d + "/a/z.txt", ""))
+    show(writeFile(d + "/a/.h", ""))
+    show(listDirectory(d + "/a"))
+    show(listDirectory(d + "/a/b/c"))
+    show(listDirectory(d + "/a/z.txt"))
+    show(makeDirectory(d + "/a/z.txt"))
+    show(makeDirectory(d + "/a/z.txt/q"))
+"#;
+    fs::write(&source, program).unwrap();
+    let output = compiler().arg("run").arg(&source).arg("--").arg(directory.path()).output().unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout).replace(directory.path().to_str().unwrap(), "D");
+    assert_eq!(
+        printed,
+        "()\n()\n()\n()\n()\n[.h, b, x, z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
+         other D/a/z.txt: File exists\nNotFound D/a/z.txt/q: Not a directory\n"
+    );
+}
+
+#[test]
 fn files_have_types_for_errors() {
     let directory = tempfile::tempdir().unwrap();
     let path = |name: &str| directory.path().join(name);
@@ -452,7 +485,6 @@ def check(file: Result[File, FileError]) -> () = match file:
 fn the_sales_pipeline_does_not_depend_on_threads() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");
-    fs::create_dir(&data).unwrap();
     let program = directory.path().join("sales");
     let built = compiler()
         .args(["build", "-o"])

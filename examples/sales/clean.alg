@@ -38,7 +38,7 @@ else: n.toString()
 export def sale(line: String, shop: Shop, catalog: Map[String, Product]) -> Result[Sale, Problem] =
     let columns = fields(line)?
     if columns.len() != 6: return Err(WrongColumns(found = columns.len()))
-    let code = upper(required(columns[2], "product")?)
+    let code = required(columns[2], "product")?.toUpper()
     let product = catalog.get(code).okOr(UnknownProduct(code = code))?
     let quantity = quantity_of(columns[4])?
     let cents = cents_of(columns[5])?
@@ -74,7 +74,7 @@ def quantity_of(text: String) -> Result[i32, Missing | Invalid] =
 # `1234.5`, `EUR 1,234.50` or `12.50 EUR`
 export def cents_of(text: String) -> Result[i64, Missing | Invalid] =
     let invalid = Invalid(column = "price", text = text)
-    let digits = without(without(required(text, "price")?, "EUR"), ",").trim()
+    let digits = required(text, "price")?.replace("EUR", "").replace(",", "").trim()
     let parts = digits.split(".")
     if parts.len() > 2 || digits.startsWith("-"): return Err(invalid)
     let whole = parts[0].toInt().okOr(invalid)?
@@ -110,9 +110,3 @@ def days_in(year: i32, month: i32) -> i32 =
     else: 28
     elif [4, 6, 9, 11].contains(month): 30
     else: 31
-
-def without(text: String, part: String) -> String = join(text.split(part), "")
-
-def upper(text: String) -> String = fromChars(text.chars().map(fn(c) =>
-    if c >= 'a' && c <= 'z': char(u32(c) - 32)
-    else: c))

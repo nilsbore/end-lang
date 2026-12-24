@@ -976,6 +976,10 @@ impl Parser {
         })
     }
 
+    fn is_line_start(&self) -> bool {
+        self.pos > 0 && matches!(self.tokens[self.pos - 1].0, Token::Newline | Token::Indent | Token::Dedent)
+    }
+
     /// A function without a name can end with a block, and what follows is on a line of its own.
     fn is_after_block(&self) -> bool {
         self.pos > 0 && matches!(self.tokens[self.pos - 1].0, Token::Dedent)
@@ -1111,6 +1115,9 @@ impl Parser {
                     body = AssignExpr::BlockExpr(Box::new(BlockExpr::Block(Block { body: vec![assign] })), span);
                 }
                 Expr::Closure(Box::new(Closure { params, result, body }))
+            }
+            token if binary_operator(&token).is_some() && self.is_line_start() => {
+                return self.error(format!("a line that starts with {} must be indented more than the one before", token));
             }
             _ => return self.unexpected("an expression"),
         };
@@ -1536,6 +1543,16 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
         assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+    }
+
+    #[test]
+    fn lines_that_start_with_an_operator() {
+        let sum = "def f(a: i32)\n    -> i32 = a\n    + 1\n    - 2\ndef g() -> i32 =\n    a\n        .b()\n        && c\n    -d";
+        assert_eq!(parse_program(sum).expect(sum).defs.len(), 2);
+        let needs = "a line that starts with `+` must be indented more than the one before";
+        assert!(error("def f() -> i32 =\n    a\n    + 1").contains(needs));
+        assert!(error("def f() -> i32 =\n    if a:\n        1\n    + 1").contains(needs));
+        assert!(error("def f() -> i32 =\n    a\n        b").contains("unexpected indentation"));
     }
 
     #[test]
