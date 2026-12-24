@@ -1,0 +1,119 @@
+# Runs other programs.
+#
+#     from std.process import command
+#
+#     let changes = command("git", ["status", "--short"]).output()?
+#     command("rm", []).file(path).run()?
+#
+# There is no shell in between. So spaces, quotes, `*` and `;` in an argument have no meaning, wherever they come from.
+
+# A program that is not started before `run`, `output` or `status`. All of them can be used several times.
+export def type Command without copy = {
+    private words: Vec[String],
+    private directory: Path,
+    private variables: Vec[String],
+    private input: Option[String],
+    private limit: Option[Duration],
+}
+def MustUse^Command
+
+# It is searched where the shell would look for it, if the name has no `/`.
+export def command(program: String, args: Vec[String]) -> Command =
+    let words = [program]
+    words.mut.extend(args)
+    {words = words, directory = path(""), variables = [], input = None, limit = None}
+
+export def Command.argument(self: given Command, text: String) -> Command =
+    self.words.mut.push(text)
+    self
+
+# The path of a file as an argument. With a name such as `-rf`, it still cannot be taken for an option.
+export def Command.file(self: given Command, path: Path) -> Command =
+    let text = path.toString()
+    self.words.mut.push(if text.startsWith("-"): "./" + text else: text)
+    self
+
+# Where it runs. Relative paths in its arguments start there.
+export def Command.inside(self: given Command, directory: Path) -> Command =
+    self.directory = directory
+    self
+
+# Sets a variable of its environment. The others are those of this program.
+export def Command.variable(self: given Command, name: String, value: String) -> Command =
+    if name.isEmpty() || name.contains("="): panic("`" + name + "` cannot be the name of a variable")
+    self.variables.mut.push(name + "=" + value)
+    self
+
+# What it reads as its input.
+export def Command.input(self: given Command, text: String) -> Command =
+    self.input = Some(text)
+    self
+
+# Stop it if it takes longer.
+export def Command.within(self: given Command, limit: Duration) -> Command =
+    self.limit = Some(limit)
+    self
+
+# It could not be started, mostly because there is no such program.
+export def type NotStarted = {message: String}
+
+# It ended with another code than 0. `errors` is what it wrote to the error output, if that was not shown.
+export def type Failed = {code: i32, errors: String, message: String}
+def ToString^NotStarted.toString(self: NotStarted) -> String = self.message
+def ToString^Failed.toString(self: Failed) -> String = self.message
+
+export def type CommandError = NotStarted | Failed | TimedOut
+
+# Runs it, with the input and output of this program, and waits for it.
+export def Command.run(self: Command) -> Result[(), CommandError] =
+    let (code, _, _) = self.start(false)?
+    if code == 0: Ok(())
+    else: Err(self.failed(code, ""))
+
+# What it writes. It has no input, unless there is an `input`. What it writes to the error output is part of the error if it fails,
+# and shown otherwise.
+export def Command.output(self: Command) -> Result[String, CommandError | NotUtf8] = Ok(fromUtf8(self.outputBytes()?)?)
+
+# The same for something that is not a text.
+export def Command.outputBytes(self: Command) -> Result[Vec[u8], CommandError] =
+    let (code, bytes, errors) = self.start(true)?.give
+    if code != 0: return Err(self.failed(code, errors.trimEnd()))
+    if !errors.isEmpty(): printError(errors.trimEnd())
+    Ok(bytes)
+
+# Only the code, for programs where one that is not 0 is no mistake. If a signal ended it, that is 128 and the number of the signal.
+export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
+    let (code, _, _) = self.start(false)?
+    Ok(code)
+
+def Command.failed(self: Command, code: i32, errors: String) -> Failed =
+    let how = if code > 128: "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
+    let message = "`" + self.words[0] + "` " + how + (if errors.isEmpty(): "" else: ": " + errors)
+    {code = code, errors = errors, message = message}
+
+def Command.start(self: Command, keeps_output: bool) -> Result[(i32, Vec[u8], String), NotStarted | TimedOut] =
+    let limit = self.limit.map(fn(limit) => limit.toSeconds()).or(-1.0)
+    let (problem, code, bytes, errors, reason) =
+        runProcess(self.words, self.directory.toString(), self.variables, self.input.isSome(), self.input.or(""), keeps_output, limit)
+    if problem == 1: return Err(NotStarted(message = "`" + self.words[0] + "` cannot be started: " + reason))
+    if problem == 2:
+        let time = self.limit.or(seconds(0)).toString()
+        return Err(TimedOut(message = "`" + self.words[0] + "` was stopped, because it took longer than " + time))
+    Ok((code, bytes, fromUtf8Lossy(errors)))
+
+def runProcess(
+    words: Vec[String],
+    directory: String,
+    variables: Vec[String],
+    has_input: bool,
+    input: String,
+    keeps_output: bool,
+    limit: f64,
+) -> (i32, i32, Vec[u8], Vec[u8], String) = builtin
+
+# The value of a variable of the environment, if it is set.
+export def environment(name: String) -> Option[String] =
+    let (is_set, value) = findVariable(name)
+    if is_set: Some(value)
+    else: None
+def findVariable(name: String) -> (bool, String) = builtin

@@ -2,9 +2,12 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -12,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -968,6 +972,7 @@ static FILE *open_file(const String *path, const char *mode) {
         return NULL;
     }
     FILE *file = fopen(name, mode);
+    if (file) fcntl(fileno(file), F_SETFD, FD_CLOEXEC);
     int error = errno;
     free(name);
     errno = error;
@@ -2052,4 +2057,238 @@ const String *end_randomText(int32_t count) {
     free(bytes);
     free(digits);
     return text;
+}
+
+// Other programs
+
+extern char **environ;
+
+typedef struct {
+    // 0 if it ran, 1 if it could not be started, and 2 if it took too long.
+    int32_t problem;
+    int32_t code;
+    const Vec *output;
+    const Vec *errors;
+    const String *reason;
+} Ended;
+
+// What a pipe gave so far.
+typedef struct {
+    int fd;
+    char *bytes;
+    size_t length, capacity;
+} Collected;
+
+// Only one at a time makes pipes, so that no other program gets them by accident.
+static pthread_mutex_t process_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool make_pipe(int ends[2]) {
+    if (pipe(ends)) return false;
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+    return true;
+}
+
+// The strings of the program, and NULL at the end. NULL if one has a zero in it.
+static char **c_strings(const Vec *strings) {
+    char **copies = calloc(strings->length + 1, sizeof *copies);
+    if (!copies) end_panic("out of memory");
+    for (int64_t i = 0; i < strings->length; i++) {
+        copies[i] = c_string(((const String **)strings->elements)[i]);
+        if (copies[i]) continue;
+        while (i--) free(copies[i]);
+        free(copies);
+        return NULL;
+    }
+    return copies;
+}
+
+static void free_strings(char **strings) {
+    for (char **string = strings; string && *string; string++) free(*string);
+    free(strings);
+}
+
+// The environment of this program with these variables, which belong to somebody else.
+static char **with_variables(char **variables) {
+    size_t count = 0, own = 0;
+    while (environ && environ[own]) own++;
+    char **all = variables;
+    while (*all) all++;
+    char **result = calloc(own + (all - variables) + 1, sizeof *result);
+    if (!result) end_panic("out of memory");
+    for (size_t i = 0; i < own; i++) {
+        size_t name = strcspn(environ[i], "=") + 1;
+        bool is_replaced = false;
+        for (char **other = variables; *other; other++) is_replaced |= !strncmp(environ[i], *other, name);
+        if (!is_replaced) result[count++] = environ[i];
+    }
+    for (char **variable = variables; *variable; variable++) {
+        // The last one counts.
+        size_t name = strcspn(*variable, "=") + 1;
+        bool is_replaced = false;
+        for (char **other = variable + 1; *other; other++) is_replaced |= !strncmp(*variable, *other, name);
+        if (!is_replaced) result[count++] = *variable;
+    }
+    return result;
+}
+
+// A file that is gone when it is closed. With a pipe, the program and this one could wait for each other.
+static int input_file(const String *input) {
+    FILE *file = tmpfile();
+    if (!file) return -1;
+    bool is_written = fwrite(input->bytes, 1, input->length, file) == (size_t)input->length && !fflush(file);
+    int fd = is_written ? dup(fileno(file)) : -1;
+    fclose(file);
+    if (fd < 0) return -1;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+// Reads until everything is closed. Whether that was in time.
+static bool collect(Collected *pipes, int count, int64_t end) {
+    while (true) {
+        struct pollfd waiting[2];
+        int open = 0;
+        for (int i = 0; i < count; i++) {
+            waiting[i] = (struct pollfd){pipes[i].fd, POLLIN, 0};
+            open += pipes[i].fd >= 0;
+        }
+        if (!open) return true;
+        int64_t left = end == FOREVER ? -1 : (end - now() + 999999) / 1000000;
+        if (end != FOREVER && left <= 0) return false;
+        if (poll(waiting, count, left > INT32_MAX ? INT32_MAX : (int)left) < 0 && errno != EINTR) return true;
+        for (int i = 0; i < count; i++) {
+            if (pipes[i].fd < 0 || !waiting[i].revents) continue;
+            Collected *to = &pipes[i];
+            if (to->capacity - to->length < 65536) {
+                to->capacity = to->capacity * 2 + 65536;
+                to->bytes = realloc(to->bytes, to->capacity);
+                if (!to->bytes) end_panic("out of memory");
+            }
+            ssize_t found = read(to->fd, to->bytes + to->length, to->capacity - to->length);
+            if (found > 0) {
+                to->length += found;
+            } else if (!found || errno != EINTR) {
+                close(to->fd);
+                to->fd = -1;
+            }
+        }
+    }
+}
+
+// Whether it ended in time.
+static bool wait_for(pid_t process, int *status, int64_t end) {
+    int64_t pause = 100000;
+    while (true) {
+        pid_t found = waitpid(process, status, end == FOREVER ? 0 : WNOHANG);
+        if (found == process || (found < 0 && errno != EINTR)) return true;
+        if (found || end == FOREVER) continue;
+        int64_t left = end - now();
+        if (left <= 0) return false;
+        if (left > pause) left = pause;
+        nanosleep(&(struct timespec){left / 1000000000, left % 1000000000}, NULL);
+        // Up to 10 ms
+        if (pause < 10000000) pause *= 2;
+    }
+}
+
+static const Vec *collected(Collected *from) {
+    if (from->length > INT32_MAX) end_panic("a program wrote more than 2147483647 bytes");
+    Vec *vec = end_vec_new(from->length, 1);
+    if (from->length) memcpy(vec->elements, from->bytes, from->length);
+    free(from->bytes);
+    return vec;
+}
+
+// Gives the number of an error.
+static int start_process(pid_t *process, char **words, char *directory, char **environment, int input, int output, int errors) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    if (input >= 0) posix_spawn_file_actions_adddup2(&actions, input, 0);
+    if (output >= 0) posix_spawn_file_actions_adddup2(&actions, output, 1);
+    if (errors >= 0) posix_spawn_file_actions_adddup2(&actions, errors, 2);
+    int error = *directory ? posix_spawn_file_actions_addchdir_np(&actions, directory) : 0;
+    if (!error) error = posix_spawnp(process, words[0], &actions, NULL, words, environment);
+    posix_spawn_file_actions_destroy(&actions);
+    return error;
+}
+
+static void close_all(int *files, int count) {
+    for (int i = 0; i < count; i++) {
+        if (files[i] >= 0) close(files[i]);
+    }
+}
+
+void end_runProcess(Ended *result, const Vec *words, const String *directory, const Vec *variables, bool has_input,
+                    const String *input, bool keeps_output, double limit) {
+    *result = (Ended){1, 0, &no_elements, &no_elements, &no_text};
+    char **arguments = c_strings(words), **changes = c_strings(variables), *place = c_string(directory);
+    // Input, and both ends of the pipes for the output and the errors.
+    int files[5] = {-1, -1, -1, -1, -1};
+    int error = arguments && changes && place ? 0 : EINVAL;
+    pid_t process = 0;
+    // What was printed before comes first.
+    fflush(stdout);
+    int64_t end = limit < 0 ? FOREVER : time_after(limit);
+    if (!error) {
+        char **environment = with_variables(changes);
+        pthread_mutex_lock(&process_lock);
+        if (has_input) files[0] = input_file(input);
+        else if (keeps_output) files[0] = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        bool is_ready = !(has_input || keeps_output) || files[0] >= 0;
+        if (keeps_output) is_ready = is_ready && make_pipe(files + 1) && make_pipe(files + 3);
+        error = is_ready ? start_process(&process, arguments, place, environment, files[0], files[2], files[4]) : errno;
+        pthread_mutex_unlock(&process_lock);
+        free(environment);
+        struct stat found;
+        if (error == ENOENT && *place && stat(place, &found)) {
+            result->reason = failure(OTHER, "its directory does not exist").text;
+        } else if (error) {
+            result->reason = system_failure(error).text;
+        }
+    } else {
+        result->reason = failure(OTHER, "an argument has a zero byte in it").text;
+    }
+    free_strings(arguments);
+    free_strings(changes);
+    free(place);
+    if (error) {
+        close_all(files, 5);
+        return;
+    }
+    // These belong to the other program now.
+    int given[] = {files[0], files[2], files[4]};
+    close_all(given, 3);
+
+    // Others can go on in the meantime, like while waiting for the input.
+    pthread_mutex_lock(&lock);
+    reading++;
+    provide();
+    pthread_mutex_unlock(&lock);
+    Collected pipes[2] = {{files[1], NULL, 0, 0}, {files[3], NULL, 0, 0}};
+    int status = 0;
+    bool is_done = collect(pipes, 2, end) && wait_for(process, &status, end);
+    if (!is_done) {
+        kill(process, SIGKILL);
+        wait_for(process, &status, FOREVER);
+        close_all((int[]){pipes[0].fd, pipes[1].fd}, 2);
+    }
+    pthread_mutex_lock(&lock);
+    reading--;
+    pthread_mutex_unlock(&lock);
+    result->problem = is_done ? 0 : 2;
+    result->code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+    result->output = collected(&pipes[0]);
+    result->errors = collected(&pipes[1]);
+}
+
+void end_findVariable(MaybeString *result, const String *name) {
+    char *copy = c_string(name);
+    const char *value = copy ? getenv(copy) : NULL;
+    free(copy);
+    *result = (MaybeString){false, &no_text};
+    if (!value) return;
+    if (!is_utf8(value, strlen(value))) end_panic("a variable of the environment is not valid UTF-8");
+    *result = (MaybeString){true, from_bytes(value, strlen(value))};
 }

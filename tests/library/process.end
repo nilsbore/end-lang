@@ -1,0 +1,88 @@
+from std.process import command, environment, Failed, NotStarted, CommandError
+
+def test "what a program writes" -> Result[(), CommandError | NotUtf8] =
+    assertEqual(command("echo", ["a", "b"]).output()?, "a b\n")
+    # Nothing in an argument has a meaning
+    let odd = ["$HOME", "a b", "*", "; exit 3", "\"'", "", "é"]
+    assertEqual(command("printf", ["[%s]"]).argument(odd[0]).argument(odd[1]).output()?, "[$HOME][a b]")
+    let args = ["[%s]"]
+    args.mut.extend(odd)
+    assertEqual(command("printf", args).output()?, "[$HOME][a b][*][; exit 3][\"'][][é]")
+    Ok(())
+
+def test "problems have types" =
+    match command("sh", ["-c", "echo why >&2; exit 3"]).output():
+    | Err(Failed(e)) => assertEqual((e.code, e.errors, e.message), (3, "why", "`sh` ended with code 3: why"))
+    | _ => panic("it should fail")
+    match command("no-such-program", []).run():
+    | Err(NotStarted(e)) => assertEqual(e.message, "`no-such-program` cannot be started: No such file or directory")
+    | _ => panic("there is none")
+    match command("ls", []).inside(path("/no/such/place")).run():
+    | Err(NotStarted(e)) => assertEqual(e.message, "`ls` cannot be started: its directory does not exist")
+    | _ => panic("there is none")
+    match command("sh", ["-c", "kill -9 $$"]).run():
+    | Err(Failed(e)) => assertEqual((e.code, e.message), (137, "`sh` was stopped by signal 9"))
+    | _ => panic("it was stopped")
+    assertEqual(command("echo", ["a\u{0}b"]).run().isErr(), true)
+    assertEqual(command("printf", ["\\377"]).output().isErr(), true)
+    match command("printf", ["\\377"]).outputBytes():
+    | Ok(bytes) => assertEqual(bytes, [255])
+    | Err(e) => panic(e.message)
+
+def test "codes" -> Result[(), CommandError | NotUtf8] =
+    assertEqual((command("true", []).status()?, command("false", []).status()?), (0, 1))
+    command("true", []).run()?
+    assert(command("false", []).run().isErr())
+    Ok(())
+
+def test "input, place and variables" -> Result[(), CommandError | NotUtf8] =
+    assertEqual(command("cat", []).input("a\nb").output()?, "a\nb")
+    # Without one there is nothing to wait for
+    assertEqual(command("cat", []).output()?, "")
+    assertEqual(command("pwd", []).inside(path("/")).output()?, "/\n")
+    let shown = command("sh", ["-c", "echo $A $B"]).variable("A", "1").variable("B", "x=y").variable("A", "2").output()?
+    assertEqual(shown, "2 x=y\n")
+    assert(environment("PATH").isSome() && environment("NO_SUCH_VARIABLE").isNone())
+    Ok(())
+
+def test "a lot in both directions" -> Result[(), CommandError | NotUtf8] =
+    let text = "0123456789abcde\n".repeat(200000)
+    assertEqual(command("cat", []).input(text).output()? == text, true)
+    # Both outputs at once
+    let both = command("sh", ["-c", "cat; head -c 300000 /dev/zero >&2; exit 1"]).input(text)
+    match both.output():
+    | Err(Failed(e)) => assertEqual(e.errors.len(), 300000)
+    | _ => panic("it should fail")
+    # A program that does not want its input
+    command("true", []).input(text).run()?
+    Ok(())
+
+def test "limits" =
+    let start = Instant.now()
+    match command("sleep", ["20"]).within(milliseconds(50)).run():
+    | Err(TimedOut(e)) => assertEqual(e.message, "`sleep` was stopped, because it took longer than 50 ms")
+    | _ => panic("it should take too long")
+    assert(command("sh", ["-c", "sleep 20 & sleep 20"]).within(milliseconds(50)).output().isErr())
+    assert(start.elapsed() < seconds(10))
+    assertEqual(command("echo", ["fast"]).within(seconds(20)).output().or(""), "fast\n")
+
+def test "a file is never an option" -> Result[(), FileError | CommandError | NotUtf8] =
+    let directory = path("/tmp/end-process-test")
+    makeDirectory(directory)?
+    writeFile(directory / "-n", "text")?
+    assertEqual(command("cat", []).file(path("-n")).inside(directory).output()?, "text")
+    removeFile(directory / "-n")?
+    Ok(())
+
+def test "many at the same time" =
+    let codes = collect(range(0, 40)).parallelMap(fn(i) => command("sh", ["-c", "exit " + i.toString()]).status().or(-1))
+    assertEqual(codes, collect(range(0, 40)))
+    # Others go on in the meantime
+    let start = Instant.now()
+    let tasks = collect(range(0, 30)).map(fn(_) => spawn(fn() => command("sleep", ["0.1"]).status().or(-1)))
+    for task in tasks: assertEqual(task.wait(), 0)
+    assert(start.elapsed() < seconds(2))
+
+def test "a name that is none" =
+    shouldStop("`A=B` cannot be the name of a variable")
+    let _ = command("true", []).variable("A=B", "c")

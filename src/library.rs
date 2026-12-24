@@ -14,7 +14,10 @@ pub const NAME: &str = "std";
 /// In front of their names in the compiler, like that of a package.
 pub const PREFIX: &str = "std/";
 
-const MODULES: [(&str, &str); 1] = [("random", include_str!("library/random.end"))];
+const MODULES: &[(&str, &str)] = &[
+    ("process", include_str!("library/process.end")),
+    ("random", include_str!("library/random.end")),
+];
 
 /// `std.random` and so on.
 pub fn modules() -> impl Iterator<Item = String> {
