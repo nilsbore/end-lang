@@ -549,10 +549,10 @@ What got in the way:
 - [x] A signature could not go on with `for T: type` on the next line
 - [x] `map.mut.at(key, []).mut.push(x)` was an error, and only worked without the second `.mut`
 - [x] What a generic function gives counted as borrowed from all of its arguments
-- [ ] The result of a function value counts as borrowed from everything that it captured, if there is a function in it. So
+- [x] The result of a function value counts as borrowed from everything that it captured, if there is a function in it. So
       `items.map(fn(item) => Row(make = ...))` does not work if the outer function also uses something that changes
-- [ ] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
-- [ ] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
+- [x] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
+- [x] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
 - [ ] No timers, and no way to wait for some time
 
 #### Errors

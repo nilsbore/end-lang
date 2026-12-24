@@ -33,19 +33,17 @@ export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Bindi
         let now = items.get()
         known.change(fn(known) =>
             let kept: given Map[String, State[T]] = Map.new()
-            let rows: given Vec[Row] = []
-            for item in now:
+            let rows = now.map(fn(item) =>
                 let name = key(item)
                 if kept.contains(name): panic("two rows of a list have the key " + name)
-                let state: State[T] = match known.get(name):
-                    | Some(state) =>
-                        state.set(item.share)
-                        state
+                let state = match known.get(name):
+                    | Some(state) => state
                     | None => ui.state(item.share)
+                state.set(item.share)
                 kept[name] = state
                 let change = fn(f: (mut T) -> ()) => items.change(fn(items) =>
                     for item in items.mut:
                         if key(item) == name: f(item.mut))
-                rows.mut.push(Row(key = name, make = fn() => show({get = fn() => state.get(), change = change})))
+                Row(key = name, make = fn() => show({get = fn() => state.get(), change = change})))
             known = kept.give
             rows))

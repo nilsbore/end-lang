@@ -42,13 +42,12 @@ export def todoApp(ui: Ui) -> View =
             draft.set("")
     let remove = fn(id: i32) => todos.change(fn(todos) => todos = todos.filter(fn(todo) => todo.id != id))
     # On another thread. The interface goes on, and shows the result when it is there
-    let load = fn() =>
+    let load = fn() -> () =>
         status.set("loading")
-        let _ = spawn(fn() =>
+        spawn(fn() =>
             let found = collect(range(1, 4)).map(fn(i) => "loaded " + i.toString())
             for title in found: append(title)
             status.set("loaded " + found.len().toString()))
-        ()
     let shown = Binding(
         get = fn() => todos.get().filter(fn(todo) => !todo.done || !only_open.get()),
         change = todos.binding().change)

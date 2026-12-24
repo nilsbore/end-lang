@@ -985,6 +985,66 @@ def f(b: given Box, v: given Vec[i32], k: i32) -> i32 =\n    let g = {}\n    g()
 }
 
 #[test]
+fn results_of_functions_only_hold_what_they_can_give() {
+    let with = |code: &str| {
+        let code = code.replace('\n', "\n    ");
+        format!(
+            "def type Row = {{name: String, make: () -> i32}}
+def wrap(f: () -> T) -> () -> T for T: type = f
+def call(f: () -> T) -> T for T: type = f()
+def put(all: mut Vec[() -> i32], f: () -> i32) -> () = all.mut.push(f)
+def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
+            code
+        )
+    };
+    let changed = "`v` cannot be changed while it is borrowed";
+    // `v` is used, but only while the function runs.
+    accepts(&with("let rows = [1].map(fn(i) => Row(name = v.len().toString(), make = fn() => i))\nlet g = rows[0].make"));
+    accepts(&with("let h = fn() => v.len()\nlet g = call(fn() =>\n    let n = h()\n    fn() => n)"));
+    rejects(&with("let rows = [1].map(fn(i) => Row(name = \"\", make = fn() => v.len()))\nlet g = rows[0].make"), changed);
+    // The function itself still needs it.
+    rejects(&with("let h = fn(i: i32) =>\n    let n = v.len()\n    fn() => n + i\nlet g = fn() => h(1)()"), changed);
+    // Ways to get it out.
+    rejects(&with("let h = fn() => v.len()\nlet g = (fn() => h)()"), changed);
+    rejects(&with("let h = fn() => v.len()\nlet g = wrap(fn() => h)()"), changed);
+    rejects(&with("let g = (fn() -> () -> i32 =>\n    if b: return fn() => v.len()\n    fn() => 1)()"), changed);
+    rejects(&with("let all = (fn() =>\n    let all: given Vec[() -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
+    rejects(&with("let g = [1].fold(fn() => 0, fn(a, i) => fn() => a() + v.len())"), changed);
+    // The second call gives what the first one stored.
+    rejects(
+        &with("let last: given Vec[() -> i32] = [fn() => 0]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = fn() => v.len()\n    old\nlet a = next()\nlet g = next()"),
+        changed,
+    );
+}
+
+#[test]
+fn endings_without_a_result() {
+    let with = |code: &str| format!("def g() -> i32 = 1\ndef r() -> Result[i32, String] = Ok(1)\ndef u(x: ()) -> () = ()\ndef f(b: bool) -> () = {}", code);
+    accepts(&with("g()"));
+    accepts(&with("\n    if b: g()\n    else: print(1)"));
+    accepts(&with("[1].each(fn(x) => g())"));
+    rejects(&with("5"), "expected no value, found an integer");
+    rejects(&with("b"), "expected no value, found `bool`");
+    rejects(&with("u(g())"), "expected no value, found `i32`");
+    rejects(&with("\n    return g()"), "expected no value, found `i32`");
+    rejects(&with("r()"), "this can fail, but nothing is done then");
+    rejects(&with("[1].each(fn(x) => r())"), "this can fail, but nothing is done then");
+}
+
+#[test]
+fn branches_copy_what_is_behind_a_ref() {
+    let with = |ty: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef f(v: given Vec[{0}], other: given {0}) -> () =
+    let x = match v.first():\n        | Some(x) => x\n        | None => other\n    v.mut.clear()\n    let y: {0} = x.share",
+            ty
+        )
+    };
+    accepts(&with("P"));
+    rejects(&with("Vec[i32]"), "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
 fn what_a_call_gives_can_be_changed() {
     let with = |code: &str| format!("def f(m: given Map[i32, Vec[i32]], s: Vec[i32]) -> () =\n    {}", code);
     accepts(&with("m.mut.at(1, []).mut.push(2)\n    m.mut.at(1, []).push(2)"));

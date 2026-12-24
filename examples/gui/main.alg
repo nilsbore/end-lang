@@ -69,9 +69,7 @@ def bench() -> () =
     change("change one title", fn(todos) => todos[5000].title = "new")
     change("change nothing that shows", fn(todos) => todos[5000].done = true)
     change("add one", fn(todos) => todos.mut.push({id = size, title = "last", done = false}))
-    change("remove one", fn(todos) =>
-        todos.mut.remove(0)
-        ())
+    change("remove one", fn(todos) => todos.mut.remove(0))
     change("move the last to the front", fn(todos) =>
         match todos.mut.pop():
         | Some(todo) => todos.mut.insert(0, todo)
@@ -112,10 +110,8 @@ def check(times: i32) -> () =
             elif what == 2: filter.set(word)
             elif what == 3: only_open.change(fn(on) => on = !on)
             elif what == 4: screen.press(2 + random(6))
-            elif !todos.get().isEmpty(): todos.change(fn(todos) => match what:
-                | 5 =>
-                    todos.mut.remove(at)
-                    ()
+            elif !todos.get().isEmpty(): todos.change(fn(todos) -> () => match what:
+                | 5 => todos.mut.remove(at)
                 | 6 => todos[at].title = word
                 | _ => todos.mut.swap(at, 0))
         screen.mut.refresh()

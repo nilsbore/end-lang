@@ -492,6 +492,8 @@ Rules that are easy to miss:
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
   whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+- What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
+  at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
 - `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
@@ -506,6 +508,9 @@ Rules that are easy to miss:
   block lasts until the end of the file
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
+- A function or branch without a result can end with a call that has one, as in `def f() -> () = set.mut.add(1)`. If nothing
+  says so, write `fn() -> () => ...`. After `return`, there must be no value
+- If the first branch of an `if` or `match` gives a `ref` of something copyable, the result is a copy
 - In a pattern, a name that starts with a capital letter must be a variant
 - An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs

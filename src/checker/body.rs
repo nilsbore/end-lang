@@ -160,27 +160,7 @@ fn check_closures(
     expr.children_mut(&mut |child| check_closures(env, child, found, errors));
     let ExprKind::Closure(closure) = &mut expr.kind else { return };
     let captured = found.captured.get(&(&**closure as *const _)).cloned().unwrap_or_default();
-    let borrowed = Permission { kind: ast::PermissionKind::Ref, origins: Vec::new() };
-    let param = |local: &Local| ParamDef {
-        name: Some(local.name.clone()),
-        ty: local.ty.clone(),
-        permission: match permissions::is_mut(&local.permission) {
-            true => local.permission.clone(),
-            false => Some(borrowed.clone()),
-        },
-    };
-    let func = FuncDef {
-        name: String::new(),
-        span: expr.span.clone(),
-        exported: false,
-        owner: Owner::Module,
-        generics: Vec::new(),
-        params: closure.body.locals[..closure.params].iter().map(param).collect(),
-        result: closure.result.clone(),
-        result_permission: None,
-        origins: None,
-        claims: Claims::default(),
-    };
+    let func = borrows::signature(closure, &expr.span);
     errors.append(&mut check_ownership_with(env, Some(&func), &mut closure.body, &captured));
 }
 
@@ -2184,7 +2164,19 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn wanted_expr(&mut self, expr: &Spanned<ast::Expr>, want: &Want) -> Expr {
+        // At the end of a function without a result, a call can have one, as anywhere else.
+        let is_call = matches!(&expr.0, ast::Expr::Call(..) | ast::Expr::Try(_));
         match want {
+            Want::Type(ty) if is_call && self.infer.shallow(ty).is_unit() => {
+                let value = self.expr(expr, None);
+                let is_open = self.infer.open_kind(&value.ty).is_some();
+                if is_open || value.ty.is_changing() || self.infer.coerce(&value.ty, ty) {
+                    return self.fit(value, ty);
+                }
+                self.ignored.push((value.ty.clone(), value.span.clone()));
+                let span = value.span.clone();
+                unit_expr(ExprKind::Block(vec![value]), &span)
+            }
             Want::Type(ty) => self.check(expr, ty),
             Want::Value => self.expr(expr, None),
             Want::Nothing => {
@@ -2254,7 +2246,11 @@ impl<'a> BodyChecker<'a> {
             Statement::Return(value) => {
                 let result = self.frame.result.clone();
                 let value = match value {
-                    Some(value) => Some(Box::new(self.assigned(value, Want::Type(result)))),
+                    // `return f()` asks for a value, so it is not ignored.
+                    Some(value) => Some(Box::new(match &**value {
+                        AssignExpr::Expr(value) => self.check(value, &result),
+                        value => self.assigned(value, Want::Type(result)),
+                    })),
                     None => {
                         if !self.infer.coerce(&Ty::unit(), &result) {
                             let result = self.show(&result);
@@ -2964,9 +2960,15 @@ impl Branches {
         checker: &mut BodyChecker,
         check: impl FnOnce(&mut BodyChecker, Want) -> Expr,
     ) -> Expr {
-        let value = check(checker, self.want.clone());
+        let mut value = check(checker, self.want.clone());
         if value.ty == Ty::Never {
             return value;
+        }
+        // A `ref` of something that can be copied would only be in the way of the other branches.
+        if let (Want::Value, Ty::Held(Hold::Ref, inner)) = (&self.want, checker.infer.resolve(&value.ty)) {
+            if permissions::copyable(checker.env, &inner) {
+                value = checker.fit(value, &inner);
+            }
         }
         if let Want::Value = self.want {
             self.want = Want::Type(value.ty.clone());

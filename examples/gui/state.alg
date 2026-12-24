@@ -54,8 +54,7 @@ export def Ui.forget(self: Ui, reader: i32, before: Set[i32], kept: Set[i32]) ->
                 readers.mut.remove(reader)
                 # The state could be gone as well
                 if readers.isEmpty():
-                    core.readers.mut.remove(id)
-                    ())
+                    core.readers.mut.remove(id))
 
 # What has to be computed again, oldest first. An outer part comes before those in it.
 export def Ui.takeOutdated(self: Ui) -> Vec[i32] =
@@ -69,12 +68,11 @@ export def type State for T: type = {private id: i32, private ui: Ui, private va
 
 export def State[T].get(self: State[T]) -> T for T: type =
     # Before the value is read. If another thread changes it from now on, the reader hears of it
-    self.ui.core.change(fn(core) =>
+    self.ui.core.change(fn(core) -> () =>
         match core.reads.mut:
         | Some(reads) =>
             reads.mut.add(self.id)
             core.readers.mut.at(self.id, Set.new()).mut.add(core.current)
-            ()
         | None => ())
     self.value.get()
 
