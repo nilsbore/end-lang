@@ -509,7 +509,7 @@ pub struct Env {
     pub vec: Option<TypeId>,
     /// `Array`, whose elements are part of the value.
     pub array: Option<TypeId>,
-    /// `Task`, `Sender`, `Receiver` and `Cleanup`. Copies of these all mean the same one.
+    /// `Task`, `Sender`, `Receiver`, `Cleanup` and `Timer`. Copies of these all mean the same one.
     pub handles: Vec<TypeId>,
     /// `Cleanup`, which calls a function when it is released.
     pub cleanup: Option<TypeId>,

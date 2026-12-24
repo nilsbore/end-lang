@@ -248,6 +248,11 @@ impl<'a> BodyChecker<'a> {
             if !ty.has_error() && result.is_some() && self.infer.as_enum(&ty).map(|(id, _)| id) == result {
                 self.error(IGNORED_RESULT, &span);
             }
+            let is_cleanup = |id: &TypeId| self.env.cleanup == Some(*id);
+            if self.infer.facts(&ty).named.iter().any(|(id, ..)| is_cleanup(id)) {
+                let message = "nobody has this `Cleanup`, so it happens at once, or a timer stops. Keep it in a variable";
+                self.error(message, &span);
+            }
         }
         for Obligation { ty, bound, span } in std::mem::take(&mut self.obligations) {
             let ty = self.infer.resolve(&ty);

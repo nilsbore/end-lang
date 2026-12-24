@@ -565,7 +565,14 @@ What got in the way:
       `items.map(fn(item) => Row(make = ...))` does not work if the outer function also uses something that changes
 - [x] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
 - [x] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
-- [ ] No timers, and no way to wait for some time
+- [x] No timers, and no way to wait for some time
+
+How timers work, all open to change:
+
+- They give a `Cleanup` and not a number or a type of their own. Whoever needs a timer keeps it, and it stops with them. A view
+  can keep one with `keep(every(...), view)`, so there is nothing to forget when it is removed.
+- Not keeping a `Cleanup` is an error, since the timer would stop at once. `let _ = ...` stops it at once as well.
+- The time is between the starts of two calls, and delays do not add up. If a call takes longer, the ones in between are left out.
 
 #### Errors
 

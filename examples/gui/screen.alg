@@ -29,6 +29,8 @@ def type Node = {
     keys: Vec[String],
     action: () -> (),
     enter: (String) -> (),
+    # Released when the node is removed
+    kept: Option[Cleanup],
 }
 
 # How much work there was
@@ -62,6 +64,7 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
     let children: given Vec[i32] = []
     let action: () -> () = fn() => ()
     let enter: (String) -> () = fn(_) => ()
+    let kept: Option[Cleanup] = None
     let (look, live): (Look, Live) = match view:
         | Text(value) => (Label(""), LiveText(value))
         | Button(label, pressed) =>
@@ -78,7 +81,11 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
             (Group(is_row), Fixed)
         | Choice(test, yes, no) => (Group(false), LiveChoice(test, yes, no))
         | Rows(rows) => (Group(false), LiveRows(rows))
-    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], action = action, enter = enter}
+        | Keeping(cleanup, view) =>
+            kept = Some(cleanup)
+            children.mut.push(self.mut.mount(view))
+            (Group(false), Fixed)
+    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], action = action, enter = enter, kept = kept}
     self.work.made = self.work.made + 1
     self.mut.compute(id)
     id

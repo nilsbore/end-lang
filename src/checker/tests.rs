@@ -1018,6 +1018,15 @@ def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
 }
 
 #[test]
+fn cleanups_need_an_owner() {
+    let with = |code: &str| format!("def f() -> () =\n    {}\n    print(1)", code);
+    accepts(&with("let timer = every(1.0, fn() => print(2))"));
+    rejects(&with("every(1.0, fn() => print(2))"), "nobody has this `Cleanup`");
+    rejects(&with("onRelease(fn() => print(2))"), "nobody has this `Cleanup`");
+    accepts("def f(r: Receiver[i32]) -> Result[i32, TimedOut | Closed] = r.getWithin(1.5)");
+}
+
+#[test]
 fn endings_without_a_result() {
     let with = |code: &str| format!("def g() -> i32 = 1\ndef r() -> Result[i32, String] = Ok(1)\ndef u(x: ()) -> () = ()\ndef f(b: bool) -> () = {}", code);
     accepts(&with("g()"));

@@ -10,6 +10,8 @@ export def type View =
     # One of two views, which is made when it is needed
     | Choice(() -> bool, () -> View, () -> View)
     | Rows(() -> Vec[Row])
+    # A view with something that is only needed as long as the view is there
+    | Keeping(Cleanup, View)
 
 # A row of a list. The key says which one it is, wherever it moves to.
 export def type Row = {key: String, make: () -> View}
@@ -24,6 +26,9 @@ export def row(views: given Vec[View]) -> View = Stack(true, views.give)
 export def nothing() -> View = Stack(true, [])
 export def when(test: () -> bool, then: () -> View) -> View = Choice(test, then, fn() => nothing())
 export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View = Choice(test, then, otherwise)
+
+# For example, a timer that stops when the view is gone: `keep(every(1.0, fn() => ...), view)`
+export def keep(cleanup: Cleanup, view: given View) -> View = Keeping(cleanup, view.give)
 
 # A row for each item. Rows get a binding to their item, and stay the same while the key does. If an item
 # changes, only the parts of its row that read it are computed again.

@@ -1010,10 +1010,10 @@ typedef struct {
     Waiter *first, **last;
 } Waiters;
 
-// What a `Task`, `Sender`, `Receiver` or `Cleanup` points at. The count is that of the owners.
+// What a `Task`, `Sender`, `Receiver`, `Cleanup` or `Timer` points at. The count is that of the owners.
 typedef struct {
     int64_t count;
-    enum { TASK, SENDER, RECEIVER, CLEANUP } kind;
+    enum { TASK, SENDER, RECEIVER, CLEANUP, TIMER } kind;
 } Handle;
 
 // A function value of the program. Its captures come after the count, code and release function.
@@ -1027,6 +1027,8 @@ typedef struct Task {
     enum { QUEUED, RUNNING, DONE } state;
     struct Task *next, *previous;
     Function *work;
+    // If it calls the function of a timer, which has no result.
+    struct Timer *timer;
     // A `Vec` with one element.
     Vec *result;
     Release *release;
@@ -1040,18 +1042,73 @@ static size_t worker_count, worker_capacity;
 static int limit, running = 1;
 // Those of them that wait for the input. Others can run in the meantime.
 static int reading;
+// Threads that wait for some time to pass at most. They go on by themselves.
+static int sleeping;
+static struct Timer *next_timer;
 static int64_t unfinished;
 static bool leaving;
 
-static void wait_in(Waiters *waiters, Waiter *waiter) {
-    pthread_cond_init(&waiter->awake, NULL);
+// Times are in nanoseconds, of a clock that nobody can change.
+#define FOREVER INT64_MAX
+
+static int64_t now(void) {
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return time.tv_sec * 1000000000ll + time.tv_nsec;
+}
+
+static int64_t time_after(double seconds) {
+    // Also if it is not a number.
+    if (!(seconds > 0)) return now();
+    return seconds > 1e9 ? FOREVER : now() + (int64_t)(seconds * 1e9);
+}
+
+static void init_clock_cond(pthread_cond_t *cond) {
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+#ifndef __APPLE__
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
+    pthread_cond_init(cond, &attributes);
+    pthread_condattr_destroy(&attributes);
+}
+
+// Until it is signalled, or this time has come. Can also return earlier.
+static void wait_until(pthread_cond_t *cond, int64_t end) {
+    if (end == FOREVER) {
+        pthread_cond_wait(cond, &lock);
+        return;
+    }
+#ifdef __APPLE__
+    int64_t left = end - now();
+    if (left <= 0) return;
+    struct timespec time = {left / 1000000000, left % 1000000000};
+    pthread_cond_timedwait_relative_np(cond, &lock, &time);
+#else
+    struct timespec time = {end / 1000000000, end % 1000000000};
+    pthread_cond_timedwait(cond, &lock, &time);
+#endif
+}
+
+// Whether something woke it up before `end`.
+static bool wait_in(Waiters *waiters, Waiter *waiter, int64_t end) {
+    init_clock_cond(&waiter->awake);
     waiter->woken = false;
     waiter->next = NULL;
     if (!waiters->first) waiters->last = &waiters->first;
     *waiters->last = waiter;
     waiters->last = &waiter->next;
-    while (!waiter->woken) pthread_cond_wait(&waiter->awake, &lock);
+    while (!waiter->woken && (end == FOREVER || now() < end)) wait_until(&waiter->awake, end);
+    if (!waiter->woken) {
+        // Nobody takes it out of the list, or counts it as running.
+        Waiter **at = &waiters->first;
+        while (*at != waiter) at = &(*at)->next;
+        *at = waiter->next;
+        if (waiters->last == &waiter->next) waiters->last = at;
+        running++;
+    }
     pthread_cond_destroy(&waiter->awake);
+    return waiter->woken;
 }
 
 static bool wake_one(Waiters *waiters) {
@@ -1088,20 +1145,43 @@ static void provide(void) {
     pthread_attr_destroy(&attributes);
 }
 
-// If all others wait for the input, nothing more is printed until there is some. So whoever reads the output
+// If all others wait for the input or some time, nothing more is printed until then. So whoever reads the output
 // should have it now.
 static void show_output(void) {
-    if (reading && running == reading && !first_task) fflush(stdout);
+    if ((reading || sleeping || next_timer) && running == reading && !first_task) fflush(stdout);
 }
 
 // Give up the turn of this thread until something wakes it up.
 static void block(Waiters *waiters) {
     // The first thread is one of those that wait, or the program would have ended.
-    if (--running == 0 && !first_task) end_panic("all threads wait for each other, so none can go on");
+    if (--running == 0 && !first_task && !sleeping && !next_timer) {
+        end_panic("all threads wait for each other, so none can go on");
+    }
     provide();
     show_output();
     Waiter waiter;
-    wait_in(waiters, &waiter);
+    wait_in(waiters, &waiter, FOREVER);
+}
+
+// The same, but only until this time. Whether something woke it up.
+static bool block_until(Waiters *waiters, int64_t end) {
+    running--;
+    sleeping++;
+    provide();
+    show_output();
+    Waiter waiter;
+    bool woken = wait_in(waiters, &waiter, end);
+    sleeping--;
+    return woken;
+}
+
+void end_sleep(double seconds) {
+    int64_t end = time_after(seconds);
+    // Nobody else knows of this list.
+    Waiters waiters = {0};
+    pthread_mutex_lock(&lock);
+    block_until(&waiters, end);
+    pthread_mutex_unlock(&lock);
 }
 
 void end_tryReadLine(MaybeString *result) {
@@ -1136,8 +1216,14 @@ static void release_vec(Vec *vec, Release *release) {
     if (owners(&vec->count) && drop_owner(&vec->count)) end_free_box((Box *)vec, release);
 }
 
+static void run_timer(Task *task);
+
 // Called without the lock. The task is not in the queue any more.
 static void run(Task *task) {
+    if (task->timer) {
+        run_timer(task);
+        return;
+    }
     Vec *(*code)(void *) = (Vec * (*)(void *)) task->work->closure.code;
     Vec *result = code(task->work);
     // What it captured can be the last sender of a channel.
@@ -1186,10 +1272,23 @@ int32_t end_threadCount(void) {
     return count;
 }
 
-// Owns the function, which gives a `Vec` with one element.
-void *end_start_task(Function *work, Release *release) {
+static Task *new_task(void) {
     Task *task = calloc(1, sizeof(Task));
     if (!task) end_panic("out of memory");
+    return task;
+}
+
+static void queue(Task *task) {
+    unfinished++;
+    task->previous = last_task;
+    *(last_task ? &last_task->next : &first_task) = task;
+    last_task = task;
+    provide();
+}
+
+// Owns the function, which gives a `Vec` with one element.
+void *end_start_task(Function *work, Release *release) {
+    Task *task = new_task();
     // One owner is whoever runs it.
     task->handle = (Handle){2, TASK};
     task->work = work;
@@ -1197,13 +1296,120 @@ void *end_start_task(Function *work, Release *release) {
     if (!end_threads) end_threads = 1;
     pthread_mutex_lock(&lock);
     limit = end_threadCount();
-    unfinished++;
-    task->previous = last_task;
-    *(last_task ? &last_task->next : &first_task) = task;
-    last_task = task;
-    provide();
+    queue(task);
     pthread_mutex_unlock(&lock);
     return task;
+}
+
+// Timers
+//
+// They are in a list, the next one first. One thread waits until that is due, and puts a task for its function into
+// the queue. The timer goes back into the list when that is done, so a function never runs twice at the same time.
+
+typedef struct Timer {
+    Handle handle;
+    struct Timer *next;
+    Function *work;
+    // Of the next call, and between two of them. Zero if there is only one.
+    int64_t due, period;
+    bool is_waiting, is_stopped;
+} Timer;
+
+static pthread_t clock_thread;
+static pthread_cond_t clock_changed;
+static bool has_clock;
+
+static void add_timer(Timer *timer) {
+    Timer **at = &next_timer;
+    while (*at && (*at)->due <= timer->due) at = &(*at)->next;
+    timer->next = *at;
+    *at = timer;
+    timer->is_waiting = true;
+    if (at == &next_timer) pthread_cond_signal(&clock_changed);
+}
+
+static void *run_clock(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&lock);
+    while (!leaving) {
+        Timer *timer = next_timer;
+        if (!timer) {
+            wait_until(&clock_changed, FOREVER);
+        } else if (timer->due > now()) {
+            wait_until(&clock_changed, timer->due);
+        } else {
+            next_timer = timer->next;
+            timer->is_waiting = false;
+            Task *task = new_task();
+            task->timer = timer;
+            queue(task);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    free(unowned);
+    return NULL;
+}
+
+static void drop_timer(Timer *timer) {
+    if (drop_owner(&timer->handle.count)) end_release_handle(timer);
+}
+
+static void run_timer(Task *task) {
+    Timer *timer = task->timer;
+    pthread_mutex_lock(&lock);
+    bool is_stopped = timer->is_stopped;
+    pthread_mutex_unlock(&lock);
+    if (!is_stopped) ((void (*)(void *))timer->work->closure.code)(timer->work);
+    pthread_mutex_lock(&lock);
+    bool goes_on = timer->period && !timer->is_stopped;
+    if (goes_on) {
+        // From when it should have been, so that small delays do not add up. Calls that were missed are left out.
+        int64_t late = now() - timer->due;
+        timer->due += timer->period * (late / timer->period + 1);
+        add_timer(timer);
+    }
+    if (--unfinished == 0) wake_all(&finish);
+    pthread_mutex_unlock(&lock);
+    free(task);
+    if (!goes_on) drop_timer(timer);
+}
+
+// Owns the function, which has no result.
+void *end_startTimer(double first, double period, Function *work) {
+    Timer *timer = calloc(1, sizeof(Timer));
+    if (!timer) end_panic("out of memory");
+    // One owner is the list, or whoever runs it.
+    timer->handle = (Handle){2, TIMER};
+    timer->work = work;
+    timer->due = time_after(first);
+    timer->period = period > 0 ? time_after(period) - now() : 0;
+    if (period > 0 && timer->period < 1000) timer->period = 1000;
+    if (!end_threads) end_threads = 1;
+    pthread_mutex_lock(&lock);
+    limit = end_threadCount();
+    if (!has_clock) {
+        has_clock = true;
+        init_clock_cond(&clock_changed);
+        if (pthread_create(&clock_thread, NULL, run_clock, NULL)) end_panic("cannot start another thread");
+    }
+    add_timer(timer);
+    pthread_mutex_unlock(&lock);
+    return timer;
+}
+
+// It does not start again. If it runs at the moment, that goes on.
+void end_stopTimer(Timer *timer) {
+    pthread_mutex_lock(&lock);
+    timer->is_stopped = true;
+    bool was_waiting = timer->is_waiting;
+    if (was_waiting) {
+        Timer **at = &next_timer;
+        while (*at != timer) at = &(*at)->next;
+        *at = timer->next;
+        timer->is_waiting = false;
+    }
+    pthread_mutex_unlock(&lock);
+    if (was_waiting) drop_timer(timer);
 }
 
 // Gives another owner of the result.
@@ -1231,9 +1437,13 @@ void end_finish(void) {
     while (unfinished) block(&finish);
     leaving = true;
     wake_all(&idle);
+    if (has_clock) pthread_cond_signal(&clock_changed);
     pthread_mutex_unlock(&lock);
     for (size_t i = 0; i < worker_count; i++) pthread_join(workers[i], NULL);
     free(workers);
+    if (has_clock) pthread_join(clock_thread, NULL);
+    // Timers do not keep a program from ending.
+    while (next_timer) end_stopTimer(next_timer);
 }
 
 // Channels
@@ -1305,11 +1515,22 @@ bool end_channelIsOpen(Handle *sender) {
     return is_open;
 }
 
-// Without an element if there is nothing left, and nobody who could send more.
-Vec *end_channelGet(Handle *receiver) {
+// Has no elements either. Only for its address.
+static Vec timed_out;
+
+bool end_hasTimedOut(const Vec *value) { return value == &timed_out; }
+
+static Vec *get_until(Handle *receiver, int64_t end) {
     Channel *channel = (Channel *)receiver;
     pthread_mutex_lock(&lock);
-    while (!channel->first && channel->has_sender) block(&channel->receiving);
+    while (!channel->first && channel->has_sender) {
+        if (end == FOREVER) {
+            block(&channel->receiving);
+        } else if (!block_until(&channel->receiving, end) && !channel->first && channel->has_sender) {
+            pthread_mutex_unlock(&lock);
+            return &timed_out;
+        }
+    }
     Message *message = channel->first;
     if (message) {
         channel->first = message->next;
@@ -1323,6 +1544,12 @@ Vec *end_channelGet(Handle *receiver) {
     free(message);
     return value;
 }
+
+// Without an element if there is nothing left, and nobody who could send more.
+Vec *end_channelGet(Handle *receiver) { return get_until(receiver, FOREVER); }
+
+// Gives `timed_out` if nothing comes in this time.
+Vec *end_channelGetWithin(Handle *receiver, double seconds) { return get_until(receiver, time_after(seconds)); }
 
 // Calls a function when it is released.
 typedef struct {
@@ -1345,6 +1572,11 @@ void end_release_handle(void *pointer) {
         free(pointer);
         ((void (*)(void *))work->closure.code)(work);
         release_function(work);
+        return;
+    }
+    if (handle->kind == TIMER) {
+        release_function(((Timer *)pointer)->work);
+        free(pointer);
         return;
     }
     if (handle->kind == TASK) {
@@ -1647,8 +1879,4 @@ void end_tryMakeDirectory(Outcome *result, const String *path) {
     *result = error ? system_failure(error) : (Outcome){FINE, &no_text};
 }
 
-double end_seconds(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec + now.tv_nsec / 1e9;
-}
+double end_seconds(void) { return now() / 1e9; }

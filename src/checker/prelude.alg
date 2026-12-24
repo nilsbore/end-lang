@@ -849,6 +849,22 @@ export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
     let value: given Vec[T] = channelGet(self)
     value.mut.pop()
 
+# There was no value in time.
+export def type TimedOut = {message: String}
+def ToString^TimedOut.toString(self: TimedOut) -> String = self.message
+
+# There is nobody who could send something, and nothing is left.
+export def type Closed = {message: String}
+def ToString^Closed.toString(self: Closed) -> String = self.message
+
+# Like `get`, but does not wait longer than this.
+export def Receiver[T].getWithin(self: Receiver[T], seconds: f64) -> Result[T, TimedOut | Closed] for T: type =
+    let value: given Vec[T] = channelGetWithin(self, seconds)
+    if hasTimedOut(value): return Err(TimedOut(message = "nothing came within " + seconds.toString() + " seconds"))
+    value.mut.pop().okOr(Closed(message = "nobody can send anything"))
+def channelGetWithin(receiver: Receiver[T], seconds: f64) -> Vec[T] for T: type = builtin
+def hasTimedOut(value: Vec[T]) -> bool for T: type = builtin
+
 def Iterate[T]^Receiver[T].next(self: mut Receiver[T]) -> Option[T] for T: type = self.get()
 
 # A value that several tasks can change, one after the other. All copies of a mutex mean the same one.
@@ -1282,6 +1298,26 @@ def cleanupWith(work: given () -> ()) -> Cleanup = builtin
 
 # A clock to measure how long something takes, as in `seconds() - start`. It does not say what time it is.
 export def seconds() -> f64 = builtin
+
+# Does nothing for this time. Other tasks can use the thread.
+export def sleep(seconds: f64) -> () = builtin
+
+# Calls a function once, after this time. If nobody has the result any more before that, it is not called.
+export def after(seconds: f64, f: given () -> T) -> Cleanup for T: type = timer(seconds, 0.0, fn() -> () => f())
+
+# Calls a function again and again, with this time between the starts, as long as somebody has the result. It never
+# runs twice at the same time. If it takes too long, some calls are left out.
+export def every(seconds: f64, f: given () -> T) -> Cleanup for T: type =
+    if !(seconds > 0.0): panic("the time between two calls must be more than 0")
+    timer(seconds, seconds, fn() -> () => f())
+
+def timer(first: f64, period: f64, f: given () -> ()) -> Cleanup =
+    let timer = startTimer(first, period, f)
+    onRelease(fn() => stopTimer(timer))
+
+def type Timer = pass
+def startTimer(first: f64, period: f64, f: given () -> ()) -> Timer = builtin
+def stopTimer(timer: Timer) -> () = builtin
 
 # What was written after the name of the program when it was started.
 export def args() -> Vec[String] = builtin

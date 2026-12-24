@@ -407,6 +407,23 @@ fn the_interface_only_updates_what_changed() {
     // What another thread changes shows up without a command. A thread that waits for the input is not in the way,
     // also if only one can run at a time.
     for threads in ["1", "4"] {
+        // A view with a timer updates itself, and the timer stops with it.
+        let mut running = Command::new(&program)
+            .env("END_THREADS", threads)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = running.stdin.take().unwrap();
+        let mut lines = BufReader::new(running.stdout.take().unwrap()).lines().map(|line| line.unwrap());
+        input.write_all(b"6\n").unwrap();
+        assert!(lines.any(|line| line == "Time: 0.0"));
+        assert!(lines.any(|line| line == "Time: 0.2"));
+        input.write_all(b"6\nquit\n").unwrap();
+        let rest: Vec<_> = lines.collect();
+        assert!(rest.iter().any(|line| line.ends_with("removed 2")), "{:?}", rest);
+        assert!(running.wait().unwrap().success());
+
         let mut running = Command::new(&program)
             .env("END_THREADS", threads)
             .stdin(Stdio::piped())

@@ -1,6 +1,6 @@
 # An app, from small views that only know the state they need.
 from state import Ui, State, Binding
-from view import View, text, live, button, field, toggle, column, row, when, either, each
+from view import View, text, live, button, field, toggle, column, row, when, either, each, keep
 
 export def type Todo = {id: i32, title: String, done: bool}
 def Equal^Todo.equals(a: Todo, b: Todo) -> bool = a.id == b.id && a.title == b.title && a.done == b.done
@@ -13,6 +13,12 @@ export def counter(ui: Ui, label: String) -> View =
         button("+", fn() => count.change(fn(n) => n = n + 1)),
         when(fn() => count.get() > 2, fn() => text("that is a lot")),
     ])
+
+# Counts tenths of a second on its own, until it is not shown any more
+export def stopwatch(ui: Ui) -> View =
+    let tenths = ui.state(0)
+    keep(every(0.1, fn() => tenths.change(fn(n) => n = n + 1)),
+        live(fn() => "Time: " + (tenths.get() / 10).toString() + "." + (tenths.get() % 10).toString()))
 
 # Changes a todo that belongs to somebody else
 def todoRow(todo: Binding[Todo], remove: (i32) -> ()) -> View =
@@ -28,6 +34,7 @@ export def todoApp(ui: Ui) -> View =
     let last = ui.state(0)
     let only_open = ui.state(false)
     let status = ui.state("ready")
+    let timing = ui.state(false)
 
     # Can be called from several threads
     let append = fn(title: String) =>
@@ -60,4 +67,6 @@ export def todoApp(ui: Ui) -> View =
             fn() => text("Nothing to do"),
             fn() => each(ui, shown, fn(todo) => todo.id.toString(), fn(todo) => todoRow(todo, remove))),
         counter(ui, "Clicks"),
+        toggle("stopwatch", timing.binding()),
+        when(fn() => timing.get(), fn() => stopwatch(ui)),
     ])

@@ -261,6 +261,10 @@ def main() -> () =
   a time, so it is for tasks that do most of their work without it
 - `both(f, g)` calls two functions at the same time. `boundedChannel(n)` makes senders wait when `n` values are on the way
 - A `Task`, `Sender` or `Receiver` can be copied, and all copies mean the same one
+- `sleep(seconds)` lets other tasks use the thread. `after(seconds, f)` calls a function later, and `every(seconds, f)` again and
+  again, until nobody has the `Cleanup` that they give. So a timer in a variable stops at the end of the block, and one in a
+  value with that. A function never runs twice at the same time, and timers do not keep a program from ending
+- `receiver.getWithin(seconds)` is a `Result[T, TimedOut | Closed]`
 - The program waits for all tasks before it ends. A `panic` in a task stops it. So does a state where all threads wait
 - `END_THREADS` sets how many threads work at the same time, instead of the number of cores
 - Handing something to another thread takes around a microsecond, up to 16 for a tiny task. Give tasks more to do
@@ -569,6 +573,8 @@ Rules that are easy to miss:
   `UPDATE_UNICODE=1 cargo test --test unicode` writes them again
 - `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
   wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
+- Timers are in a sorted list. One thread, `run_clock`, waits for the next one and puts a task for it into the queue. `sleeping`
+  counts threads that go on by themselves after some time, so that it is no deadlock if all others wait
 - Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what
   was printed is written out
 - A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
