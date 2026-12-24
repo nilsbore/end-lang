@@ -1,3 +1,5 @@
+from std.random import secretText
+
 def type Log without copy = {name: String, put: Sender[String], cleanup: Cleanup}
 def Log.new(name: String, put: Sender[String]) -> Log =
     {name = name, put = put, cleanup = onRelease(fn() => put.put("released " + name))}
@@ -35,7 +37,7 @@ def test "a task can give the value away again" =
     assertEqual((get.get(), get.get()), (Some("closed log"), Some("released log")))
 
 def test "files can be handed over" -> Result[(), FileError] =
-    let path = path("/tmp/end-tasks-test")
+    let path = path("/tmp") / ("end-" + secretText(16))
     let file = File.create(path)?
     file.write("a")
     spawnWith(file.give, fn(file) => file.write("b")).wait()

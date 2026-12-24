@@ -1,3 +1,5 @@
+from std.random import secretText
+
 def test "there is one slash between the parts" =
     let texts = [("a", "b"), ("a/", "b"), ("a", "/b"), ("a//", "//b"), ("", "b"), ("/", "b"), ("a", ""), ("a", "b/c/")]
     let found = texts.map(fn((directory, name)) => (path(directory) / name).toString())
@@ -25,7 +27,7 @@ def test "paths can be compared and used as keys" =
     assertEqual(toMap([(path("a"), 1)])[path("a")], 1)
 
 def test "files are written and read" -> Result[(), FileError] =
-    let directory = path("/tmp/end-paths-test")
+    let directory = path("/tmp") / ("end-" + secretText(16))
     makeDirectory(directory / "inner")?
     let count = writeTo(directory / "a.txt", fn(out) =>
         for i in range(0, 3): out.write(i.toString() + "\n")
@@ -47,4 +49,9 @@ def test "files are written and read" -> Result[(), FileError] =
     match readFile(directory / "a.txt"):
     | Err(NotFound(e)) => assertEqual(e.path, directory / "a.txt")
     | _ => panic("it was removed")
+    # Only empty ones
+    assert(removeDirectory(directory).isErr())
+    removeDirectory(directory / "inner")?
+    removeDirectory(directory)?
+    assert(!directory.exists() && removeDirectory(directory).isErr())
     Ok(())

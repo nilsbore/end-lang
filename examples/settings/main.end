@@ -1,7 +1,7 @@
 # Reads the settings of a program, with the package in `examples/toml`.
 #
 #     dacapo run examples/settings -- a.toml
-from toml import parseToml, TomlError
+from std.toml import parseToml, TomlError
 from config import servers, ConfigError
 
 def type Usage = {message: String}

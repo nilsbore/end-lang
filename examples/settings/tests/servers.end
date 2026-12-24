@@ -1,4 +1,4 @@
-from toml import parseToml
+from std.toml import parseToml
 from config import servers, Server
 
 def read(text: String) -> Result[Vec[Server], String] =
@@ -25,5 +25,6 @@ def fails(text: String, expected: String) -> () = match read(text):
 def test "errors say what is wrong" =
     fails("[[server]]\nname = 'a'", "server[0].host is missing")
     fails("[[server]]\nhost = 'a'\ntags = ['x', 1]", "server[0].tags[1] should be a text, but is an integer")
-    fails("[[server]]\nhost = 'a'\nport = 70000", "server[0].port should be from 1 to 65535")
+    fails("[[server]]\nhost = 'a'\nport = 70000", "server[0].port should be from 1 to 65535, but is 70000")
+    fails("[[server]]\nhost = 'a'\nprot = 1", "server[0].prot has no meaning. There can be name, host, port, timeout, tags")
     fails("server = 1", "server should be a list, but is an integer")

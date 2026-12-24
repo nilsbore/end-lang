@@ -383,7 +383,7 @@ fn dependencies_can_be_added() {
 fn the_examples_are_packages() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let world = World::new();
-    for name in ["gui", "toml", "todo", "settings"] {
+    for name in ["gui", "todo", "settings"] {
         let path = examples.join(name);
         assert_eq!(world.compiler(".", &["check", path.to_str().unwrap()]), (0, String::new()));
     }

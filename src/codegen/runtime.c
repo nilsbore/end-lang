@@ -1932,6 +1932,13 @@ void end_tryRemoveFile(Outcome *result, const String *path) {
     free(name);
 }
 
+void end_tryRemoveDirectory(Outcome *result, const String *path) {
+    char *name = c_string(path);
+    bool ok = name && !rmdir(name);
+    *result = ok ? (Outcome){FINE, &no_text} : system_failure(name ? errno : EINVAL);
+    free(name);
+}
+
 // Directories
 
 typedef struct {

@@ -1,3 +1,4 @@
+from std.random import secretText
 from std.process import command, environment, Failed, NotStarted, CommandError
 
 def test "what a program writes" -> Result[(), CommandError | NotUtf8] =
@@ -67,11 +68,12 @@ def test "limits" =
     assertEqual(command("echo", ["fast"]).within(seconds(20)).output().or(""), "fast\n")
 
 def test "a file is never an option" -> Result[(), FileError | CommandError | NotUtf8] =
-    let directory = path("/tmp/end-process-test")
+    let directory = path("/tmp") / ("end-" + secretText(16))
     makeDirectory(directory)?
     writeFile(directory / "-n", "text")?
     assertEqual(command("cat", []).file(path("-n")).inside(directory).output()?, "text")
     removeFile(directory / "-n")?
+    removeDirectory(directory)?
     Ok(())
 
 def test "many at the same time" =

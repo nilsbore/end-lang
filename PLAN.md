@@ -566,7 +566,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - Normal forms are not in the library. `"é"` can be written in two ways, which are not equal. Neither is the width of characters
   in a terminal, where `中` takes two columns.
 
-#### Found while writing `examples/toml`
+#### Found while writing `std.toml`
 
 A parser of 570 lines passes all official tests of TOML 1.1. What got in the way:
 
@@ -598,10 +598,14 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] Modules that have to be imported, such as `std.random`. Every program checks what needs no import, so that part should not grow much
 - [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` still does. Only
   `without share` could prevent that
-- [ ] `std.process`: programs with a list of arguments, and never a shell
-- [ ] `std.json`: reads into types, like `examples/toml`
-- [ ] `std.cli`: the options of a program, read into a type
-- [ ] Dates: those of a calendar and points in time as different types
+- [x] `std.process`: programs with a list of arguments, and never a shell. One that is not run is an error (`MustUse`)
+- [x] `std.json`: reads into types. Numbers keep their digits, and a key that is there twice is an error
+- [x] `std.toml`, which was `examples/toml` before. It has the errors of `std.json`, and the dates of `std.date`
+- [x] `std.cli`: a function asks for the options, so it is also what the help is made from. Its result cannot be used if something is wrong
+- [x] `std.date`: a `Date` and a `Moment` are different, and nothing goes from one to the other without a `Zone`
+- [x] `std.math`: plain functions. Types for angles were decided against (2026-12-24), since they would be in the way more than they help
+- [ ] Named time zones, such as that of another city. They need the data of the system
+- [ ] Regular expressions, compression, and the network, which needs C libraries for encryption
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser
 

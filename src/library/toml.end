@@ -1,6 +1,154 @@
-# Reads TOML 1.1, https://toml.io/en/v1.1.0
-from value import Value, Date, Time
-from scalar import scalar
+# Reads and writes TOML 1.1, https://toml.io/en/v1.1.0.
+#
+#     from std.toml import parseToml
+#
+#     let settings = parseToml(readFile(path("settings.toml"))?)?.root()
+#     let port = settings.get("server")?.get("port")?.within(range(1, 65536))?
+#
+# Errors say where in the document they are, such as `server.port should be an integer, but is a text`.
+export from std.json import Missing, WrongType
+from std.date import Date, Moment, Zone, parseDate
+
+export def type Time = {hour: i32, minute: i32, second: i32, nanosecond: i32}
+
+export def type Value without copy =
+    | Text(String)
+    | Integer(i64)
+    | Float(f64)
+    | Boolean(bool)
+    # With minutes from UTC
+    | OffsetDateTime(Date, Time, i32)
+    | LocalDateTime(Date, Time)
+    | LocalDate(Date)
+    | LocalTime(Time)
+    | List(Vec[Value])
+    | Table(Map[String, Value])
+
+# A part of a document, which knows where it is, so that errors can say it.
+export def type Part without copy = {value: Value, path: String}
+
+export def Value.root(self: Value) -> Part = {value = self.share, path = ""}
+
+def Part.inside(self: Part, key: String) -> String = if self.path.isEmpty(): key
+else: self.path + "." + key
+
+# What is in a table with this key.
+export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType] =
+    let path = self.inside(key)
+    match self.value:
+    | Table(entries) =>
+        match entries.get(key):
+        | Some(value) => Ok({value = value.share, path = path})
+        | None => Err(Missing(path = path, message = path + " is missing"))
+    | _ => Err(self.wrong("a table"))
+
+# The same, for something that does not have to be there.
+export def Part.find(self: Part, key: String) -> Result[Option[Part], WrongType] = match self.get(key):
+    | Ok(part) => Ok(Some(part.give))
+    | Err(Missing) => Ok(None)
+    | Err(wrong) => Err(wrong)
+
+def Part.wrong(self: Part, expected: String) -> WrongType =
+    let name = if self.path.isEmpty(): "the document"
+    else: self.path
+    {path = self.path, message = name + " should be " + expected + ", but is " + self.value.kind()}
+
+export def Part.text(self: Part) -> Result[String, WrongType] = match self.value:
+    | Text(text) => Ok(text)
+    | _ => Err(self.wrong("a text"))
+
+export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value:
+    | Integer(n) => Ok(n)
+    | _ => Err(self.wrong("an integer"))
+
+# An integer that is in the range, which does not include its end.
+export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
+    let value = self.integer()?
+    if value >= i64(numbers.start) && value < i64(numbers.end): return Ok(i32(value))
+    let expected = "from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
+    Err(WrongType(path = self.path, message = self.path + " should be " + expected + ", but is " + value.toString()))
+
+# Integers are fine as well.
+export def Part.number(self: Part) -> Result[f64, WrongType] = match self.value:
+    | Float(x) => Ok(x)
+    | Integer(n) => Ok(f64(n))
+    | _ => Err(self.wrong("a number"))
+
+export def Part.boolean(self: Part) -> Result[bool, WrongType] = match self.value:
+    | Boolean(b) => Ok(b)
+    | _ => Err(self.wrong("true or false"))
+
+export def Part.date(self: Part) -> Result[Date, WrongType] = match self.value:
+    | LocalDate(date) => Ok(date)
+    | _ => Err(self.wrong("a date"))
+
+# A date and time with its zone, such as `2024-03-31T12:00:00Z`.
+export def Part.moment(self: Part) -> Result[Moment, WrongType] = match self.value:
+    | OffsetDateTime(date, time, offset) =>
+        # A leap second is the one after 59
+        let start = date.at(time.hour, time.minute, min(time.second, 59)).map(fn(time) => time.moment(Offset(offset))).or(None)
+        let more = seconds(f64(max(time.second - 59, 0)) + f64(time.nanosecond) / 1000000000.0)
+        start.map(fn(moment) => moment + more).okOr(self.wrong("a date and time that exist"))
+    | _ => Err(self.wrong("a date and time with its zone"))
+
+export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
+    | List(items) =>
+        let parts: given Vec[Part] = []
+        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
+        Ok(parts)
+    | _ => Err(self.wrong("a list"))
+
+# The entries of a table, in the order of the file.
+export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
+    | Table(entries) =>
+        let parts: given Vec[(String, Part)] = []
+        for (key, value) in entries: parts.mut.push((key, {value = value.share, path = self.inside(key)}))
+        Ok(parts)
+    | _ => Err(self.wrong("a table"))
+
+# An error if there are other keys, for settings that somebody could have misspelled.
+export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
+    for (key, part) in self.entries()?:
+        if !keys.contains(key):
+            return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
+    Ok(())
+
+export def Value.kind(self: Value) -> String = match self:
+    | Text(_) => "a text"
+    | Integer(_) => "an integer"
+    | Float(_) => "a number"
+    | Boolean(_) => "true or false"
+    | OffsetDateTime(_, _, _) => "a date and time with its zone"
+    | LocalDateTime(_, _) => "a date and time"
+    | LocalDate(_) => "a date"
+    | LocalTime(_) => "a time"
+    | List(_) => "a list"
+    | Table(_) => "a table"
+
+# A table with these entries, in this order.
+export def table(entries: Vec[(String, Value)]) -> Value =
+    let found: given Map[String, Value] = Map.new()
+    for (key, value) in entries:
+        if found.contains(key): panic("the key `" + key + "` is there twice")
+        found[key] = value.share
+    Table(found)
+
+def padded(n: i32, width: i32) -> String =
+    let text = n.toString()
+    "0".repeat(width - text.len()) + text
+
+def ToString^Time.toString(self: Time) -> String =
+    let whole = padded(self.hour, 2) + ":" + padded(self.minute, 2) + ":" + padded(self.second, 2)
+    let fraction = padded(self.nanosecond, 9)
+    while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
+    if fraction.isEmpty(): whole else: whole + "." + fraction
+
+def offsetText(minutes: i32) -> String =
+    if minutes == 0: return "Z"
+    let size = if minutes < 0: -minutes else: minutes
+    (if minutes < 0: "-" else: "+") + padded(size / 60, 2) + ":" + padded(size % 60, 2)
+
+# Reading
 
 export def type TomlError = {line: i32, column: i32, message: String}
 def ToString^TomlError.toString(self: TomlError) -> String =
@@ -411,8 +559,206 @@ def Parser.code(self: mut Parser, length: i32) -> Result[String, TomlError] =
         code = code * 16 + digit
     Ok(toChar(code).okOr(error)?.toString())
 
-export def hexDigit(c: char) -> Option[u32] =
+def hexDigit(c: char) -> Option[u32] =
     if c >= '0' && c <= '9': Some(u32(c) - 48)
     elif c >= 'a' && c <= 'f': Some(u32(c) - 87)
     elif c >= 'A' && c <= 'F': Some(u32(c) - 55)
     else: None
+
+# Numbers, dates and times, which are words without quotes
+
+# Numbers, dates and times, which are words without quotes.
+
+def scalar(word: String) -> Result[Value, String] =
+    match word:
+    | "true" => return Ok(Boolean(true))
+    | "false" => return Ok(Boolean(false))
+    | "inf" => return Ok(Float(infinity))
+    | "+inf" => return Ok(Float(infinity))
+    | "-inf" => return Ok(Float(-infinity))
+    | "nan" => return Ok(Float(infinity - infinity))
+    | "+nan" => return Ok(Float(infinity - infinity))
+    | "-nan" => return Ok(Float(infinity - infinity))
+    | _ => pass
+    if word.get(4, 5) == Some("-") && all_digits(word.slice(0, 4)): return date_time(word)
+    if word.get(2, 3) == Some(":"): return Ok(LocalTime(time(word)?))
+    let is_number = word.chars().peek().map(fn(c) => c.isDigit() || c == '+' || c == '-').or(false)
+    if !is_number: return Err("`" + word + "` is not a value. A text needs quotes")
+    number(word)
+
+def infinity: f64 = 1.0 / 0.0
+
+def all_digits(text: String) -> bool = !text.isEmpty() && text.chars().all(fn(c) => c.isDigit())
+
+# Numbers
+
+def number(word: String) -> Result[Value, String] =
+    for (prefix, base) in [("0x", 16), ("0o", 8), ("0b", 2)]:
+        match word.stripPrefix(prefix):
+        | Some(digits) => return in_base(digits, i64(base)).map(fn(n) => Integer(n))
+        | None => pass
+    let invalid = "`" + word + "` is not a number"
+    let unsigned = word.stripPrefix("+").or(word.stripPrefix("-").or(word))
+    let (mantissa, exponent) = match unsigned.replace("E", "e").splitOnce("e"):
+        | Some((mantissa, exponent)) => (mantissa, Some(exponent))
+        | None => (unsigned, None)
+    let (whole, fraction) = match mantissa.splitOnce("."):
+        | Some((whole, fraction)) => (whole, Some(fraction))
+        | None => (mantissa, None)
+    let digits = without_underscores(whole).okOr(invalid)?
+    if digits.len() > 1 && digits.startsWith("0"): return Err(invalid + ", since it starts with a 0")
+    let sign = if word.startsWith("-"): "-" else: ""
+    if fraction.isNone() && exponent.isNone():
+        return match (sign + digits).toInt():
+            | Some(n) => Ok(Integer(n))
+            | None => Err("`" + word + "` does not fit into 64 bits")
+    let text = sign + digits
+    match fraction:
+    | Some(fraction) => text = text + "." + without_underscores(fraction).okOr(invalid)?
+    | None => pass
+    match exponent:
+    | Some(exponent) =>
+        let size = exponent.stripPrefix("+").or(exponent.stripPrefix("-").or(exponent))
+        text = text + "e" + (if exponent.startsWith("-"): "-" else: "") + without_underscores(size).okOr(invalid)?
+    | None => pass
+    Ok(Float(text.toFloat().okOr(invalid)?))
+
+# Digits with single underscores between them.
+def without_underscores(text: String) -> Option[String] =
+    for part in text.split("_"):
+        if !all_digits(part): return None
+    Some(text.replace("_", ""))
+
+def in_base(text: String, base: i64) -> Result[i64, String] =
+    let invalid = "`" + text + "` is not a number in base " + base.toString()
+    let n = i64(0)
+    for part in text.split("_"):
+        if part.isEmpty(): return Err(invalid)
+        for c in part.chars():
+            let digit = i64(hexDigit(c).okOr(invalid)?)
+            if digit >= base: return Err(invalid)
+            if n > (9223372036854775807 - digit) / base: return Err("`" + text + "` does not fit into 64 bits")
+            n = n * base + digit
+    Ok(n)
+
+# Dates and times
+
+def date_time(word: String) -> Result[Value, String] =
+    let day = date(word.get(0, 10).okOr("`" + word + "` is not a date")?)?
+    if word.len() == 10: return Ok(LocalDate(day))
+    let separator = word.get(10, 11).or("")
+    if separator != "T" && separator != "t": return Err("`" + word + "` is not a date and time")
+    let rest = word.slice(11, word.len())
+    match rest.toUpper().stripSuffix("Z"):
+    | Some(rest) => return Ok(OffsetDateTime(day, time(rest)?, 0))
+    | None => pass
+    # An offset always has the same length
+    let cut = rest.len() - 6
+    let sign = rest.get(cut, cut + 1).or("")
+    if sign != "+" && sign != "-": return Ok(LocalDateTime(day, time(rest)?))
+    let offset = rest.slice(cut + 1, rest.len())
+    let hours = two_digits(offset, 0, 23).okOr("the offset of `" + word + "` is not valid")?
+    let minutes = two_digits(offset, 3, 59).okOr("the offset of `" + word + "` is not valid")?
+    if offset.get(2, 3) != Some(":"): return Err("the offset of `" + word + "` is not valid")
+    let size = hours * 60 + minutes
+    Ok(OffsetDateTime(day, time(rest.slice(0, cut))?, if sign == "-": -size else: size))
+
+def date(text: String) -> Result[Date, String] = parseDate(text).mapErr(fn(_) => "`" + text + "` is not a date, or there is no such day")
+
+# `07:32`, `07:32:05` or `07:32:05.25`
+def time(text: String) -> Result[Time, String] =
+    let invalid = "`" + text + "` is not a time"
+    let hour = two_digits(text, 0, 23).okOr(invalid)?
+    let minute = two_digits(text, 3, 59).okOr(invalid)?
+    if text.get(2, 3) != Some(":"): return Err(invalid)
+    if text.len() == 5: return Ok({hour = hour, minute = minute, second = 0, nanosecond = 0})
+    # 60 is for leap seconds
+    let second = two_digits(text, 6, 60).okOr(invalid)?
+    if text.get(5, 6) != Some(":"): return Err(invalid)
+    let nanosecond = 0
+    if text.len() > 8:
+        let fraction = text.slice(8, text.len()).stripPrefix(".").okOr(invalid)?
+        if !all_digits(fraction): return Err(invalid)
+        # More digits are left out
+        let nine = (fraction + "00000000").slice(0, 9)
+        nanosecond = i32(nine.toInt().okOr(invalid)?)
+    Ok({hour = hour, minute = minute, second = second, nanosecond = nanosecond})
+
+def two_digits(text: String, at: i32, most: i32) -> Option[i32] =
+    let digits = text.get(at, at + 2)?
+    if !all_digits(digits): return None
+    let n = i32(digits.toInt()?)
+    if n > most: None else: Some(n)
+
+# Writing
+
+export def toToml(document: Value) -> String =
+    let lines: given Vec[String] = []
+    write_table(document, [], lines.mut)
+    join(lines, "\n") + (if lines.isEmpty(): "" else: "\n")
+
+# First the entries of the table itself, since everything after a header belongs to that.
+def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () = match table:
+    | Table(entries) =>
+        for (key, value) in entries:
+            if !has_header(value): lines.mut.push(keyText(key) + " = " + inline(value))
+        for (key, value) in entries:
+            if has_header(value):
+                let inner: given Vec[String] = path.share
+                inner.mut.push(keyText(key))
+                match value:
+                | List(items) =>
+                    for item in items:
+                        header("[[" + join(inner, ".") + "]]", lines.mut)
+                        write_table(item, inner, lines.mut)
+                | _ =>
+                    header("[" + join(inner, ".") + "]", lines.mut)
+                    write_table(value, inner, lines.mut)
+    | _ => panic("only a table can be a document")
+
+def header(text: String, lines: mut Vec[String]) -> () =
+    if !lines.isEmpty(): lines.mut.push("")
+    lines.mut.push(text)
+
+def has_header(value: Value) -> bool = match value:
+    | Table(_) => true
+    | List(items) => !items.isEmpty() && items.all(fn(item) => match item:
+        | Table(_) => true
+        | _ => false)
+    | _ => false
+
+def keyText(key: String) -> String =
+    let is_bare = !key.isEmpty() && key.chars().all(fn(c) => c.isAscii() && c.isAlphanumeric() || c == '_' || c == '-')
+    if is_bare: key else: quoted(key)
+
+def inline(value: Value) -> String = match value:
+    | Text(text) => quoted(text)
+    | Float(x) => floatText(x)
+    | List(items) => "[" + join(items.map(fn(item) => inline(item)), ", ") + "]"
+    | Table(entries) =>
+        let parts: given Vec[String] = []
+        for (key, value) in entries: parts.mut.push(keyText(key) + " = " + inline(value))
+        if parts.isEmpty(): "{}" else: "{ " + join(parts, ", ") + " }"
+    | other => plain(other)
+
+def plain(value: Value) -> String = match value:
+    | Integer(n) => n.toString()
+    | Boolean(b) => b.toString()
+    | OffsetDateTime(date, time, offset) => date.toString() + "T" + time.toString() + offsetText(offset)
+    | LocalDateTime(date, time) => date.toString() + "T" + time.toString()
+    | LocalDate(date) => date.toString()
+    | LocalTime(time) => time.toString()
+    | _ => panic("this has parts")
+
+def floatText(x: f64) -> String = x.toString()
+
+def quoted(text: String) -> String =
+    "\"" + join(text.chars().map(fn(c) => match c:
+        | '"' => "\\\""
+        | '\\' => "\\\\"
+        | '\n' => "\\n"
+        | '\r' => "\\r"
+        | '\t' => "\\t"
+        | _ => if c < ' ' || c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString()), "") + "\""
+
+def hex(digit: u32) -> String = "0123456789abcdef".slice(i32(digit), i32(digit) + 1)

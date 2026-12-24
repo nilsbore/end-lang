@@ -21,6 +21,7 @@ const MODULES: &[(&str, &str)] = &[
     ("math", include_str!("library/math.end")),
     ("process", include_str!("library/process.end")),
     ("random", include_str!("library/random.end")),
+    ("toml", include_str!("library/toml.end")),
 ];
 
 /// `std.random` and so on.

@@ -785,8 +785,49 @@ def main() -> () =
     }
 }
 
+/// `readArgs` ends the program itself.
+#[test]
+fn arguments_are_read_before_anything_else() {
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("toml");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/toml.end");
+    let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    fs::write(directory.path().join("a.toml"), "x = 1\n[y]\nz = 2024-05-01\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(&program).args(args).current_dir(directory.path()).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (output.status.code().unwrap(), text(&output.stdout), text(&output.stderr))
+    };
+    assert_eq!(run(&["json", "a.toml"]), (0, "{\"x\":1,\"y\":{\"z\":\"2024-05-01\"}}\n".into(), String::new()));
+    assert_eq!(run(&["show", "a.toml", "y.q"]), (1, String::new(), "error: y.q is missing\n".into()));
+    let (code, printed, errors) = run(&["json", "a.toml", "--help"]);
+    assert!(code == 0 && printed.contains("--pretty -p  with line breaks") && errors.is_empty(), "{}", printed);
+    let (code, printed, errors) = run(&["json", "--prety"]);
+    assert!(code == 2 && printed.is_empty() && errors.starts_with("there is no option `--prety`\nFILE is missing"), "{}", errors);
+}
+
+#[test]
+fn clocks_change_in_summer() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("zones.end");
+    let program = r#"
+from std.date import Zone, Moment, parseDateTime
+def main() -> Result[(), {message: String}] =
+    for text in ["2024-01-01T12:00:00", "2024-07-01T12:00:00", "2024-03-31T02:30:00", "2024-10-27T02:30:00"]:
+        print(parseDateTime(text)?.moment(Local))
+    print(Moment.ofUnix(1720000000).text(Local))
+    Ok(())
+"#;
+    fs::write(&source, program).unwrap();
+    // Central Europe, in a form that needs no other files.
+    let output = compiler().arg("run").arg(&source).env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3").output().unwrap();
+    let expected = "Some(2024-01-01T11:00:00Z)\nSome(2024-07-01T10:00:00Z)\nNone\nSome(2024-10-27T00:30:00Z)\n2024-07-03T11:46:40+02:00\n";
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 4] = ["tests/library", "examples/toml", "examples/settings", "examples/todo"];
+const PACKAGES: [&str; 3] = ["tests/library", "examples/settings", "examples/todo"];
 
 #[test]
 fn packages_pass_their_tests() {
@@ -831,9 +872,13 @@ fn tests_of_the_library_release_their_memory() {
                     if name.starts_with("stops: ") {
                         continue;
                     }
+                    // Under valgrind, a program that does not exist seems to start. The other one would take minutes.
+                    if ["process: problems have types", "date: every day follows the one before"].contains(name) {
+                        continue;
+                    }
                     let mut command = Command::new("valgrind");
                     command.args(["-q", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible"]);
-                    let output = command.arg("--error-exitcode=99").arg(&program).arg(index.to_string()).output().unwrap();
+                    let output = command.arg("--error-exitcode=99").arg(&program).arg(index.to_string()).current_dir(root.join("tests/library")).output().unwrap();
                     assert_eq!(output.status.code(), Some(0), "{}: {}", name, String::from_utf8_lossy(&output.stderr));
                 }
             });

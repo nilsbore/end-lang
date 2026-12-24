@@ -1,6 +1,9 @@
 # Mistakes that the types of the library prevent
 from std.randon import Something
 from std.random import Random, mixed
+from std.process import command
+from std.date import Local, Moment, Date
+from std.math import abs
 def f(path: Path) -> Result[(), FileError] =
     sleep(500)
     sleep(0.5)
@@ -37,3 +40,12 @@ def numbers() -> () =
     let own = Random.new()
     own.mut.within(6)
     spawn(fn() => own.mut.next())
+
+def programs() -> () =
+    command("rm", ["a"])
+    command("rm", ["a"]).run()
+    command("rm -r a").run()?
+
+def dates(moment: Moment, date: Date) -> () =
+    print(moment.dateTime())
+    print(moment > date)

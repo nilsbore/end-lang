@@ -350,7 +350,7 @@ def main() -> () =
   a `message` that starts with it
 - A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, ...
   A variable called `path` hides the function
-- `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it
+- `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it. `removeDirectory(path)` is only for empty ones
 - `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file.mut` reads,
   `file.write(text)` writes, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
   any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
@@ -374,12 +374,26 @@ Other parts have to be imported, so that programs without them do not need to ch
   `fraction()`, `chance(0.5)`, `pick(items)`, `shuffle(items.mut)`. A `Random` moves. `random.share` would give the same numbers again,
   so use `random.mut.split()` for another task. `secretText(32)` is for passwords and tokens, since nobody can guess it
 
+- `from std.process import command`: `command("git", ["status"]).output()?` gives what it writes, `run()?` shows it, and `status()?` is the
+  code. There is no shell. `inside(directory)`, `input(text)`, `variable(name, value)`, `within(seconds(5))`, and `file(path)` for an argument
+  that is never an option. `environment("HOME")` reads a variable
+- `from std.json import parseJson, object, ToJson`: `parseJson(text)?.root()` is a `Part`, with `get(key)?`, `find(key)?`, `text()?`, `integer()?`,
+  `within(range(1, 65536))?`, `list()?`, `only(keys)?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
+  people. A number is kept as it is written
+- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
+- `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `argument`,
+  `rest` and `command`. `readArgs` shows the help, or all mistakes at once, and ends the program then
+- `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
+  `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`. Everything between the two needs a `Zone`
+- `from std.math import pi, round`: also `radians`, `degrees`, `clamp`, `modulo`, `gcd`, `power`, ..., and with it `x.abs()`, `[1, 2].sum()` and `mean()`.
+  They take ordinary numbers. Too many types would be in the way there
+
 They can have `builtin` functions, like the prelude. New modules go into `MODULES` in `src/library.rs`. No other module or package can be
 called `std`.
 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
-function that calls yours and cleans up after it. If that is not possible, stop the program with a message, but never go on silently.
+function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
 
 ### Tests
 
@@ -595,8 +609,8 @@ The `examples/` directory contains various language examples:
   results that do not depend on timing
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
   stays and only updates what depends on a changed state. `todo/` is an app that uses it
-- `toml/` - A package that reads and writes TOML 1.1, with exact errors, and `Part`, which reads settings with types. It is also a
-  program that checks files. `tests/cases.txt` in it has the official tests. `settings/` uses it
+- `toml.end` - A tool that checks TOML files and turns them into JSON, with `std.cli`, `std.toml` and `std.json`
+- `settings/` - A package that reads its settings into types with `std.toml`
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse

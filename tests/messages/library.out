@@ -22,10 +22,28 @@ Error: `mixed` is private to module `std.random`
     │       ╰──── it is defined here
 ────╯
 
-Error: expected `Duration`, found an integer
-   ╭─[ tests/messages/library.end:5:11 ]
+Error: module `std.date` does not define `Local`
+   ╭─[ tests/messages/library.end:5:22 ]
    │
- 5 │     sleep(500)
+ 5 │ from std.date import Local, Moment, Date
+   │                      ──┬──
+   │                        ╰──── here
+   │
+   │ Help: It comes with its type: import `Zone`
+───╯
+
+Error: module `std.math` does not define `abs`
+   ╭─[ tests/messages/library.end:6:22 ]
+   │
+ 6 │ from std.math import abs
+   │                      ─┬─
+   │                       ╰─── here
+───╯
+
+Error: expected `Duration`, found an integer
+   ╭─[ tests/messages/library.end:8:11 ]
+   │
+ 8 │     sleep(500)
    │           ─┬─
    │            ╰─── this is `time` of `sleep`
    │
@@ -33,9 +51,9 @@ Error: expected `Duration`, found an integer
 ───╯
 
 Error: expected `Duration`, found a number with a decimal point
-   ╭─[ tests/messages/library.end:6:11 ]
+   ╭─[ tests/messages/library.end:9:11 ]
    │
- 6 │     sleep(0.5)
+ 9 │     sleep(0.5)
    │           ─┬─
    │            ╰─── this is `time` of `sleep`
    │
@@ -43,29 +61,29 @@ Error: expected `Duration`, found a number with a decimal point
 ───╯
 
 Error: expected `Path`, found `String`
-   ╭─[ tests/messages/library.end:7:14 ]
-   │
- 7 │     readFile("a.txt")?
-   │              ───┬───
-   │                 ╰───── this is `path` of `readFile`
-   │
-   │ Help: Write `path(...)` around it
-───╯
-
-Error: expected `Path`, found `String`
-   ╭─[ tests/messages/library.end:9:14 ]
-   │
- 9 │     readFile(name)?
-   │              ──┬─
-   │                ╰─── this is `path` of `readFile`
-   │
-   │ Help: Write `path(...)` around it
-───╯
-
-Error: expected `Path`, found `String`
-    ╭─[ tests/messages/library.end:10:15 ]
+    ╭─[ tests/messages/library.end:10:14 ]
     │
- 10 │     writeFile("text", path)?
+ 10 │     readFile("a.txt")?
+    │              ───┬───
+    │                 ╰───── this is `path` of `readFile`
+    │
+    │ Help: Write `path(...)` around it
+────╯
+
+Error: expected `Path`, found `String`
+    ╭─[ tests/messages/library.end:12:14 ]
+    │
+ 12 │     readFile(name)?
+    │              ──┬─
+    │                ╰─── this is `path` of `readFile`
+    │
+    │ Help: Write `path(...)` around it
+────╯
+
+Error: expected `Path`, found `String`
+    ╭─[ tests/messages/library.end:13:15 ]
+    │
+ 13 │     writeFile("text", path)?
     │               ───┬──
     │                  ╰──── this is `path` of `writeFile`
     │
@@ -73,9 +91,9 @@ Error: expected `Path`, found `String`
 ────╯
 
 Error: expected `String`, found `Path`
-    ╭─[ tests/messages/library.end:10:23 ]
+    ╭─[ tests/messages/library.end:13:23 ]
     │
- 10 │     writeFile("text", path)?
+ 13 │     writeFile("text", path)?
     │                       ──┬─
     │                         ╰─── this is `text` of `writeFile`
     │
@@ -83,9 +101,9 @@ Error: expected `String`, found `Path`
 ────╯
 
 Error: expected `String`, found `Path`
-    ╭─[ tests/messages/library.end:11:21 ]
+    ╭─[ tests/messages/library.end:14:21 ]
     │
- 11 │     let t: String = path
+ 14 │     let t: String = path
     │            ───┬──   ──┬─
     │               ╰─────────── this asks for it
     │                       │
@@ -95,9 +113,9 @@ Error: expected `String`, found `Path`
 ────╯
 
 Error: `Reader` has no method `write`
-    ╭─[ tests/messages/library.end:13:11 ]
+    ╭─[ tests/messages/library.end:16:11 ]
     │
- 13 │     input.write("a")
+ 16 │     input.write("a")
     │           ──┬──
     │             ╰──── here
     │
@@ -105,9 +123,9 @@ Error: `Reader` has no method `write`
 ────╯
 
 Error: `Writer` has no method `readLine`
-    ╭─[ tests/messages/library.end:15:12 ]
+    ╭─[ tests/messages/library.end:18:12 ]
     │
- 15 │     output.readLine()
+ 18 │     output.readLine()
     │            ────┬───
     │                ╰───── here
     │
@@ -115,17 +133,17 @@ Error: `Writer` has no method `readLine`
 ────╯
 
 Error: cannot loop over `Writer`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`
-    ╭─[ tests/messages/library.end:16:17 ]
+    ╭─[ tests/messages/library.end:19:17 ]
     │
- 16 │     for line in output.mut: print(line)
+ 19 │     for line in output.mut: print(line)
     │                 ─────┬────
     │                      ╰────── here
 ────╯
 
 Error: expected `f64`, found `Duration`
-    ╭─[ tests/messages/library.end:17:18 ]
+    ╭─[ tests/messages/library.end:20:18 ]
     │
- 17 │     let d: f64 = Instant.now().elapsed()
+ 20 │     let d: f64 = Instant.now().elapsed()
     │            ─┬─   ───────────┬───────────
     │             ╰───────────────────────────── this asks for it
     │                             │
@@ -135,33 +153,33 @@ Error: expected `f64`, found `Duration`
 ────╯
 
 Error: `Instant` does not implement `ToString`
-    ╭─[ tests/messages/library.end:18:5 ]
+    ╭─[ tests/messages/library.end:21:5 ]
     │
- 18 │     print(Instant.now() + Instant.now())
+ 21 │     print(Instant.now() + Instant.now())
     │     ──┬──
     │       ╰──── `print` asks for it
 ────╯
 
 Error: expected `Duration`, found `Instant`
-    ╭─[ tests/messages/library.end:18:27 ]
+    ╭─[ tests/messages/library.end:21:27 ]
     │
- 18 │     print(Instant.now() + Instant.now())
+ 21 │     print(Instant.now() + Instant.now())
     │                           ──────┬──────
     │                                 ╰──────── this is `duration` of `add`
 ────╯
 
 Error: `Instant` does not implement `ToString`
-    ╭─[ tests/messages/library.end:19:5 ]
+    ╭─[ tests/messages/library.end:22:5 ]
     │
- 19 │     print(Instant.now())
+ 22 │     print(Instant.now())
     │     ──┬──
     │       ╰──── `print` asks for it
 ────╯
 
 Error: this is `Path`, and not a function
-    ╭─[ tests/messages/library.end:20:13 ]
+    ╭─[ tests/messages/library.end:23:13 ]
     │
- 20 │     let x = path("a")
+ 23 │     let x = path("a")
     │             ──┬─
     │               ╰─── here
     │
@@ -169,9 +187,9 @@ Error: this is `Path`, and not a function
 ────╯
 
 Error: `+` cannot be applied to `Path` and `String`
-    ╭─[ tests/messages/library.end:21:14 ]
+    ╭─[ tests/messages/library.end:24:14 ]
     │
- 21 │     readFile(path + "a")?
+ 24 │     readFile(path + "a")?
     │              ─────┬────
     │                   ╰────── here
     │
@@ -179,9 +197,9 @@ Error: `+` cannot be applied to `Path` and `String`
 ────╯
 
 Error: expected `String`, found an integer
-    ╭─[ tests/messages/library.end:22:21 ]
+    ╭─[ tests/messages/library.end:25:21 ]
     │
- 22 │     readFile(path / 1)?
+ 25 │     readFile(path / 1)?
     │                     ┬
     │                     ╰── this is `name` of `divide`
     │
@@ -189,17 +207,17 @@ Error: expected `String`, found an integer
 ────╯
 
 Error: `/` cannot be applied to `String` and `String`
-    ╭─[ tests/messages/library.end:23:14 ]
+    ╭─[ tests/messages/library.end:26:14 ]
     │
- 23 │     readFile("a" / "b")?
+ 26 │     readFile("a" / "b")?
     │              ────┬────
     │                  ╰────── here
 ────╯
 
 Error: `time` is not defined
-    ╭─[ tests/messages/library.end:24:13 ]
+    ╭─[ tests/messages/library.end:27:13 ]
     │
- 24 │     let s = time()
+ 27 │     let s = time()
     │             ──┬─
     │               ╰─── here
     │
@@ -207,9 +225,9 @@ Error: `time` is not defined
 ────╯
 
 Error: expected `Reader`, found `Writer`
-    ╭─[ tests/messages/library.end:25:21 ]
+    ╭─[ tests/messages/library.end:28:21 ]
     │
- 25 │     let e: Reader = output
+ 28 │     let e: Reader = output
     │            ───┬──   ───┬──
     │               ╰───────────── this asks for it
     │                        │
@@ -219,9 +237,9 @@ Error: expected `Reader`, found `Writer`
 ────╯
 
 Error: expected `Duration`, found an integer
-    ╭─[ tests/messages/library.end:26:34 ]
+    ╭─[ tests/messages/library.end:29:34 ]
     │
- 26 │     if Instant.now().elapsed() > 5: print(1)
+ 29 │     if Instant.now().elapsed() > 5: print(1)
     │                                  ┬
     │                                  ╰── this is `b` of `compare`
     │
@@ -229,9 +247,9 @@ Error: expected `Duration`, found an integer
 ────╯
 
 Error: `random` can only be read here
-    ╭─[ tests/messages/library.end:30:5 ]
+    ╭─[ tests/messages/library.end:33:5 ]
     │
- 30 │     random.mut.next()
+ 33 │     random.mut.next()
     │     ───┬──
     │        ╰──── here
     │
@@ -239,9 +257,9 @@ Error: `random` can only be read here
 ────╯
 
 Error: this can be changed by the call, so it must be passed as `own.mut`
-    ╭─[ tests/messages/library.end:32:5 ]
+    ╭─[ tests/messages/library.end:35:5 ]
     │
- 32 │     own.within(range(1, 7))
+ 35 │     own.within(range(1, 7))
     │     ─┬─
     │      ╰─── here
     │
@@ -253,9 +271,9 @@ Error: this can be changed by the call, so it must be passed as `own.mut`
 ────╯
 
 Error: `other` is shared, so it cannot be changed
-    ╭─[ tests/messages/library.end:34:5 ]
+    ╭─[ tests/messages/library.end:37:5 ]
     │
- 34 │     other.mut.push(1)
+ 37 │     other.mut.push(1)
     │     ──┬──
     │       ╰──── here
     │
@@ -263,9 +281,9 @@ Error: `other` is shared, so it cannot be changed
 ────╯
 
 Error: expected `Range`, found an integer
-    ╭─[ tests/messages/library.end:38:20 ]
+    ╭─[ tests/messages/library.end:41:20 ]
     │
- 38 │     own.mut.within(6)
+ 41 │     own.mut.within(6)
     │                    ┬
     │                    ╰── this is `numbers` of `within`
     │
@@ -277,10 +295,84 @@ Error: expected `Range`, found an integer
 ────╯
 
 Error: this function changes `own`, so it can only be called, or passed to a parameter of the type `mut () -> u64`
-    ╭─[ tests/messages/library.end:39:11 ]
+    ╭─[ tests/messages/library.end:42:11 ]
     │
- 39 │     spawn(fn() => own.mut.next())
+ 42 │     spawn(fn() => own.mut.next())
     │           ───────────┬──────────
     │                      ╰──────────── here
 ────╯
+
+Error: a `Command` has to be used, but nothing is done with this one
+    ╭─[ tests/messages/library.end:45:5 ]
+    │
+ 45 │     command("rm", ["a"])
+    │     ──────────┬─────────
+    │               ╰─────────── here
+    │
+    │ Help: `let _ = ...` says that it does not matter
+────╯
+
+Error: this can fail, but nothing is done then
+    ╭─[ tests/messages/library.end:46:5 ]
+    │
+ 46 │     command("rm", ["a"]).run()
+    │     ─────────────┬────────────
+    │                  ╰────────────── here
+    │
+    │ Help: Use `?` to return the error, `match`, or `let _ = ...` if it does not matter
+────╯
+
+Error: `command` takes 2 arguments, but 1 was given
+    ╭─[ tests/messages/library.end:47:5 ]
+    │
+ 47 │     command("rm -r a").run()?
+    │     ─────────┬────────
+    │              ╰────────── here
+    │
+    ├─[ std/process.end:21:12 ]
+    │
+ 21 │ export def command(program: String, args: Vec[String]) -> Command =
+    │            ───┬───
+    │               ╰───── `command` is defined here
+    │
+    │ Help: They are `program: String`, `args: Vec[String]`
+────╯
+
+Error: `?` returns the error, but this function gives `()`
+    ╭─[ tests/messages/library.end:47:5 ]
+    │
+ 47 │     command("rm -r a").run()?
+    │     ────────────┬────────────
+    │                 ╰────────────── here
+────╯
+
+Error: `dateTime` takes 1 argument, but 0 were given
+     ╭─[ tests/messages/library.end:50:11 ]
+     │
+  50 │     print(moment.dateTime())
+     │           ────────┬────────
+     │                   ╰────────── here
+     │
+     ├─[ std/date.end:200:19 ]
+     │
+ 200 │ export def Moment.dateTime(self: Moment, zone: Zone) -> DateTime =
+     │                   ────┬───
+     │                       ╰───── `dateTime` is defined here
+     │
+     │ Help: It is `zone: Zone`
+─────╯
+
+Error: expected `Moment`, found `Date`
+     ╭─[ tests/messages/library.end:51:20 ]
+     │
+  51 │     print(moment > date)
+     │                    ──┬─
+     │                      ╰─── this is `b` of `compare`
+     │
+     ├─[ std/date.end:187:37 ]
+     │
+ 187 │ def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
+     │                                     ────┬────
+     │                                         ╰────── it is defined here
+─────╯
 

@@ -1,0 +1,69 @@
+# Checks TOML files, tidies them up, and turns them into JSON. Uses several modules of the library.
+#
+#     dacapo run examples/toml.end -- check a.toml b.toml
+#     dacapo run examples/toml.end -- json a.toml --pretty
+#     dacapo run examples/toml.end -- show a.toml servers.alpha.ip
+#     dacapo run examples/toml.end -- --help
+from std.cli import Cli, readArgs
+from std.json import Json, object, ToJson
+from std.toml import parseToml, toToml, table, Value, TomlError, Missing, WrongType
+
+# What the program should do, with only what that needs
+def type Task without copy =
+    | Check(Vec[Path])
+    | Tidy(Path)
+    | Convert(Path, bool)
+    | Show(Path, String)
+
+def task(cli: mut Cli) -> Task =
+    let command = cli.mut.command([
+        ("check", "say what is wrong in files, and where"),
+        ("format", "write a file again, without its comments"),
+        ("json", "write it as JSON"),
+        ("show", "write what is at a key"),
+    ])
+    match command:
+    | "check" => Check(cli.mut.rest("FILE", "a TOML file").map(path))
+    | "format" => Tidy(path(cli.mut.argument("FILE", "a TOML file")))
+    | "json" =>
+        let is_pretty = cli.mut.flag("--pretty -p", "with line breaks")
+        Convert(path(cli.mut.argument("FILE", "a TOML file")), is_pretty)
+    | _ => Show(path(cli.mut.argument("FILE", "a TOML file")), cli.mut.argument("KEY", "such as `servers.alpha.ip`"))
+
+# An error, and the file that it is in
+def type InFile = {path: Path, error: TomlError}
+def ToString^InFile.toString(self: InFile) -> String = self.path.toString() + ": " + self.error.toString()
+
+def load(path: Path) -> Result[Value, FileError | InFile] =
+    parseToml(readFile(path)?).mapErr(fn(error) => InFile(path = path, error = error))
+
+# JSON has fewer types, so dates and times become texts
+def json(value: Value) -> Json = match value:
+    | Text(text) => text.toJson()
+    | Integer(n) => n.toJson()
+    | Float(x) => if x - x == 0.0: x.toJson() else: x.toString().toJson()
+    | Boolean(b) => b.toJson()
+    | List(items) => items.map(fn(item) => json(item)).toJson()
+    | Table(entries) =>
+        let parts: given Vec[(String, Json)] = []
+        for (key, value) in entries: parts.mut.push((key, json(value)))
+        object(parts)
+    | LocalDate(date) => date.toString().toJson()
+    | LocalTime(time) => time.toString().toJson()
+    | other => toToml(table([("x", other.share)])).trim().stripPrefix("x = ").or("").toJson()
+
+def main() -> Result[(), FileError | InFile | Missing | WrongType] =
+    match readArgs("Works with TOML files.", task):
+    | Check(paths) =>
+        for path in paths:
+            load(path)?
+            print(path.toString() + ": fine")
+    | Tidy(path) => print(toToml(load(path)?).trimEnd())
+    | Convert(path, is_pretty) =>
+        let found = json(load(path)?)
+        print(if is_pretty: found.pretty() else: found.toString())
+    | Show(path, key) =>
+        let part = load(path)?.root()
+        for name in key.split("."): part = part.get(name)?
+        print(json(part.value))
+    Ok(())

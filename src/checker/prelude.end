@@ -1331,6 +1331,12 @@ export def removeFile(path: Path) -> Result[(), AccessError] =
     fileResult(problem, path, reason)
 def tryRemoveFile(path: String) -> (i32, String) = builtin
 
+# Only one that is empty. So nothing is lost by accident.
+export def removeDirectory(path: Path) -> Result[(), AccessError] =
+    let (problem, reason) = tryRemoveDirectory(path.text)
+    fileResult(problem, path, reason)
+def tryRemoveDirectory(path: String) -> (i32, String) = builtin
+
 # The files and directories in a directory, in the order of the alphabet. These are whole paths, so they can be opened.
 export def listDirectory(path: Path) -> Result[Vec[Path], AccessError] =
     let (problem, names, reason) = tryListDirectory(path.text)

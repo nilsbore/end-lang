@@ -1,0 +1,140 @@
+from std.toml import parseToml, toToml, table, TomlError, Value, Missing, WrongType, Part
+from std.json import object, parseJson, ToJson, Json
+from std.date import Date, Moment
+
+# What is wrong, and where
+
+def error(text: String) -> String = match parseToml(text):
+    | Ok(_) => "no error"
+    | Err(error) => error.toString()
+
+def test "errors say where they are" =
+    assertEqual(error("a = 1\nb = \"é\" x"), "line 2, column 9: expected the end of the line, found `x`")
+    assertEqual(error("a = 1\n\na = 2"), "line 3, column 1: `a` is defined twice")
+    assertEqual(error("a = tru"), "line 1, column 5: `tru` is not a value. A text needs quotes")
+
+# Otherwise, a file from somewhere else could use up the stack.
+def test "there is a limit for what is inside each other" =
+    let limit = "more than 200 tables and lists inside each other"
+    assert(error("a = " + "[".repeat(100000)).endsWith(limit))
+    assert(error("[" + "a.".repeat(100000) + "a]").endsWith(limit))
+    assertEqual(error("a = " + "[".repeat(199) + "]".repeat(199)), "no error")
+
+def type Settings = {name: String, port: i32, ratio: f64, day: Date, start: Moment}
+
+def settings(part: Part) -> Result[Settings, Missing | WrongType] =
+    part.only(["name", "port", "ratio", "day", "start"])?
+    Ok({
+        name = part.get("name")?.text()?,
+        port = part.get("port")?.within(range(1, 65536))?,
+        ratio = part.get("ratio")?.number()?,
+        day = part.get("day")?.date()?,
+        start = part.get("start")?.moment()?,
+    })
+
+def shown(text: String) -> String = match parseToml(text):
+    | Err(e) => e.toString()
+    | Ok(value) => match settings(value.root()):
+        | Ok(s) => join([s.name, s.port.toString(), s.ratio.toString(), s.day.weekday().toString(), s.start.toString()], " ")
+        | Err(e) => e.message
+
+def test "values go into types" =
+    let fine = ["name = 'a'", "port = 80", "ratio = 1", "day = 2024-02-29", "start = 2024-02-29T12:00:00.5+01:00"]
+    let change = fn(at: i32, line: String) =>
+        let lines: given Vec[String] = fine.share
+        lines[at] = line
+        shown(join(lines, "\n"))
+    assertEqual(change(0, fine[0]), "a 80 1.0 Thursday 2024-02-29T11:00:00.5Z")
+    assertEqual(change(4, "start = 2016-12-31T23:59:60Z"), "a 80 1.0 Thursday 2017-01-01T00:00:00Z")
+    assertEqual(change(1, "port = 70000"), "port should be from 1 to 65535, but is 70000")
+    assertEqual(change(1, "port = '80'"), "port should be an integer, but is a text")
+    assertEqual(change(1, "prot = 80"), "prot has no meaning. There can be name, port, ratio, day, start")
+    assertEqual(change(2, ""), "ratio is missing")
+    assertEqual(change(3, "day = 2024-02-29T12:00:00Z"), "day should be a date, but is a date and time with its zone")
+    assertEqual(change(4, "start = 2024-02-29T12:00:00"), "start should be a date and time with its zone, but is a date and time")
+    assertEqual(change(3, "day = 2023-02-29"), "line 4, column 7: `2023-02-29` is not a date, or there is no such day")
+
+def test "writing" =
+    let document = table([
+        ("title", Text("a \"b\"")),
+        ("server", table([("port", Integer(80)), ("tags", List([Text("x"), Boolean(true)]))])),
+        ("user", List([table([("name", Text("é"))]), table([])])),
+    ])
+    assertEqual(toToml(document), "title = \"a \\\"b\\\"\"\n\n[server]\nport = 80\ntags = [\"x\", true]\n\n[[user]]\nname = \"é\"\n\n[[user]]\n")
+
+# The tests of https://github.com/toml-lang/toml-test, which are in `toml_cases.txt`: the name of each, what is in the file, and the
+# values as JSON.
+def type Case without copy = {name: String, content: Vec[u8], json: String}
+
+def cases(kind: String) -> Result[Vec[Case], FileError] =
+    let result: given Vec[Case] = []
+    for line in File.open(path("toml_cases.txt"))?:
+        if line.startsWith(kind):
+            let parts = line.split("\t")
+            result.mut.push({name = parts[0], content = unescaped(parts[1]), json = fromUtf8Lossy(unescaped(parts[2]))})
+    Ok(result)
+
+# `\n`, `\\` and `\x00` are bytes. Not all of them are valid UTF-8.
+def unescaped(text: String) -> Vec[u8] =
+    let bytes: given Vec[u8] = []
+    let chars = text.chars()
+    while true:
+        match chars.mut.next():
+        | None => return bytes
+        | Some('\\') => bytes.mut.push(match chars.mut.next():
+            | Some('n') => 10
+            | Some('x') =>
+                let code = chars.rest().slice(0, 2)
+                chars.mut.next()
+                chars.mut.next()
+                u8(hex(code.slice(0, 1)) * 16 + hex(code.slice(1, 2)))
+            | _ => 92)
+        | Some(c) => bytes.mut.push(u8(u32(c)))
+
+def hex(digit: String) -> i32 = "0123456789abcdef".find(digit).or(0)
+
+def read(content: Vec[u8]) -> Result[Json, String] =
+    let text = fromUtf8(content).mapErr(fn(error) => error.toString())?
+    parseToml(text).map(fn(value) => tagged(value)).mapErr(fn(error) => error.toString())
+
+def test "valid files have the right values" -> Result[(), FileError] =
+    let all = cases("valid/")?
+    assert(all.len() > 200)
+    for case in all: assertEqual((case.name, read(case.content)), (case.name, Ok(expected(case))))
+    Ok(())
+
+def test "other files are refused" -> Result[(), FileError] =
+    let all = cases("invalid/")?
+    assert(all.len() > 400)
+    assertEqual(all.filter(fn(case) => read(case.content).isOk()).map(fn(case) => case.name), [])
+    Ok(())
+
+def test "writing a file again changes nothing" -> Result[(), FileError | TomlError] =
+    for case in cases("valid/")?:
+        let written = toToml(parseToml(fromUtf8Lossy(case.content))?)
+        let again = parseToml(written)?
+        # The order can change, since simple values have to be before those with a header.
+        assertEqual(tagged(again), expected(case))
+        assertEqual(toToml(again), written)
+    Ok(())
+
+def expected(case: Case) -> Json = match parseJson(case.json):
+    | Ok(json) => json
+    | Err(e) => panic(case.name + ": " + e.message)
+
+# With a type for each value, as these tests want it.
+def tagged(value: Value) -> Json =
+    let tag = fn(kind: String, text: String) => object([("type", kind.toJson()), ("value", text.toJson())])
+    match value:
+    | Table(entries) => object(entries.keys().zip(entries.values()).map(fn((key, value)) => (key, tagged(value))))
+    | List(items) => items.map(fn(item) => tagged(item)).toJson()
+    | Text(text) => tag("string", text)
+    | Integer(n) => tag("integer", n.toString())
+    | Float(x) => tag("float", x.toString())
+    | Boolean(b) => tag("bool", b.toString())
+    | OffsetDateTime(_, _, _) => tag("datetime", written(value))
+    | LocalDateTime(_, _) => tag("datetime-local", written(value))
+    | LocalDate(_) => tag("date-local", written(value))
+    | LocalTime(_) => tag("time-local", written(value))
+
+def written(value: Value) -> String = toToml(table([("a", value.share)])).trimEnd().stripPrefix("a = ").or("")
