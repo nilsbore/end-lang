@@ -1,0 +1,705 @@
+# The files of https://github.com/toml-lang/toml-test 2.2.0 for TOML 1.1, one in each line: the name, what is in it, and
+# what `examples/toml` prints for it as JSON, or nothing if it is not valid. That was compared with the JSON of the tests.
+#
+# The MIT License (MIT)
+#
+# Copyright (c) 2018 TOML authors
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+invalid/array/double-comma-01	double-comma-01 = [1,,2]\n	
+invalid/array/double-comma-02	double-comma-02 = [1,2,,]\n	
+invalid/array/extend-defined-aot	[[tab.arr]]\n[tab]\narr.val1=1\n	
+invalid/array/extending-table	a = [{ b = 1 }]\n\n# Cannot extend tables within static arrays\n# https://github.com/toml-lang/toml/issues/908\n[a.c]\nfoo = 1\n	
+invalid/array/missing-separator-01	arrr = [true false]\n	
+invalid/array/missing-separator-02	wrong = [ 1 2 3 ]\n	
+invalid/array/no-close-01	no-close-01 = [ 1, 2, 3\n	
+invalid/array/no-close-02	no-close-02 = [1,\n	
+invalid/array/no-close-03	no-close-03 = [42 #]\n	
+invalid/array/no-close-04	no-close-04 = [{ key = 42\n	
+invalid/array/no-close-05	no-close-05 = [{ key = 42}\n	
+invalid/array/no-close-06	no-close-06 = [{ key = 42 #}]\n	
+invalid/array/no-close-07	no-close-07 = [{ key = 42} #]\n	
+invalid/array/no-close-08	no-close-08 = [\n	
+invalid/array/no-close-table-01	x = [{ key = 42\n	
+invalid/array/no-close-table-02	x = [{ key = 42 #\n	
+invalid/array/no-comma-01	no-comma-01 = [true false]\n	
+invalid/array/no-comma-02	no-comma-02 = [ 1 2 3 ]\n	
+invalid/array/no-comma-03	no-comma-03 = [ 1 #,]\n	
+invalid/array/only-comma-01	only-comma-01 = [,]\n	
+invalid/array/only-comma-02	only-comma-02 = [,,]\n	
+invalid/array/tables-01	# INVALID TOML DOC\nfruit = []\n\n[[fruit]] # Not allowed\n	
+invalid/array/tables-02	# INVALID TOML DOC\n[[fruit]]\n  name = "apple"\n\n  [[fruit.variety]]\n    name = "red delicious"\n\n  # This table conflicts with the previous table\n  [fruit.variety]\n    name = "granny smith"\n	
+invalid/array/text-after-array-entries	array = [\n  "Is there life after an array separator?", No\n  "Entry"\n]\n	
+invalid/array/text-before-array-separator	array = [\n  "Is there life before an array separator?" No,\n  "Entry"\n]\n	
+invalid/array/text-in-array	array = [\n  "Entry 1",\n  I don't belong,\n  "Entry 2",\n]\n	
+invalid/bool/almost-false	almost-false            = fals\n	
+invalid/bool/almost-false-with-extra	almost-false-with-extra = falsify\n	
+invalid/bool/almost-true	almost-true             = tru\n	
+invalid/bool/almost-true-with-extra	almost-true-with-extra  = truthy\n	
+invalid/bool/capitalized-false	capitalized-false        = False\n	
+invalid/bool/capitalized-true	capitalized-true         = True\n	
+invalid/bool/just-f	just-f                  = f\n	
+invalid/bool/just-t	just-t                  = t\n	
+invalid/bool/mixed-case	mixed-case              = valid   = False\n	
+invalid/bool/mixed-case-false	mixed-case-false        = falsE\n	
+invalid/bool/mixed-case-true	mixed-case-true         = trUe\n	
+invalid/bool/starting-same-false	starting-same-false     = falsey\n	
+invalid/bool/starting-same-true	starting-same-true      = truer\n	
+invalid/bool/wrong-case-false	wrong-case-false        = FALSE\n	
+invalid/bool/wrong-case-true	wrong-case-true         = TRUE\n	
+invalid/control/bare-cr	# The following line contains a single carriage return control character\x0d\n\x0d	
+invalid/control/bare-formfeed	bare-formfeed     = \x0c\n	
+invalid/control/bare-null	bare-null         = "some value" \x00\n	
+invalid/control/bare-vertical-tab	bare-vertical-tab = \x0b\n	
+invalid/control/comment-cr	comment-cr   = "Carriage return in comment" # \x0da=1\n	
+invalid/control/comment-del	comment-del  = "0x7f"   # \x7f\n	
+invalid/control/comment-ff	comment-ff   = "0x7f"   # \x0c\n	
+invalid/control/comment-lf	comment-lf   = "ctrl-P" # \x10\n	
+invalid/control/comment-null	comment-null = "null"   # \x00\n	
+invalid/control/comment-us	comment-us   = "ctrl-_" # \x1f\n	
+invalid/control/multi-cr	multi-cr   = """null\x0d"""\n	
+invalid/control/multi-del	multi-del  = """null\x7f"""\n	
+invalid/control/multi-lf	multi-lf   = """null\x10"""\n	
+invalid/control/multi-null	multi-null = """null\x00"""\n	
+invalid/control/multi-us	multi-us   = """null\x1f"""\n	
+invalid/control/only-ff	\x0c	
+invalid/control/only-null	\x00	
+invalid/control/only-vt	\x0b	
+invalid/control/rawmulti-cr	rawmulti-cr   = '''null\x0d'''\n	
+invalid/control/rawmulti-del	rawmulti-del  = '''null\x7f'''\n	
+invalid/control/rawmulti-lf	rawmulti-lf   = '''null\x10'''\n	
+invalid/control/rawmulti-null	rawmulti-null = '''null\x00'''\n	
+invalid/control/rawmulti-us	rawmulti-us   = '''null\x1f'''\n	
+invalid/control/rawstring-cr	rawstring-cr   = 'null\x0d'\n	
+invalid/control/rawstring-del	rawstring-del  = 'null\x7f'\n	
+invalid/control/rawstring-lf	rawstring-lf   = 'null\x10'\n	
+invalid/control/rawstring-null	rawstring-null = 'null\x00'\n	
+invalid/control/rawstring-us	rawstring-us   = 'null\x1f'\n	
+invalid/control/string-bs	string-bs   = "backspace\x08"\n	
+invalid/control/string-cr	string-cr   = "null\x0d"\n	
+invalid/control/string-del	string-del  = "null\x7f"\n	
+invalid/control/string-lf	string-lf   = "null\x10"\n	
+invalid/control/string-null	string-null = "null\x00"\n	
+invalid/control/string-us	string-us   = "null\x1f"\n	
+invalid/datetime/day-zero	foo = 1997-09-00T09:09:09.09Z\n	
+invalid/datetime/feb-29	"not a leap year" = 2100-02-29T15:15:15Z\n	
+invalid/datetime/feb-30	"only 28 or 29 days in february" = 1988-02-30T15:15:15Z\n	
+invalid/datetime/hour-over	# time-hour       = 2DIGIT  ; 00-23\nd = 2006-01-01T24:00:00-00:00\n	
+invalid/datetime/mday-over	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-32T00:00:00-00:00\n	
+invalid/datetime/mday-under	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-00T00:00:00-00:00\n	
+invalid/datetime/minute-over	# time-minute     = 2DIGIT  ; 00-59\nd = 2006-01-01T00:60:00-00:00\n	
+invalid/datetime/month-over	# date-month      = 2DIGIT  ; 01-12\nd = 2006-13-01T00:00:00-00:00\n	
+invalid/datetime/month-under	# date-month      = 2DIGIT  ; 01-12\nd = 2007-00-01T00:00:00-00:00\n	
+invalid/datetime/no-date-time-sep	foo = 1997-09-0909:09:09\n	
+invalid/datetime/no-leads	# Month "7" instead of "07"; the leading zero is required.\nno-leads = 1987-7-05T17:45:00Z\n	
+invalid/datetime/no-leads-month	# Month "7" instead of "07"; the leading zero is required.\nno-leads = 1987-7-05T17:45:00Z\n	
+invalid/datetime/no-leads-with-milli	# Day "5" instead of "05"; the leading zero is required.\nwith-milli = 1987-07-5T17:45:00.12Z\n	
+invalid/datetime/no-t	# No "t" or "T" between the date and time.\nno-t = 1987-07-0517:45:00Z\n	
+invalid/datetime/no-year-month-sep	foo = 199709-09\n	
+invalid/datetime/offset-minus-minute-1digit	foo = 1997-09-09T09:09:09.09+09:9\n	
+invalid/datetime/offset-minus-no-hour-minute	foo = 1997-09-09T09:09:09.09+\n	
+invalid/datetime/offset-minus-no-hour-minute-sep	foo = 1997-09-09T09:09:09.09+0909\n	
+invalid/datetime/offset-minus-no-minute	foo = 1997-09-09T09:09:09.09+09\n	
+invalid/datetime/offset-overflow-hour	# Hour must be 00-24\nd = 1985-06-18 17:04:07+25:00\n	
+invalid/datetime/offset-overflow-minute	d = 1985-06-18 17:04:07+12:60\n	
+invalid/datetime/offset-plus-minute-1digit	foo = 1997-09-09T09:09:09.09+09:9\n	
+invalid/datetime/offset-plus-no-hour-minute	foo = 1997-09-09T09:09:09.09+\n	
+invalid/datetime/offset-plus-no-hour-minute-sep	foo = 1997-09-09T09:09:09.09+0909\n	
+invalid/datetime/offset-plus-no-minute	foo = 1997-09-09T09:09:09.09+09\n	
+invalid/datetime/only-T	foo = T\n	
+invalid/datetime/only-TZ	foo = TZ\n	
+invalid/datetime/only-Tdot	foo = T.\n	
+invalid/datetime/second-over	# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second\n#                           ; rules\nd = 2006-01-01T00:00:61-00:00\n	
+invalid/datetime/second-trailing-dot	foo = 1997-09-09T09:09:09.\n	
+invalid/datetime/second-trailing-dotz	foo = 2016-09-09T09:09:09.Z\n	
+invalid/datetime/time-no-leads	# Leading 0 is always required.\nd = 2023-10-01T1:32:00Z\n	
+invalid/datetime/trailing-x	sign=2020-01-01x\n	
+invalid/datetime/y10k	# Maximum RFC3399 year is 9999.\nd = 10000-01-01 00:00:00z\n	
+invalid/encoding/bad-codepoint	# Invalid codepoint U+D800 : \xed\xa0\x80\n	
+invalid/encoding/bad-utf8-at-end	# There is a 0xda at after the quotes, and no EOL at the end of the file.\n#\n# This is a bit of an edge case: This indicates there should be two bytes\n# (0b1101_1010) but there is no byte to follow because it's the end of the file.\nx = """"""\xda	
+invalid/encoding/bad-utf8-in-array	# https://github.com/marzer/tomlplusplus/issues/100\nfl =[ [[[[[[[[[[[[[[[6\x80\x86\x00\x00\x00-6\xc2\x9f \x00	
+invalid/encoding/bad-utf8-in-comment	# \xc3\n	
+invalid/encoding/bad-utf8-in-multiline	# The following line contains an invalid UTF-8 sequence.\nbad = """\xc3"""\n	
+invalid/encoding/bad-utf8-in-multiline-literal	# The following line contains an invalid UTF-8 sequence.\nbad = '''\xc3'''\n	
+invalid/encoding/bad-utf8-in-string	# The following line contains an invalid UTF-8 sequence.\nbad = "\xc3"\n	
+invalid/encoding/bad-utf8-in-string-literal	# The following line contains an invalid UTF-8 sequence.\nbad = '\xc3'\n	
+invalid/encoding/bom-not-at-start-01	bom-not-at-start \xff\xfd\n	
+invalid/encoding/bom-not-at-start-02	bom-not-at-start= \xff\xfd\n	
+invalid/encoding/ideographic-space	# First on next line is U+3000 IDEOGRAPHIC SPACE\n\xe3\x80\x80foo = "bar"\n	
+invalid/encoding/utf16-bom	\xfe\xff\x00#\x00 \x00U\x00T\x00F\x00-\x001\x006\x00 \x00w\x00i\x00t\x00h\x00 \x00B\x00O\x00M\x00\n	
+invalid/encoding/utf16-comment	\x00#\x00 \x00U\x00T\x00F\x00-\x001\x006\x00 \x00w\x00i\x00t\x00h\x00o\x00u\x00t\x00 \x00B\x00O\x00M\x00\n	
+invalid/encoding/utf16-key	\x00k\x00 \x00=\x00 \x00"\x00v\x00"\x00\n	
+invalid/float/double-dot-01	double-dot-01 = 0..1\n	
+invalid/float/double-dot-02	double-dot-02 = 0.1.2\n	
+invalid/float/exp-dot-01	exp-dot-01 = 1e2.3\n	
+invalid/float/exp-dot-02	exp-dot-02 = 1.e2\n	
+invalid/float/exp-dot-03	exp-dot-03 = 3.e+20\n	
+invalid/float/exp-double-e-01	exp-double-e-01 = 1ee2\n	
+invalid/float/exp-double-e-02	exp-double-e-02 = 1e2e3\n	
+invalid/float/exp-double-us	exp-double-us = 1e__23\n	
+invalid/float/exp-leading-us	exp-leading-us = 1e_23\n	
+invalid/float/exp-trailing-us	exp-trailing-us = 1e23_\n	
+invalid/float/exp-trailing-us-01	exp-trailing-us-01 = 1_e2\n	
+invalid/float/exp-trailing-us-02	exp-trailing-us-02 = 1.2_e2\n	
+invalid/float/inf-capital	v = Inf\n	
+invalid/float/inf-incomplete-01	inf-incomplete-01 = in\n	
+invalid/float/inf-incomplete-02	inf-incomplete-02 = +in\n	
+invalid/float/inf-incomplete-03	inf-incomplete-03 = -in\n	
+invalid/float/inf_underscore	inf_underscore = in_f\n	
+invalid/float/leading-dot	leading-dot = .12345\n	
+invalid/float/leading-dot-neg	leading-dot-neg = -.12345\n	
+invalid/float/leading-dot-plus	leading-dot-plus = +.12345\n	
+invalid/float/leading-us	leading-us = _1.2\n	
+invalid/float/leading-zero	leading-zero = 03.14\n	
+invalid/float/leading-zero-neg	leading-zero-neg = -03.14\n	
+invalid/float/leading-zero-plus	leading-zero-plus = +03.14\n	
+invalid/float/nan-capital	v = NaN\n	
+invalid/float/nan-incomplete-01	nan-incomplete-01 = na\n	
+invalid/float/nan-incomplete-02	nan-incomplete-02 = +na\n	
+invalid/float/nan-incomplete-03	nan-incomplete-03 = -na\n	
+invalid/float/nan_underscore	nan_underscore = na_n\n	
+invalid/float/trailing-dot	trailing-dot = 1.\n	
+invalid/float/trailing-dot-01	trailing-point = 1.\n	
+invalid/float/trailing-dot-02	a = 1.\nb = 2\n	
+invalid/float/trailing-dot-min	trailing-dot-min = -1.\n	
+invalid/float/trailing-dot-plus	trailing-dot-plus = +1.\n	
+invalid/float/trailing-exp	trailing-exp = 0.0E\n	
+invalid/float/trailing-exp-dot	trailing-exp-dot =  0.e\n	
+invalid/float/trailing-exp-minus	trailing-exp-minus = 0.0e-\n	
+invalid/float/trailing-exp-plus	trailing-exp-plus = 0.0e+\n	
+invalid/float/trailing-us	trailing-us = 1.2_\n	
+invalid/float/trailing-us-exp-01	trailing-us-exp-1 = 1_e2\n	
+invalid/float/trailing-us-exp-02	trailing-us-exp-2 = 1.2_e2\n	
+invalid/float/us-after-dot	us-after-dot = 1._2\n	
+invalid/float/us-before-dot	us-before-dot = 1_.2\n	
+invalid/inline-table/bad-key-syntax	tbl = { a = 1, [b] }\n	
+invalid/inline-table/double-comma	t = {x=3,,y=4}\n	
+invalid/inline-table/duplicate-key-01	# Duplicate keys within an inline table are invalid\na={b=1, b=2}\n	
+invalid/inline-table/duplicate-key-02	table1 = { table2.dupe = 1, table2.dupe = 2 }\n	
+invalid/inline-table/duplicate-key-03	tbl = { fruit = { apple.color = "red" }, fruit.apple.texture = { smooth = true } }\n\n	
+invalid/inline-table/duplicate-key-04	tbl = { a.b = "a_b", a.b.c = "a_b_c" }\n	
+invalid/inline-table/empty-01	t = {,}\n	
+invalid/inline-table/empty-02	t = {,\n}\n	
+invalid/inline-table/empty-03	t = {\n,\n}\n	
+invalid/inline-table/no-close-01	a={\n	
+invalid/inline-table/no-close-02	a={b=1\n	
+invalid/inline-table/no-comma-01	t = {x = 3 y = 4}\n	
+invalid/inline-table/no-comma-02	arrr = { comma-missing = true valid-toml = false }\n	
+invalid/inline-table/overwrite-01	a.b=0\n# Since table "a" is already defined, it can't be replaced by an inline table.\na={}\n	
+invalid/inline-table/overwrite-02	a={}\n# Inline tables are immutable and can't be extended\n[a.b]\n	
+invalid/inline-table/overwrite-03	a = { b = 1 }\na.b = 2\n	
+invalid/inline-table/overwrite-04	inline-t = { nest = {} }\n\n[[inline-t.nest]]\n	
+invalid/inline-table/overwrite-05	inline-t = { nest = {} }\n\n[inline-t.nest]\n	
+invalid/inline-table/overwrite-06	a = { b = 1, b.c = 2 }\n	
+invalid/inline-table/overwrite-07	tab = { inner.table = [{}], inner.table.val = "bad" }	
+invalid/inline-table/overwrite-08	tab = { inner = { dog = "best" }, inner.cat = "worst" }	
+invalid/inline-table/overwrite-09	[tab.nested]\ninline-t = { nest = {} }\n\n[tab]\nnested.inline-t.nest = 2\n	
+invalid/inline-table/overwrite-10	# Set implicit "b", overwrite "b" (illegal!) and then set another implicit.\n#\n# Caused panic: https://github.com/BurntSushi/toml/issues/403\na = {b.a = 1, b = 2, b.c = 3}\n	
+invalid/integer/capital-bin	capital-bin = 0B0\n	
+invalid/integer/capital-hex	capital-hex = 0X1\n	
+invalid/integer/capital-oct	capital-oct = 0O0\n	
+invalid/integer/double-sign-nex	double-sign-nex = --99\n	
+invalid/integer/double-sign-plus	double-sign-plus = ++99\n	
+invalid/integer/double-us	double-us = 1__23\n	
+invalid/integer/incomplete-bin	incomplete-bin = 0b\n	
+invalid/integer/incomplete-hex	incomplete-hex = 0x\n	
+invalid/integer/incomplete-oct	incomplete-oct = 0o\n	
+invalid/integer/invalid-bin	invalid-bin = 0b0012\n	
+invalid/integer/invalid-hex-01	invalid-hex-01 = 0xaafz\n	
+invalid/integer/invalid-hex-02	invalid-hex-02 = 0xgabba00f1\n	
+invalid/integer/invalid-hex-03	a = 0x-1\n	
+invalid/integer/invalid-oct	invalid-oct = 0o778\n	
+invalid/integer/leading-us	leading-us = _123\n	
+invalid/integer/leading-us-bin	leading-us-bin = _0b1\n	
+invalid/integer/leading-us-hex	leading-us-hex = _0x1\n	
+invalid/integer/leading-us-oct	leading-us-oct = _0o1\n	
+invalid/integer/leading-zero-01	leading-zero-01 = 01\n	
+invalid/integer/leading-zero-02	leading-zero-02 = 00\n	
+invalid/integer/leading-zero-03	leading-zero-03 = 0_0\n	
+invalid/integer/leading-zero-sign-01	leading-zero-sign-01 = -01\n	
+invalid/integer/leading-zero-sign-02	leading-zero-sign-02 = +01\n	
+invalid/integer/leading-zero-sign-03	leading-zero-sign-03 = +0_1\n	
+invalid/integer/negative-bin	negative-bin = -0b11010110\n	
+invalid/integer/negative-hex	negative-hex = -0xff\n	
+invalid/integer/negative-oct	negative-oct = -0o755\n	
+invalid/integer/positive-bin	positive-bin = +0b11010110\n	
+invalid/integer/positive-hex	positive-hex = +0xff\n	
+invalid/integer/positive-oct	positive-oct = +0o755\n	
+invalid/integer/text-after-integer	answer = 42 the ultimate answer?\n	
+invalid/integer/trailing-us	trailing-us = 123_\n	
+invalid/integer/trailing-us-bin	trailing-us-bin = 0b1_\n	
+invalid/integer/trailing-us-hex	trailing-us-hex = 0x1_\n	
+invalid/integer/trailing-us-oct	trailing-us-oct = 0o1_\n	
+invalid/integer/us-after-bin	us-after-bin = 0b_1\n	
+invalid/integer/us-after-hex	us-after-hex = 0x_1\n	
+invalid/integer/us-after-oct	us-after-oct = 0o_1\n	
+invalid/key/after-array	[[agencies]] owner = "S Cjelli"\n	
+invalid/key/after-table	[error] this = "should not be here"\n	
+invalid/key/after-value	first = "Tom" last = "Preston-Werner" # INVALID\n	
+invalid/key/bare-invalid-character-01	! = 123\n	
+invalid/key/bare-invalid-character-02	bare!key = 123\n	
+invalid/key/dot	. = 1\n	
+invalid/key/dotdot	.. = 1\n	
+invalid/key/dotted-redefine-table-01	a = false\na.b = true\n	
+invalid/key/dotted-redefine-table-02	# Defined a.b as int\na.b = 1\n# Tries to access it as table: error\na.b.c = 2\n	
+invalid/key/duplicate-keys-01	name = "Tom"\nname = "Pradyun"\n	
+invalid/key/duplicate-keys-02	dupe = false\ndupe = true\n	
+invalid/key/duplicate-keys-03	spelling   = "favorite"\n"spelling" = "favourite"\n	
+invalid/key/duplicate-keys-04	spelling   = "favorite"\n'spelling' = "favourite"\n	
+invalid/key/duplicate-keys-05	a        = 1\n"\\u0061" = 1\n	
+invalid/key/duplicate-keys-06	"a'b"      = 1\n"a\\u0027b" = 2\n	
+invalid/key/duplicate-keys-07	"" = 1\n"" = 2\n	
+invalid/key/duplicate-keys-08	arr = [1]\narr = [2]\n	
+invalid/key/duplicate-keys-09	tbl = {k=1}\ntbl = {kk=2}\n	
+invalid/key/empty	 = 1\n	
+invalid/key/end-in-escape	"backslash is the last char\\\n	
+invalid/key/escape	\\u00c0 = "latin capital letter A with grave"\n	
+invalid/key/hash	a# = 1\n	
+invalid/key/multiline-key-01	"""key""" = 1\n	
+invalid/key/multiline-key-02	'''key''' = 1\n	
+invalid/key/multiline-key-03	"""key""" = """v"""\n	
+invalid/key/multiline-key-04	'''key''' = '''v'''\n	
+invalid/key/newline-01	barekey\n   = 1\n	
+invalid/key/newline-02	"quoted\nkey" = 1\n	
+invalid/key/newline-03	'quoted\nkey' = 1\n	
+invalid/key/newline-04	"""long\nkey""" = 1\n	
+invalid/key/newline-05	'''long\nkey''' = 1\n	
+invalid/key/newline-06	key =\n1\n	
+invalid/key/no-eol-01	a = 1 b = 2\n	
+invalid/key/no-eol-02	0=0r=false\n	
+invalid/key/no-eol-03	0=""o=""m=""r=""00="0"q="""0"""e="""0"""\n	
+invalid/key/no-eol-04	[[0000l0]]\n0="0"[[0000l0]]\n0="0"[[0000l0]]\n0="0"l="0"\n	
+invalid/key/no-eol-05	0=[0]00=[0,0,0]t=["0","0","0"]s=[1000-00-00T00:00:00Z,2000-00-00T00:00:00Z]\n	
+invalid/key/no-eol-06	0=0r0=0r=false\n	
+invalid/key/no-eol-07	0=0r0=0r=falsefal=false\n	
+invalid/key/only-float	1.1\n	
+invalid/key/only-int	1\n	
+invalid/key/only-str	""\n	
+invalid/key/open-bracket	[abc = 1\n	
+invalid/key/partial-quoted	partial"quoted" = 5\n	
+invalid/key/quoted-unclosed-01	"key = x\n	
+invalid/key/quoted-unclosed-02	"key\n	
+invalid/key/single-open-bracket	[\n	
+invalid/key/space	a b = 1\n	
+invalid/key/special-character	\xce\xbc = "greek small letter mu"\n	
+invalid/key/start-bracket	[a]\n[xyz = 5\n[b]\n	
+invalid/key/start-dot	.key = 1\n	
+invalid/key/two-equals-01	key= = 1\n	
+invalid/key/two-equals-02	a==1\n	
+invalid/key/two-equals-03	a=b=1\n	
+invalid/key/without-value-01	key\n	
+invalid/key/without-value-02	key = \n	
+invalid/key/without-value-03	"key"\n	
+invalid/key/without-value-04	"key" = \n	
+invalid/key/without-value-05	fs.fw\n	
+invalid/key/without-value-06	fs.fw =\n	
+invalid/key/without-value-07	fs.\n	
+invalid/local-date/day-1digit	foo = 1997-09-9\n	
+invalid/local-date/feb-29	"not a leap year" = 2100-02-29\n	
+invalid/local-date/feb-30	"only 28 or 29 days in february" = 1988-02-30\n\n	
+invalid/local-date/mday-over	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-32\n	
+invalid/local-date/mday-under	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-00\n	
+invalid/local-date/month-over	# date-month      = 2DIGIT  ; 01-12\nd = 2006-13-01\n	
+invalid/local-date/month-under	# date-month      = 2DIGIT  ; 01-12\nd = 2007-00-01\n	
+invalid/local-date/no-leads	# Month "7" instead of "07"; the leading zero is required.\nno-leads = 1987-7-05\n	
+invalid/local-date/no-leads-with-milli	# Day "5" instead of "05"; the leading zero is required.\nwith-milli = 1987-07-5\n	
+invalid/local-date/trailing-t	# Date cannot end with trailing T\nd = 2006-01-30T\n	
+invalid/local-date/y10k	# Maximum RFC3399 year is 9999.\nd = 10000-01-01\n	
+invalid/local-date/year-3digits	foo = 199-09-09\n	
+invalid/local-datetime/feb-29	"not a leap year" = 2100-02-29T15:15:15\n	
+invalid/local-datetime/feb-30	"only 28 or 29 days in february" = 1988-02-30T15:15:15\n\n	
+invalid/local-datetime/hour-over	# time-hour       = 2DIGIT  ; 00-23\nd = 2006-01-01T24:00:00\n	
+invalid/local-datetime/mday-over	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-32T00:00:00\n	
+invalid/local-datetime/mday-under	# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on\n#                           ; month/year\nd = 2006-01-00T00:00:00\n	
+invalid/local-datetime/minute-over	# time-minute     = 2DIGIT  ; 00-59\nd = 2006-01-01T00:60:00\n	
+invalid/local-datetime/month-over	# date-month      = 2DIGIT  ; 01-12\nd = 2006-13-01T00:00:00\n	
+invalid/local-datetime/month-under	# date-month      = 2DIGIT  ; 01-12\nd = 2007-00-01T00:00:00\n	
+invalid/local-datetime/no-leads	# Month "7" instead of "07"; the leading zero is required.\nno-leads = 1987-7-05T17:45:00\n	
+invalid/local-datetime/no-leads-with-milli	# Day "5" instead of "05"; the leading zero is required.\nwith-milli = 1987-07-5T17:45:00.12\n	
+invalid/local-datetime/no-t	# No "t" or "T" between the date and time.\nno-t = 1987-07-0517:45:00\n	
+invalid/local-datetime/second-over	# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second\n#                           ; rules\nd = 2006-01-01T00:00:61\n	
+invalid/local-datetime/time-no-leads	# Leading 0 is always required.\nd = 2023-10-01T1:32:00Z\n	
+invalid/local-datetime/y10k	# Maximum RFC3399 year is 9999.\nd = 10000-01-01 00:00:00\n	
+invalid/local-time/hour-over	# time-hour       = 2DIGIT  ; 00-23\nd = 24:00:00\n	
+invalid/local-time/minute-over	# time-minute     = 2DIGIT  ; 00-59\nd = 00:60:00\n	
+invalid/local-time/second-over	# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second\n#                           ; rules\nd = 00:00:61\n	
+invalid/local-time/time-no-leads-01	# Leading 0 is always required.\nd = 1:32:00\n	
+invalid/local-time/time-no-leads-02	# Leading 0 is always required.\nd = 01:32:0\n	
+invalid/local-time/trailing-dot	t = 12:13:14.\n	
+invalid/local-time/trailing-dotdot	t = 12:13:14..\n	
+invalid/spec-1.1.0/common-16-0	str4 = """Here are two quotation marks: "". Simple enough."""\nstr5 = """Here are three quotation marks: """."""  # INVALID\nstr5 = """Here are three quotation marks: ""\\"."""\nstr6 = """Here are fifteen quotation marks: ""\\"""\\"""\\"""\\"""\\"."""\n\n# "This," she said, "is just a pointless statement."\nstr7 = """"This," she said, "is just a pointless statement.""""\n	
+invalid/spec-1.1.0/common-19-0	quot15 = '''Here are fifteen quotation marks: """""""""""""""'''\n\napos15 = '''Here are fifteen apostrophes: ''''''''''''''''''  # INVALID\napos15 = "Here are fifteen apostrophes: '''''''''''''''"\n\n# 'That,' she said, 'is still pointless.'\nstr = ''''That,' she said, 'is still pointless.''''\n	
+invalid/spec-1.1.0/common-2	key = # INVALID\n	
+invalid/spec-1.1.0/common-46-0	[fruit]\napple.color = "red"\napple.taste.sweet = true\n\n[fruit.apple]  # INVALID\n# [fruit.apple.taste]  # INVALID\n\n[fruit.apple.texture]  # you can add sub-tables\nsmooth = true\n	
+invalid/spec-1.1.0/common-46-1	[fruit]\napple.color = "red"\napple.taste.sweet = true\n\n# [fruit.apple]  # INVALID\n[fruit.apple.taste]  # INVALID\n\n[fruit.apple.texture]  # you can add sub-tables\nsmooth = true\n	
+invalid/spec-1.1.0/common-49-0	[product]\ntype = { name = "Nail" }\ntype.edible = false  # INVALID\n	
+invalid/spec-1.1.0/common-5	= "no key name"           # INVALID\n"""key""" = "not allowed" # INVALID\n"" = "blank"              # VALID but discouraged\n'' = 'blank'              # VALID but discouraged\n	
+invalid/spec-1.1.0/common-50-0	[product]\ntype.name = "Nail"\ntype = { edible = false }  # INVALID\n	
+invalid/string/bad-byte-escape	naughty = "\\xAg"\n	
+invalid/string/bad-concat	no_concat = "first" "second"\n	
+invalid/string/bad-escape-01	invalid-escape = "This string has a bad \\a escape character."\n	
+invalid/string/bad-escape-02	invalid-escape = "This string has a bad \\  escape character."\n\n	
+invalid/string/bad-escape-03	backslash = "\\"\n	
+invalid/string/bad-escape-04	a = "a \\\\\\ b"\n	
+invalid/string/bad-escape-05	a = "a \\\\\\\\\\ b"\n	
+invalid/string/bad-hex-esc-01	bad-hex-esc-01 = "\\x0g"\n	
+invalid/string/bad-hex-esc-02	bad-hex-esc-02 = "\\xG0"\n	
+invalid/string/bad-hex-esc-03	bad-hex-esc-03 = "\\x"\n	
+invalid/string/bad-hex-esc-04	bad-hex-esc-04 = "\\x 50"\n	
+invalid/string/bad-hex-esc-05	bad-hex-esc-5 = "\\x 50"\n	
+invalid/string/bad-multiline	multi = "first line\nsecond line"\n	
+invalid/string/bad-slash-escape	invalid-escape = "This string has a bad \\/ escape character."\n	
+invalid/string/bad-uni-esc-01	bad-uni-esc-01 = "val\\ue"\n	
+invalid/string/bad-uni-esc-02	bad-uni-esc-02 = "val\\Ux"\n	
+invalid/string/bad-uni-esc-03	bad-uni-esc-03 = "val\\U0000000"\n	
+invalid/string/bad-uni-esc-04	bad-uni-esc-04 = "val\\U0000"\n	
+invalid/string/bad-uni-esc-05	bad-uni-esc-05 = "val\\Ugggggggg"\n	
+invalid/string/bad-uni-esc-06	bad-uni-esc-06 = "This string contains a non scalar unicode codepoint \\uD801"\n	
+invalid/string/bad-uni-esc-07	bad-uni-esc-07 = "\\uabag"\n	
+invalid/string/bad-uni-esc-ml-01	bad-uni-esc-ml-01 = """val\\ue"""\n	
+invalid/string/bad-uni-esc-ml-02	bad-uni-esc-ml-02 = """val\\Ux"""\n	
+invalid/string/bad-uni-esc-ml-03	bad-uni-esc-ml-03 = """val\\U0000000"""\n	
+invalid/string/bad-uni-esc-ml-04	bad-uni-esc-ml-04 = """val\\U0000"""\n	
+invalid/string/bad-uni-esc-ml-05	bad-uni-esc-ml-05 = """val\\Ugggggggg"""\n	
+invalid/string/bad-uni-esc-ml-06	bad-uni-esc-ml-06 = """This string contains a non scalar unicode codepoint \\uD801"""\n	
+invalid/string/bad-uni-esc-ml-07	bad-uni-esc-ml-07 = """\\uabag"""\n	
+invalid/string/basic-multiline-out-of-range-unicode-escape-01	a = """\\UFFFFFFFF"""\n	
+invalid/string/basic-multiline-out-of-range-unicode-escape-02	a = """\\U00D80000"""\n	
+invalid/string/basic-multiline-quotes	str5 = """Here are three quotation marks: """."""\n	
+invalid/string/basic-multiline-unknown-escape	a = """\\@"""\n	
+invalid/string/basic-out-of-range-unicode-escape-01	a = "\\UFFFFFFFF"\n	
+invalid/string/basic-out-of-range-unicode-escape-02	a = "\\U00D80000"\n	
+invalid/string/basic-unknown-escape	a = "\\@"\n	
+invalid/string/literal-multiline-quotes-01	a = '''6 apostrophes: ''''''\n\n	
+invalid/string/literal-multiline-quotes-02	a = '''15 apostrophes: ''''''''''''''''''\n	
+invalid/string/missing-quotes	name = value\n	
+invalid/string/missing-quotes-array	name = [value]\n	
+invalid/string/missing-quotes-inline-table	name = { key = value }\n	
+invalid/string/multiline-bad-escape-01	k = """t\\a"""\n\n	
+invalid/string/multiline-bad-escape-02	# \\<Space> is not a valid escape.\nk = """t\\ t"""\n	
+invalid/string/multiline-bad-escape-03	# \\<Space> is not a valid escape.\nk = """t\\ """\n\n	
+invalid/string/multiline-bad-escape-04	backslash = """\\"""\n	
+invalid/string/multiline-escape-space-01	a = """\n  foo \\ \\n\n  bar"""\n	
+invalid/string/multiline-escape-space-02	bee = """\nhee \\\n\ngee \\   """\n	
+invalid/string/multiline-lit-no-close-01	invalid = '''\n    this will fail\n	
+invalid/string/multiline-lit-no-close-02	x='''\n	
+invalid/string/multiline-lit-no-close-03	not-closed= '''\ndiibaa\nblibae ete\neteta\n	
+invalid/string/multiline-lit-no-close-04	bee = '''\nhee\ngee ''\n	
+invalid/string/multiline-no-close-01	invalid = """\n    this will fail\n	
+invalid/string/multiline-no-close-02	x="""\n	
+invalid/string/multiline-no-close-03	not-closed= """\ndiibaa\nblibae ete\neteta\n	
+invalid/string/multiline-no-close-04	bee = """\nhee\ngee ""\n	
+invalid/string/multiline-no-close-05	bee = """\nhee\ngee\\\x09 \n	
+invalid/string/multiline-quotes-01	a = """6 quotes: """"""\n	
+invalid/string/no-close-01	no-ending-quote = "One time, at band camp\n	
+invalid/string/no-close-02	"a-string".must-be = "closed\n	
+invalid/string/no-close-03	no-ending-quote = 'One time, at band camp\n	
+invalid/string/no-close-04	'a-string'.must-be = 'closed\n	
+invalid/string/no-close-05	# No newline at end\nno-ending-quote = "One time, at band camp	
+invalid/string/no-close-06	# No newline at end\n"a-string".must-be = "closed	
+invalid/string/no-close-07	# No newline at end\nno-ending-quote = 'One time, at band camp	
+invalid/string/no-close-08	# No newline at end\n'a-string'.must-be = 'closed	
+invalid/string/no-close-09	# Newlines are not allowed in "-strings.\na = "\n"\n	
+invalid/string/no-close-10	# Newlines are not allowed in '-strings.\na = '\n'\n	
+invalid/string/no-open-01	s = a"\n	
+invalid/string/no-open-02	a = [a"]\n	
+invalid/string/no-open-03	s = a'\n	
+invalid/string/no-open-04	a = [a']\n	
+invalid/string/no-open-05	a = a"""\n	
+invalid/string/no-open-06	a = [a"""]\n	
+invalid/string/no-open-07	a = a'''\n	
+invalid/string/no-open-08	a = [a''']\n	
+invalid/string/text-after-string	string = "Is there life after strings?" No.\n	
+invalid/string/wrong-close	bad-ending-quote = "double and single'\n	
+invalid/table/append-with-dotted-keys-01	# First a.b.c defines a table: a.b.c = {z=9}\n#\n# Then we define a.b.c.t = "str" to add a str to the above table, making it:\n#\n#   a.b.c = {z=9, t="..."}\n#\n# While this makes sense, logically, it was decided this is not valid TOML as\n# it's too confusing/convoluted.\n# \n# See: https://github.com/toml-lang/toml/issues/846\n#      https://github.com/toml-lang/toml/pull/859\n\n[a.b.c]\n  z = 9\n\n[a]\n  b.c.t = "Using dotted keys to add to [a.b.c] after explicitly defining it above is not allowed"\n	
+invalid/table/append-with-dotted-keys-02	# This is the same issue as in injection-1.toml, except that nests one level\n# deeper. See that file for a more complete description.\n\n[a.b.c.d]\n  z = 9\n\n[a]\n  b.c.d.k.t = "Using dotted keys to add to [a.b.c.d] after explicitly defining it above is not allowed"\n	
+invalid/table/append-with-dotted-keys-03	[[a.b]]\n\n[a]\nb.y = 2\n	
+invalid/table/append-with-dotted-keys-04	[dependencies.foo]\nversion = "0.16"\n\n[dependencies]\nlibc = "0.2"\n\n[dependencies]\nrand = "0.3.14"\n	
+invalid/table/append-with-dotted-keys-05	a.b.c = 1\na.b = 2\n	
+invalid/table/append-with-dotted-keys-06	a = 1\na.b = 2\n	
+invalid/table/append-with-dotted-keys-07	a = {k1 = 1, k1.name = "joe"}\n	
+invalid/table/append-with-dotted-keys-08	[a.b.c]\nz = 9\n\n[[totally_unrelated]]\nx = 123\n\n[a]\nb.c.t = "this should NOT be allowed"\n	
+invalid/table/array-empty	[[]]\nname = "Born to Run"\n	
+invalid/table/array-implicit	# This test is a bit tricky. It should fail because the first use of\n# `[[albums.songs]]` without first declaring `albums` implies that `albums`\n# must be a table. The alternative would be quite weird. Namely, it wouldn't\n# comply with the TOML spec: "Each double-bracketed sub-table will belong to \n# the most *recently* defined table element *above* it."\n#\n# This is in contrast to the *valid* test, table-array-implicit where\n# `[[albums.songs]]` works by itself, so long as `[[albums]]` isn't declared\n# later. (Although, `[albums]` could be.)\n[[albums.songs]]\nname = "Glory Days"\n\n[[albums]]\nname = "Born in the USA"\n	
+invalid/table/array-no-close-01	[[albums]\nname = "Born to Run"\n	
+invalid/table/array-no-close-02	[[closing-bracket.missing]\nblaa=2\n	
+invalid/table/array-no-close-03	[[a\n[[b]]\n	
+invalid/table/array-no-close-04	[[a\nb = 2\n	
+invalid/table/bare-invalid-character-01	[!]\nk = 123\n	
+invalid/table/bare-invalid-character-02	[bare!key]\nk = 123\n	
+invalid/table/dot	[.]\nk = 1\n	
+invalid/table/dotdot	[..]\nk = 1\n	
+invalid/table/duplicate-key-01	[a]\nb = 1\n\n[a]\nc = 2\n	
+invalid/table/duplicate-key-02	[fruit]\ntype = "apple"\n\n[fruit.type]\napple = "yes"\n	
+invalid/table/duplicate-key-03	[fruit]\napple.color = "red"\n\n[[fruit.apple]]\n	
+invalid/table/duplicate-key-04	[fruit]\napple.color = "red"\n\n[fruit.apple] # INVALID\n	
+invalid/table/duplicate-key-05	[fruit]\napple.taste.sweet = true\n\n[fruit.apple.taste] # INVALID\n	
+invalid/table/duplicate-key-06	[tbl]\n[[tbl]]\n	
+invalid/table/duplicate-key-07	[[tbl]]\n[tbl]\n	
+invalid/table/duplicate-key-08	[a]\nb = { c = 2, d = {} }\n[a.b]\nc = 2\n	
+invalid/table/duplicate-key-09	[a]\nfoo="bar"\n[a.b]\nfoo="bar"\n[a]\n	
+invalid/table/duplicate-key-10	a = []\n[[a.b]]\n	
+invalid/table/empty	[]\n	
+invalid/table/empty-implicit-table	[naughty..naughty]\n	
+invalid/table/equals-sign	[name=bad]\n	
+invalid/table/llbrace	[ [table]]\n	
+invalid/table/multiline-key-01	["""tbl"""]\nk = 1\n	
+invalid/table/multiline-key-02	['''tbl''']\nk = 1\n	
+invalid/table/nested-brackets-close	[a]b]\nzyx = 42\n	
+invalid/table/nested-brackets-open	[a[b]\nzyx = 42\n	
+invalid/table/newline-01	[tbl\n]\nk = 1\n	
+invalid/table/newline-02	["tbl\n"]\nk = 1\n	
+invalid/table/newline-03	["tbl"\n]\nk = 1\n	
+invalid/table/newline-04	[tbl.\n]\nk = 1\n	
+invalid/table/newline-05	[tbl\n.sub]\nk = 1\n	
+invalid/table/no-close-01	[where will it end\nname = value\n\n	
+invalid/table/no-close-02	[closing-bracket.missing\xc3\xb6\nblaa=2\n	
+invalid/table/no-close-03	["where will it end]\nname = value\n\n	
+invalid/table/no-close-04	[\n	
+invalid/table/no-close-05	[fwfw.wafw\n	
+invalid/table/no-close-06	[a\n[b]\n[c\n[d]\n	
+invalid/table/no-close-07	[']\n	
+invalid/table/no-close-08	[''']\n	
+invalid/table/no-close-09	["where will it end""]\nname = value\n	
+invalid/table/overwrite-array-in-parent	[[parent-table.arr]]\n[parent-table]\nnot-arr = 1\narr = 2\n	
+invalid/table/overwrite-bool-with-array	a=true\n[[a]]\n	
+invalid/table/overwrite-with-deep-table	a=1\n[a.b.c.d]\n	
+invalid/table/redefine-01	# Define b as int, and try to use it as a table: error\n[a]\nb = 1\n\n[a.b]\nc = 2\n	
+invalid/table/redefine-02	[t1]\nt2.t3.v = 0\n[t1.t2]\n	
+invalid/table/redefine-03	[t1]\nt2.t3.v = 0\n[t1.t2.t3]\n	
+invalid/table/rrbrace	[[table] ]\n	
+invalid/table/super-twice	[a.b]\n[a]\n[a]\n	
+invalid/table/text-after-table	[error] this shouldn't be here\n	
+invalid/table/trailing-dot	[a.]\n	
+invalid/table/whitespace	[invalid key]\n	
+invalid/table/with-pound	[key#group]\nanswer = 42\n	
+valid/array/array	ints = [1, 2, 3, ]\nfloats = [1.1, 2.1, 3.1]\nstrings = ["a", "b", "c"]\ndates = [\n\x091987-07-05T17:45:00Z,\n\x091979-05-27T07:32:00,\n\x092006-06-01,\n\x0911:00:00,\n]\ncomments = [\n         1,\n         2, #this is ok\n]\n	{"ints": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "floats": [{"type": "float", "value": "1.1"}, {"type": "float", "value": "2.1"}, {"type": "float", "value": "3.1"}], "strings": [{"type": "string", "value": "a"}, {"type": "string", "value": "b"}, {"type": "string", "value": "c"}], "dates": [{"type": "datetime", "value": "1987-07-05T17:45:00Z"}, {"type": "datetime-local", "value": "1979-05-27T07:32:00"}, {"type": "date-local", "value": "2006-06-01"}, {"type": "time-local", "value": "11:00:00"}], "comments": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}]}
+valid/array/array-subtables	[[arr]]\n[arr.subtab]\nval=1\n\n[[arr]]\n[arr.subtab]\nval=2\n	{"arr": [{"subtab": {"val": {"type": "integer", "value": "1"}}}, {"subtab": {"val": {"type": "integer", "value": "2"}}}]}
+valid/array/bool	a = [true, false]\n	{"a": [{"type": "bool", "value": "true"}, {"type": "bool", "value": "false"}]}
+valid/array/empty	thevoid = [[[[[]]]]]\n	{"thevoid": [[[[[]]]]]}
+valid/array/hetergeneous	mixed = [[1, 2], ["a", "b"], [1.1, 2.1]]\n	{"mixed": [[{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}], [{"type": "string", "value": "a"}, {"type": "string", "value": "b"}], [{"type": "float", "value": "1.1"}, {"type": "float", "value": "2.1"}]]}
+valid/array/mixed-int-array	arrays-and-ints =  [1, ["Arrays are not integers."]]\n	{"arrays-and-ints": [{"type": "integer", "value": "1"}, [{"type": "string", "value": "Arrays are not integers."}]]}
+valid/array/mixed-int-float	ints-and-floats = [1, 1.1]\n	{"ints-and-floats": [{"type": "integer", "value": "1"}, {"type": "float", "value": "1.1"}]}
+valid/array/mixed-int-string	strings-and-ints = ["hi", 42]\n	{"strings-and-ints": [{"type": "string", "value": "hi"}, {"type": "integer", "value": "42"}]}
+valid/array/mixed-string-table	contributors = [\n  "Foo Bar <foo@example.com>",\n  { name = "Baz Qux", email = "bazqux@example.com", url = "https://example.com/bazqux" }\n]\n\n# Start with a table as the first element. This tests a case that some libraries\n# might have where they will check if the first entry is a table/map/hash/assoc\n# array and then encode it as a table array. This was a reasonable thing to do\n# before TOML 1.0 since arrays could only contain one type, but now it's no\n# longer.\nmixed = [{k="a"}, "b", 1]\n	{"contributors": [{"type": "string", "value": "Foo Bar <foo@example.com>"}, {"name": {"type": "string", "value": "Baz Qux"}, "email": {"type": "string", "value": "bazqux@example.com"}, "url": {"type": "string", "value": "https://example.com/bazqux"}}], "mixed": [{"k": {"type": "string", "value": "a"}}, {"type": "string", "value": "b"}, {"type": "integer", "value": "1"}]}
+valid/array/nested	nest = [["a"], ["b"]]\n	{"nest": [[{"type": "string", "value": "a"}], [{"type": "string", "value": "b"}]]}
+valid/array/nested-double	nest = [\n\x09[\n\x09\x09["a"],\n\x09\x09[1, 2, [3]]\n\x09]\n]\n	{"nest": [[[{"type": "string", "value": "a"}], [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, [{"type": "integer", "value": "3"}]]]]}
+valid/array/nested-inline-table	a = [ { b = {} } ]\n	{"a": [{"b": {}}]}
+valid/array/nospaces	ints = [1,2,3]\n	{"ints": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}]}
+valid/array/open-parent-table	[[parent-table.arr]]\n[[parent-table.arr]]\n[parent-table]\nnot-arr = 1\n	{"parent-table": {"arr": [{}, {}], "not-arr": {"type": "integer", "value": "1"}}}
+valid/array/string-quote-comma-01	title = [\n"Client: \\"XXXX\\", Job: XXXX",\n"Code: XXXX"\n]\n	{"title": [{"type": "string", "value": "Client: \\"XXXX\\", Job: XXXX"}, {"type": "string", "value": "Code: XXXX"}]}
+valid/array/string-quote-comma-02	title = [ " \\", ",]\n	{"title": [{"type": "string", "value": " \\", "}]}
+valid/array/string-with-comma-01	title = [\n"Client: XXXX, Job: XXXX",\n"Code: XXXX"\n]\n	{"title": [{"type": "string", "value": "Client: XXXX, Job: XXXX"}, {"type": "string", "value": "Code: XXXX"}]}
+valid/array/string-with-comma-02	title = [\n"""Client: XXXX,\nJob: XXXX""",\n"Code: XXXX"\n]\n	{"title": [{"type": "string", "value": "Client: XXXX,\\nJob: XXXX"}, {"type": "string", "value": "Code: XXXX"}]}
+valid/array/strings	string_array = [ "all", 'strings', """are the same""", '''type''']\n	{"string_array": [{"type": "string", "value": "all"}, {"type": "string", "value": "strings"}, {"type": "string", "value": "are the same"}, {"type": "string", "value": "type"}]}
+valid/array/table-array-string-backslash	foo = [ { bar="\\"{{baz}}\\""} ]\n	{"foo": [{"bar": {"type": "string", "value": "\\"{{baz}}\\""}}]}
+valid/array/trailing-comma	arr-1 = [1,]\n\narr-2 = [2,3,]\n\narr-3 = [4,\n]\n\narr-4 = [\n\x095,\n\x096,\n]\n	{"arr-1": [{"type": "integer", "value": "1"}], "arr-2": [{"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "arr-3": [{"type": "integer", "value": "4"}], "arr-4": [{"type": "integer", "value": "5"}, {"type": "integer", "value": "6"}]}
+valid/bool/bool	t = true\nf = false\n	{"t": {"type": "bool", "value": "true"}, "f": {"type": "bool", "value": "false"}}
+valid/comment/after-literal-no-ws	inf=inf#infinity\nnan=nan#not a number\ntrue=true#true\nfalse=false#false\n	{"inf": {"type": "float", "value": "inf"}, "nan": {"type": "float", "value": "nan"}, "true": {"type": "bool", "value": "true"}, "false": {"type": "bool", "value": "false"}}
+valid/comment/at-eof	# This is a full-line comment\nkey = "value" # This is a comment at the end of a line\n	{"key": {"type": "string", "value": "value"}}
+valid/comment/at-eof2	# This is a full-line comment\nkey = "value" # This is a comment at the end of a line\n	{"key": {"type": "string", "value": "value"}}
+valid/comment/everywhere	# Top comment.\n  # Top comment.\n# Top comment.\n\n# [no-extraneous-groups-please]\n\n[group] # Comment\nanswer = 42 # Comment\n# no-extraneous-keys-please = 999\n# Inbetween comment.\nmore = [ # Comment\n  # What about multiple # comments?\n  # Can you handle it?\n  #\n          # Evil.\n# Evil.\n  42, 42, # Comments within arrays are fun.\n  # What about multiple # comments?\n  # Can you handle it?\n  #\n          # Evil.\n# Evil.\n# ] Did I fool you?\n] # Hopefully not.\n\n# Make sure the space between the datetime and "#" isn't lexed.\ndt = 1979-05-27T07:32:12-07:00  # c\nd = 1979-05-27 # Comment\n\n[[aot]] # Comment\nk = 98 # Comment\n[[aot]]# Comment\nk = 99# Comment\n	{"group": {"answer": {"type": "integer", "value": "42"}, "more": [{"type": "integer", "value": "42"}, {"type": "integer", "value": "42"}], "dt": {"type": "datetime", "value": "1979-05-27T07:32:12-07:00"}, "d": {"type": "date-local", "value": "1979-05-27"}}, "aot": [{"k": {"type": "integer", "value": "98"}}, {"k": {"type": "integer", "value": "99"}}]}
+valid/comment/noeol	# single comment without any eol characters	{}
+valid/comment/nonascii	# ~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf\n	{}
+valid/comment/tricky	[section]#attached comment\n#[notsection]\none = "11"#cmt\ntwo = "22#"\nthree = '#'\n\nfour = """# no comment\n# nor this\n#also not comment"""#is_comment\n\nfive = 5.5#66\nsix = 6#7\n8 = "eight"\n#nine = 99\nten = 10e2#1\neleven = 1.11e1#23\n\n["hash#tag"]\n"#!" = "hash bang"\narr3 = [ "#", '#', """###""" ]\narr4 = [ 1,# 9, 9,\n2#,9\n,#9\n3#]\n,4]\narr5 = [[[[#["#"],\n["#"]]]]#]\n]\ntbl1 = { "#" = '}#'}#}}\n\n\n	{"section": {"one": {"type": "string", "value": "11"}, "two": {"type": "string", "value": "22#"}, "three": {"type": "string", "value": "#"}, "four": {"type": "string", "value": "# no comment\\n# nor this\\n#also not comment"}, "five": {"type": "float", "value": "5.5"}, "six": {"type": "integer", "value": "6"}, "8": {"type": "string", "value": "eight"}, "ten": {"type": "float", "value": "1000.0"}, "eleven": {"type": "float", "value": "11.1"}}, "hash#tag": {"#!": {"type": "string", "value": "hash bang"}, "arr3": [{"type": "string", "value": "#"}, {"type": "string", "value": "#"}, {"type": "string", "value": "###"}], "arr4": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}, {"type": "integer", "value": "4"}], "arr5": [[[[[{"type": "string", "value": "#"}]]]]], "tbl1": {"#": {"type": "string", "value": "}#"}}}}
+valid/datetime/datetime	space = 1987-07-05 17:45:00Z\n\n# ABNF is case-insensitive, both "Z" and "z" must be supported.\nlower = 1987-07-05t17:45:00z\n	{"space": {"type": "datetime", "value": "1987-07-05T17:45:00Z"}, "lower": {"type": "datetime", "value": "1987-07-05T17:45:00Z"}}
+valid/datetime/edge	first-offset = 0001-01-01 00:00:00Z\nfirst-local  = 0001-01-01 00:00:00\nfirst-date   = 0001-01-01\n\nlast-offset = 9999-12-31 23:59:59Z\nlast-local  = 9999-12-31 23:59:59\nlast-date   = 9999-12-31\n	{"first-offset": {"type": "datetime", "value": "0001-01-01T00:00:00Z"}, "first-local": {"type": "datetime-local", "value": "0001-01-01T00:00:00"}, "first-date": {"type": "date-local", "value": "0001-01-01"}, "last-offset": {"type": "datetime", "value": "9999-12-31T23:59:59Z"}, "last-local": {"type": "datetime-local", "value": "9999-12-31T23:59:59"}, "last-date": {"type": "date-local", "value": "9999-12-31"}}
+valid/datetime/invalid-date-in-string	s = '2020-01-01x'\n	{"s": {"type": "string", "value": "2020-01-01x"}}
+valid/datetime/leap-year	2000-datetime       = 2000-02-29 15:15:15Z\n2000-datetime-local = 2000-02-29 15:15:15\n2000-date           = 2000-02-29\n\n2024-datetime       = 2024-02-29 15:15:15Z\n2024-datetime-local = 2024-02-29 15:15:15\n2024-date           = 2024-02-29\n	{"2000-datetime": {"type": "datetime", "value": "2000-02-29T15:15:15Z"}, "2000-datetime-local": {"type": "datetime-local", "value": "2000-02-29T15:15:15"}, "2000-date": {"type": "date-local", "value": "2000-02-29"}, "2024-datetime": {"type": "datetime", "value": "2024-02-29T15:15:15Z"}, "2024-datetime-local": {"type": "datetime-local", "value": "2024-02-29T15:15:15"}, "2024-date": {"type": "date-local", "value": "2024-02-29"}}
+valid/datetime/local	local = 1987-07-05T17:45:00\nmilli = 1977-12-21T10:32:00.555\nspace = 1987-07-05 17:45:00\n	{"local": {"type": "datetime-local", "value": "1987-07-05T17:45:00"}, "milli": {"type": "datetime-local", "value": "1977-12-21T10:32:00.555"}, "space": {"type": "datetime-local", "value": "1987-07-05T17:45:00"}}
+valid/datetime/local-date	bestdayever = 1987-07-05\n	{"bestdayever": {"type": "date-local", "value": "1987-07-05"}}
+valid/datetime/local-time	besttimeever = 17:45:00\nmilliseconds = 10:32:00.555\n	{"besttimeever": {"type": "time-local", "value": "17:45:00"}, "milliseconds": {"type": "time-local", "value": "10:32:00.555"}}
+valid/datetime/milliseconds	utc1  = 1987-07-05T17:45:56.123Z\nutc2  = 1987-07-05T17:45:56.6Z\nwita1 = 1987-07-05T17:45:56.123+08:00\nwita2 = 1987-07-05T17:45:56.6+08:00\n	{"utc1": {"type": "datetime", "value": "1987-07-05T17:45:56.123Z"}, "utc2": {"type": "datetime", "value": "1987-07-05T17:45:56.6Z"}, "wita1": {"type": "datetime", "value": "1987-07-05T17:45:56.123+08:00"}, "wita2": {"type": "datetime", "value": "1987-07-05T17:45:56.6+08:00"}}
+valid/datetime/no-seconds	# Seconds are optional in date-time and time.\nwithout-seconds-1 = 13:37\nwithout-seconds-2 = 1979-05-27 07:32Z\nwithout-seconds-3 = 1979-05-27 07:32-07:00\nwithout-seconds-4 = 1979-05-27T07:32\n	{"without-seconds-1": {"type": "time-local", "value": "13:37:00"}, "without-seconds-2": {"type": "datetime", "value": "1979-05-27T07:32:00Z"}, "without-seconds-3": {"type": "datetime", "value": "1979-05-27T07:32:00-07:00"}, "without-seconds-4": {"type": "datetime-local", "value": "1979-05-27T07:32:00"}}
+valid/datetime/timezone	utc  = 1987-07-05T17:45:56Z\npdt  = 1987-07-05T17:45:56-05:00\nnzst = 1987-07-05T17:45:56+12:00\nnzdt = 1987-07-05T17:45:56+13:00  # DST\n	{"utc": {"type": "datetime", "value": "1987-07-05T17:45:56Z"}, "pdt": {"type": "datetime", "value": "1987-07-05T17:45:56-05:00"}, "nzst": {"type": "datetime", "value": "1987-07-05T17:45:56+12:00"}, "nzdt": {"type": "datetime", "value": "1987-07-05T17:45:56+13:00"}}
+valid/empty-crlf	\x0d\n	{}
+valid/empty-lf	\n	{}
+valid/empty-nothing		{}
+valid/empty-space	 	{}
+valid/empty-tab	\x09	{}
+valid/example	best-day-ever = 1987-07-05T17:45:00Z\n\n[numtheory]\nboring = false\nperfection = [6, 28, 496]\n	{"best-day-ever": {"type": "datetime", "value": "1987-07-05T17:45:00Z"}, "numtheory": {"boring": {"type": "bool", "value": "false"}, "perfection": [{"type": "integer", "value": "6"}, {"type": "integer", "value": "28"}, {"type": "integer", "value": "496"}]}}
+valid/float/exponent	lower = 3e2\nupper = 3E2\nneg = 3e-2\npos = 3E+2\nzero = 3e0\npointlower = 3.1e2\npointupper = 3.1E2\nminustenth = -1E-1\n	{"lower": {"type": "float", "value": "300.0"}, "upper": {"type": "float", "value": "300.0"}, "neg": {"type": "float", "value": "0.03"}, "pos": {"type": "float", "value": "300.0"}, "zero": {"type": "float", "value": "3.0"}, "pointlower": {"type": "float", "value": "310.0"}, "pointupper": {"type": "float", "value": "310.0"}, "minustenth": {"type": "float", "value": "-0.1"}}
+valid/float/float	pi = 3.14\npospi = +3.14\nnegpi = -3.14\nzero-intpart = 0.123\nleading-zero-fractional = 0.0123\n	{"pi": {"type": "float", "value": "3.14"}, "pospi": {"type": "float", "value": "3.14"}, "negpi": {"type": "float", "value": "-3.14"}, "zero-intpart": {"type": "float", "value": "0.123"}, "leading-zero-fractional": {"type": "float", "value": "0.0123"}}
+valid/float/inf-and-nan	# We don't encode +nan and -nan back with the signs; many languages don't\n# support a sign on NaN (it doesn't really make much sense).\nnan = nan\nnan_neg = -nan\nnan_plus = +nan\ninfinity = inf\ninfinity_neg = -inf\ninfinity_plus = +inf\n	{"nan": {"type": "float", "value": "nan"}, "nan_neg": {"type": "float", "value": "nan"}, "nan_plus": {"type": "float", "value": "nan"}, "infinity": {"type": "float", "value": "inf"}, "infinity_neg": {"type": "float", "value": "-inf"}, "infinity_plus": {"type": "float", "value": "inf"}}
+valid/float/long	longpi = 3.141592653589793\nneglongpi = -3.141592653589793\n	{"longpi": {"type": "float", "value": "3.141592653589793"}, "neglongpi": {"type": "float", "value": "-3.141592653589793"}}
+valid/float/max-int	# Maximum and minimum safe natural numbers.\nmax_float =  9_007_199_254_740_991.0\nmin_float = -9_007_199_254_740_991.0\n	{"max_float": {"type": "float", "value": "9007199254740991.0"}, "min_float": {"type": "float", "value": "-9007199254740991.0"}}
+valid/float/underscore	before = 3_141.5927\nafter = 3141.592_7\nexponent = 3e1_4\n	{"before": {"type": "float", "value": "3141.5927"}, "after": {"type": "float", "value": "3141.5927"}, "exponent": {"type": "float", "value": "300000000000000.0"}}
+valid/float/zero	zero = 0.0\nsigned-pos = +0.0\nsigned-neg = -0.0\nexponent = 0e0\nexponent-two-0 = 0e00\nexponent-signed-pos = +0e0\nexponent-signed-neg = -0e0\n	{"zero": {"type": "float", "value": "0.0"}, "signed-pos": {"type": "float", "value": "0.0"}, "signed-neg": {"type": "float", "value": "-0.0"}, "exponent": {"type": "float", "value": "0.0"}, "exponent-two-0": {"type": "float", "value": "0.0"}, "exponent-signed-pos": {"type": "float", "value": "0.0"}, "exponent-signed-neg": {"type": "float", "value": "-0.0"}}
+valid/implicit-and-explicit-after	[a.b.c]\nanswer = 42\n\n[a]\nbetter = 43\n	{"a": {"b": {"c": {"answer": {"type": "integer", "value": "42"}}}, "better": {"type": "integer", "value": "43"}}}
+valid/implicit-and-explicit-before	[a]\nbetter = 43\n\n[a.b.c]\nanswer = 42\n	{"a": {"better": {"type": "integer", "value": "43"}, "b": {"c": {"answer": {"type": "integer", "value": "42"}}}}}
+valid/implicit-groups	[a.b.c]\nanswer = 42\n	{"a": {"b": {"c": {"answer": {"type": "integer", "value": "42"}}}}}
+valid/inline-table/array-01	arr = [ {'a'= 1}, {'a'= 2} ]\n\npeople = [{first_name = "Bruce", last_name = "Springsteen"},\n          {first_name = "Eric", last_name = "Clapton"},\n          {first_name = "Bob", last_name = "Seger"}]\n	{"arr": [{"a": {"type": "integer", "value": "1"}}, {"a": {"type": "integer", "value": "2"}}], "people": [{"first_name": {"type": "string", "value": "Bruce"}, "last_name": {"type": "string", "value": "Springsteen"}}, {"first_name": {"type": "string", "value": "Eric"}, "last_name": {"type": "string", "value": "Clapton"}}, {"first_name": {"type": "string", "value": "Bob"}, "last_name": {"type": "string", "value": "Seger"}}]}
+valid/inline-table/array-02	# "No newlines are allowed between the curly braces unless they are valid within\n# a value"\n\na = { a = [\n]}\n	{"a": {"a": []}}
+valid/inline-table/array-03	b = { a = [\n\x09\x091,\n\x09\x092,\n\x09], b = [\n\x09\x093,\n\x09\x094,\n\x09]}\n	{"b": {"a": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}], "b": [{"type": "integer", "value": "3"}, {"type": "integer", "value": "4"}]}}
+valid/inline-table/bool	a = {a = true, b = false}\n	{"a": {"a": {"type": "bool", "value": "true"}, "b": {"type": "bool", "value": "false"}}}
+valid/inline-table/empty	empty1 = {}\nempty2 = { }\nempty_in_array = [ { not_empty = 1 }, {} ]\nempty_in_array2 = [{},{not_empty=1}]\nmany_empty = [{},{},{}]\nnested_empty = {"empty"={}}\nwith_cmt ={            }#nothing here\n	{"empty1": {}, "empty2": {}, "empty_in_array": [{"not_empty": {"type": "integer", "value": "1"}}, {}], "empty_in_array2": [{}, {"not_empty": {"type": "integer", "value": "1"}}], "many_empty": [{}, {}, {}], "nested_empty": {"empty": {}}, "with_cmt": {}}
+valid/inline-table/end-in-bool	black = { python=">3.6", version=">=18.9b0", allow_prereleases=true }\n	{"black": {"python": {"type": "string", "value": ">3.6"}, "version": {"type": "string", "value": ">=18.9b0"}, "allow_prereleases": {"type": "bool", "value": "true"}}}
+valid/inline-table/inline-table	name        = { first = "Tom", last = "Preston-Werner" }\npoint       = { x = 1, y = 2 }\nsimple      = { a = 1 }\nstr-key     = { "a" = 1 }\ntable-array = [{ "a" = 1 }, { "b" = 2 }]\n	{"name": {"first": {"type": "string", "value": "Tom"}, "last": {"type": "string", "value": "Preston-Werner"}}, "point": {"x": {"type": "integer", "value": "1"}, "y": {"type": "integer", "value": "2"}}, "simple": {"a": {"type": "integer", "value": "1"}}, "str-key": {"a": {"type": "integer", "value": "1"}}, "table-array": [{"a": {"type": "integer", "value": "1"}}, {"b": {"type": "integer", "value": "2"}}]}
+valid/inline-table/key-dotted-01	a = {   a.b  =  1   }\nb = {   "a"."b"  =  1   }\nc = {   a   .   b  =  1   }\nd = {   'a'   .   "b"  =  1   }\ne = {a.b=1}\n	{"a": {"a": {"b": {"type": "integer", "value": "1"}}}, "b": {"a": {"b": {"type": "integer", "value": "1"}}}, "c": {"a": {"b": {"type": "integer", "value": "1"}}}, "d": {"a": {"b": {"type": "integer", "value": "1"}}}, "e": {"a": {"b": {"type": "integer", "value": "1"}}}}
+valid/inline-table/key-dotted-02	many.dots.here.dot.dot.dot = {a.b.c = 1, a.b.d = 2}\n	{"many": {"dots": {"here": {"dot": {"dot": {"dot": {"a": {"b": {"c": {"type": "integer", "value": "1"}, "d": {"type": "integer", "value": "2"}}}}}}}}}}
+valid/inline-table/key-dotted-03	[tbl]\na.b.c = {d.e=1}\n\n[tbl.x]\na.b.c = {d.e=1}\n	{"tbl": {"a": {"b": {"c": {"d": {"e": {"type": "integer", "value": "1"}}}}}, "x": {"a": {"b": {"c": {"d": {"e": {"type": "integer", "value": "1"}}}}}}}}
+valid/inline-table/key-dotted-04	[[arr]]\nt = {a.b=1}\nT = {a.b=1}\n\n[[arr]]\nt = {a.b=2}\nT = {a.b=2}\n	{"arr": [{"t": {"a": {"b": {"type": "integer", "value": "1"}}}, "T": {"a": {"b": {"type": "integer", "value": "1"}}}}, {"t": {"a": {"b": {"type": "integer", "value": "2"}}}, "T": {"a": {"b": {"type": "integer", "value": "2"}}}}]}
+valid/inline-table/key-dotted-05	arr-1 = [{a.b = 1}]\narr-2 = ["str", {a.b = 1}]\n\narr-3 = [{a.b = 1}, {a.b = 2}]\narr-4 = ["str", {a.b = 1}, {a.b = 2}]\n	{"arr-1": [{"a": {"b": {"type": "integer", "value": "1"}}}], "arr-2": [{"type": "string", "value": "str"}, {"a": {"b": {"type": "integer", "value": "1"}}}], "arr-3": [{"a": {"b": {"type": "integer", "value": "1"}}}, {"a": {"b": {"type": "integer", "value": "2"}}}], "arr-4": [{"type": "string", "value": "str"}, {"a": {"b": {"type": "integer", "value": "1"}}}, {"a": {"b": {"type": "integer", "value": "2"}}}]}
+valid/inline-table/key-dotted-06	top.dot.dot = [\n\x09{dot.dot.dot = 1},\n\x09{dot.dot.dot = 2},\n]\n	{"top": {"dot": {"dot": [{"dot": {"dot": {"dot": {"type": "integer", "value": "1"}}}}, {"dot": {"dot": {"dot": {"type": "integer", "value": "2"}}}}]}}}
+valid/inline-table/key-dotted-07	arr = [\n\x09{a.b = [{c.d = 1}]}\n]\n	{"arr": [{"a": {"b": [{"c": {"d": {"type": "integer", "value": "1"}}}]}}]}
+valid/inline-table/multiline	tbl_multiline = { a = 1, b = """\nmultiline\n""", c = """and yet\nanother line""", d = 4 }\n	{"tbl_multiline": {"a": {"type": "integer", "value": "1"}, "b": {"type": "string", "value": "multiline\\n"}, "c": {"type": "string", "value": "and yet\\nanother line"}, "d": {"type": "integer", "value": "4"}}}
+valid/inline-table/nest	tbl_tbl_empty = { tbl_0 = {} }\ntbl_tbl_val   = { tbl_1 = { one = 1 } }\ntbl_arr_tbl   = { arr_tbl = [ { one = 1 } ] }\narr_tbl_tbl   = [ { tbl = { one = 1 } } ]\n\n# Array-of-array-of-table is interesting because it can only\n# be represented in inline form.\narr_arr_tbl_empty = [ [ {} ] ]\narr_arr_tbl_val = [ [ { one = 1 } ] ]\narr_arr_tbls  = [ [ { one = 1 }, { two = 2 } ] ]\n	{"tbl_tbl_empty": {"tbl_0": {}}, "tbl_tbl_val": {"tbl_1": {"one": {"type": "integer", "value": "1"}}}, "tbl_arr_tbl": {"arr_tbl": [{"one": {"type": "integer", "value": "1"}}]}, "arr_tbl_tbl": [{"tbl": {"one": {"type": "integer", "value": "1"}}}], "arr_arr_tbl_empty": [[{}]], "arr_arr_tbl_val": [[{"one": {"type": "integer", "value": "1"}}]], "arr_arr_tbls": [[{"one": {"type": "integer", "value": "1"}}, {"two": {"type": "integer", "value": "2"}}]]}
+valid/inline-table/newline	# TOML 1.1 supports newlines in inline tables and trailing commas.\n\ntrailing-comma-1 = {\n\x09c = 1,\n}\ntrailing-comma-2 = { c = 1, }\n\ntbl-1 = {\n\x09hello = "world",\n\x091     = 2,\n\x09arr   = [1,\n\x09         2,\n\x09         3,\n\x09        ],\n\x09tbl = {\n\x09\x09 k = 1,\n\x09}\n}\n\ntbl-2 = {\n\x09k = """\n\x09Hello\n\x09"""\n}\n\nno-newline-before-brace = {\na = 1,\nb = 2}\n\nno-newline-before-brace-with-comma = {\na = 1,\nb = 2,}\n	{"trailing-comma-1": {"c": {"type": "integer", "value": "1"}}, "trailing-comma-2": {"c": {"type": "integer", "value": "1"}}, "tbl-1": {"hello": {"type": "string", "value": "world"}, "1": {"type": "integer", "value": "2"}, "arr": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "tbl": {"k": {"type": "integer", "value": "1"}}}, "tbl-2": {"k": {"type": "string", "value": "\\tHello\\n\\t"}}, "no-newline-before-brace": {"a": {"type": "integer", "value": "1"}, "b": {"type": "integer", "value": "2"}}, "no-newline-before-brace-with-comma": {"a": {"type": "integer", "value": "1"}, "b": {"type": "integer", "value": "2"}}}
+valid/inline-table/newline-comment	# Identical to newline.toml, but with comments that shouldn't affect the\n# results.\n\ntrailing-comma-1 = {#comment\n\x09# comment\n\x09c = 1,#comment\n\x09#comment\n}#comment\ntrailing-comma-2 = { c = 1, }#comment\n\ntbl-1 = {#comment\n\x09hello = "world",#comment\n\x091     = 2,#comment\n\x09arr   = [1,#comment\n\x09         2,#comment\n\x09         3,#comment\n\x09        ],#comment\n\x09tbl = {#comment\n\x09\x09 k = 1,#comment\n\x09}#comment\n}#comment\n\ntbl-2 = {#comment\n\x09k = """\n\x09Hello\n\x09"""#comment\n}#comment\n	{"trailing-comma-1": {"c": {"type": "integer", "value": "1"}}, "trailing-comma-2": {"c": {"type": "integer", "value": "1"}}, "tbl-1": {"hello": {"type": "string", "value": "world"}, "1": {"type": "integer", "value": "2"}, "arr": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "tbl": {"k": {"type": "integer", "value": "1"}}}, "tbl-2": {"k": {"type": "string", "value": "\\tHello\\n\\t"}}}
+valid/inline-table/spaces	# https://github.com/toml-lang/toml-test/issues/146\nclap-1 = { version = "4"  , features = ["derive", "cargo"] }\n\n# Contains some literal tabs!\nclap-2 = { version = "4"\x09   \x09,\x09  \x09features = [   "derive" \x09  ,  \x09  "cargo"   ]   , nest   =   {  \x09  "a"   =   'x'  , \x09  'b'   = [ 1.5    ,   9.0  ]  }  }\n	{"clap-1": {"version": {"type": "string", "value": "4"}, "features": [{"type": "string", "value": "derive"}, {"type": "string", "value": "cargo"}]}, "clap-2": {"version": {"type": "string", "value": "4"}, "features": [{"type": "string", "value": "derive"}, {"type": "string", "value": "cargo"}], "nest": {"a": {"type": "string", "value": "x"}, "b": [{"type": "float", "value": "1.5"}, {"type": "float", "value": "9.0"}]}}}
+valid/integer/float64-max	# Maximum and minimum safe float64 natural numbers. Mainly here for\n# -int-as-float.\nmax_int =  9_007_199_254_740_991\nmin_int = -9_007_199_254_740_991\n	{"max_int": {"type": "integer", "value": "9007199254740991"}, "min_int": {"type": "integer", "value": "-9007199254740991"}}
+valid/integer/integer	answer = 42\nposanswer = +42\nneganswer = -42\nzero = 0\n	{"answer": {"type": "integer", "value": "42"}, "posanswer": {"type": "integer", "value": "42"}, "neganswer": {"type": "integer", "value": "-42"}, "zero": {"type": "integer", "value": "0"}}
+valid/integer/literals	bin1 = 0b11010110\nbin2 = 0b1_0_1\n\noct1 = 0o01234567\noct2 = 0o755\noct3 = 0o7_6_5\n\nhex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\nhex4 = 0x00987\n	{"bin1": {"type": "integer", "value": "214"}, "bin2": {"type": "integer", "value": "5"}, "oct1": {"type": "integer", "value": "342391"}, "oct2": {"type": "integer", "value": "493"}, "oct3": {"type": "integer", "value": "501"}, "hex1": {"type": "integer", "value": "3735928559"}, "hex2": {"type": "integer", "value": "3735928559"}, "hex3": {"type": "integer", "value": "3735928559"}, "hex4": {"type": "integer", "value": "2439"}}
+valid/integer/long	# int64 "should" be supported, but is not mandatory. It's fine to skip this\n# test.\nint64-max     = 9223372036854775807\nint64-max-neg = -9223372036854775808\n	{"int64-max": {"type": "integer", "value": "9223372036854775807"}, "int64-max-neg": {"type": "integer", "value": "-9223372036854775808"}}
+valid/integer/underscore	kilo = 1_000\nx = 1_1_1_1\n	{"kilo": {"type": "integer", "value": "1000"}, "x": {"type": "integer", "value": "1111"}}
+valid/integer/zero	d1 = 0\nd2 = +0\nd3 = -0\n\nh1 = 0x0\nh2 = 0x00\nh3 = 0x00000\n\no1 = 0o0\na2 = 0o00\na3 = 0o00000\n\nb1 = 0b0\nb2 = 0b00\nb3 = 0b00000\n	{"d1": {"type": "integer", "value": "0"}, "d2": {"type": "integer", "value": "0"}, "d3": {"type": "integer", "value": "0"}, "h1": {"type": "integer", "value": "0"}, "h2": {"type": "integer", "value": "0"}, "h3": {"type": "integer", "value": "0"}, "o1": {"type": "integer", "value": "0"}, "a2": {"type": "integer", "value": "0"}, "a3": {"type": "integer", "value": "0"}, "b1": {"type": "integer", "value": "0"}, "b2": {"type": "integer", "value": "0"}, "b3": {"type": "integer", "value": "0"}}
+valid/key/alphanum	alpha = "a"\n123 = "num"\n000111 = "leading"\n10e3 = "false float"\none1two2 = "mixed"\nwith-dash = "dashed"\nunder_score = "___"\n34-11 = 23\n\n[2018_10]\n001 = 1\n\n[a-a-a]\n_ = false\n	{"alpha": {"type": "string", "value": "a"}, "123": {"type": "string", "value": "num"}, "000111": {"type": "string", "value": "leading"}, "10e3": {"type": "string", "value": "false float"}, "one1two2": {"type": "string", "value": "mixed"}, "with-dash": {"type": "string", "value": "dashed"}, "under_score": {"type": "string", "value": "___"}, "34-11": {"type": "integer", "value": "23"}, "2018_10": {"001": {"type": "integer", "value": "1"}}, "a-a-a": {"_": {"type": "bool", "value": "false"}}}
+valid/key/case-sensitive	sectioN = "NN"\n\n[section]\nname = "lower"\nNAME = "upper"\nName = "capitalized"\n\n[Section]\nname = "different section!!"\n"\xce\xbc" = "greek small letter mu"\n"\xce\x9c" = "greek capital letter MU"\nM = "latin letter M"\n\n	{"sectioN": {"type": "string", "value": "NN"}, "section": {"name": {"type": "string", "value": "lower"}, "NAME": {"type": "string", "value": "upper"}, "Name": {"type": "string", "value": "capitalized"}}, "Section": {"name": {"type": "string", "value": "different section!!"}, "\xce\xbc": {"type": "string", "value": "greek small letter mu"}, "\xce\x9c": {"type": "string", "value": "greek capital letter MU"}, "M": {"type": "string", "value": "latin letter M"}}}
+valid/key/dotted-01	name.first = "Arthur"\n"name".'last' = "Dent"\n\nmany.dots.dot.dot.dot = 42\n	{"name": {"first": {"type": "string", "value": "Arthur"}, "last": {"type": "string", "value": "Dent"}}, "many": {"dots": {"dot": {"dot": {"dot": {"type": "integer", "value": "42"}}}}}}
+valid/key/dotted-02	# Note: this file contains literal tab characters.\n\n# Space are ignored, and key parts can be quoted.\ncount.a       = 1\ncount . b     = 2\n"count"."c"   = 3\n"count" . "d" = 4\n'count'.'e'   = 5\n'count' . 'f' = 6\n"count".'g'   = 7\n"count" . 'h' = 8\ncount.'i'     = 9\ncount \x09.\x09 'j'\x09   = 10\n"count".k     = 11\n"count" . l   = 12\n	{"count": {"a": {"type": "integer", "value": "1"}, "b": {"type": "integer", "value": "2"}, "c": {"type": "integer", "value": "3"}, "d": {"type": "integer", "value": "4"}, "e": {"type": "integer", "value": "5"}, "f": {"type": "integer", "value": "6"}, "g": {"type": "integer", "value": "7"}, "h": {"type": "integer", "value": "8"}, "i": {"type": "integer", "value": "9"}, "j": {"type": "integer", "value": "10"}, "k": {"type": "integer", "value": "11"}, "l": {"type": "integer", "value": "12"}}}
+valid/key/dotted-03	top.key = 1\n\n[tbl]\na.b.c = 42.666\n\n[a.few.dots]\npolka.dot = "again?"\npolka.dance-with = "Dot"\n\n	{"top": {"key": {"type": "integer", "value": "1"}}, "tbl": {"a": {"b": {"c": {"type": "float", "value": "42.666"}}}}, "a": {"few": {"dots": {"polka": {"dot": {"type": "string", "value": "again?"}, "dance-with": {"type": "string", "value": "Dot"}}}}}}
+valid/key/dotted-04	top.key = 1\n\n[[arr]]\na.b.c=1\na.b.d=2\n\n[[arr]]\na.b.c=3\na.b.d=4\n\n	{"top": {"key": {"type": "integer", "value": "1"}}, "arr": [{"a": {"b": {"c": {"type": "integer", "value": "1"}, "d": {"type": "integer", "value": "2"}}}}, {"a": {"b": {"c": {"type": "integer", "value": "3"}, "d": {"type": "integer", "value": "4"}}}}]}
+valid/key/dotted-empty	''.x = "empty.x"\nx."" = "x.empty"\n[a]\n"".'' = "empty.empty"\n	{"": {"x": {"type": "string", "value": "empty.x"}}, "x": {"": {"type": "string", "value": "x.empty"}}, "a": {"": {"": {"type": "string", "value": "empty.empty"}}}}
+valid/key/empty-01	"" = "blank"\n	{"": {"type": "string", "value": "blank"}}
+valid/key/empty-02	'' = "blank"\n	{"": {"type": "string", "value": "blank"}}
+valid/key/empty-03	''=0\n	{"": {"type": "integer", "value": "0"}}
+valid/key/equals-nospace	answer=42\n	{"answer": {"type": "integer", "value": "42"}}
+valid/key/escapes	"\\n" = "newline"\n"\\b" = "bell"\n"\\u00c0" = "latin capital letter A with grave"\n"\\"" = "just a quote"\n\n["backsp\\b\\b"]\n\n["\\"quoted\\""]\nquote = true\n\n["a.b"."\\u00c0"]\n	{"\\n": {"type": "string", "value": "newline"}, "\\u0008": {"type": "string", "value": "bell"}, "\xc3\x80": {"type": "string", "value": "latin capital letter A with grave"}, "\\"": {"type": "string", "value": "just a quote"}, "backsp\\u0008\\u0008": {}, "\\"quoted\\"": {"quote": {"type": "bool", "value": "true"}}, "a.b": {"\xc3\x80": {}}}
+valid/key/like-date	# '-' is a valid character in keys: make a key that looks like a date.\n2001-02-03   = 1\n"2001-02-04" = 2\n'2001-02-05' = 3\n\n# Also include datetime and time for good measure; these need to be quoted as\n# ':' isn't a valid bare key.\n"2001-02-06T15:16:17+01:00" = 4\n"2001-02-07T15:16:17"       = 5\n"15:16:17"                  = 6\n\n# Dotted keys\na.2001-02-08 = 7\na.2001-02-09.2001-02-10 = 8\n2001-02-11.a.2001-02-12 = 9\n\n# Table names\n[2002-01-02]\nk = 10\n\n[2002-01-02.2024-01-03]\nk = 11\n\n[[2002-01-04]]\nk = 12\n	{"2001-02-03": {"type": "integer", "value": "1"}, "2001-02-04": {"type": "integer", "value": "2"}, "2001-02-05": {"type": "integer", "value": "3"}, "2001-02-06T15:16:17+01:00": {"type": "integer", "value": "4"}, "2001-02-07T15:16:17": {"type": "integer", "value": "5"}, "15:16:17": {"type": "integer", "value": "6"}, "a": {"2001-02-08": {"type": "integer", "value": "7"}, "2001-02-09": {"2001-02-10": {"type": "integer", "value": "8"}}}, "2001-02-11": {"a": {"2001-02-12": {"type": "integer", "value": "9"}}}, "2002-01-02": {"k": {"type": "integer", "value": "10"}, "2024-01-03": {"k": {"type": "integer", "value": "11"}}}, "2002-01-04": [{"k": {"type": "integer", "value": "12"}}]}
+valid/key/numeric-01	1     = true\n	{"1": {"type": "bool", "value": "true"}}
+valid/key/numeric-02	1.2   = true\n	{"1": {"2": {"type": "bool", "value": "true"}}}
+valid/key/numeric-03	0123  = true\n	{"0123": {"type": "bool", "value": "true"}}
+valid/key/numeric-04	01.23 = true\n	{"01": {"23": {"type": "bool", "value": "true"}}}
+valid/key/numeric-05	23.01 = true\n	{"23": {"01": {"type": "bool", "value": "true"}}}
+valid/key/numeric-06	-1    = true\n	{"-1": {"type": "bool", "value": "true"}}
+valid/key/numeric-07	-01   = true\n	{"-01": {"type": "bool", "value": "true"}}
+valid/key/numeric-08	1  = 'one'\n01 = 'zero one'\n	{"1": {"type": "string", "value": "one"}, "01": {"type": "string", "value": "zero one"}}
+valid/key/quoted-dots	plain = 1\n"with.dot" = 2\n\n[plain_table]\nplain = 3\n"with.dot" = 4\n\n[table.withdot]\nplain = 5\n"key.with.dots" = 6\n"escaped\\u002edot" = 7\n	{"plain": {"type": "integer", "value": "1"}, "with.dot": {"type": "integer", "value": "2"}, "plain_table": {"plain": {"type": "integer", "value": "3"}, "with.dot": {"type": "integer", "value": "4"}}, "table": {"withdot": {"plain": {"type": "integer", "value": "5"}, "key.with.dots": {"type": "integer", "value": "6"}, "escaped.dot": {"type": "integer", "value": "7"}}}}
+valid/key/quoted-unicode	\n"\\u0000" = "null"\n'\\u0000' = "different key"\n"\\u0008 \\u000c \\U00000041 \\u007f \\u0080 \\u00ff \\ud7ff \\ue000 \\uffff \\U00010000 \\U0010ffff" = "escaped key"\n\n"~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf" = "basic key"\n'l ~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf' = "literal key"\n	{"\\u0000": {"type": "string", "value": "null"}, "\\\\u0000": {"type": "string", "value": "different key"}, "\\u0008 \\u000c A \\u007f \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf": {"type": "string", "value": "escaped key"}, "~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf": {"type": "string", "value": "basic key"}, "l ~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf": {"type": "string", "value": "literal key"}}
+valid/key/space	# Keep whitespace inside quotes keys at all positions.\n"a b"   = 1\n" c d " = 2\n"  much \x09\x09  whitespace  \x09\\n  \\r\\n  " = 3\n\n[ " tbl " ]\n"\\ttab\\ttab\\t" = "tab"\n	{"a b": {"type": "integer", "value": "1"}, " c d ": {"type": "integer", "value": "2"}, "  much \\t\\t  whitespace  \\t\\n  \\r\\n  ": {"type": "integer", "value": "3"}, " tbl ": {"\\ttab\\ttab\\t": {"type": "string", "value": "tab"}}}
+valid/key/special-chars	"=~!@$^&*()_+-`1234567890[]|/?><.,;:'=" = 1\n	{"=~!@$^&*()_+-`1234567890[]|/?><.,;:'=": {"type": "integer", "value": "1"}}
+valid/key/special-word	false = false\ntrue = 1\ninf = 100000000\nnan = "ceci n'est pas un nombre"\n\n	{"false": {"type": "bool", "value": "false"}, "true": {"type": "integer", "value": "1"}, "inf": {"type": "integer", "value": "100000000"}, "nan": {"type": "string", "value": "ceci n'est pas un nombre"}}
+valid/key/start	# Table and keys can start with any character; there is no requirement for it to\n# start with a letter.\n\n[-key]\n-key = 1\n\n[_key]\n_key = 2\n\n[1key]\n1key = 3\n\n[-]\n- = 4\n\n[_]\n_ = 5\n\n[1] \n1 = 6\n\n[---] \n--- = 7\n\n[___]\n___ = 8\n\n[111]\n111 = 9\n\n[inline]\n--- = {--- = 10, ___ = 11, 111 = 12}\n	{"-key": {"-key": {"type": "integer", "value": "1"}}, "_key": {"_key": {"type": "integer", "value": "2"}}, "1key": {"1key": {"type": "integer", "value": "3"}}, "-": {"-": {"type": "integer", "value": "4"}}, "_": {"_": {"type": "integer", "value": "5"}}, "1": {"1": {"type": "integer", "value": "6"}}, "---": {"---": {"type": "integer", "value": "7"}}, "___": {"___": {"type": "integer", "value": "8"}}, "111": {"111": {"type": "integer", "value": "9"}}, "inline": {"---": {"---": {"type": "integer", "value": "10"}, "___": {"type": "integer", "value": "11"}, "111": {"type": "integer", "value": "12"}}}}
+valid/key/zero	0=0\n	{"0": {"type": "integer", "value": "0"}}
+valid/multibyte	# Test multibyte throughout\n\n# T\xc3\xa8\xc6\xa8\xc6\xad \xc6\x92\xc3\xaf\xe2\x84\x93\xc3\xa8 \xc6\x92\xc3\xb4\xc5\x99 T\xc3\x93M\xc2\xa3\n# \xc3\x93\xc3\xb1\xe2\x84\x93\xc2\xa5 \xc6\xad\xce\xbb\xc3\xaf\xc6\xa8 \xc3\xb4\xc3\xb1\xc3\xa8 \xc6\xad\xc5\x99\xc3\xaf\xc3\xa8\xc6\xa8 \xc6\xad\xc3\xb4 \xc3\xa8\xe2\x82\xa5\xc3\xba\xe2\x84\x93\xc3\xa1\xc6\xad\xc3\xa8 \xc3\xa1 T\xc3\x93M\xc2\xa3 \xc6\x92\xc3\xaf\xe2\x84\x93\xc3\xa8 \xcf\x89\xc5\x99\xc3\xaf\xc6\xad\xc6\xad\xc3\xa8\xc3\xb1 \xce\xb2\xc2\xa5 \xc3\xa1 \xc3\xba\xc6\xa8\xc3\xa8\xc5\x99 \xc3\xb4\xc6\x92 \xc6\xad\xce\xbb\xc3\xa8 \xc6\x99\xc3\xaf\xc3\xb1\xce\xb4 \xc3\xb4\xc6\x92 \xc6\xa5\xc3\xa1\xc5\x99\xc6\xa8\xc3\xa8\xc5\x99 \xcf\x89\xc5\x99\xc3\xaf\xc6\xad\xc3\xa8\xc5\x99\xc6\xa8 \xc6\xa5\xc5\x99\xc3\xb4\xce\xb2\xc3\xa1\xce\xb2\xe2\x84\x93\xc2\xa5 \xce\xbb\xc3\xa1\xc6\xad\xc3\xa8\n\n['\xf0\x9d\x90\xad\xf0\x9d\x90\x9b\xf0\x9d\x90\xa5']\nstring = "\xf0\x9d\x93\xbc\xf0\x9d\x93\xbd\xf0\x9d\x93\xbb\xf0\x9d\x93\xb2\xf0\x9d\x93\xb7\xf0\x9d\x93\xb0 - #"          # " \xf0\x9d\x93\xbc\xf0\x9d\x93\xbd\xf0\x9d\x93\xbb\xf0\x9d\x93\xb2\xf0\x9d\x93\xb7\xf0\x9d\x93\xb0\n\x09['\xf0\x9d\x90\xad\xf0\x9d\x90\x9b\xf0\x9d\x90\xa5'.sub]\n\x09'\xf0\x9d\x95\x92\xf0\x9d\x95\xa3\xf0\x9d\x95\xa3\xf0\x9d\x95\x92\xf0\x9d\x95\xaa' = [ "] ", " # "]      # ] \xf0\x9d\x93\xaa\xf0\x9d\x93\xbb\xf0\x9d\x93\xbb\xf0\x9d\x93\xaa\xf0\x9d\x94\x82\n\x09'\xf0\x9d\x95\x92\xf0\x9d\x95\xa3\xf0\x9d\x95\xa3\xf0\x9d\x95\x92\xf0\x9d\x95\xaa\xf0\x9d\x9f\x9a' = [ "T\xc3\xa8\xc6\xa8\xc6\xad #11 ]\xc6\xa5\xc5\x99\xc3\xb4\xc6\xb2\xc3\xa8\xce\xb4 \xc6\xad\xce\xbb\xc3\xa1\xc6\xad", "\xc3\x89\xd0\xb6\xc6\xa5\xc3\xa8\xc5\x99\xc3\xaf\xe2\x82\xa5\xc3\xa8\xc3\xb1\xc6\xad #9 \xcf\x89\xc3\xa1\xc6\xa8 \xc3\xa1 \xc6\xa8\xc3\xba\xc3\xa7\xc3\xa7\xc3\xa8\xc6\xa8\xc6\xa8" ]\n\x09# \xc3\x9d\xc3\xb4\xc3\xba \xce\xb4\xc3\xaf\xce\xb4\xc3\xb1'\xc6\xad \xc6\xad\xce\xbb\xc3\xaf\xc3\xb1\xc6\x99 \xc3\xaf\xc6\xad'\xce\xb4 \xc3\xa1\xc6\xa8 \xc3\xa8\xc3\xa1\xc6\xa8\xc2\xa5 \xc3\xa1\xc6\xa8 \xc3\xa7\xce\xbb\xc3\xba\xc3\xa7\xc6\x99\xc3\xaf\xc3\xb1\xcf\xb1 \xc3\xb4\xc3\xba\xc6\xad \xc6\xad\xce\xbb\xc3\xa8 \xe2\x84\x93\xc3\xa1\xc6\xa8\xc6\xad #, \xce\xb4\xc3\xaf\xce\xb4 \xc2\xa5\xc3\xb4\xc3\xba?\n\x09another_test_string = "\xc2\xa7\xc3\xa1\xe2\x82\xa5\xc3\xa8 \xc6\xad\xce\xbb\xc3\xaf\xc3\xb1\xcf\xb1, \xce\xb2\xc3\xba\xc6\xad \xcf\x89\xc3\xaf\xc6\xad\xce\xbb \xc3\xa1 \xc6\xa8\xc6\xad\xc5\x99\xc3\xaf\xc3\xb1\xcf\xb1 #"\n\x09escapes = " \xc3\x82\xc3\xb1\xce\xb4 \xcf\x89\xce\xbb\xc3\xa8\xc3\xb1 \\"'\xc6\xa8 \xc3\xa1\xc5\x99\xc3\xa8 \xc3\xaf\xc3\xb1 \xc6\xad\xce\xbb\xc3\xa8 \xc6\xa8\xc6\xad\xc5\x99\xc3\xaf\xc3\xb1\xcf\xb1, \xc3\xa1\xe2\x84\x93\xc3\xb4\xc3\xb1\xcf\xb1 \xcf\x89\xc3\xaf\xc6\xad\xce\xbb # \\""   # "\xc3\xa1\xc3\xb1\xce\xb4 \xc3\xa7\xc3\xb4\xe2\x82\xa5\xe2\x82\xa5\xc3\xa8\xc3\xb1\xc6\xad\xc6\xa8 \xc3\xa1\xc5\x99\xc3\xa8 \xc6\xad\xce\xbb\xc3\xa8\xc5\x99\xc3\xa8 \xc6\xad\xc3\xb4\xc3\xb4"\n\x09# T\xce\xbb\xc3\xaf\xc3\xb1\xcf\xb1\xc6\xa8 \xcf\x89\xc3\xaf\xe2\x84\x93\xe2\x84\x93 \xcf\xb1\xc3\xa8\xc6\xad \xce\xbb\xc3\xa1\xc5\x99\xce\xb4\xc3\xa8\xc5\x99\n\x09\x09['\xf0\x9d\x90\xad\xf0\x9d\x90\x9b\xf0\x9d\x90\xa5'.sub."\xce\xb2\xc3\xaf\xc6\xad#"]\n\x09\x09"\xcf\x89\xce\xbb\xc3\xa1\xc6\xad?" = "\xc3\x9d\xc3\xb4\xc3\xba \xce\xb4\xc3\xb4\xc3\xb1'\xc6\xad \xc6\xad\xce\xbb\xc3\xaf\xc3\xb1\xc6\x99 \xc6\xa8\xc3\xb4\xe2\x82\xa5\xc3\xa8 \xc3\xba\xc6\xa8\xc3\xa8\xc5\x99 \xcf\x89\xc3\xb4\xc3\xb1'\xc6\xad \xce\xb4\xc3\xb4 \xc6\xad\xce\xbb\xc3\xa1\xc6\xad?"\n\x09\x09multi_line_array = [\n\x09\x09\x09"]",\n\x09\x09\x09# ] \xc3\x93\xce\xbb \xc2\xa5\xc3\xa8\xc6\xa8 \xc3\x8c \xce\xb4\xc3\xaf\xce\xb4\n\x09\x09\x09]\n	{"\xf0\x9d\x90\xad\xf0\x9d\x90\x9b\xf0\x9d\x90\xa5": {"string": {"type": "string", "value": "\xf0\x9d\x93\xbc\xf0\x9d\x93\xbd\xf0\x9d\x93\xbb\xf0\x9d\x93\xb2\xf0\x9d\x93\xb7\xf0\x9d\x93\xb0 - #"}, "sub": {"\xf0\x9d\x95\x92\xf0\x9d\x95\xa3\xf0\x9d\x95\xa3\xf0\x9d\x95\x92\xf0\x9d\x95\xaa": [{"type": "string", "value": "] "}, {"type": "string", "value": " # "}], "\xf0\x9d\x95\x92\xf0\x9d\x95\xa3\xf0\x9d\x95\xa3\xf0\x9d\x95\x92\xf0\x9d\x95\xaa\xf0\x9d\x9f\x9a": [{"type": "string", "value": "T\xc3\xa8\xc6\xa8\xc6\xad #11 ]\xc6\xa5\xc5\x99\xc3\xb4\xc6\xb2\xc3\xa8\xce\xb4 \xc6\xad\xce\xbb\xc3\xa1\xc6\xad"}, {"type": "string", "value": "\xc3\x89\xd0\xb6\xc6\xa5\xc3\xa8\xc5\x99\xc3\xaf\xe2\x82\xa5\xc3\xa8\xc3\xb1\xc6\xad #9 \xcf\x89\xc3\xa1\xc6\xa8 \xc3\xa1 \xc6\xa8\xc3\xba\xc3\xa7\xc3\xa7\xc3\xa8\xc6\xa8\xc6\xa8"}], "another_test_string": {"type": "string", "value": "\xc2\xa7\xc3\xa1\xe2\x82\xa5\xc3\xa8 \xc6\xad\xce\xbb\xc3\xaf\xc3\xb1\xcf\xb1, \xce\xb2\xc3\xba\xc6\xad \xcf\x89\xc3\xaf\xc6\xad\xce\xbb \xc3\xa1 \xc6\xa8\xc6\xad\xc5\x99\xc3\xaf\xc3\xb1\xcf\xb1 #"}, "escapes": {"type": "string", "value": " \xc3\x82\xc3\xb1\xce\xb4 \xcf\x89\xce\xbb\xc3\xa8\xc3\xb1 \\"'\xc6\xa8 \xc3\xa1\xc5\x99\xc3\xa8 \xc3\xaf\xc3\xb1 \xc6\xad\xce\xbb\xc3\xa8 \xc6\xa8\xc6\xad\xc5\x99\xc3\xaf\xc3\xb1\xcf\xb1, \xc3\xa1\xe2\x84\x93\xc3\xb4\xc3\xb1\xcf\xb1 \xcf\x89\xc3\xaf\xc6\xad\xce\xbb # \\""}, "\xce\xb2\xc3\xaf\xc6\xad#": {"\xcf\x89\xce\xbb\xc3\xa1\xc6\xad?": {"type": "string", "value": "\xc3\x9d\xc3\xb4\xc3\xba \xce\xb4\xc3\xb4\xc3\xb1'\xc6\xad \xc6\xad\xce\xbb\xc3\xaf\xc3\xb1\xc6\x99 \xc6\xa8\xc3\xb4\xe2\x82\xa5\xc3\xa8 \xc3\xba\xc6\xa8\xc3\xa8\xc5\x99 \xcf\x89\xc3\xb4\xc3\xb1'\xc6\xad \xce\xb4\xc3\xb4 \xc6\xad\xce\xbb\xc3\xa1\xc6\xad?"}, "multi_line_array": [{"type": "string", "value": "]"}]}}}}
+valid/newline-crlf	os = "DOS"\x0d\nnewline = "crlf"\x0d\n	{"os": {"type": "string", "value": "DOS"}, "newline": {"type": "string", "value": "crlf"}}
+valid/newline-lf	os = "unix"\nnewline = "lf"\n	{"os": {"type": "string", "value": "unix"}, "newline": {"type": "string", "value": "lf"}}
+valid/spec-1.1.0/common-0	# This is a full-line comment\nkey = "value"  # This is a comment at the end of a line\nanother = "# This is not a comment"\n	{"key": {"type": "string", "value": "value"}, "another": {"type": "string", "value": "# This is not a comment"}}
+valid/spec-1.1.0/common-1	key = "value"\n	{"key": {"type": "string", "value": "value"}}
+valid/spec-1.1.0/common-10	# RECOMMENDED\n\napple.type = "fruit"\napple.skin = "thin"\napple.color = "red"\n\norange.type = "fruit"\norange.skin = "thick"\norange.color = "orange"\n	{"apple": {"type": {"type": "string", "value": "fruit"}, "skin": {"type": "string", "value": "thin"}, "color": {"type": "string", "value": "red"}}, "orange": {"type": {"type": "string", "value": "fruit"}, "skin": {"type": "string", "value": "thick"}, "color": {"type": "string", "value": "orange"}}}
+valid/spec-1.1.0/common-11	3.14159 = "pi"\n	{"3": {"14159": {"type": "string", "value": "pi"}}}
+valid/spec-1.1.0/common-12	str = "I'm a string. \\"You can quote me\\". Name\\tJos\\xE9\\nLocation\\tSF."\n	{"str": {"type": "string", "value": "I'm a string. \\"You can quote me\\". Name\\tJos\xc3\xa9\\nLocation\\tSF."}}
+valid/spec-1.1.0/common-13	str1 = """\nRoses are red\nViolets are blue"""\n	{"str1": {"type": "string", "value": "Roses are red\\nViolets are blue"}}
+valid/spec-1.1.0/common-14	# On a Unix system, the above multi-line string will most likely be the same as:\nstr2 = "Roses are red\\nViolets are blue"\n\n# On a Windows system, it will most likely be equivalent to:\nstr3 = "Roses are red\\r\\nViolets are blue"\n	{"str2": {"type": "string", "value": "Roses are red\\nViolets are blue"}, "str3": {"type": "string", "value": "Roses are red\\r\\nViolets are blue"}}
+valid/spec-1.1.0/common-15	# The following strings are byte-for-byte equivalent:\nstr1 = "The quick brown fox jumps over the lazy dog."\n\nstr2 = """\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog."""\n\nstr3 = """\\\n       The quick brown \\\n       fox jumps over \\\n       the lazy dog.\\\n       """\n	{"str1": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "str2": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "str3": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}}
+valid/spec-1.1.0/common-16	str4 = """Here are two quotation marks: "". Simple enough."""\n# str5 = """Here are three quotation marks: """."""  # INVALID\nstr5 = """Here are three quotation marks: ""\\"."""\nstr6 = """Here are fifteen quotation marks: ""\\"""\\"""\\"""\\"""\\"."""\n\n# "This," she said, "is just a pointless statement."\nstr7 = """"This," she said, "is just a pointless statement.""""\n	{"str4": {"type": "string", "value": "Here are two quotation marks: \\"\\". Simple enough."}, "str5": {"type": "string", "value": "Here are three quotation marks: \\"\\"\\"."}, "str6": {"type": "string", "value": "Here are fifteen quotation marks: \\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"."}, "str7": {"type": "string", "value": "\\"This,\\" she said, \\"is just a pointless statement.\\""}}
+valid/spec-1.1.0/common-17	# What you see is what you get.\nwinpath  = 'C:\\Users\\nodejs\\templates'\nwinpath2 = '\\\\ServerX\\admin$\\system32\\'\nquoted   = 'Tom "Dubs" Preston-Werner'\nregex    = '<\\i\\c*\\s*>'\n	{"winpath": {"type": "string", "value": "C:\\\\Users\\\\nodejs\\\\templates"}, "winpath2": {"type": "string", "value": "\\\\\\\\ServerX\\\\admin$\\\\system32\\\\"}, "quoted": {"type": "string", "value": "Tom \\"Dubs\\" Preston-Werner"}, "regex": {"type": "string", "value": "<\\\\i\\\\c*\\\\s*>"}}
+valid/spec-1.1.0/common-18	regex2 = '''I [dw]on't need \\d{2} apples'''\nlines  = '''\nThe first newline is\ntrimmed in literal strings.\n   All other whitespace\n   is preserved.\n'''\n	{"regex2": {"type": "string", "value": "I [dw]on't need \\\\d{2} apples"}, "lines": {"type": "string", "value": "The first newline is\\ntrimmed in literal strings.\\n   All other whitespace\\n   is preserved.\\n"}}
+valid/spec-1.1.0/common-19	quot15 = '''Here are fifteen quotation marks: """""""""""""""'''\n\n# apos15 = '''Here are fifteen apostrophes: ''''''''''''''''''  # INVALID\napos15 = "Here are fifteen apostrophes: '''''''''''''''"\n\n# 'That,' she said, 'is still pointless.'\nstr = ''''That,' she said, 'is still pointless.''''\n	{"quot15": {"type": "string", "value": "Here are fifteen quotation marks: \\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\"\\""}, "apos15": {"type": "string", "value": "Here are fifteen apostrophes: '''''''''''''''"}, "str": {"type": "string", "value": "'That,' she said, 'is still pointless.'"}}
+valid/spec-1.1.0/common-20	int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\n	{"int1": {"type": "integer", "value": "99"}, "int2": {"type": "integer", "value": "42"}, "int3": {"type": "integer", "value": "0"}, "int4": {"type": "integer", "value": "-17"}}
+valid/spec-1.1.0/common-21	int5 = 1_000\nint6 = 5_349_221\nint7 = 53_49_221  # Indian number system grouping\nint8 = 1_2_3_4_5  # VALID but discouraged\n	{"int5": {"type": "integer", "value": "1000"}, "int6": {"type": "integer", "value": "5349221"}, "int7": {"type": "integer", "value": "5349221"}, "int8": {"type": "integer", "value": "12345"}}
+valid/spec-1.1.0/common-22	# hexadecimal with prefix `0x`\nhex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\n\n# octal with prefix `0o`\noct1 = 0o01234567\noct2 = 0o755 # useful for Unix file permissions\n\n# binary with prefix `0b`\nbin1 = 0b11010110\n	{"hex1": {"type": "integer", "value": "3735928559"}, "hex2": {"type": "integer", "value": "3735928559"}, "hex3": {"type": "integer", "value": "3735928559"}, "oct1": {"type": "integer", "value": "342391"}, "oct2": {"type": "integer", "value": "493"}, "bin1": {"type": "integer", "value": "214"}}
+valid/spec-1.1.0/common-23	# fractional\nflt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\n\n# exponent\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\n\n# both\nflt7 = 6.626e-34\n	{"flt1": {"type": "float", "value": "1.0"}, "flt2": {"type": "float", "value": "3.1415"}, "flt3": {"type": "float", "value": "-0.01"}, "flt4": {"type": "float", "value": "5e+22"}, "flt5": {"type": "float", "value": "1000000.0"}, "flt6": {"type": "float", "value": "-0.02"}, "flt7": {"type": "float", "value": "6.626e-34"}}
+valid/spec-1.1.0/common-24	flt8 = 224_617.445_991_228\n	{"flt8": {"type": "float", "value": "224617.445991228"}}
+valid/spec-1.1.0/common-25	# infinity\nsf1 = inf  # positive infinity\nsf2 = +inf # positive infinity\nsf3 = -inf # negative infinity\n\n# not a number\nsf4 = nan  # actual sNaN/qNaN encoding is implementation-specific\nsf5 = +nan # same as `nan`\nsf6 = -nan # valid, actual encoding is implementation-specific\n	{"sf1": {"type": "float", "value": "inf"}, "sf2": {"type": "float", "value": "inf"}, "sf3": {"type": "float", "value": "-inf"}, "sf4": {"type": "float", "value": "nan"}, "sf5": {"type": "float", "value": "nan"}, "sf6": {"type": "float", "value": "nan"}}
+valid/spec-1.1.0/common-26	bool1 = true\nbool2 = false\n	{"bool1": {"type": "bool", "value": "true"}, "bool2": {"type": "bool", "value": "false"}}
+valid/spec-1.1.0/common-27	odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.5-07:00\nodt4 = 1979-05-27T00:32:00.999-07:00\n	{"odt1": {"type": "datetime", "value": "1979-05-27T07:32:00Z"}, "odt2": {"type": "datetime", "value": "1979-05-27T00:32:00-07:00"}, "odt3": {"type": "datetime", "value": "1979-05-27T00:32:00.5-07:00"}, "odt4": {"type": "datetime", "value": "1979-05-27T00:32:00.999-07:00"}}
+valid/spec-1.1.0/common-28	odt4 = 1979-05-27 07:32:00Z\n	{"odt4": {"type": "datetime", "value": "1979-05-27T07:32:00Z"}}
+valid/spec-1.1.0/common-29	odt5 = 1979-05-27 07:32Z\nodt6 = 1979-05-27 07:32-07:00\n	{"odt5": {"type": "datetime", "value": "1979-05-27T07:32:00Z"}, "odt6": {"type": "datetime", "value": "1979-05-27T07:32:00-07:00"}}
+valid/spec-1.1.0/common-3	key = "value"\nbare_key = "value"\nbare-key = "value"\n1234 = "value"\n	{"key": {"type": "string", "value": "value"}, "bare_key": {"type": "string", "value": "value"}, "bare-key": {"type": "string", "value": "value"}, "1234": {"type": "string", "value": "value"}}
+valid/spec-1.1.0/common-30	ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T07:32:00.5\nldt3 = 1979-05-27T00:32:00.999\n	{"ldt1": {"type": "datetime-local", "value": "1979-05-27T07:32:00"}, "ldt2": {"type": "datetime-local", "value": "1979-05-27T07:32:00.5"}, "ldt3": {"type": "datetime-local", "value": "1979-05-27T00:32:00.999"}}
+valid/spec-1.1.0/common-31	ldt3 = 1979-05-27T07:32\n	{"ldt3": {"type": "datetime-local", "value": "1979-05-27T07:32:00"}}
+valid/spec-1.1.0/common-32	ld1 = 1979-05-27\n	{"ld1": {"type": "date-local", "value": "1979-05-27"}}
+valid/spec-1.1.0/common-33	lt1 = 07:32:00\nlt2 = 00:32:00.5\nlt3 = 00:32:00.999\n	{"lt1": {"type": "time-local", "value": "07:32:00"}, "lt2": {"type": "time-local", "value": "00:32:00.5"}, "lt3": {"type": "time-local", "value": "00:32:00.999"}}
+valid/spec-1.1.0/common-34	lt3 = 07:32\n	{"lt3": {"type": "time-local", "value": "07:32:00"}}
+valid/spec-1.1.0/common-35	integers = [ 1, 2, 3 ]\ncolors = [ "red", "yellow", "green" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], ["a", "b", "c"] ]\nstring_array = [ "all", 'strings', """are the same""", '''type''' ]\n\n# Mixed-type arrays are allowed\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\ncontributors = [\n  "Foo Bar <foo@example.com>",\n  { name = "Baz Qux", email = "bazqux@example.com", url = "https://example.com/bazqux" }\n]\n	{"integers": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "colors": [{"type": "string", "value": "red"}, {"type": "string", "value": "yellow"}, {"type": "string", "value": "green"}], "nested_arrays_of_ints": [[{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}], [{"type": "integer", "value": "3"}, {"type": "integer", "value": "4"}, {"type": "integer", "value": "5"}]], "nested_mixed_array": [[{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}], [{"type": "string", "value": "a"}, {"type": "string", "value": "b"}, {"type": "string", "value": "c"}]], "string_array": [{"type": "string", "value": "all"}, {"type": "string", "value": "strings"}, {"type": "string", "value": "are the same"}, {"type": "string", "value": "type"}], "numbers": [{"type": "float", "value": "0.1"}, {"type": "float", "value": "0.2"}, {"type": "float", "value": "0.5"}, {"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "5"}], "contributors": [{"type": "string", "value": "Foo Bar <foo@example.com>"}, {"name": {"type": "string", "value": "Baz Qux"}, "email": {"type": "string", "value": "bazqux@example.com"}, "url": {"type": "string", "value": "https://example.com/bazqux"}}]}
+valid/spec-1.1.0/common-36	integers2 = [\n  1, 2, 3\n]\n\nintegers3 = [\n  1,\n  2, # this is ok\n]\n	{"integers2": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}, {"type": "integer", "value": "3"}], "integers3": [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}]}
+valid/spec-1.1.0/common-37	[table]\n	{"table": {}}
+valid/spec-1.1.0/common-38	[table-1]\nkey1 = "some string"\nkey2 = 123\n\n[table-2]\nkey1 = "another string"\nkey2 = 456\n	{"table-1": {"key1": {"type": "string", "value": "some string"}, "key2": {"type": "integer", "value": "123"}}, "table-2": {"key1": {"type": "string", "value": "another string"}, "key2": {"type": "integer", "value": "456"}}}
+valid/spec-1.1.0/common-39	[dog."tater.man"]\ntype.name = "pug"\n	{"dog": {"tater.man": {"type": {"name": {"type": "string", "value": "pug"}}}}}
+valid/spec-1.1.0/common-4	"127.0.0.1" = "value"\n"character encoding" = "value"\n"\xca\x8e\xc7\x9d\xca\x9e" = "value"\n'key2' = "value"\n'quoted "value"' = "value"\n	{"127.0.0.1": {"type": "string", "value": "value"}, "character encoding": {"type": "string", "value": "value"}, "\xca\x8e\xc7\x9d\xca\x9e": {"type": "string", "value": "value"}, "key2": {"type": "string", "value": "value"}, "quoted \\"value\\"": {"type": "string", "value": "value"}}
+valid/spec-1.1.0/common-40	[a.b.c]            # this is best practice\n[ d.e.f ]          # same as [d.e.f]\n[ g .  h  . i ]    # same as [g.h.i]\n[ j . "\xca\x9e" . 'l' ]  # same as [j."\xca\x9e".'l']\n	{"a": {"b": {"c": {}}}, "d": {"e": {"f": {}}}, "g": {"h": {"i": {}}}, "j": {"\xca\x9e": {"l": {}}}}
+valid/spec-1.1.0/common-41	# [x] you\n# [x.y] don't\n# [x.y.z] need these\n[x.y.z.w] # for this to work\n\n[x] # defining a super-table afterward is ok\n	{"x": {"y": {"z": {"w": {}}}}}
+valid/spec-1.1.0/common-42	# VALID BUT DISCOURAGED\n[fruit.apple]\n[animal]\n[fruit.orange]\n	{"fruit": {"apple": {}, "orange": {}}, "animal": {}}
+valid/spec-1.1.0/common-43	# RECOMMENDED\n[fruit.apple]\n[fruit.orange]\n[animal]\n	{"fruit": {"apple": {}, "orange": {}}, "animal": {}}
+valid/spec-1.1.0/common-44	# Top-level table begins.\nname = "Fido"\nbreed = "pug"\n\n# Top-level table ends.\n[owner]\nname = "Regina Dogman"\nmember_since = 1999-08-04\n	{"name": {"type": "string", "value": "Fido"}, "breed": {"type": "string", "value": "pug"}, "owner": {"name": {"type": "string", "value": "Regina Dogman"}, "member_since": {"type": "date-local", "value": "1999-08-04"}}}
+valid/spec-1.1.0/common-45	fruit.apple.color = "red"\n# Defines a table named fruit\n# Defines a table named fruit.apple\n\nfruit.apple.taste.sweet = true\n# Defines a table named fruit.apple.taste\n# fruit and fruit.apple were already created\n	{"fruit": {"apple": {"color": {"type": "string", "value": "red"}, "taste": {"sweet": {"type": "bool", "value": "true"}}}}}
+valid/spec-1.1.0/common-46	[fruit]\napple.color = "red"\napple.taste.sweet = true\n\n# [fruit.apple]  # INVALID\n# [fruit.apple.taste]  # INVALID\n\n[fruit.apple.texture]  # you can add sub-tables\nsmooth = true\n	{"fruit": {"apple": {"color": {"type": "string", "value": "red"}, "taste": {"sweet": {"type": "bool", "value": "true"}}, "texture": {"smooth": {"type": "bool", "value": "true"}}}}}
+valid/spec-1.1.0/common-47	name = { first = "Tom", last = "Preston-Werner" }\npoint = {x=1, y=2}\nanimal = { type.name = "pug" }\ncontact = {\n    personal = {\n        name = "Donald Duck",\n        email = "donald@duckburg.com",\n    },\n    work = {\n        name = "Coin cleaner",\n        email = "donald@ScroogeCorp.com",\n    },\n}\n	{"name": {"first": {"type": "string", "value": "Tom"}, "last": {"type": "string", "value": "Preston-Werner"}}, "point": {"x": {"type": "integer", "value": "1"}, "y": {"type": "integer", "value": "2"}}, "animal": {"type": {"name": {"type": "string", "value": "pug"}}}, "contact": {"personal": {"name": {"type": "string", "value": "Donald Duck"}, "email": {"type": "string", "value": "donald@duckburg.com"}}, "work": {"name": {"type": "string", "value": "Coin cleaner"}, "email": {"type": "string", "value": "donald@ScroogeCorp.com"}}}}
+valid/spec-1.1.0/common-48	[name]\nfirst = "Tom"\nlast = "Preston-Werner"\n\n[point]\nx = 1\ny = 2\n\n[animal]\ntype.name = "pug"\n\n[contact.personal]\nname = "Donald Duck"\nemail = "donald@duckburg.com"\n\n[contact.work]\nname = "Coin cleaner"\nemail = "donald@ScroogeCorp.com"\n	{"name": {"first": {"type": "string", "value": "Tom"}, "last": {"type": "string", "value": "Preston-Werner"}}, "point": {"x": {"type": "integer", "value": "1"}, "y": {"type": "integer", "value": "2"}}, "animal": {"type": {"name": {"type": "string", "value": "pug"}}}, "contact": {"personal": {"name": {"type": "string", "value": "Donald Duck"}, "email": {"type": "string", "value": "donald@duckburg.com"}}, "work": {"name": {"type": "string", "value": "Coin cleaner"}, "email": {"type": "string", "value": "donald@ScroogeCorp.com"}}}}
+valid/spec-1.1.0/common-49	[product]\ntype = { name = "Nail" }\n# type.edible = false  # INVALID\n	{"product": {"type": {"name": {"type": "string", "value": "Nail"}}}}
+valid/spec-1.1.0/common-50	[product]\ntype.name = "Nail"\n# type = { edible = false }  # INVALID\n	{"product": {"type": {"name": {"type": "string", "value": "Nail"}}}}
+valid/spec-1.1.0/common-51	[[product]]\nname = "Hammer"\nsku = 738594937\n\n[[product]]  # empty table within the array\n\n[[product]]\nname = "Nail"\nsku = 284758393\n\ncolor = "gray"\n	{"product": [{"name": {"type": "string", "value": "Hammer"}, "sku": {"type": "integer", "value": "738594937"}}, {}, {"name": {"type": "string", "value": "Nail"}, "sku": {"type": "integer", "value": "284758393"}, "color": {"type": "string", "value": "gray"}}]}
+valid/spec-1.1.0/common-52	[[fruits]]\nname = "apple"\n\n[fruits.physical]  # subtable\ncolor = "red"\nshape = "round"\n\n[[fruits.varieties]]  # nested array of tables\nname = "red delicious"\n\n[[fruits.varieties]]\nname = "granny smith"\n\n\n[[fruits]]\nname = "banana"\n\n[[fruits.varieties]]\nname = "plantain"\n	{"fruits": [{"name": {"type": "string", "value": "apple"}, "physical": {"color": {"type": "string", "value": "red"}, "shape": {"type": "string", "value": "round"}}, "varieties": [{"name": {"type": "string", "value": "red delicious"}}, {"name": {"type": "string", "value": "granny smith"}}]}, {"name": {"type": "string", "value": "banana"}, "varieties": [{"name": {"type": "string", "value": "plantain"}}]}]}
+valid/spec-1.1.0/common-53	points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n	{"points": [{"x": {"type": "integer", "value": "1"}, "y": {"type": "integer", "value": "2"}, "z": {"type": "integer", "value": "3"}}, {"x": {"type": "integer", "value": "7"}, "y": {"type": "integer", "value": "8"}, "z": {"type": "integer", "value": "9"}}, {"x": {"type": "integer", "value": "2"}, "y": {"type": "integer", "value": "4"}, "z": {"type": "integer", "value": "8"}}]}
+valid/spec-1.1.0/common-6	name = "Orange"\nphysical.color = "orange"\nphysical.shape = "round"\nsite."google.com" = true\n	{"name": {"type": "string", "value": "Orange"}, "physical": {"color": {"type": "string", "value": "orange"}, "shape": {"type": "string", "value": "round"}}, "site": {"google.com": {"type": "bool", "value": "true"}}}
+valid/spec-1.1.0/common-7	fruit.name = "banana"       # this is best practice\nfruit. color = "yellow"     # same as fruit.color\nfruit . flavor = "banana"   # same as fruit.flavor\n	{"fruit": {"name": {"type": "string", "value": "banana"}, "color": {"type": "string", "value": "yellow"}, "flavor": {"type": "string", "value": "banana"}}}
+valid/spec-1.1.0/common-8	# This makes the key "fruit" into a table.\nfruit.apple.smooth = true\n\n# So then you can add to the table "fruit" like so:\nfruit.orange = 2\n	{"fruit": {"apple": {"smooth": {"type": "bool", "value": "true"}}, "orange": {"type": "integer", "value": "2"}}}
+valid/spec-1.1.0/common-9	# VALID BUT DISCOURAGED\n\napple.type = "fruit"\norange.type = "fruit"\n\napple.skin = "thin"\norange.skin = "thick"\n\napple.color = "red"\norange.color = "orange"\n	{"apple": {"type": {"type": "string", "value": "fruit"}, "skin": {"type": "string", "value": "thin"}, "color": {"type": "string", "value": "red"}}, "orange": {"type": {"type": "string", "value": "fruit"}, "skin": {"type": "string", "value": "thick"}, "color": {"type": "string", "value": "orange"}}}
+valid/spec-example-1	# This is a TOML document. Boom.\n\ntitle = "TOML Example"\n\n[owner]\nname = "Lance Uppercut"\ndob = 1979-05-27T07:32:00-08:00 # First class dates? Why not?\n\n[database]\nserver = "192.168.1.1"\nports = [ 8001, 8001, 8002 ]\nconnection_max = 5000\nenabled = true\n\n[servers]\n\n  # You can indent as you please. Tabs or spaces. TOML don't care.\n  [servers.alpha]\n  ip = "10.0.0.1"\n  dc = "eqdc10"\n\n  [servers.beta]\n  ip = "10.0.0.2"\n  dc = "eqdc10"\n\n[clients]\ndata = [ ["gamma", "delta"], [1, 2] ]\n\n# Line breaks are OK when inside arrays\nhosts = [\n  "alpha",\n  "omega"\n]\n	{"title": {"type": "string", "value": "TOML Example"}, "owner": {"name": {"type": "string", "value": "Lance Uppercut"}, "dob": {"type": "datetime", "value": "1979-05-27T07:32:00-08:00"}}, "database": {"server": {"type": "string", "value": "192.168.1.1"}, "ports": [{"type": "integer", "value": "8001"}, {"type": "integer", "value": "8001"}, {"type": "integer", "value": "8002"}], "connection_max": {"type": "integer", "value": "5000"}, "enabled": {"type": "bool", "value": "true"}}, "servers": {"alpha": {"ip": {"type": "string", "value": "10.0.0.1"}, "dc": {"type": "string", "value": "eqdc10"}}, "beta": {"ip": {"type": "string", "value": "10.0.0.2"}, "dc": {"type": "string", "value": "eqdc10"}}}, "clients": {"data": [[{"type": "string", "value": "gamma"}, {"type": "string", "value": "delta"}], [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}]], "hosts": [{"type": "string", "value": "alpha"}, {"type": "string", "value": "omega"}]}}
+valid/spec-example-1-compact	#Useless spaces eliminated.\ntitle="TOML Example"\n[owner]\nname="Lance Uppercut"\ndob=1979-05-27T07:32:00-08:00#First class dates\n[database]\nserver="192.168.1.1"\nports=[8001,8001,8002]\nconnection_max=5000\nenabled=true\n[servers]\n[servers.alpha]\nip="10.0.0.1"\ndc="eqdc10"\n[servers.beta]\nip="10.0.0.2"\ndc="eqdc10"\n[clients]\ndata=[["gamma","delta"],[1,2]]\nhosts=[\n"alpha",\n"omega"\n]\n	{"title": {"type": "string", "value": "TOML Example"}, "owner": {"name": {"type": "string", "value": "Lance Uppercut"}, "dob": {"type": "datetime", "value": "1979-05-27T07:32:00-08:00"}}, "database": {"server": {"type": "string", "value": "192.168.1.1"}, "ports": [{"type": "integer", "value": "8001"}, {"type": "integer", "value": "8001"}, {"type": "integer", "value": "8002"}], "connection_max": {"type": "integer", "value": "5000"}, "enabled": {"type": "bool", "value": "true"}}, "servers": {"alpha": {"ip": {"type": "string", "value": "10.0.0.1"}, "dc": {"type": "string", "value": "eqdc10"}}, "beta": {"ip": {"type": "string", "value": "10.0.0.2"}, "dc": {"type": "string", "value": "eqdc10"}}}, "clients": {"data": [[{"type": "string", "value": "gamma"}, {"type": "string", "value": "delta"}], [{"type": "integer", "value": "1"}, {"type": "integer", "value": "2"}]], "hosts": [{"type": "string", "value": "alpha"}, {"type": "string", "value": "omega"}]}}
+valid/string/basic-escape-01	# Escape "\ntest = "\\"one\\""\n	{"test": {"type": "string", "value": "\\"one\\""}}
+valid/string/basic-escape-02	# Escape \\ and then "\ntest = "\\\\\\"one"\n	{"test": {"type": "string", "value": "\\\\\\"one"}}
+valid/string/basic-escape-03	# Escape \\ four times and then "\ntest = "\\\\\\\\\\\\\\\\\\"one"\n	{"test": {"type": "string", "value": "\\\\\\\\\\\\\\\\\\"one"}}
+valid/string/empty	answer = ""\n	{"answer": {"type": "string", "value": ""}}
+valid/string/ends-in-whitespace-escape	beee = """\nheeee\ngeeee\\  \n\n\n      """\n	{"beee": {"type": "string", "value": "heeee\\ngeeee"}}
+valid/string/escape-esc	esc = "\\e There is no escape! \\e"\n	{"esc": {"type": "string", "value": "\\u001b There is no escape! \\u001b"}}
+valid/string/escape-tricky	end_esc = "String does not end here\\" but ends here\\\\"\nlit_end_esc = 'String ends here\\'\n\nmultiline_unicode = """\n\\u00a0"""\n\nmultiline_not_unicode = """\n\\\\u0041"""\n\nmultiline_end_esc = """When will it end? \\"""...""\\" should be here\\""""\n\nlit_multiline_not_unicode = '''\n\\u007f'''\n\nlit_multiline_end = '''There is no escape\\'''\n	{"end_esc": {"type": "string", "value": "String does not end here\\" but ends here\\\\"}, "lit_end_esc": {"type": "string", "value": "String ends here\\\\"}, "multiline_unicode": {"type": "string", "value": "\xc2\xa0"}, "multiline_not_unicode": {"type": "string", "value": "\\\\u0041"}, "multiline_end_esc": {"type": "string", "value": "When will it end? \\"\\"\\"...\\"\\"\\" should be here\\""}, "lit_multiline_not_unicode": {"type": "string", "value": "\\\\u007f"}, "lit_multiline_end": {"type": "string", "value": "There is no escape\\\\"}}
+valid/string/escaped-escape	answer = "\\\\x64"\n	{"answer": {"type": "string", "value": "\\\\x64"}}
+valid/string/escapes	backspace     = "|\\b."\ntab           = "|\\t."\nnewline       = "|\\n."\nformfeed      = "|\\f."\ncarriage      = "|\\r."\nquote         = "|\\"."\nbackslash     = "|\\\\."\ndelete        = "|\\u007F."\nunitseparator = "|\\u001F."\n\n# \\u is escaped, so should NOT be interperted as a \\u escape.\nnotunicode1   = "|\\\\u."\nnotunicode2   = "|\\u005Cu."\nnotunicode3   = "|\\\\u0075."\nnotunicode4   = "|\\\\\\u0075."\n	{"backspace": {"type": "string", "value": "|\\u0008."}, "tab": {"type": "string", "value": "|\\t."}, "newline": {"type": "string", "value": "|\\n."}, "formfeed": {"type": "string", "value": "|\\u000c."}, "carriage": {"type": "string", "value": "|\\r."}, "quote": {"type": "string", "value": "|\\"."}, "backslash": {"type": "string", "value": "|\\\\."}, "delete": {"type": "string", "value": "|\\u007f."}, "unitseparator": {"type": "string", "value": "|\\u001f."}, "notunicode1": {"type": "string", "value": "|\\\\u."}, "notunicode2": {"type": "string", "value": "|\\\\u."}, "notunicode3": {"type": "string", "value": "|\\\\u0075."}, "notunicode4": {"type": "string", "value": "|\\\\u."}}
+valid/string/hex-escape	# \\x for the first 255 codepoints\n\nwhitespace      = "\\x20 \\x09 \\x1b \\x0d\\x0a"\nbs              = "\\x7f"\nnul             = "\\x00"\nhello           = "\\x68\\x65\\x6c\\x6c\\x6f\\x0a"\nhigher-than-127 = "S\\xf8rmirb\\xe6ren"\n\nmultiline = """\n\\x20 \\x09 \\x1b \\x0d\\x0a\n\\x7f\n\\x00\n\\x68\\x65\\x6c\\x6c\\x6f\\x0a\n\\x53\\xF8\\x72\\x6D\\x69\\x72\\x62\\xE6\\x72\\x65\\x6E\n"""\n\n# Not inside literals.\nliteral = '\\x20 \\x09 \\x0d\\x0a'\nmultiline-literal = '''\n\\x20 \\x09 \\x0d\\x0a\n'''\n	{"whitespace": {"type": "string", "value": "  \\t \\u001b \\r\\n"}, "bs": {"type": "string", "value": "\\u007f"}, "nul": {"type": "string", "value": "\\u0000"}, "hello": {"type": "string", "value": "hello\\n"}, "higher-than-127": {"type": "string", "value": "S\xc3\xb8rmirb\xc3\xa6ren"}, "multiline": {"type": "string", "value": "  \\t \\u001b \\r\\n\\n\\u007f\\n\\u0000\\nhello\\n\\nS\xc3\xb8rmirb\xc3\xa6ren\\n"}, "literal": {"type": "string", "value": "\\\\x20 \\\\x09 \\\\x0d\\\\x0a"}, "multiline-literal": {"type": "string", "value": "\\\\x20 \\\\x09 \\\\x0d\\\\x0a\\n"}}
+valid/string/multibyte	# Test each multibyte length: 2, 3, and 4 bytes:\n# \xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1\n\nbasic    = "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"\nraw      = '\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1'\nml-basic = """\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"""\nml-raw   = '''\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1'''\n	{"basic": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "raw": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "ml-basic": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "ml-raw": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}}
+valid/string/multibyte-escape	# Test each multibyte length: 2, 3, and 4 bytes:\n# \xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1\n\nbasic-1    = "\\u0251 \\u20ac \\U00010AF1 \\u0251\\u20ac\\U00010AF1"\nml-basic-1 = """\\u0251 \\u20ac \\U00010AF1 \\u0251\\u20ac\\U00010AF1"""\n\n# Again, but only using \\U\nbasic-2    = "\\U00000251 \\U000020ac \\U00010AF1 \\U00000251\\U000020ac\\U00010AF1"\nml-basic-2 = """\\U00000251 \\U000020ac \\U00010AF1 \\U00000251\\U000020ac\\U00010AF1"""\n	{"basic-1": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "ml-basic-1": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "basic-2": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}, "ml-basic-2": {"type": "string", "value": "\xc9\x91 \xe2\x82\xac \xf0\x90\xab\xb1 \xc9\x91\xe2\x82\xac\xf0\x90\xab\xb1"}}
+valid/string/multiline	# NOTE: this file includes some literal tab characters.\n\nequivalent_one = "The quick brown fox jumps over the lazy dog."\nequivalent_two = """\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog."""\n\nequivalent_three = """\\\n       The quick brown \\\n       fox jumps over \\\n       the lazy dog.\\\n       """\n\nwhitespace-after-bs = """\\\n       The quick brown \\\n       fox jumps over \\   \n       the lazy dog.\\\x09\n       """\n\nno-space = """a\\\n    b"""\n\n# Has tab character.\nkeep-ws-before = """a   \x09\\\n   b"""\n\nescape-bs-1 = """a \\\\\nb"""\n\nescape-bs-2 = """a \\\\\\\nb"""\n\nescape-bs-3 = """a \\\\\\\\\n  b"""\n	{"equivalent_one": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "equivalent_two": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "equivalent_three": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "whitespace-after-bs": {"type": "string", "value": "The quick brown fox jumps over the lazy dog."}, "no-space": {"type": "string", "value": "ab"}, "keep-ws-before": {"type": "string", "value": "a   \\tb"}, "escape-bs-1": {"type": "string", "value": "a \\\\\\nb"}, "escape-bs-2": {"type": "string", "value": "a \\\\b"}, "escape-bs-3": {"type": "string", "value": "a \\\\\\\\\\n  b"}}
+valid/string/multiline-empty	empty-1 = """"""\n\n# A newline immediately following the opening delimiter will be trimmed.\nempty-2 = """\n"""\n\n# \\ at the end of line trims newlines as well; note that last \\ is followed by\n# two spaces, which are ignored.\nempty-3 = """\\\n    """\nempty-4 = """\\\n   \\\n   \\  \n   """\n\n	{"empty-1": {"type": "string", "value": ""}, "empty-2": {"type": "string", "value": ""}, "empty-3": {"type": "string", "value": ""}, "empty-4": {"type": "string", "value": ""}}
+valid/string/multiline-escaped-crlf	# The following line should be an unescaped backslash followed by a Windows\x0d\n# newline sequence ("\\r\\n")\x0d\n0="""\\\x0d\n"""\x0d\n	{"0": {"type": "string", "value": ""}}
+valid/string/multiline-quotes	# Make sure that quotes inside multiline strings are allowed, including right\n# after the opening '''/""" and before the closing '''/"""\n\nlit_one = ''''one quote''''\nlit_two = '''''two quotes'''''\nlit_one_space = ''' 'one quote' '''\nlit_two_space = ''' ''two quotes'' '''\n\none = """"one quote""""\ntwo = """""two quotes"""""\none_space = """ "one quote" """\ntwo_space = """ ""two quotes"" """\n\nmismatch1 = """aaa'''bbb"""\nmismatch2 = '''aaa"""bbb'''\n\n# Three opening """, then one escaped ", then two "" (allowed), and then three\n# closing """\nescaped = """lol\\""""""\n\nfive-quotes = """\nClosing with five quotes\n"""""\nfour-quotes = """\nClosing with four quotes\n""""\n	{"lit_one": {"type": "string", "value": "'one quote'"}, "lit_two": {"type": "string", "value": "''two quotes''"}, "lit_one_space": {"type": "string", "value": " 'one quote' "}, "lit_two_space": {"type": "string", "value": " ''two quotes'' "}, "one": {"type": "string", "value": "\\"one quote\\""}, "two": {"type": "string", "value": "\\"\\"two quotes\\"\\""}, "one_space": {"type": "string", "value": " \\"one quote\\" "}, "two_space": {"type": "string", "value": " \\"\\"two quotes\\"\\" "}, "mismatch1": {"type": "string", "value": "aaa'''bbb"}, "mismatch2": {"type": "string", "value": "aaa\\"\\"\\"bbb"}, "escaped": {"type": "string", "value": "lol\\"\\"\\""}, "five-quotes": {"type": "string", "value": "Closing with five quotes\\n\\"\\""}, "four-quotes": {"type": "string", "value": "Closing with four quotes\\n\\""}}
+valid/string/nl	nl_mid = "val\\nue"\nnl_end = """value\\n"""\n\nlit_nl_end = '''value\\n'''\nlit_nl_mid = 'val\\nue'\nlit_nl_uni = 'val\\ue'\n	{"nl_mid": {"type": "string", "value": "val\\nue"}, "nl_end": {"type": "string", "value": "value\\n"}, "lit_nl_end": {"type": "string", "value": "value\\\\n"}, "lit_nl_mid": {"type": "string", "value": "val\\\\nue"}, "lit_nl_uni": {"type": "string", "value": "val\\\\ue"}}
+valid/string/quoted-unicode	\nescaped_string = "\\u0000 \\u0008 \\u000c \\U00000041 \\u007f \\u0080 \\u00ff \\ud7ff \\ue000 \\uffff \\U00010000 \\U0010ffff"\nnot_escaped_string = '\\u0000 \\u0008 \\u000c \\U00000041 \\u007f \\u0080 \\u00ff \\ud7ff \\ue000 \\uffff \\U00010000 \\U0010ffff'\n\nbasic_string = "~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"\nliteral_string = '~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf'\n	{"escaped_string": {"type": "string", "value": "\\u0000 \\u0008 \\u000c A \\u007f \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"}, "not_escaped_string": {"type": "string", "value": "\\\\u0000 \\\\u0008 \\\\u000c \\\\U00000041 \\\\u007f \\\\u0080 \\\\u00ff \\\\ud7ff \\\\ue000 \\\\uffff \\\\U00010000 \\\\U0010ffff"}, "basic_string": {"type": "string", "value": "~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"}, "literal_string": {"type": "string", "value": "~ \xc2\x80 \xc3\xbf \xed\x9f\xbf \xee\x80\x80 \xef\xbf\xbf \xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"}}
+valid/string/raw	backspace = 'This string has a \\b backspace character.'\ntab = 'This string has a \\t tab character.'\nunescaped_tab = 'This string has an \x09 unescaped tab character.'\nnewline = 'This string has a \\n new line character.'\nformfeed = 'This string has a \\f form feed character.'\ncarriage = 'This string has a \\r carriage return character.'\nslash = 'This string has a \\/ slash character.'\nbackslash = 'This string has a \\\\ backslash character.'\n	{"backspace": {"type": "string", "value": "This string has a \\\\b backspace character."}, "tab": {"type": "string", "value": "This string has a \\\\t tab character."}, "unescaped_tab": {"type": "string", "value": "This string has an \\t unescaped tab character."}, "newline": {"type": "string", "value": "This string has a \\\\n new line character."}, "formfeed": {"type": "string", "value": "This string has a \\\\f form feed character."}, "carriage": {"type": "string", "value": "This string has a \\\\r carriage return character."}, "slash": {"type": "string", "value": "This string has a \\\\/ slash character."}, "backslash": {"type": "string", "value": "This string has a \\\\\\\\ backslash character."}}
+valid/string/raw-empty	empty = ''\n	{"empty": {"type": "string", "value": ""}}
+valid/string/raw-multiline	# Single ' should be allowed.\noneline = '''This string has a ' quote character.'''\n\n# A newline immediately following the opening delimiter will be trimmed.\nfirstnl = '''\nThis string has a ' quote character.'''\n\n# All other whitespace and newline characters remain intact.\nmultiline = '''\nThis string\nhas ' a quote character\nand more than\none newline\nin it.'''\n\n# Tab character in literal string does not need to be escaped\nmultiline_with_tab = '''First line\n\x09 Followed by a tab'''\n\nthis-str-has-apostrophes='''' there's one already\n'' two more\n'''''\n	{"oneline": {"type": "string", "value": "This string has a ' quote character."}, "firstnl": {"type": "string", "value": "This string has a ' quote character."}, "multiline": {"type": "string", "value": "This string\\nhas ' a quote character\\nand more than\\none newline\\nin it."}, "multiline_with_tab": {"type": "string", "value": "First line\\n\\t Followed by a tab"}, "this-str-has-apostrophes": {"type": "string", "value": "' there's one already\\n'' two more\\n''"}}
+valid/string/simple	answer = "You are not drinking enough whisky."\n	{"answer": {"type": "string", "value": "You are not drinking enough whisky."}}
+valid/string/start-mb	# Start first line with a multibyte character.\n#\n# https://github.com/marzer/tomlplusplus/issues/190\ns1 = "\xc2\xa7"\ns2 = '\xc2\xa7'\ns3 = """\\\n\xc2\xa7"""\ns4 = """\n\xc2\xa7"""\ns5 = """\xc2\xa7"""\ns6 = '''\n\xc2\xa7'''\ns7 = '''\xc2\xa7'''\n	{"s1": {"type": "string", "value": "\xc2\xa7"}, "s2": {"type": "string", "value": "\xc2\xa7"}, "s3": {"type": "string", "value": "\xc2\xa7"}, "s4": {"type": "string", "value": "\xc2\xa7"}, "s5": {"type": "string", "value": "\xc2\xa7"}, "s6": {"type": "string", "value": "\xc2\xa7"}, "s7": {"type": "string", "value": "\xc2\xa7"}}
+valid/string/unicode-escape	delta-1 = "\\u03B4"\ndelta-2 = "\\U000003B4"\na       = "\\u0061"\nb       = "\\u0062"\nc       = "\\U00000063"\nnull-1  = "\\u0000"\nnull-2  = "\\U00000000"\n\nml-delta-1 = """\\u03B4"""\nml-delta-2 = """\\U000003B4"""\nml-a       = """\\u0061"""\nml-b       = """\\u0062"""\nml-c       = """\\U00000063"""\nml-null-1  = """\\u0000"""\nml-null-2  = """\\U00000000"""\n	{"delta-1": {"type": "string", "value": "\xce\xb4"}, "delta-2": {"type": "string", "value": "\xce\xb4"}, "a": {"type": "string", "value": "a"}, "b": {"type": "string", "value": "b"}, "c": {"type": "string", "value": "c"}, "null-1": {"type": "string", "value": "\\u0000"}, "null-2": {"type": "string", "value": "\\u0000"}, "ml-delta-1": {"type": "string", "value": "\xce\xb4"}, "ml-delta-2": {"type": "string", "value": "\xce\xb4"}, "ml-a": {"type": "string", "value": "a"}, "ml-b": {"type": "string", "value": "b"}, "ml-c": {"type": "string", "value": "c"}, "ml-null-1": {"type": "string", "value": "\\u0000"}, "ml-null-2": {"type": "string", "value": "\\u0000"}}
+valid/string/with-pound	pound = "We see no # comments here."\npoundcomment = "But there are # some comments here." # Did I # mess you up?\n	{"pound": {"type": "string", "value": "We see no # comments here."}, "poundcomment": {"type": "string", "value": "But there are # some comments here."}}
+valid/table/array-empty	[[a]]\n	{"a": [{}]}
+valid/table/array-empty-name	# Silly thing to do, but valid.\n\n[['']]\na = 1\n[['']]\na = 2\n	{"": [{"a": {"type": "integer", "value": "1"}}, {"a": {"type": "integer", "value": "2"}}]}
+valid/table/array-implicit	[[albums.songs]]\nname = "Glory Days"\n	{"albums": {"songs": [{"name": {"type": "string", "value": "Glory Days"}}]}}
+valid/table/array-implicit-and-explicit-after	[[a.b]]\nx = 1\n\n[a]\ny = 2\n	{"a": {"b": [{"x": {"type": "integer", "value": "1"}}], "y": {"type": "integer", "value": "2"}}}
+valid/table/array-many	[[people]]\nfirst_name = "Bruce"\nlast_name = "Springsteen"\n\n[[people]]\nfirst_name = "Eric"\nlast_name = "Clapton"\n\n[[people]]\nfirst_name = "Bob"\nlast_name = "Seger"\n	{"people": [{"first_name": {"type": "string", "value": "Bruce"}, "last_name": {"type": "string", "value": "Springsteen"}}, {"first_name": {"type": "string", "value": "Eric"}, "last_name": {"type": "string", "value": "Clapton"}}, {"first_name": {"type": "string", "value": "Bob"}, "last_name": {"type": "string", "value": "Seger"}}]}
+valid/table/array-nest	[[albums]]\nname = "Born to Run"\n\n  [[albums.songs]]\n  name = "Jungleland"\n\n  [[albums.songs]]\n  name = "Meeting Across the River"\n\n[[albums]]\nname = "Born in the USA"\n  \n  [[albums.songs]]\n  name = "Glory Days"\n\n  [[albums.songs]]\n  name = "Dancing in the Dark"\n	{"albums": [{"name": {"type": "string", "value": "Born to Run"}, "songs": [{"name": {"type": "string", "value": "Jungleland"}}, {"name": {"type": "string", "value": "Meeting Across the River"}}]}, {"name": {"type": "string", "value": "Born in the USA"}, "songs": [{"name": {"type": "string", "value": "Glory Days"}}, {"name": {"type": "string", "value": "Dancing in the Dark"}}]}]}
+valid/table/array-one	[[people]]\nfirst_name = "Bruce"\nlast_name = "Springsteen"\n	{"people": [{"first_name": {"type": "string", "value": "Bruce"}, "last_name": {"type": "string", "value": "Springsteen"}}]}
+valid/table/array-table-array	[[a]]\n    [[a.b]]\n        [a.b.c]\n            d = "val0"\n    [[a.b]]\n        [a.b.c]\n            d = "val1"\n	{"a": [{"b": [{"c": {"d": {"type": "string", "value": "val0"}}}, {"c": {"d": {"type": "string", "value": "val1"}}}]}]}
+valid/table/array-within-dotted	[fruit]\napple.color = "red"\n\n[[fruit.apple.seeds]]\nsize = 2\n	{"fruit": {"apple": {"color": {"type": "string", "value": "red"}, "seeds": [{"size": {"type": "integer", "value": "2"}}]}}}
+valid/table/empty	[a]\n	{"a": {}}
+valid/table/empty-name	['']\nx = 1\n\n["".a]\nx = 2\n\n[a.'']\nx = 3\n	{"": {"x": {"type": "integer", "value": "1"}, "a": {"x": {"type": "integer", "value": "2"}}}, "a": {"": {"x": {"type": "integer", "value": "3"}}}}
+valid/table/keyword	[true]\n\n[false]\n\n[inf]\n\n[nan]\n\n\n	{"true": {}, "false": {}, "inf": {}, "nan": {}}
+valid/table/keyword-with-values	[true]\nk = 1\n\n[false]\nk = 2\n\n[inf]\nk = 3\n\n[nan]\nk = 4\n	{"true": {"k": {"type": "integer", "value": "1"}}, "false": {"k": {"type": "integer", "value": "2"}}, "inf": {"k": {"type": "integer", "value": "3"}}, "nan": {"k": {"type": "integer", "value": "4"}}}
+valid/table/names	[a.b.c]\n[a."b.c"]\n[a.'d.e']\n[a.' x ']\n[ d.e.f ]\n[ g . h . i ]\n[ j . "\xca\x9e" . 'l' ]\n\n[x.1.2]\n	{"a": {"b": {"c": {}}, "b.c": {}, "d.e": {}, " x ": {}}, "d": {"e": {"f": {}}}, "g": {"h": {"i": {}}}, "j": {"\xca\x9e": {"l": {}}}, "x": {"1": {"2": {}}}}
+valid/table/names-with-values	[a.b.c]\nkey = 1\n\n[a."b.c"]\nkey = 2\n\n[a.'d.e']\nkey = 3\n\n[a.' x ']\nkey = 4\n\n[ d.e.f ]\nkey = 5\n\n[ g . h . i ]\nkey = 6\n\n[ j . "\xca\x9e" . 'l' ]\nkey = 7\n\n[x.1.2]\nkey = 8\n	{"a": {"b": {"c": {"key": {"type": "integer", "value": "1"}}}, "b.c": {"key": {"type": "integer", "value": "2"}}, "d.e": {"key": {"type": "integer", "value": "3"}}, " x ": {"key": {"type": "integer", "value": "4"}}}, "d": {"e": {"f": {"key": {"type": "integer", "value": "5"}}}}, "g": {"h": {"i": {"key": {"type": "integer", "value": "6"}}}}, "j": {"\xca\x9e": {"l": {"key": {"type": "integer", "value": "7"}}}}, "x": {"1": {"2": {"key": {"type": "integer", "value": "8"}}}}}
+valid/table/no-eol	[table]\n	{"table": {}}
+valid/table/sub	[a]\nkey = 1\n\n# a.extend is a key inside the "a" table.\n[a.extend]\nkey = 2\n\n[a.extend.more]\nkey = 3\n	{"a": {"key": {"type": "integer", "value": "1"}, "extend": {"key": {"type": "integer", "value": "2"}, "more": {"key": {"type": "integer", "value": "3"}}}}}
+valid/table/sub-empty	[a]\n[a.b]\n	{"a": {"b": {}}}
+valid/table/whitespace	["valid key"]\n	{"valid key": {}}
+valid/table/with-literal-string	['a']\n[a.'"b"']\n[a.'"b"'.c]\nanswer = 42 \n	{"a": {"\\"b\\"": {"c": {"answer": {"type": "integer", "value": "42"}}}}}
+valid/table/with-pound	["key#group"]\nanswer = 42\n	{"key#group": {"answer": {"type": "integer", "value": "42"}}}
+valid/table/with-single-quotes	['a']\n[a.'b']\n[a.'b'.c]\nanswer = 42 \n	{"a": {"b": {"c": {"answer": {"type": "integer", "value": "42"}}}}}
+valid/table/without-super	# [x] you\n# [x.y] don't\n# [x.y.z] need these\n[x.y.z.w] # for this to work\n[x] # defining a super-table afterwards is ok\n	{"x": {"y": {"z": {"w": {}}}}}
+valid/table/without-super-with-values	# [x] you\n# [x.y] don't\n# [x.y.z] need these\n[x.y.z.w] # for this to work\na = 1\nb = 2\n[x] # defining a super-table afterwards is ok\nc = 3\nd = 4\n	{"x": {"y": {"z": {"w": {"a": {"type": "integer", "value": "1"}, "b": {"type": "integer", "value": "2"}}}}, "c": {"type": "integer", "value": "3"}, "d": {"type": "integer", "value": "4"}}}

@@ -694,3 +694,86 @@ fn only_changed_modules_are_compiled_again() {
     assert_eq!(build(&[], "22\n"), 7);
     assert_eq!(build(&["--opt=0"], "22\n"), 12);
 }
+
+#[test]
+fn toml_is_read_as_its_tests_say() {
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("toml");
+    let output = compiler()
+        .args(["build", "-o"])
+        .args([&program, &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/toml")])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let run = |command: &str, content: &[u8]| {
+        let file = directory.path().join("file.toml");
+        std::fs::write(&file, content).unwrap();
+        let output = Command::new(&program).arg(command).arg(&file).output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), output.stdout, error.replace(&format!("error: {}: ", file.display()), ""))
+    };
+    let unescape = |text: &str| {
+        let (mut bytes, mut parts) = (Vec::new(), text.split('\\'));
+        bytes.extend(parts.next().unwrap().bytes());
+        while let Some(part) = parts.next() {
+            match part.as_bytes().first() {
+                Some(b'n') => {
+                    bytes.push(b'\n');
+                    bytes.extend(part[1..].bytes());
+                }
+                Some(b'x') => {
+                    bytes.push(u8::from_str_radix(&part[1..3], 16).unwrap());
+                    bytes.extend(part[3..].bytes());
+                }
+                // Two of them
+                _ => {
+                    bytes.push(b'\\');
+                    bytes.extend(parts.next().unwrap().bytes());
+                }
+            }
+        }
+        bytes
+    };
+    let (mut count, mut problems) = (0, Vec::new());
+    for line in include_str!("toml_cases.txt").lines().filter(|line| !line.starts_with('#')) {
+        let parts: Vec<_> = line.split('\t').collect();
+        let (name, content, expected) = (parts[0], unescape(parts[1]), unescape(parts[2]));
+        count += 1;
+        let (code, json, error) = run("json", &content);
+        if name.starts_with("invalid") {
+            if code != Some(1) || !error.contains("line ") {
+                problems.push(format!("{} should be refused: {:?} {}", name, code, error));
+            }
+            continue;
+        }
+        let expected = [&expected[..], b"\n"].concat();
+        if code != Some(0) || json != expected {
+            problems.push(format!("{} should be different: {}{}", name, String::from_utf8_lossy(&json), error));
+        }
+        // Writing it changes nothing.
+        let (_, written, _) = run("format", &content);
+        // The order of keys can change, since simple values have to be before what has a header.
+        let sorted = |mut text: Vec<u8>| {
+            text.sort();
+            text
+        };
+        if sorted(run("json", &written).1) != sorted(expected) || run("format", &written).1 != written {
+            problems.push(format!("{} is written as {}", name, String::from_utf8_lossy(&written)));
+        }
+    }
+    assert!(count > 600 && problems.is_empty(), "{} of {} are wrong:\n{}", problems.len(), count, problems.join("\n"));
+
+    let deep = format!("a = {}", "[".repeat(100_000));
+    assert!(run("check", deep.as_bytes()).2.contains("more than 200 tables and lists"));
+    let deep = format!("[{}a]", "a.".repeat(100_000));
+    assert!(run("check", deep.as_bytes()).2.contains("more than 200 tables and lists"));
+
+    let servers = |text: &str| run("servers", text.as_bytes());
+    let good = "[[server]]\nhost = 'a.org'\n[[server]]\nhost = 'b.org'\nname = 'B'\nport = 8080\ntimeout = 1\ntags = ['x', 'y']";
+    assert_eq!(String::from_utf8(servers(good).1).unwrap(), "a.org: a.org:80 []\nB: b.org:8080 [x, y]\n");
+    let fails = |text: &str, message: &str| assert_eq!(servers(text).2, format!("error: {}\n", message));
+    fails("[[server]]\nname = 'a'", "server[0].host is missing");
+    fails("[[server]]\nhost = 'a'\ntags = ['x', 1]", "server[0].tags[1] should be a text, but is an integer");
+    fails("[[server]]\nhost = 'a'\nport = 70000", "server[0].port should be from 1 to 65535");
+    fails("server = 1", "server should be a list, but is an integer");
+}

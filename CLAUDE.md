@@ -274,7 +274,7 @@ def main() -> () =
 `src/checker/prelude.alg` is short and readable, and lists everything. The main parts:
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
-- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, `zip`, `flatten`, ...
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
@@ -446,6 +446,8 @@ The `examples/` directory contains various language examples:
   results that do not depend on timing
 - `gui/` - An interface in the style of SwiftUI, with 5 modules: `State`, `Binding`, views that are described once, and a tree
   that stays and only updates what depends on a changed state
+- `toml/` - Reads and writes TOML 1.1, with 6 modules: a parser with exact errors, and `Part`, which reads settings with types.
+  `tests/toml_cases.txt` has the official tests
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
@@ -499,6 +501,8 @@ Rules that are easy to miss:
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
+- A `ref` of something that is always copied is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
+  is not known yet, `Infer::shallow` does that later
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression

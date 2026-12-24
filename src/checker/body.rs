@@ -2674,7 +2674,7 @@ impl<'a> BodyChecker<'a> {
                 for (id, types) in std::mem::replace(&mut checker.unions, outside) {
                     checker.narrow(&mut pattern, id, &types, &covered);
                 }
-                is_valid = checker.errors.len() == known;
+                is_valid = checker.errors.len() == known && !value.ty.has_error();
                 let body = branches
                     .check(checker, |checker, want| checker.control(&branch.body, span, want));
                 (pattern, body)
@@ -2689,7 +2689,7 @@ impl<'a> BodyChecker<'a> {
             arms.push(arm);
         }
         let missing = patterns::missing(self.env, &covered);
-        if !missing.is_empty() && self.errors.len() == before {
+        if !missing.is_empty() && !value.ty.has_error() && self.errors.len() == before {
             let shown: Vec<_> = missing.iter().take(3).map(|value| format!("`{}`", value)).collect();
             let more = if missing.len() > 3 { " and more" } else { "" };
             let message = match missing[0].as_str() {

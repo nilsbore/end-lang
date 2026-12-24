@@ -1018,6 +1018,36 @@ def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
 }
 
 #[test]
+fn borrowed_values_that_are_copied_have_the_type_itself() {
+    let common = "def first(v: Vec[T]) -> Option[ref T] for T: type = v.first()\ndef same(a: ref T, b: Option[ref T]) -> () for T: type = ()\n";
+    let with = |code: &str| format!("{}def f(v: Vec[String], n: Vec[i32], t: Vec[Vec[i32]]) -> () =\n    {}\n    print(1)", common, code);
+    for code in [
+        "let a: bool = v.first().isNone()",
+        "let a: Option[String] = first(v)",
+        "let a: Vec[Option[i32]] = [n.first(), n.last(), first(n), Some(1)]",
+        "let a: Vec[Option[i32]] = [first([1]), Some(1)]",
+        "let a: Option[i32] = v.first().map(fn(x) => x.len())",
+        "let a: bool = t.first().isNone()",
+        "let a: Vec[Option[ref Vec[i32]]] = [t.first(), t.last()]",
+        "same(1, Some(2))",
+        "same(v[0], first(v))",
+        "same(t[0], first(t))",
+        "let a: Option[Vec[i32]] = t.first().map(fn(x) => x.share)",
+    ] {
+        accepts(&with(code));
+    }
+    rejects(&with("let a: Option[Vec[i32]] = t.first()"), "expected `Option[Vec[i32]]`, found `Option[ref Vec[i32]]`");
+    rejects(&with("let a: Option[i32] = v.first()"), "expected `Option[i32]`, found `Option[String]`");
+    rejects(&with("same(1, first(v))"), "expected");
+}
+
+#[test]
+fn arms_after_an_error_are_not_blamed() {
+    let messages = run(&[("", "def f(v: Vec[i32]) -> i32 = match (v.gett(0), 1):\n    | (Some(1), _) => 1\n    | (Some(2), 2) => 2\n    | _ => 3")], 1).unwrap_err();
+    assert_eq!(messages.len(), 1, "{:?}", messages);
+}
+
+#[test]
 fn cleanups_need_an_owner() {
     let with = |code: &str| format!("def f() -> () =\n    {}\n    print(1)", code);
     accepts(&with("let timer = every(1.0, fn() => print(2))"));

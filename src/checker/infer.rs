@@ -121,6 +121,14 @@ impl<'a> Infer<'a> {
         if let Ty::Union(_) = ty {
             return self.resolve(ty);
         }
+        // A `ref T` is only a `String` once `T` is known to be one, and numbers of all types are copied.
+        if let Ty::Held(hold @ (Hold::Ref | Hold::Shared), inner) = ty {
+            if matches!(**inner, Ty::Meta(_)) {
+                let inner = self.shallow(inner);
+                let is_number = matches!(self.open_kind(&inner), Some(Kind::Int | Kind::Float));
+                return if is_number { inner } else { Ty::held(*hold, inner) };
+            }
+        }
         ty.clone()
     }
 
@@ -218,6 +226,9 @@ impl<'a> Infer<'a> {
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
             (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
+            // Only a type that can be copied is the same as one that is borrowed.
+            (Ty::Held(Hold::Ref | Hold::Shared, inner), Ty::Prim(_)) if self.is_unknown(inner) => self.unify(inner, &b),
+            (Ty::Prim(_), Ty::Held(Hold::Ref | Hold::Shared, inner)) if self.is_unknown(inner) => self.unify(&a, inner),
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
             }

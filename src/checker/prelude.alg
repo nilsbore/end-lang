@@ -343,6 +343,11 @@ export def Vec[T].pop(self: mut Vec[T]) -> Option[T] for T: type =
     if self.isEmpty(): None
     else: Some(self.mut.takeLast())
 
+# The element at this position, or `None` if there is none. `vec[index]` stops the program then.
+export def Vec[T].get(self: Vec[T], index: i32) -> Option[ref T] for T: type =
+    if index < 0 || index >= self.len(): None
+    else: Some(self[index].ref)
+
 export def Vec[T].first(self: Vec[T]) -> Option[ref T] for T: type =
     if self.isEmpty(): None
     else: Some(self[0].ref)
