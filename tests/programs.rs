@@ -339,7 +339,7 @@ fn files_are_closed_and_report_problems() {
     // Nobody asks for this problem, so it is printed.
     let (code, printed, errors) = run("o", &path("bad.txt"), &path("out.txt"));
     assert_eq!((code, printed.as_str()), (0, "1 lines\n"));
-    assert!(errors.contains("bad.txt: the file is not valid UTF-8"), "{}", errors);
+    assert!(errors.contains("bad.txt: line 2 is not valid UTF-8"), "{}", errors);
     if Path::new("/dev/full").exists() {
         let (code, _, errors) = run("error", &path("in.txt"), Path::new("/dev/full"));
         assert!(code == 1 && errors.contains("No space left"), "{}", errors);
@@ -474,7 +474,7 @@ def main() -> Result[(), FileError] =
         command.arg("/proc/version");
     }
     let output = command.output().unwrap();
-    let invalid = "NotText bad: the file is not valid UTF-8";
+    let invalid = "NotText bad: line 2 is not valid UTF-8";
     let missing = "No such file or directory";
     let expected = format!(
         "NotFound none: {missing}\n{invalid}\nIoError .: Is a directory\nNotFound none/x: {missing}\nok\n{invalid}\n\

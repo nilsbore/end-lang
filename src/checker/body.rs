@@ -779,7 +779,7 @@ impl<'a> BodyChecker<'a> {
         let Some(ty) = self.infer.element(&object.ty) else {
             let mut message = format!("`{}` has no elements to index", self.show(&object.ty));
             if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
-                message += ". For its characters, use `.chars()`";
+                message += ". Use `.chars()` for its characters, or `.slice(start, end)` with positions in bytes";
             }
             return self.failed(message, &object.span);
         };

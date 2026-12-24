@@ -18,7 +18,7 @@ use crate::lower::lower;
 use crate::parallel;
 use std::collections::HashMap;
 
-pub const RUNTIME: &str = include_str!("runtime.c");
+pub const RUNTIME: &str = concat!(include_str!("unicode.c"), include_str!("runtime.c"));
 
 /// Finds line numbers, for messages of the compiled program.
 pub struct File {

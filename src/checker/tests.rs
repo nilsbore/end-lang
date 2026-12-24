@@ -627,7 +627,7 @@ def j(v: Vec[String]) -> Names = Names(v.share)
     );
     rejects("def f(v: Vec[i32]) -> i32 = v[true]", "an index must be an integer, not `bool`");
     rejects("def f(v: Vec[i32]) -> i32 = v[1.5]", "an index must be an integer");
-    rejects("def f(v: String) -> char = v[0]", "`String` has no elements to index. For its characters, use `.chars()`");
+    rejects("def f(v: String) -> char = v[0]", "`String` has no elements to index. Use `.chars()` for its characters");
     rejects("def f(v: Vec[i32], i: i32) -> i32 = v[i, i]", "there can only be one index");
     rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "`i32` is a type, not a value");
     rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");

@@ -557,6 +557,12 @@ impl Lexer {
             Some('r') => Some('\r'),
             Some('0') => Some('\0'),
             Some(c @ ('\\' | '"' | '\'')) => Some(c),
+            // Up to 7f, since a text has characters and not bytes.
+            Some('x') => {
+                let digits: String = self.chars[self.pos..].iter().take(2).filter(|c| c.is_ascii_hexdigit()).collect();
+                self.pos += digits.len();
+                u8::from_str_radix(&digits, 16).ok().filter(|code| digits.len() == 2 && *code < 128).map(char::from)
+            }
             Some('u') if self.peek() == Some('{') => {
                 self.pos += 1;
                 let digits = self.take_while(|c| c.is_ascii_hexdigit());
@@ -570,7 +576,12 @@ impl Lexer {
             _ => None,
         };
         if value.is_none() {
-            self.error("unknown escape sequence", start..self.pos);
+            let message = match escape {
+                Some('u') => "expected the number of a character, as in `\\u{e9}`",
+                Some('x') => "expected two digits up to 7f, as in `\\x41`. For others, use `\\u{...}`",
+                _ => "unknown escape sequence",
+            };
+            self.error(message, start..self.pos);
         }
         value
     }
@@ -609,7 +620,16 @@ impl Lexer {
                 return;
             }
         }
-        self.error("a character literal must contain one character", start..self.pos);
+        // What looks like one character can be several, such as a letter with an accent of its own.
+        let end = self.chars[self.pos..].iter().take(10).position(|c| matches!(c, '\'' | '\n'));
+        match end.filter(|end| *end > 0 && self.chars[self.pos + end] == '\'') {
+            Some(end) => {
+                self.pos += end + 1;
+                let message = "this has several characters of Unicode, but a `char` is one. Use a text: \"...\"";
+                self.error(message, start..self.pos);
+            }
+            None => self.error("a character literal must contain one character", start..self.pos),
+        }
     }
 
     fn symbol(&mut self, c: char) {
@@ -717,7 +737,13 @@ mod tests {
         assert_eq!(tokens(r##""# not a comment""##)[0], Str("# not a comment".into()));
         assert_eq!(error("\"abc\ndef").0, "unterminated string");
         assert_eq!(error(r#""a\qb""#), ("unknown escape sequence".into(), 2..4));
-        assert!(error("'ab'").0.contains("one character"));
+        assert!(error("'ab'").0.contains("several characters"));
+        // An `e` with an accent of its own.
+        assert!(error("'e\u{301}'").0.contains("several characters"));
+        assert!(error("''").0.contains("one character"));
+        assert_eq!(tokens(r#""\x41\u{e9}""#)[..1], [Str("Aé".to_string())]);
+        assert!(error(r#""\x80""#).0.contains("up to 7f"));
+        assert!(error(r#""\u{d800}""#).0.contains("the number of a character"));
     }
 
     #[test]

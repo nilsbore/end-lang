@@ -5,7 +5,7 @@
 def main() -> i32 =
     let text = "héllo, wörld"
     print(text.len())
-    let letters: given Vec[char] = text.chars()
+    let letters: given Vec[char] = text.chars().toVec()
     letters[0] = 'H'
     letters.mut.reverse()
     print(fromChars(letters))

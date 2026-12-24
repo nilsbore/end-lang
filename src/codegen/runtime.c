@@ -167,19 +167,11 @@ const String *end_bool_to_string(int32_t value) {
     return value ? from_bytes("true", 4) : from_bytes("false", 5);
 }
 
+static char *encode(char *to, uint32_t c);
+
 const String *end_char_to_string(uint32_t c) {
     char bytes[4];
-    if (c < 0x80) {
-        bytes[0] = c;
-        return from_bytes(bytes, 1);
-    }
-    size_t length = c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-    for (size_t i = length - 1; i > 0; i--) {
-        bytes[i] = 0x80 | (c & 0x3f);
-        c >>= 6;
-    }
-    bytes[0] = (length == 2 ? 0xc0 : length == 3 ? 0xe0 : 0xf0) | c;
-    return from_bytes(bytes, length);
+    return from_bytes(bytes, encode(bytes, c) - bytes);
 }
 
 // The fewest digits that read back as the same number. Always looks like a float.
@@ -326,37 +318,129 @@ static void push_string(Vec **vec, const String *string) {
     *(const String **)end_vec_push(vec, sizeof string, NULL, NULL) = string;
 }
 
-const Vec *end_chars(const String *string) {
-    int64_t length = 0;
-    for (int64_t i = 0; i < string->length; i++) length += (string->bytes[i] & 0xc0) != 0x80;
-    if (length == 0) return &no_elements;
-    Vec *vec = end_vec_new(length, sizeof(uint32_t));
-    uint32_t *next = (uint32_t *)vec->elements;
-    const unsigned char *bytes = (const unsigned char *)string->bytes, *end = bytes + string->length;
-    while (bytes < end) {
-        uint32_t c = *bytes++;
-        int more = c < 0x80 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
-        if (more) c &= 0x3f >> more;
-        while (more--) c = c << 6 | (*bytes++ & 0x3f);
-        *next++ = c;
+// The bytes of a `String` are always valid UTF-8. Everything that makes one from bytes of unknown origin checks that
+// with `valid_utf8`.
+
+static int utf8_length(uint32_t c) { return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; }
+
+static char *encode(char *to, uint32_t c) {
+    if (c < 0x80) {
+        *to++ = c;
+        return to;
     }
+    int more = utf8_length(c) - 1;
+    *to++ = (0xff00 >> (more + 1) & 0xff) | c >> 6 * more;
+    while (more--) *to++ = 0x80 | (c >> 6 * more & 0x3f);
+    return to;
+}
+
+// The character that starts here, which is moved behind it.
+static uint32_t decode(const char **from) {
+    const unsigned char *bytes = (const unsigned char *)*from;
+    uint32_t c = *bytes++;
+    if (c >= 0x80) {
+        int more = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        c &= 0x3f >> more;
+        while (more--) c = c << 6 | (*bytes++ & 0x3f);
+    }
+    *from = (const char *)bytes;
+    return c;
+}
+
+static bool is_boundary(char byte) { return (byte & 0xc0) != 0x80; }
+
+// How many bytes at the start are valid. If those are not all, `*wrong` bytes after them belong to the same mistake,
+// or all that are left if a character is not complete at the end.
+static size_t valid_utf8(const char *text, size_t length, size_t *wrong) {
+    const unsigned char *s = (const unsigned char *)text;
+    size_t i = 0;
+    while (i < length) {
+        unsigned char c = s[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        int more = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
+        // The second byte has limits, for the shortest form, no surrogates, and nothing above U+10FFFF.
+        unsigned char low = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80, high = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
+        int k = 1;
+        for (; k <= more && i + k < length; k++) {
+            if (s[i + k] < low || s[i + k] > high) break;
+            low = 0x80;
+            high = 0xbf;
+        }
+        if (!more || k <= more) {
+            *wrong = k;
+            return i;
+        }
+        i += more + 1;
+    }
+    *wrong = 0;
+    return length;
+}
+
+static bool is_utf8(const char *text, size_t length) {
+    size_t wrong;
+    return valid_utf8(text, length, &wrong) == length;
+}
+
+int32_t end_textLength(const String *text) {
+    if (text->length > INT32_MAX) end_panic("a text with more than 2 GB has no length");
+    return text->length;
+}
+
+bool end_isCharBoundary(const String *text, int32_t at) {
+    return at == text->length || (at >= 0 && at < text->length && is_boundary(text->bytes[at]));
+}
+
+// Only for positions that were checked.
+const String *end_sliceText(const String *text, int32_t start, int32_t end) {
+    return from_bytes(text->bytes + start, end - start);
+}
+
+uint32_t end_charAt(const String *text, int32_t at) {
+    const char *from = text->bytes + at;
+    return decode(&from);
+}
+
+const Vec *end_bytes(const String *text) {
+    if (!text->length) return &no_elements;
+    Vec *vec = end_vec_new(end_textLength(text), 1);
+    memcpy(vec->elements, text->bytes, text->length);
     return vec;
 }
 
-const String *end_fromChars(const Vec *chars) {
-    const uint32_t *next = (const uint32_t *)chars->elements;
-    size_t length = 0;
-    for (int64_t i = 0; i < chars->length; i++) {
-        length += next[i] < 0x80 ? 1 : next[i] < 0x800 ? 2 : next[i] < 0x10000 ? 3 : 4;
+int32_t end_validBytes(const Vec *bytes) {
+    size_t wrong;
+    return valid_utf8(bytes->elements, bytes->length, &wrong);
+}
+
+// Only for bytes that were checked.
+const String *end_textOf(const Vec *bytes) { return from_bytes(bytes->elements, bytes->length); }
+
+const String *end_fromUtf8Lossy(const Vec *bytes) {
+    size_t length = bytes->length, used = 0, wrong;
+    // One wrong byte becomes three.
+    String *text = allocate(length * 3);
+    for (const char *from = bytes->elements; length;) {
+        size_t valid = valid_utf8(from, length, &wrong);
+        memcpy(text->bytes + used, from, valid);
+        used += valid;
+        if (wrong) used = encode(text->bytes + used, 0xfffd) - text->bytes;
+        from += valid + wrong;
+        length -= valid + wrong;
     }
+    text->length = used;
+    return text;
+}
+
+const String *end_fromChars(const Vec *chars) {
+    const uint32_t *codes = (const uint32_t *)chars->elements;
+    size_t length = 0;
+    for (int64_t i = 0; i < chars->length; i++) length += utf8_length(codes[i]);
     String *string = allocate(length);
     char *to = string->bytes;
-    for (int64_t i = 0; i < chars->length; i++) {
-        String *c = (String *)end_char_to_string(next[i]);
-        memcpy(to, c->bytes, c->length);
-        to += c->length;
-        free(c);
-    }
+    for (int64_t i = 0; i < chars->length; i++) to = encode(to, codes[i]);
     return string;
 }
 
@@ -380,10 +464,26 @@ uint64_t end_hash_string(const String *text) {
 }
 
 static const char *find(const char *text, size_t length, const String *part) {
-    for (size_t i = 0; i + part->length <= length; i++) {
-        if (!memcmp(text + i, part->bytes, part->length)) return text + i;
+    if (!part->length) return text;
+    const char *end = text + length;
+    while (end - text >= part->length && (text = memchr(text, part->bytes[0], end - text - part->length + 1))) {
+        if (!memcmp(text, part->bytes, part->length)) return text;
+        text++;
     }
     return NULL;
+}
+
+// -1 if it is not there. A valid part never starts in the middle of a character.
+int32_t end_findText(const String *text, const String *part) {
+    const char *found = find(text->bytes, text->length, part);
+    return found ? found - text->bytes : -1;
+}
+
+int32_t end_findLastText(const String *text, const String *part) {
+    for (int64_t at = text->length - part->length; at >= 0; at--) {
+        if (!memcmp(text->bytes + at, part->bytes, part->length)) return at;
+    }
+    return -1;
 }
 
 bool end_containsText(const String *text, const String *part) {
@@ -406,121 +506,14 @@ const Vec *end_splitAt(const String *text, const String *separator) {
     return parts;
 }
 
-// Upper and lower case
-//
-// Every `step`th character from `first` to `last` is `change` away from the other one. Made from the data of
-// Unicode, without characters that become several, such as `ß`.
+bool end_endsWith(const String *text, const String *part) {
+    int64_t at = text->length - part->length;
+    return at >= 0 && !memcmp(text->bytes + at, part->bytes, part->length);
+}
 
-typedef struct {
-    uint32_t first, last, step;
-    int32_t change;
-} CaseRange;
+// Properties of characters, from the tables in `unicode.c`
 
-static const CaseRange to_upper[] = {
-    {0xb5, 0xb5, 1, 743}, {0xe0, 0xf6, 1, -32}, {0xf8, 0xfe, 1, -32}, {0xff, 0xff, 1, 121},
-    {0x101, 0x12f, 2, -1}, {0x131, 0x131, 1, -232}, {0x133, 0x137, 2, -1}, {0x13a, 0x148, 2, -1},
-    {0x14b, 0x177, 2, -1}, {0x17a, 0x17e, 2, -1}, {0x17f, 0x17f, 1, -300}, {0x180, 0x180, 1, 195},
-    {0x183, 0x185, 2, -1}, {0x188, 0x188, 1, -1}, {0x18c, 0x18c, 1, -1}, {0x192, 0x192, 1, -1},
-    {0x195, 0x195, 1, 97}, {0x199, 0x199, 1, -1}, {0x19a, 0x19a, 1, 163}, {0x19e, 0x19e, 1, 130},
-    {0x1a1, 0x1a5, 2, -1}, {0x1a8, 0x1a8, 1, -1}, {0x1ad, 0x1ad, 1, -1}, {0x1b0, 0x1b0, 1, -1},
-    {0x1b4, 0x1b6, 2, -1}, {0x1b9, 0x1b9, 1, -1}, {0x1bd, 0x1bd, 1, -1}, {0x1bf, 0x1bf, 1, 56},
-    {0x1c5, 0x1c5, 1, -1}, {0x1c6, 0x1c6, 1, -2}, {0x1c8, 0x1c8, 1, -1}, {0x1c9, 0x1c9, 1, -2},
-    {0x1cb, 0x1cb, 1, -1}, {0x1cc, 0x1cc, 1, -2}, {0x1ce, 0x1dc, 2, -1}, {0x1dd, 0x1dd, 1, -79},
-    {0x1df, 0x1ef, 2, -1}, {0x1f2, 0x1f2, 1, -1}, {0x1f3, 0x1f3, 1, -2}, {0x1f5, 0x1f5, 1, -1},
-    {0x1f9, 0x21f, 2, -1}, {0x223, 0x233, 2, -1}, {0x23c, 0x23c, 1, -1}, {0x23f, 0x240, 1, 10815},
-    {0x242, 0x242, 1, -1}, {0x247, 0x24f, 2, -1}, {0x250, 0x250, 1, 10783}, {0x251, 0x251, 1, 10780},
-    {0x252, 0x252, 1, 10782}, {0x253, 0x253, 1, -210}, {0x254, 0x254, 1, -206}, {0x256, 0x257, 1, -205},
-    {0x259, 0x259, 1, -202}, {0x25b, 0x25b, 1, -203}, {0x25c, 0x25c, 1, 42319}, {0x260, 0x260, 1, -205},
-    {0x261, 0x261, 1, 42315}, {0x263, 0x263, 1, -207}, {0x265, 0x265, 1, 42280}, {0x266, 0x266, 1, 42308},
-    {0x268, 0x268, 1, -209}, {0x269, 0x269, 1, -211}, {0x26a, 0x26a, 1, 42308}, {0x26b, 0x26b, 1, 10743},
-    {0x26c, 0x26c, 1, 42305}, {0x26f, 0x26f, 1, -211}, {0x271, 0x271, 1, 10749}, {0x272, 0x272, 1, -213},
-    {0x275, 0x275, 1, -214}, {0x27d, 0x27d, 1, 10727}, {0x280, 0x280, 1, -218}, {0x282, 0x282, 1, 42307},
-    {0x283, 0x283, 1, -218}, {0x287, 0x287, 1, 42282}, {0x288, 0x288, 1, -218}, {0x289, 0x289, 1, -69},
-    {0x28a, 0x28b, 1, -217}, {0x28c, 0x28c, 1, -71}, {0x292, 0x292, 1, -219}, {0x29d, 0x29d, 1, 42261},
-    {0x29e, 0x29e, 1, 42258}, {0x345, 0x345, 1, 84}, {0x371, 0x373, 2, -1}, {0x377, 0x377, 1, -1},
-    {0x37b, 0x37d, 1, 130}, {0x3ac, 0x3ac, 1, -38}, {0x3ad, 0x3af, 1, -37}, {0x3b1, 0x3c1, 1, -32},
-    {0x3c2, 0x3c2, 1, -31}, {0x3c3, 0x3cb, 1, -32}, {0x3cc, 0x3cc, 1, -64}, {0x3cd, 0x3ce, 1, -63},
-    {0x3d0, 0x3d0, 1, -62}, {0x3d1, 0x3d1, 1, -57}, {0x3d5, 0x3d5, 1, -47}, {0x3d6, 0x3d6, 1, -54},
-    {0x3d7, 0x3d7, 1, -8}, {0x3d9, 0x3ef, 2, -1}, {0x3f0, 0x3f0, 1, -86}, {0x3f1, 0x3f1, 1, -80},
-    {0x3f2, 0x3f2, 1, 7}, {0x3f3, 0x3f3, 1, -116}, {0x3f5, 0x3f5, 1, -96}, {0x3f8, 0x3f8, 1, -1},
-    {0x3fb, 0x3fb, 1, -1}, {0x430, 0x44f, 1, -32}, {0x450, 0x45f, 1, -80}, {0x461, 0x481, 2, -1},
-    {0x48b, 0x4bf, 2, -1}, {0x4c2, 0x4ce, 2, -1}, {0x4cf, 0x4cf, 1, -15}, {0x4d1, 0x52f, 2, -1},
-    {0x561, 0x586, 1, -48}, {0x10d0, 0x10fa, 1, 3008}, {0x10fd, 0x10ff, 1, 3008}, {0x13f8, 0x13fd, 1, -8},
-    {0x1c80, 0x1c80, 1, -6254}, {0x1c81, 0x1c81, 1, -6253}, {0x1c82, 0x1c82, 1, -6244},
-    {0x1c83, 0x1c84, 1, -6242}, {0x1c85, 0x1c85, 1, -6243}, {0x1c86, 0x1c86, 1, -6236},
-    {0x1c87, 0x1c87, 1, -6181}, {0x1c88, 0x1c88, 1, 35266}, {0x1d79, 0x1d79, 1, 35332},
-    {0x1d7d, 0x1d7d, 1, 3814}, {0x1d8e, 0x1d8e, 1, 35384}, {0x1e01, 0x1e95, 2, -1}, {0x1e9b, 0x1e9b, 1, -59},
-    {0x1ea1, 0x1eff, 2, -1}, {0x1f00, 0x1f07, 1, 8}, {0x1f10, 0x1f15, 1, 8}, {0x1f20, 0x1f27, 1, 8},
-    {0x1f30, 0x1f37, 1, 8}, {0x1f40, 0x1f45, 1, 8}, {0x1f51, 0x1f57, 2, 8}, {0x1f60, 0x1f67, 1, 8},
-    {0x1f70, 0x1f71, 1, 74}, {0x1f72, 0x1f75, 1, 86}, {0x1f76, 0x1f77, 1, 100}, {0x1f78, 0x1f79, 1, 128},
-    {0x1f7a, 0x1f7b, 1, 112}, {0x1f7c, 0x1f7d, 1, 126}, {0x1fb0, 0x1fb1, 1, 8}, {0x1fbe, 0x1fbe, 1, -7205},
-    {0x1fd0, 0x1fd1, 1, 8}, {0x1fe0, 0x1fe1, 1, 8}, {0x1fe5, 0x1fe5, 1, 7}, {0x214e, 0x214e, 1, -28},
-    {0x2170, 0x217f, 1, -16}, {0x2184, 0x2184, 1, -1}, {0x24d0, 0x24e9, 1, -26}, {0x2c30, 0x2c5f, 1, -48},
-    {0x2c61, 0x2c61, 1, -1}, {0x2c65, 0x2c65, 1, -10795}, {0x2c66, 0x2c66, 1, -10792},
-    {0x2c68, 0x2c6c, 2, -1}, {0x2c73, 0x2c73, 1, -1}, {0x2c76, 0x2c76, 1, -1}, {0x2c81, 0x2ce3, 2, -1},
-    {0x2cec, 0x2cee, 2, -1}, {0x2cf3, 0x2cf3, 1, -1}, {0x2d00, 0x2d25, 1, -7264}, {0x2d27, 0x2d27, 1, -7264},
-    {0x2d2d, 0x2d2d, 1, -7264}, {0xa641, 0xa66d, 2, -1}, {0xa681, 0xa69b, 2, -1}, {0xa723, 0xa72f, 2, -1},
-    {0xa733, 0xa76f, 2, -1}, {0xa77a, 0xa77c, 2, -1}, {0xa77f, 0xa787, 2, -1}, {0xa78c, 0xa78c, 1, -1},
-    {0xa791, 0xa793, 2, -1}, {0xa794, 0xa794, 1, 48}, {0xa797, 0xa7a9, 2, -1}, {0xa7b5, 0xa7c3, 2, -1},
-    {0xa7c8, 0xa7ca, 2, -1}, {0xa7d1, 0xa7d1, 1, -1}, {0xa7d7, 0xa7d9, 2, -1}, {0xa7f6, 0xa7f6, 1, -1},
-    {0xab53, 0xab53, 1, -928}, {0xab70, 0xabbf, 1, -38864}, {0xff41, 0xff5a, 1, -32},
-    {0x10428, 0x1044f, 1, -40}, {0x104d8, 0x104fb, 1, -40}, {0x10597, 0x105a1, 1, -39},
-    {0x105a3, 0x105b1, 1, -39}, {0x105b3, 0x105b9, 1, -39}, {0x105bb, 0x105bc, 1, -39},
-    {0x10cc0, 0x10cf2, 1, -64}, {0x118c0, 0x118df, 1, -32}, {0x16e60, 0x16e7f, 1, -32},
-    {0x1e922, 0x1e943, 1, -34},
-};
-
-static const CaseRange to_lower[] = {
-    {0xc0, 0xd6, 1, 32}, {0xd8, 0xde, 1, 32}, {0x100, 0x12e, 2, 1}, {0x132, 0x136, 2, 1},
-    {0x139, 0x147, 2, 1}, {0x14a, 0x176, 2, 1}, {0x178, 0x178, 1, -121}, {0x179, 0x17d, 2, 1},
-    {0x181, 0x181, 1, 210}, {0x182, 0x184, 2, 1}, {0x186, 0x186, 1, 206}, {0x187, 0x187, 1, 1},
-    {0x189, 0x18a, 1, 205}, {0x18b, 0x18b, 1, 1}, {0x18e, 0x18e, 1, 79}, {0x18f, 0x18f, 1, 202},
-    {0x190, 0x190, 1, 203}, {0x191, 0x191, 1, 1}, {0x193, 0x193, 1, 205}, {0x194, 0x194, 1, 207},
-    {0x196, 0x196, 1, 211}, {0x197, 0x197, 1, 209}, {0x198, 0x198, 1, 1}, {0x19c, 0x19c, 1, 211},
-    {0x19d, 0x19d, 1, 213}, {0x19f, 0x19f, 1, 214}, {0x1a0, 0x1a4, 2, 1}, {0x1a6, 0x1a6, 1, 218},
-    {0x1a7, 0x1a7, 1, 1}, {0x1a9, 0x1a9, 1, 218}, {0x1ac, 0x1ac, 1, 1}, {0x1ae, 0x1ae, 1, 218},
-    {0x1af, 0x1af, 1, 1}, {0x1b1, 0x1b2, 1, 217}, {0x1b3, 0x1b5, 2, 1}, {0x1b7, 0x1b7, 1, 219},
-    {0x1b8, 0x1b8, 1, 1}, {0x1bc, 0x1bc, 1, 1}, {0x1c4, 0x1c4, 1, 2}, {0x1c5, 0x1c5, 1, 1},
-    {0x1c7, 0x1c7, 1, 2}, {0x1c8, 0x1c8, 1, 1}, {0x1ca, 0x1ca, 1, 2}, {0x1cb, 0x1db, 2, 1},
-    {0x1de, 0x1ee, 2, 1}, {0x1f1, 0x1f1, 1, 2}, {0x1f2, 0x1f4, 2, 1}, {0x1f6, 0x1f6, 1, -97},
-    {0x1f7, 0x1f7, 1, -56}, {0x1f8, 0x21e, 2, 1}, {0x220, 0x220, 1, -130}, {0x222, 0x232, 2, 1},
-    {0x23a, 0x23a, 1, 10795}, {0x23b, 0x23b, 1, 1}, {0x23d, 0x23d, 1, -163}, {0x23e, 0x23e, 1, 10792},
-    {0x241, 0x241, 1, 1}, {0x243, 0x243, 1, -195}, {0x244, 0x244, 1, 69}, {0x245, 0x245, 1, 71},
-    {0x246, 0x24e, 2, 1}, {0x370, 0x372, 2, 1}, {0x376, 0x376, 1, 1}, {0x37f, 0x37f, 1, 116},
-    {0x386, 0x386, 1, 38}, {0x388, 0x38a, 1, 37}, {0x38c, 0x38c, 1, 64}, {0x38e, 0x38f, 1, 63},
-    {0x391, 0x3a1, 1, 32}, {0x3a3, 0x3ab, 1, 32}, {0x3cf, 0x3cf, 1, 8}, {0x3d8, 0x3ee, 2, 1},
-    {0x3f4, 0x3f4, 1, -60}, {0x3f7, 0x3f7, 1, 1}, {0x3f9, 0x3f9, 1, -7}, {0x3fa, 0x3fa, 1, 1},
-    {0x3fd, 0x3ff, 1, -130}, {0x400, 0x40f, 1, 80}, {0x410, 0x42f, 1, 32}, {0x460, 0x480, 2, 1},
-    {0x48a, 0x4be, 2, 1}, {0x4c0, 0x4c0, 1, 15}, {0x4c1, 0x4cd, 2, 1}, {0x4d0, 0x52e, 2, 1},
-    {0x531, 0x556, 1, 48}, {0x10a0, 0x10c5, 1, 7264}, {0x10c7, 0x10c7, 1, 7264}, {0x10cd, 0x10cd, 1, 7264},
-    {0x13a0, 0x13ef, 1, 38864}, {0x13f0, 0x13f5, 1, 8}, {0x1c90, 0x1cba, 1, -3008},
-    {0x1cbd, 0x1cbf, 1, -3008}, {0x1e00, 0x1e94, 2, 1}, {0x1e9e, 0x1e9e, 1, -7615}, {0x1ea0, 0x1efe, 2, 1},
-    {0x1f08, 0x1f0f, 1, -8}, {0x1f18, 0x1f1d, 1, -8}, {0x1f28, 0x1f2f, 1, -8}, {0x1f38, 0x1f3f, 1, -8},
-    {0x1f48, 0x1f4d, 1, -8}, {0x1f59, 0x1f5f, 2, -8}, {0x1f68, 0x1f6f, 1, -8}, {0x1f88, 0x1f8f, 1, -8},
-    {0x1f98, 0x1f9f, 1, -8}, {0x1fa8, 0x1faf, 1, -8}, {0x1fb8, 0x1fb9, 1, -8}, {0x1fba, 0x1fbb, 1, -74},
-    {0x1fbc, 0x1fbc, 1, -9}, {0x1fc8, 0x1fcb, 1, -86}, {0x1fcc, 0x1fcc, 1, -9}, {0x1fd8, 0x1fd9, 1, -8},
-    {0x1fda, 0x1fdb, 1, -100}, {0x1fe8, 0x1fe9, 1, -8}, {0x1fea, 0x1feb, 1, -112}, {0x1fec, 0x1fec, 1, -7},
-    {0x1ff8, 0x1ff9, 1, -128}, {0x1ffa, 0x1ffb, 1, -126}, {0x1ffc, 0x1ffc, 1, -9}, {0x2126, 0x2126, 1, -7517},
-    {0x212a, 0x212a, 1, -8383}, {0x212b, 0x212b, 1, -8262}, {0x2132, 0x2132, 1, 28}, {0x2160, 0x216f, 1, 16},
-    {0x2183, 0x2183, 1, 1}, {0x24b6, 0x24cf, 1, 26}, {0x2c00, 0x2c2f, 1, 48}, {0x2c60, 0x2c60, 1, 1},
-    {0x2c62, 0x2c62, 1, -10743}, {0x2c63, 0x2c63, 1, -3814}, {0x2c64, 0x2c64, 1, -10727},
-    {0x2c67, 0x2c6b, 2, 1}, {0x2c6d, 0x2c6d, 1, -10780}, {0x2c6e, 0x2c6e, 1, -10749},
-    {0x2c6f, 0x2c6f, 1, -10783}, {0x2c70, 0x2c70, 1, -10782}, {0x2c72, 0x2c72, 1, 1}, {0x2c75, 0x2c75, 1, 1},
-    {0x2c7e, 0x2c7f, 1, -10815}, {0x2c80, 0x2ce2, 2, 1}, {0x2ceb, 0x2ced, 2, 1}, {0x2cf2, 0x2cf2, 1, 1},
-    {0xa640, 0xa66c, 2, 1}, {0xa680, 0xa69a, 2, 1}, {0xa722, 0xa72e, 2, 1}, {0xa732, 0xa76e, 2, 1},
-    {0xa779, 0xa77b, 2, 1}, {0xa77d, 0xa77d, 1, -35332}, {0xa77e, 0xa786, 2, 1}, {0xa78b, 0xa78b, 1, 1},
-    {0xa78d, 0xa78d, 1, -42280}, {0xa790, 0xa792, 2, 1}, {0xa796, 0xa7a8, 2, 1}, {0xa7aa, 0xa7aa, 1, -42308},
-    {0xa7ab, 0xa7ab, 1, -42319}, {0xa7ac, 0xa7ac, 1, -42315}, {0xa7ad, 0xa7ad, 1, -42305},
-    {0xa7ae, 0xa7ae, 1, -42308}, {0xa7b0, 0xa7b0, 1, -42258}, {0xa7b1, 0xa7b1, 1, -42282},
-    {0xa7b2, 0xa7b2, 1, -42261}, {0xa7b3, 0xa7b3, 1, 928}, {0xa7b4, 0xa7c2, 2, 1}, {0xa7c4, 0xa7c4, 1, -48},
-    {0xa7c5, 0xa7c5, 1, -42307}, {0xa7c6, 0xa7c6, 1, -35384}, {0xa7c7, 0xa7c9, 2, 1}, {0xa7d0, 0xa7d0, 1, 1},
-    {0xa7d6, 0xa7d8, 2, 1}, {0xa7f5, 0xa7f5, 1, 1}, {0xff21, 0xff3a, 1, 32}, {0x10400, 0x10427, 1, 40},
-    {0x104b0, 0x104d3, 1, 40}, {0x10570, 0x1057a, 1, 39}, {0x1057c, 0x1058a, 1, 39},
-    {0x1058c, 0x10592, 1, 39}, {0x10594, 0x10595, 1, 39}, {0x10c80, 0x10cb2, 1, 64},
-    {0x118a0, 0x118bf, 1, 32}, {0x16e40, 0x16e5f, 1, 32}, {0x1e900, 0x1e921, 1, 34},
-};
-
-static uint32_t change_case(uint32_t c, const CaseRange *ranges, size_t count) {
+static bool in_ranges(uint32_t c, const CharRange *ranges, size_t count) {
     // The last range that starts at `c` or before.
     size_t from = 0, to = count;
     while (from < to) {
@@ -528,27 +521,124 @@ static uint32_t change_case(uint32_t c, const CaseRange *ranges, size_t count) {
         if (ranges[middle].first <= c) from = middle + 1;
         else to = middle;
     }
+    if (!from) return false;
+    const CharRange *range = &ranges[from - 1];
+    return c <= range->last && (c - range->first) % range->step == 0;
+}
+
+#define COUNT(table) (sizeof table / sizeof *table)
+#define IS(c, table) in_ranges(c, table, COUNT(table))
+
+bool end_isAlphabetic(uint32_t c) {
+    if (c < 0x80) return (c | 32) >= 'a' && (c | 32) <= 'z';
+    return IS(c, alphabetic);
+}
+bool end_isNumeric(uint32_t c) { return c < 0x80 ? c >= '0' && c <= '9' : IS(c, numeric); }
+bool end_isWhitespace(uint32_t c) { return c < 0x80 ? c == ' ' || (c >= '\t' && c <= '\r') : IS(c, white_space); }
+bool end_isUppercase(uint32_t c) { return c < 0x80 ? c >= 'A' && c <= 'Z' : IS(c, upper_case); }
+bool end_isLowercase(uint32_t c) { return c < 0x80 ? c >= 'a' && c <= 'z' : IS(c, lower_case); }
+
+typedef struct {
+    const CaseRange *ranges;
+    size_t count;
+    const SpecialCase *special;
+    size_t special_count;
+} CaseTable;
+
+static const CaseTable upper_table = {to_upper, COUNT(to_upper), to_upper_special, COUNT(to_upper_special)};
+static const CaseTable lower_table = {to_lower, COUNT(to_lower), to_lower_special, COUNT(to_lower_special)};
+
+// A character that would become several stays the same.
+static uint32_t change_case(uint32_t c, const CaseTable *table) {
+    size_t from = 0, to = table->count;
+    while (from < to) {
+        size_t middle = (from + to) / 2;
+        if (table->ranges[middle].range.first <= c) from = middle + 1;
+        else to = middle;
+    }
     if (!from) return c;
-    const CaseRange *range = &ranges[from - 1];
-    return c <= range->last && (c - range->first) % range->step == 0 ? c + range->change : c;
+    const CaseRange *found = &table->ranges[from - 1];
+    return in_ranges(c, &found->range, 1) ? c + found->change : c;
 }
 
 uint32_t end_upperCase(uint32_t c) {
     if (c < 0x80) return c >= 'a' && c <= 'z' ? c - 32 : c;
-    return change_case(c, to_upper, sizeof to_upper / sizeof *to_upper);
+    return change_case(c, &upper_table);
 }
 
 uint32_t end_lowerCase(uint32_t c) {
     if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
-    return change_case(c, to_lower, sizeof to_lower / sizeof *to_lower);
+    return change_case(c, &lower_table);
 }
 
-static bool is_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-
-const String *end_trimmed(const String *text) {
+// Whether a `Σ` between these is the last letter of a word.
+static bool ends_word(const String *text, const char *before, const char *after) {
     const char *start = text->bytes, *end = text->bytes + text->length;
-    while (start < end && is_space(*start)) start++;
-    while (start < end && is_space(end[-1])) end--;
+    uint32_t c;
+    do {
+        if (before == start) return false;
+        do before--;
+        while (!is_boundary(*before));
+        const char *at = before;
+        c = decode(&at);
+    } while (IS(c, case_ignorable));
+    if (!IS(c, cased)) return false;
+    do {
+        if (after == end) return true;
+        c = decode(&after);
+    } while (IS(c, case_ignorable));
+    return !IS(c, cased);
+}
+
+static const String *changed_text(const String *text, const CaseTable *table) {
+    // Nothing becomes more than three times as long.
+    String *changed = allocate(text->length * 3);
+    char *to = changed->bytes;
+    const char *from = text->bytes, *end = text->bytes + text->length;
+    bool is_upper = table == &upper_table;
+    while (from < end) {
+        const char *before = from;
+        uint32_t c = decode(&from);
+        if (c < 0x80) {
+            *to++ = is_upper ? end_upperCase(c) : end_lowerCase(c);
+            continue;
+        }
+        if (!is_upper && c == 0x3a3) {
+            to = encode(to, ends_word(text, before, from) ? 0x3c2 : 0x3c3);
+            continue;
+        }
+        const SpecialCase *special = NULL;
+        for (size_t i = 0; i < table->special_count && table->special[i].from <= c; i++) {
+            if (table->special[i].from == c) special = &table->special[i];
+        }
+        if (special) {
+            for (int i = 0; i < 3 && special->to[i]; i++) to = encode(to, special->to[i]);
+        } else {
+            to = encode(to, change_case(c, table));
+        }
+    }
+    const String *result = from_bytes(changed->bytes, to - changed->bytes);
+    free(changed);
+    return result;
+}
+
+const String *end_upperText(const String *text) { return changed_text(text, &upper_table); }
+const String *end_lowerText(const String *text) { return changed_text(text, &lower_table); }
+
+const String *end_trimmed(const String *text, bool at_start, bool at_end) {
+    const char *start = text->bytes, *end = text->bytes + text->length;
+    while (at_start && start < end) {
+        const char *next = start;
+        if (!end_isWhitespace(decode(&next))) break;
+        start = next;
+    }
+    while (at_end && start < end) {
+        const char *last = end - 1;
+        while (!is_boundary(*last)) last--;
+        const char *at = last;
+        if (!end_isWhitespace(decode(&at))) break;
+        end = last;
+    }
     return from_bytes(start, end - start);
 }
 
@@ -625,22 +715,6 @@ void end_tryToFloat(MaybeFloat *result, const String *text) {
 
 static const String no_text;
 
-static bool is_utf8(const unsigned char *s, size_t length) {
-    for (size_t i = 0; i < length;) {
-        uint32_t c = s[i++];
-        int more = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : -1;
-        if (more < 0 || i + more > length) return false;
-        if (more) c &= 0x3f >> more;
-        for (int k = 0; k < more; k++, i++) {
-            if ((s[i] & 0xc0) != 0x80) return false;
-            c = c << 6 | (s[i] & 0x3f);
-        }
-        static const uint32_t smallest[] = {0, 0x80, 0x800, 0x10000};
-        if (c < smallest[more] || c > 0x10ffff || (c >= 0xd800 && c < 0xe000)) return false;
-    }
-    return true;
-}
-
 // Reads until a line ends or, if `whole`, until the file does. NULL at the end of the file.
 static String *read_locked(FILE *file, bool whole) {
     size_t length = 0, capacity = 128;
@@ -673,8 +747,6 @@ static String *read_text(FILE *file, bool whole) {
 // What the library turns into its types of errors.
 typedef enum { FINE = 0, NOT_FOUND = 1, NO_PERMISSION = 2, NOT_TEXT = 3, OTHER = 4 } Problem;
 
-static const char *const not_text = "the file is not valid UTF-8";
-
 typedef struct {
     int32_t problem;
     // The result, or the reason if there is a problem.
@@ -693,6 +765,12 @@ static Problem problem_of(int error) {
 
 static Outcome failure(Problem problem, const char *reason) {
     return (Outcome){problem, from_bytes(reason, strlen(reason))};
+}
+
+// Says which line has the mistake, if the first `length` bytes are valid.
+static void describe_bad_line(char *message, size_t size, const char *text, size_t length, int64_t line) {
+    for (size_t i = 0; i < length; i++) line += text[i] == '\n';
+    snprintf(message, size, "line %lld is not valid UTF-8", (long long)line);
 }
 
 static Outcome system_failure(int error) {
@@ -722,8 +800,11 @@ void end_tryReadFile(Outcome *result, const String *path) {
     if (ferror(file)) {
         *result = system_failure(errno);
         free(text);
-    } else if (!is_utf8((unsigned char *)text->bytes, text->length)) {
-        *result = failure(NOT_TEXT, not_text);
+    } else if (!is_utf8(text->bytes, text->length)) {
+        char message[64];
+        size_t wrong, valid = valid_utf8(text->bytes, text->length, &wrong);
+        describe_bad_line(message, sizeof message, text->bytes, valid, 1);
+        *result = failure(NOT_TEXT, message);
         free(text);
     } else {
         *result = (Outcome){FINE, text};
@@ -731,14 +812,45 @@ void end_tryReadFile(Outcome *result, const String *path) {
     fclose(file);
 }
 
+typedef struct {
+    int32_t problem;
+    const Vec *bytes;
+    const String *reason;
+} MaybeBytes;
+
+void end_tryReadBytes(MaybeBytes *result, const String *path) {
+    *result = (MaybeBytes){FINE, &no_elements, &no_text};
+    FILE *file = open_file(path, "rb");
+    String *text = file ? read_text(file, true) : NULL;
+    if (!file || ferror(file)) {
+        Outcome failed = system_failure(errno);
+        result->problem = failed.problem;
+        result->reason = failed.text;
+    } else {
+        result->bytes = end_bytes(text);
+    }
+    free(text);
+    if (file) fclose(file);
+}
+
+static void write_bytes(Outcome *result, const String *path, const char *bytes, int64_t length);
+
 // The text is the reason if it failed, and empty otherwise.
 void end_tryWriteFile(Outcome *result, const String *path, const String *text) {
+    write_bytes(result, path, text->bytes, text->length);
+}
+
+void end_tryWriteBytes(Outcome *result, const String *path, const Vec *bytes) {
+    write_bytes(result, path, bytes->elements, bytes->length);
+}
+
+static void write_bytes(Outcome *result, const String *path, const char *bytes, int64_t length) {
     FILE *file = open_file(path, "wb");
     if (!file) {
         *result = system_failure(errno);
         return;
     }
-    bool ok = fwrite(text->bytes, 1, text->length, file) == (size_t)text->length;
+    bool ok = fwrite(bytes, 1, length, file) == (size_t)length;
     int error = errno;
     if (fclose(file)) ok = false, error = errno;
     *result = ok ? (Outcome){FINE, &no_text} : system_failure(error);
@@ -764,7 +876,7 @@ const Vec *end_args(void) {
     Vec *args = &no_elements;
     for (int i = 1; i < argument_count; i++) {
         size_t length = strlen(argument_values[i]);
-        if (!is_utf8((unsigned char *)argument_values[i], length)) end_panic("an argument is not valid UTF-8");
+        if (!is_utf8(argument_values[i], length)) end_panic("an argument is not valid UTF-8");
         push_string(&args, from_bytes(argument_values[i], length));
     }
     return args;
@@ -898,7 +1010,7 @@ void end_tryReadLine(MaybeString *result) {
     pthread_mutex_unlock(&lock);
     *result = (MaybeString){line, line ? line : &no_text};
     if (!line) return;
-    if (!is_utf8((unsigned char *)line->bytes, line->length)) end_panic("the input is not valid UTF-8");
+    if (!is_utf8(line->bytes, line->length)) end_panic("the input is not valid UTF-8");
     if (line->bytes[line->length - 1] == '\n') line->length--;
     if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
 }
@@ -1195,7 +1307,10 @@ typedef struct {
     int64_t id;
     // The first thing that went wrong, until somebody asks.
     char *problem;
+    bool is_not_text;
     char *name;
+    // Read so far.
+    int64_t lines;
 } OpenFile;
 
 typedef struct {
@@ -1255,6 +1370,8 @@ void end_tryOpen(MaybeFile *result, const String *path, int32_t mode) {
     entry->file = file;
     entry->id += FILES_PER_USE;
     entry->name = c_string(path);
+    entry->is_not_text = false;
+    entry->lines = 0;
     *result = (MaybeFile){FINE, entry->id, &no_text};
     pthread_mutex_unlock(&entry->lock);
     pthread_mutex_unlock(&files_lock);
@@ -1290,7 +1407,13 @@ void end_fileLine(MaybeString *result, int64_t id) {
     errno = 0;
     String *line = entry->problem ? NULL : read_text(entry->file, false);
     if (ferror(entry->file)) note_problem(entry, strerror(errno));
-    if (line && !is_utf8((unsigned char *)line->bytes, line->length)) note_problem(entry, not_text);
+    if (line) entry->lines++;
+    if (line && !is_utf8(line->bytes, line->length)) {
+        char message[64];
+        describe_bad_line(message, sizeof message, "", 0, entry->lines);
+        note_problem(entry, message);
+        entry->is_not_text = true;
+    }
     if (line && entry->problem) {
         free(line);
     } else if (line) {
@@ -1323,10 +1446,9 @@ static char *close_entry(OpenFile *entry) {
 void end_fileClose(Outcome *result, int64_t id) {
     OpenFile *entry = need_file(id);
     char *problem = close_entry(entry);
+    Problem kind = entry->is_not_text ? NOT_TEXT : OTHER;
     free(entry->name);
     pthread_mutex_unlock(&entry->lock);
-    // Apart from this, the reasons are those of the system.
-    Problem kind = problem && !strcmp(problem, not_text) ? NOT_TEXT : OTHER;
     *result = problem ? failure(kind, problem) : (Outcome){FINE, &no_text};
     free(problem);
 }
@@ -1389,7 +1511,7 @@ void end_tryListDirectory(MaybeNames *result, const String *path) {
         }
         const char *found = entry->d_name;
         if (!strcmp(found, ".") || !strcmp(found, "..")) continue;
-        is_text &= is_utf8((const unsigned char *)found, strlen(found));
+        is_text &= is_utf8(found, strlen(found));
         push_string(&names, from_bytes(found, strlen(found)));
     }
     Outcome outcome = {FINE, &no_text};

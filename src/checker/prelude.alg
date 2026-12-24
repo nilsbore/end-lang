@@ -876,23 +876,79 @@ def channelIsOpen(sender: Sender[T]) -> bool for T: type = builtin
 def channelGet(receiver: Receiver[T]) -> Vec[T] for T: type = builtin
 
 # Text
+#
+# A `String` is always valid UTF-8, and a `char` is always a character of Unicode. Lengths and positions of texts
+# are in bytes, so they take no time to find. A position in the middle of a character is an error.
 
-export def String.chars(self: String) -> Vec[char] = builtin
-
-export def fromChars(chars: Vec[char]) -> String = builtin
-
-# The number of characters.
-export def String.len(self: String) -> i32 = self.chars().len()
+# The number of bytes. For characters, there is `text.chars().count()`.
+export def String.len(self: String) -> i32 = textLength(self)
+def textLength(text: String) -> i32 = builtin
 
 export def String.isEmpty(self: String) -> bool = self == ""
+
+# To go through the characters, as in `for c in text.chars()`.
+export def String.chars(self: String) -> Chars = {text = self, at = 0, end = self.len()}
+
+# The characters with their positions.
+export def String.charIndices(self: String) -> CharIndices = {chars = self.chars()}
+
+export def String.bytes(self: String) -> Vec[u8] = builtin
+
+# Whether a character starts or the text ends at this position.
+export def String.isCharBoundary(self: String, at: i32) -> bool = builtin
+
+# The part from `start` up to, but not including, `end`, which are positions in bytes.
+export def String.slice(self: String, start: i32, end: i32) -> String = match self.get(start, end):
+    | Some(part) => part
+    | None =>
+        let positions = start.toString() + " to " + end.toString()
+        panic(positions + " is not a part of this text with " + self.len().toString() + " bytes, or cuts a character")
+        ""
+
+# Like `slice`, or `None` if there is no such part.
+export def String.get(self: String, start: i32, end: i32) -> Option[String] =
+    if start <= end && self.isCharBoundary(start) && self.isCharBoundary(end): Some(sliceText(self, start, end))
+    else: None
+def sliceText(text: String, start: i32, end: i32) -> String = builtin
+
+# The position of the first place where `part` is.
+export def String.find(self: String, part: String) -> Option[i32] = position(findText(self, part))
+
+export def String.findLast(self: String, part: String) -> Option[i32] = position(findLastText(self, part))
+
+def position(at: i32) -> Option[i32] = if at < 0: None
+else: Some(at)
+def findText(text: String, part: String) -> i32 = builtin
+def findLastText(text: String, part: String) -> i32 = builtin
 
 export def String.contains(self: String, part: String) -> bool = containsText(self, part)
 def containsText(text: String, part: String) -> bool = builtin
 
 export def String.startsWith(self: String, part: String) -> bool = builtin
+export def String.endsWith(self: String, part: String) -> bool = builtin
+
+# What comes after `prefix`, if the text starts with it.
+export def String.stripPrefix(self: String, prefix: String) -> Option[String] =
+    if self.startsWith(prefix): Some(sliceText(self, prefix.len(), self.len()))
+    else: None
+
+export def String.stripSuffix(self: String, suffix: String) -> Option[String] =
+    if self.endsWith(suffix): Some(sliceText(self, 0, self.len() - suffix.len()))
+    else: None
 
 export def String.split(self: String, separator: String) -> Vec[String] = splitAt(self, separator)
 def splitAt(text: String, separator: String) -> Vec[String] = builtin
+
+# What is before and after the first `separator`.
+export def String.splitOnce(self: String, separator: String) -> Option[(String, String)] =
+    let at = self.find(separator)?
+    Some((sliceText(self, 0, at), sliceText(self, at + separator.len(), self.len())))
+
+# The lines without their line breaks. One at the end of the text does not start another line.
+export def String.lines(self: String) -> Vec[String] =
+    let lines: given Vec[String] = self.split("\n")
+    if lines[lines.len() - 1].isEmpty(): lines.mut.pop()
+    lines.map(fn(line) => line.stripSuffix("\r").or(line))
 
 # With `other` in every place where `part` is.
 export def String.replace(self: String, part: String, other: String) -> String =
@@ -901,17 +957,121 @@ export def String.replace(self: String, part: String, other: String) -> String =
 
 export def String.repeat(self: String, times: i32) -> String = joined(collect(range(0, times)).map(fn(_) => self), "")
 
-# In all scripts that have them. A character that would become several, such as `ß`, stays the same.
-export def String.toUpper(self: String) -> String = fromChars(self.chars().map(fn(c) => upperCase(c)))
-export def String.toLower(self: String) -> String = fromChars(self.chars().map(fn(c) => lowerCase(c)))
+# In all scripts that have them. The text can get longer, as with `ß`, which becomes `SS`.
+export def String.toUpper(self: String) -> String = upperText(self)
+export def String.toLower(self: String) -> String = lowerText(self)
+def upperText(text: String) -> String = builtin
+def lowerText(text: String) -> String = builtin
+
+# Without white space at the start and end, which includes line breaks, and all that Unicode has.
+export def String.trim(self: String) -> String = trimmed(self, true, true)
+export def String.trimStart(self: String) -> String = trimmed(self, true, false)
+export def String.trimEnd(self: String) -> String = trimmed(self, false, true)
+def trimmed(text: String, start: bool, end: bool) -> String = builtin
+
+export def fromChars(chars: Vec[char]) -> String = builtin
+
+# The bytes from `validUpTo` on are not UTF-8.
+export def type NotUtf8 = {validUpTo: i32, message: String}
+def ToString^NotUtf8.toString(self: NotUtf8) -> String = self.message
+
+export def fromUtf8(bytes: Vec[u8]) -> Result[String, NotUtf8] =
+    let valid = validBytes(bytes)
+    if valid == bytes.len(): return Ok(textOf(bytes))
+    Err({validUpTo = valid, message = "not valid UTF-8 at position " + valid.toString()})
+def validBytes(bytes: Vec[u8]) -> i32 = builtin
+def textOf(bytes: Vec[u8]) -> String = builtin
+
+# With `\u{fffd}` for everything that is not valid.
+export def fromUtf8Lossy(bytes: Vec[u8]) -> String = builtin
+
+# Goes through the characters of a text, from both ends if needed.
+export def type Chars = {private text: String, private at: i32, private end: i32}
+
+def Iterate[char]^Chars.next(self: mut Chars) -> Option[char] =
+    let c = self.peek()?
+    self.at = self.at + c.utf8Len()
+    Some(c)
+
+# The last character that is left, which is not given again.
+export def Chars.nextBack(self: mut Chars) -> Option[char] =
+    if self.at >= self.end: return None
+    self.end = self.end - 1
+    while !self.text.isCharBoundary(self.end): self.end = self.end - 1
+    Some(charAt(self.text, self.end))
+
+# The next character, which stays the next one.
+export def Chars.peek(self: Chars) -> Option[char] =
+    if self.at >= self.end: None
+    else: Some(charAt(self.text, self.at))
+def charAt(text: String, at: i32) -> char = builtin
+
+# The position of the next character in the text.
+export def Chars.offset(self: Chars) -> i32 = self.at
+
+# The part of the text that is left.
+export def Chars.rest(self: Chars) -> String = sliceText(self.text, self.at, self.end)
+
+export def Chars.count(self: Chars) -> i32 = self.fold(0, fn(count, _) => count + 1)
+export def Chars.toVec(self: Chars) -> Vec[char] = collect(self)
+
+export def Chars.fold(self: Chars, start: U, f: mut (U, char) -> U) -> U for U: type =
+    let result = start.give
+    for c in self: result = f(result.give, c)
+    result
+
+export def Chars.map(self: Chars, f: mut (char) -> U) -> Vec[U] for U: type =
+    let result: given Vec[U] = []
+    for c in self: result.mut.push(f(c))
+    result
+
+export def Chars.filter(self: Chars, keep: mut (char) -> bool) -> Vec[char] =
+    let result: given Vec[char] = []
+    for c in self:
+        if keep(c): result.mut.push(c)
+    result
+
+export def Chars.any(self: Chars, test: mut (char) -> bool) -> bool =
+    for c in self:
+        if test(c): return true
+    false
+
+export def Chars.all(self: Chars, test: mut (char) -> bool) -> bool = !self.any(fn(c) => !test(c))
+
+export def type CharIndices = {private chars: Chars}
+def Iterate[(i32, char)]^CharIndices.next(self: mut CharIndices) -> Option[(i32, char)] =
+    let at = self.chars.offset()
+    Some((at, self.chars.mut.next()?))
+
+# Characters. What they are is as in Unicode, for all scripts.
+export def char.isAlphabetic(self: char) -> bool = builtin
+export def char.isNumeric(self: char) -> bool = builtin
+export def char.isAlphanumeric(self: char) -> bool = self.isAlphabetic() || self.isNumeric()
+export def char.isWhitespace(self: char) -> bool = builtin
+export def char.isUppercase(self: char) -> bool = builtin
+export def char.isLowercase(self: char) -> bool = builtin
+export def char.isControl(self: char) -> bool = self < ' ' || self >= '\u{7f}' && self < '\u{a0}'
+# Only 0 to 9, which `toInt` can read.
+export def char.isDigit(self: char) -> bool = self >= '0' && self <= '9'
+export def char.isAscii(self: char) -> bool = self < '\u{80}'
+
+# The number of bytes in a text.
+export def char.utf8Len(self: char) -> i32 =
+    if self < '\u{80}': 1
+    elif self < '\u{800}': 2
+    elif self < '\u{10000}': 3
+    else: 4
+
+# The same if it would become several characters. The functions of `String` do that.
 export def char.toUpper(self: char) -> char = upperCase(self)
 export def char.toLower(self: char) -> char = lowerCase(self)
 def upperCase(c: char) -> char = builtin
 def lowerCase(c: char) -> char = builtin
 
-# Without spaces and line breaks at the start and end.
-export def String.trim(self: String) -> String = trimmed(self)
-def trimmed(text: String) -> String = builtin
+# The character with this number, if there is one. `char(code)` stops the program if not.
+export def toChar(code: u32) -> Option[char] =
+    if code > 1114111 || code >= 55296 && code < 57344: None
+    else: Some(char(code))
 
 export def join(parts: Vec[String], separator: String) -> String = joined(parts, separator)
 def joined(parts: Vec[String], separator: String) -> String = builtin
@@ -980,6 +1140,18 @@ export def readFile(path: String) -> Result[String, FileError] =
     elif problem == 3: Err(notText(path, text))
     else: Err(fileError(problem, path, text))
 def tryReadFile(path: String) -> (i32, String) = builtin
+
+# A file that does not have to be a text.
+export def readBytes(path: String) -> Result[Vec[u8], AccessError] =
+    let (problem, bytes, reason) = tryReadBytes(path)
+    if problem == 0: Ok(bytes)
+    else: Err(fileError(problem, path, reason))
+def tryReadBytes(path: String) -> (i32, Vec[u8], String) = builtin
+
+export def writeBytes(path: String, bytes: Vec[u8]) -> Result[(), AccessError] =
+    let (problem, reason) = tryWriteBytes(path, bytes)
+    fileResult(problem, path, reason)
+def tryWriteBytes(path: String, bytes: Vec[u8]) -> (i32, String) = builtin
 
 # Replaces the file if there is one.
 export def writeFile(path: String, text: String) -> Result[(), AccessError] =

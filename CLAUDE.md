@@ -276,7 +276,8 @@ def main() -> () =
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
-- `String`: `chars`, `split`, `trim`, `contains`, `replace`, `repeat`, `toUpper`, `toLower`, `toInt`, `toFloat`, and the functions `join` and `fromChars`
+- `String`: `split`, `splitOnce`, `lines`, `trim`, `contains`, `startsWith`, `stripPrefix`, `replace`, `repeat`, `toUpper`,
+  `toLower`, `toInt`, `toFloat`, ..., and the functions `join` and `fromChars`. See Texts below
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
@@ -294,6 +295,26 @@ def main() -> () =
   `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
 
 A definition of the program with the same name hides the one of the library.
+
+### Texts
+
+```python
+let text = "Grüße"
+text.len()                                    # 7, since it is in bytes, as in Rust
+text.chars().count()                          # 5
+for (at, c) in text.charIndices(): ...        # `at` is a position in bytes
+text.slice(4, 6)                              # "ß". `text.slice(0, 3)` stops the program, since it cuts the `ü`
+text.get(0, 3)                                # None
+fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{fffd}` for what is wrong
+```
+
+- A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
+- Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
+- `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list
+- `isAlphabetic` and so on, upper and lower case are those of Unicode, and of Rust. `"ß".toUpper()` is `"SS"`
+- What looks like one character can be several, such as `é` with an accent of its own, or a family of emojis. Like in Rust, there
+  is nothing for that in the library
+- `readBytes` and `writeBytes` are for files that are not texts
 
 ## Module System Architecture
 
@@ -543,6 +564,8 @@ Rules that are easy to miss:
   changes, it only knows the address, and such a function is on the stack if it owns nothing
 - Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a
   count of one is the only owner. After copying a value to change it, the old one may have no owner left
+- `src/codegen/unicode.c` has tables about characters, which `tests/unicode.rs` makes from Rust and compares with it.
+  `UPDATE_UNICODE=1 cargo test --test unicode` writes them again
 - `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
   wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
 - Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what

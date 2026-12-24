@@ -530,6 +530,16 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No way to measure time
 - [ ] Tuples with four or more values cannot be printed or compared
 
+#### Texts
+
+**Decided (2026-12-24):** as in Rust. Texts are valid UTF-8, positions are bytes, and `len()` is the number of bytes.
+
+- A length in characters would take time for each call, and a position in characters for each use. So bytes are the honest unit.
+- `chars()` walks through the text instead of making a list, which took four bytes for each character.
+- `text.slice(start, end)` gives a new text, and does not borrow. `text[start..end]` would need ranges as values in an index.
+- Characters as people see them (grapheme clusters) are not in the library, and neither are normal forms. `"é"` can be written in
+  two ways, which are not equal.
+
 #### Interfaces: `examples/gui`
 
 A pattern that the language should support well: views that are described once, and a tree that stays and updates itself. How
