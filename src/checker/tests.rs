@@ -1069,6 +1069,91 @@ fn endless_loops_need_no_value_after_them() {
 }
 
 #[test]
+fn types_without_copy_are_moved() {
+    let with = |code: &str| {
+        format!(
+            "def type Random without copy = {{state: i32}}
+def type Game = {{name: String, random: Random}}
+def type Better = Random^{{extra: i32}}
+def type Card without copy = | One(i32) | None_
+def next(r: mut Random) -> i32 = r.state
+def look(r: Random) -> i32 = r.state
+def number(r: {{state: i32}}) -> i32 = r.state
+def take(r: given Random) -> i32 = r.state
+def same(x: T) -> T for T: type = x
+def f(r: given Random, g: given Game, c: given Card, b: given Better, a: given Array[Random, 2]) -> () =
+    {}
+    print(1)",
+            code
+        )
+    };
+    for code in [
+        "print((next(r.mut), look(r), number(r) + r.state))\n    print(take(r.give))",
+        "print((take(r.share), take(r.give)))",
+        "let n = r.state\n    r.state = n + 1",
+        "let v = [r.give]\n    print(take(v[0].share))",
+        "let only: {state: i32} = r\n    print(take(r.give) + only.state)",
+        "print(same(r.give).state)",
+        "print(look(g.random))\n    let h = g.give",
+    ] {
+        accepts(&with(code));
+    }
+    for (code, message) in [
+        ("print(take(r))", "Write `r.give` to move it, or `r.share` to keep it too"),
+        ("print((take(r.give), look(r)))", "`r` is used after it was moved"),
+        ("let v = [r, r]", "`r` gets a new owner here"),
+        ("let s = r\n    r.state = 1\n    print(s.state)", "cannot be changed while it is borrowed"),
+        ("print(same(r).state)", "`r` gets a new owner here"),
+        // What contains one, or is one of them.
+        ("let v = [g]", "`g` gets a new owner here"),
+        ("let v = [c]", "`c` gets a new owner here"),
+        ("let v = [b]", "`b` gets a new owner here"),
+        ("let v = [a]", "`a` gets a new owner here"),
+        ("let v = [(r, 1)]", "`r` gets a new owner here"),
+    ] {
+        rejects(&with(code), message);
+    }
+    rejects("def type A = {x: i32}\ndef type B = {y: i32}\ndef type C without copy = A | B", "`C` is only a name for these types");
+}
+
+#[test]
+fn values_that_must_be_used() {
+    let with = |code: &str| {
+        format!(
+            "def type Change must use = | Insert(String) | Nothing
+def type Special = {{n: i32}}
+def type Step must use = {{n: i32}}
+def change() -> Change = Nothing
+def either() -> Step | Special = Special(n = 1)
+def pure(n: i32) -> i32 must use = n
+def T_pure(x: T) -> T for T: type must use = x
+def f(words: given Vec[String]) -> () =
+    {}
+    print(1)",
+            code
+        )
+    };
+    for code in ["let _ = change()", "let c = change()", "print([change()].len())", "print(pure(1))", "let _ = pure(1)", "[1].each(fn(x) => print(pure(x)))"] {
+        accepts(&with(code));
+    }
+    for (code, message) in [
+        ("change()", "a `Change` has to be used, but nothing is done with this one"),
+        ("if words.isEmpty(): change()", "a `Change` has to be used"),
+        ("for w in words: change()", "a `Change` has to be used"),
+        ("[1].each(fn(x) => change())", "a `Change` has to be used"),
+        ("either()", "a `Step` has to be used"),
+        ("pure(1)", "`pure` only gives a result, and nothing is done with that"),
+        ("T_pure(\"a\")", "`T_pure` only gives a result"),
+        ("words[0].replace(\"-\", \"+\")", "`replace` only gives a result"),
+        ("words.map(fn(w) => print(w))", "`map` only gives a result"),
+        ("words.filter(fn(w) => w != \"\")", "`filter` only gives a result"),
+    ] {
+        rejects(&with(code), message);
+    }
+    rejects("def f() -> () must use = ()", "`f` has no result that could be used");
+}
+
+#[test]
 fn values_with_a_cleanup_are_moved() {
     let with = |code: &str| format!("def f(file: given File, all: given Vec[File]) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
     accepts(&with("file.write(\"a\")\n    for line in file.mut: print(line)\n    file.give.close()?"));

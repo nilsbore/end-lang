@@ -385,6 +385,8 @@ pub struct TypeDef {
     pub name: String,
     pub span: Span,
     pub generics: Vec<GenericParam>,
+    pub without_copy: bool,
+    pub must_use: bool,
     pub body: TypeBody,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,
@@ -435,6 +437,7 @@ pub struct FuncDef {
     pub span: Span,
     pub exported: bool,
     pub is_test: bool,
+    pub must_use: bool,
     pub owner: Owner,
     /// Includes the parameters of the surrounding `open`, which come first.
     pub generics: Vec<GenericParam>,

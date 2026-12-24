@@ -217,6 +217,10 @@ impl fmt::Display for Type {
 pub struct DefType {
     pub name: Spanned<String>,
     pub generics: Option<Generics>,
+    /// `without copy`: values move, so there is never a second one by accident.
+    pub without_copy: Option<Span>,
+    /// `must use`: no call can ignore a value of this type.
+    pub must_use: Option<Span>,
     pub ty: Spanned<Type>,
     pub exported: bool,
 }
@@ -442,6 +446,8 @@ pub struct Func {
     pub args: Vec<Item>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
+    /// `must use`: no call can ignore the result.
+    pub must_use: Option<Span>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.

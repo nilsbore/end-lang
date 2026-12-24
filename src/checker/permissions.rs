@@ -68,20 +68,19 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
-        Ty::Named(id, _) if env.is_recursive(*id) || env.vec == Some(*id) => false,
-        // It runs when its last owner is gone, so there should not be more of them by accident.
-        Ty::Named(id, _) if env.cleanup == Some(*id) => false,
+        Ty::Named(id, _) if env.is_recursive(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
             let infer = Infer::new(env, &[]);
+            // Such as `Vec` and `Cleanup` of the library.
+            if infer.facts(ty).named.iter().any(|(id, ..)| env.type_(*id).without_copy) {
+                return false;
+            }
             if let Some((id, args)) = infer.as_enum(ty) {
                 let variants = env.variants(id).unwrap_or_default();
                 return variants
                     .iter()
                     .flat_map(|variant| &variant.values)
                     .all(|value| copyable(env, &value.subst(&args)));
-            }
-            if infer.as_vec(ty).is_some() {
-                return false;
             }
             if infer.is_handle(ty) {
                 return true;

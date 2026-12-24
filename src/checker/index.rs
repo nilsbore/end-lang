@@ -141,6 +141,7 @@ pub fn collect(names: &[Names], env: &Env, analysis: &mut Analysis) {
             let target = Target::Symbol(Symbol::Func(FuncId { module, index }));
             let bounds = def.func.generics.iter().flat_map(|generics| &generics.args);
             let end = bounds.map(|param| param.ty.1.end).last().unwrap_or(def.func.rtn.1.end);
+            let end = def.func.must_use.as_ref().map_or(end, |span| span.end);
             add(target, &def.func.ident, kind, &def.func.ident_span, end, owner.map(|owner| owner.0.to_string()));
         }
         for import in &names.imports {

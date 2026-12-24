@@ -183,6 +183,24 @@ def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: ty
 - `E` can be any type, also an `A | B`, or one with a `Timeout` in it. Then a `Timeout` of `f` cannot be told apart from
   another, and the result is still only an `E | Timeout`. The first arm that fits is used
 
+### Values That Move, and Values That Must Be Used
+
+```python
+def type Random without copy = {private state: i32}
+def type Change must use =
+    | Insert(String)
+    | Delete(i32)
+export def String.replace(self: String, part: String, other: String) -> String must use = ...
+```
+
+- `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. What contains one moves
+  too. It is for types where a copy would be a mistake, although they only contain numbers or texts
+- `must use` on a type makes it an error to call a function that gives one, and do nothing with it. On a function, it says that
+  about this function. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
+- Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
+  `must use`, and `Cleanup` both. The compiler has no list of such types
+- `without`, `copy`, `must` and `use` are ordinary names everywhere else
+
 ### Private Fields
 
 ```python
@@ -642,8 +660,8 @@ Rules that are easy to miss:
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter
 - `match x.mut` binds variables that change parts of `x`
-- That only matters for a `Vec`, types that contain themselves such as trees, a `Cleanup`, type parameters, and types with one
-  of these in them, such as `File`. All other types are copyable, also with strings in them
+- That only matters for types `without copy` such as `Vec` and `Cleanup`, those that contain themselves such as trees, type
+  parameters, and types with one of these in them, such as `File`. All other types are copyable, also with strings in them
 - Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
   and in trait implementations. `x: ref T` borrows
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.

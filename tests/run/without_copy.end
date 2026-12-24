@@ -1,0 +1,48 @@
+# Small values that move, also with texts in them
+def type Random without copy = {state: i32, name: String}
+def Random.new(name: String) -> Random = {state = 1, name = name + "!"}
+def Random.next(self: mut Random) -> i32 =
+    self.state = (self.state * 75 + 74) % 65537
+    self.state
+def type Seat without copy =
+    | Free
+    | Taken(i32)
+    | Named(String)
+def type Game = {random: Random, seats: Array[Seat, 2]}
+
+def shown(seat: Seat) -> String = match seat:
+    | Free => "free"
+    | Taken(n) => "taken " + n.toString()
+    | Named(name) => "for " + name
+def ends(random: given Random, flag: bool) -> Option[Random] =
+    if flag: return Some(random.give)
+    print("not taken: " + random.name)
+    None
+def rolls(random: mut Random, n: i32) -> Vec[i32] =
+    let found: given Vec[i32] = []
+    for _ in range(0, n): found.mut.push(random.mut.next())
+    found
+
+def main() -> () =
+    let random = Random.new("a" + "b")
+    print(rolls(random.mut, 3))
+    let saved = random.share
+    print((random.mut.next(), saved.state, saved.name))
+    let same = random
+    print(same.name + same.state.toString())
+    print((ends(random.share, true).isSome(), ends(random.give, false).isSome()))
+    let all: given Vec[Random] = [Random.new("x" + "1"), Random.new("x" + "2")]
+    for r in all.mut: r.mut.next()
+    all[0].state = 5
+    let last = all.mut.pop()
+    print(all.map(fn(r) => r.state).toString() + last.map(fn(r) => r.name + r.state.toString()).or("none"))
+    let game: given Game = {random = saved.give, seats = [Named("Al" + "ice"), Taken(3)]}
+    let look = fn(i: i32) => shown(game.seats[i]) + " with " + game.random.name
+    print([look(0), look(1)])
+    let old = replace(game.seats[0].mut, Free)
+    print(shown(old) + ", now " + shown(game.seats[0]))
+    match game.random.give:
+    | r => print(r.name)
+    let (put, get) = channel()
+    spawn(fn() => put.put(Random.new("sent")))
+    print(get.get().map(fn(r) => r.name))

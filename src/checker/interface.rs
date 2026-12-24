@@ -593,6 +593,9 @@ impl<'a> Resolver<'a> {
             }
             // Whoever uses the name gets the types instead.
             Type::Union(types) => {
+                for span in def.without_copy.iter().chain(&def.must_use) {
+                    self.error(format!("`{}` is only a name for these types, which have to say this themselves", def.name.0), span);
+                }
                 self.expanding = self.own_id(def).into_iter().collect();
                 self.union(types);
                 self.expanding.clear();
@@ -614,6 +617,8 @@ impl<'a> Resolver<'a> {
             name: def.name.0.clone(),
             span: def.name.1.clone(),
             generics,
+            without_copy: def.without_copy.is_some(),
+            must_use: def.must_use.is_some(),
             body,
             private,
             required_traits,
@@ -711,11 +716,15 @@ impl<'a> Resolver<'a> {
             origins.push(None);
         }
         let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
+        if let (Some(span), true) = (&func.must_use, result.is_unit()) {
+            self.error(format!("`{}` has no result that could be used", func.ident), span);
+        }
         FuncDef {
             name: func.ident.clone(),
             span: func.ident_span.clone(),
             exported: func.exported,
             is_test: func.is_test,
+            must_use: func.must_use.is_some(),
             owner: Owner::Module,
             generics,
             params,

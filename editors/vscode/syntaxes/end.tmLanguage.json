@@ -47,6 +47,7 @@
     },
     "words": {
       "patterns": [
+        { "name": "storage.modifier.end", "match": "\\b(?:without\\s+copy|must\\s+use)\\b" },
         { "name": "keyword.control.end", "match": "(?<!\\.)\\b(?:if|elif|else|match|for|while|in|return|from|import)\\b" },
         { "name": "storage.modifier.end", "match": "\\b(?:mut|give|given|share|shared|ref|private|export)\\b" },
         { "name": "keyword.other.end", "match": "(?<!\\.)\\b(?:def|let|fn|open|close|builtin)\\b" },

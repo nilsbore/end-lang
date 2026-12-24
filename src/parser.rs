@@ -311,6 +311,20 @@ impl Parser {
         self.advance();
         let name = self.name("a type name")?;
         let generics = self.optional_generics()?;
+        let (mut without_copy, mut must_use) = (None, None);
+        loop {
+            let start = self.span();
+            let (found, what) = match self.words("without", "copy")? {
+                Some(span) => (&mut without_copy, span),
+                None => match self.words("must", "use")? {
+                    Some(span) => (&mut must_use, span),
+                    None => break,
+                },
+            };
+            if found.replace(what).is_some() {
+                return Err(Diagnostic::new("this is written twice", start));
+            }
+        }
         self.expect(Token::Assign)?;
         let ty = self.maybe_indented(|parser| {
             if parser.at(&Token::Pipe) {
@@ -322,9 +336,26 @@ impl Parser {
         Ok(DefType {
             name,
             generics,
+            without_copy,
+            must_use,
             ty,
             exported: false,
         })
+    }
+
+    /// Two words that only have a meaning here, such as `must use`. Elsewhere, they are names.
+    fn words(&mut self, first: &str, second: &str) -> Parse<Option<Span>> {
+        let is = |token: &Token, word: &str| matches!(token, Token::Ident(name) if name == word);
+        if !is(self.peek(), first) {
+            return Ok(None);
+        }
+        let start = self.span().start;
+        self.advance();
+        if !is(self.peek(), second) {
+            return self.unexpected(&format!("`{}` after `{}`", second, first));
+        }
+        self.advance();
+        Ok(Some(self.span_from(start)))
     }
 
     /// `| None | Some(T)`, on one line or with a variant per line.
@@ -427,6 +458,7 @@ impl Parser {
             args: Vec::new(),
             rtn,
             generics: None,
+            must_use: None,
             body,
             exported: false,
             is_test: true,
@@ -440,6 +472,7 @@ impl Parser {
         self.expect(Token::Arrow)?;
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
+        let must_use = self.words("must", "use")?;
         self.expect(Token::Assign)?;
         let body = Box::new(self.block_or_expression()?);
         Ok(Func {
@@ -449,6 +482,7 @@ impl Parser {
             args,
             rtn,
             generics,
+            must_use,
             body,
             exported: false,
             is_test: false,
@@ -1307,6 +1341,31 @@ mod tests {
         assert_eq!(names.collect::<Vec<_>>(), [("\"a b\"", true), ("\"c\"", true), ("test", false)]);
         for wrong in ["def test \"a\"() = 1", "def test \"a\" for T: type = 1", "def \"a\" = 1"] {
             assert!(parse_test_program(wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn types_and_functions_can_limit_what_is_done_with_values() {
+        let program = parse_test_program(
+            "def type A without copy = i32\ndef type B for T: type must use without copy =\n    | X(T)\n    | Y\n\
+             def f(must: i32) -> String must use = must\ndef g(x: T) -> T for T: type must use = x\ndef use(copy: i32) -> i32 = without",
+        )
+        .unwrap();
+        let types = program.defs.iter().filter_map(|def| match def {
+            Def::Type(def) => Some((def.without_copy.is_some(), def.must_use.is_some())),
+            Def::Func(def) => Some((false, def.must_use.is_some())),
+            _ => None,
+        });
+        assert_eq!(types.collect::<Vec<_>>(), [(true, false), (true, true), (false, true), (false, true), (false, false)]);
+        for (wrong, message) in [
+            ("def type A without = i32", "expected `copy` after `without`"),
+            ("def type A must copy = i32", "expected `use` after `must`"),
+            ("def type A must use must use = i32", "written twice"),
+            ("def type A = i32 without copy", "expected end of line"),
+            ("def f() -> i32 without copy = 1", "expected"),
+        ] {
+            let errors = parse_test_program(wrong).unwrap_err();
+            assert!(errors[0].message.contains(message), "{}: {:?}", wrong, errors);
         }
     }
 

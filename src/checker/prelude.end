@@ -206,7 +206,7 @@ export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
 
 export def type Option for T: type = | None | Some(T)
 
-export def type Result for T: type, E: type = | Ok(T) | Err(E)
+export def type Result for T: type, E: type must use = | Ok(T) | Err(E)
 
 export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
     | None => false
@@ -334,7 +334,8 @@ export def replace(place: mut T, value: T) -> T for T: type =
 
 # Vec. The compiler knows this type: `[a, b]` makes one, `v[i]` is an element, and `for` loops over it.
 
-export def type Vec for T: type = pass
+# Moves, since a copy can cost a lot. `v.share` is another owner.
+export def type Vec for T: type without copy = pass
 
 export def Vec[T].new() -> Vec[T] for T: type = []
 
@@ -401,7 +402,7 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
     while !other.isEmpty(): self.mut.push(other.mut.takeLast())
 
 # The elements from `start` up to, but not including, `end`.
-export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: type =
+export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: type must use =
     let result: given Vec[T] = []
     for i in range(start, end): result.mut.push(self[i].share)
     result
@@ -413,24 +414,24 @@ export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
 export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
     for item in self: f(item)
 
-export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] for T: type, U: type =
+export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] for T: type, U: type must use =
     let result: given Vec[U] = []
     for item in self: result.mut.push(f(item))
     result
 
 # Pairs of the elements at the same position, as many as the shorter one has.
-export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)] for T: type, U: type =
+export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)] for T: type, U: type must use =
     let result: given Vec[(T, U)] = []
     for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
     result
 
 # The elements of all elements, one after the other.
-export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] for T: type =
+export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] for T: type must use =
     let result: given Vec[T] = []
     for part in self: result.mut.extend(part)
     result
 
-export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] for T: type =
+export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] for T: type must use =
     let result: given Vec[T] = []
     for item in self:
         if keep(item): result.mut.push(item.share)
@@ -975,11 +976,11 @@ export def String.startsWith(self: String, part: String) -> bool = builtin
 export def String.endsWith(self: String, part: String) -> bool = builtin
 
 # What comes after `prefix`, if the text starts with it.
-export def String.stripPrefix(self: String, prefix: String) -> Option[String] =
+export def String.stripPrefix(self: String, prefix: String) -> Option[String] must use =
     if self.startsWith(prefix): Some(sliceText(self, prefix.len(), self.len()))
     else: None
 
-export def String.stripSuffix(self: String, suffix: String) -> Option[String] =
+export def String.stripSuffix(self: String, suffix: String) -> Option[String] must use =
     if self.endsWith(suffix): Some(sliceText(self, 0, self.len() - suffix.len()))
     else: None
 
@@ -998,22 +999,22 @@ export def String.lines(self: String) -> Vec[String] =
     lines.map(fn(line) => line.stripSuffix("\r").or(line))
 
 # With `other` in every place where `part` is.
-export def String.replace(self: String, part: String, other: String) -> String =
+export def String.replace(self: String, part: String, other: String) -> String must use =
     if part.isEmpty(): panic("an empty text cannot be replaced")
     joined(splitAt(self, part), other)
 
-export def String.repeat(self: String, times: i32) -> String = joined(collect(range(0, times)).map(fn(_) => self), "")
+export def String.repeat(self: String, times: i32) -> String must use = joined(collect(range(0, times)).map(fn(_) => self), "")
 
 # In all scripts that have them. The text can get longer, as with `ß`, which becomes `SS`.
-export def String.toUpper(self: String) -> String = upperText(self)
-export def String.toLower(self: String) -> String = lowerText(self)
+export def String.toUpper(self: String) -> String must use = upperText(self)
+export def String.toLower(self: String) -> String must use = lowerText(self)
 def upperText(text: String) -> String = builtin
 def lowerText(text: String) -> String = builtin
 
 # Without white space at the start and end, which includes line breaks, and all that Unicode has.
-export def String.trim(self: String) -> String = trimmed(self, true, true)
-export def String.trimStart(self: String) -> String = trimmed(self, true, false)
-export def String.trimEnd(self: String) -> String = trimmed(self, false, true)
+export def String.trim(self: String) -> String must use = trimmed(self, true, true)
+export def String.trimStart(self: String) -> String must use = trimmed(self, true, false)
+export def String.trimEnd(self: String) -> String must use = trimmed(self, false, true)
 def trimmed(text: String, start: bool, end: bool) -> String = builtin
 
 export def fromChars(chars: Vec[char]) -> String = builtin
@@ -1318,7 +1319,7 @@ export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(f
     work()
     ())
 
-export def type Cleanup = pass
+export def type Cleanup without copy must use = pass
 
 def cleanupWith(work: given () -> ()) -> Cleanup = builtin
 

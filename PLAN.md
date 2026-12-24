@@ -486,6 +486,17 @@ How `mut` parameters in function types work:
 - `parallelEach` does something that the borrow checker cannot check, because it counts all elements of a `Vec` as one
   place. So it is trusted, like the functions of the library that are `builtin`. It was 3.7 times as fast with 4 cores.
 
+#### What can be done with a value
+
+A value can usually be copied without a word, ignored, shared with `.share`, and dropped. A type can take away the first two:
+`without copy` and `must use`. Like in the language Move, which calls these abilities, a type can do what all of its parts can.
+
+- [x] `without copy` for types, and `must use` for types and functions
+- [ ] `without share`, for values that can never have two owners. Generic code that uses `.share` would need `for T: Share`, which
+  are a dozen places in the library
+- [ ] Functions that are called once at most, so that they can move what they captured
+- Not planned: values that cannot be dropped. Nearly all generic code drops something, and every `?` is a way out
+
 #### Destructors
 
 **Decided (2026-12-23): a value that calls a function when it is released, at the end of the block.**

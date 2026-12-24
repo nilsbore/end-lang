@@ -67,7 +67,7 @@ pub struct BodyChecker<'a> {
     /// Obligations whose traits have arguments, which can decide types that are not known yet.
     deciding: Vec<usize>,
     /// Values that nothing is done with. If they are a `Result`, that is a mistake.
-    ignored: Vec<(Ty, Span)>,
+    ignored: Vec<(Ty, Option<FuncId>, Span)>,
     /// The variables of the current pattern that are for an `A | B`.
     unions: Vec<(LocalId, Vec<Ty>)>,
     /// A constant has no function that `?` could return from.
@@ -250,16 +250,26 @@ impl<'a> BodyChecker<'a> {
                 self.error(format!("cannot tell what {} is here, add a type annotation", what), &span);
             }
         }
-        for (ty, span) in std::mem::take(&mut self.ignored) {
-            let result = self.env.prelude_type("Result");
-            if !ty.has_error() && result.is_some() && self.infer.as_enum(&ty).map(|(id, _)| id) == result {
-                self.error(IGNORED_RESULT, &span);
-            }
-            let is_cleanup = |id: &TypeId| self.env.cleanup == Some(*id);
-            if self.infer.facts(&ty).named.iter().any(|(id, ..)| is_cleanup(id)) {
-                let message = "nobody has this `Cleanup`, so it happens at once, or a timer stops. Keep it in a variable";
-                self.error(message, &span);
-            }
+        for (ty, func, span) in std::mem::take(&mut self.ignored) {
+            let ty = self.infer.resolve(&ty);
+            let of = |ty: &Ty| self.infer.facts(ty).named.into_iter().map(|(id, ..)| id).find(|id| self.env.type_(*id).must_use);
+            let message = match (ty.unheld().members().iter().find_map(of), func) {
+                _ if ty.has_error() => continue,
+                (Some(id), _) if self.env.prelude_type("Result") == Some(id) => IGNORED_RESULT.to_string(),
+                (Some(id), _) if self.env.cleanup == Some(id) => {
+                    "nobody has this `Cleanup`, so it happens at once, or a timer stops. Keep it in a variable".to_string()
+                }
+                (Some(id), _) => format!(
+                    "a `{}` has to be used, but nothing is done with this one. `let _ = ...` says that it does not matter",
+                    self.env.type_(id).name
+                ),
+                (None, Some(id)) if self.env.func(id).must_use => format!(
+                    "`{}` only gives a result, and nothing is done with that. `let _ = ...` says that it does not matter",
+                    self.env.func(id).name
+                ),
+                _ => continue,
+            };
+            self.error(message, &span);
         }
         for Obligation { ty, bound, span } in std::mem::take(&mut self.obligations) {
             let ty = self.infer.resolve(&ty);
@@ -2373,7 +2383,7 @@ impl<'a> BodyChecker<'a> {
                 if is_open || value.ty.is_changing() || self.infer.coerce(&value.ty, ty) {
                     return self.fit(value, ty);
                 }
-                self.ignored.push((value.ty.clone(), value.span.clone()));
+                self.ignored.push((value.ty.clone(), called(&value), value.span.clone()));
                 let span = value.span.clone();
                 unit_expr(ExprKind::Block(vec![value]), &span)
             }
@@ -2381,7 +2391,7 @@ impl<'a> BodyChecker<'a> {
             Want::Value => self.expr(expr, None),
             Want::Nothing => {
                 let value = self.expr(expr, None);
-                self.ignored.push((value.ty.clone(), value.span.clone()));
+                self.ignored.push((value.ty.clone(), called(&value), value.span.clone()));
                 value
             }
         }
@@ -3110,6 +3120,15 @@ impl<'a> BodyChecker<'a> {
             .map(|(member, value)| self.pattern(member, &value.subst(&args)))
             .collect();
         Pattern::Variant { of: Cases::Enum(enum_), index, values }
+    }
+}
+
+/// The function that gives this value.
+fn called(value: &Expr) -> Option<FuncId> {
+    match &value.kind {
+        ExprKind::Call(Callee::Func(id, _), _) => Some(*id),
+        ExprKind::Coerce(inner) => called(inner),
+        _ => None,
     }
 }
 
