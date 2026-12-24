@@ -1,9 +1,9 @@
 # Checks TOML files, and shows or tidies up what is in them. The parser is `parse.end`.
 #
-#     alg-lang run examples/toml -- check a.toml b.toml     # says what is wrong and where
-#     alg-lang run examples/toml -- json a.toml             # as JSON, with a type for each value
-#     alg-lang run examples/toml -- format a.toml           # writes it again
-#     alg-lang run examples/toml -- show a.toml title       # what is at a key, such as `servers.alpha.ip`
+#     dacapo run examples/toml -- check a.toml b.toml     # says what is wrong and where
+#     dacapo run examples/toml -- json a.toml             # as JSON, with a type for each value
+#     dacapo run examples/toml -- format a.toml           # writes it again
+#     dacapo run examples/toml -- show a.toml title       # what is at a key, such as `servers.alpha.ip`
 from value import Value, Part, Missing, WrongType
 from parse import parseToml, TomlError
 from write import toToml, toTaggedJson

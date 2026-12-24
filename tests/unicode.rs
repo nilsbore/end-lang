@@ -185,7 +185,7 @@ fn run(code: &str, argument: &Path) -> String {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("program.end");
     std::fs::write(&source, code).unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_alg-lang"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dacapo"));
     let output = command.arg("run").arg(&source).arg("--").arg(argument).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap()

@@ -1,6 +1,6 @@
 # Counts words in files on several threads. Without arguments, it uses its own source.
 #
-#     alg-lang run examples/pipeline.end -- PLAN.md CLAUDE.md
+#     dacapo run examples/pipeline.end -- PLAN.md CLAUDE.md
 
 def count_words(text: String) -> Map[String, i32] =
     let counts: given Map[String, i32] = Map.new()

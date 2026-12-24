@@ -1,8 +1,8 @@
 # An interface that is described once, and updates only what depends on a state that changed.
 #
-#     alg-lang run examples/todo             # then type a number to press something, or `2 text` to write something
-#     alg-lang run examples/todo -- bench    # how much work changes are in a list with 10000 rows
-#     alg-lang test examples/todo            # also makes random changes, and compares with a screen that is made anew
+#     dacapo run examples/todo             # then type a number to press something, or `2 text` to write something
+#     dacapo run examples/todo -- bench    # how much work changes are in a list with 10000 rows
+#     dacapo test examples/todo            # also makes random changes, and compares with a screen that is made anew
 #
 # There is no real window. The screen is printed after each command, with the work that it took.
 from gui import Ui, Message, Screen, each, live

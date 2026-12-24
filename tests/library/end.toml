@@ -1,3 +1,3 @@
-# Tests of the library that every program has, `src/checker/prelude.end`. They only need `alg-lang test tests/library`,
+# Tests of the library that every program has, `src/checker/prelude.end`. They only need `dacapo test tests/library`,
 # and `cargo test` runs them too, also optimized and under valgrind.
 name = "library_tests"

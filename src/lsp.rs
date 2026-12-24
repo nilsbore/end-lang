@@ -1,4 +1,4 @@
-//! `alg-lang lsp`: tells editors about mistakes, types and definitions, over standard input and output. The protocol is
+//! `dacapo lsp`: tells editors about mistakes, types and definitions, over standard input and output. The protocol is
 //! https://microsoft.github.io/language-server-protocol/
 //!
 //! Nothing is guessed here. Each change checks the whole program again with the ordinary checker, which notes what every

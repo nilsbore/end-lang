@@ -1,6 +1,6 @@
 # Reads the settings of a program, with the package in `examples/toml`.
 #
-#     alg-lang run examples/settings -- a.toml
+#     dacapo run examples/settings -- a.toml
 from toml import parseToml, TomlError
 from config import servers, ConfigError
 

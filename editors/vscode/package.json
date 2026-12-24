@@ -17,10 +17,10 @@
     "configuration": {
       "title": "End",
       "properties": {
-        "end.compiler": {
+        "end.dacapo": {
           "type": "string",
-          "default": "alg-lang",
-          "description": "The compiler, which is also the language server. A full path, if it is not in PATH."
+          "default": "dacapo",
+          "description": "The tool for packages, which is also the language server. A full path, if it is not in PATH."
         }
       }
     },

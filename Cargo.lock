@@ -3,18 +3,6 @@
 version = 4
 
 [[package]]
-name = "alg-lang"
-version = "0.1.0"
-dependencies = [
- "ariadne",
- "icu_properties",
- "serde_json",
- "tempfile",
- "toml_edit",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "ariadne"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -50,6 +38,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "end-lang"
+version = "0.1.0"
+dependencies = [
+ "ariadne",
+ "icu_properties",
+ "serde_json",
+ "tempfile",
+ "toml_edit",
+ "unicode-segmentation",
 ]
 
 [[package]]

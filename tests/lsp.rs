@@ -21,7 +21,7 @@ struct Editor {
 impl Editor {
     fn new(root: &Path) -> Editor {
         let root = root.canonicalize().unwrap();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+        let mut server = Command::new(env!("CARGO_BIN_EXE_dacapo"))
             .arg("lsp")
             .env("END_CACHE", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .stdin(Stdio::piped())

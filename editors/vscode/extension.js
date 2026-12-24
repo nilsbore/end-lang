@@ -1,14 +1,14 @@
-// Starts `alg-lang lsp`, which does all of the work.
+// Starts `dacapo lsp`, which does all of the work.
 const path = require("path");
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 
 let client;
 
-const compiler = () => vscode.workspace.getConfiguration("end").get("compiler");
+const dacapo = () => vscode.workspace.getConfiguration("end").get("dacapo");
 
 async function start() {
-    const server = { command: compiler(), args: ["lsp"] };
+    const server = { command: dacapo(), args: ["lsp"] };
     client = new LanguageClient("end", "End", server, {
         documentSelector: [{ scheme: "file", language: "end" }],
         // Files that are changed by something else, such as `git`.
@@ -17,7 +17,7 @@ async function start() {
     try {
         await client.start();
     } catch (error) {
-        vscode.window.showErrorMessage(`Cannot start \`${compiler()} lsp\`. Set "end.compiler" to the path of the compiler.`);
+        vscode.window.showErrorMessage(`Cannot start \`${dacapo()} lsp\`. Set "end.dacapo" to the path of dacapo.`);
     }
 }
 
@@ -27,7 +27,7 @@ function test() {
     const terminal = vscode.window.createTerminal({ name: "End tests", cwd: path.dirname(file) });
     terminal.show();
     // In a package, this finds the `end.toml` around it.
-    terminal.sendText(`"${compiler()}" test`);
+    terminal.sendText(`"${dacapo()}" test`);
 }
 
 exports.activate = async (context) => {

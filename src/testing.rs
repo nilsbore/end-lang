@@ -1,4 +1,4 @@
-//! `alg-lang test`: runs every `def test`. All of them are in one program, which runs the one whose number it gets. So
+//! `dacapo test`: runs every `def test`. All of them are in one program, which runs the one whose number it gets. So
 //! each has a process of its own, and can stop the program, or wait for something for ever, without an effect on others.
 
 use crate::module_system::SourceFile;

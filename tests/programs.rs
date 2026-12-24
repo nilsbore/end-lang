@@ -18,9 +18,18 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The compiler, with a cache that is only for the tests.
+/// `dacapo`, with a cache that is only for the tests.
 fn compiler() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_alg-lang"));
+    with_cache(env!("CARGO_BIN_EXE_dacapo"))
+}
+
+/// `endc`, the same without packages.
+fn endc() -> Command {
+    with_cache(env!("CARGO_BIN_EXE_endc"))
+}
+
+fn with_cache(program: &str) -> Command {
+    let mut command = Command::new(program);
     command.env("END_CACHE", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"));
     command
 }
@@ -73,7 +82,7 @@ fn directives(path: &Path, name: &str) -> Vec<String> {
 }
 
 fn check_pass(path: &Path) -> Result<(), String> {
-    let outcome = compile(path, &[]);
+    let outcome = compile(path, &["check"]);
     match outcome.code {
         Some(0) => Ok(()),
         code => Err(format!("exit code {:?}: {}", code, outcome.stderr)),
@@ -81,7 +90,7 @@ fn check_pass(path: &Path) -> Result<(), String> {
 }
 
 fn check_fail(path: &Path) -> Result<(), String> {
-    fails(path, &[])
+    fails(path, &["check"])
 }
 
 fn check_build_fail(path: &Path) -> Result<(), String> {
@@ -589,18 +598,20 @@ fn examples() {
         if name == OLD_SYNTAX {
             continue;
         }
-        let parsed = compile(&path, &["--parse-only"]);
-        assert_eq!(parsed.code, Some(0), "{}: {}", path.display(), parsed.stderr);
+        if !path.join("end.toml").is_file() {
+            let parsed = endc().arg("--parse-only").arg(&path).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+            assert!(parsed.status.success(), "{}: {:?}", path.display(), parsed);
+        }
 
-        let checked = compile(&path, &[]);
+        let checked = compile(&path, &["check"]);
         assert_eq!(checked.code, Some(0), "{}: {}", path.display(), checked.stderr);
     }
 }
 
 #[test]
 fn bad_command_lines_are_errors() {
-    assert_eq!(compile(Path::new("does/not/exist.end"), &[]).code, Some(1));
-    for wrong in [&["--nonsense"][..], &["--opt=4"], &["--threads=0"], &["-o", "x"], &["run", "-o", "x"]] {
+    assert_eq!(compile(Path::new("does/not/exist.end"), &["check"]).code, Some(1));
+    for wrong in [&["check", "--nonsense"][..], &["build", "--opt=4"], &["check", "--threads=0"], &["check", "-o", "x"], &["run", "-o", "x"], &["fly"], &[]] {
         assert_eq!(compile(Path::new("examples/const.end"), wrong).code, Some(2), "{:?}", wrong);
     }
 }
@@ -609,8 +620,8 @@ fn bad_command_lines_are_errors() {
 fn threads_do_not_change_the_output() {
     for path in ["examples/module_system", "examples/syntax_complete.end", "examples/syntax.end"] {
         let outputs = ["--threads=1", "--threads=2", "--threads=8"].map(|threads| {
-            let output = compiler()
-                .args(["check", "--trace", threads, path])
+            let output = endc()
+                .args(["--check", "--trace", threads, path])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .output()
                 .expect("the compiler should start");
@@ -772,7 +783,7 @@ fn tests_of_the_library_release_their_memory() {
     });
 }
 
-/// What `alg-lang test` says about tests that fail.
+/// What `dacapo test` says about tests that fail.
 #[test]
 fn failed_tests_are_explained() {
     let directory = tempfile::tempdir().unwrap();
@@ -831,4 +842,35 @@ ok      main: fine
     fs::write(directory.path().join("math.end"), "def test \"a\" -> i32 = 1").unwrap();
     let output = compiler().args(["test", "math.end"]).current_dir(directory.path()).output().unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("a test has no result, or a `Result[(), E]`"));
+}
+
+#[test]
+fn the_compiler_works_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("hello.end"), "def main() -> () = print(\"hello\")\ndef test \"a\" = nonsense").unwrap();
+    fs::write(directory.path().join("fine.end"), "def main() -> () = print(\"hello\")").unwrap();
+    let run = |arguments: &[&str]| {
+        let output = endc().args(arguments).current_dir(directory.path()).output().unwrap();
+        (output.status.code().unwrap(), String::from_utf8([output.stdout, output.stderr].concat()).unwrap())
+    };
+    // It says nothing if all is well.
+    assert_eq!(run(&["fine.end"]), (0, String::new()));
+    let output = Command::new(directory.path().join("fine")).output().unwrap();
+    assert_eq!(output.stdout, b"hello\n");
+    assert_eq!(run(&["--release", "fine.end", "-o", "other"]), (0, String::new()));
+    assert!(directory.path().join("other").is_file());
+    let (code, printed) = run(&["--check", "--error-format=short", "hello.end"]);
+    assert!(code == 1 && printed.starts_with("hello.end:2:16: error: "), "{}", printed);
+    // Packages are for the other one.
+    fs::create_dir(directory.path().join("package")).unwrap();
+    fs::write(directory.path().join("package/end.toml"), "name = \"package\"").unwrap();
+    let (code, printed) = run(&["package"]);
+    assert!(code == 2 && printed.contains("use `dacapo build package`"), "{}", printed);
+    for wrong in [&["--check"][..], &["fine.end", "other.end"], &["--nonsense", "fine.end"]] {
+        assert_eq!(run(wrong).0, 2, "{:?}", wrong);
+    }
+    for (mut program, name) in [(endc(), "endc"), (compiler(), "dacapo")] {
+        let output = program.arg("--help").output().unwrap();
+        assert!(output.status.success() && output.stdout.starts_with(format!("usage: {} ", name).as_bytes()));
+    }
 }

@@ -1,6 +1,6 @@
 # Copies the lines of a file that contain a word to another file, without reading all of it at once.
 #
-#     alg-lang run examples/log_lines.end -- word from.txt to.txt
+#     dacapo run examples/log_lines.end -- word from.txt to.txt
 
 def copy_lines(word: String, source: String, target: String) -> Result[i32, FileError] =
     # Both files are closed at the end of this function, whichever way it ends

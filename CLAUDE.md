@@ -17,6 +17,13 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Complete type information at module boundaries**: All top-level definitions have explicit types, so modules can be checked independently
 - **Tuples look the same everywhere**: `(a, b)` is a tuple as a value, as a type and in a pattern. `[a, b]` is a `Vec`
 
+## Programs
+
+- `endc` is the compiler (`src/bin/endc.rs`): `endc hello.end` makes `hello`. It takes a file or a directory with modules
+- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test` and `lsp`. It takes files too
+- Both are thin, and share everything in `src/lib.rs`. `dacapo` does not start `endc`
+- Neither is called `end`, because that is a reserved word in zsh and fish
+
 ## Architecture Overview
 
 ### Core Components
@@ -61,7 +68,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
 8. **Tests** (`src/testing.rs`): Runs them and shows what went wrong
 
-9. **Language server** (`src/lsp.rs`): `alg-lang lsp` for editors. It checks the whole program again after each change
+9. **Language server** (`src/lsp.rs`): `dacapo lsp` for editors. It checks the whole program again after each change
    - `src/checker/index.rs`: if `Names::is_indexing` is set, the checker notes what every name refers to, also in programs with
      mistakes. New places where names are looked up in `body.rs` need a `refers`, or renaming misses them
    - For completion, the program is checked with a marker at the cursor, and `suggest_members` or `suggest_names` sees it
@@ -329,8 +336,8 @@ def test "an empty list has no first element" =
 
 - They can be in every module, where they also see private functions, or in the directory `tests` of a package, for example as
   `tests/words.end`. Only `test` and `check` look at that directory. `build` and `run` leave out all tests
-- `alg-lang test` runs all of them, each in a process of its own, at the same time. So one can stop, end or block the program.
-  Files are read from the directory of the package. `alg-lang test -- words empty` only runs those with one of these in the name
+- `dacapo test` runs all of them, each in a process of its own, at the same time. So one can stop, end or block the program.
+  Files are read from the directory of the package. `dacapo test -- words empty` only runs those with one of these in the name
 - `assertEqual(found, expected)` needs `Equal` and `ToString`. `assert(condition)` shows the line
 - After `shouldStop(message)`, the test has to stop the program with a message that has this in it
 - Tests of a dependency are ignored
@@ -404,7 +411,7 @@ export from parse import parseToml
 - Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
   The highest that any package asks for is used, never a newer one. 1.x and 2.x together are an error
 - `end.lock` has the commits, and belongs into the repository of the program. With it, builds need no network once everything is in
-  the cache, and a tag that was moved is an error. `alg-lang add URL` gets the newest version
+  the cache, and a tag that was moved is an error. `dacapo add URL` gets the newest version
 - A dependency cannot run anything while it is compiled. There is no registry, and there are no features or build scripts
 
 ### Export/Import Syntax
@@ -464,8 +471,7 @@ before they appear. The output does not depend on the number of threads.
 ### Build and Run
 ```bash
 cargo build                    # Build the project
-cargo run <file.end>           # Check a single source file
-cargo run <directory>          # Check all modules in a directory
+cargo run -- check <path>      # Check a file, or all modules in a directory. `cargo run` is `dacapo`
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
 cargo run -- run <path> -- a b # Pass arguments to the program
 cargo run -- build -o x <path> # Compile to the executable x
@@ -477,18 +483,19 @@ cargo run -- lsp               # The language server. `editors/vscode/README.md`
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to end.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
-cargo run -- --parse-only <p>  # Stop after parsing
-cargo run -- --trace <p>       # Also print the syntax tree and the typed tree
-cargo run -- --threads=1 <p>   # Do not run anything in parallel
+cargo run -- check --threads=1 <p>         # Do not run anything in parallel
+cargo run --bin endc -- <path>             # Only the compiler
+cargo run --bin endc -- --parse-only <p>   # Stop after parsing
+cargo run --bin endc -- --check --trace <p>  # Also print the syntax tree and the typed tree
 ```
 
 ### Module System Examples
 ```bash
 # Single file mode
-cargo run examples/struct.end
+cargo run -- check examples/struct.end
 
 # Module collection mode
-cargo run examples/module_system    # A program with 7 modules
+cargo run -- check examples/module_system    # A program with 7 modules
 ```
 
 ### Testing
@@ -498,7 +505,7 @@ cargo check          # Fast syntax/type checking
 ```
 
 Tests of the library are written in End, in `tests/library`, and those of packages in `examples/*/tests`. `cargo test` runs them
-with `alg-lang test`, in `packages_pass_their_tests`. New tests of what a program computes belong there. The ones for the compiler
+with `dacapo test`, in `packages_pass_their_tests`. New tests of what a program computes belong there. The ones for the compiler
 are in Rust, or programs with an expected output.
 
 Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
@@ -675,7 +682,7 @@ Rules that are easy to miss:
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Functions of the library that can stop the program get the position of their call as a last parameter (`Signature::is_placed`), so
   that messages are about the program. Functions without a name in the library do not have it
-- `alg-lang test` makes one program with all tests, which runs the one whose number is its argument (`Start::Tests`)
+- `dacapo test` makes one program with all tests, which runs the one whose number is its argument (`Start::Tests`)
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - A recursion that is too deep ends with a message and code 101. `on_signal` in the runtime does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
@@ -692,7 +699,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 - `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
 - `lang-design-summary.md` - Comprehensive language design document
 - `examples/syntax_complete.end` - Most current syntax examples
-- `src/main.rs` - Entry point showing parsing pipeline
+- `src/lib.rs` - Both programs, with their options and all steps
 - `src/ast.rs` - Complete AST definitions
 - `src/parser.rs` - Parser implementation
 - `src/checker/mod.rs` - Entry point of the type checker

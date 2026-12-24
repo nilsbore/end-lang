@@ -52,7 +52,7 @@ impl World {
 
     /// The exit code, and everything that was printed.
     fn compiler(&self, name: &str, arguments: &[&str]) -> (i32, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_alg-lang"))
+        let output = Command::new(env!("CARGO_BIN_EXE_dacapo"))
             .args(arguments)
             .env("END_CACHE", self.path("cache"))
             .current_dir(self.path(name))

@@ -1,7 +1,7 @@
 # Cleans the sales of several shops, and sums them up.
 #
-#     alg-lang run examples/sales -- make data 6 50000     # makes data to try it with
-#     alg-lang run examples/sales -- run data
+#     dacapo run examples/sales -- make data 6 50000     # makes data to try it with
+#     dacapo run examples/sales -- run data
 #
 # `shops.csv` lists the shops and their files, and `products.csv` the products. The result is `clean.csv`,
 # `rejected.csv` with a reason for each row, and `report.txt`.

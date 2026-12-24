@@ -27,32 +27,54 @@ use crate::module_system::SourceFile;
 use crate::packages::Problem;
 use crate::testing::Test;
 
+const COMPILER_USAGE: &str = "\
+usage: endc [options] <file.end | directory>
+
+Compiles a program to an executable. `dacapo` does that for packages, which have an end.toml.
+
+options:
+  -o FILE                 where to put the executable. Otherwise, it is here and has the name of the file or directory
+  --check                 only report errors
+  --release               optimize the program. This takes longer, so it is not done otherwise
+  --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
+  --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --no-cache              compile all modules again, also those that did not change
+  --error-format=short    print errors as path:line:column: error: message
+  --threads=N             use at most N threads
+  --parse-only            stop after parsing
+  --trace                 print the result of each step";
+
 const USAGE: &str = "\
-usage: alg-lang [command] [options] [file.end | directory] [-- arguments]
+usage: dacapo <command> [options] [file.end | directory] [-- arguments]
 
 Without a file or directory, it is the package around the current one, which has an end.toml.
 
 commands:
-  check                   report errors in the program (this is the default)
+  new DIRECTORY [--lib]   make a package, for a program or a library
+  add FROM [NAME]         add a dependency to end.toml: the address of a git repository, or a directory.
+                          If it is there already, use the newest version
+  check                   report errors in the program
   build                   compile it to an executable. That of a package goes to target/debug or target/release
   run                     compile it and run it, with the arguments after `--`
   test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
-  new DIRECTORY [--lib]   make a package, for a program or a library
   lsp                     tell an editor about mistakes, types and definitions, with the language server protocol
-  add FROM [NAME]         add a dependency to end.toml: the address of a git repository, or a directory.
-                          If it is there already, use the newest version
 
 options:
   --release               optimize the program. This takes longer, so it is not done otherwise
   -o FILE                 with `build`: where to put the executable. With `test`: only build the program with the
                           tests, which runs the one whose number it gets
+  --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --no-cache              compile all modules again, also those that did not change
-  --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --error-format=short    print errors as path:line:column: error: message
-  --threads=N             use at most N threads
-  --parse-only            stop after parsing
-  --trace                 print the result of each step";
+  --threads=N             use at most N threads";
+
+/// Which of the two programs this is.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Endc,
+    Dacapo,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
@@ -63,6 +85,7 @@ enum Action {
 }
 
 struct Options {
+    tool: Tool,
     action: Action,
     path: PathBuf,
     /// For the program that is run, or parts of the names of tests.
@@ -77,21 +100,13 @@ struct Options {
     trace: bool,
 }
 
-fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut args = args.peekable();
-    let action = match args.peek().map(String::as_str) {
-        Some("check") => Some(Action::Check),
-        Some("build") => Some(Action::Build),
-        Some("run") => Some(Action::Run),
-        Some("test") => Some(Action::Test),
-        _ => None,
-    };
-    if action.is_some() {
-        args.next();
-    }
+fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Options, String> {
+    let mut args = args.iter().cloned();
+    let is_compiler = tool == Tool::Endc;
     let mut path = None;
     let mut options = Options {
-        action: action.unwrap_or(Action::Check),
+        tool,
+        action,
         path: PathBuf::new(),
         arguments: Vec::new(),
         output: None,
@@ -110,10 +125,11 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
         };
         match (name, value) {
             ("--", None) if matches!(options.action, Action::Run | Action::Test) => options.arguments = args.by_ref().collect(),
-            ("--parse-only", None) => options.parse_only = true,
+            ("--check", None) if is_compiler => options.action = Action::Check,
+            ("--parse-only", None) if is_compiler => options.parse_only = true,
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
             ("--no-cache", None) => options.use_cache = false,
-            ("--trace", None) => options.trace = true,
+            ("--trace", None) if is_compiler => options.trace = true,
             ("--release", None) => options.optimize = 2,
             ("--threads", Some(value)) => {
                 let threads = value.parse().ok().filter(|threads| *threads > 0);
@@ -127,7 +143,7 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
                 options.emit_llvm = Some(value.into());
             }
             ("-o", None) => {
-                if !matches!(options.action, Action::Build | Action::Test) {
+                if !is_compiler && !matches!(options.action, Action::Build | Action::Test) {
                     return Err("`-o` is only for `build` and `test`".to_string());
                 }
                 options.output = Some(args.next().ok_or("`-o` needs a file")?.into());
@@ -138,7 +154,11 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Options, String
         }
     }
     options.path = match path {
+        Some(path) if is_compiler && path.join(packages::MANIFEST).is_file() => {
+            return Err(format!("{} is a package, so use `dacapo build {0}`", path.display()));
+        }
         Some(path) => path,
+        None if is_compiler => return Err("expected a file or a directory".to_string()),
         None => package_here().ok_or("expected a file or a directory, or an end.toml here")?,
     };
     Ok(options)
@@ -241,7 +261,9 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
             None => default_output(options, package)?,
         };
         link::build(&modules, &output, options.optimize, options.threads, cache.as_ref())?;
-        println!("built {}", module_system::shown(&output));
+        if options.tool == Tool::Dacapo {
+            println!("built {}", module_system::shown(&output));
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -313,7 +335,7 @@ fn failed(problem: &Problem, format: ErrorFormat) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// `alg-lang new DIRECTORY [--lib]`
+/// `dacapo new DIRECTORY [--lib]`
 fn new(arguments: &[String]) -> ExitCode {
     let paths: Vec<_> = arguments.iter().filter(|argument| *argument != "--lib").collect();
     let [path] = paths[..] else {
@@ -329,7 +351,7 @@ fn new(arguments: &[String]) -> ExitCode {
     }
 }
 
-/// `alg-lang add FROM [NAME]`
+/// `dacapo add FROM [NAME]`
 fn add(arguments: &[String]) -> ExitCode {
     let (from, name) = match arguments {
         [from] if !from.starts_with('-') => (from, None),
@@ -375,34 +397,62 @@ fn run(options: &Options) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
-    let arguments: Vec<String> = env::args().skip(1).collect();
-    if arguments.first().map_or(false, |first| first == "add") {
-        return add(&arguments[1..]);
-    }
-    if arguments.first().map_or(false, |first| first == "lsp") {
-        let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        let server = thread::Builder::new().stack_size(parallel::STACK_SIZE).spawn(move || lsp::run(threads));
-        return match server.expect("a thread should start").join() {
-            Ok(Ok(())) => ExitCode::SUCCESS,
-            Ok(Err(message)) => failed(&message.into(), ErrorFormat::Pretty),
-            Err(_) => ExitCode::FAILURE,
-        };
-    }
-    if arguments.first().map_or(false, |first| first == "new") {
-        return new(&arguments[1..]);
-    }
-    let options = match parse_arguments(arguments.into_iter()) {
-        Ok(options) => options,
-        Err(error) => {
-            eprintln!("error: {}\n\n{}", error, USAGE);
-            return ExitCode::from(2);
-        }
-    };
-    let compiler = thread::Builder::new().stack_size(parallel::STACK_SIZE);
-    let compiler = compiler.spawn(move || run(&options)).expect("a thread should start");
-    compiler.join().unwrap_or_else(|_| {
+fn wrong(error: &str, usage: &str) -> ExitCode {
+    eprintln!("error: {}\n\n{}", error, usage);
+    ExitCode::from(2)
+}
+
+fn is_help(arguments: &[String]) -> bool {
+    matches!(arguments.first().map(String::as_str), None | Some("help" | "--help" | "-h"))
+}
+
+/// Run something with a stack that is large enough for deeply nested programs.
+fn with_large_stack(work: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
+    let thread = thread::Builder::new().stack_size(parallel::STACK_SIZE);
+    let thread = thread.spawn(work).expect("a thread should start");
+    thread.join().unwrap_or_else(|_| {
         eprintln!("error: this is a bug in the compiler");
         ExitCode::from(101)
     })
+}
+
+/// The program `endc`.
+pub fn endc(arguments: Vec<String>) -> ExitCode {
+    if is_help(&arguments) {
+        println!("{}", COMPILER_USAGE);
+        return ExitCode::SUCCESS;
+    }
+    match parse_arguments(Tool::Endc, Action::Build, &arguments) {
+        Ok(options) => with_large_stack(move || run(&options)),
+        Err(error) => wrong(&error, COMPILER_USAGE),
+    }
+}
+
+/// The program `dacapo`.
+pub fn dacapo(arguments: Vec<String>) -> ExitCode {
+    if is_help(&arguments) {
+        println!("{}", USAGE);
+        return ExitCode::SUCCESS;
+    }
+    let (command, rest) = (&arguments[0], &arguments[1..]);
+    let action = match command.as_str() {
+        "new" => return new(rest),
+        "add" => return add(rest),
+        "lsp" => {
+            let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+            return with_large_stack(move || match lsp::run(threads) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => failed(&message.into(), ErrorFormat::Pretty),
+            });
+        }
+        "check" => Action::Check,
+        "build" => Action::Build,
+        "run" => Action::Run,
+        "test" => Action::Test,
+        _ => return wrong(&format!("there is no command `{}`", command), USAGE),
+    };
+    match parse_arguments(Tool::Dacapo, action, rest) {
+        Ok(options) => with_large_stack(move || run(&options)),
+        Err(error) => wrong(&error, USAGE),
+    }
 }
