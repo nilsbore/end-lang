@@ -538,6 +538,7 @@ Rules that are easy to miss:
   block lasts until the end of the file
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
+- After a `while true:`, which only a `return` ends, there is no value. There is no `break`
 - A function or branch without a result can end with a call that has one, as in `def f() -> () = set.mut.add(1)`. If nothing
   says so, write `fn() -> () => ...`. After `return`, there must be no value
 - If the first branch of an `if` or `match` gives a `ref` of something copyable, the result is a copy
@@ -596,6 +597,8 @@ Rules that are easy to miss:
   can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
+- A recursion that is too deep ends with a message and code 101. `on_signal` in the runtime does that, and `probe-stack` makes
+  functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants are computed when first used
 - Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions

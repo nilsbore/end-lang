@@ -622,7 +622,7 @@ impl<'a> ModuleWriter<'a> {
             );
         }
         let name = quote(symbol);
-        let _ = write!(self.text, "\ndefine linkonce_odr void {}(ptr %p0) nounwind {{\nentry:\n{}}}\n", name, code);
+        let _ = write!(self.text, "\ndefine linkonce_odr void {}(ptr %p0) nounwind \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n", name, code);
         Ok(())
     }
 
@@ -639,7 +639,7 @@ impl<'a> ModuleWriter<'a> {
             params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
         let _ = write!(
             self.text,
-            "\ndefine {}{} {}({}) nounwind {{\nentry:\n{}}}\n",
+            "\ndefine {}{} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
             linkage,
             result,
             quote(name),
@@ -666,7 +666,7 @@ impl<'a> ModuleWriter<'a> {
         let code = writer.finish();
         let _ = write!(
             self.text,
-            "\ndefine linkonce_odr void {}(ptr %p0) nounwind {{\nentry:\n{}  ret void\n}}\n",
+            "\ndefine linkonce_odr void {}(ptr %p0) nounwind \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}  ret void\n}}\n",
             quote(symbol),
             code.text
         );
@@ -707,7 +707,7 @@ impl<'a> ModuleWriter<'a> {
             self.text,
             "{stored} = internal global [{size} x i8] zeroinitializer, align {align}\n\
              {ready} = internal global i8 0\n\
-             define {result} {name}({params}) nounwind {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
+             define {result} {name}({params}) nounwind \"probe-stack\"=\"inline-asm\" {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
              %is_ready = icmp ne i8 %ready, 0\n  br i1 %is_ready, label %use, label %enter\nenter:\n  \
              call void @end_enter_constant()\n  %again = load atomic i8, ptr {ready} acquire, align 1\n  \
              %was_ready = icmp ne i8 %again, 0\n  br i1 %was_ready, label %leave, label %compute\ncompute:\n{call}  \

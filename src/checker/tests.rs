@@ -1042,6 +1042,25 @@ fn borrowed_values_that_are_copied_have_the_type_itself() {
 }
 
 #[test]
+fn endless_loops_need_no_value_after_them() {
+    accepts("def f(n: given i32) -> i32 =\n    while true:\n        n = n + 1\n        if n > 5: return n");
+    accepts("def f(n: i32) -> i32 =\n    if n > 1: 1\n    else:\n        while true: print(1)");
+    accepts("def f() -> () =\n    while true: print(1)\ndef g() -> () =\n    f()\n    spawn(fn() =>\n        while true: print(1)).wait()");
+    // It can end
+    rejects("def f(b: bool) -> i32 =\n    while b: return 1", "expected `i32`, found no value");
+    rejects("def f() -> i32 =\n    while true: return 1\n    print(1)", "expected `i32`");
+    rejects("def f() -> i32 =\n    while true: return \"a\"", "expected `i32`, found `String`");
+    // Nothing is used after the loop, but it is used again inside
+    let with = |code: &str| format!("def take(v: given Vec[i32]) -> () = print(v.len())\ndef f(v: given Vec[i32]) -> i32 =\n    while true:\n        {}", code);
+    accepts(&with("if v.isEmpty():\n            take(v.give)\n            return 1"));
+    rejects(&with("take(v.give)"), "moved");
+    rejects(
+        "def f() -> ref Vec[i32] =\n    let v: given Vec[i32] = [1]\n    while true: return v",
+        "borrow",
+    );
+}
+
+#[test]
 fn arms_after_an_error_are_not_blamed() {
     let messages = run(&[("", "def f(v: Vec[i32]) -> i32 = match (v.gett(0), 1):\n    | (Some(1), _) => 1\n    | (Some(2), 2) => 2\n    | _ => 3")], 1).unwrap_err();
     assert_eq!(messages.len(), 1, "{:?}", messages);

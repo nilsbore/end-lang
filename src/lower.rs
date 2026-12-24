@@ -578,6 +578,7 @@ impl<'a> Lowering<'a> {
                 }
                 self.end_then(End::Goto(done), done);
             }
+            // An endless loop has an end here as well. What the block keeps until its end stays that long.
             ExprKind::While(condition, body) => {
                 let (start, again, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.end_then(End::Goto(start), start);

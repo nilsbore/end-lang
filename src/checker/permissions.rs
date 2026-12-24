@@ -501,6 +501,7 @@ impl<'a> Checker<'a> {
                     checker.expr(body, Need::Read);
                     done
                 });
+                self.state.unreachable |= expr.ty == Ty::Never;
                 Mode::Owned
             }
             ExprKind::For(id, values, body) => {

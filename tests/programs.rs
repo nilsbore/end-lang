@@ -696,6 +696,44 @@ fn only_changed_modules_are_compiled_again() {
 }
 
 #[test]
+fn a_full_stack_ends_the_program() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("deep.alg");
+    std::fs::write(
+        &source,
+        r#"
+def deep(n: i32) -> i32 = deep(n + 1) + n % 3
+
+# Each call needs more than the page after the stack.
+def large(n: i32) -> i32 =
+    let a: Array[i64, 60000] = Array.filled(i64(n))
+    if n < 0: return i32(a[0])
+    large(n + 1) + i32(a[n])
+
+def main() -> () =
+    print("before")
+    match args()[0]:
+    | "deep" => print(deep(1))
+    | "large" => print(large(1))
+    | "task" => print(spawn(fn() => deep(1)).wait())
+    | _ => print(spawn(fn() => large(1)).wait())
+"#,
+    )
+    .unwrap();
+    for optimize in ["--opt=0", "--opt=2"] {
+        let program = directory.path().join("deep");
+        let output = compiler().args(["build", optimize, "-o"]).args([&program, &source]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        for how in ["deep", "large", "task", "large task"] {
+            let output = Command::new(&program).arg(how).output().unwrap();
+            assert_eq!(output.status.code(), Some(101), "{} {}", optimize, how);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+            assert!(String::from_utf8_lossy(&output.stderr).starts_with("too many calls inside each other"));
+        }
+    }
+}
+
+#[test]
 fn toml_is_read_as_its_tests_say() {
     let directory = tempfile::tempdir().unwrap();
     let program = directory.path().join("toml");

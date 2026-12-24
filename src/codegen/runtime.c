@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -46,6 +47,58 @@ static _Noreturn void stop(int code) {
     fflush(stderr);
     save_files();
     _exit(code);
+}
+
+// A thread has only so much space for calls. Below that is a page that nothing can use, and functions with more than
+// a page of variables touch every page of them. So a recursion that is too deep always ends with a signal.
+
+static _Thread_local char *stack_end;
+
+static void on_signal(int signal, siginfo_t *info, void *unused) {
+    (void)unused;
+    enum { NEAR = 1 << 20 };
+    ptrdiff_t distance = (char *)info->si_addr - stack_end;
+    if (stack_end && distance > -NEAR && distance < NEAR) {
+        // This thread may be in the middle of anything. If it cannot save what it printed, it ends without that.
+        alarm(2);
+        if (!ftrylockfile(stdout)) {
+            fflush(stdout);
+            funlockfile(stdout);
+        }
+        static const char message[] = "too many calls inside each other, such as a recursion without an end\n";
+        ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
+        (void)written;
+        stop(101);
+    }
+    // Something else, so let it happen again without this function.
+    struct sigaction normal = {.sa_handler = SIG_DFL};
+    sigaction(signal, &normal, NULL);
+}
+
+enum { SIGNAL_STACK = 1 << 16 };
+
+// Every thread calls this once, with some space that the function above can use instead of the full stack.
+static void watch_stack(void *space) {
+#ifdef __APPLE__
+    stack_end = (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+#else
+    int pthread_getattr_np(pthread_t, pthread_attr_t *);
+    pthread_attr_t attributes;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &attributes)) return;
+    void *end = NULL;
+    pthread_attr_getstack(&attributes, &end, &size);
+    pthread_attr_destroy(&attributes);
+    stack_end = end;
+#endif
+    stack_t stack = {.ss_sp = space, .ss_size = SIGNAL_STACK};
+    sigaltstack(&stack, NULL);
+}
+
+static void unwatch_stack(void *space) {
+    stack_t none = {.ss_flags = SS_DISABLE};
+    sigaltstack(&none, NULL);
+    free(space);
 }
 
 // Values of type `String` point to one of these. Strings are never changed.
@@ -976,6 +1029,11 @@ static char **argument_values;
 void end_start(int32_t count, char **values) {
     argument_count = count;
     argument_values = values;
+    static char space[SIGNAL_STACK];
+    watch_stack(space);
+    struct sigaction action = {.sa_sigaction = on_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+    sigaction(SIGSEGV, &action, NULL);
+    sigaction(SIGBUS, &action, NULL);
 }
 
 const Vec *end_args(void) {
@@ -1239,6 +1297,9 @@ static void run(Task *task) {
 
 static void *worker(void *unused) {
     (void)unused;
+    void *space = malloc(SIGNAL_STACK);
+    if (!space) end_panic("out of memory");
+    watch_stack(space);
     pthread_mutex_lock(&lock);
     while (!leaving) {
         if (first_task && running - reading <= limit) {
@@ -1256,6 +1317,7 @@ static void *worker(void *unused) {
     }
     pthread_mutex_unlock(&lock);
     free(unowned);
+    unwatch_stack(space);
     return NULL;
 }
 

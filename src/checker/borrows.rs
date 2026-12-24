@@ -484,6 +484,9 @@ impl<'a> Builder<'a> {
                 self.value(body);
                 self.repeat(start);
                 self.ends = done;
+                if expr.ty == Ty::Never {
+                    self.ends.clear();
+                }
                 Vec::new()
             }
             ExprKind::For(id, values, body) => {

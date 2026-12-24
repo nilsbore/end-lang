@@ -62,7 +62,6 @@ export def parseToml(text: String) -> Result[Value, TomlError] =
             let value = parser.mut.value_in(path.len())?
             parser.mut.end_of_line()?
             add_to(root.mut, current, 0, path, value.give).mapErr(fn(message) => parser.error_at(start, message))?
-    Ok(finished(root.give))
 
 # Building the document
 
@@ -190,7 +189,6 @@ def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
         | Some(c) =>
             if is_forbidden(c): return Err(self.error("a comment cannot have control characters"))
             self.chars.mut.next()
-    Ok(())
 
 def Parser.copy(self: Parser) -> Parser = {text = self.text, chars = self.chars, depth = self.depth}
 
@@ -206,7 +204,6 @@ def Parser.skip_lines(self: mut Parser) -> Result[(), TomlError] =
         self.mut.skip_spaces()
         self.mut.comment()?
         if !self.mut.line_break(): return Ok(())
-    Ok(())
 
 def is_forbidden(c: char) -> bool = c < ' ' && c != '\t' || c == '\x7f'
 
@@ -234,7 +231,6 @@ def Parser.key(self: mut Parser) -> Result[Vec[String], TomlError] =
         self.check_depth(parts.len())?
         self.mut.skip_spaces()
         if !self.mut.eat('.'): return Ok(parts)
-    Ok(parts)
 
 def Parser.is_after_quote(self: Parser) -> bool =
     let at = self.chars.offset()
@@ -290,7 +286,6 @@ def Parser.list(self: mut Parser) -> Result[Value, TomlError] =
         if !self.mut.eat(','):
             if self.mut.eat(']'): return Ok(List(items))
             return Err(self.error("expected `,` or `]`, found " + self.next_shown()))
-    Ok(List(items))
 
 def Parser.inline_table(self: mut Parser) -> Result[Value, TomlError] =
     self.mut.expect_here('{')?
@@ -308,7 +303,6 @@ def Parser.inline_table(self: mut Parser) -> Result[Value, TomlError] =
         if !self.mut.eat(','):
             if self.mut.eat('}'): return Ok(finished(table.give))
             return Err(self.error("expected `,` or `}`, found " + self.next_shown()))
-    Ok(finished(table.give))
 
 # Texts
 
@@ -346,7 +340,6 @@ def Parser.literal(self: mut Parser, has_lines: bool) -> Result[String, TomlErro
             | Some(quotes) => return Ok(self.text.slice(start, end) + quotes)
             | None => self.chars.mut.next()
         | _ => self.mut.text_char(has_lines)?
-    Ok("")
 
 # After the first quote, with escapes.
 def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError] =
@@ -374,7 +367,6 @@ def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError]
             else: parts.mut.push(self.mut.escape()?)
             start = self.chars.offset()
         | _ => self.mut.text_char(has_lines)?
-    Ok("")
 
 # A character that is not special, or a line break.
 def Parser.text_char(self: mut Parser, has_lines: bool) -> Result[(), TomlError] = match self.chars.peek():
@@ -396,7 +388,6 @@ def Parser.continues(self: mut Parser) -> bool =
         if !ahead.mut.line_break():
             self.chars = ahead.chars
             return true
-    true
 
 def Parser.escape(self: mut Parser) -> Result[String, TomlError] =
     let error = self.error("unknown escape, as " + self.next_shown() + " after a `\\`")

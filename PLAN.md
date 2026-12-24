@@ -549,8 +549,9 @@ A parser of 570 lines passes all official tests of TOML 1.1. What got in the way
 - [x] A `Vec` had no `get`, although texts and maps do
 - [x] After an error in the value of a `match`, all of its arms were errors as well
 - [x] `v.first().isNone()`, and other uses of an `Option` that borrows something copyable, were errors with a strange message
-- [ ] After a `while true:` that only `return` ends, a value is needed that no program ever reaches
-- [ ] A recursion that is too deep ends the program with a segmentation fault, and no message
+- [x] After a `while true:` that only `return` ends, a value was needed that no program ever reaches
+- [x] A recursion that is too deep ended the program with a segmentation fault, and no message. A function with a large `Array`
+  could even skip the page after the stack that nothing can use
 - [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
   next to its type. That is on purpose, since implementations apply everywhere
 

@@ -2158,8 +2158,15 @@ impl<'a> BodyChecker<'a> {
             BlockExpr::While(while_) => {
                 let condition = Box::new(self.check(&while_.expr, &Ty::Prim(Prim::Bool)));
                 let body = Box::new(self.control(&while_.body, span, Want::Nothing));
-                let kind = ExprKind::While(condition, body);
-                self.wanted(unit_expr(kind, span), &want)
+                // This only ends together with the function, so it does not need a value.
+                let is_endless = matches!(while_.expr.0, ast::Expr::Literal(ast::Literal::Bool(true)));
+                let mut value = unit_expr(ExprKind::While(condition, body), span);
+                if let (true, Want::Type(ty)) = (is_endless, &want) {
+                    if !self.infer.coerce(&Ty::unit(), ty) {
+                        value.ty = Ty::Never;
+                    }
+                }
+                self.wanted(value, &want)
             }
             BlockExpr::For(for_) => {
                 let value = self.for_(for_, span);
