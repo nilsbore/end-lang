@@ -72,7 +72,7 @@ def line(name: String, sum: Sum) -> String =
         + padded(money(sum.cents), 16, true) + " EUR"
 
 def padded(text: String, width: i32, before: bool) -> String =
-    let space = " ".repeat(width - text.chars().count())
+    let space = " ".repeat(width - text.graphemes().count())
     if before: space + text
     else: text + space
 

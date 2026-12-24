@@ -32,7 +32,12 @@ def main() -> () =
     print((toChar(233), toChar(55296), "\x41\u{42}"))
     print((text.chars().filter(fn(c) => !c.isAscii()), text.chars().rest(), text.chars().toVec().len()))
     # One picture, made of five characters of Unicode
-    print(("👩‍👩‍👧".len(), "👩‍👩‍👧".chars().count()))
+    print(("👩‍👩‍👧".len(), "👩‍👩‍👧".chars().count(), "👩‍👩‍👧".graphemes().count()))
+    for (at, part) in "e\u{301}🇸🇪👩‍👩‍👧क्षि각\r\n!".graphemeIndices(): print(at.toString() + " " + part.trim() + " " + part.chars().count().toString())
+    # What a text field does for a backspace
+    let typed = "hi 👋🏽".graphemes()
+    typed.mut.nextBack()
+    print("[" + typed.rest() + "]")
     print(text.slice(0, 2))
     print(text.chars().map(fn(c) => c).len())
     # Stops the program

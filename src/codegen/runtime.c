@@ -625,6 +625,112 @@ static const String *changed_text(const String *text, const CaseTable *table) {
 const String *end_upperText(const String *text) { return changed_text(text, &upper_table); }
 const String *end_lowerText(const String *text) { return changed_text(text, &lower_table); }
 
+// Characters as people see them, which can be several of Unicode: extended grapheme clusters, by the rules of
+// https://www.unicode.org/reports/tr29/
+
+static GraphemeClass class_of(uint32_t c) {
+    if (c < 0x300) {
+        if (c >= ' ' && c < 0x7f) return OTHER_CLASS;
+        if (c < ' ') return c == '\r' ? CR : c == '\n' ? LF : CONTROL;
+    }
+    // Syllables of a first letter and a vowel, and 27 for each with a last letter.
+    if (c >= 0xac00 && c <= 0xd7a3) return (c - 0xac00) % 28 ? HANGUL_LVT : HANGUL_LV;
+    size_t from = 0, to = COUNT(grapheme_classes);
+    while (from < to) {
+        size_t middle = (from + to) / 2;
+        if (grapheme_classes[middle].first <= c) from = middle + 1;
+        else to = middle;
+    }
+    if (!from || c > grapheme_classes[from - 1].last) return OTHER_CLASS;
+    return grapheme_classes[from - 1].class;
+}
+
+// What came before in the same grapheme.
+typedef struct {
+    GraphemeClass last;
+    // An odd number of halves of a flag.
+    bool half_flag;
+    // A pictograph, and only `EXTEND` and the like after it.
+    bool pictograph;
+    // That, and a joiner at the end.
+    bool joined;
+    // A consonant of an Indic script, only `EXTEND` and the like after it, and a linker among those.
+    bool consonant, linked;
+} Cluster;
+
+static bool is_extending(GraphemeClass class) {
+    return class == EXTEND || class == LINKER || class == NON_JOINER || class == JOINER;
+}
+
+static bool continues(const Cluster *before, GraphemeClass next) {
+    GraphemeClass last = before->last;
+    if (last == CR) return next == LF;
+    if (last == LF || last == CONTROL || next == CR || next == LF || next == CONTROL) return false;
+    if (is_extending(next) || next == SPACING || last == PREPEND) return true;
+    switch (next) {
+        case HANGUL_L:
+        case HANGUL_LV:
+        case HANGUL_LVT: return last == HANGUL_L;
+        case HANGUL_V: return last == HANGUL_L || last == HANGUL_LV || last == HANGUL_V;
+        case HANGUL_T: return last == HANGUL_LV || last == HANGUL_V || last == HANGUL_LVT || last == HANGUL_T;
+        case CONSONANT: return before->linked;
+        case PICTOGRAPH: return before->joined;
+        case REGIONAL: return before->half_flag;
+        default: return false;
+    }
+}
+
+static void add_to_cluster(Cluster *cluster, GraphemeClass next) {
+    cluster->half_flag = next == REGIONAL && !cluster->half_flag;
+    cluster->joined = next == JOINER && cluster->pictograph;
+    cluster->pictograph = next == PICTOGRAPH || (cluster->pictograph && is_extending(next) && next != JOINER);
+    cluster->consonant = next == CONSONANT || (cluster->consonant && is_extending(next) && next != NON_JOINER);
+    cluster->linked = cluster->consonant && next != CONSONANT && (cluster->linked || next == LINKER);
+    cluster->last = next;
+}
+
+// The end of the grapheme that starts at `at`, which is not after `end`.
+int32_t end_graphemeEnd(const String *text, int32_t at, int32_t end) {
+    const char *from = text->bytes + at, *stop = text->bytes + end;
+    // Most texts are simple.
+    if (end - at >= 2 && !(from[0] & 0x80) && !(from[1] & 0x80) && from[0] != '\r') return at + 1;
+    Cluster cluster = {0};
+    add_to_cluster(&cluster, class_of(decode(&from)));
+    while (from < stop) {
+        const char *next = from;
+        GraphemeClass class = class_of(decode(&next));
+        if (!continues(&cluster, class)) break;
+        add_to_cluster(&cluster, class);
+        from = next;
+    }
+    return from - text->bytes;
+}
+
+// The start of the grapheme that ends at `end`, which is not before `start`.
+int32_t end_graphemeStart(const String *text, int32_t start, int32_t end) {
+    const char *bytes = text->bytes, *at = bytes + end, *stop = bytes + start;
+    if (end - start >= 2 && !(at[-1] & 0x80) && !(at[-2] & 0x80) && at[-1] != '\n') return end - 1;
+    // Go back to a place where a grapheme surely ends, and then forward again.
+    GraphemeClass after = OTHER_CLASS;
+    while (at > stop) {
+        const char *before = at - 1;
+        while (!is_boundary(*before)) before--;
+        const char *next = before;
+        GraphemeClass class = class_of(decode(&next));
+        // Whatever is before this character, the next one does not continue it.
+        Cluster possible = {.last = class, .half_flag = class == REGIONAL, .joined = class == JOINER, .linked = is_extending(class)};
+        if (at < bytes + end && !continues(&possible, after)) break;
+        at = before;
+        after = class;
+    }
+    int32_t from = at - bytes;
+    for (;;) {
+        int32_t next = end_graphemeEnd(text, from, end);
+        if (next >= end) return from;
+        from = next;
+    }
+}
+
 const String *end_trimmed(const String *text, bool at_start, bool at_end) {
     const char *start = text->bytes, *end = text->bytes + text->length;
     while (at_start && start < end) {

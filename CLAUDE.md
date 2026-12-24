@@ -312,8 +312,9 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
 - `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list
 - `isAlphabetic` and so on, upper and lower case are those of Unicode, and of Rust. `"ß".toUpper()` is `"SS"`
-- What looks like one character can be several, such as `é` with an accent of its own, or a family of emojis. Like in Rust, there
-  is nothing for that in the library
+- What people see as one character can be several, such as `é` with an accent of its own, a flag, or a family of emojis.
+  `text.graphemes()` goes through those, as texts, and is a cursor like `chars()`. Use it for the width of a column, or a
+  backspace. Two ways to write `é` are still not equal
 - `readBytes` and `writeBytes` are for files that are not texts
 
 ## Module System Architecture

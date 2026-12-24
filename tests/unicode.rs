@@ -1,8 +1,11 @@
 //! What the runtime knows about characters comes from Rust. `UPDATE_UNICODE=1 cargo test --test unicode` writes
 //! the tables again, for a Rust with a newer version of Unicode.
 
+use icu_properties::props::{Alphabetic, ExtendedPictographic, GraphemeClusterBreak, IndicConjunctBreak};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use std::fmt::Write;
 use std::path::Path;
+use unicode_segmentation::UnicodeSegmentation;
 
 const FILE: &str = "src/codegen/unicode.c";
 
@@ -58,6 +61,43 @@ fn mapping(name: &str, map: impl Fn(char) -> Vec<char>) -> String {
         + &table(&format!("static const SpecialCase {}_special[]", name), special.into_iter())
 }
 
+/// What matters for where a text can be taken apart, as one property.
+fn graphemes() -> String {
+    let (breaks, conjuncts) = (CodePointMapData::<GraphemeClusterBreak>::new(), CodePointMapData::<IndicConjunctBreak>::new());
+    let pictographs = CodePointSetData::new::<ExtendedPictographic>();
+    let class = |c: char| match (breaks.get(c), conjuncts.get(c)) {
+        // The runtime computes these.
+        (GraphemeClusterBreak::LV | GraphemeClusterBreak::LVT, _) => None,
+        (GraphemeClusterBreak::CR, _) => Some("CR"),
+        (GraphemeClusterBreak::LF, _) => Some("LF"),
+        (GraphemeClusterBreak::Control, _) => Some("CONTROL"),
+        (GraphemeClusterBreak::ZWJ, _) => Some("JOINER"),
+        (GraphemeClusterBreak::Extend, IndicConjunctBreak::Linker) => Some("LINKER"),
+        (GraphemeClusterBreak::Extend, IndicConjunctBreak::Extend) => Some("EXTEND"),
+        (GraphemeClusterBreak::Extend, _) => Some("NON_JOINER"),
+        (GraphemeClusterBreak::SpacingMark, _) => Some("SPACING"),
+        (GraphemeClusterBreak::Prepend, _) => Some("PREPEND"),
+        (GraphemeClusterBreak::RegionalIndicator, _) => Some("REGIONAL"),
+        (GraphemeClusterBreak::L, _) => Some("HANGUL_L"),
+        (GraphemeClusterBreak::V, _) => Some("HANGUL_V"),
+        (GraphemeClusterBreak::T, _) => Some("HANGUL_T"),
+        (_, IndicConjunctBreak::Consonant) => Some("CONSONANT"),
+        _ if pictographs.contains(c) => Some("PICTOGRAPH"),
+        _ => None,
+    };
+    let mut ranges: Vec<(u32, u32, &str)> = Vec::new();
+    for c in chars() {
+        let Some(class) = class(c) else { continue };
+        let c = u32::from(c);
+        match ranges.last_mut() {
+            Some((_, last, other)) if *last + 1 == c && *other == class => *last = c,
+            _ => ranges.push((c, c, class)),
+        }
+    }
+    let rows = ranges.iter().map(|(first, last, class)| format!("{{{:#x}, {:#x}, {}}}", first, last, class));
+    table("static const GraphemeRange grapheme_classes[]", rows)
+}
+
 fn table(head: &str, rows: impl Iterator<Item = String>) -> String {
     let mut text = format!("\n{} = {{", head);
     let mut width = 1000;
@@ -95,7 +135,18 @@ typedef struct {
 // The other case has several characters, up to a zero.
 typedef struct {
     uint32_t from, to[3];
-} SpecialCase;\n";
+} SpecialCase;
+
+// What a character is for finding out where one that people see ends.
+typedef enum {
+    OTHER_CLASS, CR, LF, CONTROL, EXTEND, LINKER, NON_JOINER, JOINER, SPACING, PREPEND, REGIONAL,
+    HANGUL_L, HANGUL_V, HANGUL_T, HANGUL_LV, HANGUL_LVT, CONSONANT, PICTOGRAPH
+} GraphemeClass;
+
+typedef struct {
+    uint32_t first, last;
+    GraphemeClass class;
+} GraphemeRange;\n";
     text += &set("alphabetic", char::is_alphabetic);
     text += &set("numeric", char::is_numeric);
     text += &set("white_space", char::is_whitespace);
@@ -106,11 +157,17 @@ typedef struct {
     text += &set("case_ignorable", |c| ends_word(&format!("a{}", c)) && !ends_word(&c.to_string()));
     text += &mapping("to_upper", |c| c.to_uppercase().collect());
     text += &mapping("to_lower", |c| c.to_lowercase().collect());
+    text += &graphemes();
     text
 }
 
 #[test]
 fn tables_are_those_of_rust() {
+    // Otherwise the tables would be for different versions of Unicode.
+    let alphabetic = CodePointSetData::new::<Alphabetic>();
+    if !chars().all(|c| alphabetic.contains(c) == c.is_alphabetic()) {
+        return;
+    }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
     let known = std::fs::read_to_string(&path).unwrap_or_default();
     if std::env::var_os("UPDATE_UNICODE").is_some() {
@@ -287,4 +344,94 @@ def check(bytes: Vec[u8]) -> () =
         let _ = writeln!(expected, "strip {} {}", option(text.strip_prefix('a')), option(text.strip_suffix('Σ')));
     }
     same(&run(code, &file), &expected);
+}
+
+/// Prints where each line can be taken apart, forward and backward.
+const GRAPHEMES: &str = r#"
+def main() -> Result[(), FileError] =
+    for line in File.open(args()[0])?:
+        # Line breaks are in the texts as well, so they are written in another way
+        let text = line.replace("<n>", "\n").replace("<r>", "\r")
+        let found: given Vec[i32] = []
+        for (at, part) in text.graphemeIndices():
+            found.mut.push(at)
+            if text.slice(at, at + part.len()) != part: panic("not at its place")
+        let back: given Vec[i32] = []
+        let parts = text.graphemes()
+        let going = true
+        while going:
+            match parts.mut.nextBack():
+            | Some(part) => back.mut.push(parts.rest().len())
+            | None => going = false
+        back.mut.reverse()
+        # From both ends in turn
+        let ends = text.graphemes()
+        let mixed: given Vec[String] = []
+        let going = true
+        while going:
+            match ends.mut.next():
+            | Some(part) => mixed.mut.push(part)
+            | None => going = false
+            match ends.mut.nextBack():
+            | Some(part) => mixed.mut.push(part)
+            | None => ()
+        let all = text.graphemes().toVec()
+        if back != found || join(all, "") != text || all.len() != text.graphemes().count(): panic("backward: " + back.toString() + found.toString())
+        mixed.mut.sort()
+        let sorted: given Vec[String] = all.share
+        sorted.mut.sort()
+        if mixed != sorted: panic("from both ends: " + text)
+        print(found)
+    Ok(())
+"#;
+
+fn grapheme_starts(texts: &[String]) -> String {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("texts");
+    let lines: Vec<_> = texts.iter().map(|text| text.replace('\n', "<n>").replace('\r', "<r>") + "\n").collect();
+    std::fs::write(&file, lines.concat()).unwrap();
+    run(GRAPHEMES, &file)
+}
+
+#[test]
+fn graphemes_are_those_of_unicode() {
+    let (mut texts, mut expected) = (Vec::new(), String::new());
+    for line in include_str!("grapheme_breaks.txt").lines().filter(|line| !line.starts_with('#')) {
+        let (mut text, mut starts) = (String::new(), Vec::new());
+        for part in line.trim_matches(|c| c == '÷' || c == ' ').split(" ÷ ") {
+            starts.push(text.len());
+            let codes = part.split(" × ").map(|code| u32::from_str_radix(code, 16).unwrap());
+            text.extend(codes.map(|code| char::from_u32(code).unwrap()));
+        }
+        texts.push(text);
+        let _ = writeln!(expected, "{:?}", starts);
+    }
+    assert!(texts.len() > 700);
+    same(&grapheme_starts(&texts), &expected);
+}
+
+#[test]
+fn graphemes_are_those_of_a_crate() {
+    let mut random = Random(11);
+    // Each class of characters, and some that are in no class.
+    let pieces = [
+        "a", "é", "\r", "\n", "\u{1}", "\u{301}", "\u{94d}", "\u{200c}", "\u{200d}", "\u{903}", "\u{600}", "🇸", "🇪", "🇸", "ᄀ", "ᅡ", "ᆨ", "가", "각",
+        "क", "ष", "👩", "👧", "🏽", "❤", "\u{fe0f}", "中", "\u{10ffff}",
+    ];
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..12000 {
+        // Few different ones make sequences more likely.
+        let some: Vec<&str> = (0..4).map(|_| pieces[random.below(pieces.len())]).collect();
+        texts.push((0..random.below(12)).map(|_| some[random.below(4)]).collect());
+    }
+    // Every character, next to others.
+    let all: Vec<char> = chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
+    for some in all.chunks(200) {
+        texts.push(some.iter().flat_map(|c| [*c, 'a', *c, '\u{301}', *c, *c]).collect());
+    }
+    let mut expected = String::new();
+    for text in &texts {
+        let _ = writeln!(expected, "{:?}", text.grapheme_indices(true).map(|(at, _)| at).collect::<Vec<_>>());
+    }
+    same(&grapheme_starts(&texts), &expected);
 }

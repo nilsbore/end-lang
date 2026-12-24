@@ -14,7 +14,15 @@ mid dle|
 (Ok(Hé), Err(not valid UTF-8 at position 1), H�i)
 (Some(é), None, AB)
 ([ü, ß], Grüße, 5)
-(18, 5)
+(18, 5, 1)
+0 é 2
+3 🇸🇪 2
+11 👩‍👩‍👧 5
+29 क्षि 4
+41 각 1
+44  2
+46 ! 1
+[hi ]
 Gr
 5
 ééÜ

@@ -537,8 +537,10 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - A length in characters would take time for each call, and a position in characters for each use. So bytes are the honest unit.
 - `chars()` walks through the text instead of making a list, which took four bytes for each character.
 - `text.slice(start, end)` gives a new text, and does not borrow. `text[start..end]` would need ranges as values in an index.
-- Characters as people see them (grapheme clusters) are not in the library, and neither are normal forms. `"é"` can be written in
-  two ways, which are not equal.
+- `graphemes()` goes through what people see as characters (extended grapheme clusters). Rust leaves that to a package, but there
+  are none here, and every text field needs it. Tests compare it with the cases of Unicode, and with `unicode-segmentation`.
+- Normal forms are not in the library. `"é"` can be written in two ways, which are not equal. Neither is the width of characters
+  in a terminal, where `中` takes two columns.
 
 #### Interfaces: `examples/gui`
 

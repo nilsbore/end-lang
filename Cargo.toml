@@ -9,3 +9,7 @@ edition = "2021"
 ariadne = "0.1.2"
 tempfile = "3.0"
 
+# Only for `tests/unicode.rs`. These versions know the same characters as Rust, with Unicode 17.
+[dev-dependencies]
+icu_properties = "=2.2.0"
+unicode-segmentation = "=1.13.2"

@@ -892,6 +892,12 @@ export def String.chars(self: String) -> Chars = {text = self, at = 0, end = sel
 # The characters with their positions.
 export def String.charIndices(self: String) -> CharIndices = {chars = self.chars()}
 
+# To go through what people see as characters. Those can be several characters of Unicode, such as a letter with an
+# accent of its own, a flag, or a family of emojis. So each is a text.
+export def String.graphemes(self: String) -> Graphemes = {text = self, at = 0, end = self.len()}
+
+export def String.graphemeIndices(self: String) -> GraphemeIndices = {graphemes = self.graphemes()}
+
 export def String.bytes(self: String) -> Vec[u8] = builtin
 
 # Whether a character starts or the text ends at this position.
@@ -1042,6 +1048,43 @@ export def type CharIndices = {private chars: Chars}
 def Iterate[(i32, char)]^CharIndices.next(self: mut CharIndices) -> Option[(i32, char)] =
     let at = self.chars.offset()
     Some((at, self.chars.mut.next()?))
+
+# Goes through a text like `Chars`.
+export def type Graphemes = {private text: String, private at: i32, private end: i32}
+
+def Iterate[String]^Graphemes.next(self: mut Graphemes) -> Option[String] =
+    let found = self.peek()?
+    self.at = self.at + found.len()
+    Some(found)
+
+# The last one that is left, which is not given again.
+export def Graphemes.nextBack(self: mut Graphemes) -> Option[String] =
+    if self.at >= self.end: return None
+    let (start, end) = (graphemeStart(self.text, self.at, self.end), self.end)
+    self.end = start
+    Some(sliceText(self.text, start, end))
+
+export def Graphemes.peek(self: Graphemes) -> Option[String] =
+    if self.at >= self.end: None
+    else: Some(sliceText(self.text, self.at, graphemeEnd(self.text, self.at, self.end)))
+def graphemeEnd(text: String, at: i32, end: i32) -> i32 = builtin
+def graphemeStart(text: String, start: i32, end: i32) -> i32 = builtin
+
+export def Graphemes.offset(self: Graphemes) -> i32 = self.at
+export def Graphemes.rest(self: Graphemes) -> String = sliceText(self.text, self.at, self.end)
+export def Graphemes.toVec(self: Graphemes) -> Vec[String] = collect(self)
+
+export def Graphemes.count(self: Graphemes) -> i32 =
+    let (at, count) = (self.at, 0)
+    while at < self.end:
+        at = graphemeEnd(self.text, at, self.end)
+        count = count + 1
+    count
+
+export def type GraphemeIndices = {private graphemes: Graphemes}
+def Iterate[(i32, String)]^GraphemeIndices.next(self: mut GraphemeIndices) -> Option[(i32, String)] =
+    let at = self.graphemes.offset()
+    Some((at, self.graphemes.mut.next()?))
 
 # Characters. What they are is as in Unicode, for all scripts.
 export def char.isAlphabetic(self: char) -> bool = builtin
