@@ -93,6 +93,11 @@ impl<'a> Names<'a> {
                     open_blocks.push(names.opens.len());
                     names.opens.push(open);
                 }
+                Def::Implement(def) => match &def.equals {
+                    Some(func) if !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None }),
+                    // Without methods, it is all there is.
+                    _ => names.opens.push(&def.open),
+                },
                 Def::Close(close) => {
                     let closing = close.ty.0.to_string();
                     let message = match open_blocks.pop() {
@@ -151,6 +156,16 @@ impl<'a> Names<'a> {
     pub fn type_params(&self, id: TypeId) -> Vec<bool> {
         self.types[id.index].generics.iter().flat_map(|generics| &generics.args).map(is_size).collect()
     }
+}
+
+/// Whether `Equal` is not the one of the library.
+fn has_own_equal(program: &Program) -> bool {
+    program.defs.iter().any(|def| match def {
+        Def::Trait(def) => def.name.0 == "Equal",
+        Def::Import(ImportStatement::From(import)) => import.items.iter().any(|item| item == "Equal"),
+        Def::Import(ImportStatement::Direct(import)) => import.item == "Equal",
+        _ => false,
+    })
 }
 
 fn is_size(param: &Item) -> bool {

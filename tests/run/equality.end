@@ -1,0 +1,18 @@
+# The comparisons that the compiler writes, for valgrind. `tests/library/equality.end` has the rest
+def type Color = | Red | Mixed(i32, String)
+def Equal^Color
+def type Tree without copy = {name: String, kids: Vec[Tree], color: Option[Color]}
+def Equal^Tree
+def type List without copy = | End | Item(i32, List)
+def Equal^List
+def tree(name: String, last: Color) -> Tree =
+    {name = "root", color = None, kids = [
+        {name = name, kids = [], color = Some(Red)},
+        {name = "b", kids = [{name = "c", kids = [], color = Some(last)}], color = None},
+    ]}
+
+def main() -> () =
+    print(tree("a" + 1.toString(), Mixed(1, "x" + 2.toString())) == tree("a1", Mixed(1, "x2")))
+    print(tree("a", Red) == tree("a", Mixed(1, "x")))
+    let list = fn(n: i32) => Item(1, Item(n, End))
+    print((list(2) == list(2), list(2) == list(3), list(2) == End))

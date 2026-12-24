@@ -1148,23 +1148,77 @@ fn types_say_that_their_values_move() {
 }
 
 #[test]
+fn traits_without_a_body() {
+    let common = "def trait Marker for T: type = {}\ndef marked(x: T) -> i32 for T: Marker = 1\n";
+    accepts(&format!("{}def type P = {{x: i32}}\ndef Marker^P\ndef f() -> i32 = marked(P(x = 1))", common));
+    accepts(&format!("{}def Marker^Vec[T] for T: type\ndef f() -> i32 = marked([1])", common));
+    accepts(&format!("{}def Marker^i32\ndef f() -> i32 = marked(1)", common));
+    rejects(&format!("{}def f() -> i32 = marked(1)", common), "does not implement `Marker`");
+    rejects("def type P = {x: i32}\ndef ToString^P", "`ToString` for `P` is missing `toString`");
+    rejects("def type P = {x: i32}\ndef Nothing^P", "type `Nothing` is not defined");
+    rejects("def ToString^i32", "either the trait or the type must be defined in this module");
+
+    // `==` for all parts
+    let with = |ty: &str, code: &str| format!("{}\ndef f(a: ref X, b: ref X) -> bool = {}", ty, code);
+    for ty in [
+        "def type X = {n: i32, name: String, private t: (i32, bool)}\ndef Equal^X",
+        "def type X = | Red | Green\ndef Equal^X",
+        "def type X = | Only(i32)\ndef X^Equal",
+        "def type X without copy = {n: i32, kids: Vec[X]}\ndef Equal^X",
+        "def type X without copy = | End | Item(i32, X)\ndef Equal^X",
+        "def type Y = {n: i32}\ndef type X = Y^{m: Option[f64]}\ndef Equal^X",
+        "def type P for T: type, U: type = {x: T, y: U}\ndef Equal^P[T, U] for T: Equal, U: Equal\ndef type X = P[i32, String]",
+        "def type V for N: size = {x: Array[i32, N]}\ndef Equal^V[N] for N: size\ndef type X = V[3]",
+    ] {
+        accepts(&with(ty, "a == b && !(a != b)"));
+    }
+    for (ty, message) in [
+        ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
+        ("def type X = {n: i32, f: () -> i32}\ndef Equal^X", "`f` is `() -> i32`, which cannot be compared"),
+        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal^X", "`B` has a `Y`, which cannot be compared"),
+        ("def type P for T: type = {x: T}\ndef Equal^P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which cannot be compared. Write `for T: Equal`"),
+        ("def type X = i32\ndef Equal^X", "`X` has no fields or variants to compare, so write `equals`"),
+        ("def type X = {n: i32}\ndef Equal^X\ndef Equal^X", "`equals` is already defined"),
+        ("def type X = {n: i32}\ndef Equal^X\ndef Equal^X.equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
+        ("def type X = {n: i32}\ndef Equal^Nope", "type `Nope` is not defined"),
+    ] {
+        rejects(&with(ty, "a == b"), message);
+    }
+    let other = "export def type Secret = {private code: i32}";
+    rejects_modules(
+        &[("other", other), ("main", "from other import Secret\ndef type X = Secret^{m: i32}\ndef Equal^X")],
+        "`code` is private to another module, so write `equals`",
+    );
+    let union = "def type A = {x: i32}\ndef type B = {y: i32}\ndef type E = A | B\ndef Equal^E";
+    assert_eq!(run(&[("main", union)], 1).err().map(|errors| errors.len()), Some(1));
+    // An own trait with this name has nothing to do with that.
+    rejects("def trait Equal for T: type = {same: (T) -> bool}\ndef type X = {n: i32}\ndef Equal^X", "`Equal` for `X` is missing `same`");
+}
+
+#[test]
 fn values_that_must_be_used() {
     let with = |code: &str| {
         format!(
-            "def type Change must use = | Insert(String) | Nothing
+            "def type Change = | Insert(String) | Nothing
+def MustUse^Change
 def type Special = {{n: i32}}
-def type Step must use = {{n: i32}}
+def type Step = {{n: i32}}
+def MustUse^Step
+def type Better = Step^{{m: i32}}
+def better() -> Better = {{n = 1, m = 2}}
 def change() -> Change = Nothing
 def either() -> Step | Special = Special(n = 1)
-def pure(n: i32) -> i32 must use = n
-def T_pure(x: T) -> T for T: type must use = x
+def pure(n: i32) -> i32^MustUse = n
+def T_pure(x: T) -> T^MustUse for T: type = x
 def f(words: given Vec[String]) -> () =
     {}
     print(1)",
             code
         )
     };
-    for code in ["let _ = change()", "let c = change()", "print([change()].len())", "print(pure(1))", "let _ = pure(1)", "[1].each(fn(x) => print(pure(x)))"] {
+    for code in ["let _ = change()", "let c = change()", "print([change()].len())", "print(pure(1))", "let _ = pure(1)", "[1].each(fn(x) => print(pure(x)))",
+        // Whatever is done with it, it is only an `i32` then.
+        "let v: Vec[i32] = [pure(1)]\n    let n = pure(1)\n    let w: Vec[i32] = [n]"] {
         accepts(&with(code));
     }
     for (code, message) in [
@@ -1173,6 +1227,7 @@ def f(words: given Vec[String]) -> () =
         ("for w in words: change()", "a `Change` has to be used"),
         ("[1].each(fn(x) => change())", "a `Change` has to be used"),
         ("either()", "a `Step` has to be used"),
+        ("better()", "a `Better` has to be used"),
         ("pure(1)", "`pure` only gives a result, and nothing is done with that"),
         ("T_pure(\"a\")", "`T_pure` only gives a result"),
         ("words[0].replace(\"-\", \"+\")", "`replace` only gives a result"),
@@ -1181,7 +1236,12 @@ def f(words: given Vec[String]) -> () =
     ] {
         rejects(&with(code), message);
     }
-    rejects("def f() -> () must use = ()", "`f` has no result that could be used");
+    rejects("def f() -> ()^MustUse = ()", "`f` has no result that could be used");
+    accepts("def f(v: Vec[i32]) -> ref[v] Vec[i32]^MustUse = v\ndef g() -> Result[i32, String]^MustUse = Ok(1)");
+    // Only calls know that, so it means nothing elsewhere.
+    rejects("def f(x: i32^MustUse) -> i32 = x", "`i32` does not implement `MustUse`");
+    // One with the same name is an ordinary trait.
+    rejects("def trait MustUse for T: type = {}\ndef f() -> i32^MustUse = 1", "`i32` does not implement `MustUse`");
 }
 
 #[test]

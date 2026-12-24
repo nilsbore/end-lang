@@ -386,7 +386,6 @@ pub struct TypeDef {
     pub span: Span,
     pub generics: Vec<GenericParam>,
     pub without_copy: bool,
-    pub must_use: bool,
     pub body: TypeBody,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,

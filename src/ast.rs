@@ -219,8 +219,6 @@ pub struct DefType {
     pub generics: Option<Generics>,
     /// `without copy`: values move, so there is never a second one by accident.
     pub without_copy: Option<Span>,
-    /// `must use`: no call can ignore a value of this type.
-    pub must_use: Option<Span>,
     pub ty: Spanned<Type>,
     pub exported: bool,
 }
@@ -249,6 +247,14 @@ pub struct Open {
     pub ty: Spanned<Type>,
     pub generics: Option<Generics>,
     pub exported: bool,
+}
+
+/// `def MustUse^Change`: the type has this trait, and there is nothing to write for it.
+#[derive(Debug)]
+pub struct Implement {
+    pub open: Open,
+    /// For something that is called `Equal`, the method that compares all parts.
+    pub equals: Option<Func>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -446,10 +452,10 @@ pub struct Func {
     pub args: Vec<Item>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
-    /// `must use`: no call can ignore the result.
-    pub must_use: Option<Span>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
+    /// The compiler writes the body.
+    pub is_derived: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
     pub is_test: bool,
 }
@@ -462,6 +468,7 @@ pub enum Def {
     Const(Const),
     Open(Open),
     Close(Close),
+    Implement(Implement),
     Import(ImportStatement),
 }
 

@@ -489,9 +489,13 @@ How `mut` parameters in function types work:
 #### What can be done with a value
 
 A value can usually be copied without a word, ignored, shared with `.share`, and dropped. A type can take away the first two:
-`without copy` and `must use`. Like in the language Move, which calls these abilities, a type can do what all of its parts can.
+`without copy`, and ignoring it with the trait `MustUse`. Like in the language Move, which calls these abilities, a type can do what all of its parts can.
 
-- [x] `without copy` for types, and `must use` for types and functions
+- [x] `without copy` for types, and `MustUse` for types and functions. The latter was `must use` first. It became a trait
+  (2026-12-24), because forgetting it is harmless, like using a value as one with fewer facts. `without copy` is a restriction, which
+  must not be forgotten, so it stays with the name
+- [x] `def Trait^Type` without a body, for traits without methods and for `Equal`. `Hash` and `Order` could follow. `ToString` would
+  not help, since programs choose their own words
 - [x] Types that contain something `without copy` have to say it too (2026-12-24), so that one can see it without looking at the
   types of all fields. A quarter of the types in this repository do
 - [ ] `without share`, for values that can never have two owners. Generic code that uses `.share` would need `for T: Share`, which

@@ -2,7 +2,7 @@
 from gui import Ui, State, Binding, View, text, live, button, field, toggle, column, row, when, either, each, keep
 
 export def type Todo = {id: i32, title: String, done: bool}
-def Equal^Todo.equals(a: Todo, b: Todo) -> bool = a.id == b.id && a.title == b.title && a.done == b.done
+def Equal^Todo
 
 # Has a state of its own, which lasts as long as the view is there
 export def counter(ui: Ui, label: String) -> View =

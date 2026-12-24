@@ -187,10 +187,9 @@ def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: ty
 
 ```python
 def type Random without copy = {private state: i32}
-def type Change must use =
-    | Insert(String)
-    | Delete(i32)
-export def String.replace(self: String, part: String, other: String) -> String must use = ...
+def type Change = | Insert(String) | Delete(i32)
+def MustUse^Change
+export def String.replace(self: String, part: String, other: String) -> String^MustUse = ...
 ```
 
 - `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. It is for types where a
@@ -198,11 +197,25 @@ export def String.replace(self: String, part: String, other: String) -> String m
 - What contains one moves too, and has to say it as well: `def type Game without copy = {random: Random}`. That includes types with
   a `Vec` or `Map` in them, and trees. So every definition tells if its values move. For `Option[T]` and other types with type
   parameters, it depends on what those stand for, and only the rest counts. Editors can add the words
-- `must use` on a type makes it an error to call a function that gives one, and do nothing with it. On a function, it says that
-  about this function. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
+- `MustUse` is a trait without methods. It is an error to call a function that gives a value of such a type, and do nothing with it.
+  `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
 - Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
-  `must use`, and `Cleanup` both. The compiler has no list of such types
-- `without`, `copy`, `must` and `use` are ordinary names everywhere else
+  `MustUse`, and `Cleanup` both. The compiler has no list of such types
+- `without` and `copy` are ordinary names everywhere else
+- Why one is a trait and the other is not: a value can always be used as one with fewer facts, so a trait has to be something that
+  can be forgotten. `without copy` takes something away, so it belongs to the name of the type
+
+### Traits Without a Body
+
+```python
+def type Color = | Red | Green | Mixed(i32, String)
+def Equal^Color                                  # compares all parts
+def Equal^Pair[T, U] for T: Equal, U: Equal
+def MustUse^Change                               # there is nothing to write
+```
+
+- `def Trait^Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
+  `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
 
 ### Private Fields
 
@@ -338,7 +351,7 @@ def main() -> () =
   `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
 - `Option` and `Result` with `or`, `map`, `ok`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs
+- Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
 - Implement `Iterate[T]` to loop over a type with `for`. `for x in it.mut` continues with `it` where another loop stopped.
   `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
@@ -638,6 +651,9 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
+- The body of `def Equal^T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
+  function, which `names.rs` ignores if `Equal` is not the one of the library
+- Only calls know about the `^MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not

@@ -329,6 +329,14 @@ fn renaming_keeps_the_meaning() {
     let answer = editor.at("rename", "shapes/mod.end", &marked, json!({"newName": "size"}));
     let edits = |file: &str| answer["result"]["changes"][editor.uri(file)].as_array().map_or(0, |edits| edits.len());
     assert_eq!((edits("shapes/mod.end"), edits("app/main.end")), (1, 2), "{}", answer);
+    // Traits without a body.
+    fs::write(directory.path().join("traits.end"), "").unwrap();
+    editor.open(
+        "traits.end",
+        "def type Color = | Red | Green(i32)\ndef Equal^Color\ndef MustUse^Color\ndef f() -> Color^MustUse = Red\ndef g() -> bool = f() == Red\n",
+    );
+    let answer = editor.at("rename", "traits.end", "def type Co|", json!({"newName": "Paint"}));
+    assert_eq!(answer["result"]["changes"][editor.uri("traits.end")].as_array().map(|edits| edits.len()), Some(4), "{}", answer);
     // Without any mistake, but it would be another variable.
     let marked = "def f(a: i32, b: i32) -> i32 =\n    let |c = a\n    c + b\n";
     editor.open("single.end", &marked.replace('|', ""));

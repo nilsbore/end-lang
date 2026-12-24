@@ -277,7 +277,7 @@ impl Parser {
             Def::Trait(def) => def.exported = exported,
             Def::Const(def) => def.exported = exported,
             Def::Open(def) => def.exported = exported,
-            Def::Close(_) | Def::Import(_) => {}
+            Def::Implement(_) | Def::Close(_) | Def::Import(_) => {}
         }
         Ok(def)
     }
@@ -311,20 +311,7 @@ impl Parser {
         self.advance();
         let name = self.name("a type name")?;
         let generics = self.optional_generics()?;
-        let (mut without_copy, mut must_use) = (None, None);
-        loop {
-            let start = self.span();
-            let (found, what) = match self.words("without", "copy")? {
-                Some(span) => (&mut without_copy, span),
-                None => match self.words("must", "use")? {
-                    Some(span) => (&mut must_use, span),
-                    None => break,
-                },
-            };
-            if found.replace(what).is_some() {
-                return Err(Diagnostic::new("this is written twice", start));
-            }
-        }
+        let without_copy = self.words("without", "copy")?;
         self.expect(Token::Assign)?;
         let ty = self.maybe_indented(|parser| {
             if parser.at(&Token::Pipe) {
@@ -337,13 +324,12 @@ impl Parser {
             name,
             generics,
             without_copy,
-            must_use,
             ty,
             exported: false,
         })
     }
 
-    /// Two words that only have a meaning here, such as `must use`. Elsewhere, they are names.
+    /// Two words that only have a meaning here, such as `without copy`. Elsewhere, they are names.
     fn words(&mut self, first: &str, second: &str) -> Parse<Option<Span>> {
         let is = |token: &Token, word: &str| matches!(token, Token::Ident(name) if name == word);
         if !is(self.peek(), first) {
@@ -419,8 +405,40 @@ impl Parser {
             self.name("a name")?;
         }
         let owner = self.intersection_type()?;
+        if matches!(owner.0, Type::Intersection(..)) && matches!(self.peek(), Token::Newline | Token::For | Token::Eof) {
+            return Ok(Def::Implement(self.implement(owner)?));
+        }
         self.expect(Token::Dot)?;
         Ok(Def::Func(self.function(Some(owner))?))
+    }
+
+    /// `def Equal^Pair[T] for T: Equal`
+    fn implement(&mut self, ty: Spanned<Type>) -> Parse<Implement> {
+        let generics = self.optional_generics()?;
+        let span = &ty.1;
+        let is_equal = |ty: &Type| matches!(ty, Type::Ident(name) if name.path.len() == 1 && name.path[0].0 == "Equal");
+        let target = match &ty.0 {
+            Type::Intersection(a, b) if is_equal(&a.0) => Some(&**b),
+            Type::Intersection(a, b) if is_equal(&b.0) => Some(&**a),
+            _ => None,
+        };
+        let equals = target.map(|target| {
+            let param = |name: &str| Item { name: name.to_string(), name_span: span.clone(), ty: target.clone(), private: false };
+            let nothing = Expr::Literal(Literal::Bool(true));
+            Func {
+                ty: Some(ty.clone()),
+                ident: "equals".to_string(),
+                ident_span: span.clone(),
+                args: vec![param("a"), param("b")],
+                rtn: (Type::Literal(LiteralType::Bool), span.clone()),
+                generics: generics.clone(),
+                body: Box::new(AssignExpr::Expr(Box::new((nothing, span.clone())))),
+                exported: false,
+                is_derived: true,
+                is_test: false,
+            }
+        });
+        Ok(Implement { open: Open { ty, generics, exported: false }, equals })
     }
 
     fn constant(&mut self) -> Parse<Const> {
@@ -458,9 +476,9 @@ impl Parser {
             args: Vec::new(),
             rtn,
             generics: None,
-            must_use: None,
             body,
             exported: false,
+            is_derived: false,
             is_test: true,
         })
     }
@@ -472,7 +490,6 @@ impl Parser {
         self.expect(Token::Arrow)?;
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
-        let must_use = self.words("must", "use")?;
         self.expect(Token::Assign)?;
         let body = Box::new(self.block_or_expression()?);
         Ok(Func {
@@ -482,9 +499,9 @@ impl Parser {
             args,
             rtn,
             generics,
-            must_use,
             body,
             exported: false,
+            is_derived: false,
             is_test: false,
         })
     }
@@ -1345,24 +1362,24 @@ mod tests {
     }
 
     #[test]
-    fn types_and_functions_can_limit_what_is_done_with_values() {
+    fn traits_can_be_implemented_without_a_body() {
         let program = parse_test_program(
-            "def type A without copy = i32\ndef type B for T: type must use without copy =\n    | X(T)\n    | Y\n\
-             def f(must: i32) -> String must use = must\ndef g(x: T) -> T for T: type must use = x\ndef use(copy: i32) -> i32 = without",
+            "def type A without copy = i32\ndef Equal^A\ndef MustUse^B[T] for T: type\ndef B^Equal\ndef without(copy: i32) -> i32 = copy\ndef Equal^A.equals(a: A, b: A) -> bool = true",
         )
         .unwrap();
-        let types = program.defs.iter().filter_map(|def| match def {
-            Def::Type(def) => Some((def.without_copy.is_some(), def.must_use.is_some())),
-            Def::Func(def) => Some((false, def.must_use.is_some())),
-            _ => None,
+        let found = program.defs.iter().map(|def| match def {
+            Def::Type(def) => format!("type {}", def.without_copy.is_some()),
+            Def::Func(def) => def.ident.clone(),
+            Def::Implement(def) => format!("{} {}", def.open.generics.is_some(), def.equals.is_some()),
+            _ => "?".to_string(),
         });
-        assert_eq!(types.collect::<Vec<_>>(), [(true, false), (true, true), (false, true), (false, true), (false, false)]);
+        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false true", "true false", "false true", "without", "equals"]);
         for (wrong, message) in [
             ("def type A without = i32", "expected `copy` after `without`"),
-            ("def type A must copy = i32", "expected `use` after `must`"),
-            ("def type A must use must use = i32", "written twice"),
             ("def type A = i32 without copy", "expected end of line"),
-            ("def f() -> i32 without copy = 1", "expected"),
+            ("def Equal^A = 1", "expected `.`"),
+            ("def A", "expected `(` or `:` after the name"),
+            ("def A[i32]", "expected `.`"),
         ] {
             let errors = parse_test_program(wrong).unwrap_err();
             assert!(errors[0].message.contains(message), "{}: {:?}", wrong, errors);

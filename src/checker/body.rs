@@ -110,7 +110,21 @@ pub fn check_func(
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
         return (typed::Body { locals: locals.collect(), value, gives: Default::default(), index: None }, Vec::new());
     }
+    let derived = func.is_derived.then(|| derived_equals(env, def, id.module));
+    let body = match &derived {
+        None => &func.body,
+        Some(Ok(body)) => body,
+        Some(Err(message)) => {
+            let value = Expr { ty: Ty::Error, ..error_expr(&func.ident_span) };
+            let body = typed::Body { locals: Vec::new(), value, gives: Default::default(), index: None };
+            return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
+        }
+    };
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
+    if func.is_derived {
+        // Nothing in it was written.
+        checker.index = None;
+    }
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
         checker.frame.locals[id].is_param = true;
@@ -119,12 +133,76 @@ pub fn check_func(
         checker.declared(id, &item.name_span);
     }
     let want = Want::Type(def.result.clone());
-    let value = checker.assigned(&func.body, want);
+    let value = checker.assigned(body, want);
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
         errors = check_ownership(env, Some(def), &mut body);
     }
+    if func.is_derived {
+        // The places in the code that was made mean nothing to anyone.
+        errors = errors.into_iter().map(|error| Diagnostic::new(error.message, func.ident_span.clone())).collect();
+    }
     (body, errors)
+}
+
+/// The body of `def Equal^T`: whether all fields are equal, or it is the same variant with equal values.
+fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignExpr>, String> {
+    let ty = &def.params[0].ty;
+    // Traits for an `A | B` are reported elsewhere.
+    if ty.has_error() || matches!(ty, Ty::Union(..)) {
+        return Ok(Box::new(AssignExpr::Expr(Box::new((ast::Expr::Literal(Literal::Bool(true)), 0..0)))));
+    }
+    let mut infer = Infer::new(env, &def.generics);
+    let equal = TraitRef { id: env.prelude_trait("Equal").expect("the prelude has it"), args: Vec::new() };
+    let mut check = |name: &str, part: &Ty| match infer.implementation(part, &equal) {
+        Ok(_) => Ok(()),
+        Err(_) if part.has_error() => Ok(()),
+        Err(_) => {
+            let hint = match part {
+                Ty::Param(param) => format!(". Write `for {}: Equal`", param.name),
+                _ => String::new(),
+            };
+            Err(format!("`{}` is `{}`, which cannot be compared{}", name, env.show(part), hint))
+        }
+    };
+    let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" && ") };
+    let shape = Infer::new(env, &def.generics);
+    let code = if let Some((id, args)) = shape.as_enum(ty) {
+        let variants = env.variants(id).unwrap_or_default();
+        let mut code = "match (a.ref, b.ref):\n".to_string();
+        for variant in variants {
+            for value in &variant.values {
+                check(&variant.name, &value.subst(&args)).map_err(|error| error.replacen(" is `", " has a `", 1))?;
+            }
+            let count = variant.values.len();
+            let pattern = |prefix: &str| {
+                let names: Vec<_> = (0..count).map(|index| format!("{}{}", prefix, index)).collect();
+                if names.is_empty() { variant.name.clone() } else { format!("{}({})", variant.name, names.join(", ")) }
+            };
+            let same = all((0..count).map(|index| format!("x{0} == y{0}", index)).collect());
+            code += &format!("| ({}, {}) => {}\n", pattern("x"), pattern("y"), same);
+        }
+        code + if variants.len() > 1 { "| _ => false\n" } else { "" }
+    } else {
+        let facts = shape.facts(ty);
+        if facts.fields.is_empty() {
+            return Err(format!("`{}` has no fields or variants to compare, so write `equals`", env.show(ty)));
+        }
+        let seen = Infer::seen_from(env, &def.generics, module).facts(ty).fields;
+        for (name, part) in &facts.fields {
+            if !seen.contains_key(name) {
+                return Err(format!("`{}` is private to another module, so write `equals`", name));
+            }
+            check(name, part)?;
+        }
+        all(facts.fields.keys().map(|name| format!("a.{0} == b.{0}", name)).collect())
+    };
+    let source = format!("def f() -> bool = {}", code);
+    let program = crate::parser::parse_program(&source).map_err(|errors| format!("this is a bug in the compiler: {}", errors[0].message))?;
+    match program.defs.into_iter().next() {
+        Some(ast::Def::Func(func)) => Ok(func.body),
+        _ => unreachable!("it is a function"),
+    }
 }
 
 fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
@@ -252,8 +330,17 @@ impl<'a> BodyChecker<'a> {
         }
         for (ty, func, span) in std::mem::take(&mut self.ignored) {
             let ty = self.infer.resolve(&ty);
-            let of = |ty: &Ty| self.infer.facts(ty).named.into_iter().map(|(id, ..)| id).find(|id| self.env.type_(*id).must_use);
-            let message = match (ty.unheld().members().iter().find_map(of), func) {
+            let must_use = self.env.prelude_trait("MustUse").map(|id| TraitRef { id, args: Vec::new() });
+            let mut found = None;
+            for ty in ty.unheld().members() {
+                // The type can also be based on one with that trait.
+                let named = self.infer.facts(ty).named;
+                let implements = |infer: &mut Infer, trait_| infer.implementation(ty, trait_).is_ok();
+                if must_use.as_ref().map_or(false, |trait_| !ty.has_error() && implements(&mut self.infer, trait_)) {
+                    found = named.first().map(|(id, ..)| *id);
+                }
+            }
+            let message = match (found, func) {
                 _ if ty.has_error() => continue,
                 (Some(id), _) if self.env.prelude_type("Result") == Some(id) => IGNORED_RESULT.to_string(),
                 (Some(id), _) if self.env.cleanup == Some(id) => {

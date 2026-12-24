@@ -593,7 +593,7 @@ impl<'a> Resolver<'a> {
             }
             // Whoever uses the name gets the types instead.
             Type::Union(types) => {
-                for span in def.without_copy.iter().chain(&def.must_use) {
+                if let Some(span) = &def.without_copy {
                     self.error(format!("`{}` is only a name for these types, which have to say this themselves", def.name.0), span);
                 }
                 self.expanding = self.own_id(def).into_iter().collect();
@@ -618,7 +618,6 @@ impl<'a> Resolver<'a> {
             span: def.name.1.clone(),
             generics,
             without_copy: def.without_copy.is_some(),
-            must_use: def.must_use.is_some(),
             body,
             private,
             required_traits,
@@ -672,6 +671,38 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The type of a result, and if it was a `T^MustUse`. Whatever is done with the result forgets that, so only calls
+    /// have to know it.
+    fn without_must_use(&mut self, ty: &Spanned<Type>) -> (Spanned<Type>, bool) {
+        let marker = self.prelude.defined.get("MustUse").map(|def| def.symbol);
+        let is_marker = |resolver: &mut Self, ty: &Spanned<Type>| match &ty.0 {
+            Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
+                let found = resolver.lookup(&name.path[0].0).filter(|found| Some(*found) == marker);
+                if found.is_some() && resolver.prelude.is_indexing {
+                    resolver.note(name, found);
+                }
+                found.is_some()
+            }
+            _ => false,
+        };
+        match &ty.0 {
+            Type::Permission(permission, inner) => {
+                let (inner, found) = self.without_must_use(inner);
+                ((Type::Permission(permission.clone(), Box::new(inner)), ty.1.clone()), found)
+            }
+            Type::Intersection(a, _) if is_marker(self, a) => match &ty.0 {
+                Type::Intersection(_, b) => ((**b).clone(), true),
+                _ => unreachable!("it was just looked at"),
+            },
+            Type::Intersection(a, b) if is_marker(self, b) => ((**a).clone(), true),
+            Type::Intersection(a, b) => {
+                let ((a, in_a), (b, in_b)) = (self.without_must_use(a), self.without_must_use(b));
+                ((Type::Intersection(Box::new(a), Box::new(b)), ty.1.clone()), in_a || in_b)
+            }
+            _ => (ty.clone(), false),
+        }
+    }
+
     /// `ref[x, y.z]` must start from parameters.
     fn origins(&mut self, permission: &Option<Permission>, params: &[Item]) {
         for (place, span) in permission.iter().flat_map(|permission| &permission.origins) {
@@ -695,7 +726,8 @@ impl<'a> Resolver<'a> {
             params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
         }
         self.origins = Some(Vec::new());
-        let (result, result_permission) = self.permitted_result(&func.rtn);
+        let (rtn, must_use) = self.without_must_use(&func.rtn);
+        let (result, result_permission) = self.permitted_result(&rtn);
         let mut origins = self.origins.take().unwrap_or_default();
         if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) =
             &result_permission
@@ -716,15 +748,15 @@ impl<'a> Resolver<'a> {
             origins.push(None);
         }
         let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
-        if let (Some(span), true) = (&func.must_use, result.is_unit()) {
-            self.error(format!("`{}` has no result that could be used", func.ident), span);
+        if must_use && result.is_unit() {
+            self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
         }
         FuncDef {
             name: func.ident.clone(),
             span: func.ident_span.clone(),
             exported: func.exported,
             is_test: func.is_test,
-            must_use: func.must_use.is_some(),
+            must_use,
             owner: Owner::Module,
             generics,
             params,

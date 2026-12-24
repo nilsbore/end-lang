@@ -58,7 +58,11 @@ open ToString^f64
 def toString(value: f64) -> String = builtin
 close ToString^f64
 
-# `a == b` and `a != b` for types that are not built in call this.
+# For types whose values nobody should ignore, such as `Result`: `def MustUse^Change`. A call that gives one cannot stand
+# alone. A function can say that about its result: `-> String^MustUse`.
+export def trait MustUse for T: type = {}
+
+# `a == b` and `a != b` for types that are not built in call this. `def Equal^Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
 }
@@ -206,7 +210,8 @@ export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
 
 export def type Option for T: type = | None | Some(T)
 
-export def type Result for T: type, E: type must use = | Ok(T) | Err(E)
+export def type Result for T: type, E: type = | Ok(T) | Err(E)
+def MustUse^Result[T, E] for T: type, E: type
 
 export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
     | None => false
@@ -402,7 +407,7 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
     while !other.isEmpty(): self.mut.push(other.mut.takeLast())
 
 # The elements from `start` up to, but not including, `end`.
-export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] for T: type must use =
+export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T]^MustUse for T: type =
     let result: given Vec[T] = []
     for i in range(start, end): result.mut.push(self[i].share)
     result
@@ -414,24 +419,24 @@ export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
 export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
     for item in self: f(item)
 
-export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] for T: type, U: type must use =
+export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U]^MustUse for T: type, U: type =
     let result: given Vec[U] = []
     for item in self: result.mut.push(f(item))
     result
 
 # Pairs of the elements at the same position, as many as the shorter one has.
-export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)] for T: type, U: type must use =
+export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)]^MustUse for T: type, U: type =
     let result: given Vec[(T, U)] = []
     for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
     result
 
 # The elements of all elements, one after the other.
-export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] for T: type must use =
+export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T]^MustUse for T: type =
     let result: given Vec[T] = []
     for part in self: result.mut.extend(part)
     result
 
-export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] for T: type must use =
+export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T]^MustUse for T: type =
     let result: given Vec[T] = []
     for item in self:
         if keep(item): result.mut.push(item.share)
@@ -986,11 +991,11 @@ export def String.startsWith(self: String, part: String) -> bool = builtin
 export def String.endsWith(self: String, part: String) -> bool = builtin
 
 # What comes after `prefix`, if the text starts with it.
-export def String.stripPrefix(self: String, prefix: String) -> Option[String] must use =
+export def String.stripPrefix(self: String, prefix: String) -> Option[String]^MustUse =
     if self.startsWith(prefix): Some(sliceText(self, prefix.len(), self.len()))
     else: None
 
-export def String.stripSuffix(self: String, suffix: String) -> Option[String] must use =
+export def String.stripSuffix(self: String, suffix: String) -> Option[String]^MustUse =
     if self.endsWith(suffix): Some(sliceText(self, 0, self.len() - suffix.len()))
     else: None
 
@@ -1009,22 +1014,22 @@ export def String.lines(self: String) -> Vec[String] =
     lines.map(fn(line) => line.stripSuffix("\r").or(line))
 
 # With `other` in every place where `part` is.
-export def String.replace(self: String, part: String, other: String) -> String must use =
+export def String.replace(self: String, part: String, other: String) -> String^MustUse =
     if part.isEmpty(): panic("an empty text cannot be replaced")
     joined(splitAt(self, part), other)
 
-export def String.repeat(self: String, times: i32) -> String must use = joined(collect(range(0, times)).map(fn(_) => self), "")
+export def String.repeat(self: String, times: i32) -> String^MustUse = joined(collect(range(0, times)).map(fn(_) => self), "")
 
 # In all scripts that have them. The text can get longer, as with `ß`, which becomes `SS`.
-export def String.toUpper(self: String) -> String must use = upperText(self)
-export def String.toLower(self: String) -> String must use = lowerText(self)
+export def String.toUpper(self: String) -> String^MustUse = upperText(self)
+export def String.toLower(self: String) -> String^MustUse = lowerText(self)
 def upperText(text: String) -> String = builtin
 def lowerText(text: String) -> String = builtin
 
 # Without white space at the start and end, which includes line breaks, and all that Unicode has.
-export def String.trim(self: String) -> String must use = trimmed(self, true, true)
-export def String.trimStart(self: String) -> String must use = trimmed(self, true, false)
-export def String.trimEnd(self: String) -> String must use = trimmed(self, false, true)
+export def String.trim(self: String) -> String^MustUse = trimmed(self, true, true)
+export def String.trimStart(self: String) -> String^MustUse = trimmed(self, true, false)
+export def String.trimEnd(self: String) -> String^MustUse = trimmed(self, false, true)
 def trimmed(text: String, start: bool, end: bool) -> String = builtin
 
 export def fromChars(chars: Vec[char]) -> String = builtin
@@ -1329,7 +1334,8 @@ export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(f
     work()
     ())
 
-export def type Cleanup without copy must use = pass
+export def type Cleanup without copy = pass
+def MustUse^Cleanup
 
 def cleanupWith(work: given () -> ()) -> Cleanup = builtin
 

@@ -132,6 +132,13 @@ close Multiply^f64
 
 # Now f64 has type f64^Add^Multiply
 
+# Traits without methods need no block, and neither does `Equal`, which compares all parts
+def type Celsius = {degrees: f64}
+def Equal^Celsius
+
+# Nobody can call this and ignore what it gives
+def measure() -> Celsius^MustUse = {degrees = 21.5}
+
 # ============================================================================
 # ENUM TYPES WITH INTERSECTION SUPPORT
 # ============================================================================

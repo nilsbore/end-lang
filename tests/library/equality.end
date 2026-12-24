@@ -1,0 +1,47 @@
+# `def Equal^T` compares all parts
+def type Color = | Red | Green | Mixed(i32, String)
+def Equal^Color
+def type Point = {x: i32, y: f64}
+def Equal^Point
+def type Tree without copy = {name: String, kids: Vec[Tree], color: Option[Color]}
+def Equal^Tree
+def type List without copy = | End | Item(i32, List)
+def Equal^List
+def type Pair for T: type, U: type = {first: T, second: U}
+def Equal^Pair[T, U] for T: Equal, U: Equal
+def type One = | One(i32)
+def Equal^One
+
+def test "variants and their values" =
+    assert(Red == Red && Red != Green)
+    assert(Mixed(1, "a") == Mixed(1, "a"))
+    assert(Mixed(1, "a") != Mixed(1, "b") && Mixed(1, "a") != Mixed(2, "a") && Mixed(1, "a") != Red)
+    assert(One(1) == One(1) && One(1) != One(2))
+
+def test "all fields" =
+    let p = Point(x = 1, y = 0.5)
+    assert(p == Point(x = 1, y = 0.5))
+    assert(p != Point(x = 2, y = 0.5) && p != Point(x = 1, y = 0.0))
+    # Like for numbers
+    let nothing = Point(x = 1, y = 0.0 / 0.0)
+    assert(nothing != nothing)
+
+def tree(name: String, last: Color) -> Tree =
+    {name = "root", color = None, kids = [
+        {name = name, kids = [], color = Some(Red)},
+        {name = "b", kids = [{name = "c", kids = [], color = Some(last)}], color = None},
+    ]}
+
+def test "types that contain themselves" =
+    assert(tree("a", Green) == tree("a", Green))
+    assert(tree("a", Green) != tree("a", Mixed(1, "")) && tree("a", Green) != tree("x", Green))
+    let list = fn(n: i32) => Item(1, Item(n, End))
+    assert(list(2) == list(2) && list(2) != list(3) && list(2) != Item(1, End))
+
+def test "type parameters" =
+    assert(Pair(first = [1], second = "a") == Pair(first = [1], second = "a"))
+    assert(Pair(first = [1], second = "a") != Pair(first = [2], second = "a"))
+
+def test "the library can use it" =
+    assert([Red, Green].contains(Green) && ![Red, Green].contains(Mixed(0, "")))
+    assert(Some(Red) == Some(Red) && (Red, 1) != (Green, 1))

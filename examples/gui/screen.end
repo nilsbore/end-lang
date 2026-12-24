@@ -152,13 +152,7 @@ def in_order(positions: Vec[i32]) -> i32 =
         else: ends[low] = at
     ends.len()
 
-def Equal^Look.equals(a: Look, b: Look) -> bool = match (a, b):
-    | (Label(a), Label(b)) => a == b
-    | (Press(a), Press(b)) => a == b
-    | (Input(a, x), Input(b, y)) => a == b && x == y
-    | (Check(a, x), Check(b, y)) => a == b && x == y
-    | (Group(a), Group(b)) => a == b
-    | _ => false
+def Equal^Look
 
 # What a user does. Everything that can be used has a number, from top to bottom.
 export def Screen.press(self: Screen, number: i32) -> () = match self.usable(number):

@@ -14,11 +14,7 @@ def type Origin =
     # `a.b = 1` makes an `a` that nothing else can define
     | Dotted
 
-def Equal^Origin.equals(a: Origin, b: Origin) -> bool = match (a, b):
-    | (Implied, Implied) => true
-    | (Header, Header) => true
-    | (Dotted, Dotted) => true
-    | _ => false
+def Equal^Origin
 
 def type Branch without copy = {entries: Map[String, Node], origin: Origin}
 

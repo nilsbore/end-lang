@@ -1,10 +1,10 @@
 def type Tree without copy = {n: i32, kids: Vec[Tree]}
 def type Point = {x: i32, y: i32}
-def Equal^Point.equals(a: Point, b: Point) -> bool = a.x == b.x && a.y == b.y
+def Equal^Point
 def Hash^Point.hash(p: Point) -> u64 = (p.x, p.y).hash()
 # As bad as it can be, but still right
 def type Bad = {n: i32}
-def Equal^Bad.equals(a: Bad, b: Bad) -> bool = a.n == b.n
+def Equal^Bad
 def Hash^Bad.hash(b: Bad) -> u64 = 7
 
 def test "entries keep the order in which they came" =
