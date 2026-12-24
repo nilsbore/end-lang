@@ -1,0 +1,83 @@
+# Mistakes that stop the program. Nothing is released then.
+def zero: i32 = [0][0]
+def largest: i32 = 2147483647
+def smallest: i32 = -2147483648
+def none: Vec[i32] = []
+
+def test "conversions that do not fit" =
+    shouldStop("the value does not fit in `u8`")
+    u8(256 + zero)
+
+def test "half of a pair is no character" =
+    shouldStop("the value does not fit in `char`")
+    char(55296 + zero)
+
+def test "a large number" =
+    shouldStop("the value does not fit in `i64`")
+    i64(9223372036854775808.0)
+
+def test "not a number" =
+    shouldStop("the value does not fit in `i32`")
+    i32(0.0 / f64(zero))
+
+def test "division by zero" =
+    shouldStop("stops.end:25:11: division by zero")
+    print(10 / zero)
+
+def test "adding too much" =
+    shouldStop("integer overflow")
+    print(largest + 1)
+
+def test "the smallest number has no positive one" =
+    shouldStop("integer overflow")
+    print(-smallest)
+
+def test "the smallest number divided by -1" =
+    shouldStop("integer overflow")
+    print(smallest % (zero - 1))
+
+def test "an index after the end" =
+    shouldStop("index 3 is outside of the 3 elements")
+    print([1, 2, 3][3 + zero])
+
+def test "a negative index" =
+    shouldStop("index -1 is outside of the 3 elements")
+    let v = [1, 2, 3]
+    v[zero - 1] = 5
+
+def test "a key that is not there" =
+    shouldStop("there is no such key in this Map with 1 entries")
+    print(toMap([("a", 1)])["b"])
+
+def test "a cut through a character" =
+    shouldStop("0 to 2 is not a part of this text with 7 bytes, or cuts a character")
+    "aéaéa".slice(0, 2)
+
+# Where the function was called, and not where it noticed
+
+def test "functions of the library say who called them" =
+    shouldStop("stops.end:61:5: cannot insert at index 4")
+    let v: given Vec[i32] = []
+    v.mut.insert(4, 1)
+
+def test "also through others of the library" =
+    shouldStop("stops.end:65:11: index 0 is outside of the 0 elements")
+    print(none.slice(0, 1))
+
+def test "a recursion without an end" =
+    shouldStop("too many calls inside each other")
+    deep(1)
+def deep(n: i32) -> i32 = deep(n + 1) + n % 3
+
+def test "tasks that wait for each other" =
+    shouldStop("all threads wait for each other, so none can go on")
+    let (to_task, in_task) = channel()
+    let (to_main, in_main) = channel()
+    spawn(fn() =>
+        for x in in_task: to_main.put(x))
+    in_main.get()
+    to_task.put(1)
+
+def test "a mistake in a task" =
+    shouldStop("index 5 is outside of the 2 elements")
+    spawn(fn() => [1, 2][5 + zero]).wait()

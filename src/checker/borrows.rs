@@ -114,6 +114,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         },
     };
     FuncDef {
+        is_test: false,
         name: String::new(),
         span: span.clone(),
         exported: false,

@@ -1,0 +1,93 @@
+def type Item = {name: String, price: f64}
+def Order^Item.compare(a: Item, b: Item) -> i32 = a.price.compare(b.price)
+def Equal^Item.equals(a: Item, b: Item) -> bool = a.name == b.name
+def ToString^Item.toString(self: Item) -> String = self.name + " " + self.price.toString()
+
+def test "elements are changed, and copies are independent" =
+    let v = [3, 1, 2]
+    v[1] = v[1] + 10
+    v.mut.push(7)
+    let w: given Vec[i32] = v.share
+    w[0] = 100
+    assertEqual(v, [3, 11, 2, 7])
+    assertEqual(w.mut.pop(), Some(7))
+    assertEqual(w, [100, 11, 2])
+
+def test "sorting, inserting and removing" =
+    let v = [3, 11, 2, 7]
+    v.mut.sort()
+    assertEqual(v, [2, 3, 7, 11])
+    v.mut.reverse()
+    v.mut.insert(1, 50)
+    assertEqual(v.mut.remove(0), 11)
+    assertEqual(v, [50, 7, 3, 2])
+    assertEqual(v.slice(1, 3), [7, 3])
+    assertEqual((v.find(50), v.find(51)), (Some(0), None))
+
+def test "functions for all elements" =
+    assertEqual([1, 2, 3].map(fn(x) => x * x).filter(fn(x) => x % 2 == 0), [4])
+    assertEqual([1, 2, 3].zip(["a", "b"]), [(1, "a"), (2, "b")])
+    assertEqual([[1], [], [2, 3]].flatten(), [1, 2, 3])
+
+def test "elements that may not be there" =
+    let words = ["a", "b"]
+    assertEqual([words.get(0), words.get(1), words.get(2)], [Some("a"), Some("b"), None])
+    assert(words.get(-1).isNone())
+    assertEqual([words.first(), words.last(), words.get(7)], [Some("a"), Some("b"), None])
+    assertEqual(words.first().map(fn(word) => word + "!").or("nothing"), "a!")
+    let empty: given Vec[String] = []
+    assertEqual(empty.mut.pop(), None)
+    let rows: given Vec[Vec[i32]] = [[1, 2], [3]]
+    rows.mut.push([])
+    assertEqual(rows.map(fn(row) => row.len()), [2, 1, 0])
+    match rows.get(1):
+    | Some(row) => assertEqual(row, [3])
+    | None => panic("it is there")
+
+def test "own types are sorted and compared" =
+    let items = [Item(name = "x", price = 2.5), Item(name = "y", price = 1.5)]
+    items[1].price = 0.5
+    items.mut.sort()
+    assertEqual(items.toString(), "[y 0.5, x 2.5]")
+    for item in items.mut: item.price = item.price * 2
+    assertEqual(items[0].price + items[1].price, 6.0)
+    assert(items.contains(Item(name = "y", price = 9.0)))
+    assert(items[0] != items[1] && items[0] < items[1])
+
+def test "loops take pairs apart, and can change them" =
+    let pairs = [(1, "one"), (2, "two")]
+    for (n, word) in pairs.mut:
+        n = n * 10
+        word = word + "!"
+    assertEqual(pairs, [(10, "one!"), (20, "two!")])
+    let grid = [[1, 2], [3, 4]]
+    grid[1][0] = 30
+    assertEqual(grid, [[1, 2], [30, 4]])
+    assert(grid != [[1]])
+
+def test "many elements" =
+    let big: given Vec[i64] = []
+    for i in range(0, 100000): big.mut.push(i64(i) * i64(i))
+    let sum = 0
+    for x in big: sum = sum + x
+    assertEqual(sum, 333328333350000)
+
+# Types that contain themselves
+def type Tree = {n: i32, children: Vec[Tree]}
+def deep(n: i32) -> Tree =
+    if n == 0: {n = 1, children = []}
+    else: {n = 1, children = [deep(n - 1), deep(n - 1)]}
+def total(tree: Tree) -> i32 = tree.n + tree.children.fold(0, fn(sum, child) => sum + total(child))
+def grow(tree: mut Tree) -> () =
+    tree.n = tree.n + 1
+    for child in tree.children.mut: grow(child.mut)
+
+def test "trees are changed in place, and copies are independent" =
+    let tree = deep(4)
+    let copy = tree.share
+    grow(tree.mut)
+    assertEqual((total(tree), total(copy)), (62, 31))
+    tree.children[0].children = []
+    assertEqual(total(tree), 34)
+    let old = replace(tree.children[1].mut, deep(0))
+    assertEqual((total(old), total(tree)), (30, 5))

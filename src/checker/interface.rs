@@ -695,6 +695,7 @@ impl<'a> Resolver<'a> {
             name: func.ident.clone(),
             span: func.ident_span.clone(),
             exported: func.exported,
+            is_test: func.is_test,
             owner: Owner::Module,
             generics,
             params,
@@ -916,6 +917,9 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             if methods.insert(func.name.clone(), id).is_some() {
                 resolver.error(format!("`{}` is already defined", func.name), &func.span);
             }
+        }
+        if func.is_test && item.open.is_some() {
+            resolver.error("a test cannot be in an `open` block", &func.span);
         }
         if !matches!(func.owner, Owner::Impl(_)) {
             add_implicit_generics(&mut func, &types);

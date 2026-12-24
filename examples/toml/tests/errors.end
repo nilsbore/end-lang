@@ -1,0 +1,18 @@
+# What is wrong, and where
+from parse import parseToml
+
+def error(text: String) -> String = match parseToml(text):
+    | Ok(_) => "no error"
+    | Err(error) => error.toString()
+
+def test "errors say where they are" =
+    assertEqual(error("a = 1\nb = \"é\" x"), "line 2, column 9: expected the end of the line, found `x`")
+    assertEqual(error("a = 1\n\na = 2"), "line 3, column 1: `a` is defined twice")
+    assertEqual(error("a = tru"), "line 1, column 5: `tru` is not a value. A text needs quotes")
+
+# Otherwise, a file from somewhere else could use up the stack.
+def test "there is a limit for what is inside each other" =
+    let limit = "more than 200 tables and lists inside each other"
+    assert(error("a = " + "[".repeat(100000)).endsWith(limit))
+    assert(error("[" + "a.".repeat(100000) + "a]").endsWith(limit))
+    assertEqual(error("a = " + "[".repeat(199) + "]".repeat(199)), "no error")

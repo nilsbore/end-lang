@@ -1,0 +1,94 @@
+def test "letters can be changed as a list" =
+    let text = "héllo, wörld"
+    let letters: given Vec[char] = text.chars().toVec()
+    letters[0] = 'H'
+    letters.mut.reverse()
+    assertEqual(fromChars(letters), "dlröw ,olléH")
+
+def test "texts are taken apart and put together" =
+    assertEqual("a,b,,c".split(","), ["a", "b", "", "c"])
+    assertEqual(join("a b c".split(" "), "-"), "a-b-c")
+    assertEqual("  x ".trim(), "x")
+    assertEqual("\u{3000}\tmid dle\u{a0}\n".trim(), "mid dle")
+    assertEqual("a=b=c".splitOnce("="), Some(("a", "b=c")))
+    assertEqual("x".splitOnce("="), None)
+    assertEqual("one\r\ntwo\n\nthree\n".lines(), ["one", "two", "", "three"])
+
+def test "texts are searched" =
+    assert("abc".contains("bc") && !"abc".contains("d"))
+    assert("abc".startsWith("ab") && "".isEmpty())
+    assertEqual("Grüße".find("ß"), Some(4))
+    assertEqual("Grüße".find("x"), None)
+
+def test "parts are replaced and repeated" =
+    assertEqual("a-b--c".replace("-", ", "), "a, b, , c")
+    assertEqual("aaa".replace("aa", "b"), "ba")
+    assertEqual("x".replace("y", "z"), "x")
+    assertEqual("ab".repeat(3), "ababab")
+    assertEqual("-".repeat(0) + "-".repeat(-1), "")
+
+def test "upper and lower case are those of Unicode" =
+    assertEqual("Göran Ölund, ñandú ΣΩ Жук ß ǆ".toUpper(), "GÖRAN ÖLUND, ÑANDÚ ΣΩ ЖУК SS Ǆ")
+    assertEqual("ÉCOLE ΑΒΓ ЖУК".toLower(), "école αβγ жук")
+    assertEqual("ΣΊΣΥΦΟΣ".toLower(), "σίσυφος")
+    assertEqual(('é'.toUpper(), 'Ж'.toLower(), "".toUpper()), ('É', 'ж', ""))
+
+def test "numbers are read from texts" =
+    assertEqual("-42".toInt(), Some(-42))
+    assertEqual("4x".toInt(), None)
+    assertEqual("".toInt(), None)
+    assertEqual("-9223372036854775808".toInt(), Some(-9223372036854775808))
+    assertEqual("9223372036854775808".toInt(), None)
+    assertEqual("1.5e3".toFloat(), Some(1500.0))
+    assertEqual("0x10".toFloat(), None)
+    assertEqual(" 1".toFloat(), None)
+
+# Lengths and positions are bytes, and never in the middle of a character
+
+def test "a text is UTF-8" =
+    let text = "Grüße"
+    assertEqual((text.len(), text.chars().count()), (7, 5))
+    assertEqual(text.bytes(), [71, 114, 195, 188, 195, 159, 101])
+    assertEqual(collect(text.charIndices()), [(0, 'G'), (1, 'r'), (2, 'ü'), (4, 'ß'), (6, 'e')])
+    assertEqual(('r'.utf8Len(), 'ü'.utf8Len()), (1, 2))
+    assertEqual((text.slice(4, 6), text.slice(0, 2)), ("ß", "Gr"))
+    assertEqual(text.get(3, 4), None)
+    assertEqual(text.chars().filter(fn(c) => !c.isAscii()), ['ü', 'ß'])
+    assertEqual("éaéé".slice(0, 2) + "é".slice(0, 2) + "übrig".slice(0, 2).toUpper(), "ééÜ")
+
+def test "bytes from outside are checked" =
+    assertEqual(fromUtf8([72, 195, 169]).ok(), Some("Hé"))
+    assertEqual(fromUtf8([72, 195]).toString(), "Err(not valid UTF-8 at position 1)")
+    assertEqual(fromUtf8Lossy([72, 255, 105]), "H\u{fffd}i")
+    assertEqual((toChar(233), toChar(55296)), (Some('é'), None))
+    assertEqual("\x41\u{42}", "AB")
+
+# A small scanner, with a cursor that looks ahead
+def words(text: String) -> Vec[String] =
+    let found: given Vec[String] = []
+    let chars = text.chars()
+    while true:
+        match chars.peek():
+        | None => return found
+        | Some(c) =>
+            if c.isAlphabetic():
+                let start = chars.offset()
+                while chars.peek().map(fn(c) => c.isAlphanumeric()).or(false): chars.mut.next()
+                found.mut.push(text.slice(start, chars.offset()))
+            else: chars.mut.next()
+
+def test "a cursor makes scanners" =
+    assertEqual(words("Ünïcode, naïve42 中文; 9x Σίσυφος!"), ["Ünïcode", "naïve42", "中文", "x", "Σίσυφος"])
+
+def test "what people see as characters can be several" =
+    # One picture, made of five characters of Unicode
+    let family = "👩‍👩‍👧"
+    assertEqual((family.len(), family.chars().count(), family.graphemes().count()), (18, 5, 1))
+    let found = collect("e\u{301}🇸🇪👩‍👩‍👧क्षि각\r\n!".graphemeIndices())
+    let expected = [(0, "e\u{301}"), (3, "🇸🇪"), (11, family), (29, "क्षि"), (41, "각"), (44, "\r\n"), (46, "!")]
+    assertEqual(found, expected)
+
+def test "a backspace removes a whole one" =
+    let typed = "hi 👋🏽".graphemes()
+    typed.mut.nextBack()
+    assertEqual(typed.rest(), "hi ")

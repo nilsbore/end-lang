@@ -59,7 +59,9 @@ This is **end-lang**, an experimental programming language that combines structu
 
 7. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
 
-8. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
+8. **Tests** (`src/testing.rs`): Runs them and shows what went wrong
+
+9. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -303,6 +305,29 @@ def main() -> () =
 
 A definition of the program with the same name hides the one of the library.
 
+### Tests
+
+```python
+def test "an empty text has no words" =
+    assertEqual(words(""), [])
+
+def test "settings are read" -> Result[(), FileError] =
+    assert(readFile("settings.toml")?.contains("port"))
+    Ok(())
+
+def test "an empty list has no first element" =
+    shouldStop("index 0 is outside of the 0 elements")
+    first([])
+```
+
+- They can be in every module, where they also see private functions, or in the directory `tests` of a package, for example as
+  `tests/words.end`. Only `test` and `check` look at that directory. `build` and `run` leave out all tests
+- `alg-lang test` runs all of them, each in a process of its own, at the same time. So one can stop, end or block the program.
+  Files are read from the directory of the package. `alg-lang test -- words empty` only runs those with one of these in the name
+- `assertEqual(found, expected)` needs `Equal` and `ToString`. `assert(condition)` shows the line
+- After `shouldStop(message)`, the test has to stop the program with a message that has this in it
+- Tests of a dependency are ignored
+
 ### Texts
 
 ```python
@@ -437,6 +462,10 @@ cargo run <directory>          # Check all modules in a directory
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
 cargo run -- run <path> -- a b # Pass arguments to the program
 cargo run -- build -o x <path> # Compile to the executable x
+cargo run -- build             # Compile the package here, to target/debug/NAME
+cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `run` and `test`
+cargo run -- test <path>       # Run the tests of a file, directory or package
+cargo run -- new NAME [--lib]  # Make a package
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to end.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
@@ -460,6 +489,10 @@ cargo test           # Run all tests
 cargo check          # Fast syntax/type checking
 ```
 
+Tests of the library are written in End, in `tests/library`, and those of packages in `examples/*/tests`. `cargo test` runs them
+with `alg-lang test`, in `packages_pass_their_tests`. New tests of what a program computes belong there. The ones for the compiler
+are in Rust, or programs with an expected output.
+
 Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - A `tests/fail` program lists its expected errors as `# error: line: text`
 - A `tests/run` program must print its `.out` file, and end with the code in `# exit: N`
@@ -482,7 +515,7 @@ The `examples/` directory contains various language examples:
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
   stays and only updates what depends on a changed state. `todo/` is an app that uses it
 - `toml/` - A package that reads and writes TOML 1.1, with exact errors, and `Part`, which reads settings with types. It is also a
-  program that checks files. `tests/toml_cases.txt` has the official tests. `settings/` uses it
+  program that checks files. `tests/cases.txt` in it has the official tests. `settings/` uses it
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse
@@ -631,6 +664,9 @@ Rules that are easy to miss:
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
   can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does
 - Fields are laid out in the order of their names, so types with the same fields have the same layout
+- Functions of the library that can stop the program get the position of their call as a last parameter (`Signature::is_placed`), so
+  that messages are about the program. Functions without a name in the library do not have it
+- `alg-lang test` makes one program with all tests, which runs the one whose number is its argument (`Start::Tests`)
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - A recursion that is too deep ends with a message and code 101. `on_signal` in the runtime does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it

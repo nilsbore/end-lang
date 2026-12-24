@@ -143,6 +143,21 @@ def printErrorLine(line: String) -> () = builtin
 # Stop the program because of a mistake in it.
 export def panic(message: String) -> () = builtin
 
+# For tests, but they can be used everywhere. They stop the program if it is not so.
+export def assert(condition: bool) -> () =
+    if !condition: panic("this is false")
+
+export def assertEqual(found: ref T, expected: ref T) -> () for T: Equal^ToString =
+    if found != expected:
+        let (found, expected) = (found.toString(), expected.toString())
+        if found == expected: panic("not equal, although both are shown as " + found)
+        if found.len() + expected.len() < 60 && !(found + expected).contains("\n"):
+            panic("found " + found + ", expected " + expected)
+        panic("not equal\nfound:\n" + found + "\nexpected:\n" + expected)
+
+# Everything that comes after this in a test has to stop the program, with a message that has this in it.
+export def shouldStop(message: String) -> () = builtin
+
 # End the program. Zero means that all is well.
 export def exit(code: i32) -> () = builtin
 
@@ -260,6 +275,11 @@ def failMain(message: String) -> i32 =
 def ToString^Option[T].toString(self: Option[T]) -> String for T: ToString = match self:
     | None => "None"
     | Some(value) => "Some(" + value.toString() + ")"
+
+def Equal^Result[T, E].equals(a: Result[T, E], b: Result[T, E]) -> bool for T: Equal, E: Equal = match (a.ref, b.ref):
+    | (Ok(a), Ok(b)) => a == b
+    | (Err(a), Err(b)) => a == b
+    | _ => false
 
 def Equal^Option[T].equals(a: Option[T], b: Option[T]) -> bool for T: Equal = match (a.ref, b.ref):
     | (None, None) => true

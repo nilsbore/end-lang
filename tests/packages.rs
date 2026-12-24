@@ -134,7 +134,7 @@ fn folders_are_dependencies() {
     assert_eq!(world.compiler("numbers", &["run", "../app"]).1, "(O, 12, round!)\n");
     // Without anything from git, there is nothing to lock.
     assert!(!world.path("app/end.lock").exists() && !world.path("cache/packages").exists());
-    assert!(world.compiler("app", &["build"]).0 == 0 && world.path("app/app").is_file());
+    assert!(world.compiler("app", &["build"]).0 == 0 && world.path("app/target/debug/app").is_file());
     assert!(world.compiler("numbers", &["run"]).1.contains("`numbers` has no main.end"));
 
     let fails = |main: &str, message: &str| {
@@ -387,4 +387,40 @@ fn the_examples_are_packages() {
         let path = examples.join(name);
         assert_eq!(world.compiler(".", &["check", path.to_str().unwrap()]), (0, String::new()));
     }
+}
+
+#[test]
+fn new_packages_work() {
+    let world = World::new();
+    assert_eq!(world.compiler(".", &["new", "app"]), (0, "made the package `app` in app\n".to_string()));
+    assert_eq!(world.compiler(".", &["new", "libs/shapes", "--lib"]).0, 0);
+    world.prints("app", "Hello, world!\n");
+    for name in ["app", "libs/shapes"] {
+        let (code, printed) = world.compiler(name, &["test"]);
+        assert!(code == 0 && printed.contains("the greeting has the name"), "{}", printed);
+    }
+    let built = world.compiler("app", &["build", "--release"]);
+    assert_eq!(built, (0, "built target/release/app\n".to_string()));
+    for (name, message) in [("app", "File exists"), ("my-app", "cannot be written in an import"), ("", "cannot be written")] {
+        let (code, printed) = world.compiler(".", &["new", name]);
+        assert!(code == 1 && printed.contains(message), "{}", printed);
+    }
+    // Tests of a dependency are not run, and may be wrong. Neither is a directory with tests.
+    assert_eq!(world.compiler("app", &["add", "../libs/shapes"]).0, 0);
+    world.write("libs/shapes", &[
+        ("mod.end", "export def area() -> i32 = 4\ndef test \"wrong\" = assertEqual(area(), 5)\ndef test \"bad\" = nonsense"),
+        ("tests/more.end", "nonsense"),
+    ]);
+    world.write("app", &[
+        ("main.end", "from shapes import area\nfrom math import half\ndef main() -> () = print(half(area()))"),
+        ("math.end", "export def half(n: i32) -> i32 = n / 2\ndef private() -> i32 = 1\ndef test \"private\" = assertEqual(private(), 1)"),
+        ("tests/half.end", "from math import half\ndef test \"half\" = assertEqual(half(4), 2)"),
+    ]);
+    world.prints("app", "2\n");
+    let (code, printed) = world.compiler("app", &["test"]);
+    assert!(code == 0 && printed.starts_with("running 2 tests\nok      math: private\nok      half: half\n"), "{}", printed);
+    // Mistakes in tests are only looked at by `check` and `test`.
+    world.write("app", &[("tests/half.end", "def test \"x\" = nonsense")]);
+    world.prints("app", "2\n");
+    world.fails("app", "tests/half.end:1:16: error");
 }

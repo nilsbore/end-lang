@@ -1,0 +1,87 @@
+def type Tree = {n: i32, kids: Vec[Tree]}
+def type Point = {x: i32, y: i32}
+def Equal^Point.equals(a: Point, b: Point) -> bool = a.x == b.x && a.y == b.y
+def Hash^Point.hash(p: Point) -> u64 = (p.x, p.y).hash()
+# As bad as it can be, but still right
+def type Bad = {n: i32}
+def Equal^Bad.equals(a: Bad, b: Bad) -> bool = a.n == b.n
+def Hash^Bad.hash(b: Bad) -> u64 = 7
+
+def test "entries keep the order in which they came" =
+    let ages: given Map[String, i32] = Map.new()
+    ages.mut.set("Bo", 40)
+    ages["Al"] = 30
+    ages["Bo"] = 41
+    assertEqual(ages.toString(), "{Bo: 41, Al: 30}")
+    assertEqual((ages.len(), ages.contains("Al"), ages.contains("Cy")), (2, true, false))
+    assertEqual((ages.get("Bo"), ages.get("Cy")), (Some(41), None))
+    for (_, age) in ages.mut: age = age * 2
+    assertEqual(ages["Al"] + ages["Bo"], 142)
+    assertEqual((ages.mut.remove("Bo"), ages.mut.remove("Bo")), (Some(82), None))
+    assertEqual(ages, toMap([("Al", 60)]))
+
+def test "values that are not copied" =
+    let groups: given Map[i32, Vec[String]] = Map.new()
+    for word in ["a", "bb", "cc", "d", "eee"]: groups.mut.at(word.len(), []).push(word)
+    assertEqual(groups.toString(), "{1: [a, d], 2: [bb, cc], 3: [eee]}")
+    groups[1][0] = "z"
+    let twos = groups[2].share
+    groups[2] = []
+    assertEqual((twos, groups.toString()), (["bb", "cc"], "{1: [z, d], 2: [], 3: [eee]}"))
+
+def test "copies are independent" =
+    let trees: given Map[String, Tree] = Map.new()
+    trees["x"] = {n = 1, kids = []}
+    let old = trees.share
+    trees["x"].n = 2
+    trees["x"].kids.mut.push({n = 3, kids = []})
+    assertEqual((old["x"].n, trees["x"].n, trees["x"].kids[0].n), (1, 2, 3))
+    match trees.get("x"):
+    | Some(tree) => assertEqual(tree.kids.len(), 1)
+    | None => panic("it is there")
+
+def test "all kinds of keys" =
+    let grid: given Map[(i32, i32), String] = Map.new()
+    grid[(1, 2)] = "a"
+    grid[(2, 1)] = "b"
+    assertEqual(grid[(1, 2)] + grid[(2, 1)], "ab")
+    let points = toMap([(Point(x = 1, y = 2), 1), (Point(x = 2, y = 1), 2)])
+    assertEqual(points[Point(x = 2, y = 1)], 2)
+    assertEqual(toMap([([1, 2], 'a'), ([2], 'b')])[[2]], 'b')
+    assertEqual(toMap([(Some(1), true), (None, false)]).get(None), Some(false))
+
+def test "keys that all have the same hash" =
+    let bad: given Map[Bad, i32] = Map.new()
+    for i in range(0, 50): bad[Bad(n = i)] = i
+    for i in range(0, 50):
+        if i % 3 != 0: bad.mut.remove(Bad(n = i))
+    let sum = 0
+    for (key, value) in bad: sum = sum + key.n + value
+    assertEqual((bad.len(), sum), (17, 816))
+
+def test "many entries, against what they must be" =
+    let big: given Map[i64, i64] = Map.new()
+    let n: i64 = 1
+    for i in range(0, 60000):
+        n = (n * 1103515245 + 12345) % 2147483648
+        let key = n % 9000 - 4500
+        if n / 9000 % 3 == 0: big.mut.remove(key)
+        else: big[key] = key * 2
+    let found = 0
+    for (key, value) in big:
+        if value == key * 2 && big[key] == value: found = found + 1
+    let present = collect(range(-4500, 4500)).filter(fn(i) => big.contains(i64(i))).len()
+    assertEqual((found, present), (big.len(), big.len()))
+    assert(found > 4000)
+
+def test "maps are equal in any order" =
+    assertEqual(toMap([(1, 2), (3, 4)]), toMap([(3, 4), (1, 2)]))
+    assert(toMap([(1, 2)]) != toMap([(1, 3)]))
+    assertEqual(toSet([3, 1, 3]), toSet([1, 3]))
+
+def test "sets" =
+    let seen: given Set[String] = Set.new()
+    let again = "the cat and the dog and the end".split(" ").filter(fn(word) => !seen.mut.add(word))
+    assertEqual(again, ["the", "and", "the"])
+    assertEqual(seen.toString(), "{the, cat, and, dog, end}")
+    assertEqual((seen.mut.remove("cat"), seen.contains("cat")), (true, false))

@@ -13,10 +13,10 @@ use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::Diagnostic;
 use crate::graph::cycles;
-use crate::ir::Function;
+use crate::ir::{Callee, End, Function, Operand, Place, Statement, Step, Value};
 use crate::lower::lower;
 use crate::parallel;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const RUNTIME: &str = concat!(include_str!("unicode.c"), include_str!("runtime.c"));
 
@@ -52,9 +52,21 @@ struct Program<'a> {
     modules: Vec<ModuleGraphs>,
     /// The prelude comes first, like in `env`.
     files: Vec<File>,
+    /// Functions of the library that can stop the program because of how they are called. They are told where that is.
+    placed: HashSet<FuncId>,
+    /// Otherwise they are left out.
+    has_tests: bool,
+}
+
+/// What a program does when it starts.
+enum Start {
+    Main(FuncId, Ending),
+    /// One of these.
+    Tests(Vec<(FuncId, Ending)>),
 }
 
 /// The code of one module.
+#[derive(Default)]
 struct Generated {
     text: String,
     errors: Vec<ModuleError>,
@@ -65,10 +77,11 @@ struct Generated {
 }
 
 /// The LLVM IR of every module, starting with the prelude. `sources` are the path and text of
-/// the others. The first of them is the main module.
+/// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`.
 pub fn generate(
     checked: &Checked,
     sources: &[(String, &str)],
+    tests: Option<&[FuncId]>,
     threads: usize,
     trace: bool,
 ) -> Result<Vec<String>, Vec<ModuleError>> {
@@ -89,16 +102,18 @@ pub fn generate(
     }
     let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
     files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
-    let program = Program { env, modules: graphs, files };
-
-    let main = match main_function(env) {
-        Ok(main) => main,
-        // The main module is the first of the sources.
-        Err(error) => return Err(vec![(0, error)]),
-    };
+    let placed = placed_functions(env, &graphs[PRELUDE].funcs);
+    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some() };
+    // The main module is the first of the sources.
     let generated = parallel::map(threads, &modules, |module| {
-        let main = Some(main.clone()).filter(|(main, _)| main.module == *module);
-        emit::module(&program, *module, main)
+        let start = (*module == PRELUDE + 1).then(|| match tests {
+            None => main_function(env).map(|(id, ending)| Start::Main(id, ending)).map_err(|error| (PRELUDE + 1, error)),
+            Some(tests) => tests.iter().map(|id| Ok((*id, test_ending(env, *id)?))).collect::<Result<_, _>>().map(Start::Tests),
+        });
+        match start.transpose() {
+            Ok(start) => emit::module(&program, *module, start),
+            Err(error) => Generated { errors: vec![error], ..Generated::default() },
+        }
     });
 
     let mut errors: Vec<ModuleError> =
@@ -111,6 +126,68 @@ pub fn generate(
         Ok(generated.into_iter().map(|generated| generated.text).collect())
     } else {
         Err(errors.into_iter().map(|(module, error)| (module - 1, error)).collect())
+    }
+}
+
+fn test_ending(env: &Env, id: FuncId) -> Result<Ending, ModuleError> {
+    let def = env.func(id);
+    let error = |message: String| Err((id.module, Diagnostic::new(message, def.span.clone())));
+    match Ending::of(env, &def.result) {
+        Ok(Ending::Code) | Err(None) => error("a test has no result, or a `Result[(), E]`".to_string()),
+        Ok(ending) => Ok(ending),
+        Err(Some(message)) => error(message.replace("`main`", "a test")),
+    }
+}
+
+/// Those that call `panic`, look at an element that may not be there, or call one of the others.
+fn placed_functions(env: &Env, funcs: &[Function]) -> HashSet<FuncId> {
+    fn has_element(place: &Place) -> bool {
+        place.path.iter().any(|step| matches!(step, Step::Element(..)))
+    }
+    let is_element = |operand: &&Operand| matches!(operand, Operand::Place(place, _) if has_element(place));
+    let mut placed = HashSet::new();
+    let mut calls: Vec<(FuncId, Vec<FuncId>)> = Vec::new();
+    for (index, func) in funcs.iter().enumerate() {
+        let id = FuncId { module: PRELUDE, index };
+        let mut called = Vec::new();
+        for block in &func.blocks {
+            for statement in &block.statements {
+                let stops = match statement {
+                    Statement::Assign { target, value, .. } => {
+                        if let Value::Call(Callee::Func(other, _), _) = value {
+                            called.push(*other);
+                        }
+                        let (operands, places) = value.parts();
+                        has_element(target) || operands.iter().any(is_element) || places.iter().any(|place| has_element(place))
+                    }
+                    Statement::Release(place) => has_element(place),
+                    Statement::Keep(_) => false,
+                };
+                if stops {
+                    placed.insert(id);
+                }
+            }
+            if let End::IsVariant(place, ..) | End::IsType(place, ..) = &block.end {
+                if has_element(place) {
+                    placed.insert(id);
+                }
+            }
+        }
+        if called.iter().any(|other| env.is_prelude_func(*other, "panic")) {
+            placed.insert(id);
+        }
+        calls.push((id, called));
+    }
+    loop {
+        let before = placed.len();
+        for (id, called) in &calls {
+            if called.iter().any(|other| placed.contains(other)) {
+                placed.insert(*id);
+            }
+        }
+        if placed.len() == before {
+            return placed;
+        }
     }
 }
 

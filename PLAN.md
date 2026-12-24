@@ -555,6 +555,14 @@ A parser of 570 lines passes all official tests of TOML 1.1. What got in the way
 - [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
   next to its type. That is on purpose, since implementations apply everywhere
 
+#### Tests
+
+- `def test "..."` is a definition like `def type` and `def trait`, so it needs no attributes or naming rules.
+- Each test has its own process. That costs about a millisecond, and nothing has to be caught: a stop, a deadlock and a full stack
+  are all just programs that end.
+- Builds are not optimized unless `--release` is given. They take a quarter of the time, and most programs are about half as fast.
+- [ ] A test that never ends is not stopped
+
 #### Packages
 
 How they work is in `CLAUDE.md`. What was decided, all open to change:

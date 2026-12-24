@@ -5,7 +5,7 @@
 //! own aggregate types.
 
 use super::layout::{Kind, Layout, Layouts, UNION_TAG};
-use super::{Ending, Generated, Program};
+use super::{Ending, Generated, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{is_mut, member_passing, passing, value_passing, Passing};
@@ -116,7 +116,7 @@ struct ModuleWriter<'a> {
     generated: Generated,
 }
 
-pub fn module(program: &Program, module: usize, main: Option<(FuncId, Ending)>) -> Generated {
+pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generated {
     let mut writer = ModuleWriter {
         program,
         module,
@@ -135,7 +135,7 @@ pub fn module(program: &Program, module: usize, main: Option<(FuncId, Ending)>) 
     };
     let interface = &program.env.modules[module];
     for (index, def) in interface.funcs.iter().enumerate() {
-        if def.generics.is_empty() {
+        if def.generics.is_empty() && (!def.is_test || program.has_tests) {
             writer.request(Instance::Func(FuncId { module, index }, Vec::new()));
         }
     }
@@ -146,11 +146,8 @@ pub fn module(program: &Program, module: usize, main: Option<(FuncId, Ending)>) 
         writer.generated.consts.push((symbol, id));
     }
     // First, because it can need another function.
-    if let Some((main, ending)) = main {
-        if let Err(message) = writer.entry(main, ending) {
-            let span = program.env.func(main).span.clone();
-            writer.generated.errors.push((module, Diagnostic::new(message, span)));
-        }
+    if let Err((id, message)) = start.map_or(Ok(()), |start| writer.start(start)) {
+        writer.generated.errors.push((id.module, Diagnostic::new(message, program.env.func(id).span.clone())));
     }
     while let Some(instance) = writer.queue.pop_front() {
         if let Err(message) = writer.instance(&instance) {
@@ -195,6 +192,8 @@ struct Signature {
     gives_mut: bool,
     /// The last parameter is the function value itself.
     is_value: bool,
+    /// The last parameter says where the function was called, for messages. For functions of the library.
+    is_placed: bool,
 }
 
 impl<'a> ModuleWriter<'a> {
@@ -265,7 +264,7 @@ impl<'a> ModuleWriter<'a> {
         match instance {
             Instance::Const(id) => {
                 let result = env.const_(*id).ty.erased();
-                Signature { params: Vec::new(), result, gives_mut: false, is_value: false }
+                Signature { params: Vec::new(), result, gives_mut: false, is_value: false, is_placed: false }
             }
             Instance::Func(id, args) => {
                 let def = env.func(*id);
@@ -276,6 +275,7 @@ impl<'a> ModuleWriter<'a> {
                     result: def.result.subst(args).erased(),
                     gives_mut: is_mut(&def.result_permission),
                     is_value: false,
+                    is_placed: self.program.placed.contains(id),
                 }
             }
             Instance::Choose(id, member, ty) => {
@@ -288,6 +288,7 @@ impl<'a> ModuleWriter<'a> {
                     result: member.result.subst(args).erased(),
                     gives_mut: is_mut(&member.result_permission),
                     is_value: false,
+                    is_placed: false,
                 }
             }
             Instance::Borrowing(id, args) => {
@@ -299,6 +300,7 @@ impl<'a> ModuleWriter<'a> {
                     }
                 });
                 signature.is_value = true;
+                signature.is_placed = false;
                 signature
             }
             Instance::Closure(id, args) => {
@@ -314,6 +316,7 @@ impl<'a> ModuleWriter<'a> {
                     result: ty(&graph.locals[graph.result()]),
                     gives_mut: false,
                     is_value: true,
+                    is_placed: false,
                 }
             }
             _ => unreachable!("only of functions and constants"),
@@ -342,7 +345,7 @@ impl<'a> ModuleWriter<'a> {
                 params.push(layout.scalar().unwrap_or("ptr"));
             }
         }
-        if signature.is_value {
+        if signature.is_value || signature.is_placed {
             params.push("ptr");
         }
         Ok((result, params))
@@ -728,28 +731,27 @@ impl<'a> ModuleWriter<'a> {
     }
 
     /// What the operating system calls.
-    fn entry(&mut self, main: FuncId, ending: Ending) -> Result<(), String> {
-        let name = quote(&self.symbol(&Instance::Func(main, Vec::new())));
-        let code = match ending {
-            Ending::Success => format!("  call void {}()\n  call void @end_finish()\n  ret i32 0\n", name),
-            Ending::Code => {
-                format!("  %code = call i32 {}()\n  call void @end_finish()\n  ret i32 %code\n", name)
+    fn start(&mut self, start: Start) -> Result<(), (FuncId, String)> {
+        let code = match &start {
+            Start::Main(main, ending) => {
+                self.ending(*main, ending, "").map_err(|message| (*main, message))? + "  ret i32 %code\n"
             }
-            Ending::Report(report, error) => {
-                let layout = self.layouts.of(&self.program.env.func(main).result.erased())?;
-                let report = self.reference(Instance::Func(report, vec![error]))?;
-                match layout.scalar() {
-                    Some(ty) => format!(
-                        "  %result = call {0} {1}()\n  %code = call i32 {2}({0} %result)\n  \
-                         call void @end_finish()\n  ret i32 %code\n",
-                        ty, name, report
-                    ),
-                    None => format!(
-                        "  %result = alloca [{} x i8], align {}\n  call void {}(ptr %result)\n  \
-                         %code = call i32 {}(ptr %result)\n  call void @end_finish()\n  ret i32 %code\n",
-                        layout.size, layout.align, name, report
-                    ),
+            Start::Tests(tests) => {
+                self.runtime("i32 @end_test_number()");
+                self.runtime("i32 @end_test_done(i32)");
+                let cases: Vec<_> = (0..tests.len()).map(|index| format!("i32 {0}, label %t{0}", index)).collect();
+                let mut code = format!(
+                    "  %number = call i32 @end_test_number()\n  switch i32 %number, label %none [{}]\nnone:\n  ret i32 2\n",
+                    cases.join(" ")
+                );
+                for (index, (test, ending)) in tests.iter().enumerate() {
+                    let name = format!("t{}.", index);
+                    let call = self.ending(*test, ending, &name).map_err(|message| (*test, message))?;
+                    code += &format!(
+                        "t{index}:\n{call}  %{name}done = call i32 @end_test_done(i32 %{name}code)\n  ret i32 %{name}done\n"
+                    );
                 }
+                code
             }
         };
         self.runtime("void @end_start(i32, ptr)");
@@ -760,6 +762,30 @@ impl<'a> ModuleWriter<'a> {
             code
         );
         Ok(())
+    }
+
+    /// Calls `main` or a test, and puts the exit code into `%code`, with something in front of the names.
+    fn ending(&mut self, id: FuncId, ending: &Ending, prefix: &str) -> Result<String, String> {
+        let name = self.reference(Instance::Func(id, Vec::new()))?;
+        let code = match ending {
+            Ending::Success => format!("  call void {}()\n  %{}code = add i32 0, 0\n", name, prefix),
+            Ending::Code => format!("  %{}code = call i32 {}()\n", prefix, name),
+            Ending::Report(report, error) => {
+                let layout = self.layouts.of(&self.program.env.func(id).result.erased())?;
+                let report = self.reference(Instance::Func(*report, vec![error.clone()]))?;
+                match layout.scalar() {
+                    Some(ty) => {
+                        format!("  %{0}result = call {1} {2}()\n  %{0}code = call i32 {3}({1} %{0}result)\n", prefix, ty, name, report)
+                    }
+                    None => format!(
+                        "  %{0}result = alloca [{1} x i8], align {2}\n  call void {3}(ptr %{0}result)\n  \
+                         %{0}code = call i32 {4}(ptr %{0}result)\n",
+                        prefix, layout.size, layout.align, name, report
+                    ),
+                }
+            }
+        };
+        Ok(code + "  call void @end_finish()\n")
     }
 }
 
@@ -794,6 +820,8 @@ struct FunctionWriter<'m, 'a> {
     module: &'m mut ModuleWriter<'a>,
     /// The module of the source code, for positions.
     home: usize,
+    /// Where the function was called, if it gets that.
+    place: Option<String>,
     graph: &'m Function,
     /// Where the graph is from, if it is in the program.
     definition: Option<ClosureId>,
@@ -833,6 +861,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         FunctionWriter {
             module,
             home,
+            place: None,
             graph,
             definition: None,
             args,
@@ -886,6 +915,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         };
         let in_memory = result.scalar().is_none() && result.size > 0 && !signature.gives_mut;
         let result_pointer = in_memory.then(&mut next_param);
+        if signature.is_placed {
+            self.place = Some(format!("%p{}", self.module.llvm_signature(signature)?.1.len() - 1));
+        }
         let captured = self.captured(graph)?;
         for (index, local) in graph.locals.iter().enumerate() {
             let ty = local.ty.subst(self.args).erased();
@@ -1517,11 +1549,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let (name, signature) = self.callee(callee)?;
                 if !signature.gives_mut {
                     let (address, ty) = self.place(target, Access::Change)?;
-                    self.call(&name, &signature, args, &address, &ty)?;
+                    self.call(&name, &signature, args, &address, &ty, span)?;
                     return Ok(());
                 }
                 let ty = signature.result.clone();
-                Some(self.call(&name, &signature, args, "", &ty)?)
+                Some(self.call(&name, &signature, args, "", &ty, span)?)
             }
             _ => None,
         };
@@ -1690,7 +1722,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let instance = Instance::Const(*id);
                 let signature = self.module.signature(&instance);
                 let name = self.reference(instance)?;
-                self.call(&name, &signature, &[], &address, &ty)?;
+                self.call(&name, &signature, &[], &address, &ty, &(0..0))?;
             }
             Value::Call(..) | Value::Address(_) => unreachable!("handled above"),
         }
@@ -1735,7 +1767,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     unreachable!("{:?} is not a function", ty)
                 };
                 let params = params.iter().map(|ty| (ty.as_param().0.clone(), value_passing(ty))).collect();
-                let signature = Signature { params, result: *result, gives_mut: false, is_value: true };
+                let signature = Signature { params, result: *result, gives_mut: false, is_value: true, is_placed: false };
                 return Ok((self.scalar(operand)?, signature));
             }
             Callee::Func(id, args) => {
@@ -1768,6 +1800,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         args: &[Argument],
         target: &str,
         target_type: &Ty,
+        span: &Span,
     ) -> Result<String, String> {
         let result = self.layout(&signature.result)?;
         let mut passed = Vec::new();
@@ -1830,6 +1863,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
             });
         }
+        if signature.is_placed {
+            let position = self.position(span);
+            passed.push(format!("ptr {}", position));
+        }
         let mut name = name.to_string();
         if signature.is_value {
             passed.push(format!("ptr {}", name));
@@ -1859,6 +1896,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     /// Where in the source code something is, for messages.
     fn position(&mut self, span: &Span) -> String {
+        if let Some(place) = &self.place {
+            return place.clone();
+        }
         let position = self.module.program.files[self.home].position(span.start);
         self.module.message(&position)
     }
@@ -1870,10 +1910,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     /// Stop the program with a message if the condition holds.
     fn panic_if(&mut self, condition: &str, message: &str, span: &Span) {
-        let position = self.module.program.files[self.home].position(span.start);
-        let message = self.module.message(&format!("{}: {}", position, message));
-        self.module.runtime("void @end_panic(ptr) cold noreturn");
-        self.stop_if(condition, &format!("call void @end_panic(ptr {})", message));
+        let (position, message) = (self.position(span), self.module.message(message));
+        self.module.runtime("void @end_panic_at(ptr, ptr) cold noreturn");
+        self.stop_if(condition, &format!("call void @end_panic_at(ptr {}, ptr {})", position, message));
     }
 
     /// Make a call that never returns if the condition holds.

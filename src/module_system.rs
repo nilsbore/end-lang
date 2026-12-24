@@ -51,8 +51,20 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
 fn read(path: &Path, module: String) -> Result<SourceFile, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
-    let shown = path.display().to_string();
+    let shown = shown(path);
     Ok(SourceFile { module, path: path.to_path_buf(), shown, text, imports: Arc::default() })
+}
+
+/// Without the `./` of files in the current directory.
+pub fn shown(path: &Path) -> String {
+    path.strip_prefix(".").unwrap_or(path).display().to_string()
+}
+
+impl SourceFile {
+    /// In the directory `tests`, which only `test` and `check` look at.
+    pub fn is_for_tests(&self) -> bool {
+        self.module == "tests" || self.module.starts_with("tests.")
+    }
 }
 
 fn load_directory(directory: &Path, module: &str, files: &mut Vec<SourceFile>) -> Result<(), String> {

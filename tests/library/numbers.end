@@ -1,0 +1,37 @@
+def min8: i8 = -128
+def big: u64 = 18446744073709551615
+
+def test "whole numbers are divided towards zero" =
+    assertEqual((7 / 2, -7 / 2, -7 % 3), (3, -3, -1))
+    assertEqual((7.0 / 2, -7.5 % 2.0), (3.5, -1.5))
+    assertEqual(-(2 + 3) * 4 - 1, -21)
+
+def test "all sizes of numbers" =
+    assertEqual(min8.toString() + " " + big.toString(), "-128 18446744073709551615")
+    assertEqual(big / 3 % 1000, 205)
+    let wide: i64 = 4000000000
+    assertEqual(wide * 2, 8000000000)
+    let small: u8 = 200
+    assertEqual(small + 55, 255)
+    assert(small > 100)
+
+def test "numbers with a decimal point are shown so that they can be read again" =
+    let all = [0.1 + 0.2, 1.0, 100.0, 1e21, 1.5e-7, 123456789.125, 0.00001, -0.0, 1.0 / 0.0]
+    assertEqual(all.toString(), "[0.30000000000000004, 1.0, 100.0, 1e+21, 1.5e-07, 123456789.125, 0.00001, -0.0, inf]")
+    let single: f32 = 0.1
+    assertEqual((single.toString(), (single * 3).toString()), ("0.1", "0.3"))
+    assertEqual(sqrt(2.0).toString(), "1.4142135623730951")
+
+def test "comparisons" =
+    assert(0.0 / 0.0 != 0.0 / 0.0)
+    assert(!(1 < 2 && 2 <= 2 && 3 >= 4 || 1 != 1))
+    assert('a' < 'b' && "abc" < "abd" && "ab" < "abc" && "b" > "abc")
+    assertEqual((min(3, 2), max("a", "b"), min(1.5, 2.5)), (2, "b", 1.5))
+
+def test "numbers are converted" =
+    assertEqual((i32(3.99), i64(-3.99), f64(7) / 2), (3, -3, 3.5))
+    assertEqual((u8(200), i8(-128), i64(3000000000)), (200, -128, 3000000000))
+    assertEqual((u32('a'), char(8364)), (97, '€'))
+    # More digits than fit
+    assertEqual(f64(i64(1) * 9007199254740993), 9007199254740992.0)
+    assertEqual((floor(-1.5), ceil(1.2), pow(2.0, 10.0)), (-2.0, 2.0, 1024.0))

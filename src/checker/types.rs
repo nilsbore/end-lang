@@ -433,6 +433,7 @@ pub struct FuncDef {
     pub name: String,
     pub span: Span,
     pub exported: bool,
+    pub is_test: bool,
     pub owner: Owner,
     /// Includes the parameters of the surrounding `open`, which come first.
     pub generics: Vec<GenericParam>,

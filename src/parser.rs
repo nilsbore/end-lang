@@ -362,7 +362,10 @@ impl Parser {
         self.advance();
         // A name directly followed by `:` or `(` stands alone. Anything else is the type
         // that a method belongs to: `def Person.greet(...)`.
-        if let Token::Ident(_) = self.peek() {
+        if let Token::Ident(word) = self.peek() {
+            if let ("test", Token::Str(_)) = (&word[..], self.peek_at(1)) {
+                return Ok(Def::Func(self.test()?));
+            }
             match self.peek_at(1) {
                 Token::Colon => return Ok(Def::Const(self.constant()?)),
                 Token::LParen => return Ok(Def::Func(self.function(None)?)),
@@ -397,6 +400,31 @@ impl Parser {
         })
     }
 
+    /// `def test "a name" = ...`, or with `-> Result[(), E]`.
+    fn test(&mut self) -> Parse<Func> {
+        self.advance();
+        let ident_span = self.span();
+        let Token::Str(name) = self.peek().clone() else { unreachable!("it was looked at before") };
+        self.advance();
+        let rtn = match self.eat(&Token::Arrow) {
+            true => self.type_()?,
+            false => (Type::Tuple(Vec::new()), ident_span.clone()),
+        };
+        self.expect(Token::Assign)?;
+        let body = Box::new(self.block_or_expression()?);
+        Ok(Func {
+            ty: None,
+            ident: format!("{:?}", name),
+            ident_span,
+            args: Vec::new(),
+            rtn,
+            generics: None,
+            body,
+            exported: false,
+            is_test: true,
+        })
+    }
+
     fn function(&mut self, ty: Option<Spanned<Type>>) -> Parse<Func> {
         let (ident, ident_span) = self.member_name("a function name")?;
         self.expect(Token::LParen)?;
@@ -415,6 +443,7 @@ impl Parser {
             generics,
             body,
             exported: false,
+            is_test: false,
         })
     }
 
@@ -1257,6 +1286,19 @@ mod tests {
                 assert_eq!(from_import.items, vec!["Number", "Vector"]);
             }
             _ => panic!("Expected from import"),
+        }
+    }
+
+    #[test]
+    fn tests_are_functions_with_a_text_as_their_name() {
+        let program = parse_test_program("def test \"a b\" = f()\ndef test \"c\" -> i32 =\n    1\ndef test(n: i32) -> i32 = n\ndef test: i32 = 1").unwrap();
+        let names = program.defs.iter().filter_map(|def| match def {
+            Def::Func(func) => Some((func.ident.as_str(), func.is_test)),
+            _ => None,
+        });
+        assert_eq!(names.collect::<Vec<_>>(), [("\"a b\"", true), ("\"c\"", true), ("test", false)]);
+        for wrong in ["def test \"a\"() = 1", "def test \"a\" for T: type = 1", "def \"a\" = 1"] {
+            assert!(parse_test_program(wrong).is_err());
         }
     }
 

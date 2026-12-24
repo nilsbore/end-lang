@@ -1,0 +1,29 @@
+from toml import parseToml
+from config import servers, Server
+
+def read(text: String) -> Result[Vec[Server], String] =
+    let document = parseToml(text).mapErr(fn(error) => error.toString())?
+    servers(document).mapErr(fn(error) => error.toString())
+
+def test "only the host is needed" =
+    match read("[[server]]\nhost = 'a.org'"):
+    | Ok(found) => assertEqual((found[0].name, found[0].port), ("a.org", 80))
+    | Err(message) => panic(message)
+
+def test "everything can be written" =
+    match read("[[server]]\nhost = 'b.org'\nname = 'B'\nport = 8080\ntimeout = 1\ntags = ['x', 'y']"):
+    | Ok(found) =>
+        let server = found[0]
+        assertEqual((server.name, server.host, server.port), ("B", "b.org", 8080))
+        assertEqual((server.timeout, server.tags.ref), (1.0, ["x", "y"].ref))
+    | Err(message) => panic(message)
+
+def fails(text: String, expected: String) -> () = match read(text):
+    | Ok(_) => panic("this should fail with: " + expected)
+    | Err(message) => assertEqual(message, expected)
+
+def test "errors say what is wrong" =
+    fails("[[server]]\nname = 'a'", "server[0].host is missing")
+    fails("[[server]]\nhost = 'a'\ntags = ['x', 1]", "server[0].tags[1] should be a text, but is an integer")
+    fails("[[server]]\nhost = 'a'\nport = 70000", "server[0].port should be from 1 to 65535")
+    fails("server = 1", "server should be a list, but is an integer")

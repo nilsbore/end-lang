@@ -442,6 +442,8 @@ pub struct Func {
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
+    /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
+    pub is_test: bool,
 }
 
 #[derive(Debug)]

@@ -625,6 +625,28 @@ fn check_names(packages: &[Package]) -> Load<()> {
     Ok(())
 }
 
+/// Make a directory with a small package.
+pub fn new(path: &Path, is_library: bool) -> Result<String, String> {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    is_name(name)?;
+    let error = |error| format!("cannot make {}: {}", path.display(), error);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(error)?;
+    }
+    // Fails if it is there.
+    fs::create_dir(path).map_err(error)?;
+    let write = |file: &str, text: String| fs::write(path.join(file), text).map_err(error);
+    write(MANIFEST, format!("name = \"{}\"\nversion = \"0.1.0\"\n\n[dependencies]\n", name))?;
+    write(".gitignore", "/target/\n".to_string())?;
+    let greeting = "def greeting(name: String) -> String = \"Hello, \" + name + \"!\"\n";
+    let test = "\ndef test \"the greeting has the name\" =\n    assertEqual(greeting(\"you\"), \"Hello, you!\")\n";
+    match is_library {
+        true => write("mod.end", format!("export {}{}", greeting, test))?,
+        false => write("main.end", format!("def main() -> () = print(greeting(\"world\"))\n\n{}{}", greeting, test))?,
+    }
+    Ok(format!("made the package `{}` in {}", name, path.display()))
+}
+
 /// The package around this directory.
 pub fn around(directory: &Path) -> Option<PathBuf> {
     directory.ancestors().find(|directory| directory.join(MANIFEST).is_file()).map(Path::to_path_buf)
@@ -681,8 +703,8 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
             prefix: prefixes[&package.key].clone(),
             dependencies: names.zip(package.dependencies.iter().map(|key| prefixes[key].clone())).collect(),
         });
-        // The main module of a dependency is for running it alone.
-        own.retain(|file| index == 0 || !file.module.is_empty());
+        // The main module and the tests of a dependency are for working on it.
+        own.retain(|file| index == 0 || !file.module.is_empty() && !file.is_for_tests());
         for file in &mut own {
             file.module = format!("{}{}", imports.prefix, file.module);
             file.imports = imports.clone();

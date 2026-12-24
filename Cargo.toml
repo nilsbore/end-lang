@@ -14,3 +14,7 @@ toml_edit = "0.25"
 [dev-dependencies]
 icu_properties = "=2.2.0"
 unicode-segmentation = "=1.13.2"
+
+# Tests compile hundreds of programs, so this saves more time than it costs.
+[profile.dev]
+opt-level = 1

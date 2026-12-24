@@ -380,29 +380,12 @@ def main() -> () =
 }
 
 #[test]
-fn the_interface_only_updates_what_changed() {
+fn the_interface_reacts_to_commands_and_threads() {
     let directory = tempfile::tempdir().unwrap();
     let program = directory.path().join("gui");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/todo");
     let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-
-    // The same as a screen that is made anew, after each of many random changes.
-    let checked = Command::new(&program).arg("check").output().unwrap();
-    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
-
-    let measured = Command::new(&program).arg("bench").output().unwrap();
-    let measured = String::from_utf8_lossy(&measured.stdout).into_owned();
-    for expected in [
-        "change one title: computed 2, made 0, changed 1, moved 0, removed 0",
-        "change nothing that shows: computed 2, made 0, changed 0, moved 0, removed 0",
-        "add one: computed 2, made 1, changed 1, moved 0, removed 0",
-        "remove one: computed 1, made 0, changed 0, moved 0, removed 1",
-        "move the last to the front: computed 1, made 0, changed 0, moved 1, removed 0",
-        "turn the list around: computed 1, made 0, changed 0, moved 9999, removed 0",
-    ] {
-        assert!(measured.contains(expected), "{}", measured);
-    }
 
     // What another thread changes shows up without a command. A thread that waits for the input is not in the way,
     // also if only one can run at a time.
@@ -692,7 +675,7 @@ fn only_changed_modules_are_compiled_again() {
     assert_eq!(build(&[], "12\n"), 6);
     write("b.end", "from a import h\nexport def g() -> i32 = h(20)\n");
     assert_eq!(build(&[], "22\n"), 7);
-    assert_eq!(build(&["--opt=0"], "22\n"), 12);
+    assert_eq!(build(&["--release"], "22\n"), 12);
 }
 
 #[test]
@@ -733,92 +716,119 @@ def main() -> () =
     }
 }
 
+/// Tests that are written in End, of the library and of packages.
+const PACKAGES: [&str; 4] = ["tests/library", "examples/toml", "examples/settings", "examples/todo"];
+
 #[test]
-fn toml_is_read_as_its_tests_say() {
-    let directory = tempfile::tempdir().unwrap();
-    let build = |name: &str| {
-        let program = directory.path().join(name);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
-        let output = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        program
-    };
-    let (program, settings) = (build("toml"), build("settings"));
-    let run = |command: &str, content: &[u8]| {
-        let file = directory.path().join("file.toml");
-        std::fs::write(&file, content).unwrap();
-        let output = Command::new(&program).arg(command).arg(&file).output().unwrap();
-        let error = String::from_utf8(output.stderr).unwrap();
-        (output.status.code(), output.stdout, error.replace(&format!("error: {}: ", file.display()), ""))
-    };
-    let unescape = |text: &str| {
-        let (mut bytes, mut parts) = (Vec::new(), text.split('\\'));
-        bytes.extend(parts.next().unwrap().bytes());
-        while let Some(part) = parts.next() {
-            match part.as_bytes().first() {
-                Some(b'n') => {
-                    bytes.push(b'\n');
-                    bytes.extend(part[1..].bytes());
-                }
-                Some(b'x') => {
-                    bytes.push(u8::from_str_radix(&part[1..3], 16).unwrap());
-                    bytes.extend(part[3..].bytes());
-                }
-                // Two of them
-                _ => {
-                    bytes.push(b'\\');
-                    bytes.extend(parts.next().unwrap().bytes());
-                }
+fn packages_pass_their_tests() {
+    std::thread::scope(|scope| {
+        for package in PACKAGES {
+            for optimize in ["--opt=0", "--release"] {
+                scope.spawn(move || {
+                    let mut command = compiler();
+                    let output = command.args(["test", optimize, package]).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+                    let printed = String::from_utf8_lossy(&output.stdout);
+                    let errors = String::from_utf8_lossy(&output.stderr);
+                    assert!(output.status.success(), "{} {}: {}{}", package, optimize, printed, errors);
+                    // Not without any tests.
+                    assert!(printed.matches("\nok ").count() > 2, "{}", printed);
+                });
             }
         }
-        bytes
-    };
-    let (mut count, mut problems) = (0, Vec::new());
-    for line in include_str!("toml_cases.txt").lines().filter(|line| !line.starts_with('#')) {
-        let parts: Vec<_> = line.split('\t').collect();
-        let (name, content, expected) = (parts[0], unescape(parts[1]), unescape(parts[2]));
-        count += 1;
-        let (code, json, error) = run("json", &content);
-        if name.starts_with("invalid") {
-            if code != Some(1) || !error.contains("line ") {
-                problems.push(format!("{} should be refused: {:?} {}", name, code, error));
-            }
-            continue;
-        }
-        let expected = [&expected[..], b"\n"].concat();
-        if code != Some(0) || json != expected {
-            problems.push(format!("{} should be different: {}{}", name, String::from_utf8_lossy(&json), error));
-        }
-        // Writing it changes nothing.
-        let (_, written, _) = run("format", &content);
-        // The order of keys can change, since simple values have to be before what has a header.
-        let sorted = |mut text: Vec<u8>| {
-            text.sort();
-            text
-        };
-        if sorted(run("json", &written).1) != sorted(expected) || run("format", &written).1 != written {
-            problems.push(format!("{} is written as {}", name, String::from_utf8_lossy(&written)));
-        }
+    });
+}
+
+#[test]
+fn tests_of_the_library_release_their_memory() {
+    if Command::new("valgrind").arg("--version").output().is_err() {
+        println!("skipped, because valgrind is not installed");
+        return;
     }
-    assert!(count > 600 && problems.is_empty(), "{} of {} are wrong:\n{}", problems.len(), count, problems.join("\n"));
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("tests");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let built = compiler().args(["test", "-o"]).arg(&program).arg("tests/library").current_dir(root).status().unwrap();
+    assert!(built.success());
+    // The names are in the order of the numbers.
+    let listed = compiler().args(["test", "tests/library"]).current_dir(root).output().unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let names: Vec<_> = listed.lines().filter_map(|line| line.strip_prefix("ok      ")).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some((index, name)) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).and_then(|i| Some((i, names.get(i)?))) {
+                    // A program that is stopped by an error releases nothing.
+                    if name.starts_with("stops: ") {
+                        continue;
+                    }
+                    let mut command = Command::new("valgrind");
+                    command.args(["-q", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible"]);
+                    let output = command.arg("--error-exitcode=99").arg(&program).arg(index.to_string()).output().unwrap();
+                    assert_eq!(output.status.code(), Some(0), "{}: {}", name, String::from_utf8_lossy(&output.stderr));
+                }
+            });
+        }
+    });
+}
 
-    let deep = format!("a = {}", "[".repeat(100_000));
-    assert!(run("check", deep.as_bytes()).2.contains("more than 200 tables and lists"));
-    let deep = format!("[{}a]", "a.".repeat(100_000));
-    assert!(run("check", deep.as_bytes()).2.contains("more than 200 tables and lists"));
-
-    // A program that uses the library.
-    let servers = |text: &str| {
-        let file = directory.path().join("servers.toml");
-        std::fs::write(&file, text).unwrap();
-        let output = Command::new(&settings).arg(&file).output().unwrap();
-        (output.status.code(), output.stdout, String::from_utf8(output.stderr).unwrap())
+/// What `alg-lang test` says about tests that fail.
+#[test]
+fn failed_tests_are_explained() {
+    let directory = tempfile::tempdir().unwrap();
+    let program = r#"
+def main() -> () = ()
+def test "wrong" = assertEqual(1 + 1, 3)
+def test "false" =
+    print("printed")
+    assert(1 > 2)
+def test "result" -> Result[(), FileError] =
+    readFile("nothing.txt")?
+    Ok(())
+def test "should stop" = shouldStop("overflow")
+def test "ends" = exit(3)
+def test "waits" =
+    let (put, get) = channel()
+    get.get()
+    put.put(1)
+def test "fine" = assert(readFile("math.end").isOk())
+"#;
+    fs::write(directory.path().join("math.end"), program).unwrap();
+    let run = |arguments: &[&str]| {
+        let output = compiler().arg("test").args(arguments).current_dir(directory.path()).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    let good = "[[server]]\nhost = 'a.org'\n[[server]]\nhost = 'b.org'\nname = 'B'\nport = 8080\ntimeout = 1\ntags = ['x', 'y']";
-    assert_eq!(String::from_utf8(servers(good).1).unwrap(), "a.org: a.org:80 []\nB: b.org:8080 [x, y]\n");
-    let fails = |text: &str, message: &str| assert_eq!(servers(text).2, format!("error: {}\n", message));
-    fails("[[server]]\nname = 'a'", "server[0].host is missing");
-    fails("[[server]]\nhost = 'a'\ntags = ['x', 1]", "server[0].tags[1] should be a text, but is an integer");
-    fails("[[server]]\nhost = 'a'\nport = 70000", "server[0].port should be from 1 to 65535");
-    fails("server = 1", "server should be a list, but is an integer");
+    let (code, printed) = run(&["math.end"]);
+    let expected = r#"running 7 tests
+FAILED  main: wrong
+        math.end:3:20: found 2, expected 3
+            def test "wrong" = assertEqual(1 + 1, 3)
+FAILED  main: false
+        math.end:6:5: this is false
+            assert(1 > 2)
+        it printed:
+        printed
+FAILED  main: result
+        error: nothing.txt: No such file or directory
+FAILED  main: should stop
+        this should have stopped the program with: overflow
+FAILED  main: ends
+        it ended with code 3
+FAILED  main: waits
+        all threads wait for each other, so none can go on
+ok      main: fine
+
+6 of 7 tests failed, in "#;
+    assert!(code == Some(1) && printed.starts_with(expected), "{}", printed);
+    let (code, printed) = run(&["math.end", "--", "fine", "nothing"]);
+    assert!(code == Some(0) && printed.starts_with("running 1 test\nok      main: fine\n\nall fine"), "{}", printed);
+    // They are not a part of the program itself.
+    let output = compiler().args(["build", "--emit-llvm=code", "-o", "math", "math.end"]).current_dir(directory.path()).output().unwrap();
+    assert!(output.status.success());
+    let code = fs::read_to_string(directory.path().join("code/main.ll")).unwrap();
+    assert!(!code.contains("wrong"), "{}", code);
+
+    fs::write(directory.path().join("math.end"), "def test \"a\" -> i32 = 1").unwrap();
+    let output = compiler().args(["test", "math.end"]).current_dir(directory.path()).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("a test has no result, or a `Result[(), E]`"));
 }

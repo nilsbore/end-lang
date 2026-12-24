@@ -36,6 +36,7 @@ static void add_owner(int64_t *count) {
 }
 
 static void save_files(void);
+static bool is_wanted(const char *message);
 
 // Stop the program, from any thread. Others may still run, so this does not clean up.
 static _Noreturn void stop(int code) {
@@ -66,6 +67,7 @@ static void on_signal(int signal, siginfo_t *info, void *unused) {
             funlockfile(stdout);
         }
         static const char message[] = "too many calls inside each other, such as a recursion without an end\n";
+        if (is_wanted(message)) stop(0);
         ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
         (void)written;
         stop(101);
@@ -108,10 +110,34 @@ typedef struct {
     char bytes[];
 } String;
 
-_Noreturn void end_panic(const char *message) {
+// A test can be about a program that has to stop. Then it stops with zero, if the message has this in it.
+static const String *wanted_message;
+
+static bool is_wanted(const char *message) {
+    if (!wanted_message) return false;
+    char wanted[1024];
+    snprintf(wanted, sizeof wanted, "%.*s", (int)wanted_message->length, wanted_message->bytes);
+    return strstr(message, wanted);
+}
+
+void end_shouldStop(const String *message) { wanted_message = message; }
+
+static _Noreturn void stop_with(const char *message) {
     fflush(stdout);
+    if (is_wanted(message)) stop(0);
     fprintf(stderr, "%s\n", message);
+    if (wanted_message) {
+        fprintf(stderr, "the message should have this in it: %.*s\n", (int)wanted_message->length, wanted_message->bytes);
+    }
     stop(101);
+}
+
+_Noreturn void end_panic(const char *message) { stop_with(message); }
+
+_Noreturn void end_panic_at(const char *position, const char *message) {
+    char text[1024];
+    snprintf(text, sizeof text, "%s: %s", position, message);
+    stop_with(text);
 }
 
 // A box holds a value whose type contains itself.
@@ -251,23 +277,22 @@ const String *end_f32_to_string(float value) { return float_to_string(value, 1);
 // Messages with a position
 
 _Noreturn void end_stop(const char *position, const String *message) {
-    fflush(stdout);
-    fprintf(stderr, "%s: ", position);
-    fwrite(message->bytes, 1, message->length, stderr);
-    fputc('\n', stderr);
-    stop(101);
+    size_t size = strlen(position) + message->length + 3;
+    char *text = malloc(size);
+    if (!text) end_panic("out of memory");
+    snprintf(text, size, "%s: %.*s", position, (int)message->length, message->bytes);
+    stop_with(text);
 }
 
 _Noreturn void end_bad_index(const char *position, int64_t index, int64_t length) {
-    fflush(stdout);
+    char text[200];
     // What `Map.positionOf` gives.
     if (index == INT32_MIN) {
-        fprintf(stderr, "%s: there is no such key in this Map with %lld entries\n", position, (long long)length);
-        stop(101);
+        snprintf(text, sizeof text, "there is no such key in this Map with %lld entries", (long long)length);
+    } else {
+        snprintf(text, sizeof text, "index %lld is outside of the %lld elements", (long long)index, (long long)length);
     }
-    fprintf(stderr, "%s: index %lld is outside of the %lld elements\n", position,
-            (long long)index, (long long)length);
-    stop(101);
+    end_panic_at(position, text);
 }
 
 _Noreturn void end_exit(int32_t code) { stop(code); }
@@ -1490,6 +1515,19 @@ Vec *end_taskResult(Task *task) {
     pthread_mutex_unlock(&lock);
     if (owners(&result->count)) add_owner(&result->count);
     return result;
+}
+
+// The program for tests runs one of them, whose number is its argument.
+int32_t end_test_number(void) {
+    int number = argument_count > 1 ? atoi(argument_values[1]) : -1;
+    argument_count = 1;
+    return number;
+}
+
+int32_t end_test_done(int32_t code) {
+    if (code || !wanted_message) return code;
+    fprintf(stderr, "this should have stopped the program with: %.*s\n", (int)wanted_message->length, wanted_message->bytes);
+    return 1;
 }
 
 // After `main`: wait for all tasks, and end the threads.

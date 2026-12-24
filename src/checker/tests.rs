@@ -1042,6 +1042,14 @@ fn borrowed_values_that_are_copied_have_the_type_itself() {
 }
 
 #[test]
+fn tests_are_checked_like_functions() {
+    accepts("def f() -> i32 = 1\ndef test \"f\" = assertEqual(f(), 1)\ndef test \"g\" -> Result[(), FileError] =\n    readFile(\"a\")?\n    Ok(())");
+    rejects("def test \"a\" = assertEqual(1, \"a\")", "expected");
+    rejects("def test \"a\" = ()\ndef test \"a\" = ()", "`\"a\"` is already defined");
+    rejects("def type P = {x: i32}\nopen P\ndef test \"a\" = ()\nclose P", "a test cannot be in an `open` block");
+}
+
+#[test]
 fn endless_loops_need_no_value_after_them() {
     accepts("def f(n: given i32) -> i32 =\n    while true:\n        n = n + 1\n        if n > 5: return n");
     accepts("def f(n: i32) -> i32 =\n    if n > 1: 1\n    else:\n        while true: print(1)");
