@@ -1,4 +1,4 @@
-def type List for T: type = | End | Item(T, List[T])
+def type List for T: type without copy = | End | Item(T, List[T])
 
 def count_down(n: i32) -> List[i32] =
     if n == 0: End

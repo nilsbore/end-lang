@@ -1,6 +1,6 @@
 # `E | Timeout` in generic code, where `E` can be anything
 def type Timeout = {tries: i32}
-def type A = {name: String, list: Vec[i32]}
+def type A without copy = {name: String, list: Vec[i32]}
 def type B = {code: i32}
 def type Event for E: type = {what: E | Timeout, at: i32}
 def ToString^Timeout.toString(self: Timeout) -> String = "timeout " + self.tries.toString()

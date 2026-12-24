@@ -8,7 +8,7 @@ def type Seat without copy =
     | Free
     | Taken(i32)
     | Named(String)
-def type Game = {random: Random, seats: Array[Seat, 2]}
+def type Game without copy = {random: Random, seats: Array[Seat, 2]}
 
 def shown(seat: Seat) -> String = match seat:
     | Free => "free"

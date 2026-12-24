@@ -20,7 +20,7 @@ def type Live =
     | LiveChoice(() -> bool, () -> View, () -> View)
     | LiveRows(() -> Vec[Row])
 
-def type Node = {
+def type Node without copy = {
     look: Look,
     live: Live,
     reads: Set[i32],
@@ -40,7 +40,7 @@ def ToString^Work.toString(self: Work) -> String =
     "computed " + self.computed.toString() + ", made " + self.made.toString() + ", changed " + self.changed.toString()
         + ", moved " + self.moved.toString() + ", removed " + self.removed.toString()
 
-export def type Screen = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private work: Work}
+export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private work: Work}
 
 export def Screen.new(ui: Ui, view: View) -> Screen =
     let screen: given Screen = {ui = ui, nodes = Map.new(), root = 0, work = no_work}

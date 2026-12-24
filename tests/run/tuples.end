@@ -1,5 +1,5 @@
 def type Option for T: type = | None | Some(T)
-def type Tree = {n: i32, next: Option[Tree]}
+def type Tree without copy = {n: i32, next: Option[Tree]}
 def type Pair = (i32, String)
 
 def swap(p: (T, U)) -> (U, T) for T: type, U: type =

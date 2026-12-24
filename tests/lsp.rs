@@ -415,3 +415,20 @@ fn only_what_changes_is_formatted() {
     editor.change("single.end", "def a( = 1");
     assert!(editor.at("formatting", "single.end", "|", json!({}))["result"].is_null());
 }
+
+#[test]
+fn a_forgotten_without_copy_can_be_added() {
+    let directory = world(&[("single.end", "")]);
+    let mut editor = Editor::new(directory.path());
+    let text = "def type B for T: type = {all: Vec[T], x: T}\n";
+    editor.open("single.end", text);
+    assert_eq!(editor.problems("single.end"), ["`B` has to say `without copy`, because its values move: `all` is `Vec[T]`"]);
+    let problems = editor.problems["single.end"].clone();
+    let answer = editor.at("codeAction", "single.end", "|", json!({"context": {"diagnostics": problems}}))["result"].clone();
+    let edit = answer[0]["edit"]["changes"][editor.uri("single.end")][0].clone();
+    let at = edit["range"]["start"]["character"].as_u64().unwrap() as usize;
+    let changed = format!("{}{}{}", &text[..at], edit["newText"].as_str().unwrap(), &text[at..]);
+    assert_eq!(changed, "def type B for T: type without copy = {all: Vec[T], x: T}\n");
+    editor.change("single.end", &changed);
+    assert!(editor.problems("single.end").is_empty());
+}

@@ -1,7 +1,7 @@
 # A `Result` can be passed on where one with more errors, or fewer fields, is expected
-def type A = {message: String, list: Vec[i32]}
+def type A without copy = {message: String, list: Vec[i32]}
 def type B = {message: String, b: i32}
-def type P = {name: String, items: Vec[i32]}
+def type P without copy = {name: String, items: Vec[i32]}
 
 def a(n: i32) -> Result[P, A] =
     if n == 0: Err({message = "a", list = [1]})

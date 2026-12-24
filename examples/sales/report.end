@@ -6,7 +6,7 @@ def nothing: Sum = {sales = 0, items = 0, cents = 0}
 def Sum.add(self: Sum, other: Sum) -> Sum =
     {sales = self.sales + other.sales, items = self.items + other.items, cents = self.cents + other.cents}
 
-export def type Report = {
+export def type Report without copy = {
     private total: Sum,
     private months: Map[(i32, i32), Sum],
     private categories: Map[String, Sum],

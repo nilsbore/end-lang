@@ -11,7 +11,7 @@ export def type Message =
 # Knows who reads what. All copies mean the same one.
 export def type Ui = {private core: Mutex[Core]}
 
-def type Core = {
+def type Core without copy = {
     next: i32,
     # The part that is being computed, and what it has read so far
     current: i32,

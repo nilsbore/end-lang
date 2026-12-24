@@ -20,9 +20,9 @@ def Equal^Origin.equals(a: Origin, b: Origin) -> bool = match (a, b):
     | (Dotted, Dotted) => true
     | _ => false
 
-def type Branch = {entries: Map[String, Node], origin: Origin}
+def type Branch without copy = {entries: Map[String, Node], origin: Origin}
 
-def type Node =
+def type Node without copy =
     # Complete, also if it is a list or table that was written as a value
     | Leaf(Value)
     | Tree(Branch)

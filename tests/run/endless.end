@@ -1,5 +1,5 @@
 # A `while true:` only ends together with its function, so nothing has to come after it
-def type Tree = {value: i32, children: Vec[Tree]}
+def type Tree without copy = {value: i32, children: Vec[Tree]}
 
 def next_square(n: i32) -> i32 =
     let k = 0

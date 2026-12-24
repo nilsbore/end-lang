@@ -3,7 +3,7 @@
 export def type Date = {year: i32, month: i32, day: i32}
 export def type Time = {hour: i32, minute: i32, second: i32, nanosecond: i32}
 
-export def type Value =
+export def type Value without copy =
     | Text(String)
     | Integer(i64)
     | Float(f64)
@@ -22,7 +22,7 @@ def ToString^Missing.toString(self: Missing) -> String = self.message
 def ToString^WrongType.toString(self: WrongType) -> String = self.message
 
 # A part of a document, which knows where it is, so that errors can say it.
-export def type Part = {value: Value, path: String}
+export def type Part without copy = {value: Value, path: String}
 
 export def Value.root(self: Value) -> Part = {value = self.share, path = ""}
 

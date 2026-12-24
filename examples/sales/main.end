@@ -15,12 +15,12 @@ from report import Report, money
 from make import make
 
 # Part of a file, and where it belongs
-def type Lines = {shop: i32, part: i32, first: i32, lines: Vec[String]}
+def type Lines without copy = {shop: i32, part: i32, first: i32, lines: Vec[String]}
 def type Rejected = {file: String, line: i32, reason: Problem}
-def type Batch = {shop: i32, part: i32, sales: Vec[Sale], rejected: Vec[Rejected]}
+def type Batch without copy = {shop: i32, part: i32, sales: Vec[Sale], rejected: Vec[Rejected]}
 
 # What comes out for one shop
-def type Part = {report: Report, clean: String, rejected: String, sales: i32, doubles: i32, wrong: i32}
+def type Part without copy = {report: Report, clean: String, rejected: String, sales: i32, doubles: i32, wrong: i32}
 
 def type BadTable = {message: String}
 def type Usage = {message: String}

@@ -492,6 +492,8 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
 `without copy` and `must use`. Like in the language Move, which calls these abilities, a type can do what all of its parts can.
 
 - [x] `without copy` for types, and `must use` for types and functions
+- [x] Types that contain something `without copy` have to say it too (2026-12-24), so that one can see it without looking at the
+  types of all fields. A quarter of the types in this repository do
 - [ ] `without share`, for values that can never have two owners. Generic code that uses `.share` would need `for T: Share`, which
   are a dozen places in the library
 - [ ] Functions that are called once at most, so that they can move what they captured

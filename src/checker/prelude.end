@@ -344,7 +344,7 @@ export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
 # An iterator, for functions that take any of them.
 export def Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
 
-export def type Items for T: type = {private vec: Vec[T], private at: i32}
+export def type Items for T: type without copy = {private vec: Vec[T], private at: i32}
 
 def Iterate[T]^Items[T].next(self: mut Items[T]) -> Option[T] for T: type =
     if self.at >= self.vec.len(): return None
@@ -608,7 +608,7 @@ def firstSlot(hash: u64, size: i32) -> i32 = builtin
 #
 # `slots` is a table that is never full. A slot has the position of a key, or -1. Each key is in the
 # first slot for its hash, or in one of those that follow without a gap.
-export def type Map for K: type, V: type = {
+export def type Map for K: type, V: type without copy = {
     private allKeys: Vec[K],
     private allValues: Vec[V],
     private hashes: Vec[u64],
@@ -751,7 +751,7 @@ def Equal^Map[K, V].equals(a: Map[K, V], b: Map[K, V]) -> bool for K: Hash, V: E
     true
 
 # Every value once. `for item in set` loops like a `Map` does.
-export def type Set for T: type = {private map: Map[T, ()]}
+export def type Set for T: type without copy = {private map: Map[T, ()]}
 
 export def Set[T].new() -> Set[T] for T: type = {map = Map[T, ()].new()}
 
@@ -1266,7 +1266,7 @@ def tryMakeDirectory(path: String) -> (i32, String) = builtin
 
 # An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. With `file.share`, two
 # owners have the same file, and using it after one of them closed it stops the program.
-export def type File = {path: String, private number: i64, private cleanup: Cleanup}
+export def type File without copy = {path: String, private number: i64, private cleanup: Cleanup}
 
 # To read it.
 export def File.open(path: String) -> Result[File, AccessError] = openFile(path, 0)

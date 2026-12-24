@@ -21,8 +21,8 @@ def Iterate[B]^Mapped[A, B, I].next(self: mut Mapped[A, B, I]) -> Option[B] for 
     | None => None
 
 # A tree gives its values in order. The iterator keeps the trees that are still to come
-def type Tree = {n: i32, left: Option[Tree], right: Option[Tree]}
-def type Walk = {waiting: Vec[Tree]}
+def type Tree without copy = {n: i32, left: Option[Tree], right: Option[Tree]}
+def type Walk without copy = {waiting: Vec[Tree]}
 def leaf(n: i32) -> Tree = {n = n, left = None, right = None}
 def Walk.go(self: mut Walk, tree: Option[Tree]) -> () =
     match tree:

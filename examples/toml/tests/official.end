@@ -3,7 +3,7 @@
 from parse import parseToml, TomlError
 from write import toToml, toTaggedJson
 
-def type Case = {name: String, content: Vec[u8], json: String}
+def type Case without copy = {name: String, content: Vec[u8], json: String}
 
 def cases(kind: String) -> Result[Vec[Case], FileError] =
     let result: given Vec[Case] = []

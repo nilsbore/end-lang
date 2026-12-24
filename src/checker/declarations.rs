@@ -1,7 +1,7 @@
 //! Step 4: check the signatures of a module, and that its implementations are complete.
 
 use super::infer::Infer;
-use super::permissions::{is_mut, member_passing, passing};
+use super::permissions::{copyable, is_mut, member_passing, passing};
 use super::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 
@@ -30,7 +30,41 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     for def in &interface.impls {
         implementation(env, def, &mut errors);
     }
+    for (index, def) in interface.types.iter().enumerate() {
+        if let Some(reason) = moves_silently(env, TypeId { module, index }) {
+            let message = format!("`{}` has to say `without copy`, because its values move: {}", def.name, reason);
+            errors.push(Diagnostic::new(message, def.span.clone()));
+        }
+    }
     errors
+}
+
+/// Why values of a type move, if its definition does not say it. With type parameters, whatever they stand for decides,
+/// so only the rest counts.
+fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
+    let def = env.type_(id);
+    if def.without_copy || matches!(def.body, TypeBody::Opaque) {
+        return None;
+    }
+    let args: Vec<Ty> = def.generics.iter().map(|param| if param.is_size { Ty::Size(1) } else { Ty::Prim(Prim::Bool) }).collect();
+    if copyable(env, &Ty::Named(id, args.clone())) {
+        return None;
+    }
+    let moves = |ty: &&Ty| !copyable(env, &ty.subst(&args));
+    let contains = |ty: &Ty| format!("it is a `{}`", env.show(ty));
+    match &def.body {
+        TypeBody::Enum(variants) => {
+            let found = variants.iter().find_map(|variant| Some((variant, variant.values.iter().find(moves)?)));
+            found.map(|(variant, ty)| format!("`{}` contains `{}`", variant.name, env.show(ty)))
+        }
+        TypeBody::Is(ty @ Ty::Meet(meet)) => {
+            let field = meet.fields.iter().find(|(_, ty)| moves(ty));
+            field.map(|(name, ty)| format!("`{}` is `{}`", name, env.show(ty))).or(Some(format!("it is based on `{}`", env.show(ty))))
+        }
+        TypeBody::Is(ty @ Ty::Named(..)) => Some(format!("it is based on `{}`", env.show(ty))),
+        TypeBody::Is(ty) => Some(contains(ty)),
+        TypeBody::Opaque => None,
+    }
 }
 
 fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {

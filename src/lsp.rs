@@ -388,6 +388,10 @@ impl Server {
                 self.place(params).map(|(project, file, _)| project.outline(file)).unwrap_or_default()
             }
             "textDocument/inlayHint" => self.place(params).map(|(project, file, _)| project.hints(file, &params["range"])).unwrap_or_default(),
+            "textDocument/codeAction" => {
+                let problems = &params["context"]["diagnostics"];
+                self.place(params).map(|(project, file, _)| project.corrections(file, problems)).unwrap_or_default()
+            }
             "textDocument/formatting" => self.place(params).map(|(project, file, _)| project.formatted(file)).unwrap_or_default(),
             "textDocument/prepareRename" => match self.place(params) {
                 Some((project, file, at)) => project.can_rename(file, at)?,
@@ -429,6 +433,7 @@ fn capabilities() -> Value {
             "documentSymbolProvider": true,
             "inlayHintProvider": true,
             "documentFormattingProvider": true,
+            "codeActionProvider": true,
             "renameProvider": {"prepareProvider": true},
             "completionProvider": {"triggerCharacters": ["."]},
         },
@@ -611,6 +616,31 @@ impl Project {
             Some(json!({"position": text.position(used.span.end), "label": format!(": {}", used.shown), "kind": 1}))
         };
         Value::Array(self.analysis.uses[file + 1].iter().filter_map(hint).collect())
+    }
+
+    /// What the editor can do about mistakes. So far, that is only to say that the values of a type move.
+    fn corrections(&self, file: usize, problems: &Value) -> Value {
+        let correct = |problem: &Value| {
+            if !problem["message"].as_str()?.contains("has to say `without copy`") {
+                return None;
+            }
+            let start = self.texts[file].offset(&problem["range"]["end"])?;
+            let rest: String = self.files[file].text.chars().skip(start).collect();
+            // After the type parameters.
+            let before = rest[..rest.find('=')?].trim_end();
+            let at = self.texts[file].position(start + before.chars().count());
+            let edit = json!({"range": {"start": at, "end": at}, "newText": " without copy"});
+            let mut changes = serde_json::Map::new();
+            changes.insert(uri_of(&self.paths[file]), json!([edit]));
+            Some(json!({
+                "title": "Add `without copy`",
+                "kind": "quickfix",
+                "isPreferred": true,
+                "diagnostics": [problem],
+                "edit": {"changes": changes},
+            }))
+        };
+        Value::Array(problems.as_array().into_iter().flatten().filter_map(correct).collect())
     }
 
     /// Only the part that changes, so that the cursor stays where it is. Nothing with syntax errors.

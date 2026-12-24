@@ -193,8 +193,11 @@ def type Change must use =
 export def String.replace(self: String, part: String, other: String) -> String must use = ...
 ```
 
-- `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. What contains one moves
-  too. It is for types where a copy would be a mistake, although they only contain numbers or texts
+- `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. It is for types where a
+  copy would be a mistake, although they only contain numbers or texts
+- What contains one moves too, and has to say it as well: `def type Game without copy = {random: Random}`. That includes types with
+  a `Vec` or `Map` in them, and trees. So every definition tells if its values move. For `Option[T]` and other types with type
+  parameters, it depends on what those stand for, and only the rest counts. Editors can add the words
 - `must use` on a type makes it an error to call a function that gives one, and do nothing with it. On a function, it says that
   about this function. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
 - Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is

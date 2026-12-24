@@ -1,6 +1,6 @@
 # Functions without a name that change variables around them
-def type Tree = {n: i32, kids: Vec[Tree]}
-def type Stats = {items: Vec[i32], seen: Vec[String], count: i32, step: i32}
+def type Tree without copy = {n: i32, kids: Vec[Tree]}
+def type Stats without copy = {items: Vec[i32], seen: Vec[String], count: i32, step: i32}
 
 def Stats.record(self: mut Stats) -> () =
     # Only the fields that are used are borrowed

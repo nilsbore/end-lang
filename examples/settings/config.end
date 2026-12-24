@@ -1,7 +1,7 @@
 # Settings of a program, from a document. This is how the parser is meant to be used.
 from toml import Value, Part, Missing, WrongType
 
-export def type Server = {name: String, host: String, port: i32, timeout: f64, tags: Vec[String]}
+export def type Server without copy = {name: String, host: String, port: i32, timeout: f64, tags: Vec[String]}
 
 export def type OutOfRange = {path: String, message: String}
 def ToString^OutOfRange.toString(self: OutOfRange) -> String = self.message

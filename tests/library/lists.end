@@ -73,7 +73,7 @@ def test "many elements" =
     assertEqual(sum, 333328333350000)
 
 # Types that contain themselves
-def type Tree = {n: i32, children: Vec[Tree]}
+def type Tree without copy = {n: i32, children: Vec[Tree]}
 def deep(n: i32) -> Tree =
     if n == 0: {n = 1, children = []}
     else: {n = 1, children = [deep(n - 1), deep(n - 1)]}

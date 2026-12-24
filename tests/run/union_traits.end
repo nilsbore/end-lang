@@ -1,7 +1,7 @@
 # An `A | B` implements a trait if all of its types do
 # exit: 1
 # stderr: error: none: No such file or directory
-def type A = {name: String, list: Vec[i32]}
+def type A without copy = {name: String, list: Vec[i32]}
 def type B = {name: String}
 def type C = {n: i32}
 def trait Shape for T: type = {area: (T, i32) -> i32, describe: (T, mut String, given Vec[i32]) -> String}

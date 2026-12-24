@@ -1,6 +1,6 @@
 def type Option for T: type = | None | Some(T)
-def type Tree = {key: i32, name: String, left: Option[Tree], right: Option[Tree]}
-def type Named = Tree^{owner: String}
+def type Tree without copy = {key: i32, name: String, left: Option[Tree], right: Option[Tree]}
+def type Named without copy = Tree^{owner: String}
 
 def leaf(key: i32) -> Tree = {key = key, name = "n" + key.toString(), left = None, right = None}
 

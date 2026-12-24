@@ -1,7 +1,7 @@
 # Descriptions of an interface. A view is made once, and its live parts are functions that read states.
 from state import Ui, State, Binding
 
-export def type View =
+export def type View without copy =
     | Text(() -> String)
     | Button(String, () -> ())
     | Field(String, Binding[String])
