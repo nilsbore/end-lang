@@ -1,0 +1,101 @@
+from std.json import parseJson, object, ToJson, Json, JsonError, Missing, WrongType, Part
+
+def again(text: String) -> String = match parseJson(text):
+    | Ok(value) => value.toString()
+    | Err(e) => e.message
+
+def test "documents keep what is in them" =
+    for text in ["null", "true", "false", "0", "-1.50e+10", "123456789012345678901234567890", "\"\"", "[]", "{}", "[1,[2,{\"a\":null}]]"]:
+        assertEqual(again(text), text)
+    assertEqual(again(" { \"b\" : 1 , \"a\" : [ ] }\n"), "{\"b\":1,\"a\":[]}")
+    assertEqual(again("\"\\u00e9 \\uD83D\\ude00 \\/ \\b\\f\\n\\r\\t\\\\ \\\" 日本\""), "\"é 😀 / \\u0008\\u000c\\n\\r\\t\\\\ \\\" 日本\"")
+
+def test "mistakes have a place" =
+    let cases = [
+        ("", "line 1, column 1: expected a value, found the end"),
+        ("[1,\n  2,]", "line 2, column 5: expected a value, found `]`"),
+        ("{\"é\": 1,, }", "line 1, column 9: expected a key in `\"`, found `,`"),
+        ("{'a': 1}", "line 1, column 2: expected a key in `\"`, found `'`"),
+        ("{\"a\" 1}", "line 1, column 6: expected `:`, found `1`"),
+        ("[1 2]", "line 1, column 4: expected `,` or `]`, found `2`"),
+        ("{\"a\": 1, \"a\": 2}", "line 1, column 10: the key `a` is there already"),
+        ("01", "line 1, column 1: a number cannot start with a 0"),
+        ("1.", "line 1, column 3: expected a digit, found the end"),
+        ("+1", "line 1, column 1: expected a value, found `+`"),
+        ("nul", "line 1, column 1: expected a value, found `n`"),
+        ("1 1", "line 1, column 3: expected the end, found `1`"),
+        ("\"a", "line 1, column 1: this text has no `\"` at its end"),
+        ("\"a\nb\"", "line 1, column 3: a text cannot have a line break or another control character in it"),
+        ("\"\\x\"", "line 1, column 2: there is no such escape sequence"),
+        ("\"\\u12\"", "line 1, column 2: expected four digits, as in `\\u00e9`"),
+        ("\"\\ud800\"", "line 1, column 2: this is only half of a character"),
+        ("\"\\ude00\"", "line 1, column 2: this is only half of a character"),
+    ]
+    for (text, message) in cases: assertEqual((text, again(text)), (text, message))
+    assertEqual(again("[".repeat(500) + "]".repeat(500)).len(), 1000)
+    assert(again("[".repeat(100000)).endsWith("this is nested too deeply"))
+
+def type Server without copy = {name: String, port: i32, tags: Vec[String], weight: Option[f64]}
+
+def server(part: Part) -> Result[Server, Missing | WrongType] =
+    part.only(["name", "port", "tags", "weight"])?
+    let tags = part.get("tags")?.list()?
+    let texts: given Vec[String] = []
+    for tag in tags: texts.mut.push(tag.text()?)
+    let weight = match part.find("weight")?:
+    | Some(weight) => Some(weight.number()?)
+    | None => None
+    Ok({name = part.get("name")?.text()?, port = part.get("port")?.within(range(1, 65536))?, tags = texts, weight = weight})
+
+def problem(text: String) -> String = match parseJson(text):
+    | Err(e) => e.message
+    | Ok(json) => match json.root().get("servers"):
+        | Err(e) => e.message
+        | Ok(servers) => match servers.list():
+            | Err(e) => e.message
+            | Ok(servers) => match server(servers[0]):
+                | Err(e) => e.message
+                | Ok(server) => server.name + server.port.toString() + server.tags.toString() + server.weight.toString()
+
+def test "values go into types" =
+    let cases = [
+        ("{\"name\": \"a\", \"port\": 80, \"tags\": [\"x\"]}", "a80[x]None"),
+        ("{\"name\": \"a\", \"port\": 80, \"tags\": [], \"weight\": 2}", "a80[]Some(2.0)"),
+        ("{\"name\": \"a\", \"port\": 80, \"tags\": [], \"weight\": null}", "a80[]None"),
+        ("{\"port\": 80, \"tags\": []}", "servers[0].name is missing"),
+        ("{\"name\": 1, \"port\": 80, \"tags\": []}", "servers[0].name should be a text, but is 1"),
+        ("{\"name\": \"a\", \"port\": \"80\", \"tags\": []}", "servers[0].port should be an integer, but is a text"),
+        ("{\"name\": \"a\", \"port\": 80.5, \"tags\": []}", "servers[0].port should be an integer, but is 80.5"),
+        ("{\"name\": \"a\", \"port\": 65536, \"tags\": []}", "servers[0].port should be from 1 to 65535, but is 65536"),
+        ("{\"name\": \"a\", \"port\": 80, \"tags\": [\"x\", null]}", "servers[0].tags[1] should be a text, but is null"),
+        ("{\"name\": \"a\", \"prot\": 80, \"tags\": []}", "servers[0].prot has no meaning. There can be name, port, tags, weight"),
+        ("[]", "servers[0] should be an object, but is a list"),
+    ]
+    for (text, expected) in cases: assertEqual(problem("{\"servers\": [" + text + "]}"), expected)
+    assertEqual(problem("[]"), "the document should be an object, but is a list")
+
+def test "writing" =
+    let missing: Option[String] = None
+    let empty: Vec[i32] = []
+    let json = object([
+        ("name", "a \"b\"\n".toJson()),
+        ("sizes", [1, 2].toJson()),
+        ("half", (0.5).toJson()),
+        ("large", u64(18446744073709551615).toJson()),
+        ("missing", missing.toJson()),
+        ("empty", empty.toJson()),
+        ("inner", toMap([("x", true)]).toJson()),
+    ])
+    let text = "{\"name\":\"a \\\"b\\\"\\n\",\"sizes\":[1,2],\"half\":0.5,\"large\":18446744073709551615,\"missing\":null,\"empty\":[],\"inner\":{\"x\":true}}"
+    assertEqual(json.toString(), text)
+    assertEqual(parseJson(json.pretty()).map(fn(other) => other == json).ok(), Some(true))
+    assertEqual(object([("a", [1].toJson()), ("b", empty.toJson())]).pretty(), "{\n  \"a\": [\n    1\n  ],\n  \"b\": []\n}")
+
+def test "no number" =
+    shouldStop("JSON has no number for")
+    let x = 0.0
+    print((x / x).toJson())
+
+def test "a key twice" =
+    shouldStop("the key `a` is there twice")
+    let _ = object([("a", 1.toJson()), ("a", 2.toJson())])

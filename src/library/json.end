@@ -1,0 +1,363 @@
+# Reads and writes JSON, https://www.rfc-editor.org/rfc/rfc8259.
+#
+#     from std.json import parseJson, object, ToJson
+#
+#     let settings = parseJson(text)?.root()
+#     let port = settings.get("port")?.within(range(1, 65536))?
+#     print(object([("port", port.toJson()), ("names", names.toJson())]))
+#
+# Errors say where in the document they are, such as `servers[2].port should be an integer, but is a text`.
+
+export def type Json without copy =
+    | Null
+    | Bool(bool)
+    # As it was written, so that no digit is lost. `x.toJson()` makes one
+    | Number(Digits)
+    | Text(String)
+    | List(Vec[Json])
+    | Object(Map[String, Json])
+
+# A number that is valid in JSON.
+export def type Digits = {private text: String}
+def ToString^Digits.toString(self: Digits) -> String = self.text
+def Equal^Digits
+
+def Equal^Json
+
+export def type JsonError = {line: i32, column: i32, message: String}
+def ToString^JsonError.toString(self: JsonError) -> String = self.message
+
+# Reading
+
+# Lists and objects in each other. More than that is no document that somebody made on purpose, and would need a lot of the stack.
+def deepest: i32 = 500
+
+def type Parser = {text: String, chars: Chars, depth: i32}
+
+# The value in a text. A key that is there twice is an error, since one of them would be lost.
+export def parseJson(text: String) -> Result[Json, JsonError] =
+    let parser = Parser(text = text, chars = text.chars(), depth = 0)
+    let value = parser.mut.value()?
+    parser.mut.skip()
+    match parser.chars.peek():
+    | None => Ok(value)
+    | Some(c) => Err(parser.unexpected("the end"))
+
+def Parser.error(self: Parser, at: i32, message: String) -> JsonError =
+    let before = self.text.slice(0, at)
+    let line = before.split("\n").len()
+    let start = before.findLast("\n").map(fn(at) => at + 1).or(0)
+    let column = before.slice(start, at).chars().count() + 1
+    {line = line, column = column, message = "line " + line.toString() + ", column " + column.toString() + ": " + message}
+
+def Parser.unexpected(self: Parser, wanted: String) -> JsonError =
+    let found = match self.chars.peek():
+    | None => "the end"
+    | Some(c) => "`" + c.toString() + "`"
+    self.error(self.chars.offset(), "expected " + wanted + ", found " + found)
+
+def Parser.skip(self: mut Parser) -> () =
+    while true:
+        match self.chars.peek():
+        | Some(' ') => self.chars.mut.next()
+        | Some('\n') => self.chars.mut.next()
+        | Some('\r') => self.chars.mut.next()
+        | Some('\t') => self.chars.mut.next()
+        | _ => return
+
+# If it comes next.
+def Parser.eat(self: mut Parser, wanted: char) -> bool =
+    let found = self.chars.peek() == Some(wanted)
+    if found: self.chars.mut.next()
+    found
+
+def Parser.word(self: mut Parser, word: String, value: given Json) -> Result[Json, JsonError] =
+    if !self.chars.rest().startsWith(word): return Err(self.unexpected("a value"))
+    for _ in range(0, word.len()): self.chars.mut.next()
+    Ok(value)
+
+def Parser.value(self: mut Parser) -> Result[Json, JsonError] =
+    self.mut.skip()
+    match self.chars.peek():
+    | Some('"') => Ok(Text(self.mut.string()?))
+    | Some('{') => self.mut.nested(fn(parser) => parser.mut.object())
+    | Some('[') => self.mut.nested(fn(parser) => parser.mut.list())
+    | Some('t') => self.mut.word("true", Bool(true))
+    | Some('f') => self.mut.word("false", Bool(false))
+    | Some('n') => self.mut.word("null", Null)
+    | Some(c) => if c == '-' || c.isDigit(): self.mut.number()
+    else: Err(self.unexpected("a value"))
+    | None => Err(self.unexpected("a value"))
+
+def Parser.nested(self: mut Parser, read: (mut Parser) -> Result[Json, JsonError]) -> Result[Json, JsonError] =
+    if self.depth == deepest: return Err(self.error(self.chars.offset(), "this is nested too deeply"))
+    self.depth = self.depth + 1
+    let value = read(self.mut)?
+    self.depth = self.depth - 1
+    Ok(value)
+
+def Parser.list(self: mut Parser) -> Result[Json, JsonError] =
+    self.chars.mut.next()
+    let items: given Vec[Json] = []
+    self.mut.skip()
+    if self.mut.eat(']'): return Ok(List(items))
+    while true:
+        items.mut.push(self.mut.value()?)
+        self.mut.skip()
+        if self.mut.eat(']'): return Ok(List(items))
+        if !self.mut.eat(','): return Err(self.unexpected("`,` or `]`"))
+
+def Parser.object(self: mut Parser) -> Result[Json, JsonError] =
+    self.chars.mut.next()
+    let entries: given Map[String, Json] = Map.new()
+    self.mut.skip()
+    if self.mut.eat('}'): return Ok(Object(entries))
+    while true:
+        self.mut.skip()
+        if self.chars.peek() != Some('"'): return Err(self.unexpected("a key in `\"`"))
+        let start = self.chars.offset()
+        let key = self.mut.string()?
+        if entries.contains(key): return Err(self.error(start, "the key `" + key + "` is there already"))
+        self.mut.skip()
+        if !self.mut.eat(':'): return Err(self.unexpected("`:`"))
+        entries[key] = self.mut.value()?
+        self.mut.skip()
+        if self.mut.eat('}'): return Ok(Object(entries))
+        if !self.mut.eat(','): return Err(self.unexpected("`,` or `}`"))
+
+def Parser.digits(self: mut Parser) -> Result[(), JsonError] =
+    if !self.chars.peek().map(fn(c) => c.isDigit()).or(false): return Err(self.unexpected("a digit"))
+    while self.chars.peek().map(fn(c) => c.isDigit()).or(false): self.chars.mut.next()
+    Ok(())
+
+def Parser.number(self: mut Parser) -> Result[Json, JsonError] =
+    let start = self.chars.offset()
+    self.mut.eat('-')
+    if self.mut.eat('0'):
+        if self.chars.peek().map(fn(c) => c.isDigit()).or(false):
+            return Err(self.error(start, "a number cannot start with a 0"))
+    else: self.mut.digits()?
+    if self.mut.eat('.'): self.mut.digits()?
+    if self.mut.eat('e') || self.mut.eat('E'):
+        if !self.mut.eat('+'): self.mut.eat('-')
+        self.mut.digits()?
+    Ok(Number({text = self.text.slice(start, self.chars.offset())}))
+
+def Parser.string(self: mut Parser) -> Result[String, JsonError] =
+    let first = self.chars.offset()
+    self.chars.mut.next()
+    let parts: given Vec[String] = []
+    let start = self.chars.offset()
+    while true:
+        let at = self.chars.offset()
+        match self.chars.mut.next():
+        | None => return Err(self.error(first, "this text has no `\"` at its end"))
+        | Some('"') =>
+            parts.mut.push(self.text.slice(start, at))
+            return Ok(join(parts, ""))
+        | Some('\\') =>
+            parts.mut.push(self.text.slice(start, at))
+            parts.mut.push(self.mut.escape(at)?)
+            start = self.chars.offset()
+        | Some(c) => if c < ' ': return Err(self.error(at, "a text cannot have a line break or another control character in it"))
+
+def Parser.escape(self: mut Parser, at: i32) -> Result[String, JsonError] = match self.chars.mut.next():
+    | Some('n') => Ok("\n")
+    | Some('t') => Ok("\t")
+    | Some('r') => Ok("\r")
+    | Some('b') => Ok("\u{8}")
+    | Some('f') => Ok("\u{c}")
+    | Some('"') => Ok("\"")
+    | Some('\\') => Ok("\\")
+    | Some('/') => Ok("/")
+    | Some('u') =>
+        let half = self.mut.hex(at)?
+        if half < 55296 || half > 57343: return Ok(fromChars([char(half)]))
+        # Characters above U+FFFF are written as two halves
+        if half < 56320 && self.mut.eat('\\') && self.mut.eat('u'):
+            let other = self.mut.hex(at)?
+            if other >= 56320 && other <= 57343:
+                return Ok(fromChars([char(65536 + (half - 55296) * 1024 + (other - 56320))]))
+        Err(self.error(at, "this is only half of a character"))
+    | _ => Err(self.error(at, "there is no such escape sequence"))
+
+def Parser.hex(self: mut Parser, at: i32) -> Result[u32, JsonError] =
+    let code = u32(0)
+    for _ in range(0, 4):
+        let digit = self.chars.mut.next().map(fn(c) => "0123456789abcdef".find(c.toLower().toString()).or(-1)).or(-1)
+        if digit < 0: return Err(self.error(at, "expected four digits, as in `\\u00e9`"))
+        code = code * 16 + u32(digit)
+    Ok(code)
+
+# Getting values out of a document
+
+export def type Missing = {path: String, message: String}
+export def type WrongType = {path: String, message: String}
+def ToString^Missing.toString(self: Missing) -> String = self.message
+def ToString^WrongType.toString(self: WrongType) -> String = self.message
+
+# A part of a document, which knows where it is, so that errors can say it.
+export def type Part without copy = {value: Json, path: String}
+
+export def Json.root(self: Json) -> Part = {value = self.share, path = ""}
+
+def inside(path: String, key: String) -> String = if path.isEmpty(): key else: path + "." + key
+
+# What is in an object with this key.
+export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType] = match self.value:
+    | Object(entries) =>
+        let path = inside(self.path, key)
+        match entries.get(key):
+        | Some(value) => Ok({value = value.share, path = path})
+        | None => Err(Missing(path = path, message = path + " is missing"))
+    | _ => Err(self.wrong("an object"))
+
+# The same, for something that does not have to be there. `null` counts as if it was not.
+export def Part.find(self: Part, key: String) -> Result[Option[Part], WrongType] = match self.get(key):
+    | Ok(part) => match part.value:
+        | Null => Ok(None)
+        | _ => Ok(Some(part.share))
+    | Err(Missing) => Ok(None)
+    | Err(wrong) => Err(wrong)
+
+def Part.wrong(self: Part, expected: String) -> WrongType =
+    let name = if self.path.isEmpty(): "the document" else: self.path
+    {path = self.path, message = name + " should be " + expected + ", but is " + self.value.kind()}
+
+export def Json.kind(self: Json) -> String = match self:
+    | Null => "null"
+    | Bool(value) => value.toString()
+    | Number(digits) => digits.text
+    | Text(_) => "a text"
+    | List(_) => "a list"
+    | Object(_) => "an object"
+
+export def Part.text(self: Part) -> Result[String, WrongType] = match self.value:
+    | Text(text) => Ok(text)
+    | _ => Err(self.wrong("a text"))
+
+export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value:
+    | Number(digits) => digits.text.toInt().okOr(self.wrong("an integer"))
+    | _ => Err(self.wrong("an integer"))
+
+# An integer that is in the range, which does not include its end.
+export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
+    let value = self.integer()?
+    if value >= i64(numbers.start) && value < i64(numbers.end): return Ok(i32(value))
+    Err(self.wrong("from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()))
+
+export def Part.number(self: Part) -> Result[f64, WrongType] = match self.value:
+    | Number(digits) => digits.text.toFloat().okOr(self.wrong("a number"))
+    | _ => Err(self.wrong("a number"))
+
+export def Part.boolean(self: Part) -> Result[bool, WrongType] = match self.value:
+    | Bool(value) => Ok(value)
+    | _ => Err(self.wrong("true or false"))
+
+export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
+    | List(items) =>
+        let parts: given Vec[Part] = []
+        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
+        Ok(parts)
+    | _ => Err(self.wrong("a list"))
+
+# In the order of the document.
+export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
+    | Object(entries) =>
+        let parts: given Vec[(String, Part)] = []
+        for (key, value) in entries: parts.mut.push((key, {value = value.share, path = inside(self.path, key)}))
+        Ok(parts)
+    | _ => Err(self.wrong("an object"))
+
+# An error if there are other keys, for settings that somebody could have misspelled.
+export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
+    for (key, part) in self.entries()?:
+        if !keys.contains(key):
+            return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
+    Ok(())
+
+# Writing
+
+# Types that can be written as JSON.
+export def trait ToJson for T: type = {
+    toJson: (T) -> Json,
+}
+
+def digits(text: String) -> Json = Number({text = text})
+
+def ToJson^Json.toJson(self: Json) -> Json = self.share
+def ToJson^bool.toJson(self: bool) -> Json = Bool(self)
+def ToJson^i8.toJson(self: i8) -> Json = digits(self.toString())
+def ToJson^i16.toJson(self: i16) -> Json = digits(self.toString())
+def ToJson^i32.toJson(self: i32) -> Json = digits(self.toString())
+def ToJson^i64.toJson(self: i64) -> Json = digits(self.toString())
+def ToJson^u8.toJson(self: u8) -> Json = digits(self.toString())
+def ToJson^u16.toJson(self: u16) -> Json = digits(self.toString())
+def ToJson^u32.toJson(self: u32) -> Json = digits(self.toString())
+def ToJson^u64.toJson(self: u64) -> Json = digits(self.toString())
+def ToJson^f64.toJson(self: f64) -> Json =
+    if self - self != 0.0: panic("JSON has no number for " + self.toString())
+    digits(self.toString())
+def ToJson^String.toJson(self: String) -> Json = Text(self)
+def ToJson^Option[T].toJson(self: Option[T]) -> Json for T: ToJson = match self:
+    | Some(value) => value.toJson()
+    | None => Null
+def ToJson^Vec[T].toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
+def ToJson^Map[String, T].toJson(self: Map[String, T]) -> Json for T: ToJson =
+    let entries: given Map[String, Json] = Map.new()
+    for (key, value) in self: entries[key] = value.toJson()
+    Object(entries)
+
+# An object with these entries, in this order.
+export def object(entries: Vec[(String, Json)]) -> Json =
+    let found: given Map[String, Json] = Map.new()
+    for (key, value) in entries:
+        if found.contains(key): panic("the key `" + key + "` is there twice")
+        found[key] = value.share
+    Object(found)
+
+# On one line, for other programs.
+def ToString^Json.toString(self: Json) -> String =
+    let parts: given Vec[String] = []
+    self.write(parts.mut, "", "", "")
+    join(parts, "")
+
+# With line breaks, for people.
+export def Json.pretty(self: Json) -> String =
+    let parts: given Vec[String] = []
+    self.write(parts.mut, "\n", "  ", " ")
+    join(parts, "")
+
+# `line` is a line break with the spaces that start each line here.
+def Json.write(self: Json, parts: mut Vec[String], line: String, step: String, space: String) -> () = match self:
+    | Null => parts.mut.push("null")
+    | Bool(value) => parts.mut.push(value.toString())
+    | Number(digits) => parts.mut.push(digits.text)
+    | Text(text) => parts.mut.push(quoted(text))
+    | List(items) =>
+        let before = "[" + line + step
+        for item in items:
+            parts.mut.push(before)
+            item.write(parts.mut, line + step, step, space)
+            before = "," + line + step
+        parts.mut.push(if items.isEmpty(): "[]" else: line + "]")
+    | Object(entries) =>
+        let before = "{" + line + step
+        for (key, value) in entries:
+            parts.mut.push(before + quoted(key) + ":" + space)
+            value.write(parts.mut, line + step, step, space)
+            before = "," + line + step
+        parts.mut.push(if entries.isEmpty(): "{}" else: line + "}")
+
+def quoted(text: String) -> String =
+    if !text.chars().any(fn(c) => c == '"' || c == '\\' || c < ' '): return "\"" + text + "\""
+    let parts = text.chars().map(fn(c) => match c:
+        | '"' => "\\\""
+        | '\\' => "\\\\"
+        | '\n' => "\\n"
+        | '\t' => "\\t"
+        | '\r' => "\\r"
+        | _ => if c < ' ': "\\u00" + hexDigit(u32(c) / 16) + hexDigit(u32(c) % 16) else: c.toString())
+    "\"" + join(parts, "") + "\""
+
+def hexDigit(value: u32) -> String = "0123456789abcdef".slice(i32(value), i32(value) + 1)

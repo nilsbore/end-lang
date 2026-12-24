@@ -15,6 +15,7 @@ pub const NAME: &str = "std";
 pub const PREFIX: &str = "std/";
 
 const MODULES: &[(&str, &str)] = &[
+    ("json", include_str!("library/json.end")),
     ("process", include_str!("library/process.end")),
     ("random", include_str!("library/random.end")),
 ];
