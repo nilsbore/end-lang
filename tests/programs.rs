@@ -451,13 +451,13 @@ def show(r: Result[T, FileError]) -> () for T: type = match r:
     | Err(e) => print(kind(e))
 def closed(path: String) -> Result[(), FileError] =
     let file = File.open(path)?
-    for line in file: print(line)
-    file.close()?
+    for line in file.mut: print(line)
+    file.give.close()?
     Ok(())
 def written(path: String) -> Result[(), FileError] =
     let file = File.create(path)?
     file.write("text")
-    file.close()?
+    file.give.close()?
     Ok(())
 def removed(path: String) -> Result[(), FileError] = Ok(removeFile(path)?)
 def main() -> Result[(), FileError] =
@@ -509,12 +509,14 @@ def main() -> () =
         let tasks = collect(range(0, 4)).map(fn(i) => spawn(fn() =>
             for k in range(0, 100): file.write(\"abc\\n\")))
         for task in tasks: task.wait()
-        print(file.close().isOk())
+        print(file.give.close().isOk())
     | Err(error) => print(error.message)
     for i in range(0, 2000): check(File.open(path))
     match File.open(path):
     | Ok(file) =>
-        let _ = file.close()
+        # Another owner still means the same file.
+        let same = file.share
+        let _ = same.give.close()
         let other = File.open(path)
         print(\"before\")
         print(file.readLine())

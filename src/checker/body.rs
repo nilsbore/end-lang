@@ -104,12 +104,11 @@ pub fn check_func(
             permission: None,
             is_param: true,
             is_captured: false,
-            is_given: false,
             holding: Holding::Own,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, index: None }, Vec::new());
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), index: None }, Vec::new());
     }
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
     for param in &def.params {
@@ -143,9 +142,7 @@ fn check_ownership_with(
     if !found.errors.is_empty() {
         return found.errors;
     }
-    for id in &found.given {
-        body.locals[*id].is_given = true;
-    }
+    body.gives = found.gives.clone();
     for (local, mode) in body.locals.iter_mut().zip(&found.modes) {
         local.holding = match mode {
             permissions::Mode::Owned | permissions::Mode::Shared => Holding::Own,
@@ -312,7 +309,7 @@ impl<'a> BodyChecker<'a> {
         for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
-        (typed::Body { locals: self.frame.locals, value, index: self.index }, self.errors)
+        (typed::Body { locals: self.frame.locals, value, gives: Default::default(), index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -343,7 +340,6 @@ impl<'a> BodyChecker<'a> {
             permission: None,
             is_param: false,
             is_captured: false,
-            is_given: false,
             holding: Holding::Own,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
@@ -1230,7 +1226,7 @@ impl<'a> BodyChecker<'a> {
             captures: frame.captures.into_iter().map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value, index: None },
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -2824,8 +2820,7 @@ impl<'a> BodyChecker<'a> {
         self.scoped(|checker| {
             let ty = values.ty.clone();
             let iterator = checker.declare(String::new(), ty.clone());
-            // Only for messages. Nothing can be written that finds it.
-            checker.frame.locals[iterator].name = "the iterator of this loop".to_string();
+            checker.frame.locals[iterator].name = permissions::LOOP.to_string();
             // With `it.mut`, the variable knows how far the loop got. Otherwise the loop has its own.
             if !matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
                 let kind = ast::PermissionKind::Given;

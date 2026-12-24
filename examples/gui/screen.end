@@ -82,10 +82,10 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
         | Choice(test, yes, no) => (Group(false), LiveChoice(test, yes, no))
         | Rows(rows) => (Group(false), LiveRows(rows))
         | Keeping(cleanup, view) =>
-            kept = Some(cleanup)
+            kept = Some(cleanup.share)
             children.mut.push(self.mut.mount(view))
             (Group(false), Fixed)
-    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], action = action, enter = enter, kept = kept}
+    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], action = action, enter = enter, kept = kept.give}
     self.work.made = self.work.made + 1
     self.mut.compute(id)
     id

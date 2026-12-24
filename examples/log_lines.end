@@ -7,12 +7,12 @@ def copy_lines(word: String, source: String, target: String) -> Result[i32, File
     let input = File.open(source)?
     let output = File.create(target)?
     let count = 0
-    for line in input:
+    for line in input.mut:
         if line.contains(word):
             output.write(line + "\n")
             count = count + 1
     # Only needed to find out if everything was written
-    output.close()?
+    output.give.close()?
     Ok(count)
 
 def main() -> i32 =

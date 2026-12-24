@@ -73,5 +73,42 @@ after
   remove task
   root
   kid
-8 the end
+8 given away on some paths only
+open maybe
+  remove maybe
+true
+open maybe
+still there
+  remove maybe
+false
+open meets
+take meets
+  remove meets
+after the if
+open meets
+not taken
+  remove meets
+after the if
+open round 0
+  remove round 0
+end of round
+open round 1
+take round 1
+  remove round 1
+end of round
+open round 2
+  remove round 2
+end of round
+open tried
+open rest
+  remove tried
+  remove rest
+open tried
+open rest
+both tried
+  remove tried
+tried
+  remove rest
+11
+9 the end
   remove a

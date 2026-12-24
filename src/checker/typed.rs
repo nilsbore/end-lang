@@ -5,6 +5,7 @@ use super::index::Index;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::Span;
+use std::collections::BTreeMap;
 
 /// All modules, checked. This is what later compiler stages work from.
 #[derive(Debug)]
@@ -20,11 +21,15 @@ pub struct CheckedModule {
     pub consts: Vec<Body>,
 }
 
+/// The variables that an expression gives away, or a part of them, by where it is.
+pub type Gives = BTreeMap<(usize, usize), Vec<LocalId>>;
+
 #[derive(Debug, Clone)]
 pub struct Body {
     /// The parameters, then the variables in the order they appear.
     pub locals: Vec<Local>,
     pub value: Expr,
+    pub gives: Gives,
     /// What names in it refer to, if somebody wants to know.
     pub index: Option<Box<Index>>,
 }
@@ -41,8 +46,6 @@ pub struct Local {
     pub is_param: bool,
     /// It is a variable of the function around this one.
     pub is_captured: bool,
-    /// Its value, or a part of it, goes to another owner somewhere.
-    pub is_given: bool,
     pub holding: Holding,
 }
 

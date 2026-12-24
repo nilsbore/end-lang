@@ -21,11 +21,11 @@ export def make(dir: String, shops: i32, rows: i32) -> Result[(), FileError] =
         # Names with commas need quotes
         let name = categories[i % 5] + " item " + i.toString() + (if i % 9 == 0: ", large" else: "")
         products.write(row([code(i), name, categories[i % 5]]) + "\n")
-    products.close()?
+    products.give.close()?
     let list = File.create(dir + "/shops.csv")?
     list.write("name,file,rate\n")
     for i in range(0, shops): list.write(row(["Shop " + i.toString(), "shop" + i.toString() + ".csv", rate(i).toString()]) + "\n")
-    list.close()?
+    list.give.close()?
     # Each file has random numbers of its own, so they can be written at the same time
     for written in collect(range(0, shops)).parallelMap(fn(i) => shop_file(dir, i, rows)): written?
     Ok(())
@@ -42,7 +42,7 @@ def shop_file(dir: String, shop: i32, rows: i32) -> Result[(), FileError] =
         # Some rows are exported twice
         if i == 0 || !random.mut.once_in(50): last = sale_row(random.mut, shop, i)
         file.write(last + "\n")
-    Ok(file.close()?)
+    Ok(file.give.close()?)
 
 def sale_row(random: mut Random, shop: i32, i: i32) -> String =
     let (day, month, year) = (1 + random.mut.below(28), 1 + random.mut.below(12), 2023 + random.mut.below(2))

@@ -1528,7 +1528,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     fn statement(&mut self, statement: &Statement) -> Result<(), String> {
         let (target, value, span) = match statement {
             Statement::Assign { target, value, span } => (target, value, span),
-            Statement::Keep(_) => return Ok(()),
+            Statement::Keep(_) | Statement::Give(_) => return Ok(()),
             Statement::Release(place) => {
                 let (address, ty) = self.place(place, Access::Change)?;
                 return self.count(&address, &ty, Count::Release);

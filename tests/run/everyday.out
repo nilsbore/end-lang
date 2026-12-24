@@ -5,8 +5,8 @@
   clean other
 got moved
   clean moved
-  clean other
   clean moved
+  clean other
 true
 [none, one, minus one, many, n7]
 [Some(true), Some(false), None, None, None]

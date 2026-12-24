@@ -25,6 +25,31 @@ def result_uses() -> i32 =
 def made(ok: bool) -> Option[Temp] = if ok: Some(Temp.new("made"))
 else: None
 
+# Without `stop`, it stays until the end
+def maybe(stop: bool) -> Option[Temp] =
+    let t = Temp.new("maybe")
+    if stop: return Some(t.give)
+    print("still there")
+    None
+# After the `if` nothing can use it any more, so it goes there at the latest
+def meets(stop: bool) -> () =
+    let t = Temp.new("meets")
+    if stop: take(t.give)
+    else: print("not taken")
+    print("after the if")
+def failing(fails: bool) -> Result[i32, String] = if fails: Err("no")
+else: Ok(1)
+def both_of(t: given Temp, n: i32) -> i32 =
+    print("both " + t.path)
+    n
+def tried(fails: bool) -> Result[i32, String] =
+    let t = Temp.new("tried")
+    let r = Temp.new("rest")
+    let n = both_of(t.give, failing(fails)?)
+    print("tried")
+    Ok(n)
+def asked(fails: bool) -> i32 = tried(fails).or(10)
+
 def main() -> () =
     print("1 the end of the block, not the last use")
     if true:
@@ -35,7 +60,7 @@ def main() -> () =
     print("2 copies, one of them changed")
     if true:
         let d = Temp.new("d")
-        let e = d
+        let e = d.share
         d.size = 5
         look(e)
         print(d.size + e.size)
@@ -84,4 +109,14 @@ def main() -> () =
         let f = Temp.new("task")
         spawn(fn() => look(f)).wait()
         print("after")
-    print("8 the end")
+    print("8 given away on some paths only")
+    print(maybe(true).isSome())
+    print(maybe(false).isSome())
+    meets(true)
+    meets(false)
+    for i in range(0, 3):
+        let t = Temp.new("round " + i.toString())
+        if i == 1: take(t.give)
+        print("end of round")
+    print(asked(true) + asked(false))
+    print("9 the end")

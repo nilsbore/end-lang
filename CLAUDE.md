@@ -308,8 +308,8 @@ def main() -> () =
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
 - `listDirectory(path)` gives sorted names, `makeDirectory(path)` also makes the ones around it. `seconds() - start` measures time
-- `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file` reads, `file.write(text)` writes,
-  and `file.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
+- `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file.mut` reads, `file.write(text)` writes,
+  and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
@@ -642,8 +642,8 @@ Rules that are easy to miss:
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter
 - `match x.mut` binds variables that change parts of `x`
-- That only matters for a `Vec`, types that contain themselves such as trees, and type parameters. All
-  other types are copyable, also with strings in them
+- That only matters for a `Vec`, types that contain themselves such as trees, a `Cleanup`, type parameters, and types with one
+  of these in them, such as `File`. All other types are copyable, also with strings in them
 - Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
   and in trait implementations. `x: ref T` borrows
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
@@ -679,7 +679,8 @@ Rules that are easy to miss:
   variable that was changed
 - Variables release what they hold after their last use, not at the end of their block. Those with a `Cleanup` somewhere
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
-  if they are given away anywhere, and inside generic functions, which do not know the type
+  inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
+  path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
   can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does

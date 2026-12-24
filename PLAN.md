@@ -497,8 +497,12 @@ def TempFile.new(path: String) -> TempFile =
     {path = path, cleanup = onRelease(fn() => removeFile(path))}
 ```
 
-A `Cleanup` is like a `Task`: copies mean the same one. So a `TempFile` can be copied and changed as every other type, and
-the function runs once, when no copy is left. It only has what it captured, so it cannot keep the value alive.
+**Changed (2026-12-24): a value with a `Cleanup` moves**, like one with a `Vec`. Before, it could be copied without a word, so
+`file.close()` closed a copy, and `file` could still be used. Now that needs `file.share`, and `close` takes `given self`. The
+function runs once, when no owner is left. It only has what it captured, so it cannot keep the value alive.
+
+A variable that is given away on some paths keeps its value until the end of the block on the others, or until it meets a path
+where it is gone. After that point nothing could use it.
 
 Two alternatives were not chosen. With a trait such as `Release^TempFile`, a value that is changed while it has two owners
 becomes two, and both would clean up. So such types could not be changed at all. With types that have exactly one owner,

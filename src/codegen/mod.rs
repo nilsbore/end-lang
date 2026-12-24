@@ -161,7 +161,7 @@ fn placed_functions(env: &Env, funcs: &[Function]) -> HashSet<FuncId> {
                         has_element(target) || operands.iter().any(is_element) || places.iter().any(|place| has_element(place))
                     }
                     Statement::Release(place) => has_element(place),
-                    Statement::Keep(_) => false,
+                    Statement::Keep(_) | Statement::Give(_) => false,
                 };
                 if stops {
                     placed.insert(id);

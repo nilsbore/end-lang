@@ -1069,6 +1069,23 @@ fn endless_loops_need_no_value_after_them() {
 }
 
 #[test]
+fn values_with_a_cleanup_are_moved() {
+    let with = |code: &str| format!("def f(file: given File, all: given Vec[File]) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
+    accepts(&with("file.write(\"a\")\n    for line in file.mut: print(line)\n    file.give.close()?"));
+    accepts(&with("file.share.close()?\n    file.give.close()?"));
+    accepts(&with("all.mut.push(file.give)\n    for file in all: file.write(\"a\")"));
+    accepts(&with("let other = file\n    other.write(\"a\")\n    file.give.close()?"));
+    accepts(&with("spawn(fn() => file.write(\"a\")).wait()\n    file.give.close()?"));
+    rejects(&with("file.close()?"), "Write `file.give` to move it");
+    rejects(&with("file.give.close()?\n    file.write(\"late\")"), "`file` is used after it was moved");
+    rejects(&with("let other = file\n    file.give.close()?\n    other.write(\"a\")"), "`file` cannot be moved while it is borrowed");
+    rejects(&with("all.mut.push(file)"), "gets a new owner here");
+    rejects(&with("for line in file: print(line)"), "this loop changes `file`. Write `file.mut` to go on with it");
+    let own = "def type Temp = {path: String, cleanup: Cleanup}\ndef keep(t: Temp) -> Temp = t";
+    rejects(own, "`t` is only borrowed here");
+}
+
+#[test]
 fn arms_after_an_error_are_not_blamed() {
     let messages = run(&[("", "def f(v: Vec[i32]) -> i32 = match (v.gett(0), 1):\n    | (Some(1), _) => 1\n    | (Some(2), 2) => 2\n    | _ => 3")], 1).unwrap_err();
     assert_eq!(messages.len(), 1, "{:?}", messages);
@@ -1350,7 +1367,7 @@ def f(t: given Tree, q: given Queue) -> () =
     accepts(&with(&["for x in q.mut: print(x)", "for x in q.share: print(x)", "for x in q.give: print(x)"]));
     rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
-    rejects(&with(&["for x in q: print(x)"]), "`q` gets a new owner here");
+    rejects(&with(&["for x in q: print(x)"]), "this loop changes `q`. Write `q.mut`");
     rejects(&with(&["for x in q.mut: q.waiting.mut.push(x)"]), "`q.waiting` cannot be changed while it is borrowed");
     rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
     rejects(

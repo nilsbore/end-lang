@@ -16,6 +16,7 @@ pub fn release(function: &mut Function) {
     if function.blocks.is_empty() {
         return;
     }
+    settle(function);
     let result = function.result();
     let tracked: Vec<bool> = function
         .locals
@@ -85,6 +86,74 @@ pub fn release(function: &mut Function) {
         }
         reversed.reverse();
         function.blocks[index].statements = reversed;
+    }
+}
+
+/// Follows variables that are kept until the end of their block, but given away on some paths.
+///
+/// Once one is given away, its new owner decides, so nothing keeps it any more. Where such a path meets one that still
+/// has the value, that is kept until there, and not longer.
+fn settle(function: &mut Function) {
+    let marks = function.blocks.iter().flat_map(|block| &block.statements);
+    let given: Live = marks.filter_map(|statement| match statement {
+        Statement::Give(id) => Some(*id),
+        _ => None,
+    }).collect();
+    if given.is_empty() {
+        return;
+    }
+    let after = |block: &Block, mut holding: Live| {
+        for statement in &block.statements {
+            match statement {
+                Statement::Give(id) | Statement::Keep(id) => drop(holding.remove(id)),
+                statement => holding.extend(defined(statement).filter(|id| given.contains(id))),
+            }
+        }
+        holding
+    };
+    // What has a value of its own at the start of each block, on every path to it.
+    let mut at_start: Vec<Option<Live>> = vec![None; function.blocks.len()];
+    at_start[0] = Some(given.iter().copied().filter(|id| *id < function.params).collect());
+    let mut work = vec![0];
+    while let Some(index) = work.pop() {
+        let block = &function.blocks[index];
+        let holding = after(block, at_start[index].clone().unwrap_or_default());
+        for target in block.end.targets() {
+            let new = match &at_start[target] {
+                Some(old) => old.intersection(&holding).copied().collect(),
+                None => holding.clone(),
+            };
+            if at_start[target].as_ref() != Some(&new) {
+                at_start[target] = Some(new);
+                work.push(target);
+            }
+        }
+    }
+    for index in 0..at_start.len() {
+        let mut holding = at_start[index].clone().unwrap_or_default();
+        let at_end = after(&function.blocks[index], holding.clone());
+        function.blocks[index].statements.retain(|statement| match statement {
+            Statement::Give(id) => {
+                holding.remove(id);
+                false
+            }
+            Statement::Keep(id) => !given.contains(id) || holding.remove(id),
+            statement => {
+                holding.extend(defined(statement).filter(|id| given.contains(id)));
+                true
+            }
+        });
+        let mut end = std::mem::take(&mut function.blocks[index].end);
+        for target in end.targets_mut() {
+            let next = at_start[*target].clone().unwrap_or_default();
+            // The last one goes first.
+            let kept: Vec<Statement> = at_end.iter().rev().filter(|id| !next.contains(id)).map(|id| Statement::Keep(*id)).collect();
+            if !kept.is_empty() {
+                function.blocks.push(Block { statements: kept, end: End::Goto(*target) });
+                *target = function.blocks.len() - 1;
+            }
+        }
+        function.blocks[index].end = end;
     }
 }
 
@@ -168,6 +237,7 @@ fn uses(statement: &Statement, tracked: &Tracked) -> BTreeMap<LocalId, usize> {
     match statement {
         Statement::Release(place) => add(place),
         Statement::Keep(id) => add(&Place::local(*id)),
+        Statement::Give(_) => {}
         Statement::Assign { target, value, .. } => {
             // Assigning to a pointer needs what it points at.
             if !target.path.is_empty() || !tracked.is(target.local) {
@@ -228,6 +298,7 @@ mod tests {
         let show = |statement: &Statement| match statement {
             Statement::Release(place) => format!("release {}", place.local),
             Statement::Keep(id) => format!("keep {}", id),
+            Statement::Give(id) => format!("give {}", id),
             Statement::Assign { target, value, .. } => {
                 let operands: Vec<_> = value
                     .parts()
@@ -273,6 +344,28 @@ mod tests {
             (vec![], End::Return),
         ];
         assert_eq!(run(2, 1, blocks), ["", "1 = Move 0", "", "release 0"]);
+    }
+
+    #[test]
+    fn what_is_given_away_on_one_path_is_kept_on_the_other() {
+        let condition = || Operand::Constant(Constant::Bool(true), Ty::Prim(Prim::Bool));
+        let give = || vec![Statement::Give(0), assign(1, Value::Use(copy(0)))];
+        let use_ = || assign(1, Value::Use(copy(0)));
+        // They meet: it is released there.
+        let blocks = vec![
+            (vec![], End::Branch(condition(), 1, 2)),
+            (give(), End::Goto(3)),
+            (vec![use_()], End::Goto(3)),
+            (vec![Statement::Keep(0)], End::Return),
+        ];
+        assert_eq!(run(3, 1, blocks), ["", "1 = Move 0; release 1", "1 = Copy 0; release 1", "", "keep 0; release 0"]);
+        // They do not: it stays until the end.
+        let blocks = vec![
+            (vec![], End::Branch(condition(), 1, 2)),
+            (give(), End::Return),
+            (vec![use_(), assign(2, Value::Use(copy(1))), Statement::Keep(0)], End::Return),
+        ];
+        assert_eq!(run(4, 1, blocks), ["", "1 = Move 0; release 1", "1 = Copy 0; 2 = Move 1; release 2; keep 0; release 0"]);
     }
 
     #[test]

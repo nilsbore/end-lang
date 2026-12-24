@@ -69,6 +69,8 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
         Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) || env.vec == Some(*id) => false,
+        // It runs when its last owner is gone, so there should not be more of them by accident.
+        Ty::Named(id, _) if env.cleanup == Some(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
             let infer = Infer::new(env, &[]);
             if let Some((id, args)) = infer.as_enum(ty) {
@@ -95,14 +97,17 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     }
 }
 
+/// The name of the variable that a loop over an iterator has, for messages. Nothing can be written that finds it.
+pub const LOOP: &str = "the iterator of this loop";
+
 /// What was found out about a body, for the check of its borrows.
 pub struct Ownership {
     pub errors: Vec<Diagnostic>,
     pub modes: Vec<Mode>,
     /// The variables and fields that are moved where they are used.
     pub moves: HashSet<*const Expr>,
-    /// The variables that any of these belong to.
-    pub given: HashSet<LocalId>,
+    /// The variables that each of these belongs to, by where it is.
+    pub gives: Gives,
     /// What each function without a name can do with the variables that it captures.
     pub captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
 }
@@ -124,7 +129,7 @@ pub fn check(
         gives: Need::Result,
         copyable: HashMap::new(),
         moves: HashSet::new(),
-        given: HashSet::new(),
+        given_away: Gives::new(),
         captured: HashMap::new(),
         errors: Vec::new(),
     };
@@ -149,8 +154,8 @@ pub fn check(
         checker.modes[*id] = *mode;
     }
     checker.result(&body.value);
-    let Checker { errors, modes, moves, given, captured, .. } = checker;
-    Ownership { errors, modes, moves, given, captured }
+    let Checker { errors, modes, moves, given_away: gives, captured, .. } = checker;
+    Ownership { errors, modes, moves, gives, captured }
 }
 
 /// What a function may do with a variable.
@@ -285,7 +290,7 @@ struct Checker<'a> {
     gives: Need,
     copyable: HashMap<Ty, bool>,
     moves: HashSet<*const Expr>,
-    given: HashSet<LocalId>,
+    given_away: Gives,
     captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
     errors: Vec<Diagnostic>,
 }
@@ -584,7 +589,17 @@ impl<'a> Checker<'a> {
             Some(PermissionKind::Given | PermissionKind::Shared) => Need::Own,
             _ => Need::Read,
         };
+        let known = self.errors.len();
         let mode = self.expr(value, need);
+        if let (LOOP, Some(error)) = (&self.locals[id].name[..], self.errors.get_mut(known)) {
+            if let Some((name, _)) = error.message.split_once(" gets a new owner here") {
+                let name = name.trim_matches('`');
+                error.message = format!(
+                    "this loop changes `{}`. Write `{0}.mut` to go on with it after the loop, or `{0}.give` if nothing else needs it",
+                    name
+                );
+            }
+        }
         let ty = &self.locals[id].ty;
         let mode = match written {
             Some(PermissionKind::Given) => Mode::Owned,
@@ -767,7 +782,8 @@ impl<'a> Checker<'a> {
             return self.fail(message, span);
         }
         self.moves.insert(expr);
-        self.given.insert(path.root);
+        let place = (expr.span.start, expr.span.end);
+        self.given_away.entry(place).or_default().push(path.root);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
         let mut path = path.clone();
@@ -779,7 +795,7 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.moved(&whole, span, true);
-            self.given.insert(whole.root);
+            self.given_away.entry(place).or_default().push(whole.root);
             path = whole;
         }
     }

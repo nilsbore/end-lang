@@ -171,6 +171,8 @@ pub enum Statement {
     /// The end of a variable's block. It keeps its value until here, because releasing it does
     /// something that a program can notice.
     Keep(LocalId),
+    /// A variable, or a part of it, is given away by the next use. Only until releases are decided.
+    Give(LocalId),
 }
 
 /// How control leaves a block.

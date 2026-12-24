@@ -1263,8 +1263,8 @@ export def makeDirectory(path: String) -> Result[(), AccessError] =
     fileResult(problem, path, reason)
 def tryMakeDirectory(path: String) -> (i32, String) = builtin
 
-# An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. All copies
-# mean the same file, and using it after `close` stops the program.
+# An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. With `file.share`, two
+# owners have the same file, and using it after one of them closed it stops the program.
 export def type File = {path: String, private number: i64, private cleanup: Cleanup}
 
 # To read it.
@@ -1281,7 +1281,7 @@ def openFile(path: String, mode: i32) -> Result[File, AccessError] =
     if problem != 0: return Err(fileError(problem, path, reason))
     Ok({path = path, number = number, cleanup = onRelease(fn() => fileRelease(number))})
 
-# The next line without its line break, or `None` at the end. `for line in file` reads all of them. It
+# The next line without its line break, or `None` at the end. `for line in file.mut` reads all of them. It
 # also ends if the file cannot be read, or is not valid UTF-8, which `close` tells.
 export def File.readLine(self: File) -> Option[String] =
     let (ok, line) = fileLine(self.number)
@@ -1294,8 +1294,8 @@ def Iterate[String]^File.next(self: mut File) -> Option[String] = self.readLine(
 export def File.write(self: File, text: String) -> () = fileWrite(self.number, text)
 
 # Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are
-# printed to the error output.
-export def File.close(self: File) -> Result[(), IoError | NotText] =
+# printed to the error output. Nothing can use the file after `file.give.close()`.
+export def File.close(self: given File) -> Result[(), IoError | NotText] =
     let (problem, reason) = fileClose(self.number)
     if problem == 0: Ok(())
     elif problem == 3: Err(notText(self.path, reason))
@@ -1308,7 +1308,8 @@ def fileClose(number: i64) -> (i32, String) = builtin
 def fileRelease(number: i64) -> () = builtin
 
 # Calls a function when nobody has this any more, at the end of the block of the last variable with it.
-# Put it into a type to clean up after its values, wherever they are copied to:
+# Put it into a type to clean up after its values. They are moved then, like those with a `Vec`, and never copied by
+# accident:
 #
 #     {path = path, cleanup = onRelease(fn() => removeFile(path))}
 #

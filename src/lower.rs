@@ -60,6 +60,7 @@ fn lower_body(
     let mut lowering = Lowering {
         env,
         variables: &body.locals,
+        gives: &body.gives,
         gives_mut,
         locals,
         renamed: HashMap::new(),
@@ -125,6 +126,7 @@ fn reachable(mut blocks: Vec<Block>) -> Vec<Block> {
 struct Lowering<'a> {
     env: &'a Env,
     variables: &'a [typed::Local],
+    gives: &'a typed::Gives,
     /// The function gives a pointer.
     gives_mut: bool,
     locals: Vec<LocalDef>,
@@ -276,10 +278,10 @@ impl<'a> Lowering<'a> {
     }
 
     /// From here on, a variable keeps its value until the end of its block, if anyone can notice when
-    /// that is released. One that is given away belongs to its new owner, who decides.
+    /// that is released. Where it is given away, `release` ends that.
     fn keep(&mut self, id: LocalId) {
         let variable = &self.variables[id];
-        if variable.is_given || !self.env.is_cleaning(&variable.ty) {
+        if !self.env.is_cleaning(&variable.ty) {
             return;
         }
         let id = self.renamed.get(&id).copied().unwrap_or(id);
@@ -323,6 +325,12 @@ impl<'a> Lowering<'a> {
 
     /// The place that an expression names. Values without a place get a temporary one.
     fn place(&mut self, expr: &Expr) -> Place {
+        if let (Some(ids), Some(_)) = (self.gives.get(&(expr.span.start, expr.span.end)), root(expr)) {
+            for id in ids {
+                let id = self.renamed.get(id).copied().unwrap_or(*id);
+                self.blocks[self.current].statements.push(Statement::Give(id));
+            }
+        }
         match &expr.kind {
             ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
             ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
