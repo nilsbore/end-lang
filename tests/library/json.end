@@ -99,3 +99,16 @@ def test "no number" =
 def test "a key twice" =
     shouldStop("the key `a` is there twice")
     let _ = object([("a", 1.toJson()), ("a", 2.toJson())])
+
+def test "parts that can be missing, and lists" =
+    let read = fn(text: String) => match parseJson(text):
+        | Err(e) => e.message
+        | Ok(json) =>
+            let part = json.root()
+            match part.optional("n", fn(n) => n.integer()):
+            | Err(e) => e.message
+            | Ok(n) => match part.optional("tags", fn(tags) => tags.listOf(fn(tag) => tag.text())):
+                | Err(e) => e.message
+                | Ok(tags) => n.toString() + " " + tags.toString()
+    assertEqual((read("{}"), read("{\"n\":1,\"tags\":[\"a\",\"b\"]}"), read("{\"n\":null,\"tags\":[]}")), ("None None", "Some(1) Some([a, b])", "None Some([])"))
+    assertEqual((read("{\"n\":\"1\"}"), read("{\"tags\":[\"a\",2]}")), ("n should be an integer, but is a text", "tags[1] should be a text, but is 2"))

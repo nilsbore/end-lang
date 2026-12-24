@@ -1,0 +1,94 @@
+# Runs the tasks of a project in the right order, several at the same time.
+#
+#     dacapo run examples/runner -- run build -j 4
+#     dacapo run examples/runner -- list
+#     dacapo run examples/runner -- history --since 2024-05-01
+#
+# The tasks are in `tasks.toml`, see `config.end`. What ran is remembered in `.runner/history.jsonl`.
+from config import parseJobs, Job
+from history import readHistory, addRun, summaries, Run
+from plan import plan
+from run import runAll, Outcome
+from std.cli import Cli, readArgs
+from std.date import Date, Zone, parseDate
+
+def type Options without copy = {file: Path, action: Action}
+
+def type Action without copy =
+    | Start(Vec[String], i32, bool)
+    | List
+    | History(Option[Date])
+
+def options(cli: mut Cli) -> Options =
+    let command = cli.mut.command([
+        ("run", "run tasks, and all that they need"),
+        ("list", "show the tasks"),
+        ("history", "show how often tasks ran, and how long they take"),
+    ])
+    let file = path(cli.mut.option("--file -f", "where the tasks are").or("tasks.toml"))
+    let action = match command:
+        | "run" =>
+            let jobs = cli.mut.number("--jobs -j", "how many at the same time", range(1, 257)).or(threads())
+            let is_forced = cli.mut.flag("--force", "also run those whose inputs did not change")
+            Start(cli.mut.rest("TASK", "all, if there is none"), jobs, is_forced)
+        | "list" => List
+        | _ => History(cli.mut.parsed("--since", "only runs from this day on, such as 2024-05-01", parseDate))
+    {file = file, action = action}
+
+def log: Path = path(".runner") / "history.jsonl"
+
+# Everything that goes wrong ends here, so all that matters is the message
+def main() -> Result[(), {message: String}] =
+    let options = readArgs("Runs the tasks of a project.", options)
+    let jobs = parseJobs(readFile(options.file)?).context(options.file.toString())?
+    let runs = readHistory(log)?
+    match options.action:
+    | Start(names, limit, is_forced) => start(plan(jobs, names)?, limit, is_forced, runs)
+    | List =>
+        for job in jobs: print(job.name + ": " + join(job.words, " ") + (if job.needs.isEmpty(): "" else: "   needs " + join(job.needs, ", ")))
+        Ok(())
+    | History(since) =>
+        show_history(match since:
+            | Some(first) => runs.filter(fn(run) => run.start.dateTime(Local).date >= first)
+            | None => runs)
+        Ok(())
+
+def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result[(), FileError | Problem] =
+    let last: given Map[String, String] = Map.new()
+    for run in runs:
+        if run.is_fine: last[run.job] = run.inputs
+    let clock = Instant.now()
+    let problems: given Vec[FileError] = []
+    let remember = fn(run: Run) => match addRun(log, run):
+        | Ok(_) => ()
+        | Err(e) => problems.mut.push(e)
+    let is_fine = runAll(jobs, limit, last, is_forced, fn(job, outcome) => match outcome:
+        | Worked(run, text) =>
+            print("ok       " + job.name + "  " + run.time.toString())
+            show(text)
+            remember(run)
+        | Broke(run, why) =>
+            print("FAILED   " + job.name)
+            show(why)
+            remember(run)
+        | Unchanged => print("same     " + job.name)
+        | LeftOut(need) => print("left out " + job.name + ", since " + need + " did not work"))
+    match problems.first():
+    | Some(problem) => return Err(problem)
+    | None => ()
+    print("done in " + clock.elapsed().toString())
+    if is_fine: Ok(()) else: Err(Problem(message = "not all tasks worked"))
+
+# What a task wrote, below its name
+def show(text: String) -> () = if !text.trim().isEmpty():
+    for line in text.trimEnd().lines(): print("         | " + line)
+
+def show_history(runs: Vec[Run]) -> () =
+    let rows = [["task", "runs", "worked", "typical", "last"]]
+    for s in summaries(runs):
+        let day = s.last.dateTime(Local).date.toString()
+        rows.mut.push([s.job, s.runs.toString(), (s.fine * 100 / s.runs).toString() + "%", s.typical.toString(), day])
+    let widths = collect(range(0, 5)).map(fn(column) => rows.fold(0, fn(width, row) => max(width, row[column].graphemes().count())))
+    for row in rows:
+        let cells = row.zip(widths).map(fn((cell, width)) => cell + " ".repeat(width - cell.graphemes().count()))
+        print(join(cells, "  ").trimEnd())

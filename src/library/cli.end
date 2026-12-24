@@ -85,7 +85,36 @@ def Cli.finish(self: mut Cli) -> () =
         else: self.problems.mut.push("`" + word + "` is one argument too many")
     for word in self.others.share: self.problems.mut.push("`" + word + "` is one argument too many")
 
-def Cli.unknown(self: mut Cli, word: String) -> () = self.problems.mut.push("there is no option `" + name_of(word) + "`")
+def Cli.unknown(self: mut Cli, word: String) -> () =
+    self.problems.mut.push("there is no option `" + name_of(word) + "`" + suggestion(name_of(word), self.known))
+
+# The one that was probably meant, if there is one with only a few other letters.
+export def closest(name: String, others: Vec[String]) -> Option[String] =
+    let chars = name.toLower().chars().toVec()
+    # Everything looks like `-v`
+    if chars.len() < 3: return None
+    let (best, least) = (None, max(1, (chars.len() + 1) / 3) + 1)
+    for other in others:
+        let distance = distance(chars, other.toLower().chars().toVec())
+        if distance < least && distance < chars.len():
+            best = Some(other)
+            least = distance
+    best
+
+# How many characters have to be added, removed or replaced.
+def distance(a: Vec[char], b: Vec[char]) -> i32 =
+    let row = collect(range(0, b.len() + 1))
+    for i in range(0, a.len()):
+        let before = row[0]
+        row[0] = i + 1
+        for j in range(0, b.len()):
+            let replaced = before + (if a[i] == b[j]: 0 else: 1)
+            before = row[j + 1]
+            row[j + 1] = min(replaced, min(row[j], row[j + 1]) + 1)
+    row[b.len()]
+
+export def suggestion(name: String, others: Vec[String]) -> String =
+    closest(name, others).map(fn(other) => ". Did you mean `" + other + "`?").or("")
 
 def name_of(word: String) -> String = match word.find("="):
     | Some(at) => word.slice(0, at)
@@ -148,6 +177,15 @@ export def Cli.number(self: mut Cli, names: String, about: String, numbers: Rang
     self.problems.mut.push("`" + names.split(" ")[0] + "` should be a number from " + allowed + ", not `" + text + "`")
     None
 
+# What a function makes of the value, such as `cli.mut.parsed("--since", "the first day", parseDate)`. Its error is one of the mistakes.
+export def Cli.parsed(self: mut Cli, names: String, about: String, read: (String) -> Result[T, E]) -> Option[T] for T: type, E: {message: String} =
+    let text = self.mut.option(names, about)?
+    match read(text):
+    | Ok(value) => Some(value)
+    | Err(e) =>
+        self.problems.mut.push("`" + names.split(" ")[0] + "`: " + e.message)
+        None
+
 # One of these: `cli.mut.choice("--format", "how to write it", ["text", "json"])`.
 export def Cli.choice(self: mut Cli, names: String, about: String, choices: Vec[String]) -> Option[String] =
     let text = self.mut.option(names, about + ": " + join(choices, ", "))?
@@ -167,7 +205,7 @@ export def Cli.command(self: mut Cli, choices: Vec[(String, String)]) -> String 
         if names.contains(word):
             self.words.mut.remove(0)
             return word
-        self.problems.mut.push("there is no command `" + word + "`. There are " + join(names, ", "))
+        self.problems.mut.push("there is no command `" + word + "`" + suggestion(word, names) + (if closest(word, names).isSome(): "" else: ". There are " + join(names, ", ")))
         if !is_option(word): self.words.mut.remove(0)
     | None => self.problems.mut.push("expected a command: " + join(names, ", "))
     names[0]

@@ -150,6 +150,7 @@ def main() -> Result[(), {message: String}] =
 - A `Result` that is passed on converts in the same way, as in `def save() -> Result[(), FileError] = writeFile(path, text)`
 - `r.mapErr(fn(e) => ...)?` changes the error, `option.okOr(error)?` adds one, and `r.ok()?` leaves it out
 - A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
+- `r.context("settings.toml")?` puts what it is about in front of the message, and makes it a `Problem`, which has nothing else
 - If `main` returns an error, the program prints it to the error output and ends with code 1. It needs `ToString`, or a
   field `message: String`
 
@@ -174,7 +175,8 @@ def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
 - A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
 - It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
   so there is no `==`
-- It cannot be the bound of a type parameter, but it can contain one:
+- It cannot be the bound of a type parameter. For a bound such as `{message: String}` it can be the argument, if the fields are always copied
+- It can contain a type parameter:
 
 ```python
 def retry(times: i32, f: () -> Result[T, E]) -> Result[T, E | Timeout] for T: type, E: type = ...
@@ -374,14 +376,15 @@ Other parts have to be imported, so that programs without them do not need to ch
   `fraction()`, `chance(0.5)`, `pick(items)`, `shuffle(items.mut)`. A `Random` moves. `random.share` would give the same numbers again,
   so use `random.mut.split()` for another task. `secretText(32)` is for passwords and tokens, since nobody can guess it
 
-- `from std.process import command`: `command("git", ["status"]).output()?` gives what it writes, `run()?` shows it, and `status()?` is the
-  code. There is no shell. `inside(directory)`, `input(text)`, `variable(name, value)`, `within(seconds(5))`, and `file(path)` for an argument
+- `from std.process import command`: `command("git", ["status"]).output()?` gives what it writes, `run()?` shows it, and `capture()?` has
+  everything without showing it, and `status()?` is the code. There is no shell. `inside(directory)`, `input(text)`, `variable(name, value)`, `within(seconds(5))`, and `file(path)` for an argument
   that is never an option. `environment("HOME")` reads a variable
 - `from std.json import parseJson, object, ToJson`: `parseJson(text)?.root()` is a `Part`, with `get(key)?`, `find(key)?`, `text()?`, `integer()?`,
-  `within(range(1, 65536))?`, `list()?`, `only(keys)?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
+  `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
+  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
   people. A number is kept as it is written
 - `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
-- `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `argument`,
+- `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
   `rest` and `command`. `readArgs` shows the help, or all mistakes at once, and ends the program then
 - `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
   `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`. Everything between the two needs a `Zone`
@@ -611,6 +614,8 @@ The `examples/` directory contains various language examples:
   stays and only updates what depends on a changed state. `todo/` is an app that uses it
 - `toml.end` - A tool that checks TOML files and turns them into JSON, with `std.cli`, `std.toml` and `std.json`
 - `settings/` - A package that reads its settings into types with `std.toml`
+- `runner/` - Runs the tasks of a project in parallel, like `make`. The largest use of the library: settings, options, other programs,
+  threads, a history in JSON, dates and statistics
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse
@@ -679,6 +684,8 @@ Rules that are easy to miss:
   whenever they are replaced. `Infer::unify_unions` finds out what such a parameter is: everything that has no other place
 - While `Infer::in_place` is set, nothing converts to an `A | B` or from it. Bounds need that, since generic code reads the
   fields of an argument where its type has them
+- A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
+  fields that are always copied
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter

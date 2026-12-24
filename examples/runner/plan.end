@@ -1,0 +1,48 @@
+# Which jobs have to run, and in which order.
+from config import Job
+from std.cli import suggestion
+
+export def type BadPlan = {message: String}
+
+# The wanted jobs and all that they need, each after the ones that it needs. Without any, all of them.
+export def plan(jobs: Vec[Job], wanted: Vec[String]) -> Result[Vec[Job], BadPlan] =
+    let known: given Map[String, Job] = Map.new()
+    for job in jobs: known[job.name] = job.share
+    let ordered: given Vec[Job] = []
+    let names = if wanted.isEmpty(): jobs.map(fn(job) => job.name) else: wanted.share
+    let done: given Set[String] = Set.new()
+    for name in names: add(name, known, [], done.mut, ordered.mut)?
+    Ok(ordered)
+
+def add(name: String, known: Map[String, Job], around: Vec[String], done: mut Set[String], ordered: mut Vec[Job]) -> Result[(), BadPlan] =
+    if done.contains(name): return Ok(())
+    let path: given Vec[String] = around.share
+    path.mut.push(name)
+    if around.contains(name): return Err(BadPlan(message = "these need each other: " + join(path, " -> ")))
+    match known.get(name):
+    | None =>
+        let who = around.last().map(fn(other) => ", which `" + other + "` needs").or("")
+        Err(BadPlan(message = "there is no job `" + name + "`" + who + suggestion(name, known.keys())))
+    | Some(job) =>
+        for need in job.needs: add(need, known, path, done.mut, ordered.mut)?
+        done.mut.add(name)
+        ordered.mut.push(job.share)
+        Ok(())
+
+def job(name: String, needs: Vec[String]) -> Job =
+    {name = name, words = ["true"], needs = needs.share, inputs = [], limit = None, retries = 0}
+
+def names(jobs: Vec[Job], wanted: Vec[String]) -> String = match plan(jobs, wanted):
+    | Ok(found) => join(found.map(fn(job) => job.name), " ")
+    | Err(e) => e.message
+
+def test "needs come first" =
+    let jobs = [job("a", ["b", "c"]), job("b", ["d"]), job("c", ["d"]), job("d", []), job("e", [])]
+    assertEqual((names(jobs, []), names(jobs, ["b", "e"]), names(jobs, ["d", "d"])), ("d b c a e", "d b e", "d"))
+
+def test "plans that cannot work" =
+    let jobs = [job("a", ["b"]), job("b", ["a"]), job("c", ["x"])]
+    assertEqual(names(jobs, []), "these need each other: a -> b -> a")
+    assertEqual(names(jobs, ["c"]), "there is no job `x`, which `c` needs")
+    assertEqual(names(jobs, ["y"]), "there is no job `y`")
+    assertEqual(names([job("build", [])], ["biuld"]), "there is no job `biuld`. Did you mean `build`?")

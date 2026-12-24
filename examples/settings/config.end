@@ -15,18 +15,10 @@ def server(part: Part) -> Result[Server, ConfigError] =
     # So that a misspelled name is not ignored
     part.only(["name", "host", "port", "timeout", "tags"])?
     let host = part.get("host")?.text()?
-    let name = match part.find("name")?:
-        | Some(name) => name.text()?
-        | None => host
-    let port = match part.find("port")?:
-        | Some(port) => port.within(range(1, 65536))?
-        | None => 80
-    let timeout = match part.find("timeout")?:
-        | Some(timeout) => timeout.number()?
-        | None => 30.0
-    let tags: given Vec[String] = []
-    match part.find("tags")?:
-    | Some(list) =>
-        for tag in list.list()?: tags.mut.push(tag.text()?)
-    | None => ()
-    Ok({name = name, host = host, port = port, timeout = timeout, tags = tags})
+    Ok({
+        name = part.optional("name", fn(name) => name.text())?.or(host),
+        host = host,
+        port = part.optional("port", fn(port) => port.within(range(1, 65536)))?.or(80),
+        timeout = part.optional("timeout", fn(timeout) => timeout.number())?.or(30.0),
+        tags = part.optional("tags", fn(tags) => tags.listOf(fn(tag) => tag.text()))?.or([]),
+    })

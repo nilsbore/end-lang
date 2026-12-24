@@ -1,0 +1,97 @@
+# Runs jobs, several at the same time, but each only after those that it needs.
+from config import Job
+from history import Run
+from std.date import Moment
+from std.process import command, NotStarted, Finished
+
+export def type Outcome =
+    # With what it wrote
+    | Worked(Run, String)
+    | Broke(Run, String)
+    # Nothing that it reads has changed
+    | Unchanged
+    # Something that it needs did not work
+    | LeftOut(String)
+
+# What is in all of its inputs, as a short text. Changes if one of the files does.
+def fingerprint(job: Job) -> Result[String, FileError] =
+    let hashes: given Vec[(String, u64)] = []
+    for input in job.inputs: add_hashes(input, hashes.mut)?
+    Ok((job.words.hash(), hashes.hash()).hash().toString())
+
+def add_hashes(place: Path, hashes: mut Vec[(String, u64)]) -> Result[(), FileError] =
+    if place.isDirectory():
+        for inner in listDirectory(place)?: add_hashes(inner, hashes.mut)?
+    else: hashes.mut.push((place.toString(), readBytes(place)?.hash()))
+    Ok(())
+
+def start(job: Job) -> Result[Finished, NotStarted | TimedOut] =
+    let program = command(job.words[0], job.words.slice(1, job.words.len()))
+    let program = match job.limit:
+        | Some(limit) => program.give.within(limit)
+        | None => program.give
+    program.capture()
+
+def run(job: Job, inputs: String) -> Outcome =
+    let begin = Moment.now()
+    let clock = Instant.now()
+    let left = job.retries
+    while true:
+        let (is_fine, text) = match start(job):
+            | Ok(ended) => (ended.code == 0, ended.output + ended.errors + (if ended.code == 0: "" else: "ended with code " + ended.code.toString()))
+            | Err(e) => (false, e.message)
+        let done = Run(job = job.name, start = begin, time = clock.elapsed(), is_fine = is_fine, inputs = inputs)
+        if is_fine: return Worked(done, text)
+        if left == 0: return Broke(done, text)
+        left = left - 1
+
+# `last` has the inputs with which each job worked before. `report` gets every outcome as soon as there is one.
+export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forced: bool, report: mut (Job, Outcome) -> ()) -> bool =
+    let (put, outcomes) = channel()
+    let waiting: given Vec[Job] = jobs.share
+    let worked: given Set[String] = Set.new()
+    let failed: given Set[String] = Set.new()
+    let running = 0
+    while running > 0 || !waiting.isEmpty():
+        let later: given Vec[Job] = []
+        for job in waiting:
+            match job.needs.filter(fn(need) => failed.contains(need)).first():
+            | Some(need) =>
+                failed.mut.add(job.name)
+                report(job, LeftOut(need))
+            | None =>
+                if running < limit && job.needs.all(fn(need) => worked.contains(need)):
+                    running = running + 1
+                    let before = if is_forced: None else: last.get(job.name)
+                    spawn(fn() => put.put((job.share, outcome(job, before))))
+                else: later.mut.push(job.share)
+        waiting = later.give
+        if running > 0:
+            match outcomes.get():
+            | Some((job, outcome)) =>
+                running = running - 1
+                match outcome:
+                | Broke(_, _) => failed.mut.add(job.name)
+                | _ => worked.mut.add(job.name)
+                report(job, outcome)
+            | None => ()
+    failed.isEmpty()
+
+def outcome(job: Job, before: Option[String]) -> Outcome = match fingerprint(job):
+    | Ok(inputs) => if !job.inputs.isEmpty() && before == Some(inputs): Unchanged else: run(job, inputs)
+    | Err(e) => Broke(Run(job = job.name, start = Moment.now(), time = seconds(0), is_fine = false, inputs = ""), e.message)
+
+def test "jobs run after what they need" =
+    let job = fn(name: String, words: Vec[String], needs: Vec[String]) =>
+        Job(name = name, words = words.share, needs = needs.share, inputs = [], limit = None, retries = 0)
+    let jobs = [job("a", ["sleep", "0.05"], []), job("b", ["true"], ["a"]), job("c", ["false"], []), job("d", ["true"], ["c"]), job("e", ["true"], ["d"])]
+    let order: given Vec[String] = []
+    let is_fine = runAll(jobs, 3, Map.new(), false, fn(job, outcome) => order.mut.push(job.name + (match outcome:
+        | Worked(_, _) => " worked"
+        | Broke(_, why) => ": " + why
+        | Unchanged => " unchanged"
+        | LeftOut(need) => " without " + need)))
+    assert(!is_fine)
+    let place = fn(text: String) => order.find(text).or(-1)
+    assert(place("a worked") >= 0 && place("b worked") > place("a worked"))
+    assert(order.contains("c: ended with code 1") && order.contains("d without c") && order.contains("e without d"))

@@ -81,6 +81,14 @@ export def Command.outputBytes(self: Command) -> Result[Vec[u8], CommandError] =
     if !errors.isEmpty(): printError(errors.trimEnd())
     Ok(bytes)
 
+# How a program ended, and all that it wrote.
+export def type Finished = {code: i32, output: String, errors: String}
+
+# Everything about it, whatever its code is, and without showing any of it. What is not valid UTF-8 becomes `\u{fffd}`.
+export def Command.capture(self: Command) -> Result[Finished, NotStarted | TimedOut] =
+    let (code, bytes, errors) = self.start(true)?
+    Ok({code = code, output = fromUtf8Lossy(bytes), errors = errors})
+
 # Only the code, for programs where one that is not 0 is no mistake. If a signal ended it, that is 128 and the number of the signal.
 export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
     let (code, _, _) = self.start(false)?

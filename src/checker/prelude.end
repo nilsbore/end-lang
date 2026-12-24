@@ -260,6 +260,14 @@ export def Result[T, E].map(self: given Result[T, E], f: mut (T) -> U) -> Result
     | Err(error) => Err(error.give)
 
 # Change the error, for example to say what the program was doing.
+# An error that only has a message, for the end of the way: the user of the program.
+export def type Problem = {message: String}
+def ToString^Problem.toString(self: Problem) -> String = self.message
+
+# Says what the error is about, as in `parseToml(text).context("settings.toml")?`. It is only a `Problem` then.
+export def Result[T, E].context(self: given Result[T, E], text: String) -> Result[T, Problem] for T: type, E: {message: String} =
+    self.give.mapErr(fn(e) => Problem(message = text + ": " + e.message))
+
 export def Result[T, E].mapErr(self: given Result[T, E], f: mut (E) -> F) -> Result[T, F] for T: type, E: type, F: type =
     match self:
     | Ok(value) => Ok(value.give)

@@ -1,0 +1,62 @@
+# What is in `tasks.toml`:
+#
+#     [build]
+#     run = ["cargo", "build"]
+#     needs = ["lint"]             # these have to work before
+#     inputs = ["src"]             # it is left out if nothing in them changed since it worked
+#     limit = 300                  # seconds
+#     retries = 2
+from std.toml import parseToml, Part, Missing, WrongType, TomlError
+
+export def type Job without copy = {
+    name: String,
+    words: Vec[String],
+    needs: Vec[String],
+    inputs: Vec[Path],
+    limit: Option[Duration],
+    retries: i32,
+}
+
+export def type ConfigError = TomlError | Missing | WrongType
+
+export def parseJobs(text: String) -> Result[Vec[Job], ConfigError] =
+    let jobs: given Vec[Job] = []
+    for (name, part) in parseToml(text)?.root().entries()?: jobs.mut.push(job(name, part)?)
+    Ok(jobs)
+
+def job(name: String, part: Part) -> Result[Job, Missing | WrongType] =
+    part.only(["run", "needs", "inputs", "limit", "retries"])?
+    let words = texts(part.get("run")?)?
+    if words.isEmpty(): return Err(WrongType(path = part.path + ".run", message = part.path + ".run needs a program"))
+    Ok({
+        name = name,
+        words = words,
+        needs = part.optional("needs", texts)?.or([]),
+        inputs = part.optional("inputs", texts)?.or([]).map(path),
+        limit = part.optional("limit", fn(limit) => limit.number())?.map(seconds),
+        retries = part.optional("retries", fn(retries) => retries.within(range(0, 11)))?.or(0),
+    })
+
+def texts(part: Part) -> Result[Vec[String], WrongType] = part.listOf(fn(item) => item.text())
+
+def test "a job with everything" =
+    match parseJobs("[a]\nrun = ['x', 'y']\nneeds = ['b']\ninputs = ['src']\nlimit = 1.5\nretries = 2"):
+    | Ok(jobs) =>
+        let job = jobs[0]
+        assertEqual((job.name, job.words.ref, job.needs.ref), ("a", ["x", "y"].ref, ["b"].ref))
+        assertEqual((job.inputs.ref, job.limit, job.retries), ([path("src")].ref, Some(seconds(1.5)), 2))
+    | Err(e) => panic(e.message)
+
+def test "mistakes" =
+    let cases = [
+        ("[a]", "a.run is missing"),
+        ("[a]\nrun = []", "a.run needs a program"),
+        ("[a]\nrun = ['x', 1]", "a.run[1] should be a text, but is an integer"),
+        ("[a]\nrun = ['x']\nretries = 50", "a.retries should be from 0 to 10, but is 50"),
+        ("[a]\nrun = ['x']\ntimeout = 1", "a.timeout has no meaning. There can be run, needs, inputs, limit, retries"),
+        ("a = 1", "a should be a table, but is an integer"),
+    ]
+    for (text, message) in cases:
+        match parseJobs(text):
+        | Ok(_) => panic("this should fail: " + text)
+        | Err(e) => assertEqual(e.message, message)

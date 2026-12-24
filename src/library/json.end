@@ -261,6 +261,18 @@ export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.va
         Ok(parts)
     | _ => Err(self.wrong("a list"))
 
+# What `read` finds at a key that does not have to be there, such as `part.optional("port", fn(port) => port.integer())?`.
+export def Part.optional(self: Part, key: String, read: (Part) -> Result[T, E]) -> Result[Option[T], E | WrongType] for T: type, E: type =
+    match self.find(key)?:
+    | Some(part) => Ok(Some(read(part)?))
+    | None => Ok(None)
+
+# What `read` finds in each part of a list, such as `part.listOf(fn(name) => name.text())?`.
+export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T], E | WrongType] for T: type, E: type =
+    let found: given Vec[T] = []
+    for part in self.list()?: found.mut.push(read(part)?)
+    Ok(found)
+
 # In the order of the document.
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Object(entries) =>

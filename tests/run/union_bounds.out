@@ -1,0 +1,13 @@
+a,bb,tt,s
+(a/1, a/1a/1, 1)
+(bb/2, bb/2bb/2, 2)
+(tt/30, tt/30tt/30, 30)
+(s/4, s/4s/4, 4)
+(11a/2, a/1)
+(11bb/3, bb/2)
+(11tt/31, tt/30)
+(11s/5, s/4)
+11a,11bb,new name,11s
+(new name, 1)
+1
+true

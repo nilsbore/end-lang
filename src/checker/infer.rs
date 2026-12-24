@@ -579,6 +579,14 @@ impl<'a> Infer<'a> {
 
     /// Like `coerce`, for what generic code can do with a type argument.
     fn satisfies(&mut self, ty: &Ty, bound: &Ty) -> bool {
+        // Generic code finds a field of an `A | B` in each of them. One that is always copied is never moved out of it, which
+        // would leave something that is only a part of an `A` or `B`.
+        if let (Ty::Union(types), Ty::Meet(meet)) = (self.resolve(ty).unheld(), self.resolve(bound)) {
+            let is_simple = |field: &Ty| self.open_kind(field).is_none() && super::permissions::copyable(self.env, field);
+            if meet.named.is_empty() && !meet.fields.is_empty() && meet.fields.values().all(is_simple) {
+                return types.iter().all(|ty| self.satisfies(ty, bound));
+            }
+        }
         let before = std::mem::replace(&mut self.in_place, true);
         let result = self.coerce(ty, bound);
         self.in_place = before;

@@ -838,9 +838,9 @@ def ab() -> Result[i32, AB] = Ok(1)
     rejects("def f(x: A | C) -> String = x.message", "`C` has no field `message`");
     rejects("def type D = {a: String}\ndef f(x: A | D) -> () = print(x.a)", "field `a` is `i32` in `A`, but `String` in `D`");
     rejects("def f(x: given AB) -> () =\n    x.message = \"\"", "the fields of an `A | B` can only be read");
-    // Generic code finds fields in their place, which these do not have.
+    // Generic code finds the field of each type, but an `A | B` inside of something is not a `{message: String}` where it is.
     let generic = "def g(x: T) -> String for T: {message: String} = x.message\n";
-    rejects(&format!("{}def f(x: AB) -> String = g(x.give)", generic), "Convert it first, as in `let x: {message: String} = ...`");
+    accepts(&format!("{}def f(x: AB) -> String = g(x.share)", generic));
     let nested = "def g(x: T) -> String for T: {e: {message: String}} = x.e.message\n";
     rejects(&format!("{}def f(x: AB) -> String = g({{e = x.give}})", nested), "Convert it first");
 
@@ -1147,6 +1147,17 @@ fn types_say_that_their_values_move() {
     ] {
         accepts(source);
     }
+}
+
+#[test]
+fn one_of_several_types_can_have_the_fields_of_a_bound() {
+    let common = "def type A = {message: String, a: i32}\ndef type B without copy = {message: String, list: Vec[i32]}\ndef type C without copy = {message: i32, list: Vec[i32]}\n\
+        def told(e: E) -> String for E: {message: String} = e.message\ndef lists(e: E) -> i32 for E: {list: Vec[i32]} = e.list.len()\n";
+    accepts(&format!("{}def f(x: given A | B) -> String = told(x.give)", common));
+    accepts(&format!("{}def f(x: given Result[i32, A | B]) -> Result[i32, Problem] = x.give.context(\"x\")", common));
+    rejects(&format!("{}def f(x: given A | C) -> String = told(x.give)", common), "expected `{message: String}`, found `A | C`");
+    // It could be moved out, which would leave a part of a `B`.
+    rejects(&format!("{}def f(x: given B | C) -> i32 = lists(x.give)", common), "expected `{list: Vec[i32]}`, found `B | C`");
 }
 
 #[test]

@@ -609,6 +609,17 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser
 
+#### Found while writing `examples/runner`
+
+- [x] A bound such as `{message: String}` did not accept an `A | B`, although that has the field
+- [x] Nothing said which file an error was about: `context`
+- [x] Settings that can be missing took four lines each: `optional` and `listOf`
+- [x] `output` of a program showed its warnings, whoever they came from: `capture`
+- [x] Options could only be texts and numbers, and nothing suggested a name that looks alike
+- [ ] `let copy = list.share` cannot be changed. `let copy: given Vec[String] = list.share` can, although both are copies. That was needed
+  in ten places so far
+- [ ] `def f(x: mut T) -> () = x.n = 1` has to be on two lines, but `fn(x) => x.n = 1` does not
+
 #### Messages
 
 - [x] Every stage was read as somebody who is new to the language would (2026-12-24): what is wrong, exactly where, and what to write.

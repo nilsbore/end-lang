@@ -1062,6 +1062,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 (address, ty) = self.element(&address, &ty, index, access, span)?;
                 continue;
             }
+            if let (Step::Field(name), Ty::Union(_)) = (step, &ty) {
+                (address, ty) = self.common_field(&address, &ty, name, access)?;
+                continue;
+            }
             let (inside, layout) = self.inside(&address, &ty)?;
             let (offset, next) = match (step, &layout.kind) {
                 (Step::Field(name), Kind::Record(fields)) => fields[name].clone(),
@@ -1075,6 +1079,40 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             ty = next;
         }
         Ok((address, ty))
+    }
+
+    /// A field that all types of an `A | B` have, in generic code that only knows of this field. It can be somewhere else in each.
+    fn common_field(&mut self, address: &str, ty: &Ty, name: &str, access: Access) -> Result<(String, Ty), String> {
+        let layout = self.layout(ty)?;
+        let Kind::Enum { numbers, variants, .. } = &layout.kind else { unreachable!("{:?}", layout) };
+        let slot = self.fresh();
+        let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", slot);
+        let tag = self.value(format!("load i64, ptr {}, align 8", address));
+        let label = self.fresh()[1..].to_string();
+        let mut found = None;
+        for (index, (number, values)) in numbers.iter().zip(variants).enumerate() {
+            let same = self.value(format!("icmp eq i64 {}, {}", tag, number));
+            self.line(format!("br i1 {}, label %{}.{}, label %{1}.not{2}", same, label, index));
+            let _ = writeln!(self.body, "{}.{}:", label, index);
+            let (offset, part) = &values[0];
+            let value = self.offset(address, *offset);
+            if access == Access::Change {
+                self.own_box(&value, part)?;
+            }
+            let (inside, layout) = self.inside(&value, part)?;
+            let Kind::Record(fields) = &layout.kind else { unreachable!("{:?} has no field `{}`", part, name) };
+            let (offset, field) = fields[name].clone();
+            let place = self.offset(&inside, offset);
+            self.line(format!("store ptr {}, ptr {}, align 8", place, slot));
+            self.line(format!("br label %{}.done", label));
+            let _ = writeln!(self.body, "{}.not{}:", label, index);
+            found = Some(field);
+        }
+        // It is always one of them.
+        self.line("unreachable".to_string());
+        let _ = writeln!(self.body, "{}.done:", label);
+        let place = self.value(format!("load ptr, ptr {}, align 8", slot));
+        Ok((place, found.expect("an `A | B` has at least two types")))
     }
 
     fn element(

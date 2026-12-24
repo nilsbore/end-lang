@@ -804,7 +804,34 @@ fn arguments_are_read_before_anything_else() {
     let (code, printed, errors) = run(&["json", "a.toml", "--help"]);
     assert!(code == 0 && printed.contains("--pretty -p  with line breaks") && errors.is_empty(), "{}", printed);
     let (code, printed, errors) = run(&["json", "--prety"]);
-    assert!(code == 2 && printed.is_empty() && errors.starts_with("there is no option `--prety`\nFILE is missing"), "{}", errors);
+    assert!(code == 2 && printed.is_empty() && errors.starts_with("there is no option `--prety`. Did you mean `--pretty`?\nFILE is missing"), "{}", errors);
+}
+
+#[test]
+fn the_runner_only_does_what_is_needed() {
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("runner");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/runner");
+    let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let write = |name: &str, text: &str| fs::write(directory.path().join(name), text).unwrap();
+    write("in.txt", "1");
+    write("tasks.toml", "[a]\nrun = ['cp', 'in.txt', 'out.txt']\ninputs = ['in.txt']\n[b]\nrun = ['cat', 'out.txt']\nneeds = ['a']\n[c]\nrun = ['false']\n[d]\nrun = ['true']\nneeds = ['c']\n");
+    let run = |args: &[&str]| {
+        let output = Command::new(&program).args(args).current_dir(directory.path()).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        // Without the times
+        let lines = text.lines().map(|line| line.split("  ").map(str::trim).find(|part| !part.is_empty()).unwrap_or("").to_string());
+        (output.status.code().unwrap(), lines.filter(|line| !line.starts_with("done")).collect::<Vec<_>>().join(";"))
+    };
+    assert_eq!(run(&["run", "b"]), (0, "ok;ok;| 1".into()));
+    assert_eq!(run(&["run", "b"]), (0, "same;ok;| 1".into()));
+    write("in.txt", "2");
+    assert_eq!(run(&["run", "b"]), (0, "ok;ok;| 2".into()));
+    assert_eq!(run(&["run", "d"]), (1, "FAILED;| ended with code 1;left out d, since c did not work;error: not all tasks worked".into()));
+    assert!(run(&["history"]).1.contains("a;b;c"), "{:?}", run(&["history"]));
+    write("tasks.toml", "[a]\nrun = 1");
+    assert_eq!(run(&["list"]), (1, "error: tasks.toml: a.run should be a list, but is an integer".into()));
 }
 
 #[test]
@@ -827,7 +854,7 @@ def main() -> Result[(), {message: String}] =
 }
 
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 3] = ["tests/library", "examples/settings", "examples/todo"];
+const PACKAGES: [&str; 4] = ["tests/library", "examples/runner", "examples/settings", "examples/todo"];
 
 #[test]
 fn packages_pass_their_tests() {

@@ -18,6 +18,7 @@ def test "problems have types" =
     match command("no-such-program", []).run():
     | Err(NotStarted(e)) => assertEqual(e.message, "`no-such-program` cannot be started: No such file or directory")
     | _ => panic("there is none")
+    assert(command("no-such-program", []).capture().isErr())
     match command("ls", []).inside(path("/no/such/place")).run():
     | Err(NotStarted(e)) => assertEqual(e.message, "`ls` cannot be started: its directory does not exist")
     | _ => panic("there is none")
@@ -28,6 +29,11 @@ def test "problems have types" =
     assertEqual(command("printf", ["\\377"]).output().isErr(), true)
     match command("printf", ["\\377"]).outputBytes():
     | Ok(bytes) => assertEqual(bytes, [255])
+    | Err(e) => panic(e.message)
+
+def test "everything that a program wrote" =
+    match command("sh", ["-c", "echo a; echo b >&2; printf '\\377'; exit 3"]).capture():
+    | Ok(ended) => assertEqual((ended.code, ended.output, ended.errors), (3, "a\n\u{fffd}", "b\n"))
     | Err(e) => panic(e.message)
 
 def test "codes" -> Result[(), CommandError | NotUtf8] =

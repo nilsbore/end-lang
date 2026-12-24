@@ -1,4 +1,5 @@
-from std.cli import Cli, parseArgs, BadArgs, Help
+from std.cli import Cli, parseArgs, BadArgs, Help, closest, suggestion
+from std.date import parseDate
 
 def type Options without copy = {verbose: bool, jobs: i32, format: String, include: Vec[String], out: Option[String], file: String, rest: Vec[String]}
 
@@ -75,7 +76,7 @@ def test "commands" =
     assertEqual((run(["add", "--force", "x"]), run(["list"])), ("add true x", "list"))
     assertEqual(run(["list", "x"]), "`x` is one argument too many")
     assertEqual(run([]), "expected a command: add, list\nNAME is missing, of the thing")
-    assert(run(["ad"]).startsWith("there is no command `ad`. There are add, list"))
+    assert(run(["lst"]).startsWith("there is no command `lst`. Did you mean `list`?"))
     assert(run(["add", "-h"]).contains("usage: PROGRAM COMMAND NAME"))
 
 def test "asking in the wrong order" =
@@ -87,3 +88,15 @@ def test "asking in the wrong order" =
 def test "an option without dashes" =
     shouldStop("an option is written as `--name`, or `--name -n` with a short form, not `late`")
     let _ = parseArgs([], "", fn(cli) => cli.mut.flag("late", ""))
+
+def test "values that a function reads" =
+    let run = fn(words: Vec[String]) => match parseArgs(words, "", fn(cli) => cli.mut.parsed("--since", "a day", parseDate)):
+        | Ok(day) => day.toString()
+        | Err(e) => e.message
+    assertEqual((run(["--since", "2024-05-01"]), run([])), ("Some(2024-05-01)", "None"))
+    assertEqual(run(["--since=now"]), "`--since`: `now` is not a date such as `2024-03-31`")
+
+def test "names that look alike" =
+    let names = ["build", "test", "lint", "-v"]
+    assertEqual(["biuld", "tset", "Build", "lnt", "deploy", "x", "-x"].map(fn(name) => closest(name, names)), [Some("build"), None, Some("build"), Some("lint"), None, None, None])
+    assertEqual((suggestion("buidl", names), suggestion("other", names)), (". Did you mean `build`?", ""))
