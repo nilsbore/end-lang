@@ -1,6 +1,7 @@
 //! Types and definitions after names have been resolved.
 
 use crate::ast::{Permission, Place};
+use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -464,7 +465,7 @@ pub struct ImplDef {
     pub claims: Claims,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Symbol {
     Type(TypeId),
     Trait(TraitId),
@@ -497,6 +498,8 @@ pub struct Interface {
     pub scope: BTreeMap<String, Symbol>,
     /// Enum variants that can be used without naming their type.
     pub variants: BTreeMap<String, Vec<(TypeId, usize)>>,
+    /// What the names in signatures refer to, if somebody wants to know.
+    pub index: Index,
 }
 
 /// The interfaces of all modules. Read-only while bodies are checked.

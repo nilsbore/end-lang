@@ -61,7 +61,14 @@ This is **end-lang**, an experimental programming language that combines structu
 
 8. **Tests** (`src/testing.rs`): Runs them and shows what went wrong
 
-9. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
+9. **Language server** (`src/lsp.rs`): `alg-lang lsp` for editors. It checks the whole program again after each change
+   - `src/checker/index.rs`: if `Names::is_indexing` is set, the checker notes what every name refers to, also in programs with
+     mistakes. New places where names are looked up in `body.rs` need a `refers`, or renaming misses them
+   - For completion, the program is checked with a marker at the cursor, and `suggest_members` or `suggest_names` sees it
+   - With a syntax error anywhere, only those are shown. `parse_partly` gives the definitions without one
+   - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
+
+10. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -466,6 +473,7 @@ cargo run -- build             # Compile the package here, to target/debug/NAME
 cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `run` and `test`
 cargo run -- test <path>       # Run the tests of a file, directory or package
 cargo run -- new NAME [--lib]  # Make a package
+cargo run -- lsp               # The language server. `editors/vscode/README.md` says how to use it
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to end.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
@@ -499,6 +507,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `memory_is_released` runs the same programs under valgrind, if it is installed
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
+- `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `cargo test --test programs -- --nocapture` lists the known failures
 

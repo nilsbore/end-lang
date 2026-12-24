@@ -20,6 +20,8 @@ pub struct Names<'a> {
     pub imports: Vec<Import<'a>>,
     pub defined: HashMap<&'a str, Definition>,
     pub errors: Vec<Diagnostic>,
+    /// Note what names refer to.
+    pub is_indexing: bool,
 }
 
 pub struct FuncAst<'a> {
@@ -32,6 +34,7 @@ pub struct Import<'a> {
     pub module: String,
     /// `Add^Number` is stored as `Number^Add`.
     pub items: Vec<&'a str>,
+    pub item_spans: Vec<Span>,
     pub span: Span,
     /// Others can import these names from here as well.
     pub exported: bool,
@@ -56,6 +59,7 @@ impl<'a> Names<'a> {
             imports: Vec::new(),
             defined: HashMap::new(),
             errors: Vec::new(),
+            is_indexing: false,
         };
         // The `open` blocks around the current definition. One that is never closed
         // lasts until the end of the file.
@@ -106,12 +110,14 @@ impl<'a> Names<'a> {
                 Def::Import(ImportStatement::From(import)) => names.imports.push(Import {
                     module: import.module_path.join("."),
                     items: import.items.iter().map(String::as_str).collect(),
+                    item_spans: import.item_spans.clone(),
                     span: import.span.clone(),
                     exported: import.exported,
                 }),
                 Def::Import(ImportStatement::Direct(import)) => names.imports.push(Import {
                     module: import.module_path.join("."),
                     items: vec![&import.item],
+                    item_spans: vec![import.item_span.clone()],
                     span: import.span.clone(),
                     exported: import.exported,
                 }),

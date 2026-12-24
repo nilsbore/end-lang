@@ -1,6 +1,7 @@
 //! Step 2: turn the definitions of a module into its interface, using only the names that
 //! other modules define. Step 3: merge the interfaces.
 
+use super::index::{Index, Kind, Suggestion, Target, Use, MARKER};
 use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, member_passing, Passing};
@@ -46,6 +47,7 @@ pub struct Resolver<'a> {
     private: Option<BTreeSet<String>>,
     pub claims: Claims,
     pub errors: Vec<Diagnostic>,
+    pub index: Index,
 }
 
 /// The parts of an intersection as it was written.
@@ -74,6 +76,7 @@ impl<'a> Resolver<'a> {
             private: None,
             claims: Claims::default(),
             errors: Vec::new(),
+            index: Index::default(),
         }
     }
 
@@ -392,7 +395,11 @@ impl<'a> Resolver<'a> {
             self.set_base(parts, Ty::Param(param), span);
             0
         } else {
-            match self.lookup(text) {
+            let found = self.lookup(text);
+            if self.prelude.is_indexing {
+                self.note(name, found);
+            }
+            match found {
                 Some(Symbol::Type(id)) => {
                     let expected = sizes.len();
                     if expected == args.len() {
@@ -454,6 +461,19 @@ impl<'a> Resolver<'a> {
             );
             self.error(message, span);
             parts.failed = true;
+        }
+    }
+
+    fn note(&mut self, name: &QualifiedType, found: Option<Symbol>) {
+        let (text, span) = &name.path[0];
+        if let Some(symbol) = found {
+            let used = Use { span: span.clone(), target: Target::Symbol(symbol), shown: String::new(), is_definition: false };
+            self.index.uses.push(used);
+        }
+        if text == MARKER {
+            // Everything that can be used is only known later.
+            let detail = String::new();
+            self.index.suggestions.push(Suggestion { name: text.clone(), kind: Kind::Type, detail });
         }
     }
 
@@ -927,12 +947,13 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         funcs.push(func);
     }
     errors.append(&mut resolver.errors);
+    let index = std::mem::take(&mut resolver.index);
 
     let exported = own.defined.iter().filter(|(_, definition)| definition.exported);
     let exported = exported.map(|(name, _)| name.to_string()).collect();
     let path = own.path.clone();
     let interface =
-        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path };
+        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, index };
     (interface, errors)
 }
 

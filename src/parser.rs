@@ -11,7 +11,18 @@ use crate::lexer::{lex, Token};
 const MAX_NESTING: usize = 100;
 
 pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
-    let tokens = lex(source)?;
+    match parse_partly(source) {
+        (program, errors) if errors.is_empty() => Ok(program),
+        (_, errors) => Err(errors),
+    }
+}
+
+/// Also gives the definitions without mistakes, which is of use in an editor.
+pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
+    let tokens = match lex(source) {
+        Ok(tokens) => tokens,
+        Err(errors) => return (Program { defs: Vec::new() }, errors),
+    };
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -28,11 +39,7 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
             }
         }
     }
-    if errors.is_empty() {
-        Ok(Program { defs })
-    } else {
-        Err(errors)
-    }
+    (Program { defs }, errors)
 }
 
 type Parse<T> = Result<T, Diagnostic>;
@@ -241,14 +248,15 @@ impl Parser {
                 self.advance();
                 let module_path = self.module_path()?;
                 self.expect(Token::Import)?;
-                let items = self.imported_items()?;
+                let (items, item_spans) = self.imported_items()?.into_iter().unzip();
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::From(FromImport { module_path, items, span, exported }))
+                Def::Import(ImportStatement::From(FromImport { module_path, items, item_spans, span, exported }))
             }
             Token::Import => {
                 self.advance();
                 let mut module_path = self.module_path()?;
                 let item = module_path.pop().expect("a path has at least one part");
+                let item_span = self.tokens[self.pos - 1].1.clone();
                 if module_path.is_empty() {
                     return Err(Diagnostic::new(
                         format!("import an item with `import {}.name`", item),
@@ -256,7 +264,7 @@ impl Parser {
                     ));
                 }
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, span, exported }))
+                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, item_span, span, exported }))
             }
             _ if exported => return self.unexpected("`def`, `open` or `from` after `export`"),
             Token::Indent => return self.error("unexpected indentation"),
@@ -282,16 +290,16 @@ impl Parser {
         Ok(path)
     }
 
-    fn imported_items(&mut self) -> Parse<Vec<String>> {
+    fn imported_items(&mut self) -> Parse<Vec<Spanned<String>>> {
         let mut items = Vec::new();
         loop {
-            let name = self.name("a name to import")?.0;
+            let (name, span) = self.name("a name to import")?;
             // `Add^Number` is stored with the type first.
-            items.push(if self.eat(&Token::Hat) {
-                format!("{}^{}", self.name("a type name")?.0, name)
-            } else {
-                name
-            });
+            let name = match self.eat(&Token::Hat) {
+                true => format!("{}^{}", self.name("a type name")?.0, name),
+                false => name,
+            };
+            items.push((name, span));
             if !self.eat(&Token::Comma) {
                 return Ok(items);
             }

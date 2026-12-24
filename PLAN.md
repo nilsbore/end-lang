@@ -555,6 +555,16 @@ A parser of 570 lines passes all official tests of TOML 1.1. What got in the way
 - [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
   next to its type. That is on purpose, since implementations apply everywhere
 
+#### Language server
+
+It has mistakes, types and comments of names, definitions, references, outlines, completion, renaming and the types of variables.
+It never guesses: all of that comes from the ordinary checker. A new name is only accepted if the changed program has no new
+mistakes, and all names in it still mean the same.
+
+- [ ] Everything is checked again after each change. That takes about 20 ms for a program of 1000 lines, most of it for the library
+- [ ] No suggestions for the fields in `{...}` and `T(...)`, and none for variants in patterns
+- [ ] No formatter
+
 #### Tests
 
 - `def test "..."` is a definition like `def type` and `def trait`, so it needs no attributes or naming rules.

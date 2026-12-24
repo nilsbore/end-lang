@@ -256,6 +256,7 @@ pub struct Close {
 pub struct FromImport {
     pub module_path: Vec<String>,
     pub items: Vec<String>,
+    pub item_spans: Vec<Span>,
     pub span: Span,
     /// Whether others can import the names from this module as well.
     pub exported: bool,
@@ -265,6 +266,7 @@ pub struct FromImport {
 pub struct DirectImport {
     pub module_path: Vec<String>,
     pub item: String,
+    pub item_span: Span,
     pub span: Span,
     pub exported: bool,
 }

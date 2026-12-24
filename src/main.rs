@@ -12,6 +12,7 @@ mod ir;
 mod lexer;
 mod link;
 mod lower;
+mod lsp;
 mod module_system;
 mod packages;
 mod parallel;
@@ -37,6 +38,7 @@ commands:
   run                     compile it and run it, with the arguments after `--`
   test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
   new DIRECTORY [--lib]   make a package, for a program or a library
+  lsp                     tell an editor about mistakes, types and definitions, with the language server protocol
   add FROM [NAME]         add a dependency to end.toml: the address of a git repository, or a directory.
                           If it is there already, use the newest version
 
@@ -377,6 +379,15 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments.first().map_or(false, |first| first == "add") {
         return add(&arguments[1..]);
+    }
+    if arguments.first().map_or(false, |first| first == "lsp") {
+        let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let server = thread::Builder::new().stack_size(parallel::STACK_SIZE).spawn(move || lsp::run(threads));
+        return match server.expect("a thread should start").join() {
+            Ok(Ok(())) => ExitCode::SUCCESS,
+            Ok(Err(message)) => failed(&message.into(), ErrorFormat::Pretty),
+            Err(_) => ExitCode::FAILURE,
+        };
     }
     if arguments.first().map_or(false, |first| first == "new") {
         return new(&arguments[1..]);

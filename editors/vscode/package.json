@@ -1,0 +1,33 @@
+{
+  "name": "end-lang",
+  "displayName": "End",
+  "description": "The End language: mistakes, types, definitions, completion and renaming",
+  "version": "0.1.0",
+  "publisher": "end-lang",
+  "license": "MIT",
+  "private": true,
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      { "id": "end", "aliases": ["End"], "extensions": [".end"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [{ "language": "end", "scopeName": "source.end", "path": "./syntaxes/end.tmLanguage.json" }],
+    "configuration": {
+      "title": "End",
+      "properties": {
+        "end.compiler": {
+          "type": "string",
+          "default": "alg-lang",
+          "description": "The compiler, which is also the language server. A full path, if it is not in PATH."
+        }
+      }
+    },
+    "commands": [
+      { "command": "end.restart", "title": "End: Restart the language server" },
+      { "command": "end.test", "title": "End: Run the tests of this package" }
+    ]
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}

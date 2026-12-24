@@ -1,6 +1,7 @@
 //! The result of type checking: every name, method, conversion and type argument is resolved.
 
 
+use super::index::Index;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::Span;
@@ -24,11 +25,15 @@ pub struct Body {
     /// The parameters, then the variables in the order they appear.
     pub locals: Vec<Local>,
     pub value: Expr,
+    /// What names in it refer to, if somebody wants to know.
+    pub index: Option<Box<Index>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Local {
     pub name: String,
+    /// Where its name was written first.
+    pub origin: Option<Span>,
     pub ty: Ty,
     /// As written in a `let`, as in `let x: shared T = ...`.
     pub permission: Option<Permission>,

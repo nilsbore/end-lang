@@ -12,6 +12,7 @@ pub mod borrows;
 mod captures;
 mod declarations;
 pub mod infer;
+pub mod index;
 mod interface;
 mod names;
 mod patterns;
@@ -28,6 +29,7 @@ use crate::ast::Program;
 use crate::diagnostics::Diagnostic;
 use crate::packages::Imports;
 use crate::parallel;
+use index::Analysis;
 use names::Names;
 use std::sync::Arc;
 use typed::{Checked, CheckedModule};
@@ -60,6 +62,23 @@ enum Done {
 }
 
 pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
+    let (checked, errors, _) = check_all(sources, threads, false);
+    if errors.is_empty() {
+        if cfg!(debug_assertions) {
+            verify::verify(&checked);
+        }
+        return Ok(checked);
+    }
+    Err(errors)
+}
+
+/// For editors, which also want to know something about programs with mistakes.
+pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
+    let (_, errors, analysis) = check_all(sources, threads, true);
+    Analysis { errors, ..analysis }
+}
+
+fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked, Vec<ModuleError>, Analysis) {
     let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");
     let mut programs: Vec<(usize, String, Arc<Imports>, &Program)> =
@@ -68,7 +87,9 @@ pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleEr
         programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.program));
     }
     let names = parallel::map(threads, &programs, |(module, path, imports, program)| {
-        Names::collect(*module, path.clone(), imports.clone(), program)
+        let mut names = Names::collect(*module, path.clone(), imports.clone(), program);
+        names.is_indexing = is_indexing;
+        names
     });
     let modules: Vec<usize> = (0..names.len()).collect();
 
@@ -114,15 +135,31 @@ pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleEr
             Done::Const(id, body) => checked[id.module].consts.push(body),
         }
     }
-    if errors.is_empty() {
-        let checked = Checked { env, modules: checked };
-        if cfg!(debug_assertions) {
-            verify::verify(&checked);
-        }
-        return Ok(checked);
-    }
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.span.end));
     errors.dedup();
-    assert!(errors[0].0 != PRELUDE, "error in the prelude: {:?}", errors[0]);
-    Err(errors.into_iter().map(|(module, error)| (module - 1, error)).collect())
+    assert!(errors.is_empty() || errors[0].0 != PRELUDE, "error in the prelude: {:?}", errors[0]);
+    let errors = errors.into_iter().map(|(module, error)| (module - 1, error)).collect();
+    let analysis = if is_indexing { analysis(&names, &env, &mut checked) } else { Analysis::default() };
+    (Checked { env, modules: checked }, errors, analysis)
+}
+
+/// Put together what was found in all modules.
+fn analysis(names: &[Names], env: &Env, checked: &mut [CheckedModule]) -> Analysis {
+    let mut analysis = Analysis::default();
+    for (module, checked) in checked.iter_mut().enumerate() {
+        let mut found = env.modules[module].index.clone();
+        for body in checked.funcs.iter_mut().chain(&mut checked.consts) {
+            if let Some(index) = body.index.take() {
+                found.add(*index);
+            }
+        }
+        // A marker where a type should be.
+        if found.suggestions.iter().any(|found| found.name == index::MARKER) {
+            found.suggestions = index::in_scope(env, module, true);
+        }
+        analysis.uses.push(found.uses);
+        analysis.suggestions.append(&mut found.suggestions);
+    }
+    index::collect(names, env, &mut analysis);
+    analysis
 }

@@ -1,0 +1,66 @@
+{
+  "name": "End",
+  "scopeName": "source.end",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#text" },
+    { "include": "#character" },
+    { "include": "#definition" },
+    { "include": "#words" },
+    { "include": "#number" },
+    { "include": "#type" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": { "name": "comment.line.number-sign.end", "match": "#.*$" },
+    "text": {
+      "name": "string.quoted.double.end",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [{ "include": "#escape" }]
+    },
+    "character": {
+      "name": "constant.character.end",
+      "match": "'(?:\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|.)|[^'\\\\])'"
+    },
+    "escape": { "name": "constant.character.escape.end", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|.)" },
+    "definition": {
+      "patterns": [
+        {
+          "match": "\\b(def)\\s+(type|trait)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.end" },
+            "2": { "name": "keyword.other.end" },
+            "3": { "name": "entity.name.type.end" }
+          }
+        },
+        {
+          "match": "\\b(def)\\s+(test)(?=\\s+\")",
+          "captures": { "1": { "name": "keyword.other.end" }, "2": { "name": "keyword.other.end" } }
+        },
+        {
+          "match": "\\b(def)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*[(:])",
+          "captures": { "1": { "name": "keyword.other.end" }, "2": { "name": "entity.name.function.end" } }
+        }
+      ]
+    },
+    "words": {
+      "patterns": [
+        { "name": "keyword.control.end", "match": "(?<!\\.)\\b(?:if|elif|else|match|for|while|in|return|from|import)\\b" },
+        { "name": "storage.modifier.end", "match": "\\b(?:mut|give|given|share|shared|ref|private|export)\\b" },
+        { "name": "keyword.other.end", "match": "(?<!\\.)\\b(?:def|let|fn|open|close|builtin)\\b" },
+        { "name": "constant.language.end", "match": "\\b(?:true|false)\\b" }
+      ]
+    },
+    "number": { "name": "constant.numeric.end", "match": "\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b" },
+    "type": {
+      "patterns": [
+        { "name": "support.type.end", "match": "\\b(?:bool|char|String|[iu](?:8|16|32|64)|f(?:32|64)|type|size)\\b" },
+        { "name": "entity.name.type.end", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*\\b" }
+      ]
+    },
+    "call": { "name": "entity.name.function.end", "match": "\\b[\\p{Ll}_][\\p{L}\\p{N}_]*(?=\\()" },
+    "operator": { "name": "keyword.operator.end", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||[-+*/%<>=!|^?]" }
+  }
+}

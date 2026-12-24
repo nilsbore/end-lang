@@ -5,6 +5,7 @@
 
 use super::borrows;
 use super::captures;
+use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
 use super::interface::{count, was, Resolver, TypeParam};
 use super::names::Names;
@@ -81,6 +82,9 @@ pub struct BodyChecker<'a> {
     /// Unknowns that an annotation would settle, with what to say if nothing does.
     unknowns: Vec<(Ty, String, Span)>,
     errors: Vec<Diagnostic>,
+    /// What names refer to, if somebody wants to know, and the types that they have.
+    index: Option<Box<Index>>,
+    shown: Vec<(usize, Ty)>,
 }
 
 type Args = [(Option<Spanned<String>>, Spanned<ast::Expr>)];
@@ -95,6 +99,7 @@ pub fn check_func(
     if id.module == PRELUDE && is_builtin(&func.body) {
         let locals = def.params.iter().map(|param| Local {
             name: param.name.clone().unwrap_or_default(),
+            origin: None,
             ty: param.ty.clone(),
             permission: None,
             is_param: true,
@@ -104,12 +109,15 @@ pub fn check_func(
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value }, Vec::new());
+        return (typed::Body { locals: locals.collect(), value, index: None }, Vec::new());
     }
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
         checker.frame.locals[id].is_param = true;
+    }
+    for (id, item) in func.args.iter().enumerate() {
+        checker.declared(id, &item.name_span);
     }
     let want = Want::Type(def.result.clone());
     let value = checker.assigned(&func.body, want);
@@ -216,6 +224,8 @@ impl<'a> BodyChecker<'a> {
             integers: Vec::new(),
             unknowns: Vec::new(),
             errors: Vec::new(),
+            index: names[PRELUDE].is_indexing.then(Default::default),
+            shown: Vec::new(),
         }
     }
 
@@ -281,6 +291,11 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        if let Some(index) = &mut self.index {
+            for (used, ty) in std::mem::take(&mut self.shown) {
+                index.uses[used].shown = self.env.show(&self.infer.resolve(&ty));
+            }
+        }
         let infer = &self.infer;
         let mut on_type = |ty: &mut Ty| *ty = infer.resolve(ty);
         let mut on_expr = |expr: &mut Expr| {
@@ -297,7 +312,7 @@ impl<'a> BodyChecker<'a> {
         for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
-        (typed::Body { locals: self.frame.locals, value }, self.errors)
+        (typed::Body { locals: self.frame.locals, value, index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -323,6 +338,7 @@ impl<'a> BodyChecker<'a> {
         let id = self.frame.locals.len();
         self.frame.locals.push(Local {
             name: name.clone(),
+            origin: None,
             ty,
             permission: None,
             is_param: false,
@@ -334,8 +350,128 @@ impl<'a> BodyChecker<'a> {
         id
     }
 
+    /// Remember where a variable is written for the first time.
+    fn declared(&mut self, id: LocalId, span: &Span) {
+        self.frame.locals[id].origin = Some(span.clone());
+        let ty = self.frame.locals[id].ty.clone();
+        self.refers(span, Target::Local(self.module, span.start), Some(ty), true);
+    }
+
+    /// Note what a name refers to.
+    fn refers(&mut self, span: &Span, target: Target, ty: Option<Ty>, is_definition: bool) {
+        let Some(index) = &mut self.index else { return };
+        if let Some(ty) = ty {
+            self.shown.push((index.uses.len(), ty));
+        }
+        index.uses.push(Use { span: span.clone(), target, shown: String::new(), is_definition });
+    }
+
+    /// The same for a name at the start of something.
+    fn refers_at(&mut self, name: &str, span: &Span, symbol: Symbol) {
+        let span = span.start..span.start + name.chars().count();
+        self.refers(&span, Target::Symbol(symbol), None, false);
+    }
+
+    fn refers_to_field(&mut self, object: &Ty, name: &Spanned<String>, ty: &Ty) {
+        if self.index.is_none() {
+            return;
+        }
+        let types = match self.infer.shallow(object).unheld() {
+            Ty::Union(types) => types.clone(),
+            ty => vec![ty.clone()],
+        };
+        for of in types {
+            let named = self.infer.facts(&of).named;
+            if let Some(id) = index::owner_of_field(self.names, named.iter().map(|(id, ..)| *id), &name.0) {
+                self.refers(&name.1, Target::Field(id, name.0.clone()), Some(ty.clone()), false);
+            }
+        }
+    }
+
+    /// What could be written where the marker is, after a dot. A type itself has functions without `self`.
+    fn suggest_members(&mut self, ty: &Ty, is_type: bool) {
+        if self.index.is_none() {
+            return;
+        }
+        self.infer.default_literals(ty);
+        let ty = self.infer.resolve(ty);
+        let mut found = Vec::new();
+        let facts = self.infer.facts(&ty);
+        let own = |module: usize, exported: bool| exported || module == self.module;
+        let heads: Vec<Head> = facts.named.iter().map(|(id, ..)| Head::Named(*id)).chain(match &facts.base {
+            Some(Ty::Prim(prim)) => Some(Head::Prim(*prim)),
+            _ => None,
+        }).collect();
+        let is_method = |func: &FuncDef| func.params.first().map_or(false, |param| param.name.as_deref() == Some("self"));
+        for ((head, name), id) in &self.env.methods {
+            let func = self.env.func(*id);
+            if heads.contains(head) && own(id.module, func.exported) && is_method(func) != is_type {
+                found.push(Suggestion { name: name.clone(), kind: Suggested::Method, detail: index::signature(self.env, func, !is_type) });
+            }
+        }
+        if !is_type {
+            let mut fields = facts.fields;
+            if let Ty::Union(types) = ty.unheld() {
+                fields = self.infer.facts(&types[0]).fields;
+                fields.retain(|name, _| types.iter().all(|ty| self.infer.facts(ty).fields.contains_key(name)));
+            }
+            for (name, ty) in fields {
+                found.push(Suggestion { name, kind: Suggested::Field, detail: self.show(&ty) });
+            }
+            for (module, interface) in self.env.modules.iter().enumerate() {
+                for (index, def) in interface.traits.iter().enumerate() {
+                    let id = TraitId { module, index };
+                    let args = (1..def.generics.len()).map(|_| self.infer.fresh_any()).collect();
+                    if module == PRELUDE && !interface.exported.contains(&def.name) || ty.has_error() {
+                        continue;
+                    }
+                    if !self.infer.implementations(&ty, &TraitRef { id, args }, 0).is_empty() {
+                        let names = def.members.iter().map(|member| member.name.clone());
+                        found.extend(names.map(|name| Suggestion { name, kind: Suggested::Method, detail: def.name.clone() }));
+                    }
+                }
+            }
+            for name in ["mut", "share", "give", "ref"] {
+                found.push(Suggestion { name: name.to_string(), kind: Suggested::Keyword, detail: String::new() });
+            }
+        }
+        if let Some(index) = &mut self.index {
+            index.suggestions = found;
+        }
+    }
+
+    /// The same where a value could start.
+    fn suggest_names(&mut self) {
+        if self.index.is_none() {
+            return;
+        }
+        let mut found: Vec<Suggestion> = Vec::new();
+        for frame in self.outer.iter().chain([&self.frame]).rev() {
+            for (name, id) in frame.scopes.iter().rev().flatten() {
+                if !name.is_empty() && !found.iter().any(|other| other.name == *name) {
+                    let detail = self.show(&frame.locals[*id].ty);
+                    found.push(Suggestion { name: name.clone(), kind: Suggested::Variable, detail });
+                }
+            }
+        }
+        for param in self.infer.generics.iter().filter(|param| param.is_size) {
+            found.push(Suggestion { name: param.name.to_string(), kind: Suggested::Constant, detail: "size".to_string() });
+        }
+        let others = index::in_scope(self.env, self.module, false);
+        found.extend(others.into_iter().filter(|other| other.name != MARKER));
+        if let Some(index) = &mut self.index {
+            index.suggestions = found;
+        }
+    }
+
     fn local(&mut self, name: &str, span: &Span) -> Option<LocalId> {
-        self.local_at(self.outer.len(), name, span)
+        let id = self.local_at(self.outer.len(), name, span)?;
+        if let (true, Some(origin)) = (self.index.is_some(), self.frame.locals[id].origin.clone()) {
+            let ty = self.frame.locals[id].ty.clone();
+            let span = span.start..span.start + name.chars().count();
+            self.refers(&span, Target::Local(self.module, origin.start), Some(ty), false);
+        }
+        Some(id)
     }
 
     /// Find a variable in a function or, by capturing it, in the ones around that.
@@ -389,6 +525,9 @@ impl<'a> BodyChecker<'a> {
         };
         let claims = std::mem::take(&mut resolver.claims);
         self.errors.append(&mut resolver.errors);
+        if let Some(index) = &mut self.index {
+            index.add(std::mem::take(&mut resolver.index));
+        }
         for (problem, span) in self.infer.check_claims(&claims) {
             self.error(problem, &span);
         }
@@ -922,6 +1061,7 @@ impl<'a> BodyChecker<'a> {
                 items.push(match pattern {
                     ast::Pattern::Name((name, _), None) => {
                         let id = checker.declare(name.clone(), ty.clone());
+                        checker.declared(id, &span);
                         unit_expr(ExprKind::Let(id, Box::new(value)), &span)
                     }
                     pattern => checker.destructure(pattern, value, &span),
@@ -1046,6 +1186,9 @@ impl<'a> BodyChecker<'a> {
             }
             let (ty, is_mut) = ty.as_param();
             let id = self.declare(name.clone(), ty.clone());
+            if !name.is_empty() {
+                self.declared(id, pattern.span());
+            }
             self.frame.locals[id].is_param = true;
             if is_mut {
                 let kind = ast::PermissionKind::Mut;
@@ -1087,7 +1230,7 @@ impl<'a> BodyChecker<'a> {
             captures: frame.captures.into_iter().map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value },
+            body: typed::Body { locals: frame.locals, value, index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -1148,7 +1291,10 @@ impl<'a> BodyChecker<'a> {
         let mut values = Vec::new();
         for ((name, name_span), value) in fields {
             match missing.remove(name) {
-                Some(ty) => values.push((name.clone(), self.check(value, &ty))),
+                Some(field) => {
+                    self.refers_to_field(ty, &(name.clone(), name_span.clone()), &field);
+                    values.push((name.clone(), self.check(value, &field)))
+                }
                 None => {
                     let message = match expected.contains_key(name) {
                         true => format!("field `{}` is repeated", name),
@@ -1323,6 +1469,9 @@ impl<'a> BodyChecker<'a> {
 
     fn field(&mut self, object: &Spanned<ast::Expr>, name: &Spanned<String>, span: &Span) -> Expr {
         if let Some((ty, shown)) = self.type_receiver(object) {
+            if name.0 == MARKER {
+                self.suggest_members(&ty, true);
+            }
             if ty != Ty::Error {
                 let message = format!("`{}` is a type. Call its functions like `{0}.{1}()`", shown, name.0);
                 self.error(message, span);
@@ -1330,6 +1479,9 @@ impl<'a> BodyChecker<'a> {
             return error_expr(span);
         }
         let object = self.expr(object, None);
+        if name.0 == MARKER {
+            self.suggest_members(&object.ty, false);
+        }
         if object.ty.has_error() {
             return error_expr(span);
         }
@@ -1338,6 +1490,7 @@ impl<'a> BodyChecker<'a> {
         }
         match self.infer.facts(&object.ty).fields.remove(&name.0) {
             Some(ty) => {
+                self.refers_to_field(&object.ty, name, &ty);
                 let kind = ExprKind::Field(Box::new(object), name.0.clone());
                 Expr { kind, ty, span: span.clone() }
             }
@@ -1383,6 +1536,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let (ty, _) = common.expect("an `A | B` has at least two types");
+        self.refers_to_field(&object.ty, name, &ty);
         let fields = [(name.0.clone(), ty.clone())].into();
         let object = self.fit(object, &Ty::Meet(Meet { named: Default::default(), fields }));
         Expr { kind: ExprKind::Field(Box::new(object), name.0.clone()), ty, span: span.clone() }
@@ -1513,10 +1667,12 @@ impl<'a> BodyChecker<'a> {
             }
             match self.env.lookup(self.module, text) {
                 Some(Symbol::Const(id)) => {
+                    self.refers_at(text, span, Symbol::Const(id));
                     let ty = self.env.const_(id).ty.clone();
                     return self.indexed(Expr { kind: ExprKind::Const(id), ty, span: span.clone() }, name);
                 }
                 Some(Symbol::Func(id)) => {
+                    self.refers_at(text, span, Symbol::Func(id));
                     let def = self.env.func(id);
                     if def.params.iter().any(|param| param.ty.is_changing()) {
                         let message = format!(
@@ -1542,6 +1698,9 @@ impl<'a> BodyChecker<'a> {
             [Constructor::Variant(..)] => self.construct(name, found[0], &[], span, hint),
             [_] => self.failed(format!("`{}` is a type, not a value", name), span),
             [] => {
+                if text == MARKER {
+                    self.suggest_names();
+                }
                 let message = self.undefined(name);
                 self.failed(message, span)
             }
@@ -1606,6 +1765,7 @@ impl<'a> BodyChecker<'a> {
         let ty = match self.env.lookup(self.module, text) {
             _ if is_param => self.annotation(&(ast::Type::Ident(name.clone()), span.clone())),
             Some(Symbol::Type(id)) => {
+                self.refers_at(text, span, Symbol::Type(id));
                 let def = self.env.type_(id);
                 let args = self.type_args(text, &def.generics, &name.type_args, span);
                 Ty::Named(id, args)
@@ -1639,6 +1799,7 @@ impl<'a> BodyChecker<'a> {
                 let symbol = self.env.lookup(self.module, text);
                 match symbol {
                     Some(Symbol::Func(id)) if !is_local && name.path.len() == 1 => {
+                        self.refers_at(text, &callee.1, Symbol::Func(id));
                         let def = self.env.func(id);
                         let type_args = self.type_args(text, &def.generics, &name.type_args, &callee.1);
                         return self.call_func(id, type_args, None, args, span, hint);
@@ -1654,6 +1815,9 @@ impl<'a> BodyChecker<'a> {
                         return match found[..] {
                             [one] => self.construct(name, one, args, span, hint),
                             [] => {
+                                if text == MARKER {
+                                    self.suggest_names();
+                                }
                                 let message = self.undefined(name);
                                 self.infer_args(args);
                                 self.failed(message, &callee.1)
@@ -1832,6 +1996,14 @@ impl<'a> BodyChecker<'a> {
             Constructor::Type(id) | Constructor::Variant(id, _) => id,
         };
         let def = env.type_(id);
+        let written = name.path.last().map(|(_, span)| span.clone()).unwrap_or_default();
+        self.refers(&written, match constructor {
+            Constructor::Type(id) => Target::Symbol(Symbol::Type(id)),
+            Constructor::Variant(id, index) => Target::Variant(id, index),
+        }, None, false);
+        if let [(_, span), _] = &name.path[..] {
+            self.refers(span, Target::Symbol(Symbol::Type(id)), None, false);
+        }
         let type_args = self.type_args(&def.name, &def.generics, &name.type_args, span);
         let ty = Ty::Named(id, type_args.clone());
         self.use_hint(&ty, hint);
@@ -2014,11 +2186,15 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
+        if name.0 == MARKER {
+            self.suggest_members(&object.ty, false);
+        }
         if object.ty.has_error() {
             self.infer_args(args);
             return error_expr(span);
         }
         if let Some(ty) = self.infer.facts(&object.ty).fields.remove(&name.0) {
+            self.refers_to_field(&object.ty, name, &ty);
             let field_span = object.span.start..name.1.end.max(object.span.start);
             let kind = ExprKind::Field(Box::new(object), name.0.clone());
             return self.call_value(Expr { kind, ty, span: field_span }, args, span);
@@ -2050,6 +2226,9 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
+        if name.0 == MARKER {
+            self.suggest_members(ty, true);
+        }
         if *ty == Ty::Error {
             self.infer_args(args);
             return error_expr(span);
@@ -2079,6 +2258,19 @@ impl<'a> BodyChecker<'a> {
         hint: Option<&Ty>,
     ) -> Expr {
         let env = self.env;
+        let target = match &method {
+            Method::Own(id, _) => Some(Target::Symbol(Symbol::Func(*id))),
+            Method::Trait(_, Implementation::Impl { id, .. }) if env.impl_(*id).methods.contains_key(&name.0) => {
+                Some(Target::Symbol(Symbol::Func(env.impl_(*id).methods[&name.0])))
+            }
+            Method::Trait(trait_, _) => {
+                let members = &env.trait_(trait_.id).members;
+                members.iter().position(|member| member.name == name.0).map(|index| Target::Member(trait_.id, index))
+            }
+        };
+        if let Some(target) = target {
+            self.refers(&name.1, target, None, false);
+        }
         match method {
             Method::Own(id, target) => {
                 let def = env.func(id);
@@ -2247,10 +2439,11 @@ impl<'a> BodyChecker<'a> {
                         (value.ty.clone(), None, value)
                     }
                 };
-                let ast::Pattern::Name((name, _), None) = &let_.pattern else {
+                let ast::Pattern::Name((name, name_span), None) = &let_.pattern else {
                     return self.destructure(&let_.pattern, value, span);
                 };
                 let id = self.declare(name.clone(), ty);
+                self.declared(id, name_span);
                 self.frame.locals[id].permission = permission;
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
@@ -2578,8 +2771,9 @@ impl<'a> BodyChecker<'a> {
         op: Option<ast::AccessOp>,
         span: &Span,
     ) -> (LocalId, Expr) {
-        if let ast::Pattern::Name((name, _), None) = &for_.pattern {
+        if let ast::Pattern::Name((name, name_span), None) = &for_.pattern {
             let id = self.declare(name.clone(), ty);
+            self.declared(id, name_span);
             return (id, self.control(&for_.body, span, Want::Nothing));
         }
         let id = self.declare(String::new(), ty.clone());
@@ -2744,7 +2938,10 @@ impl<'a> BodyChecker<'a> {
         let param = self.infer.generics.iter().position(|param| *param.name == *name);
         let head = match self.env.lookup(self.module, name) {
             _ if param.is_some() => param.map(Head::Param),
-            Some(Symbol::Type(id)) => Some(Head::Named(id)),
+            Some(Symbol::Type(id)) => {
+                self.refers(span, Target::Symbol(Symbol::Type(id)), None, false);
+                Some(Head::Named(id))
+            }
             Some(_) => None,
             None => Prim::from_name(name).map(Head::Prim),
         };
@@ -2884,7 +3081,9 @@ impl<'a> BodyChecker<'a> {
                 if self.frame.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
                     self.error(format!("`{}` is already used in this pattern", name), span);
                 }
-                return Pattern::Bind(self.declare(name.clone(), ty.clone()));
+                let id = self.declare(name.clone(), ty.clone());
+                self.declared(id, span);
+                return Pattern::Bind(id);
             }
             if !ty.has_error() {
                 let message = match self.infer.open_kind(ty) {
@@ -2899,6 +3098,7 @@ impl<'a> BodyChecker<'a> {
             return Pattern::Any;
         };
         let (enum_, args) = enum_.expect("there is a variant, so there is an enum");
+        self.refers(span, Target::Variant(enum_, index), None, false);
         let values = &variants[index].values;
         let members = members.unwrap_or_default();
         if members.len() != values.len() {
