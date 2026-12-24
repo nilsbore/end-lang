@@ -298,6 +298,8 @@ def main() -> () =
 
 - Only functions that change nothing outside can run on other threads, which their type `(A) -> B` says. So there are no
   data races, and every type can be sent
+- `spawnWith(data.give, fn(own) => ...)` gives a value to the task, which can change it as `own` without copying it, and releases it.
+  To give it away again in there, such as to close a file, pass it as an `Option` and take it out with `replace(own.mut, None)`
 - `v.mut.parallelEach(fn(x) => x = x * 2)` changes the elements in place, on several threads
 - `Mutex.new(value)` is for something that several tasks change. `m.change(fn(value) => ...)` is the only way to it, so
   it is always unlocked again, and nothing can keep a reference to it. `m.get()` is a copy. Only one task can use it at

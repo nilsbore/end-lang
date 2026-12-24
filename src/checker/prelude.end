@@ -792,6 +792,16 @@ export def type Task for T: type = pass
 
 def startTask(work: given () -> Vec[T]) -> Task[T] for T: type = builtin
 
+# Like `spawn`, with a value that belongs to the task from then on. So it can change it without copying it first, and it is
+# released when the task is done. A `Vec` that the function around it still has would be copied.
+export def spawnWith(value: T, work: given (mut T) -> U) -> Task[U] for T: type, U: type =
+    # A function without a name cannot move what it uses, but what comes out of a channel is its own.
+    let (put, get) = channel()
+    put.put(value.give)
+    spawn(fn() => match get.get():
+        | Some(value) => work(value.mut)
+        | None => panic("the value was put there before"))
+
 # What the task gives, once it is done. This can be asked for several times.
 export def Task[T].wait(self: Task[T]) -> T for T: type =
     let result: given Vec[T] = taskResult(self)

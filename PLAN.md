@@ -496,7 +496,9 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
   types of all fields. A quarter of the types in this repository do
 - [ ] `without share`, for values that can never have two owners. Generic code that uses `.share` would need `for T: Share`, which
   are a dozen places in the library
-- [ ] Functions that are called once at most, so that they can move what they captured
+- Considered (2026-12-24), and not worth it: functions that are called once at most, so that they can move what they captured. It
+  would be a third kind of function, and none of the examples needs it. `spawnWith` gives a value to a task with a channel. To
+  think about again if real programs keep missing it
 - Not planned: values that cannot be dropped. Nearly all generic code drops something, and every `?` is a way out
 
 #### Destructors

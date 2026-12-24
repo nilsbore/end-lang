@@ -1,0 +1,54 @@
+def type Log without copy = {name: String, put: Sender[String], cleanup: Cleanup}
+def Log.new(name: String, put: Sender[String]) -> Log =
+    {name = name, put = put, cleanup = onRelease(fn() => put.put("released " + name))}
+def Log.close(self: given Log) -> () = self.put.put("closed " + self.name)
+
+def test "a task can change a value that was given to it" =
+    let words = ["b", "c", "a"]
+    let task = spawnWith(words.give, fn(own) =>
+        own.mut.sort()
+        own.mut.push("d")
+        own.share)
+    assertEqual(task.wait(), ["a", "b", "c", "d"])
+
+def test "others keep what they have" =
+    let numbers = [3, 1, 2]
+    let task = spawnWith(numbers.share, fn(own) =>
+        own[0] = 10
+        own.fold(0, fn(a, b) => a + b))
+    assertEqual((task.wait(), numbers.toString()), (13, "[3, 1, 2]"))
+
+def test "a value that was given to a task is released with it" =
+    let (put, get) = channel()
+    let log = Log.new("log", put)
+    spawnWith(log.give, fn(log) => log.put.put("used " + log.name)).wait()
+    # Nobody else has it, so this is not only at the end of this function
+    put.put("waited")
+    assertEqual([get.get(), get.get(), get.get()], [Some("used log"), Some("released log"), Some("waited")])
+
+def test "a task can give the value away again" =
+    let (put, get) = channel()
+    let task = spawnWith(Some(Log.new("log", put)), fn(own) => match replace(own.mut, None):
+        | Some(log) => log.give.close()
+        | None => ())
+    task.wait()
+    assertEqual((get.get(), get.get()), (Some("closed log"), Some("released log")))
+
+def test "files can be handed over" -> Result[(), FileError] =
+    let path = "/tmp/end-tasks-" + i64(seconds() * 1000000.0).toString()
+    let file = File.create(path)?
+    file.write("a")
+    spawnWith(file.give, fn(file) => file.write("b")).wait()
+    let text = readFile(path)?
+    removeFile(path)?
+    assertEqual(text, "ab")
+    Ok(())
+
+def test "many tasks with values of their own" =
+    let tasks = collect(range(0, 200)).map(fn(i) => spawnWith(collect(range(0, i)), fn(own) =>
+        own.mut.reverse()
+        own.first().or(-1) + own.len()))
+    let sum = 0
+    for task in tasks: sum = sum + task.wait()
+    # i - 1 + i for each, where the first list is empty
+    assertEqual(sum, 199 * 200 - 199 - 1)
