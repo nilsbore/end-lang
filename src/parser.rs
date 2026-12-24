@@ -4,6 +4,7 @@
 //! definition, so one run can report several errors.
 
 use crate::ast::*;
+use crate::hints;
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use crate::lexer::{lex, Token};
 
@@ -110,7 +111,70 @@ impl Parser {
     }
 
     fn unexpected<T>(&self, expected: &str) -> Parse<T> {
-        self.error(format!("expected {}, found {}", expected, self.peek()))
+        let advice = self.advice(expected).map_or(String::new(), |advice| format!(". {}", advice));
+        let span = match self.previous() {
+            // The end of a line has no text. What is missing belongs behind the last word.
+            Some((_, last)) if matches!(self.peek(), Token::Newline | Token::Eof) => last.end..last.end,
+            _ => self.span(),
+        };
+        Err(Diagnostic::new(format!("expected {}, found {}{}", expected, self.peek(), advice), span))
+    }
+
+    /// What was probably meant, if it is something from other languages.
+    fn advice(&self, expected: &str) -> Option<String> {
+        let before = |offset: usize| self.pos.checked_sub(offset).map(|index| &self.tokens[index].0);
+        let text = |token: &Token| token.to_string().trim_matches('`').to_string();
+        let found = self.peek();
+        let is_after_value = matches!(expected, "end of line" | "`:`");
+        Some(match (expected, before(1), found) {
+            ("a definition", _, Token::Slash) => "A comment starts with `#`".to_string(),
+            ("a definition", _, Token::Ident(word)) => match hints::definition(word) {
+                Some(advice) => advice.to_string(),
+                None if *self.peek_at(1) == Token::LParen => {
+                    "Definitions start with `def`. A call belongs into a function, such as `def main() -> () = ...`".to_string()
+                }
+                None => match hints::closest(word, ["def", "export", "from", "import", "open", "close"]) {
+                    Some(meant) => format!("Did you mean `{}`?", meant),
+                    None => "Definitions start with `def`".to_string(),
+                },
+            },
+            ("a definition", _, found) => hints::definition(&text(found))?.to_string(),
+            // Signatures
+            ("`(` or `:` after the name", _, Token::Less) => {
+                "Type parameters come last, as in `def name(x: T) -> T for T: type = ...`".to_string()
+            }
+            ("`->`", _, _) => "Every function says what it gives, as in `-> i32`, or `-> ()` for nothing".to_string(),
+            ("`:`", Some(Token::Ident(name)), Token::Comma | Token::RParen) => {
+                format!("Every parameter has a type, as in `{}: i32`", name)
+            }
+            ("`=`", Some(Token::Ident(name)), Token::Colon) if matches!(before(2), Some(Token::LBrace | Token::Comma)) => {
+                format!("Write `{} = ...` for the field of a value. A `:` is for types", name)
+            }
+            ("`=`", _, Token::Colon | Token::Newline | Token::LBrace) => "What a function does comes after a `=`".to_string(),
+            // `a += 1` and `a++`
+            ("an expression", Some(operator @ (Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent)), Token::Assign) => {
+                format!("There is no `{0}=`. Write `a = a {0} b`", text(operator))
+            }
+            ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a = a + 1`".to_string(),
+            ("an expression", Some(Token::Slash), Token::Slash) => "A comment starts with `#`".to_string(),
+            ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if`, in the same column".to_string(),
+            ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
+            // Conditions
+            ("`:`", _, Token::Assign) => "Write `==` to compare".to_string(),
+            ("`:`", Some(Token::Else), Token::If) => "Write `elif`".to_string(),
+            (_, _, Token::Ident(word)) if is_after_value && matches!(&word[..], "and" | "or") => hints::value(word)?.to_string(),
+            (_, Some(Token::Ident(word)), _) if is_after_value && word == "not" => "Write `!`".to_string(),
+            ("end of line", Some(Token::Question), _) => "Write `if a: b else: c` to choose a value".to_string(),
+            ("end of line", _, Token::Assign) => {
+                "A variable is changed on a line of its own. To compare, write `==`".to_string()
+            }
+            ("end of line", _, Token::FatArrow) => "A function without a name starts with `fn`, as in `fn x => x + 1`".to_string(),
+            ("end of line", Some(Token::Ident(word)), Token::Ident(_)) if matches!(&word[..], "var" | "val" | "const") => {
+                "Write `let name = ...`".to_string()
+            }
+            ("`,` or `)`", Some(Token::Ident(name)), Token::Colon) => format!("Write `{} = ...` to name an argument", name),
+            _ => return None,
+        })
     }
 
     fn error<T>(&self, message: impl Into<String>) -> Parse<T> {
@@ -126,7 +190,11 @@ impl Parser {
         }
         let is_word = self.peek().to_string().trim_matches('`').starts_with(char::is_alphabetic);
         if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::Char(_)) {
-            return self.error(format!("expected {}, but {} is a reserved word", what, self.peek()));
+            let advice = match (what, self.peek()) {
+                ("a variable name", Token::Mut) => ". Every variable can get another value, so leave it out",
+                _ => ". Choose another name",
+            };
+            return self.error(format!("expected {}, but {} is a reserved word{}", what, self.peek(), advice));
         }
         self.unexpected(what)
     }
@@ -246,28 +314,36 @@ impl Parser {
             }
             Token::From => {
                 self.advance();
+                let module_start = self.span().start;
                 let module_path = self.module_path()?;
+                let module_span = self.span_from(module_start);
                 self.expect(Token::Import)?;
                 let (items, item_spans) = self.imported_items()?.into_iter().unzip();
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::From(FromImport { module_path, items, item_spans, span, exported }))
+                Def::Import(ImportStatement::From(FromImport { module_path, module_span, items, item_spans, span, exported }))
             }
             Token::Import => {
                 self.advance();
+                let module_start = self.span().start;
                 let mut module_path = self.module_path()?;
                 let item = module_path.pop().expect("a path has at least one part");
                 let item_span = self.tokens[self.pos - 1].1.clone();
                 if module_path.is_empty() {
+                    let message = match (self.peek(), self.peek_at(1)) {
+                        (Token::From, Token::Ident(module)) => format!("the module comes first. Write `from {} import {}`", module, item),
+                        _ => format!("this does not say what to import. Write `from {0} import name`, or `import {0}.name`", item),
+                    };
                     return Err(Diagnostic::new(
-                        format!("import an item with `import {}.name`", item),
+                        message,
                         self.span_from(start),
                     ));
                 }
                 let span = self.span_from(start);
-                Def::Import(ImportStatement::Direct(DirectImport { module_path, item, item_span, span, exported }))
+                let module_span = module_start..item_span.start - 1;
+                Def::Import(ImportStatement::Direct(DirectImport { module_path, module_span, item, item_span, span, exported }))
             }
             _ if exported => return self.unexpected("`def`, `open` or `from` after `export`"),
-            Token::Indent => return self.error("unexpected indentation"),
+            Token::Indent => return self.error("this is indented, but belongs to nothing above it"),
             _ => return self.unexpected("a definition"),
         };
         self.end_of_line()?;
@@ -771,7 +847,7 @@ impl Parser {
     fn block(&mut self) -> Parse<Block> {
         if !self.eat_block_start() {
             self.expect(Token::Newline)?;
-            return self.error("expected an indented block");
+            return self.error("expected an indented block. Write `pass` if there is nothing to do");
         }
         let mut body = Vec::new();
         while !self.eat(&Token::Dedent) {
@@ -804,7 +880,7 @@ impl Parser {
                 })
             }
             Token::Def => return self.error("functions cannot be defined inside other functions"),
-            Token::Indent => return self.error("unexpected indentation"),
+            Token::Indent => return self.error("this is indented, but belongs to nothing above it"),
             _ => {
                 let expr = self.block_or_expression()?;
                 return self.assignment(expr, start);
@@ -1689,7 +1765,7 @@ def localHelper() -> i32 = 42
         let needs = "a line that starts with `+` must be indented more than the one before";
         assert!(error("def f() -> i32 =\n    a\n    + 1").contains(needs));
         assert!(error("def f() -> i32 =\n    if a:\n        1\n    + 1").contains(needs));
-        assert!(error("def f() -> i32 =\n    a\n        b").contains("unexpected indentation"));
+        assert!(error("def f() -> i32 =\n    a\n        b").contains("belongs to nothing above it"));
     }
 
     #[test]
@@ -1894,10 +1970,28 @@ def localHelper() -> i32 = 42
     }
 
     #[test]
+    fn one_mistake_gives_one_error() {
+        for (source, message) in [
+            ("def f() -> () =\n        a\n    b\n    c\n    d", "this line belongs to no block"),
+            ("    def f() -> i32 = 1\ndef g() -> i32 = 1\ndef h() -> i32 = 1", "this line belongs to no block"),
+            ("def f() -> i32 = (1\ndef g() -> i32 = 2\ndef h() -> i32 = 3", "this `(` is never closed"),
+            ("def f() -> i32 = g([1, 2)", "expected `]`, found `)`"),
+            ("def f() -> i32 = g(\"a)", "this text has no `\"` at its end"),
+        ] {
+            let errors = parse_program(source).expect_err(source);
+            assert_eq!(errors.len(), 1, "{}: {:?}", source, errors);
+            assert!(errors[0].message.starts_with(message), "{:?}", errors);
+        }
+        // Each definition has its own.
+        let errors = parse_program("def f() -> i32 = (1\ndef g() -> i32 = [2\n").unwrap_err();
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+    }
+
+    #[test]
     fn helpful_errors() {
-        assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word @ ref");
+        assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word. Choose another name @ ref");
         assert_eq!(error("def x: i32 = 1 +"), "expected an expression, found end of line @ ");
-        assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block @ def");
+        assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block. Write `pass` if there is nothing to do @ def");
     }
 
     #[test]

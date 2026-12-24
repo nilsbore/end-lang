@@ -767,8 +767,11 @@ impl<'a> Checker<'a> {
             true => format!("`{}` is used after it was moved", self.show(path)),
             false => format!("`{}` is used after `{}` was moved", self.show(path), self.show(&moved.path)),
         };
-        let error = Diagnostic::new(message, span.clone()).with_note("moved here", moved.span);
-        self.error(error);
+        let error = Diagnostic::new(message, span.clone());
+        self.error(match moved.span == *span {
+            true => error.with_label("moved here, when the loop came by before"),
+            false => error.with_note("moved here", moved.span),
+        });
     }
 
     fn give(&mut self, path: &Path, expr: &Expr, span: &Span) {
@@ -882,7 +885,8 @@ impl<'a> Checker<'a> {
                 None
             }
             _ => {
-                self.fail("this can be changed by the call, so it must be passed as `x.mut`", &arg.span);
+                let name = Path::of(arg).map_or("x".to_string(), |path| self.show(&path));
+                self.fail(format!("this can be changed by the call, so it must be passed as `{}.mut`", name), &arg.span);
                 self.expr(arg, Need::Read);
                 None
             }

@@ -1,0 +1,31 @@
+# Names that do not exist, but look like one that does
+from nothing import something
+
+def type Person = {name: String, birthYear: i32}
+def type Color = | Red | Green
+def type Shape = Square | Circle
+def greet(person: Person, loud: bool) -> String = person.name
+
+def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+
+def main() -> () =
+    let count = 1
+    print(cuont)
+    print(null)
+    println(count)
+    count = conut + 1
+    cuont = 2
+    let person = Person(name = "Ada", birthyear = 1815)
+    print(person.nam)
+    print(person.size)
+    print(greet(prson = person, loud = true))
+    let list = [1, 2]
+    print(list.length())
+    list.mut.psh(3)
+    print("a".to_upper())
+    print(something(1))
+    print(match Red:
+        | Rde => 1
+        | _ => 2)
+    while true:
+        break

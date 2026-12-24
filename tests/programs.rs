@@ -9,6 +9,9 @@
 //! gives the exit code if it is not 0, and `# stderr: text` something that must be in the errors.
 //! `tests/build_fail` must pass the type checker, but cannot be compiled.
 //!
+//! `tests/messages` has mistakes of every kind, and next to each file what is drawn for it. After a change to messages, look
+//! at the difference that `UPDATE_MESSAGES=1 cargo test --test programs messages` makes.
+//!
 //! `# known-failure: reason` marks a program that the compiler gets wrong today. Such a program
 //! must still go wrong, so the marker has to be removed together with the bug.
 //! `cargo test --test programs -- --nocapture` lists them.
@@ -196,6 +199,23 @@ fn accepted_programs() {
 #[test]
 fn rejected_programs() {
     run("tests/fail", check_fail);
+}
+
+#[test]
+fn messages_look_right() {
+    let mut wrong = Vec::new();
+    for path in programs("tests/messages").iter().filter(|path| path.extension().map_or(false, |end| end == "end")) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = compiler().arg("check").arg(path.strip_prefix(root).unwrap_or(path)).current_dir(root).output().unwrap();
+        let found = String::from_utf8(output.stderr).unwrap();
+        let file = path.with_extension("out");
+        if std::env::var_os("UPDATE_MESSAGES").is_some() {
+            fs::write(&file, &found).unwrap();
+        } else if fs::read_to_string(&file).unwrap_or_default() != found {
+            wrong.push(format!("{} has other messages now:\n{}", path.display(), found));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

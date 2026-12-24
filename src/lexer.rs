@@ -280,6 +280,7 @@ pub fn lex(source: &str) -> Result<Vec<Spanned<Token>>, Vec<Diagnostic>> {
         indents: Vec::new(),
         brackets: Vec::new(),
         layouts: Vec::new(),
+            errors_before: 0,
     };
     lexer.run();
     if lexer.errors.is_empty() {
@@ -300,6 +301,8 @@ struct Lexer {
     brackets: Vec<(char, Span)>,
     /// Blocks inside brackets: how many brackets and indentation levels there were outside.
     layouts: Vec<(usize, usize)>,
+    /// How many errors there were before this definition.
+    errors_before: usize,
 }
 
 impl Lexer {
@@ -334,9 +337,7 @@ impl Lexer {
             }
         }
 
-        if let Some((bracket, span)) = self.brackets.first().cloned() {
-            self.error(format!("unclosed `{}`", bracket), span);
-        }
+        self.unclosed();
 
         let end = self.chars.len();
         if !matches!(self.tokens.last(), None | Some((Token::Newline, _))) {
@@ -354,7 +355,22 @@ impl Lexer {
         }
     }
 
+    fn unclosed(&mut self) {
+        // Behind another mistake, such as a text without an end, that would not say anything new.
+        if let (Some((bracket, span)), true) = (self.brackets.first().cloned(), self.errors.len() == self.errors_before) {
+            self.error(format!("this `{}` is never closed", bracket), span);
+        }
+        self.errors_before = self.errors.len();
+    }
+
     fn end_line(&mut self, newline_at: usize) {
+        // No bracket goes on behind the next definition. So only this one has a problem.
+        let next: String = self.chars[self.pos..].iter().take(7).collect();
+        if next.starts_with("def ") || next == "export " {
+            self.unclosed();
+            self.brackets.clear();
+            self.layouts.clear();
+        }
         if !self.has_layout() {
             if !matches!(self.tokens.last(), Some((Token::FatArrow, _))) {
                 return;
@@ -445,10 +461,11 @@ impl Lexer {
             }
         }
         if let Some(tab) = tab {
-            self.error("tabs cannot be used for indentation, use spaces", tab..tab + 1);
+            self.error("tabs cannot be used for indentation. Use spaces", tab..tab + 1);
         }
 
         let width = self.pos - line_start;
+        let widths: Vec<_> = self.indents.iter().map(|width| width.to_string()).collect();
         let here = self.pos..self.pos;
         let Some(&current) = self.indents.last() else {
             self.indents.push(width);
@@ -468,8 +485,24 @@ impl Lexer {
                 self.layouts.pop();
                 return;
             }
-            if width != *self.indents.last().unwrap() {
-                self.error("this line's indentation does not match any open block", here);
+            if width != *self.indents.last().unwrap() && tab.is_none() {
+                let start = here.start;
+                self.error(
+                    format!(
+                        "this line belongs to no block. It starts with {} spaces, but the lines around it with {}",
+                        width,
+                        widths.join(" or ")
+                    ),
+                    start - width..start.max(start - width + 1),
+                );
+                // The next lines can belong to it.
+                match self.indents.last_mut() {
+                    Some(first) if width < *first => *first = width,
+                    _ => {
+                        self.indents.push(width);
+                        self.push(Token::Indent, start..start);
+                    }
+                }
             }
         }
     }
@@ -534,12 +567,12 @@ impl Lexer {
         if is_float {
             match text.parse::<f64>() {
                 Ok(value) if value.is_finite() => self.push(Token::Float(value), span),
-                _ => self.error("number is too large", span),
+                _ => self.error("this number is too large for an `f64`", span),
             }
         } else {
             match text.parse() {
                 Ok(value) => self.push(Token::Int(value), span),
-                Err(_) => self.error("number is too large", span),
+                Err(_) => self.error("this number is too large. The largest is that of an `u64`, 18446744073709551615", span),
             }
         }
     }
@@ -584,7 +617,7 @@ impl Lexer {
             let message = match escape {
                 Some('u') => "expected the number of a character, as in `\\u{e9}`",
                 Some('x') => "expected two digits up to 7f, as in `\\x41`. For others, use `\\u{...}`",
-                _ => "unknown escape sequence",
+                _ => "there is no such escape sequence. Those are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\x41` and `\\u{e9}`. For a `\\`, write two",
             };
             self.error(message, start..self.pos);
         }
@@ -603,7 +636,7 @@ impl Lexer {
                     return;
                 }
                 None | Some('\n') => {
-                    self.error("unterminated string", start..self.pos);
+                    self.error("this text has no `\"` at its end. For one with several lines, write `\\n`", start..self.pos);
                     return;
                 }
                 Some(_) => text.extend(self.escaped()),
@@ -675,7 +708,15 @@ impl Lexer {
             ('?', _) => (Token::Question, 1),
             _ => {
                 self.pos += 1;
-                self.error(format!("unexpected character `{}`", c), start..self.pos);
+                let advice = match c {
+                    ';' => ". Lines end without one",
+                    '“' | '”' | '„' => ". Texts are written with `\"`",
+                    '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
+                    '&' => ". Write `&&` for \"and\"",
+                    '\u{a0}' => ". It looks like a space, but is one that does not break a line",
+                    _ => "",
+                };
+                self.error(format!("`{}` has no meaning here{}", c, advice), start..self.pos);
                 return;
             }
         };
@@ -690,17 +731,26 @@ impl Lexer {
     }
 
     fn close_bracket(&mut self, close: char, span: Span) {
-        let expected = match self.brackets.pop() {
-            Some(('(', _)) => ')',
-            Some(('[', _)) => ']',
-            Some(_) => '}',
+        let closing = |bracket| match bracket {
+            '(' => ')',
+            '[' => ']',
+            _ => '}',
+        };
+        let (open, open_span) = match self.brackets.pop() {
+            Some(bracket) => bracket,
             None => {
                 self.error(format!("`{}` has no matching opening bracket", close), span);
                 return;
             }
         };
+        let expected = closing(open);
         if close != expected {
-            self.error(format!("expected `{}`, found `{}`", expected, close), span);
+            let message = format!("expected `{}`, found `{}`", expected, close);
+            self.errors.push(Diagnostic::new(message, span).with_note(format!("this `{}` is still open", open), open_span));
+            // Probably it is the one that is missing, and not another.
+            if self.brackets.last().map_or(false, |(open, _)| closing(*open) == close) {
+                self.brackets.pop();
+            }
         }
     }
 }
@@ -732,7 +782,7 @@ mod tests {
         );
         assert_eq!(tokens("1.abs"), vec![Int(1), Dot, id("abs"), Newline, Eof]);
         assert_eq!(error("0x10").0, "unexpected `x10` after a number");
-        assert_eq!(error("99999999999999999999").0, "number is too large");
+        assert_eq!(error("99999999999999999999").0, "this number is too large. The largest is that of an `u64`, 18446744073709551615");
     }
 
     #[test]
@@ -740,8 +790,10 @@ mod tests {
         assert_eq!(tokens(r#""a\n\"b\u{e9}""#)[0], Str("a\n\"b\u{e9}".into()));
         assert_eq!(tokens(r"'x' '\''")[..2], [Token::Char('x'), Token::Char('\'')]);
         assert_eq!(tokens(r##""# not a comment""##)[0], Str("# not a comment".into()));
-        assert_eq!(error("\"abc\ndef").0, "unterminated string");
-        assert_eq!(error(r#""a\qb""#), ("unknown escape sequence".into(), 2..4));
+        assert_eq!(error("\"abc\ndef").0, "this text has no `\"` at its end. For one with several lines, write `\\n`");
+        let (message, span) = error(r#""a\qb""#);
+        assert!(message.starts_with("there is no such escape sequence"));
+        assert_eq!(span, 2..4);
         assert!(error("'ab'").0.contains("several characters"));
         // An `e` with an accent of its own.
         assert!(error("'e\u{301}'").0.contains("several characters"));
@@ -792,9 +844,9 @@ mod tests {
 
     #[test]
     fn layout_errors() {
-        assert!(error("a\n    b\n  c").0.contains("does not match any open block"));
+        assert!(error("a\n    b\n  c").0.contains("belongs to no block"));
         assert!(error("a\n\tb").0.contains("tabs"));
-        assert_eq!(error("f(\n a"), ("unclosed `(`".into(), 1..2));
+        assert_eq!(error("f(\n a"), ("this `(` is never closed".into(), 1..2));
         assert_eq!(error("(]").0, "expected `)`, found `]`");
         assert!(error("a)").0.contains("no matching"));
     }

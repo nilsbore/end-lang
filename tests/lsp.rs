@@ -229,7 +229,7 @@ fn problems_are_reported_while_typing() {
     // A change in another file that is not saved.
     editor.change("app/main.end", MAIN);
     editor.open("shapes/mod.end", &SHAPES.replace("export def area(width: i32,", "export def area(width: String,").replace("width * height", "height"));
-    assert_eq!(editor.problems("app/main.end"), ["expected `String`, found `i32`"]);
+    assert_eq!(editor.problems("app/main.end"), ["expected `String`, found `i32`. Use `.toString()`"]);
     editor.change("shapes/mod.end", SHAPES);
     assert!(editor.problems("app/main.end").is_empty());
     // In the list of packages.

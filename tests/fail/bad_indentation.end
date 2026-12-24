@@ -1,4 +1,4 @@
-# error: 4: does not match any open block
+# error: 4: belongs to no block
 def f() -> i32 =
     let a = 1
   a

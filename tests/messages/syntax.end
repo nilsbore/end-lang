@@ -1,0 +1,69 @@
+// The syntax of other languages
+struct Point { x: i32 }
+
+fn add(a: i32) -> i32 = a
+
+let total = 1
+
+print("hello")
+
+dfe f() -> () = ()
+
+import name from module
+
+def f1(a) -> i32 = a
+
+def f2() = 1
+
+def f3() -> i32
+    return 1
+
+def f4<T>(x: T) -> T = x
+
+def f5() -> () =
+
+def g1() -> () =
+    if a = 1: b()
+
+def g2() -> () =
+    if a and b: c()
+
+def g3() -> () =
+    if not a: b()
+
+def g4() -> () =
+    if a: b()
+    else if c: d()
+
+def g5() -> () =
+    a += 1
+
+def g6() -> () =
+    let mut a = 1
+
+def g7() -> () =
+    let f = x => x + 1
+
+def g8() -> () =
+    let a = b ? 1 : 2
+
+def g9() -> () =
+    let p = Point(x: 1)
+
+def h1() -> () =
+    let p = {x: 1}
+
+def h2() -> () =
+    match a:
+        1 => b()
+
+def h3() -> () =
+    else: a()
+
+def h4() -> () =
+    let ref = 1
+
+def h5() -> () = a = 1
+
+def h6() -> () =
+    print(str(1))

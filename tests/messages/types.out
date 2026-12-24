@@ -1,0 +1,228 @@
+Error: expected `i32`, found `String`
+   ╭─[ tests/messages/types.end:6:11 ]
+   │
+ 5 │ def result(b: bool) -> i32 =
+   │                        ─┬─
+   │                         ╰─── this asks for it
+ 6 │     if b: "one"
+   │           ──┬──
+   │             ╰──── this is `String`
+───╯
+
+Error: expected `i32`, found a number with a decimal point
+   ╭─[ tests/messages/types.end:9:9 ]
+   │
+ 5 │ def result(b: bool) -> i32 =
+   │                        ─┬─
+   │                         ╰─── this asks for it
+   │
+ 9 │         2.5
+   │         ─┬─
+   │          ╰─── this is a number with a decimal point
+   │
+   │ Help: Convert it with `i32(...)`
+───╯
+
+Error: expected `String`, found an integer
+    ╭─[ tests/messages/types.end:12:21 ]
+    │
+ 11 │ def early() -> String =
+    │                ───┬──
+    │                   ╰──── this asks for it
+ 12 │     if true: return 1
+    │                     ┬
+    │                     ╰── this is an integer
+    │
+    │ Help: Use `.toString()`
+────╯
+
+Error: `T` has no method `toString`
+    ╭─[ tests/messages/types.end:15:42 ]
+    │
+ 15 │ def show(x: T) -> String for T: type = x.toString()
+    │                                          ────┬───
+    │                                              ╰───── here
+    │
+    │ Help: `ToString` has it, so write `for T: ToString`
+────╯
+
+Error: `+` cannot be applied to `i32` and `i64`
+    ╭─[ tests/messages/types.end:18:11 ]
+    │
+ 18 │     print(a + b)
+    │           ──┬──
+    │             ╰──── here
+    │
+    │ Help: Convert one of them, as in `i32(...)`
+────╯
+
+Error: `+` cannot be applied to `Option[i32]` and an integer
+    ╭─[ tests/messages/types.end:19:11 ]
+    │
+ 19 │     print(o + 1)
+    │           ──┬──
+    │             ╰──── here
+    │
+    │ Help: Use `?`, `match` or `.or(...)` to get the value first
+────╯
+
+Error: expected `i32`, found `Option[i32]`
+    ╭─[ tests/messages/types.end:20:18 ]
+    │
+ 20 │     let c: i32 = o
+    │            ─┬─   ┬
+    │             ╰─────── this asks for it
+    │                  │
+    │                  ╰── this is `Option[i32]`
+    │
+    │ Help: Use `?` or `match` to get the value out of it, or `.or(...)` to have another one instead
+────╯
+
+Error: expected `Option[i32]`, found `i32`
+    ╭─[ tests/messages/types.end:21:26 ]
+    │
+ 21 │     let d: Option[i32] = a
+    │            ─────┬─────   ┬
+    │                 ╰─────────── this asks for it
+    │                          │
+    │                          ╰── this is `i32`
+    │
+    │ Help: Write `Some(...)` around it
+────╯
+
+Error: expected `String`, found `i32`
+    ╭─[ tests/messages/types.end:22:21 ]
+    │
+ 22 │     let e: String = a
+    │            ───┬──   ┬
+    │               ╰──────── this asks for it
+    │                     │
+    │                     ╰── this is `i32`
+    │
+    │ Help: Use `.toString()`
+────╯
+
+Error: expected `i32`, found `String`
+    ╭─[ tests/messages/types.end:25:35 ]
+    │
+ 25 │ def number(text: String) -> i32 = text
+    │                             ─┬─   ──┬─
+    │                              ╰────────── this asks for it
+    │                                     │
+    │                                     ╰─── this is `String`
+    │
+    │ Help: Use `.toInt()`, which is `None` if it is not a number
+────╯
+
+Error: expected `Person`, found `String`
+    ╭─[ tests/messages/types.end:28:17 ]
+    │
+ 28 │     print(greet("Ada", 1))
+    │                 ──┬──
+    │                   ╰──── this is `person` of `greet`
+────╯
+
+Error: expected `i32`, found `String`
+    ╭─[ tests/messages/types.end:29:44 ]
+    │
+ 29 │     print(greet(Person(name = "Ada", age = "x"), 1))
+    │                                            ─┬─
+    │                                             ╰─── this is the field `age` of `Person`
+────╯
+
+Error: `greet` takes 2 arguments, but 1 was given
+    ╭─[ tests/messages/types.end:30:11 ]
+    │
+ 30 │     print(greet(Person(name = "Ada", age = 1)))
+    │           ──────────────────┬─────────────────
+    │                             ╰─────────────────── here
+    │
+    │ Help: They are `person: Person`, `times: i32`
+────╯
+
+Error: expected an integer, found `String`
+    ╭─[ tests/messages/types.end:32:9 ]
+    │
+ 31 │     let a = 1
+    │         ┬
+    │         ╰── `a` got its type here
+ 32 │     a = "b"
+    │         ─┬─
+    │          ╰─── this is `String`
+────╯
+
+Error: expected an integer, found `String`
+    ╭─[ tests/messages/types.end:33:17 ]
+    │
+ 33 │     let v = [1, "b"]
+    │              ┬  ─┬─
+    │              ╰─────── all elements have the type of the first one
+    │                  │
+    │                  ╰─── this is `String`
+────╯
+
+Error: expected an integer, found `String`
+    ╭─[ tests/messages/types.end:35:11 ]
+    │
+ 34 │     let w = if true: 1
+    │                      ┬
+    │                      ╰── this branch comes first, and decides the type
+ 35 │     else: "a"
+    │           ─┬─
+    │            ╰─── this is `String`
+────╯
+
+Error: `+` cannot be applied to `String` and an integer
+    ╭─[ tests/messages/types.end:36:11 ]
+    │
+ 36 │     print("a" + 1)
+    │           ───┬───
+    │              ╰───── here
+    │
+    │ Help: Use `.toString()` on the right side
+────╯
+
+Error: `Person` does not implement `ToString`
+    ╭─[ tests/messages/types.end:37:5 ]
+    │
+ 37 │     print(Person(name = "Ada", age = 1))
+    │     ──┬──
+    │       ╰──── here
+    │
+    │ Help: Write `def ToString^Person.toString(self: Person) -> String = ...`
+────╯
+
+Error: `==` cannot be applied to `Person` and `Person`
+    ╭─[ tests/messages/types.end:38:11 ]
+    │
+ 38 │     print(Person(name = "Ada", age = 1) == Person(name = "Bo", age = 1))
+    │           ──────────────────────────────┬──────────────────────────────
+    │                                         ╰──────────────────────────────── here
+    │
+    │ Help: It calls a method `equals`, which `Person` does not have. Write `def Equal^Person` to compare all parts
+────╯
+
+Error: this function has 2 parameters, but it is called with 1 value
+    ╭─[ tests/messages/types.end:39:22 ]
+    │
+ 39 │     print([1, 2].map(fn(a, b) => a))
+    │                      ──────┬──────
+    │                            ╰──────── here
+────╯
+
+Error: this is an integer, and not a function
+    ╭─[ tests/messages/types.end:40:5 ]
+    │
+ 40 │     a(1)
+    │     ┬
+    │     ╰── here
+────╯
+
+Error: expected `bool`, found an integer
+    ╭─[ tests/messages/types.end:41:8 ]
+    │
+ 41 │     if a: print(1)
+    │        ┬
+    │        ╰── this is an integer
+────╯
+

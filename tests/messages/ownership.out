@@ -1,0 +1,92 @@
+Error: `a` is used after it was moved
+   ╭─[ tests/messages/ownership.end:7:11 ]
+   │
+ 6 │     let b = a.give
+   │             ───┬──
+   │                ╰──── moved here
+ 7 │     print(a)
+   │           ┬
+   │           ╰── here
+───╯
+
+Error: `a` is used after it was moved
+    ╭─[ tests/messages/ownership.end:12:31 ]
+    │
+ 12 │     for i in range(0, 3): eat(a.give)
+    │                               ───┬──
+    │                                  ╰──── moved here, when the loop came by before
+────╯
+
+Error: `a` cannot be changed while it is borrowed
+    ╭─[ tests/messages/ownership.end:17:5 ]
+    │
+ 16 │     let b = a
+    │             ┬
+    │             ╰── borrowed here
+ 17 │     a.mut.push(2)
+    │     ──┬──
+    │       ╰──── here
+ 18 │     print(b)
+    │           ┬
+    │           ╰── and used later here
+────╯
+
+Error: `a` cannot be changed while it is borrowed
+    ╭─[ tests/messages/ownership.end:22:17 ]
+    │
+ 22 │     for x in a: a.mut.push(x)
+    │              ┬  ──┬──
+    │              ╰───────── borrowed here
+    │                   │
+    │                   ╰──── here
+────╯
+
+Error: this borrows from `a`, which ends with the function
+    ╭─[ tests/messages/ownership.end:26:5 ]
+    │
+ 26 │     a.ref
+    │     ┬─┬──
+    │     ╰────── borrowed here
+    │       │
+    │       ╰──── here
+────╯
+
+Error: `b` ends with its block, but what was borrowed from it is still used
+    ╭─[ tests/messages/ownership.end:32:13 ]
+    │
+ 32 │         a = b.ref
+    │             ┬
+    │             ╰── borrowed here
+ 33 │     print(a)
+    │           ┬
+    │           ╰── and used later here
+────╯
+
+Error: `v` can only be read here
+    ╭─[ tests/messages/ownership.end:36:5 ]
+    │
+ 36 │     v.mut.push(1)
+    │     ┬
+    │     ╰── here
+    │
+    │ Help: To change it, declare it as `v: mut ...`
+────╯
+
+Error: this can be changed by the call, so it must be passed as `numbers.mut`
+    ╭─[ tests/messages/ownership.end:40:5 ]
+    │
+ 40 │     numbers.push(2)
+    │     ───┬───
+    │        ╰───── here
+────╯
+
+Error: `v` is only borrowed here, so it cannot be moved
+    ╭─[ tests/messages/ownership.end:42:44 ]
+    │
+ 42 │ def keeps(v: Vec[i32]) -> Vec[Vec[i32]] = [v]
+    │                                            ┬
+    │                                            ╰── here
+    │
+    │ Help: Use `v.share` for another owner, or take `v: given ...`
+────╯
+

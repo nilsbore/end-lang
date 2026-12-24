@@ -1,0 +1,42 @@
+# Types that do not fit, and why they were expected
+def type Person = {name: String, age: i32}
+def greet(person: Person, times: i32) -> String = person.name
+
+def result(b: bool) -> i32 =
+    if b: "one"
+    else:
+        print(1)
+        2.5
+
+def early() -> String =
+    if true: return 1
+    "a"
+
+def show(x: T) -> String for T: type = x.toString()
+
+def sum(a: i32, b: i64, o: Option[i32]) -> i64 =
+    print(a + b)
+    print(o + 1)
+    let c: i32 = o
+    let d: Option[i32] = a
+    let e: String = a
+    b
+
+def number(text: String) -> i32 = text
+
+def main() -> () =
+    print(greet("Ada", 1))
+    print(greet(Person(name = "Ada", age = "x"), 1))
+    print(greet(Person(name = "Ada", age = 1)))
+    let a = 1
+    a = "b"
+    let v = [1, "b"]
+    let w = if true: 1
+    else: "a"
+    print("a" + 1)
+    print(Person(name = "Ada", age = 1))
+    print(Person(name = "Ada", age = 1) == Person(name = "Bo", age = 1))
+    print([1, 2].map(fn(a, b) => a))
+    a(1)
+    if a: print(1)
+    let empty = []

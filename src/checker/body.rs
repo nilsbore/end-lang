@@ -15,7 +15,11 @@ use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Patter
 use super::types::*;
 use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
+use crate::hints;
 use std::collections::HashMap;
+
+/// At a type that was written, for a value that does not fit.
+const BECAUSE: &str = "this asks for it";
 
 /// What happens to the value of a block or branch.
 #[derive(Clone)]
@@ -72,6 +76,10 @@ pub struct BodyChecker<'a> {
     unions: Vec<(LocalId, Vec<Ty>)>,
     /// A constant has no function that `?` could return from.
     is_constant: bool,
+    /// Where the function says what it gives.
+    result_span: Option<Span>,
+    /// Something was wrong that another error is about.
+    has_hidden_error: bool,
     /// Arguments that were checked to find out which method is called, by their address.
     checked: HashMap<*const Spanned<ast::Expr>, Expr>,
     /// The functions around the one that is being checked, outermost first.
@@ -133,7 +141,9 @@ pub fn check_func(
         checker.declared(id, &item.name_span);
     }
     let want = Want::Type(def.result.clone());
+    checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
+    checker.explain_since(0, &results(body), None, Some((BECAUSE, &func.rtn.1)));
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
         errors = check_ownership(env, Some(def), &mut body);
@@ -300,6 +310,8 @@ impl<'a> BodyChecker<'a> {
             checked: HashMap::new(),
             ignored: Vec::new(),
             is_constant: false,
+            result_span: None,
+            has_hidden_error: false,
             unions: Vec::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
@@ -331,8 +343,15 @@ impl<'a> BodyChecker<'a> {
         }
 
         for (ty, what, span) in std::mem::take(&mut self.unknowns) {
-            if self.errors.is_empty() && self.infer.open_kind(&ty).is_some() {
-                self.error(format!("cannot tell what {} is here, add a type annotation", what), &span);
+            if self.errors.is_empty() && !self.has_hidden_error && self.infer.open_kind(&ty).is_some() {
+                let example = match &what[..] {
+                    "the type of the elements" => ", such as `let v: Vec[i32] = ...`".to_string(),
+                    what => match what.strip_prefix("the type of `").and_then(|rest| rest.strip_suffix('`')) {
+                        Some(name) => format!(", such as `{}: i32`", name),
+                        None => String::new(),
+                    },
+                };
+                self.error(format!("cannot tell what {} is here. Add a type annotation{}", what, example), &span);
             }
         }
         for (ty, func, span) in std::mem::take(&mut self.ignored) {
@@ -433,6 +452,16 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    /// For the middle of a sentence.
+    fn described(&self, ty: &Ty) -> String {
+        match self.infer.open_kind(ty) {
+            Some(Kind::Int) => "an integer".to_string(),
+            Some(Kind::Float) => "a number".to_string(),
+            Some(Kind::Any) => "a value whose type is not known".to_string(),
+            _ => format!("`{}`", self.show(ty)),
+        }
+    }
+
     // Variables
 
     fn declare(&mut self, name: String, ty: Ty) -> LocalId {
@@ -494,6 +523,14 @@ impl<'a> BodyChecker<'a> {
             return;
         }
         self.infer.default_literals(ty);
+        let found = self.members(ty, is_type);
+        if let Some(index) = &mut self.index {
+            index.suggestions = found;
+        }
+    }
+
+    /// Everything that can come after a `.`
+    fn members(&mut self, ty: &Ty, is_type: bool) -> Vec<Suggestion> {
         let ty = self.infer.resolve(ty);
         let mut found = Vec::new();
         let facts = self.infer.facts(&ty);
@@ -535,9 +572,7 @@ impl<'a> BodyChecker<'a> {
                 found.push(Suggestion { name: name.to_string(), kind: Suggested::Keyword, detail: String::new() });
             }
         }
-        if let Some(index) = &mut self.index {
-            index.suggestions = found;
-        }
+        found
     }
 
     /// The same where a value could start.
@@ -646,7 +681,11 @@ impl<'a> BodyChecker<'a> {
                 if value.ty.is_changing() && !expected.is_changing() {
                     self.only_called(&value);
                 } else {
-                    let message = self.infer.explain(&value.ty, expected);
+                    // A text in the program is no number that somebody typed in.
+                    let message = match &value.kind {
+                        ExprKind::Literal(Literal::Str(_)) => self.infer.explain(&value.ty, expected),
+                        _ => self.infer.explain_with_advice(&value.ty, expected),
+                    };
                     self.error(message, &value.span);
                 }
             }
@@ -999,13 +1038,27 @@ impl<'a> BodyChecker<'a> {
             return self.name_literal(Expr { kind: ExprKind::List(items), ty, span: span.clone() }, hint);
         }
         let expected = hint.and_then(|hint| self.infer.as_vec(hint));
+        let expected_element = expected.is_some();
         let element = expected.unwrap_or_else(|| {
+            if hint.map_or(false, |hint| hint.has_error()) {
+                return Ty::Error;
+            }
             let element = self.infer.fresh_any();
             let what = "the type of the elements".to_string();
             self.unknowns.push((element.clone(), what, span.clone()));
             element
         });
-        let items = items.iter().map(|item| self.check(item, &element)).collect();
+        let is_decided = expected_element;
+        let mut found = Vec::new();
+        for item in items {
+            let before = self.errors.len();
+            found.push(self.check(item, &element));
+            if !is_decided {
+                let note = "all elements have the type of the first one";
+                self.explain_since(before, &values_of(item), None, Some((note, &items[0].1)));
+            }
+        }
+        let items = found;
         let vec = self.env.vec.expect("the prelude has a `Vec`");
         let kind = ExprKind::List(items);
         self.name_literal(Expr { kind, ty: Ty::Named(vec, vec![element]), span: span.clone() }, hint)
@@ -1021,7 +1074,7 @@ impl<'a> BodyChecker<'a> {
             return error_expr(span);
         }
         let Some(ty) = self.infer.element(&object.ty) else {
-            let mut message = format!("`{}` has no elements to index", self.show(&object.ty));
+            let mut message = format!("this is {}, which has no elements to index", self.described(&object.ty));
             if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
                 message += ". Use `.chars()` for its characters, or `.slice(start, end)` with positions in bytes";
             }
@@ -1243,6 +1296,14 @@ impl<'a> BodyChecker<'a> {
             Some(Ty::Func(params, result)) if params.len() == closure.params.len() => {
                 (params.into_iter().map(Some).collect(), Some(*result))
             }
+            Some(Ty::Func(params, _)) => {
+                let message = format!(
+                    "this function has {}, but it is called with {}",
+                    count(closure.params.len(), "parameter"),
+                    count(params.len(), "value")
+                );
+                return self.failed(message, span);
+            }
             _ => (vec![None; closure.params.len()], None),
         };
         let mut params: Vec<Ty> = Vec::new();
@@ -1393,12 +1454,21 @@ impl<'a> BodyChecker<'a> {
             match missing.remove(name) {
                 Some(field) => {
                     self.refers_to_field(ty, &(name.clone(), name_span.clone()), &field);
-                    values.push((name.clone(), self.check(value, &field)))
+                    let before = self.errors.len();
+                    values.push((name.clone(), self.check(value, &field)));
+                    let label = format!("this is the field `{}` of `{}`", name, self.show(ty));
+                    self.explain_since(before, &values_of(value), Some(label), None);
                 }
                 None => {
                     let message = match expected.contains_key(name) {
                         true => format!("field `{}` is repeated", name),
-                        false => format!("`{}` has no field `{}`", self.show(ty), name),
+                        false => {
+                            let near = hints::closest(name, missing.keys().map(|name| &name[..])).map(str::to_string);
+                            // It is not missing as well then.
+                            missing.retain(|name, _| Some(name) != near.as_ref());
+                            let advice = near.map_or_else(|| self.fields_of(ty), |name| format!(". Did you mean `{}`?", name));
+                            format!("`{}` has no field `{}`{}", self.show(ty), name, advice)
+                        }
                     };
                     self.error(message, name_span);
                     self.expr(value, None);
@@ -1536,14 +1606,23 @@ impl<'a> BodyChecker<'a> {
             _ => true,
         });
         let Some(ty) = allowed else {
-            let (a, b) = (self.show(&left.ty), self.show(&right.ty));
-            let mut message = format!("`{}` cannot be applied to `{}` and `{}`", symbol, a, b);
-            if let (Some(method), None) = (method, self.operand_type(&left.ty)) {
+            let a = self.show(&left.ty);
+            let (left_, right_) = (self.described(&left.ty), self.described(&right.ty));
+            let mut message = format!("`{}` cannot be applied to {} and {}", symbol, left_, right_);
+            message += &self.infer.advice_for_wrapped(&left.ty, &right.ty);
+            let is_explained = message.contains(". ");
+            let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
+            if let (Some(method), None, false, true) = (method, self.operand_type(&left.ty), is_explained, is_known) {
                 message += &format!(". It calls a method `{}`, which `{}` does not have", method, a);
                 let trait_ = if method == "equals" { "Equal" } else { "Order" };
                 if let (Some(id), false) = (self.env.prelude_trait(trait_), is_arithmetic) {
-                    message += &self.infer.missing_in_tuple(&left.ty, &TraitRef { id, args: Vec::new() });
+                    let trait_ = TraitRef { id, args: Vec::new() };
+                    message += &self.infer.missing_in_tuple(&left.ty, &trait_);
+                    message += &self.infer.how_to_implement(&left.ty, &trait_);
                 }
+            }
+            if !message.contains(". ") {
+                message += &self.infer.advice_for_operator(&left.ty, &right.ty, op == BinaryOp::Add);
             }
             return self.failed(message, span);
         };
@@ -1683,18 +1762,56 @@ impl<'a> BodyChecker<'a> {
         Some(self.failed(message, span))
     }
 
-    fn no_member(&self, what: &str, ty: &Ty, name: &str) -> String {
+    fn fields_of(&self, ty: &Ty) -> String {
+        let fields = self.infer.facts(ty).fields;
+        let fields: Vec<_> = fields.keys().map(|field| format!("`{}`", field)).collect();
+        match fields.len() {
+            0 => String::new(),
+            1 => format!(". Its only field is {}", fields[0]),
+            _ => format!(". Its fields are {}", fields.join(", ")),
+        }
+    }
+
+    /// A trait that this module can use, with a method of that name.
+    fn trait_with(&self, member: &str) -> Option<String> {
+        let own = &self.env.modules[self.module].scope;
+        let prelude = &self.env.modules[PRELUDE];
+        let shared = prelude.scope.iter().filter(|(name, _)| prelude.exported.contains(*name));
+        own.iter().chain(shared).find_map(|(name, symbol)| match symbol {
+            Symbol::Trait(id) => {
+                self.env.trait_(*id).members.iter().any(|other| other.name == member).then(|| name.clone())
+            }
+            _ => None,
+        })
+    }
+
+    fn no_member(&mut self, what: &str, ty: &Ty, name: &str) -> String {
         if self.infer.open_kind(ty) == Some(Kind::Any) {
-            return format!("the type must be known before `.{}`, add a type annotation", name);
+            return format!("the type must be known before `.{}`. Add a type annotation", name);
         }
         let mut message = format!("`{}` has no {} `{}`", self.show(ty), what, name);
         if let Ty::Union(_) = self.infer.shallow(ty).unheld() {
             return message + ". Find out which one it is with `match`";
         }
-        let fields = self.infer.facts(ty).fields;
-        if !fields.is_empty() {
-            let fields: Vec<_> = fields.keys().map(|field| format!("`{}`", field)).collect();
-            message += &format!(". Its fields are {}", fields.join(", "));
+        let mut members = self.members(ty, false);
+        members.retain(|member| member.kind != Suggested::Keyword);
+        let others = || members.iter().map(|member| &member.name[..]);
+        let known = hints::member(name).iter().find(|other| **other == "share" || others().any(|member| member == **other));
+        let near = known.copied().or_else(|| hints::closest(name, others()));
+        if let Some(near) = near {
+            message += &match members.iter().find(|member| member.name == near) {
+                Some(Suggestion { kind: Suggested::Field, .. }) => format!(". Did you mean the field `{}`?", near),
+                _ if near == "share" => ". Use `.share` for another owner, without `()`".to_string(),
+                _ => format!(". Did you mean `{}(...)`?", near),
+            };
+        } else if let Some(trait_) = self.trait_with(name) {
+            message += &match self.infer.shallow(ty).unheld() {
+                Ty::Param(param) => format!(". `{}` has it, so write `for {}: {0}`", trait_, param.name),
+                _ => format!(". `{}` has it, which `{}` does not implement", trait_, self.show(ty)),
+            };
+        }
+        if near.is_none() {
+            message += &self.fields_of(ty);
         }
         if let (true, Some(Symbol::Func(_))) = (what == "method", self.env.lookup(self.module, name)) {
             message += &format!(". `{0}` is a function, call it with `{0}(...)`", name);
@@ -1805,8 +1922,7 @@ impl<'a> BodyChecker<'a> {
                 if text == MARKER {
                     self.suggest_names();
                 }
-                let message = self.undefined(name);
-                self.failed(message, span)
+                self.not_found(name, span)
             }
             _ => self.ambiguous(text, &found, span),
         }
@@ -1828,12 +1944,32 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    /// For a name that means nothing.
+    fn not_found(&mut self, name: &ast::QualifiedType, span: &Span) -> Expr {
+        // The import has the mistake then.
+        if self.names[self.module].imports.iter().any(|import| import.items.contains(&&name.path[0].0[..]))
+            && self.env.lookup(self.module, &name.path[0].0).is_none()
+        {
+            self.has_hidden_error = true;
+            return error_expr(span);
+        }
+        let message = self.undefined(name);
+        self.failed(message, span)
+    }
+
+    /// What names of variables, functions and variants there are.
+    fn known_names(&self) -> Vec<String> {
+        let frames = self.outer.iter().chain([&self.frame]);
+        let locals = frames.flat_map(|frame| frame.scopes.iter().flatten().map(|(name, _)| name.clone()));
+        locals.chain(index::in_scope(self.env, self.module, false).into_iter().map(|other| other.name)).collect()
+    }
+
     fn undefined(&self, name: &ast::QualifiedType) -> String {
         let text = &name.path[0].0;
         if let [ty, variant] = &name.path[..] {
             if let Some(Symbol::Type(id)) = self.env.lookup(self.module, &ty.0) {
                 if self.env.variants(id).is_some() {
-                    return format!("`{}` has no variant `{}`", ty.0, variant.0);
+                    return format!("`{}` has no variant `{}`{}", ty.0, variant.0, self.other_variants(id, &variant.0));
                 }
             }
             return format!("`{}` is not an enum", ty.0);
@@ -1848,7 +1984,35 @@ impl<'a> BodyChecker<'a> {
             _ if is_param || Prim::from_name(text).is_some() => {
                 format!("`{}` is a type, not a value", text)
             }
-            _ => format!("`{}` is not defined", text),
+            _ => format!("`{}` is not defined{}", text, self.instead_of(text)),
+        }
+    }
+
+    fn instead_of(&self, name: &str) -> String {
+        let names = self.known_names();
+        match hints::value(name) {
+            Some(advice) => format!(". {}", advice),
+            None => hints::did_you_mean(name, names.iter().map(|name| &name[..])),
+        }
+    }
+
+    fn other_variants(&self, id: TypeId, name: &str) -> String {
+        let variants = self.env.variants(id).unwrap_or_default();
+        let names = || variants.iter().map(|variant| &variant.name[..]);
+        match hints::closest(name, names()) {
+            Some(meant) => format!(". Did you mean `{}`?", meant),
+            None if variants.len() <= 8 => format!(". It has `{}`", names().collect::<Vec<_>>().join("`, `")),
+            None => String::new(),
+        }
+    }
+
+    /// Say why a type was expected, for new errors about these values.
+    fn explain_since(&mut self, before: usize, values: &[Span], label: Option<String>, place: Option<(&str, &Span)>) {
+        for error in &mut self.errors[before..] {
+            if values.contains(&error.span) && error.label.is_none() && error.message.starts_with("expected ") {
+                error.label = label.clone();
+                error.notes.extend(place.map(|(note, span)| (note.to_string(), span.clone())));
+            }
         }
     }
 
@@ -1922,9 +2086,8 @@ impl<'a> BodyChecker<'a> {
                                 if text == MARKER {
                                     self.suggest_names();
                                 }
-                                let message = self.undefined(name);
                                 self.infer_args(args);
-                                self.failed(message, &callee.1)
+                                self.not_found(name, &callee.1)
                             }
                             _ => self.ambiguous(text, &found, &callee.1),
                         };
@@ -1956,7 +2119,7 @@ impl<'a> BodyChecker<'a> {
             if function.ty.has_error() {
                 return error_expr(span);
             }
-            let message = format!("`{}` is not a function", self.show(&function.ty));
+            let message = format!("this is {}, and not a function", self.described(&function.ty));
             return self.failed(message, &function.span);
         };
         let ty = Ty::Func(params.clone(), result.clone());
@@ -1976,12 +2139,16 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
     ) -> Vec<(usize, Expr)> {
         if args.len() != params.len() {
-            let message = format!(
+            let mut message = format!(
                 "{} takes {}, but {} given",
                 callee,
                 count(params.len(), "argument"),
                 was(args.len())
             );
+            let named: Vec<_> = params.iter().filter_map(|(name, ty)| Some(format!("`{}: {}`", (*name)?, self.show(ty)))).collect();
+            if !named.is_empty() && named.len() == params.len() {
+                message += &format!(". {} {}", if named.len() == 1 { "It is" } else { "They are" }, named.join(", "));
+            }
             self.error(message, span);
             self.infer_args(args);
             return Vec::new();
@@ -1995,7 +2162,8 @@ impl<'a> BodyChecker<'a> {
                     match params.iter().position(|(param, _)| *param == Some(name)) {
                         Some(index) => index,
                         None => {
-                            self.error(format!("{} has no parameter `{}`", callee, name), name_span);
+                            let near = hints::did_you_mean(name, params.iter().filter_map(|(name, _)| *name));
+                            self.error(format!("{} has no parameter `{}`{}", callee, name, near), name_span);
                             self.expr(value, None);
                             continue;
                         }
@@ -2022,7 +2190,14 @@ impl<'a> BodyChecker<'a> {
             if is_open(value) {
                 self.decide_bounds();
             }
+            let before = self.errors.len();
             checked.push((position, index, self.check(value, &params[index].1)));
+            let label = match params[index].0 {
+                Some(name) => Some(format!("this is `{}` of {}", name, callee)),
+                None if params.len() > 1 => Some(format!("this is argument {} of {}", index + 1, callee)),
+                None => None,
+            };
+            self.explain_since(before, &values_of(value), label, None);
         }
         self.decide_bounds();
         // They are still evaluated in the order they are written.
@@ -2534,8 +2709,11 @@ impl<'a> BodyChecker<'a> {
             Statement::Let(let_) => {
                 let (ty, permission, value) = match &let_.ty {
                     Some(ty) => {
+                        let place = &ty.1;
                         let (ty, permission) = self.permitted_annotation(ty);
+                        let before = self.errors.len();
                         let value = self.assigned(&let_.value, Want::Type(ty.clone()));
+                        self.explain_since(before, &results(&let_.value), None, Some((BECAUSE, place)));
                         (ty, permission, value)
                     }
                     None => {
@@ -2554,6 +2732,8 @@ impl<'a> BodyChecker<'a> {
             Statement::Assign(assign) => self.assign(assign, span),
             Statement::Return(value) => {
                 let result = self.frame.result.clone();
+                let before = self.errors.len();
+                let returned = value.as_ref().map(|value| results(value)).unwrap_or_default();
                 let value = match value {
                     // `return f()` asks for a value, so it is not ignored.
                     Some(value) => Some(Box::new(match &**value {
@@ -2568,6 +2748,9 @@ impl<'a> BodyChecker<'a> {
                         None
                     }
                 };
+                if let (true, Some(place)) = (self.outer.is_empty(), self.result_span.clone()) {
+                    self.explain_since(before, &returned, None, Some((BECAUSE, &place)));
+                }
                 return Expr { kind: ExprKind::Return(value), ty: Ty::Never, span: span.clone() };
             }
         };
@@ -2622,7 +2805,7 @@ impl<'a> BodyChecker<'a> {
         let found = self.infer.as_enum(&value.ty).filter(|(id, _)| Some(*id) == result || Some(*id) == option);
         let Some((id, args)) = found else {
             if self.infer.open_kind(&value.ty) == Some(Kind::Any) {
-                return self.failed("the type must be known before `?`, add a type annotation", &value.span);
+                return self.failed("the type must be known before `?`. Add a type annotation", &value.span);
             }
             let message = format!("`?` is for an `Option` or a `Result`, not for `{}`", self.show(&value.ty));
             return self.failed(message, &value.span);
@@ -2778,7 +2961,10 @@ impl<'a> BodyChecker<'a> {
                 let message = match self.env.lookup(self.module, text) {
                     _ if self.size_param(text).is_some() => format!("`{}` is a size, so it cannot be changed", text),
                     Some(_) => format!("`{}` is not a variable, so it cannot be changed", text),
-                    None => format!("`{0}` is not defined, use `let {0} = ...`", text),
+                    None => {
+                        let near = hints::did_you_mean(text, self.known_names().iter().map(|name| &name[..]));
+                        format!("`{0}` is not defined, use `let {0} = ...`{1}", text, near)
+                    }
                 };
                 self.assigned(&assign.value, Want::Value);
                 return self.failed(message, &assign.target.1);
@@ -2792,7 +2978,14 @@ impl<'a> BodyChecker<'a> {
             let message = "this function can change something, so the variable cannot get another one";
             self.error(message, &assign.target.1);
         }
+        let before = self.errors.len();
         let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
+        if let ExprKind::Local(id) = target.kind {
+            if let Some(origin) = self.frame.locals[id].origin.clone() {
+                let note = format!("`{}` got its type here", self.frame.locals[id].name);
+                self.explain_since(before, &results(&assign.value), None, Some((&note, &origin)));
+            }
+        }
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
     }
 
@@ -3104,7 +3297,7 @@ impl<'a> BodyChecker<'a> {
         if !base.map_or(false, |base| self.infer.coerce(&value.ty, &base)) {
             if !ty.has_error() {
                 let message = match self.infer.open_kind(ty) {
-                    Some(Kind::Any) => "the type of this value is not known here, add a type annotation".to_string(),
+                    Some(Kind::Any) => "the type of this value is not known here. Add a type annotation".to_string(),
                     _ => format!("this is a pattern for `{}`, but the value is `{}`", self.show(&value.ty), self.show(ty)),
                 };
                 self.error(message, span);
@@ -3129,7 +3322,10 @@ impl<'a> BodyChecker<'a> {
         }
         if !ty.has_error() {
             let message = match types.len() {
-                0 => format!("`{}` is not a tuple", self.show(ty)),
+                0 if self.infer.open_kind(ty) == Some(Kind::Any) => {
+                    "the type of this value is not known here. Add a type annotation".to_string()
+                }
+                0 => format!("this value is {}, and not a tuple", self.described(ty)),
                 values => format!("this tuple has {}, but {} given", count(values, "value"), was(items.len())),
             };
             self.error(message, span);
@@ -3164,7 +3360,7 @@ impl<'a> BodyChecker<'a> {
         }
         if let Ty::Union(types) = self.infer.shallow(ty) {
             if types.iter().any(|ty| matches!(ty, Ty::Meta(_))) {
-                self.error("the type of this value is not known here, add a type annotation", span);
+                self.error("the type of this value is not known here. Add a type annotation", span);
                 members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
                 return Pattern::Any;
             }
@@ -3191,7 +3387,11 @@ impl<'a> BodyChecker<'a> {
             if !ty.has_error() {
                 let message = match self.infer.open_kind(ty) {
                     Some(Kind::Any) => "the type of this value is not known here".to_string(),
-                    _ => format!("`{}` has no variant `{}`", self.show(ty), name),
+                    _ => {
+                        let id = self.infer.as_enum(ty).map(|(id, _)| id);
+                        let others = id.map_or(String::new(), |id| self.other_variants(id, name));
+                        format!("`{}` has no variant `{}`{}", self.show(ty), name, others)
+                    }
                 };
                 self.error(message, span);
             }
@@ -3272,11 +3472,13 @@ enum Method {
 struct Branches {
     want: Want,
     found: Option<Ty>,
+    /// The one that decided.
+    first: Option<Span>,
 }
 
 impl Branches {
     fn new(want: Want) -> Self {
-        Branches { want, found: None }
+        Branches { want, found: None, first: None }
     }
 
     fn check(
@@ -3284,7 +3486,12 @@ impl Branches {
         checker: &mut BodyChecker,
         check: impl FnOnce(&mut BodyChecker, Want) -> Expr,
     ) -> Expr {
+        let before = checker.errors.len();
         let mut value = check(checker, self.want.clone());
+        if let Some(first) = &self.first {
+            let note = "this branch comes first, and decides the type";
+            checker.explain_since(before, &[last(&value).span.clone()], None, Some((note, first)));
+        }
         if value.ty == Ty::Never {
             return value;
         }
@@ -3296,6 +3503,7 @@ impl Branches {
         }
         if let Want::Value = self.want {
             self.want = Want::Type(value.ty.clone());
+            self.first = Some(last(&value).span.clone());
         }
         self.found.get_or_insert(match &self.want {
             Want::Type(ty) => ty.clone(),
@@ -3309,10 +3517,57 @@ impl Branches {
     }
 }
 
+/// The value of a block is that of its last line.
+pub fn last(value: &Expr) -> &Expr {
+    match &value.kind {
+        ExprKind::Block(values) => values.last().map_or(value, last),
+        ExprKind::Coerce(inner) => last(inner),
+        _ => value,
+    }
+}
+
 fn error_expr(span: &Span) -> Expr {
     Expr { kind: ExprKind::Error, ty: Ty::Error, span: span.clone() }
 }
 
 fn unit_expr(kind: ExprKind, span: &Span) -> Expr {
     Expr { kind, ty: Ty::unit(), span: span.clone() }
+}
+
+/// The expressions that decide what this is, one for each branch.
+fn results(value: &AssignExpr) -> Vec<Span> {
+    fn block(value: &BlockExpr, found: &mut Vec<Span>) {
+        match value {
+            BlockExpr::Block(block) => match block.body.last() {
+                Some((Statement::Expr(value), _)) => found.extend(results(value)),
+                _ => {}
+            },
+            BlockExpr::If(if_) => {
+                control(&if_.main_body, found);
+                if_.elif_expr_body.iter().for_each(|(_, body)| control(body, found));
+                if_.else_body.iter().for_each(|body| control(body, found));
+            }
+            BlockExpr::Match(match_) => match_.branches.iter().for_each(|branch| control(&branch.body, found)),
+            BlockExpr::For(_) | BlockExpr::While(_) => {}
+        }
+    }
+    fn control(value: &ControlExpr, found: &mut Vec<Span>) {
+        match value {
+            ControlExpr::Expr(value) => found.extend(values_of(value)),
+            ControlExpr::Block(value) => block(&BlockExpr::Block(value.clone()), found),
+        }
+    }
+    let mut found = Vec::new();
+    match value {
+        AssignExpr::Expr(value) => return values_of(value),
+        AssignExpr::BlockExpr(value, _) => block(value, &mut found),
+    }
+    found
+}
+
+fn values_of(value: &Spanned<ast::Expr>) -> Vec<Span> {
+    match &value.0 {
+        ast::Expr::Control(control) => results(&AssignExpr::BlockExpr(control.clone(), value.1.clone())),
+        _ => vec![value.1.clone()],
+    }
 }

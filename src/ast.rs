@@ -265,6 +265,7 @@ pub struct Close {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FromImport {
     pub module_path: Vec<String>,
+    pub module_span: Span,
     pub items: Vec<String>,
     pub item_spans: Vec<Span>,
     pub span: Span,
@@ -275,6 +276,7 @@ pub struct FromImport {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectImport {
     pub module_path: Vec<String>,
+    pub module_span: Span,
     pub item: String,
     pub item_span: Span,
     pub span: Span,

@@ -35,7 +35,7 @@ pub struct Import<'a> {
     /// `Add^Number` is stored as `Number^Add`.
     pub items: Vec<&'a str>,
     pub item_spans: Vec<Span>,
-    pub span: Span,
+    pub module_span: Span,
     /// Others can import these names from here as well.
     pub exported: bool,
 }
@@ -43,6 +43,7 @@ pub struct Import<'a> {
 #[derive(Clone)]
 pub struct Definition {
     pub symbol: Symbol,
+    pub span: Span,
     pub exported: bool,
 }
 
@@ -116,14 +117,14 @@ impl<'a> Names<'a> {
                     module: import.module_path.join("."),
                     items: import.items.iter().map(String::as_str).collect(),
                     item_spans: import.item_spans.clone(),
-                    span: import.span.clone(),
+                    module_span: import.module_span.clone(),
                     exported: import.exported,
                 }),
                 Def::Import(ImportStatement::Direct(import)) => names.imports.push(Import {
                     module: import.module_path.join("."),
                     items: vec![&import.item],
                     item_spans: vec![import.item_span.clone()],
-                    span: import.span.clone(),
+                    module_span: import.module_span.clone(),
                     exported: import.exported,
                 }),
             }
@@ -132,11 +133,11 @@ impl<'a> Names<'a> {
     }
 
     fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {
-        if self.defined.contains_key(name) {
+        if let Some(first) = self.defined.get(name) {
             let message = format!("`{}` is already defined", name);
-            self.errors.push(Diagnostic::new(message, span.clone()));
+            self.errors.push(Diagnostic::new(message, span.clone()).with_note("the first one is here", first.span.clone()));
         } else {
-            self.defined.insert(name, Definition { symbol, exported });
+            self.defined.insert(name, Definition { symbol, span: span.clone(), exported });
         }
     }
 

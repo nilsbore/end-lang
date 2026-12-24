@@ -141,7 +141,7 @@ fn folders_are_dependencies() {
         world.write("app", &[("main.end", main)]);
         world.fails("app", message);
     };
-    fails("from circles.circle import broken", "main.end:1:1: error: import from `circles`, since other packages only see");
+    fails("from circles.circle import broken", "main.end:1:6: error: import from `circles`, since other packages only see");
     fails("from circles import broken", "module `circles` does not define `broken`");
     fails("from circles import helper", "`export from circle`");
     fails("from shapes import Circle", "there is no module `shapes`");

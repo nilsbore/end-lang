@@ -1,0 +1,258 @@
+Error: expected a definition, found `/`
+   ╭─[ tests/messages/syntax.end:1:1 ]
+   │
+ 1 │ // The syntax of other languages
+   │ ┬
+   │ ╰── this is `/`
+   │
+   │ Help: A comment starts with `#`
+───╯
+
+Error: expected a definition, found `struct`
+   ╭─[ tests/messages/syntax.end:2:1 ]
+   │
+ 2 │ struct Point { x: i32 }
+   │ ───┬──
+   │    ╰──── this is `struct`
+   │
+   │ Help: Write `def type Name = {field: i32}`, and methods as `def Name.method(self: Name) -> ...`
+───╯
+
+Error: expected a definition, found `fn`
+   ╭─[ tests/messages/syntax.end:4:1 ]
+   │
+ 4 │ fn add(a: i32) -> i32 = a
+   │ ─┬
+   │  ╰── this is `fn`
+   │
+   │ Help: Write `def name(x: i32) -> i32 = ...` for a function
+───╯
+
+Error: expected a definition, found `let`
+   ╭─[ tests/messages/syntax.end:6:1 ]
+   │
+ 6 │ let total = 1
+   │ ─┬─
+   │  ╰─── this is `let`
+   │
+   │ Help: Write `def name: i32 = ...` for a constant. Variables belong into a function
+───╯
+
+Error: expected a definition, found `print`
+   ╭─[ tests/messages/syntax.end:8:1 ]
+   │
+ 8 │ print("hello")
+   │ ──┬──
+   │   ╰──── this is `print`
+   │
+   │ Help: Definitions start with `def`. A call belongs into a function, such as `def main() -> () = ...`
+───╯
+
+Error: expected a definition, found `dfe`
+    ╭─[ tests/messages/syntax.end:10:1 ]
+    │
+ 10 │ dfe f() -> () = ()
+    │ ─┬─
+    │  ╰─── this is `dfe`
+    │
+    │ Help: Did you mean `def`?
+────╯
+
+Error: the module comes first
+    ╭─[ tests/messages/syntax.end:12:1 ]
+    │
+ 12 │ import name from module
+    │ ─────┬─────
+    │      ╰─────── here
+    │
+    │ Help: Write `from module import name`
+────╯
+
+Error: expected `:`, found `)`
+    ╭─[ tests/messages/syntax.end:14:9 ]
+    │
+ 14 │ def f1(a) -> i32 = a
+    │         ┬
+    │         ╰── this is `)`
+    │
+    │ Help: Every parameter has a type, as in `a: i32`
+────╯
+
+Error: expected `->`, found `=`
+    ╭─[ tests/messages/syntax.end:16:10 ]
+    │
+ 16 │ def f2() = 1
+    │          ┬
+    │          ╰── this is `=`
+    │
+    │ Help: Every function says what it gives, as in `-> i32`, or `-> ()` for nothing
+────╯
+
+Error: expected `=`, found end of line
+    ╭─[ tests/messages/syntax.end:18:16 ]
+    │
+ 18 │ def f3() -> i32
+    │                ┬
+    │                ╰── here
+    │
+    │ Help: What a function does comes after a `=`
+────╯
+
+Error: expected `(` or `:` after the name, found `<`
+    ╭─[ tests/messages/syntax.end:21:7 ]
+    │
+ 21 │ def f4<T>(x: T) -> T = x
+    │       ┬
+    │       ╰── this is `<`
+    │
+    │ Help: Type parameters come last, as in `def name(x: T) -> T for T: type = ...`
+────╯
+
+Error: expected an indented block
+    ╭─[ tests/messages/syntax.end:25:1 ]
+    │
+ 25 │ def g1() -> () =
+    │ ─┬─
+    │  ╰─── here
+    │
+    │ Help: Write `pass` if there is nothing to do
+────╯
+
+Error: expected `:`, found `and`
+    ╭─[ tests/messages/syntax.end:29:10 ]
+    │
+ 29 │     if a and b: c()
+    │          ─┬─
+    │           ╰─── this is `and`
+    │
+    │ Help: Write `&&`
+────╯
+
+Error: expected `:`, found `a`
+    ╭─[ tests/messages/syntax.end:32:12 ]
+    │
+ 32 │     if not a: b()
+    │            ┬
+    │            ╰── this is `a`
+    │
+    │ Help: Write `!`
+────╯
+
+Error: expected `:`, found `if`
+    ╭─[ tests/messages/syntax.end:36:10 ]
+    │
+ 36 │     else if c: d()
+    │          ─┬
+    │           ╰── this is `if`
+    │
+    │ Help: Write `elif`
+────╯
+
+Error: expected an expression, found `=`
+    ╭─[ tests/messages/syntax.end:39:8 ]
+    │
+ 39 │     a += 1
+    │        ┬
+    │        ╰── this is `=`
+    │
+    │ Help: There is no `+=`. Write `a = a + b`
+────╯
+
+Error: expected a variable name, but `mut` is a reserved word
+    ╭─[ tests/messages/syntax.end:42:9 ]
+    │
+ 42 │     let mut a = 1
+    │         ─┬─
+    │          ╰─── here
+    │
+    │ Help: Every variable can get another value, so leave it out
+────╯
+
+Error: expected end of line, found `=>`
+    ╭─[ tests/messages/syntax.end:45:15 ]
+    │
+ 45 │     let f = x => x + 1
+    │               ─┬
+    │                ╰── this is `=>`
+    │
+    │ Help: A function without a name starts with `fn`, as in `fn x => x + 1`
+────╯
+
+Error: expected end of line, found `1`
+    ╭─[ tests/messages/syntax.end:48:17 ]
+    │
+ 48 │     let a = b ? 1 : 2
+    │                 ┬
+    │                 ╰── this is `1`
+    │
+    │ Help: Write `if a: b else: c` to choose a value
+────╯
+
+Error: expected `,` or `)`, found `:`
+    ╭─[ tests/messages/syntax.end:51:20 ]
+    │
+ 51 │     let p = Point(x: 1)
+    │                    ┬
+    │                    ╰── this is `:`
+    │
+    │ Help: Write `x = ...` to name an argument
+────╯
+
+Error: expected `=`, found `:`
+    ╭─[ tests/messages/syntax.end:54:15 ]
+    │
+ 54 │     let p = {x: 1}
+    │               ┬
+    │               ╰── this is `:`
+    │
+    │ Help: Write `x = ...` for the field of a value. A `:` is for types
+────╯
+
+Error: expected a match arm, such as `| None => 0`
+    ╭─[ tests/messages/syntax.end:58:9 ]
+    │
+ 58 │         1 => b()
+    │         ┬
+    │         ╰── here
+────╯
+
+Error: expected an expression, found `else`
+    ╭─[ tests/messages/syntax.end:61:5 ]
+    │
+ 61 │     else: a()
+    │     ──┬─
+    │       ╰─── this is `else`
+    │
+    │ Help: It belongs to an `if`, in the same column
+────╯
+
+Error: expected a variable name, but `ref` is a reserved word
+    ╭─[ tests/messages/syntax.end:64:9 ]
+    │
+ 64 │     let ref = 1
+    │         ─┬─
+    │          ╰─── here
+    │
+    │ Help: Choose another name
+────╯
+
+Error: expected end of line, found `=`
+    ╭─[ tests/messages/syntax.end:66:20 ]
+    │
+ 66 │ def h5() -> () = a = 1
+    │                    ┬
+    │                    ╰── this is `=`
+    │
+    │ Help: A variable is changed on a line of its own. To compare, write `==`
+────╯
+
+Error: expected an expression, found `str`
+    ╭─[ tests/messages/syntax.end:69:11 ]
+    │
+ 69 │     print(str(1))
+    │           ─┬─
+    │            ╰─── this is `str`
+    │
+    │ Help: Use `x.toString()`, and `+` to put texts together
+────╯
+

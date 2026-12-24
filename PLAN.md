@@ -589,6 +589,13 @@ mistakes, and all names in it still mean the same.
 - [ ] No suggestions for the fields in `{...}` and `T(...)`, and none for variants in patterns
 - [x] No formatter. It works like `gofmt`: no options, and long lines stay long
 
+#### Messages
+
+- [x] Every stage was read as somebody who is new to the language would (2026-12-24): what is wrong, exactly where, and what to write.
+  Names that look alike are suggested, and the syntax of other languages is recognized. `ariadne` is at 0.6
+- `chumsky` is not coming back for that. Good messages came from knowing what was expected and found, which the parser does anyway
+- [ ] A note can only show a place in the same file, so nothing points at a definition in another module
+
 #### Tests
 
 - `def test "..."` is a definition like `def type` and `def trait`, so it needs no attributes or naming rules.

@@ -1,0 +1,126 @@
+Error: this text has no `"` at its end
+   ╭─[ tests/messages/text.end:3:11 ]
+   │
+ 3 │     print("no end)
+   │           ────┬───
+   │               ╰───── here
+   │
+   │ Help: For one with several lines, write `\n`
+───╯
+
+Error: `;` has no meaning here
+   ╭─[ tests/messages/text.end:6:14 ]
+   │
+ 6 │     let a = 1;
+   │              ┬
+   │              ╰── here
+   │
+   │ Help: Lines end without one
+───╯
+
+Error: `“` has no meaning here
+   ╭─[ tests/messages/text.end:7:13 ]
+   │
+ 7 │     let b = “x”
+   │             ┬
+   │             ╰── here
+   │
+   │ Help: Texts are written with `"`
+───╯
+
+Error: `”` has no meaning here
+   ╭─[ tests/messages/text.end:7:15 ]
+   │
+ 7 │     let b = “x”
+   │               ┬
+   │               ╰── here
+   │
+   │ Help: Texts are written with `"`
+───╯
+
+Error: `&` has no meaning here
+   ╭─[ tests/messages/text.end:8:15 ]
+   │
+ 8 │     let c = a & b
+   │               ┬
+   │               ╰── here
+   │
+   │ Help: Write `&&` for "and"
+───╯
+
+Error: this has several characters of Unicode, but a `char` is one
+   ╭─[ tests/messages/text.end:9:13 ]
+   │
+ 9 │     let d = 'ab'
+   │             ──┬─
+   │               ╰─── here
+   │
+   │ Help: Use a text: "..."
+───╯
+
+Error: there is no such escape sequence
+    ╭─[ tests/messages/text.end:10:14 ]
+    │
+ 10 │     let e = "\q"
+    │              ─┬
+    │               ╰── here
+    │
+    │ Help: Those are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\x41` and `\u{e9}`. For a `\`, write two
+────╯
+
+Error: this number is too large
+    ╭─[ tests/messages/text.end:13:13 ]
+    │
+ 13 │     let a = 99999999999999999999999
+    │             ───────────┬───────────
+    │                        ╰───────────── here
+    │
+    │ Help: The largest is that of an `u64`, 18446744073709551615
+────╯
+
+Error: unexpected `abc` after a number
+    ╭─[ tests/messages/text.end:14:13 ]
+    │
+ 14 │     let b = 12abc
+    │             ──┬──
+    │               ╰──── here
+────╯
+
+Error: expected `]`, found `)`
+    ╭─[ tests/messages/text.end:18:16 ]
+    │
+ 18 │     print([1, 2)
+    │           ┬    ┬
+    │           ╰─────── this `[` is still open
+    │                │
+    │                ╰── this is `)`
+────╯
+
+Error: `)` has no matching opening bracket
+    ╭─[ tests/messages/text.end:21:13 ]
+    │
+ 21 │     print(1))
+    │             ┬
+    │             ╰── here
+────╯
+
+Error: this line belongs to no block
+    ╭─[ tests/messages/text.end:25:1 ]
+    │
+ 25 │     print(a)
+    │ ──┬─
+    │   ╰─── here
+    │
+    │ Help: It starts with 4 spaces, but the lines around it with 0 or 8
+────╯
+
+Error: tabs cannot be used for indentation
+    ╭─[ tests/messages/text.end:29:1 ]
+    │
+ 29 │     print(a)
+    │ ┬───
+    │ ╰───── here
+    │
+    │ Help: Use spaces
+────╯
+

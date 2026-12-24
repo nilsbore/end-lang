@@ -1,6 +1,6 @@
 //! Step 4: check the signatures of a module, and that its implementations are complete.
 
-use super::infer::Infer;
+use super::infer::{needed_by, Infer};
 use super::permissions::{copyable, is_mut, member_passing, passing};
 use super::types::*;
 use crate::diagnostics::{Diagnostic, Span};
@@ -76,7 +76,7 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
 
     if let Some(param) = trait_.generics.first() {
         if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)) {
-            error(format!("{} (needed by `{}`)", problem, trait_.name), &def.span);
+            error(needed_by(&problem, &trait_.name), &def.span);
         }
     }
 

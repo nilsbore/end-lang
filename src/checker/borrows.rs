@@ -10,6 +10,7 @@
 //!
 //! This runs after `permissions`, and uses what that found out.
 
+use super::body::last;
 use super::infer::Infer;
 use super::permissions::{self, *};
 use super::typed::*;
@@ -156,7 +157,7 @@ fn solver<'a>(
     builder.add(Event::Join);
     builder.params();
     let result = builder.value(&body.value);
-    builder.leave(result, &body.value.span);
+    builder.leave(result, &last(&body.value).span);
     if builder.loans.is_empty() {
         return None;
     }
@@ -463,7 +464,7 @@ impl<'a> Builder<'a> {
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     let sources = self.value(value);
-                    self.leave(sources, &value.span);
+                    self.leave(sources, &last(&value).span);
                 }
                 self.ends.clear();
                 Vec::new()
@@ -969,6 +970,11 @@ impl<'a> Solver<'a> {
                 !errors.iter().any(|other| other.message == error.message && other.span == error.span)
             }));
         }
+        // What leaves the function is also used after its end. Once is enough.
+        let others = errors.iter().filter(|error| error.label.is_none());
+        let places = others.flat_map(|error| error.notes.iter().map(|(_, span)| span).chain([&error.span]));
+        let leaving: Vec<Span> = places.cloned().collect();
+        errors.retain(|error| error.label.is_none() || !leaving.contains(&error.span));
         errors
     }
 
@@ -1256,7 +1262,7 @@ impl<'a> Solver<'a> {
     ) -> Diagnostic {
         let path = self.show(path);
         let message = match (access, loan.is_mut) {
-            (Access::End, _) => format!("`{}` ends here, but what was borrowed from it is still used", path),
+            (Access::End, _) => format!("`{}` ends with its block, but what was borrowed from it is still used", path),
             (Access::Read, _) => format!("`{}` cannot be used while something else can change it", path),
             (Access::Change, true) if self.locals.get(loan.path.root).map_or(false, |local| local.ty.is_changing()) => {
                 format!("`{}` can change something, so it cannot be used twice at the same time", path)
@@ -1264,8 +1270,12 @@ impl<'a> Solver<'a> {
             (Access::Change, _) => format!("`{}` cannot be changed while it is borrowed", path),
             (Access::Move, _) => format!("`{}` cannot be moved while it is borrowed", path),
         };
-        let mut error = Diagnostic::new(message, span.clone()).with_note("borrowed here", loan.span.clone());
-        if let Some(later) = self.next_use(node, holder) {
+        let mut error = match access {
+            // That is the end of the whole block, so where it was borrowed says more.
+            Access::End => Diagnostic::new(message, loan.span.clone()).with_label("borrowed here"),
+            _ => Diagnostic::new(message, span.clone()).with_note("borrowed here", loan.span.clone()),
+        };
+        if let Some(later) = self.next_use(node, holder).filter(|later| *later != loan.span) {
             error = error.with_note("and used later here", later);
         }
         error
@@ -1312,6 +1322,7 @@ impl<'a> Solver<'a> {
             Leaving::Result(_) => format!("this borrows from `{}`, which ends with the function", path),
             Leaving::Store => format!("this borrows from `{}`, which ends before what it is stored in", path),
         };
-        Diagnostic::new(message, span.clone()).with_note("borrowed here", loan.span.clone())
+        let error = Diagnostic::new(message, span.clone());
+        if loan.span == *span { error } else { error.with_note("borrowed here", loan.span.clone()) }
     }
 }

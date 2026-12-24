@@ -64,7 +64,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/packages.rs` reads `dacapo.toml`, chooses versions, runs `git` and writes `dacapo.lock`. Modules of a dependency are called
      `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
 
-7. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
+7. **Diagnostics** (`src/diagnostics.rs`): Spans, and errors, which `ariadne` draws
+   - `src/hints.rs` finds names that look alike, and knows what people write in other languages
 
 8. **Tests** (`src/testing.rs`): Runs them and shows what went wrong
 
@@ -554,6 +555,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - A `tests/fail` program lists its expected errors as `# error: line: text`
 - A `tests/run` program must print its `.out` file, and end with the code in `# exit: N`
 - `memory_is_released` runs the same programs under valgrind, if it is installed
+- `tests/messages` has the drawn errors for each stage. Look at them after changing a message:
+  `UPDATE_MESSAGES=1 cargo test --test programs messages` writes them again
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
@@ -739,6 +742,14 @@ Rules that are easy to miss:
 ### Error Reporting
 Errors are printed with the `ariadne` crate, or as `path:line:column: error: message` with
 `--error-format=short`. They are ordered by file and position. Any error exits with status 1.
+
+- A message is `problem. Advice`: the first sentence is the headline, and the others are drawn as `Help:`. A `.` in code between
+  backticks does not count. The advice says what to write, and has to be true, so try it
+- The place is the smallest one that is wrong, such as the name of a module and not the whole import. `Diagnostic::label` says what
+  is there, and `notes` show other places. If a type was expected, `explain_since` in `body.rs` says why
+- One mistake gives one error. What follows from it is left out: `Ty::Error` fits everything, and names of an import that failed
+  are not reported again
+- `Parser::advice` is for the syntax of other languages, by what was expected and what was found
 
 ## Key Files to Understand
 

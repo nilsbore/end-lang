@@ -1,2 +1,2 @@
-# error: 2: unterminated string
+# error: 2: this text has no `"` at its end
 def x: String = "abc

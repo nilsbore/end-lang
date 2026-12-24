@@ -13,6 +13,7 @@
 //! never a newer one. So the result only depends on the files, and there is nothing to search for. `dacapo.lock` has the
 //! commits, so that a tag that was moved is noticed.
 
+use crate::hints;
 use crate::diagnostics::Span;
 use crate::lexer;
 use crate::link;
@@ -138,7 +139,11 @@ impl Manifest {
                     }
                 }
                 _ => {
-                    let message = format!("unknown key `{}`. There are `name`, `version` and `dependencies`", key);
+                    let near = hints::did_you_mean(key, ["name", "version", "dependencies"]);
+                    let message = match &near[..] {
+                        "" => format!("unknown key `{}`. There are `name`, `version` and `dependencies`", key),
+                        near => format!("unknown key `{}`{}", key, near),
+                    };
                     return Err(manifest.problem(message, manifest.span(key_span)));
                 }
             }

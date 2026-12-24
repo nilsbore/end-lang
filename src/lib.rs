@@ -9,6 +9,7 @@ mod codegen;
 mod diagnostics;
 mod format;
 mod graph;
+mod hints;
 mod ir;
 mod lexer;
 mod link;
@@ -489,7 +490,12 @@ pub fn dacapo(arguments: Vec<String>) -> ExitCode {
         "build" => Action::Build,
         "run" => Action::Run,
         "test" => Action::Test,
-        _ => return wrong(&format!("there is no command `{}`", command), USAGE),
+        _ => {
+            let commands = ["new", "add", "check", "build", "run", "test", "format", "lsp"];
+            let near = hints::did_you_mean(command, commands);
+            eprintln!("error: there is no command `{}`{}\nThere are {}. `dacapo --help` says more", command, near, commands.join(", "));
+            return ExitCode::from(2);
+        }
     };
     match parse_arguments(Tool::Dacapo, action, rest) {
         Ok(options) => with_large_stack(move || run(&options)),

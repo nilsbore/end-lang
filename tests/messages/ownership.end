@@ -1,0 +1,44 @@
+# Who owns values, and who borrows them
+def eat(v: given Vec[i32]) -> () = ()
+
+def moved() -> () =
+    let a = [1]
+    let b = a.give
+    print(a)
+    print(b)
+
+def in_a_loop() -> () =
+    let a = [1]
+    for i in range(0, 3): eat(a.give)
+
+def changed() -> () =
+    let a = [1]
+    let b = a
+    a.mut.push(2)
+    print(b)
+
+def while_looping() -> () =
+    let a = [1]
+    for x in a: a.mut.push(x)
+
+def leaves() -> ref Vec[i32] =
+    let a = [1]
+    a.ref
+
+def ends() -> () =
+    let a = [1].ref
+    if true:
+        let b = [2]
+        a = b.ref
+    print(a)
+
+def parameter(v: Vec[i32]) -> () =
+    v.mut.push(1)
+
+def without_mut() -> () =
+    let numbers = [1]
+    numbers.push(2)
+
+def keeps(v: Vec[i32]) -> Vec[Vec[i32]] = [v]
+
+def main() -> () = ()

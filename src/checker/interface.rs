@@ -7,6 +7,7 @@ use super::names::{self, Names};
 use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
+use crate::hints;
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use crate::graph::cycles;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -445,7 +446,10 @@ impl<'a> Resolver<'a> {
                         0
                     }
                     None => {
-                        self.error(format!("type `{}` is not defined", text), span);
+                        // Otherwise the import has the mistake.
+                        if !self.names[self.module].imports.iter().any(|import| import.items.contains(&&text[..])) {
+                            self.error(format!("type `{}` is not defined{}", text, self.instead_of(&text)), span);
+                        }
                         parts.failed = true;
                         return;
                     }
@@ -499,6 +503,19 @@ impl<'a> Resolver<'a> {
             }
             result => result,
         }
+    }
+
+    /// What was probably meant by the name of a type.
+    fn instead_of(&self, name: &str) -> String {
+        if let Some(advice) = hints::type_(name) {
+            return format!(". {}", advice);
+        }
+        let is_type = |symbol: &Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Trait(_));
+        let own = self.scope.iter().filter(|(_, symbol)| is_type(symbol)).map(|(name, _)| &name[..]);
+        let shared = self.prelude.defined.iter().filter(|(_, def)| def.exported && is_type(&def.symbol)).map(|(name, _)| *name);
+        let params = self.params.iter().map(|param| &param.name[..]);
+        let prims = ["bool", "char", "String", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
+        hints::did_you_mean(name, own.chain(shared).chain(params).chain(prims))
     }
 
     /// The bound of the type parameter at this position.
@@ -571,6 +588,19 @@ impl<'a> Resolver<'a> {
         Some(TypeId { module: self.module, index })
     }
 
+    /// A name for a type that does not exist.
+    fn is_unknown(&self, ty: &Spanned<Type>) -> bool {
+        match &ty.0 {
+            Type::Ident(name) => {
+                let text = &name.path[0].0;
+                let is_imported = self.names[self.module].imports.iter().any(|import| import.items.contains(&&text[..]));
+                let is_param = self.params.iter().any(|param| *param.name == **text);
+                name.path.len() == 1 && self.lookup(text).is_none() && Prim::from_name(text).is_none() && !is_imported && !is_param
+            }
+            _ => false,
+        }
+    }
+
     fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
         let generics = self.generics(&def.generics);
         let mut required_traits = Vec::new();
@@ -596,9 +626,19 @@ impl<'a> Resolver<'a> {
                 if let Some(span) = &def.without_copy {
                     self.error(format!("`{}` is only a name for these types, which have to say this themselves", def.name.0), span);
                 }
-                self.expanding = self.own_id(def).into_iter().collect();
-                self.union(types);
-                self.expanding.clear();
+                if types.iter().all(|ty| self.is_unknown(ty)) {
+                    let names: Vec<_> = types.iter().map(|(ty, _)| ty.to_string()).collect();
+                    let message = format!(
+                        "there are no types `{}`. For an enum, start with a `|`, as in `| {}`",
+                        names.join("` and `"),
+                        names.join(" | ")
+                    );
+                    self.error(message, &def.ty.1);
+                } else {
+                    self.expanding = self.own_id(def).into_iter().collect();
+                    self.union(types);
+                    self.expanding.clear();
+                }
                 if std::mem::take(&mut self.is_cyclic) {
                     let message = format!("`{}` is defined as itself. Use an enum", def.name.0);
                     self.error(message, &def.name.1);
@@ -831,7 +871,7 @@ fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>)
     if let Some(definition) = source.defined.get(item) {
         return match definition.exported {
             true => Ok(definition.symbol),
-            false => Err(format!("`{}` is private to module `{{module}}`", item)),
+            false => Err(format!("`{0}` is private to module `{{module}}`. Write `export def` there, if others should use it", item)),
         };
     }
     let missing = || format!("module `{{module}}` does not define `{}`", item);
@@ -858,16 +898,23 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
         scope.insert(name.to_string(), definition.symbol);
     }
     for import in &own.imports {
-        let mut error = |message| errors.push(Diagnostic::new(message, import.span.clone()));
+        let mut error = |message, span: &Span| errors.push(Diagnostic::new(message, span.clone()));
         let Some(source) = imported_module(names, own, import) else {
             let package = import.module.split('.').next().unwrap_or_default();
             error(match own.visible.dependencies.contains_key(package) {
                 true => format!("import from `{0}`, since other packages only see what the mod.end of `{0}` exports", package),
-                false => format!("there is no module `{}`", import.module),
-            });
+                false => {
+                    let prefix = &own.visible.prefix;
+                    let paths = names.iter().skip(PRELUDE + 1).filter(|other| other.path != own.path);
+                    let known = paths.filter_map(|other| other.path.strip_prefix(&prefix[..]).filter(|path| !path.is_empty()));
+                    let packages = own.visible.dependencies.keys().map(|name| &name[..]);
+                    let near = hints::did_you_mean(&import.module, known.chain(packages));
+                    format!("there is no module `{}`{}", import.module, near)
+                }
+            }, &import.module_span);
             continue;
         };
-        for item in &import.items {
+        for (item, item_span) in import.items.iter().zip(&import.item_spans) {
             if let Some((ty, trait_)) = item.split_once('^') {
                 // Implementations apply everywhere. The import only documents the dependency.
                 let implements = source.opens.iter().any(|open| {
@@ -881,7 +928,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                     error(format!(
                         "module `{}` does not implement `{}^{}`",
                         import.module, trait_, ty
-                    ));
+                    ), item_span);
                 }
                 continue;
             }
@@ -889,10 +936,18 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                 Ok(symbol) => {
                     let previous = scope.insert(item.to_string(), symbol);
                     if previous.map_or(false, |previous| previous != symbol) {
-                        error(format!("`{}` is already defined", item));
+                        error(format!("`{}` is already defined", item), item_span);
                     }
                 }
-                Err(message) => error(message.replace("{module}", &import.module)),
+                Err(message) => {
+                    let known = source.defined.iter().filter(|(_, def)| def.exported).map(|(name, _)| *name);
+                    let passed_on = source.imports.iter().filter(|import| import.exported).flat_map(|import| import.items.iter().copied());
+                    let near = match message.contains(". ") {
+                        true => String::new(),
+                        false => hints::did_you_mean(item, known.chain(passed_on)),
+                    };
+                    error(message.replace("{module}", &import.module) + &near, item_span)
+                }
             }
         }
     }

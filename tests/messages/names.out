@@ -1,0 +1,206 @@
+Error: there is no module `nothing`
+   ╭─[ tests/messages/names.end:2:6 ]
+   │
+ 2 │ from nothing import something
+   │      ───┬───
+   │         ╰───── here
+───╯
+
+Error: there are no types `Square` and `Circle`
+   ╭─[ tests/messages/names.end:6:18 ]
+   │
+ 6 │ def type Shape = Square | Circle
+   │                  ───────┬───────
+   │                         ╰───────── here
+   │
+   │ Help: For an enum, start with a `|`, as in `| Square | Circle`
+───╯
+
+Error: type `Strin` is not defined
+   ╭─[ tests/messages/names.end:9:14 ]
+   │
+ 9 │ def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+   │              ──┬──
+   │                ╰──── here
+   │
+   │ Help: Did you mean `String`?
+───╯
+
+Error: type `string` is not defined
+   ╭─[ tests/messages/names.end:9:24 ]
+   │
+ 9 │ def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+   │                        ───┬──
+   │                           ╰──── here
+   │
+   │ Help: Did you mean `String`?
+───╯
+
+Error: type `List` is not defined
+   ╭─[ tests/messages/names.end:9:35 ]
+   │
+ 9 │ def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+   │                                   ────┬────
+   │                                       ╰────── here
+   │
+   │ Help: Use `Vec[T]`
+───╯
+
+Error: type `Persn` is not defined
+   ╭─[ tests/messages/names.end:9:49 ]
+   │
+ 9 │ def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+   │                                                 ──┬──
+   │                                                   ╰──── here
+   │
+   │ Help: Did you mean `Person`?
+───╯
+
+Error: type `Whatever` is not defined
+   ╭─[ tests/messages/names.end:9:59 ]
+   │
+ 9 │ def types(a: Strin, b: string, c: List[i32], d: Persn, e: Whatever) -> () = ()
+   │                                                           ────┬───
+   │                                                               ╰───── here
+───╯
+
+Error: `cuont` is not defined
+    ╭─[ tests/messages/names.end:13:11 ]
+    │
+ 13 │     print(cuont)
+    │           ──┬──
+    │             ╰──── here
+    │
+    │ Help: Did you mean `count`?
+────╯
+
+Error: `null` is not defined
+    ╭─[ tests/messages/names.end:14:11 ]
+    │
+ 14 │     print(null)
+    │           ──┬─
+    │             ╰─── here
+    │
+    │ Help: Write `None`, in an `Option[T]`
+────╯
+
+Error: `println` is not defined
+    ╭─[ tests/messages/names.end:15:5 ]
+    │
+ 15 │     println(count)
+    │     ───┬───
+    │        ╰───── here
+    │
+    │ Help: Use `print(...)`, which ends the line
+────╯
+
+Error: `conut` is not defined
+    ╭─[ tests/messages/names.end:16:13 ]
+    │
+ 16 │     count = conut + 1
+    │             ──┬──
+    │               ╰──── here
+    │
+    │ Help: Did you mean `count`?
+────╯
+
+Error: `cuont` is not defined, use `let cuont = ...`
+    ╭─[ tests/messages/names.end:17:5 ]
+    │
+ 17 │     cuont = 2
+    │     ──┬──
+    │       ╰──── here
+    │
+    │ Help: Did you mean `count`?
+────╯
+
+Error: `Person` has no field `birthyear`
+    ╭─[ tests/messages/names.end:18:39 ]
+    │
+ 18 │     let person = Person(name = "Ada", birthyear = 1815)
+    │                                       ────┬────
+    │                                           ╰────── here
+    │
+    │ Help: Did you mean `birthYear`?
+────╯
+
+Error: `Person` has no field `nam`
+    ╭─[ tests/messages/names.end:19:18 ]
+    │
+ 19 │     print(person.nam)
+    │                  ─┬─
+    │                   ╰─── here
+    │
+    │ Help: Did you mean the field `name`?
+────╯
+
+Error: `Person` has no field `size`
+    ╭─[ tests/messages/names.end:20:18 ]
+    │
+ 20 │     print(person.size)
+    │                  ──┬─
+    │                    ╰─── here
+    │
+    │ Help: Its fields are `birthYear`, `name`
+────╯
+
+Error: `greet` has no parameter `prson`
+    ╭─[ tests/messages/names.end:21:17 ]
+    │
+ 21 │     print(greet(prson = person, loud = true))
+    │                 ──┬──
+    │                   ╰──── here
+    │
+    │ Help: Did you mean `person`?
+────╯
+
+Error: `Vec[i32]` has no method `length`
+    ╭─[ tests/messages/names.end:23:16 ]
+    │
+ 23 │     print(list.length())
+    │                ───┬──
+    │                   ╰──── here
+    │
+    │ Help: Did you mean `len(...)`?
+────╯
+
+Error: `Vec[i32]` has no method `psh`
+    ╭─[ tests/messages/names.end:24:14 ]
+    │
+ 24 │     list.mut.psh(3)
+    │              ─┬─
+    │               ╰─── here
+    │
+    │ Help: Did you mean `push(...)`?
+────╯
+
+Error: `String` has no method `to_upper`
+    ╭─[ tests/messages/names.end:25:15 ]
+    │
+ 25 │     print("a".to_upper())
+    │               ────┬───
+    │                   ╰───── here
+    │
+    │ Help: Did you mean `toUpper(...)`?
+────╯
+
+Error: `Color` has no variant `Rde`
+    ╭─[ tests/messages/names.end:28:11 ]
+    │
+ 28 │         | Rde => 1
+    │           ─┬─
+    │            ╰─── here
+    │
+    │ Help: Did you mean `Red`?
+────╯
+
+Error: `break` is not defined
+    ╭─[ tests/messages/names.end:31:9 ]
+    │
+ 31 │         break
+    │         ──┬──
+    │           ╰──── here
+    │
+    │ Help: Loops always go on. Put this one into a function, and use `return` to leave it
+────╯
+

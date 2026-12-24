@@ -521,7 +521,7 @@ def g() -> String = 5.toString() + 1.5.toString()
 ",
     );
     rejects_with_common("def f(p: Person) -> String = p.show", "`show` is a method, call it with `show(...)`");
-    rejects_with_common("def f(p: Person) -> String = p.name()", "`String` is not a function");
+    rejects_with_common("def f(p: Person) -> String = p.name()", "this is `String`, and not a function");
     rejects_with_common(
         "def Person.a(self: Person) -> i32 = 1\ndef Person.a(self: Person) -> i32 = 2",
         "`Person` already has a method `a`",
@@ -537,7 +537,7 @@ fn arguments() {
     rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f(b = 1)", "`f` has no parameter `b`");
     rejects("def f(a: i32, b: i32) -> i32 = a\ndef g() -> i32 = f(1, a = 1)", "argument `a` is given twice");
     rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f()", "`f` takes 1 argument, but 0 were given");
-    rejects("def f() -> i32 = 1(2)", "`integer` is not a function");
+    rejects("def f() -> i32 = 1(2)", "this is an integer, and not a function");
 }
 
 #[test]
@@ -629,7 +629,7 @@ def j(v: Vec[String]) -> Names = Names(v.share)
     );
     rejects("def f(v: Vec[i32]) -> i32 = v[true]", "an index must be an integer, not `bool`");
     rejects("def f(v: Vec[i32]) -> i32 = v[1.5]", "an index must be an integer");
-    rejects("def f(v: String) -> char = v[0]", "`String` has no elements to index. Use `.chars()` for its characters");
+    rejects("def f(v: String) -> char = v[0]", "this is `String`, which has no elements to index. Use `.chars()` for its characters");
     rejects("def f(v: Vec[i32], i: i32) -> i32 = v[i, i]", "there can only be one index");
     rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "`i32` is a type, not a value");
     rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");
@@ -741,7 +741,7 @@ def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
     rejects(&with(&["let q = t.kids", "on(t.mut, fn(x) => x.kids = [])", "print(q.len())"]), "`t` cannot be changed while it is borrowed");
     rejects(&with(&["let f = fn(a: mut Vec[i32], b: mut Vec[i32]) => a.mut.push(1)", "f(v.mut, v.mut)"]), "`v` is passed as `mut` twice in one call");
     rejects(&with(&["let f = fn(a: mut Vec[i32], b: Vec[i32]) => a.mut.push(1)", "f(v.mut, v)"]), "`v` cannot be changed while it is borrowed");
-    rejects(&with(&["let f = fn(a: mut Vec[i32]) => a.mut.push(1)", "f(v)"]), "it must be passed as `x.mut`");
+    rejects(&with(&["let f = fn(a: mut Vec[i32]) => a.mut.push(1)", "f(v)"]), "it must be passed as `");
 
     // It does not leave the function.
     let lent = "is only lent to this function while it runs, so the result cannot borrow from it";
@@ -1144,6 +1144,19 @@ fn types_say_that_their_values_move() {
         "def type A without copy = {n: i32}",
     ] {
         accepts(source);
+    }
+}
+
+#[test]
+fn one_mistake_gives_one_error() {
+    for (source, message) in [
+        ("def type P = {birthYear: i32}\ndef f() -> P = P(birthyear = 1)", ":2: `P` has no field `birthyear`. Did you mean `birthYear`?"),
+        ("from nowhere import a, B\ndef f(b: B) -> () = print(a(b))", ":1: there is no module `nowhere`"),
+        ("def type C = Red | Green\ndef f(c: C) -> i32 = 1", ":1: there are no types `Red` and `Green`. For an enum, start with a `|`, as in `| Red | Green`"),
+        ("def f() -> Vecc[i32] = []", ":1: type `Vecc` is not defined. Did you mean `Vec`?"),
+        ("def f() -> ref Vec[i32] =\n    let a = [1]\n    a.ref", ":3: this borrows from `a`, which ends with the function"),
+    ] {
+        assert_eq!(run(&[("", source)], 1).err(), Some(vec![message.to_string()]), "{}", source);
     }
 }
 
@@ -1599,7 +1612,7 @@ def k() -> () =
     rejects("def f() -> () =\n    let g = fn(x) => x", "cannot tell what the type of `x` is here");
     rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `Vec[bool]`, found `Vec[i32]`");
     rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `mut (i32) -> _`, found `(String) -> _`");
-    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "expected `mut (i32) -> _`, found `(_, _) -> _`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "this function has 2 parameters, but it is called with 1 value");
     rejects("def f() -> i32 = (fn(a: i32, a: i32) => a)(1, 2)", "parameter `a` is repeated");
     rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x) => y)", "`y` is not defined");
 }
@@ -1684,7 +1697,7 @@ def g(t: given Tree, w: Tree, n: i32) -> i32 =
     rejects(&with(&["out.each(fn(x) => out.mut.push(x))"]), "`out` cannot be changed while it is borrowed");
     rejects(&with(&["s.a.each(fn(x) =>", "    s = Lists(a = [], b = []))"]), "`s` cannot be changed while it is borrowed");
     rejects(&with(&["two(fn() => out.mut.push(1), fn() => out.mut.push(2))"]), "`out` cannot be changed while it is borrowed");
-    rejects(&with(&["let f = if m == 1:", "    let v = [1]", "    fn() => v.mut.push(1)", "else: fn() => out.mut.push(1)", "f()"]), "`v` ends here");
+    rejects(&with(&["let f = if m == 1:", "    let v = [1]", "    fn() => v.mut.push(1)", "else: fn() => out.mut.push(1)", "f()"]), "`v` ends with its block");
     // It is never used twice at the same time.
     let twice = "`f` can change something, so it cannot be used twice at the same time";
     rejects(&with(&[push, "two(f, f)"]), twice);
@@ -1769,8 +1782,8 @@ def f(a: mut P, b: given P, c: T, d: mut T) -> () for T: P =
     count(e.n.mut)
 ",
     ));
-    rejects(&with("def f(a: mut P) -> () = bump(a)"), "it must be passed as `x.mut`");
-    rejects(&with("def f(a: mut P) -> () = a.up()"), "it must be passed as `x.mut`");
+    rejects(&with("def f(a: mut P) -> () = bump(a)"), "it must be passed as `");
+    rejects(&with("def f(a: mut P) -> () = a.up()"), "it must be passed as `");
     rejects(&with("def f(a: P) -> () = bump(a.mut)"), "`a` can only be read here");
     rejects(&with("def f(a: P) -> () = count(a.n.mut)"), "`a` can only be read here");
     rejects(&with("def f(a: P) -> () =\n    a.n = 1"), "`a` can only be read here");
@@ -2051,14 +2064,14 @@ fn borrows_end_before_their_owners() {
     // S2 of the review of Dada: a borrow leaves the block of its owner.
     borrow_rejects(
         &["let r = b.ref", "if x:", "    let t = leaf()", "    r = t.ref", "see(r)"],
-        "`t` ends here, but what was borrowed from it is still used",
+        "`t` ends with its block, but what was borrowed from it is still used",
     );
-    borrow_rejects(&["let r =", "    let t = leaf()", "    t.ref", "see(r)"], "`t` ends here");
+    borrow_rejects(&["let r =", "    let t = leaf()", "    t.ref", "see(r)"], "`t` ends with its block");
     borrow_accepts(&["let r =", "    let t = a.ref", "    t", "see(r)"]);
     borrow_accepts(&["let r =", "    let t = leaf()", "    t", "see(r)"]);
     rejects(
         &format!("{}def f(a: Tree) -> ref[a] Tree =\n    let t = leaf()\n    let u = t\n    u", TREES),
-        "`t` ends here, but what was borrowed from it is still used",
+        "this borrows from `t`, which ends with the function",
     );
     rejects(&format!("{}def f(a: given Tree) -> ref[a] Tree = a", TREES), "this borrows from `a`, which ends with the function");
     rejects(
@@ -2191,7 +2204,7 @@ def h(p: (i32,)) -> i32 =
 ",
     );
     rejects("def f() -> i32 =\n    let (a, b) = (1, 2, 3)\n    a", "this tuple has 3 values, but 2 were given");
-    rejects("def f() -> i32 =\n    let (a, b) = 1\n    a", "is not a tuple");
+    rejects("def f() -> i32 =\n    let (a, b) = 1\n    a", "and not a tuple");
     rejects("def f() -> i32 =\n    let (a, a) = (1, 2)\n    a", "`a` is already used in this pattern");
     rejects_with_common("def f(p: (Option[i32], i32)) -> i32 =\n    let (Some(a), b) = p\n    a", "this does not cover `(None, _)`");
     rejects_with_common("def f(p: (Option[i32], bool)) -> i32 = match p:\n    | (Some(a), _) => a", "does not cover `(None, _)`");

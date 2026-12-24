@@ -72,6 +72,13 @@ pub enum Implementation {
     },
 }
 
+/// Say it before the advice.
+pub fn needed_by(problem: &str, name: &str) -> String {
+    let (problem, advice) = problem.split_once(". ").unwrap_or((problem, ""));
+    let end = if advice.is_empty() { "" } else { ". " };
+    format!("{} (needed by `{}`){}{}", problem, name, end, advice)
+}
+
 /// Implementations that depend on each other can only nest this deep.
 const MAX_DEPTH: usize = 32;
 
@@ -951,12 +958,44 @@ impl<'a> Infer<'a> {
                         message += &format!(", only {}", others.join(" and "));
                     }
                     message += &self.missing_in_tuple(ty, trait_);
+                    if !message.contains(". ") {
+                        message += &self.how_to_implement(ty, trait_);
+                    }
                     return Some(message);
                 }
                 Err(ways) => return Some(self.several_ways(ty, trait_, &ways)),
             }
         }
         None
+    }
+
+    /// What to write for a trait without arguments.
+    pub fn how_to_implement(&self, ty: &Ty, trait_: &TraitRef) -> String {
+        let def = self.env.trait_(trait_.id);
+        let ty = self.resolve(ty).unheld().clone();
+        let name = match &ty {
+            _ if !trait_.args.is_empty() => return String::new(),
+            Ty::Param(param) => return format!(". Write `for {}: {}`", param.name, def.name),
+            Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
+            _ => return String::new(),
+        };
+        let member = match &def.members[..] {
+            [] => return format!(". Write `def {}^{}`", def.name, name),
+            _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
+                return format!(". Write `def Equal^{}` to compare all parts", name);
+            }
+            [member] => member,
+            _ => return String::new(),
+        };
+        let own = std::slice::from_ref(&ty);
+        let param = |(index, param): (usize, &ParamDef)| {
+            let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
+            let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });
+            format!("{}: {}", written, self.env.show(&param.ty.subst(own)))
+        };
+        let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
+        let result = self.env.show(&member.result.subst(own));
+        format!(". Write `def {}^{}.{}({}) -> {} = ...`", def.name, name, member.name, params.join(", "), result)
     }
 
     /// Why a tuple does not implement a trait that others do: because of one of its values, or because it is too long.
@@ -1008,6 +1047,85 @@ impl<'a> Infer<'a> {
     }
 
     /// The error for a value of type `from` where `to` was expected.
+    pub fn explain_with_advice(&mut self, from: &Ty, to: &Ty) -> String {
+        let mut message = self.explain(from, to);
+        if !message.contains(". ") {
+            message += &self.advice(from, to);
+        }
+        message
+    }
+
+    /// How to make one type from the other, if there is a usual way.
+    fn advice(&mut self, from: &Ty, to: &Ty) -> String {
+        let (from, to) = (self.resolve(from).unheld().clone(), self.resolve(to).unheld().clone());
+        if from.has_error() || to.has_error() || self.open_kind(&to) == Some(Kind::Any) {
+            return String::new();
+        }
+        let wrapper = |env: &Env, ty: &Ty| match ty {
+            Ty::Named(id, args) if Some(*id) == env.prelude_type("Option") => Some(("Some", args[0].clone())),
+            Ty::Named(id, args) if Some(*id) == env.prelude_type("Result") => Some(("Ok", args[0].clone())),
+            _ => None,
+        };
+        let (inside, around) = (wrapper(self.env, &from), wrapper(self.env, &to));
+        if let (Some((_, value)), None) = (&inside, &around) {
+            if self.attempt(|infer| infer.coerce(value, &to)) {
+                return ". Use `?` or `match` to get the value out of it, or `.or(...)` to have another one instead".to_string();
+            }
+        }
+        if let (None, Some((name, value))) = (&inside, &around) {
+            if !from.is_unit() && self.attempt(|infer| infer.coerce(&from, value)) {
+                return format!(". Write `{}(...)` around it", name);
+            }
+        }
+        if let Ty::Func(params, result) = &from {
+            if params.is_empty() && self.attempt(|infer| infer.coerce(result, &to)) {
+                return ". Call it with `()`".to_string();
+            }
+        }
+        let is_number = |infer: &Self, ty: &Ty| match ty {
+            Ty::Prim(prim) => prim.is_number(),
+            ty => matches!(infer.open_kind(ty), Some(Kind::Int | Kind::Float)),
+        };
+        let text = Ty::Prim(Prim::String);
+        match (is_number(self, &from), is_number(self, &to)) {
+            (true, true) if matches!(to, Ty::Prim(_)) => format!(". Convert it with `{}(...)`", self.env.show(&to)),
+            (true, true) => ". Convert it, as in `i32(...)`".to_string(),
+            (true, false) if to == text => ". Use `.toString()`".to_string(),
+            (false, true) if from == text => match self.open_kind(&to) == Some(Kind::Float) || matches!(to, Ty::Prim(Prim::Float(_))) {
+                true => ". Use `.toFloat()`, which is `None` if it is not a number".to_string(),
+                false => ". Use `.toInt()`, which is `None` if it is not a number".to_string(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    /// If only one side is an `Option` or `Result`.
+    pub fn advice_for_wrapped(&mut self, left: &Ty, right: &Ty) -> String {
+        let is_wrapped = |ty: &Ty| match self.resolve(ty).unheld() {
+            Ty::Named(id, _) => [self.env.prelude_type("Option"), self.env.prelude_type("Result")].contains(&Some(*id)),
+            _ => false,
+        };
+        match is_wrapped(left) != is_wrapped(right) {
+            true => ". Use `?`, `match` or `.or(...)` to get the value first".to_string(),
+            false => String::new(),
+        }
+    }
+
+    pub fn advice_for_operator(&mut self, left: &Ty, right: &Ty, is_plus: bool) -> String {
+        let (left, right) = (self.resolve(left).unheld().clone(), self.resolve(right).unheld().clone());
+        let text = Ty::Prim(Prim::String);
+        let is_prim = |infer: &Self, ty: &Ty| matches!(ty, Ty::Prim(_)) || infer.open_kind(ty).is_some();
+        if is_plus && (left == text) != (right == text) && is_prim(self, &left) && is_prim(self, &right) {
+            return format!(". Use `.toString()` on the {} side", if left == text { "right" } else { "left" });
+        }
+        match (&left, &right) {
+            (Ty::Prim(a), Ty::Prim(b)) if a != b && a.is_number() && b.is_number() => {
+                format!(". Convert one of them, as in `{}(...)`", self.env.show(&left))
+            }
+            _ => String::new(),
+        }
+    }
+
     pub fn explain(&self, from: &Ty, to: &Ty) -> String {
         let (from, to) = (self.resolve(from), self.resolve(to));
         let show = |ty: &Ty| match self.open_kind(ty) {
@@ -1110,7 +1228,7 @@ impl<'a> Infer<'a> {
             let args = trait_.with(ty);
             for (param, arg) in def.generics.iter().zip(&args).skip(1) {
                 if let Some(problem) = self.unsatisfied(arg, &param.bound.subst(&args)) {
-                    problems.push((format!("{} (needed by `{}`)", problem, def.name), span.clone()));
+                    problems.push((needed_by(&problem, &def.name), span.clone()));
                 }
             }
         }
@@ -1129,7 +1247,7 @@ impl<'a> Infer<'a> {
             for (param, arg) in def.generics.iter().zip(&args) {
                 let bound = param.bound.subst(&args);
                 if let Some(problem) = self.unsatisfied(arg, &bound) {
-                    return Some(format!("{} (needed by `{}`)", problem, def.name));
+                    return Some(needed_by(&problem, &def.name));
                 }
             }
         }
