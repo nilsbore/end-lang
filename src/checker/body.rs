@@ -1620,7 +1620,7 @@ impl<'a> BodyChecker<'a> {
                 BinaryOp::Eq | BinaryOp::NotEq => true,
                 BinaryOp::Add => prim.is_number() || prim == Prim::String,
                 _ if is_arithmetic => prim.is_number(),
-                _ => prim != Prim::Bool,
+                _ => true,
             },
             _ => true,
         });

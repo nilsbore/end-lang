@@ -55,3 +55,13 @@ def test "sorting and keys" =
     seats[("Oslo", 1, 2, 4)] = "Bo"
     assertEqual(seats[("Oslo", 1, 2, 3)], "Ada")
     assert(!seats.contains(("Rome", 1, 2, 3)))
+
+def test "false comes before true" =
+    let (no, yes) = (false, true)
+    assert(no < yes && no <= yes && no <= no && yes > no && yes >= yes)
+    assert(!(yes < no) && !(no < no) && !(yes <= no) && !(no >= yes))
+    assertEqual((no.compare(yes), yes.compare(no), yes.compare(yes)), (-1, 1, 0))
+    assertEqual((max(no, yes), min(no, yes)), (true, false))
+    let rows = [(true, "b"), (false, "z"), (true, "a"), (false, "c")]
+    rows.mut.sort()
+    assertEqual(rows, [(false, "c"), (false, "z"), (true, "a"), (true, "b")])

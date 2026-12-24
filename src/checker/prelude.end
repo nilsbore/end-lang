@@ -86,6 +86,11 @@ def Equal^u64.equals(a: u64, b: u64) -> bool = a == b
 def Equal^f32.equals(a: f32, b: f32) -> bool = a == b
 def Equal^f64.equals(a: f64, b: f64) -> bool = a == b
 
+# `false` comes before `true`.
+def Order^bool.compare(a: bool, b: bool) -> i32 =
+    if a < b: -1
+    elif a == b: 0
+    else: 1
 def Order^char.compare(a: char, b: char) -> i32 =
     if a < b: -1
     elif a == b: 0

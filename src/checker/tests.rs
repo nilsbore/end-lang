@@ -109,7 +109,9 @@ fn literals_must_fit() {
 #[test]
 fn operators_need_matching_operands() {
     accepts("def a(x: String) -> bool = x + \"!\" == \"hi!\" && 'a' < 'b' && true != false");
-    rejects("def a(x: bool) -> bool = x < true", "`<` cannot be applied to `bool`");
+    accepts("def a(x: bool) -> bool = x < true && max(x, false)");
+    rejects("def a(x: bool) -> bool = x + true", "`+` cannot be applied to `bool`");
+    rejects("def a(x: i32) -> bool = (1 < x) < 3", "`<` cannot be applied to `bool` and an integer");
     rejects("def a(x: String) -> String = x - x", "`-` cannot be applied to `String`");
     rejects("def a(x: i32) -> bool = x && true", "expected `bool`, found `i32`");
     rejects("def a(x: i32) -> bool = !x", "expected `bool`, found `i32`");
@@ -1169,8 +1171,8 @@ fn what_tuples_can_do() {
         (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
         (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
-        ("print((1, 2, 3, true) < (1, 2, 3, true))".to_string(), "does not have, because value 4 is `bool`"),
-        ("[(1, true)].mut.sort()".to_string(), "`Order`, because value 2 is `bool`"),
+        ("print((1, 2, 3, Some(1)) < (1, 2, 3, Some(1)))".to_string(), "does not have, because value 4 is `Option[i32]`"),
+        ("[(1, Some(1))].mut.sort()".to_string(), "`Order`, because value 2 is `Option[i32]`"),
         ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
     ] {
         rejects(&format!("def main() -> () =\n    {}", code), message);
