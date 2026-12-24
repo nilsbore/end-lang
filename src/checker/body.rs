@@ -665,6 +665,10 @@ impl<'a> BodyChecker<'a> {
                     let message = format!("a function that can change something is used without `.{}`", op);
                     return self.failed(message, &span);
                 }
+                // What such a call gives can be changed anyway, as in `map.mut.at(key, []).mut.push(1)`.
+                if *op == ast::AccessOp::Mut && self.gives_mut(&inner) {
+                    return inner;
+                }
                 let ty = match op {
                     ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
                     ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
@@ -672,6 +676,18 @@ impl<'a> BodyChecker<'a> {
                 };
                 Expr { kind: ExprKind::Access(*op, Box::new(inner)), ty, span }
             }
+        }
+    }
+
+    /// Whether this is a call whose result is a `mut`.
+    fn gives_mut(&self, expr: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else { return false };
+        match callee {
+            Callee::Func(id, _) => permissions::is_mut(&self.env.func(*id).result_permission),
+            Callee::TraitMember { trait_, member, .. } => {
+                permissions::is_mut(&self.env.trait_(trait_.id).members[*member].result_permission)
+            }
+            Callee::Value(_) => false,
         }
     }
 

@@ -530,6 +530,31 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No way to measure time
 - [ ] Tuples with four or more values cannot be printed or compared
 
+#### Interfaces: `examples/gui`
+
+A pattern that the language should support well: views that are described once, and a tree that stays and updates itself. How
+the example does it, all open to change:
+
+- A function that changes a variable cannot be stored, so a button cannot change a local variable. A `State[T]` is a handle
+  like a `Mutex` instead. Copies mean the same one, so functions that use it can be stored, and other threads can change it.
+- A view is made once. Its live parts are functions, and reading a state in one of them is remembered. So a change only
+  computes the parts that read it, and there is no comparison of whole trees as in React.
+- A list compares its items, which takes time for each of them, but only changed rows are computed. Rows keep their nodes and
+  their own state as long as their key is there.
+- A `Binding[T]` is two functions, one to read and one to change. So it can be for a part of a state, and a view does not need
+  to know of what. The one for changes takes a function `(mut T) -> ()`, so nothing outside can keep a reference.
+
+What got in the way:
+
+- [x] A signature could not go on with `for T: type` on the next line
+- [x] `map.mut.at(key, []).mut.push(x)` was an error, and only worked without the second `.mut`
+- [x] What a generic function gives counted as borrowed from all of its arguments
+- [ ] The result of a function value counts as borrowed from everything that it captured, if there is a function in it. So
+      `items.map(fn(item) => Row(make = ...))` does not work if the outer function also uses something that changes
+- [ ] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
+- [ ] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
+- [ ] No timers, and no way to wait for some time
+
 #### Errors
 
 **Decided (2026-12-23):** functions return a `Result`, as in Rust. Structural types combine the errors of several functions, in

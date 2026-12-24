@@ -670,16 +670,6 @@ static String *read_text(FILE *file, bool whole) {
     return text;
 }
 
-void end_tryReadLine(MaybeString *result) {
-    fflush(stdout);
-    String *line = read_text(stdin, false);
-    *result = (MaybeString){line, line ? line : &no_text};
-    if (!line) return;
-    if (!is_utf8((unsigned char *)line->bytes, line->length)) end_panic("the input is not valid UTF-8");
-    if (line->bytes[line->length - 1] == '\n') line->length--;
-    if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
-}
-
 // What the library turns into its types of errors.
 typedef enum { FINE = 0, NOT_FOUND = 1, NO_PERMISSION = 2, NOT_TEXT = 3, OTHER = 4 } Problem;
 
@@ -830,6 +820,8 @@ static Waiters idle, finish;
 static pthread_t *workers;
 static size_t worker_count, worker_capacity;
 static int limit, running = 1;
+// Those of them that wait for the input. Others can run in the meantime.
+static int reading;
 static int64_t unfinished;
 static bool leaving;
 
@@ -862,7 +854,7 @@ static void *worker(void *unused);
 
 // Let another thread run tasks, if there are any and not too many threads run already.
 static void provide(void) {
-    if (!first_task || running >= limit || wake_one(&idle)) return;
+    if (!first_task || running - reading >= limit || wake_one(&idle)) return;
     if (worker_count == worker_capacity) {
         worker_capacity = worker_capacity ? worker_capacity * 2 : 16;
         workers = realloc(workers, worker_capacity * sizeof *workers);
@@ -878,13 +870,37 @@ static void provide(void) {
     pthread_attr_destroy(&attributes);
 }
 
+// If all others wait for the input, nothing more is printed until there is some. So whoever reads the output
+// should have it now.
+static void show_output(void) {
+    if (reading && running == reading && !first_task) fflush(stdout);
+}
+
 // Give up the turn of this thread until something wakes it up.
 static void block(Waiters *waiters) {
     // The first thread is one of those that wait, or the program would have ended.
     if (--running == 0 && !first_task) end_panic("all threads wait for each other, so none can go on");
     provide();
+    show_output();
     Waiter waiter;
     wait_in(waiters, &waiter);
+}
+
+void end_tryReadLine(MaybeString *result) {
+    fflush(stdout);
+    pthread_mutex_lock(&lock);
+    reading++;
+    provide();
+    pthread_mutex_unlock(&lock);
+    String *line = read_text(stdin, false);
+    pthread_mutex_lock(&lock);
+    reading--;
+    pthread_mutex_unlock(&lock);
+    *result = (MaybeString){line, line ? line : &no_text};
+    if (!line) return;
+    if (!is_utf8((unsigned char *)line->bytes, line->length)) end_panic("the input is not valid UTF-8");
+    if (line->bytes[line->length - 1] == '\n') line->length--;
+    if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
 }
 
 static void unqueue(Task *task) {
@@ -921,7 +937,7 @@ static void *worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&lock);
     while (!leaving) {
-        if (first_task && running <= limit) {
+        if (first_task && running - reading <= limit) {
             Task *task = first_task;
             unqueue(task);
             task->state = RUNNING;

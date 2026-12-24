@@ -968,6 +968,31 @@ fn control_as_a_value() {
 }
 
 #[test]
+fn unknown_types_only_come_from_where_they_are_mentioned() {
+    let with = |code: &str| {
+        format!(
+            "def type Box = {{items: Vec[i32], f: () -> i32}}
+def pick(self: mut Box, compute: () -> T) -> T for T: type = compute()
+def through(self: mut Box, v: given T, f: (T) -> U) -> U for T: type, U: type = f(v.give)
+def f(b: given Box, v: given Vec[i32], k: i32) -> i32 =\n    let g = {}\n    g()",
+            code
+        )
+    };
+    // Not from the box, so that can be changed while `g` is still used.
+    accepts(&with("pick(b.mut, fn() => fn() => k)\n    b.items.mut.push(1)"));
+    rejects(&with("pick(b.mut, fn() => fn() => v.len())\n    v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("through(b.mut, v.ref, fn(v) => fn() => v.len())\n    v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn what_a_call_gives_can_be_changed() {
+    let with = |code: &str| format!("def f(m: given Map[i32, Vec[i32]], s: Vec[i32]) -> () =\n    {}", code);
+    accepts(&with("m.mut.at(1, []).mut.push(2)\n    m.mut.at(1, []).push(2)"));
+    rejects(&with("m.keys().mut.push(1)"), "only a variable or its fields can be changed");
+    rejects(&with("print(m.mut.len())"), "the function does not change this, so it is passed without `.mut`");
+}
+
+#[test]
 fn results_are_not_ignored() {
     let ignored = "this can fail, but nothing is done then";
     let with = |code: &str| format!("def g() -> Result[i32, String] = Ok(1)\ndef f() -> () =\n    {}", code);

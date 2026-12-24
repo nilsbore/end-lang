@@ -810,6 +810,9 @@ impl<'a> Checker<'a> {
         let mut changed: Vec<(Path, &Span)> = Vec::new();
         for (index, arg) in args {
             match passed[*index] {
+                Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) => {
+                    self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
+                }
                 Passing::Borrow => {
                     self.expr(arg, Need::Read);
                 }

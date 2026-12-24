@@ -365,7 +365,7 @@ impl Lexer {
         self.start_line();
     }
 
-    /// Whether the next line starts with an operator or a `.`, and is indented more than this one.
+    /// Whether the next line starts with an operator, a `.` or the `for` of a signature, and is indented more than this one.
     fn is_continued(&self) -> bool {
         let mut line_start = self.pos;
         let mut at = self.pos;
@@ -386,7 +386,11 @@ impl Lexer {
             (Some('+' | '-' | '*' | '/' | '%' | '<' | '>' | '.'), _) => true,
             (Some('='), Some('=')) | (Some('!'), Some('=')) => true,
             (Some('&'), Some('&')) | (Some('|'), Some('|')) => true,
-            _ => false,
+            // The type parameters of a long signature. A loop never comes directly after a value.
+            _ => {
+                let word: String = self.chars[at..].iter().take(4).collect();
+                word == "for "
+            }
         };
         is_operator && self.indents.last().map_or(false, |current| at - line_start > *current)
     }
@@ -747,6 +751,8 @@ mod tests {
         assert_eq!(tokens("a\n-b"), vec![id("a"), Newline, Minus, id("b"), Newline, Eof]);
         // A line that starts with one has to be indented more.
         assert_eq!(tokens("a\n  # b\n\n  -b\n  .c\nd"), vec![id("a"), Minus, id("b"), Dot, id("c"), Newline, id("d"), Newline, Eof]);
+        assert_eq!(tokens("a\n  for b")[..3], [id("a"), Token::For, id("b")]);
+        assert_eq!(tokens("a =\n  for b")[..3], [id("a"), Assign, Newline]);
         assert_eq!(tokens("a =\n  -b")[..4], [id("a"), Assign, Newline, Indent]);
         assert_eq!(tokens("a\n  | b")[..3], [id("a"), Newline, Indent]);
         // `=` starts a block instead.

@@ -23,7 +23,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
 1. **Lexer** (`src/lexer.rs`): Hand-written and indentation-aware
    - Emits `Newline`, `Indent` and `Dedent` tokens, except inside brackets and after an operator or comma
-   - A line that starts with an operator or `.` continues the one before, if it is indented more
+   - A line that starts with an operator, `.` or the `for` of a signature continues the one before, if it is indented more
    - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
 
@@ -418,6 +418,8 @@ The `examples/` directory contains various language examples:
 - `pipeline.alg` - Counts words of files on several threads, with channels
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
+- `gui/` - An interface in the style of SwiftUI, with 5 modules: `State`, `Binding`, views that are described once, and a tree
+  that stays and only updates what depends on a changed state
 - `matrix.alg` - Matrices with sizes that are checked
 - `iterator.alg` - A trait with several type parameters, and loops over an own type
 - `simplified.alg` - A sketch of an older syntax. Does not parse
@@ -488,6 +490,8 @@ Rules that are easy to miss:
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
+- If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
+  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
 - `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
@@ -536,6 +540,8 @@ Rules that are easy to miss:
   count of one is the only owner. After copying a value to change it, the old one may have no owner left
 - `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
   wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
+- Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what
+  was printed is written out
 - A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
 - `changeElements` of the library is trusted: it changes elements without checking that the `Vec` has one owner.
   `parallelEach` makes sure of that first, and gives each thread other elements

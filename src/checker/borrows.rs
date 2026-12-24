@@ -488,6 +488,7 @@ impl<'a> Builder<'a> {
                 };
                 let origins = func.origins.as_ref();
                 let origins = origins.map(|origins| origins.iter().filter_map(position).collect());
+                let origins = origins.or_else(|| self.possible_origins(func));
                 (&func.params, &func.result_permission, origins)
             }
             Callee::TraitMember { trait_, member, .. } => {
@@ -591,6 +592,47 @@ impl<'a> Builder<'a> {
             _ if env.is_borrowing(&expr.ty) => from,
             _ => Vec::new(),
         }
+    }
+
+    /// With `(self: Screen, compute: () -> T) -> T`, the function does not know what a `T` is. So everything
+    /// that is borrowed in its result comes from `compute`.
+    fn possible_origins(&self, func: &FuncDef) -> Option<Vec<usize>> {
+        if func.result_permission.is_some() || self.env.is_borrowing(&func.result) {
+            return None;
+        }
+        let mentioned = |ty: &Ty| {
+            let mut found = BTreeSet::new();
+            ty.any(&mut |ty| {
+                if let Ty::Param(param) = ty {
+                    found.insert(param.index);
+                }
+                false
+            });
+            found
+        };
+        // A `(A) -> T` can also make it from an `A`.
+        let mut sources = mentioned(&func.result);
+        let params: Vec<_> = func.params.iter().map(|param| mentioned(&param.ty)).collect();
+        for _ in 0..func.generics.len() {
+            for param in &params {
+                if !param.is_disjoint(&sources) {
+                    sources.extend(param);
+                }
+            }
+        }
+        // A trait can have functions that make one from anything, also that of another parameter, as with
+        // `for I: Iterate[T], T: type`.
+        let is_bound = |(index, param): (usize, &GenericParam)| {
+            let bound = &param.bound;
+            let mut types = bound.ty.iter().chain(bound.traits.iter().flat_map(|trait_| &trait_.args));
+            let has_bound = bound.ty.is_some() || !bound.traits.is_empty();
+            has_bound && (sources.contains(&index) || types.any(|ty| !mentioned(ty).is_disjoint(&sources)))
+        };
+        if func.generics.iter().enumerate().any(is_bound) {
+            return None;
+        }
+        let gives = |index: &usize| !params[*index].is_disjoint(&sources);
+        Some((0..params.len()).filter(gives).collect())
     }
 
     /// A function can put something with loans into what it changes. `held` holds its own loans.

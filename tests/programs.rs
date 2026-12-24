@@ -14,7 +14,7 @@
 //! `cargo test --test programs -- --nocapture` lists them.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -377,6 +377,52 @@ def main() -> () =
         "()\n()\n()\n()\n()\n[.h, b, x, z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
          other D/a/z.txt: File exists\nNotFound D/a/z.txt/q: Not a directory\n"
     );
+}
+
+#[test]
+fn the_interface_only_updates_what_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("gui");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gui");
+    let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+
+    // The same as a screen that is made anew, after each of many random changes.
+    let checked = Command::new(&program).arg("check").output().unwrap();
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+
+    let measured = Command::new(&program).arg("bench").output().unwrap();
+    let measured = String::from_utf8_lossy(&measured.stdout).into_owned();
+    for expected in [
+        "change one title: computed 2, made 0, changed 1, moved 0, removed 0",
+        "change nothing that shows: computed 2, made 0, changed 0, moved 0, removed 0",
+        "add one: computed 2, made 1, changed 1, moved 0, removed 0",
+        "remove one: computed 1, made 0, changed 0, moved 0, removed 1",
+        "move the last to the front: computed 1, made 0, changed 0, moved 1, removed 0",
+        "turn the list around: computed 1, made 0, changed 0, moved 9999, removed 0",
+    ] {
+        assert!(measured.contains(expected), "{}", measured);
+    }
+
+    // What another thread changes shows up without a command. A thread that waits for the input is not in the way,
+    // also if only one can run at a time.
+    for threads in ["1", "4"] {
+        let mut running = Command::new(&program)
+            .env("END_THREADS", threads)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = running.stdin.take().unwrap();
+        let mut lines = BufReader::new(running.stdout.take().unwrap()).lines().map(|line| line.unwrap());
+        input.write_all(b"1 milk\n2\n3\n").unwrap();
+        assert!(lines.any(|line| line == "Todos (4 open), loaded 3"));
+        input.write_all(b"5\nquit\n").unwrap();
+        let rest: Vec<_> = lines.collect();
+        assert!(rest.iter().any(|line| line == "Todos (3 open), loaded 3"), "{:?}", rest);
+        assert!(rest.iter().any(|line| line.starts_with("[5] [x] done  milk (done)")), "{:?}", rest);
+        assert!(running.wait().unwrap().success());
+    }
 }
 
 #[test]
