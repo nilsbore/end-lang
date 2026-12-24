@@ -27,7 +27,7 @@ export def nothing() -> View = Stack(true, [])
 export def when(test: () -> bool, then: () -> View) -> View = Choice(test, then, fn() => nothing())
 export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View = Choice(test, then, otherwise)
 
-# For example, a timer that stops when the view is gone: `keep(every(1.0, fn() => ...), view)`
+# For example, a timer that stops when the view is gone: `keep(every(seconds(1), fn() => ...), view)`
 export def keep(cleanup: given Cleanup, view: given View) -> View = Keeping(cleanup.give, view.give)
 
 # A row for each item. Rows get a binding to their item, and stay the same while the key does. If an item

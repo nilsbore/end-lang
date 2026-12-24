@@ -734,7 +734,7 @@ impl<'a> ModuleWriter<'a> {
     fn start(&mut self, start: Start) -> Result<(), (FuncId, String)> {
         let code = match &start {
             Start::Main(main, ending) => {
-                self.ending(*main, ending, "").map_err(|message| (*main, message))? + "  ret i32 %code\n"
+                self.ending(*main, ending, "").map_err(|message| (*main, message))? + "  ret i32 %end\n"
             }
             Start::Tests(tests) => {
                 self.runtime("i32 @end_test_number()");
@@ -748,7 +748,7 @@ impl<'a> ModuleWriter<'a> {
                     let name = format!("t{}.", index);
                     let call = self.ending(*test, ending, &name).map_err(|message| (*test, message))?;
                     code += &format!(
-                        "t{index}:\n{call}  %{name}done = call i32 @end_test_done(i32 %{name}code)\n  ret i32 %{name}done\n"
+                        "t{index}:\n{call}  %{name}done = call i32 @end_test_done(i32 %{name}end)\n  ret i32 %{name}done\n"
                     );
                 }
                 code
@@ -756,6 +756,7 @@ impl<'a> ModuleWriter<'a> {
         };
         self.runtime("void @end_start(i32, ptr)");
         self.runtime("void @end_finish()");
+        self.runtime("i32 @end_code(i32)");
         let _ = write!(
             self.text,
             "\ndefine i32 @main(i32 %count, ptr %values) {{\n  call void @end_start(i32 %count, ptr %values)\n{}}}\n",
@@ -785,7 +786,7 @@ impl<'a> ModuleWriter<'a> {
                 }
             }
         };
-        Ok(code + "  call void @end_finish()\n")
+        Ok(code + &format!("  call void @end_finish()\n  %{0}end = call i32 @end_code(i32 %{0}code)\n", prefix))
     }
 }
 

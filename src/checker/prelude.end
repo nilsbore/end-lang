@@ -911,9 +911,9 @@ export def type Closed = {message: String}
 def ToString^Closed.toString(self: Closed) -> String = self.message
 
 # Like `get`, but does not wait longer than this.
-export def Receiver[T].getWithin(self: Receiver[T], seconds: f64) -> Result[T, TimedOut | Closed] for T: type =
-    let value: given Vec[T] = channelGetWithin(self, seconds)
-    if hasTimedOut(value): return Err(TimedOut(message = "nothing came within " + seconds.toString() + " seconds"))
+export def Receiver[T].getWithin(self: Receiver[T], time: Duration) -> Result[T, TimedOut | Closed] for T: type =
+    let value: given Vec[T] = channelGetWithin(self, time.toSeconds())
+    if hasTimedOut(value): return Err(TimedOut(message = "nothing came within " + time.toString()))
     value.mut.pop().okOr(Closed(message = "nobody can send anything"))
 def channelGetWithin(receiver: Receiver[T], seconds: f64) -> Vec[T] for T: type = builtin
 def hasTimedOut(value: Vec[T]) -> bool for T: type = builtin
@@ -1209,18 +1209,73 @@ export def readLine() -> Option[String] =
     else: None
 def tryReadLine() -> (bool, String) = builtin
 
+# Where a file or directory is. It is not a text, so that the two cannot be mixed up: `path("reports") / "may.csv"`.
+export def type Path = {private text: String}
+
+export def path(text: String) -> Path = {text = text}
+
+# Something in this directory, also if `name` starts with a `/`. There is always exactly one `/` between them.
+export def Path.divide(self: Path, name: String) -> Path =
+    let rest = name
+    while rest.startsWith("/"): rest = rest.slice(1, rest.len())
+    if self.text.isEmpty() || rest.isEmpty() || self.text.endsWith("/"): {text = self.text + rest}
+    else: {text = self.text + "/" + rest}
+
+def ToString^Path.toString(self: Path) -> String = self.text
+def Equal^Path
+def Order^Path.compare(a: Path, b: Path) -> i32 = a.text.compare(b.text)
+def Hash^Path.hash(path: Path) -> u64 = path.text.hash()
+
+# Without a `/` at the end, which means nothing.
+def Path.trimmed(self: Path) -> String =
+    let text = self.text
+    while text.len() > 1 && text.endsWith("/"): text = text.slice(0, text.len() - 1)
+    text
+
+# The last part, such as `may.csv`.
+export def Path.name(self: Path) -> String =
+    let text = self.trimmed()
+    match text.findLast("/"):
+    | Some(at) => text.slice(at + 1, text.len())
+    | None => text
+
+# The directory around it, if the path says which one that is.
+export def Path.parent(self: Path) -> Option[Path] =
+    let text = self.trimmed()
+    match text.findLast("/"):
+    | None => None
+    | Some(0) => if text == "/": None
+    else: Some({text = "/"})
+    | Some(at) => Some({text = Path(text = text.slice(0, at)).trimmed()})
+
+# What comes after the last `.` of the name, such as `csv`. A name like `.profile` has none.
+export def Path.extension(self: Path) -> Option[String] =
+    let name = self.name()
+    match name.findLast("."):
+    | Some(at) => if at == 0 || name == "..": None
+    else: Some(name.slice(at + 1, name.len()))
+    | None => None
+
+export def Path.isAbsolute(self: Path) -> bool = self.text.startsWith("/")
+
+# What is there now. It can be gone a moment later, so open it and look at the error if you need it.
+export def Path.exists(self: Path) -> bool = pathKind(self.text) != 0
+export def Path.isFile(self: Path) -> bool = pathKind(self.text) == 1
+export def Path.isDirectory(self: Path) -> bool = pathKind(self.text) == 2
+def pathKind(path: String) -> i32 = builtin
+
 # What can go wrong with a file. The message starts with the path, so it can be shown as it is.
 
 # There is no such file, or the directory for a new one is missing.
-export def type NotFound = {path: String, message: String}
+export def type NotFound = {path: Path, message: String}
 
-export def type NoPermission = {path: String, message: String}
+export def type NoPermission = {path: Path, message: String}
 
 # A file was read that is not valid UTF-8.
-export def type NotText = {path: String, message: String}
+export def type NotText = {path: Path, message: String}
 
 # Everything else, such as a full disk.
-export def type IoError = {path: String, message: String}
+export def type IoError = {path: Path, message: String}
 
 def ToString^NotFound.toString(self: NotFound) -> String = self.message
 def ToString^NoPermission.toString(self: NoPermission) -> String = self.message
@@ -1233,101 +1288,126 @@ export def type FileError = NotFound | NoPermission | NotText | IoError
 def type AccessError = NotFound | NoPermission | IoError
 
 # The numbers are those of `problem` in `runtime.c`. 0 means that it worked, and 3 is `NotText`.
-def fileError(problem: i32, path: String, reason: String) -> AccessError =
-    let message = path + ": " + reason
+def fileError(problem: i32, path: Path, reason: String) -> AccessError =
+    let message = path.toString() + ": " + reason
     if problem == 1: NotFound(path = path, message = message)
     elif problem == 2: NoPermission(path = path, message = message)
     else: IoError(path = path, message = message)
 
-def notText(path: String, reason: String) -> NotText = {path = path, message = path + ": " + reason}
+def notText(path: Path, reason: String) -> NotText = {path = path, message = path.toString() + ": " + reason}
 
-def fileResult(problem: i32, path: String, reason: String) -> Result[(), AccessError] =
+def fileResult(problem: i32, path: Path, reason: String) -> Result[(), AccessError] =
     if problem == 0: Ok(())
     else: Err(fileError(problem, path, reason))
 
 # The whole text of a file.
-export def readFile(path: String) -> Result[String, FileError] =
-    let (problem, text) = tryReadFile(path)
+export def readFile(path: Path) -> Result[String, FileError] =
+    let (problem, text) = tryReadFile(path.text)
     if problem == 0: Ok(text)
     elif problem == 3: Err(notText(path, text))
     else: Err(fileError(problem, path, text))
 def tryReadFile(path: String) -> (i32, String) = builtin
 
 # A file that does not have to be a text.
-export def readBytes(path: String) -> Result[Vec[u8], AccessError] =
-    let (problem, bytes, reason) = tryReadBytes(path)
+export def readBytes(path: Path) -> Result[Vec[u8], AccessError] =
+    let (problem, bytes, reason) = tryReadBytes(path.text)
     if problem == 0: Ok(bytes)
     else: Err(fileError(problem, path, reason))
 def tryReadBytes(path: String) -> (i32, Vec[u8], String) = builtin
 
-export def writeBytes(path: String, bytes: Vec[u8]) -> Result[(), AccessError] =
-    let (problem, reason) = tryWriteBytes(path, bytes)
+export def writeBytes(path: Path, bytes: Vec[u8]) -> Result[(), AccessError] =
+    let (problem, reason) = tryWriteBytes(path.text, bytes)
     fileResult(problem, path, reason)
 def tryWriteBytes(path: String, bytes: Vec[u8]) -> (i32, String) = builtin
 
 # Replaces the file if there is one.
-export def writeFile(path: String, text: String) -> Result[(), AccessError] =
-    let (problem, reason) = tryWriteFile(path, text)
+export def writeFile(path: Path, text: String) -> Result[(), AccessError] =
+    let (problem, reason) = tryWriteFile(path.text, text)
     fileResult(problem, path, reason)
 def tryWriteFile(path: String, text: String) -> (i32, String) = builtin
 
-export def removeFile(path: String) -> Result[(), AccessError] =
-    let (problem, reason) = tryRemoveFile(path)
+export def removeFile(path: Path) -> Result[(), AccessError] =
+    let (problem, reason) = tryRemoveFile(path.text)
     fileResult(problem, path, reason)
 def tryRemoveFile(path: String) -> (i32, String) = builtin
 
-# The names of the files and directories in a directory, in the order of the alphabet.
-export def listDirectory(path: String) -> Result[Vec[String], AccessError] =
-    let (problem, names, reason) = tryListDirectory(path)
+# The files and directories in a directory, in the order of the alphabet. These are whole paths, so they can be opened.
+export def listDirectory(path: Path) -> Result[Vec[Path], AccessError] =
+    let (problem, names, reason) = tryListDirectory(path.text)
     if problem != 0: return Err(fileError(problem, path, reason))
-    let sorted: given Vec[String] = names.share
+    let sorted = names.map(fn(name) => path / name)
     sorted.mut.sort()
     Ok(sorted)
 def tryListDirectory(path: String) -> (i32, Vec[String], String) = builtin
 
 # Also makes the directories around it, if they are not there. If it exists already, nothing happens.
-export def makeDirectory(path: String) -> Result[(), AccessError] =
-    let (problem, reason) = tryMakeDirectory(path)
+export def makeDirectory(path: Path) -> Result[(), AccessError] =
+    let (problem, reason) = tryMakeDirectory(path.text)
     fileResult(problem, path, reason)
 def tryMakeDirectory(path: String) -> (i32, String) = builtin
 
-# An open file, for reading or writing it bit by bit. It is closed when nobody has it any more. With `file.share`, two
-# owners have the same file, and using it after one of them closed it stops the program.
-export def type File without copy = {path: String, private number: i64, private cleanup: Cleanup}
+# Opens files, to read or write them bit by bit.
+export def type File = pass
 
 # To read it.
-export def File.open(path: String) -> Result[File, AccessError] = openFile(path, 0)
+export def File.open(path: Path) -> Result[Reader, AccessError] =
+    let (number, cleanup) = openFile(path, 0)?.give
+    Ok({path = path, number = number, cleanup = cleanup.give})
 
 # To write it. Replaces the file if there is one.
-export def File.create(path: String) -> Result[File, AccessError] = openFile(path, 1)
+export def File.create(path: Path) -> Result[Writer, AccessError] = writer(path, 1)
 
 # To write more at its end.
-export def File.append(path: String) -> Result[File, AccessError] = openFile(path, 2)
+export def File.append(path: Path) -> Result[Writer, AccessError] = writer(path, 2)
 
-def openFile(path: String, mode: i32) -> Result[File, AccessError] =
-    let (problem, number, reason) = tryOpen(path, mode)
+def writer(path: Path, mode: i32) -> Result[Writer, AccessError] =
+    let (number, cleanup) = openFile(path, mode)?.give
+    Ok({path = path, number = number, cleanup = cleanup.give})
+
+def openFile(path: Path, mode: i32) -> Result[(i64, Cleanup), AccessError] =
+    let (problem, number, reason) = tryOpen(path.text, mode)
     if problem != 0: return Err(fileError(problem, path, reason))
-    Ok({path = path, number = number, cleanup = onRelease(fn() => fileRelease(number))})
+    Ok((number, onRelease(fn() => fileRelease(number))))
+
+# A file that can be read. It is closed when nobody has it any more. With `file.share`, two owners have the same file, and
+# using it after one of them closed it stops the program.
+export def type Reader without copy = {path: Path, private number: i64, private cleanup: Cleanup}
 
 # The next line without its line break, or `None` at the end. `for line in file.mut` reads all of them. It
 # also ends if the file cannot be read, or is not valid UTF-8, which `close` tells.
-export def File.readLine(self: File) -> Option[String] =
+export def Reader.readLine(self: Reader) -> Option[String] =
     let (ok, line) = fileLine(self.number)
     if ok: Some(line)
     else: None
 
-def Iterate[String]^File.next(self: mut File) -> Option[String] = self.readLine()
+def Iterate[String]^Reader.next(self: mut Reader) -> Option[String] = self.readLine()
 
-# Whether it worked is only known after `close`.
-export def File.write(self: File, text: String) -> () = fileWrite(self.number, text)
-
-# Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are
-# printed to the error output. Nothing can use the file after `file.give.close()`.
-export def File.close(self: given File) -> Result[(), IoError | NotText] =
+# Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are printed to the
+# error output, and the program ends with code 1. Nothing can use the file after `file.give.close()`.
+export def Reader.close(self: given Reader) -> Result[(), IoError | NotText] =
     let (problem, reason) = fileClose(self.number)
     if problem == 0: Ok(())
     elif problem == 3: Err(notText(self.path, reason))
-    else: Err(IoError(path = self.path, message = self.path + ": " + reason))
+    else: Err(IoError(path = self.path, message = self.path.toString() + ": " + reason))
+
+# A file that can be written. Everything else is as with a `Reader`.
+export def type Writer without copy = {path: Path, private number: i64, private cleanup: Cleanup}
+
+# Whether it worked is only known after `close`.
+export def Writer.write(self: Writer, text: String) -> () = fileWrite(self.number, text)
+
+export def Writer.close(self: given Writer) -> Result[(), IoError] =
+    let (problem, reason) = fileClose(self.number)
+    if problem == 0: Ok(())
+    else: Err(IoError(path = self.path, message = self.path.toString() + ": " + reason))
+
+# Writes a file with a function, and closes it, so that nobody can forget to look for problems. Gives what the function gives:
+# `writeTo(path("a.txt"), fn(out) => out.write("hello"))?`
+export def writeTo(path: Path, work: mut (Writer) -> T) -> Result[T, AccessError] for T: type =
+    let file = File.create(path)?
+    let value = work(file)
+    file.give.close()?
+    Ok(value.give)
 
 def tryOpen(path: String, mode: i32) -> (i32, i64, String) = builtin
 def fileLine(number: i64) -> (bool, String) = builtin
@@ -1351,20 +1431,81 @@ def MustUse^Cleanup
 
 def cleanupWith(work: given () -> ()) -> Cleanup = builtin
 
-# A clock to measure how long something takes, as in `seconds() - start`. It does not say what time it is.
-export def seconds() -> f64 = builtin
+# How long something takes. It is never negative, and always says its unit: `seconds(1.5)`, `milliseconds(20)`.
+export def type Duration = {private nanoseconds: i64}
+
+export def seconds(count: f64) -> Duration = durationOf(count, 1000000000.0)
+export def milliseconds(count: f64) -> Duration = durationOf(count, 1000000.0)
+export def microseconds(count: f64) -> Duration = durationOf(count, 1000.0)
+export def minutes(count: f64) -> Duration = durationOf(count, 60000000000.0)
+export def hours(count: f64) -> Duration = durationOf(count, 3600000000000.0)
+
+def durationOf(count: f64, unit: f64) -> Duration =
+    if !(count >= 0.0): panic("a duration cannot be negative")
+    {nanoseconds = i64(floor(count * unit + 0.5))}
+
+export def Duration.toSeconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000000.0
+export def Duration.toMilliseconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000.0
+
+export def Duration.add(self: Duration, other: Duration) -> Duration = {nanoseconds = self.nanoseconds + other.nanoseconds}
+
+# What is left, or nothing if `other` is longer. So `limit - start.elapsed()` can be used to wait.
+export def Duration.subtract(self: Duration, other: Duration) -> Duration = {nanoseconds = max(self.nanoseconds - other.nanoseconds, 0)}
+export def Duration.multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
+export def Duration.divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
+
+def Equal^Duration
+def Order^Duration.compare(a: Duration, b: Duration) -> i32 = a.nanoseconds.compare(b.nanoseconds)
+def Hash^Duration.hash(duration: Duration) -> u64 = duration.nanoseconds.hash()
+
+# Such as `1.25 s` or `2 min 5 s`. That is for people, and leaves out what is too small to matter.
+def ToString^Duration.toString(self: Duration) -> String =
+    let all = self.nanoseconds
+    let whole = all / 1000000000
+    if all < 1000: all.toString() + " ns"
+    elif all < 1000000: hundredths(all, 1000) + " µs"
+    elif all < 1000000000: hundredths(all, 1000000) + " ms"
+    elif whole < 60: hundredths(all, 1000000000) + " s"
+    elif whole < 3600: (whole / 60).toString() + " min " + (whole % 60).toString() + " s"
+    else: (whole / 3600).toString() + " h " + (whole % 3600 / 60).toString() + " min"
+
+# With at most two digits after the point.
+def hundredths(count: i64, unit: i64) -> String =
+    let digits = count % unit * 100 / unit
+    let whole = (count / unit).toString()
+    if digits == 0: whole
+    elif digits % 10 == 0: whole + "." + (digits / 10).toString()
+    elif digits < 10: whole + ".0" + digits.toString()
+    else: whole + "." + digits.toString()
+
+# A moment of a clock that nobody can change, to measure time: `start.elapsed()`. It does not say what time it is.
+export def type Instant = {private nanoseconds: i64}
+
+export def Instant.now() -> Instant = {nanoseconds = clock()}
+def clock() -> i64 = builtin
+
+export def Instant.elapsed(self: Instant) -> Duration = Instant.now() - self
+
+# The time between them, or nothing if `earlier` is the later one.
+export def Instant.subtract(self: Instant, earlier: Instant) -> Duration =
+    {nanoseconds = max(self.nanoseconds - earlier.nanoseconds, 0)}
+export def Instant.add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
+
+def Equal^Instant
+def Order^Instant.compare(a: Instant, b: Instant) -> i32 = a.nanoseconds.compare(b.nanoseconds)
 
 # Does nothing for this time. Other tasks can use the thread.
-export def sleep(seconds: f64) -> () = builtin
+export def sleep(time: Duration) -> () = sleepFor(time.toSeconds())
+def sleepFor(seconds: f64) -> () = builtin
 
 # Calls a function once, after this time. If nobody has the result any more before that, it is not called.
-export def after(seconds: f64, f: given () -> T) -> Cleanup for T: type = timer(seconds, 0.0, fn() -> () => f())
+export def after(time: Duration, f: given () -> T) -> Cleanup for T: type = timer(time.toSeconds(), 0.0, fn() -> () => f())
 
 # Calls a function again and again, with this time between the starts, as long as somebody has the result. It never
 # runs twice at the same time. If it takes too long, some calls are left out.
-export def every(seconds: f64, f: given () -> T) -> Cleanup for T: type =
-    if !(seconds > 0.0): panic("the time between two calls must be more than 0")
-    timer(seconds, seconds, fn() -> () => f())
+export def every(time: Duration, f: given () -> T) -> Cleanup for T: type =
+    if time.nanoseconds == 0: panic("the time between two calls must be more than 0")
+    timer(time.toSeconds(), time.toSeconds(), fn() -> () => f())
 
 def timer(first: f64, period: f64, f: given () -> ()) -> Cleanup =
     let timer = startTimer(first, period, f)

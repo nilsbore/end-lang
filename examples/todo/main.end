@@ -59,10 +59,10 @@ def bench() -> () =
     let screen = Screen.new(ui, view)
     print("make " + size.toString() + " rows: " + screen.mut.takeWork().toString())
     let change = fn(name: String, f: (mut Vec[Todo]) -> ()) =>
-        let start = seconds()
+        let start = Instant.now()
         todos.change(f)
         screen.mut.refresh()
-        print(name + ": " + screen.mut.takeWork().toString() + ", " + i32((seconds() - start) * 1000).toString() + " ms")
+        print(name + ": " + screen.mut.takeWork().toString() + ", " + start.elapsed().toString())
     change("change one title", fn(todos) => todos[5000].title = "new")
     change("change nothing that shows", fn(todos) => todos[5000].done = true)
     change("add one", fn(todos) => todos.mut.push({id = size, title = "last", done = false}))

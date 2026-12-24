@@ -1,0 +1,50 @@
+def test "there is one slash between the parts" =
+    let texts = [("a", "b"), ("a/", "b"), ("a", "/b"), ("a//", "//b"), ("", "b"), ("/", "b"), ("a", ""), ("a", "b/c/")]
+    let found = texts.map(fn((directory, name)) => (path(directory) / name).toString())
+    assertEqual(found, ["a/b", "a/b", "a/b", "a//b", "b", "/b", "a", "a/b/c/"])
+    assertEqual((path("a") / "b" / "c.txt").toString(), "a/b/c.txt")
+
+def test "parts of a path" =
+    let parts = fn(text: String) => (path(text).name(), path(text).parent().map(fn(p) => p.toString()), path(text).extension())
+    assertEqual(parts("a/b.tar.gz"), ("b.tar.gz", Some("a"), Some("gz")))
+    assertEqual(parts("/b"), ("b", Some("/"), None))
+    assertEqual(parts("b/"), ("b", None, None))
+    assertEqual(parts("a//b//"), ("b", Some("a"), None))
+    assertEqual(parts("/"), ("", None, None))
+    assertEqual(parts(""), ("", None, None))
+    assertEqual(parts("a.b/c"), ("c", Some("a.b"), None))
+    assertEqual(parts("home/.profile"), (".profile", Some("home"), None))
+    assertEqual(parts("a/.."), ("..", Some("a"), None))
+    assertEqual(parts("grüße.é"), ("grüße.é", None, Some("é")))
+    assert(path("/a").isAbsolute() && !path("a").isAbsolute())
+
+def test "paths can be compared and used as keys" =
+    let all = [path("b"), path("a"), path("a/b")]
+    all.mut.sort()
+    assertEqual(all, [path("a"), path("a/b"), path("b")])
+    assertEqual(toMap([(path("a"), 1)])[path("a")], 1)
+
+def test "files are written and read" -> Result[(), FileError] =
+    let directory = path("/tmp/end-paths-test")
+    makeDirectory(directory / "inner")?
+    let count = writeTo(directory / "a.txt", fn(out) =>
+        for i in range(0, 3): out.write(i.toString() + "\n")
+        3)?
+    assertEqual(count, 3)
+    let more = File.append(directory / "a.txt")?
+    more.write("end")
+    more.give.close()?
+    let lines: given Vec[String] = []
+    for line in File.open(directory / "a.txt")?: lines.mut.push(line)
+    assertEqual(lines, ["0", "1", "2", "end"])
+    # Whole paths, which can be opened
+    let found = listDirectory(directory)?
+    assertEqual(found.map(fn(p) => p.name()), ["a.txt", "inner"])
+    assertEqual(readFile(found[0])?, "0\n1\n2\nend")
+    assertEqual(found.map(fn(p) => (p.exists(), p.isFile(), p.isDirectory())), [(true, true, false), (true, false, true)])
+    removeFile(directory / "a.txt")?
+    assert(!(directory / "a.txt").exists())
+    match readFile(directory / "a.txt"):
+    | Err(NotFound(e)) => assertEqual(e.path, directory / "a.txt")
+    | _ => panic("it was removed")
+    Ok(())

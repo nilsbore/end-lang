@@ -32,15 +32,15 @@ def main() -> Result[(), FileError | BadTable | Usage] =
     let words = args()
     if words.len() == 4 && words[0] == "make":
         let (shops, rows) = (words[2].toInt().okOr(usage)?, words[3].toInt().okOr(usage)?)
-        make(words[1], i32(shops), i32(rows))?
+        make(path(words[1]), i32(shops), i32(rows))?
     elif words.len() == 2 && words[0] == "run":
-        pipeline(words[1])?
+        pipeline(path(words[1]))?
     else:
         return Err(usage)
     Ok(())
 
-def pipeline(dir: String) -> Result[(), FileError | BadTable] =
-    let start = seconds()
+def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
+    let start = Instant.now()
     let (shops, catalog) = both(fn() => read_shops(dir), fn() => read_catalog(dir))
     let shops = shops.give?
     let catalog = catalog.give?
@@ -64,41 +64,41 @@ def pipeline(dir: String) -> Result[(), FileError | BadTable] =
     print(sum(fn(p) => p.sales) + " sales, " + sum(fn(p) => p.doubles) + " doubles, " + sum(fn(p) => p.wrong) + " rejected")
 
     let titles = "order,date,shop,category,product,customer,quantity,total\n"
-    writeFile(dir + "/clean.csv", titles + join(parts.map(fn(part) => part.clean), ""))?
-    writeFile(dir + "/rejected.csv", "file,line,reason\n" + join(parts.map(fn(part) => part.rejected), ""))?
-    writeFile(dir + "/report.txt", report.toString())?
+    writeFile(dir / "clean.csv", titles + join(parts.map(fn(part) => part.clean), ""))?
+    writeFile(dir / "rejected.csv", "file,line,reason\n" + join(parts.map(fn(part) => part.rejected), ""))?
+    writeFile(dir / "report.txt", report.toString())?
     print(report)
-    printError("took " + i32((seconds() - start) * 1000).toString() + " ms")
+    printError("took " + start.elapsed().toString())
     Ok(())
 
 # Reading
 
 # The rows of a small file, without the names of the columns.
-def read_table(path: String, columns: i32) -> Result[Vec[Vec[String]], FileError | BadTable] =
+def read_table(path: Path, columns: i32) -> Result[Vec[Vec[String]], FileError | BadTable] =
     let rows: given Vec[Vec[String]] = []
     for line in readFile(path)?.trim().split("\n").items():
-        let values = fields(line).mapErr(fn(e) => BadTable(message = path + ": the quotes in `" + line + "` are not closed"))?
-        if values.len() != columns: return Err(BadTable(message = path + ": `" + line + "` needs " + columns.toString() + " columns"))
+        let values = fields(line).mapErr(fn(e) => BadTable(message = path.toString() + ": the quotes in `" + line + "` are not closed"))?
+        if values.len() != columns: return Err(BadTable(message = path.toString() + ": `" + line + "` needs " + columns.toString() + " columns"))
         rows.mut.push(values.give)
-    if rows.isEmpty(): return Err(BadTable(message = path + " is empty"))
+    if rows.isEmpty(): return Err(BadTable(message = path.toString() + " is empty"))
     Ok(rows.slice(1, rows.len()))
 
-def read_shops(dir: String) -> Result[Vec[Shop], FileError | BadTable] =
+def read_shops(dir: Path) -> Result[Vec[Shop], FileError | BadTable] =
     let shops: given Vec[Shop] = []
-    for values in read_table(dir + "/shops.csv", 3)?:
+    for values in read_table(dir / "shops.csv", 3)?:
         let rate = values[2].toInt().okOr(BadTable(message = "the rate of " + values[0] + " is not a number"))?
         shops.mut.push({name = values[0], file = values[1], rate = rate})
     Ok(shops)
 
-def read_catalog(dir: String) -> Result[Map[String, Product], FileError | BadTable] =
+def read_catalog(dir: Path) -> Result[Map[String, Product], FileError | BadTable] =
     let catalog: given Map[String, Product] = Map.new()
-    for values in read_table(dir + "/products.csv", 3)?:
+    for values in read_table(dir / "products.csv", 3)?:
         catalog[values[0]] = Product(code = values[0], name = values[1], category = values[2])
     Ok(catalog)
 
 # Sends the lines of a file in parts, and gives their number.
-def read_lines(dir: String, shop: Shop, index: i32, put: Sender[Lines]) -> Result[i32, FileError] =
-    let file = File.open(dir + "/" + shop.file)?
+def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[i32, FileError] =
+    let file = File.open(dir / shop.file)?
     file.readLine()
     let lines: given Vec[String] = []
     let count = 0

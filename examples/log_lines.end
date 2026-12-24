@@ -2,17 +2,18 @@
 #
 #     dacapo run examples/log_lines.end -- word from.txt to.txt
 
-def copy_lines(word: String, source: String, target: String) -> Result[i32, FileError] =
-    # Both files are closed at the end of this function, whichever way it ends
+def copy_lines(word: String, source: Path, target: Path) -> Result[i32, FileError] =
     let input = File.open(source)?
-    let output = File.create(target)?
-    let count = 0
-    for line in input.mut:
-        if line.contains(word):
-            output.write(line + "\n")
-            count = count + 1
-    # Only needed to find out if everything was written
-    output.give.close()?
+    # Closes the file as well, and fails if not everything could be written
+    let count = writeTo(target, fn(output) =>
+        let count = 0
+        for line in input.mut:
+            if line.contains(word):
+                output.write(line + "\n")
+                count = count + 1
+        count)?
+    # Lines that are no text end the loop, which only this tells
+    input.give.close()?
     Ok(count)
 
 def main() -> i32 =
@@ -20,7 +21,7 @@ def main() -> i32 =
     if words.len() != 3:
         printError("usage: log_lines word from.txt to.txt")
         return 2
-    match copy_lines(words[0], words[1], words[2]):
+    match copy_lines(words[0], path(words[1]), path(words[2])):
     | Ok(count) =>
         print(count.toString() + " lines")
         0

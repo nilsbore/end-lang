@@ -7,7 +7,7 @@ def type Case without copy = {name: String, content: Vec[u8], json: String}
 
 def cases(kind: String) -> Result[Vec[Case], FileError] =
     let result: given Vec[Case] = []
-    for line in File.open("tests/cases.txt")?:
+    for line in File.open(path("tests") / "cases.txt")?:
         if line.startsWith(kind):
             let parts = line.split("\t")
             result.mut.push({name = parts[0], content = unescaped(parts[1]), json = fromUtf8Lossy(unescaped(parts[2]))})

@@ -703,7 +703,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     // A text in the program is no number that somebody typed in.
                     let message = match &value.kind {
-                        ExprKind::Literal(Literal::Str(_)) => self.infer.explain(&value.ty, expected),
+                        ExprKind::Literal(Literal::Str(_)) if self.infer.is_number(expected) => self.infer.explain(&value.ty, expected),
                         _ => self.infer.explain_with_advice(&value.ty, expected),
                     };
                     self.error(message, &value.span);
@@ -1637,6 +1637,10 @@ impl<'a> BodyChecker<'a> {
             let (left_, right_) = (self.described(&left.ty), self.described(&right.ty));
             let mut message = format!("`{}` cannot be applied to {} and {}", symbol, left_, right_);
             message += &self.infer.advice_for_wrapped(&left.ty, &right.ty);
+            let is_path = self.infer.facts(&left.ty).named.iter().any(|(id, ..)| Some(*id) == self.env.prelude_type("Path"));
+            if is_path && op == BinaryOp::Add {
+                message += ". Write `/` to put a path together, as in `directory / \"a.txt\"`";
+            }
             let is_explained = message.contains(". ");
             let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
             if let (Some(method), None, false, true) = (method, self.operand_type(&left.ty), is_explained, is_known) {
@@ -1815,6 +1819,16 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    /// For a file that was opened to do the opposite.
+    fn other_mode(&self, ty: &Ty, name: &str) -> Option<&'static str> {
+        let is = |wanted: &str| self.infer.facts(ty).named.iter().any(|(id, ..)| Some(*id) == self.env.prelude_type(wanted));
+        match name {
+            "write" if is("Reader") => Some(". It was opened to read it. `File.create(path)` and `File.append(path)` give a `Writer`"),
+            "readLine" if is("Writer") => Some(". It was opened to write it. `File.open(path)` gives a `Reader`"),
+            _ => None,
+        }
+    }
+
     fn no_member(&mut self, what: &str, ty: &Ty, name: &str) -> String {
         if self.infer.open_kind(ty) == Some(Kind::Any) {
             return format!("the type must be known before `.{}`. Add a type annotation", name);
@@ -1834,6 +1848,8 @@ impl<'a> BodyChecker<'a> {
                 _ if near == "share" => ". Use `.share` for another owner, without `()`".to_string(),
                 _ => format!(". Did you mean `{}(...)`?", near),
             };
+        } else if let Some(advice) = self.other_mode(ty, name) {
+            return message + advice;
         } else if let Some(trait_) = self.trait_with(name) {
             message += &match self.infer.shallow(ty).unheld() {
                 Ty::Param(param) => format!(". `{}` has it, so write `for {}: {0}`", trait_, param.name),
@@ -2168,7 +2184,13 @@ impl<'a> BodyChecker<'a> {
             if function.ty.has_error() {
                 return error_expr(span);
             }
-            let message = format!("this is {}, and not a function", self.described(&function.ty));
+            let mut message = format!("this is {}, and not a function", self.described(&function.ty));
+            if let ExprKind::Local(id) = function.kind {
+                let name = &self.frame.locals[id].name;
+                if let Some(Symbol::Func(_)) = self.env.lookup(self.module, name) {
+                    message += &format!(". The variable `{0}` hides the function `{0}`, so give it another name", name);
+                }
+            }
             return self.failed(message, &function.span);
         };
         let ty = Ty::Func(params.clone(), result.clone());

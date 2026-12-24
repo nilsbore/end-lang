@@ -1,0 +1,206 @@
+Error: expected `Duration`, found an integer
+   ╭─[ tests/messages/library.end:3:11 ]
+   │
+ 3 │     sleep(500)
+   │           ─┬─
+   │            ╰─── this is `time` of `sleep`
+   │
+   │ Help: Say which unit it has, as in `seconds(...)` or `milliseconds(...)`
+───╯
+
+Error: expected `Duration`, found a number with a decimal point
+   ╭─[ tests/messages/library.end:4:11 ]
+   │
+ 4 │     sleep(0.5)
+   │           ─┬─
+   │            ╰─── this is `time` of `sleep`
+   │
+   │ Help: Say which unit it has, as in `seconds(...)` or `milliseconds(...)`
+───╯
+
+Error: expected `Path`, found `String`
+   ╭─[ tests/messages/library.end:5:14 ]
+   │
+ 5 │     readFile("a.txt")?
+   │              ───┬───
+   │                 ╰───── this is `path` of `readFile`
+   │
+   │ Help: Write `path(...)` around it
+───╯
+
+Error: expected `Path`, found `String`
+   ╭─[ tests/messages/library.end:7:14 ]
+   │
+ 7 │     readFile(name)?
+   │              ──┬─
+   │                ╰─── this is `path` of `readFile`
+   │
+   │ Help: Write `path(...)` around it
+───╯
+
+Error: expected `Path`, found `String`
+   ╭─[ tests/messages/library.end:8:15 ]
+   │
+ 8 │     writeFile("text", path)?
+   │               ───┬──
+   │                  ╰──── this is `path` of `writeFile`
+   │
+   │ Help: Write `path(...)` around it
+───╯
+
+Error: expected `String`, found `Path`
+   ╭─[ tests/messages/library.end:8:23 ]
+   │
+ 8 │     writeFile("text", path)?
+   │                       ──┬─
+   │                         ╰─── this is `text` of `writeFile`
+   │
+   │ Help: Use `.toString()`, or `.name()` for its last part
+───╯
+
+Error: expected `String`, found `Path`
+   ╭─[ tests/messages/library.end:9:21 ]
+   │
+ 9 │     let t: String = path
+   │            ───┬──   ──┬─
+   │               ╰─────────── this asks for it
+   │                       │
+   │                       ╰─── this is `Path`
+   │
+   │ Help: Use `.toString()`, or `.name()` for its last part
+───╯
+
+Error: `Reader` has no method `write`
+    ╭─[ tests/messages/library.end:11:11 ]
+    │
+ 11 │     input.write("a")
+    │           ──┬──
+    │             ╰──── here
+    │
+    │ Help: It was opened to read it. `File.create(path)` and `File.append(path)` give a `Writer`
+────╯
+
+Error: `Writer` has no method `readLine`
+    ╭─[ tests/messages/library.end:13:12 ]
+    │
+ 13 │     output.readLine()
+    │            ────┬───
+    │                ╰───── here
+    │
+    │ Help: It was opened to write it. `File.open(path)` gives a `Reader`
+────╯
+
+Error: cannot loop over `Writer`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`
+    ╭─[ tests/messages/library.end:14:17 ]
+    │
+ 14 │     for line in output.mut: print(line)
+    │                 ─────┬────
+    │                      ╰────── here
+────╯
+
+Error: expected `f64`, found `Duration`
+    ╭─[ tests/messages/library.end:15:18 ]
+    │
+ 15 │     let d: f64 = Instant.now().elapsed()
+    │            ─┬─   ───────────┬───────────
+    │             ╰───────────────────────────── this asks for it
+    │                             │
+    │                             ╰───────────── this is `Duration`
+    │
+    │ Help: Use `.toSeconds()` or `.toMilliseconds()`
+────╯
+
+Error: `Instant` does not implement `ToString`
+    ╭─[ tests/messages/library.end:16:5 ]
+    │
+ 16 │     print(Instant.now() + Instant.now())
+    │     ──┬──
+    │       ╰──── `print` asks for it
+────╯
+
+Error: expected `Duration`, found `Instant`
+    ╭─[ tests/messages/library.end:16:27 ]
+    │
+ 16 │     print(Instant.now() + Instant.now())
+    │                           ──────┬──────
+    │                                 ╰──────── this is `duration` of `add`
+────╯
+
+Error: `Instant` does not implement `ToString`
+    ╭─[ tests/messages/library.end:17:5 ]
+    │
+ 17 │     print(Instant.now())
+    │     ──┬──
+    │       ╰──── `print` asks for it
+────╯
+
+Error: this is `Path`, and not a function
+    ╭─[ tests/messages/library.end:18:13 ]
+    │
+ 18 │     let x = path("a")
+    │             ──┬─
+    │               ╰─── here
+    │
+    │ Help: The variable `path` hides the function `path`, so give it another name
+────╯
+
+Error: `+` cannot be applied to `Path` and `String`
+    ╭─[ tests/messages/library.end:19:14 ]
+    │
+ 19 │     readFile(path + "a")?
+    │              ─────┬────
+    │                   ╰────── here
+    │
+    │ Help: Write `/` to put a path together, as in `directory / "a.txt"`
+────╯
+
+Error: expected `String`, found an integer
+    ╭─[ tests/messages/library.end:20:21 ]
+    │
+ 20 │     readFile(path / 1)?
+    │                     ┬
+    │                     ╰── this is `name` of `divide`
+    │
+    │ Help: Use `.toString()`
+────╯
+
+Error: `/` cannot be applied to `String` and `String`
+    ╭─[ tests/messages/library.end:21:14 ]
+    │
+ 21 │     readFile("a" / "b")?
+    │              ────┬────
+    │                  ╰────── here
+────╯
+
+Error: `time` is not defined
+    ╭─[ tests/messages/library.end:22:13 ]
+    │
+ 22 │     let s = time()
+    │             ──┬─
+    │               ╰─── here
+    │
+    │ Help: Use `Instant.now()`, and `start.elapsed()` for the time since then
+────╯
+
+Error: expected `Reader`, found `Writer`
+    ╭─[ tests/messages/library.end:23:21 ]
+    │
+ 23 │     let e: Reader = output
+    │            ───┬──   ───┬──
+    │               ╰───────────── this asks for it
+    │                        │
+    │                        ╰──── this is `Writer`
+    │
+    │ Help: It has the fields, but it was not declared as `Reader`
+────╯
+
+Error: expected `Duration`, found an integer
+    ╭─[ tests/messages/library.end:24:34 ]
+    │
+ 24 │     if Instant.now().elapsed() > 5: print(1)
+    │                                  ┬
+    │                                  ╰── this is `b` of `compare`
+    │
+    │ Help: Say which unit it has, as in `seconds(...)` or `milliseconds(...)`
+────╯
+

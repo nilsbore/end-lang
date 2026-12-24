@@ -37,9 +37,9 @@ def main() -> Result[(), FileError] =
     print(log)
     let nested: (Option[i32 | String], Result[A | B, String | bool]) = (Some(1), Err(true))
     print(nested)
-    match readFile("none"):
+    match readFile(path("none")):
     | Err(e) => print(e)
     | Ok(_) => ()
-    print(readFile("none"))
-    print(readFile("none")?)
+    print(readFile(path("none")))
+    print(readFile(path("none"))?)
     Ok(())

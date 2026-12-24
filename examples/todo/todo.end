@@ -16,7 +16,7 @@ export def counter(ui: Ui, label: String) -> View =
 # Counts tenths of a second on its own, until it is not shown any more
 export def stopwatch(ui: Ui) -> View =
     let tenths = ui.state(0)
-    keep(every(0.1, fn() => tenths.change(fn(n) => n = n + 1)),
+    keep(every(milliseconds(100), fn() => tenths.change(fn(n) => n = n + 1)),
         live(fn() => "Time: " + (tenths.get() / 10).toString() + "." + (tenths.get() % 10).toString()))
 
 # Changes a todo that belongs to somebody else

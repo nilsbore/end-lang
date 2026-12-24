@@ -12,7 +12,7 @@ def count_words(text: String) -> Map[String, i32] =
     counts
 
 # Files go into one channel, and counts come out of another. Each worker takes the next file when it is done
-def worker(files: Receiver[String], results: Sender[(String, Map[String, i32])]) -> () =
+def worker(files: Receiver[Path], results: Sender[(Path, Map[String, i32])]) -> () =
     for path in files:
         match readFile(path):
         | Ok(text) => results.put((path, count_words(text)))
@@ -22,8 +22,8 @@ def main() -> () =
     let (put_file, files) = channel()
     let (put_result, results) = channel()
     for _ in range(0, threads()): spawn(fn() => worker(files, put_result))
-    let paths = if args().isEmpty(): ["examples/pipeline.end"]
-    else: args()
+    let paths = if args().isEmpty(): [path("examples") / "pipeline.end"]
+    else: args().map(path)
     for path in paths: put_file.put(path)
 
     # Ends when all workers are done, because nobody can send anything after that

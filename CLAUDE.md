@@ -322,10 +322,10 @@ def main() -> () =
   a time, so it is for tasks that do most of their work without it
 - `both(f, g)` calls two functions at the same time. `boundedChannel(n)` makes senders wait when `n` values are on the way
 - A `Task`, `Sender` or `Receiver` can be copied, and all copies mean the same one
-- `sleep(seconds)` lets other tasks use the thread. `after(seconds, f)` calls a function later, and `every(seconds, f)` again and
+- `sleep(milliseconds(5))` lets other tasks use the thread. `after(seconds(1), f)` calls a function later, and `every(seconds(1), f)` again and
   again, until nobody has the `Cleanup` that they give. So a timer in a variable stops at the end of the block, and one in a
   value with that. A function never runs twice at the same time, and timers do not keep a program from ending
-- `receiver.getWithin(seconds)` is a `Result[T, TimedOut | Closed]`
+- `receiver.getWithin(seconds(1))` is a `Result[T, TimedOut | Closed]`
 - The program waits for all tasks before it ends. A `panic` in a task stops it. So does a state where all threads wait
 - `END_THREADS` sets how many threads work at the same time, instead of the number of cores
 - Handing something to another thread takes around a microsecond, up to 16 for a tiny task. Give tasks more to do
@@ -346,9 +346,14 @@ def main() -> () =
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
-- `listDirectory(path)` gives sorted names, `makeDirectory(path)` also makes the ones around it. `seconds() - start` measures time
-- `File.open(path)`, `File.create` and `File.append` give a `Result`. `for line in file.mut` reads, `file.write(text)` writes,
-  and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it any more
+- A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, ...
+  A variable called `path` hides the function
+- `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it
+- `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file.mut` reads,
+  `file.write(text)` writes, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
+  any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
+- A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `minutes`, `hours`. It is never negative, and can be added, compared,
+  multiplied and printed. `let start = Instant.now()` and `start.elapsed()` measure time
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
@@ -361,6 +366,10 @@ def main() -> () =
 
 A definition of the program with the same name hides the one of the library.
 
+The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
+prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
+function that calls yours and cleans up after it. If that is not possible, stop the program with a message, but never go on silently.
+
 ### Tests
 
 ```python
@@ -368,7 +377,7 @@ def test "an empty text has no words" =
     assertEqual(words(""), [])
 
 def test "settings are read" -> Result[(), FileError] =
-    assert(readFile("settings.toml")?.contains("port"))
+    assert(readFile(path("settings.toml"))?.contains("port"))
     Ok(())
 
 def test "an empty list has no first element" =
@@ -687,7 +696,7 @@ Rules that are easy to miss:
   can borrow from every parameter
 - `match x.mut` binds variables that change parts of `x`
 - That only matters for types `without copy` such as `Vec` and `Cleanup`, those that contain themselves such as trees, type
-  parameters, and types with one of these in them, such as `File`. All other types are copyable, also with strings in them
+  parameters, and types with one of these in them, such as `Reader`. All other types are copyable, also with strings in them
 - Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
   and in trait implementations. `x: ref T` borrows
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.

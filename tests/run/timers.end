@@ -1,5 +1,5 @@
 # Timers, waiting, and waiting for something with a limit. Nothing here depends on how fast it runs
-def ms(start: f64) -> i32 = i32((seconds() - start) * 1000)
+def ms(start: Instant) -> f64 = start.elapsed().toMilliseconds()
 
 # Many timers that start and stop, on several threads
 def storm() -> i32 =
@@ -7,29 +7,29 @@ def storm() -> i32 =
     let hit = fn() => hits.change(fn(n) => n = n + 1)
     let tasks = collect(range(0, 8)).map(fn(i) => spawn(fn() =>
         for k in range(0, 30):
-            let a = every(0.0005, hit)
-            let b = after(0.0002 * f64(k), hit)
-            let kept = [after(0.001, hit), every(0.001, fn() => sleep(0.0003))]
-            sleep(0.0001 * f64(k % 7))))
+            let a = every(milliseconds(0.5), hit)
+            let b = after(milliseconds(0.2) * f64(k), hit)
+            let kept = [after(milliseconds(1), hit), every(milliseconds(1), fn() => sleep(milliseconds(0.3)))]
+            sleep(milliseconds(0.1) * f64(k % 7))))
     for task in tasks: task.wait()
     hits.get()
 
 def owner() -> Cleanup =
     let text = "captured".repeat(2)
-    every(10.0, fn() => print(text))
+    every(seconds(10), fn() => print(text))
 
 def main() -> () =
-    let start = seconds()
-    sleep(0.03)
+    let start = Instant.now()
+    sleep(milliseconds(30))
     print(ms(start) >= 30)
-    sleep(-1.0)
+    sleep(milliseconds(1) - seconds(5))
     # Stops at the end of the block
     let count = Mutex.new(0)
     if true:
-        let clock = every(0.005, fn() => count.change(fn(n) => n = n + 1))
-        while count.get() < 5: sleep(0.001)
+        let clock = every(milliseconds(5), fn() => count.change(fn(n) => n = n + 1))
+        while count.get() < 5: sleep(milliseconds(1))
     let then = count.get()
-    sleep(0.03)
+    sleep(milliseconds(30))
     # One call can have been on its way
     print(count.get() - then < 2)
 
@@ -37,36 +37,36 @@ def main() -> () =
     let (inside, most) = (Mutex.new(0), Mutex.new(0))
     let (put, get) = channel()
     if true:
-        let slow = every(0.002, fn() =>
+        let slow = every(milliseconds(2), fn() =>
             let now = inside.change(fn(n) =>
                 n = n + 1
                 n)
             most.change(fn(most) => most = max(most, now))
-            sleep(0.008)
+            sleep(milliseconds(8))
             inside.change(fn(n) => n = n - 1)
             put.put(()))
         for _ in range(0, 4): get.get()
     print(most.get())
 
     let (put, get) = channel()
-    let once = after(0.01, fn() => put.put("after"))
-    let never = after(3600.0, fn() => print("never"))
-    print((get.getWithin(20.0), get.getWithin(0.01).isErr()))
+    let once = after(milliseconds(10), fn() => put.put("after"))
+    let never = after(seconds(3600), fn() => print("never"))
+    print((get.getWithin(seconds(20)), get.getWithin(milliseconds(10)).isErr()))
     let late = spawn(fn() =>
-        sleep(0.02)
+        sleep(milliseconds(20))
         put.put("late"))
     print(get.get())
-    match get.getWithin(0.0):
+    match get.getWithin(milliseconds(0)):
     | Err(TimedOut(e)) => print(e)
     | _ => print("?")
     let (sender, closed): (Sender[i32], Receiver[i32]) = channel()
     let holder = spawn(fn() =>
-        sleep(0.01)
+        sleep(milliseconds(10))
         sender.isOpen())
     print(storm() > 0)
     let far = owner()
     # Waiting for a timer is not waiting for ever
     let (done, wait) = channel()
-    let last = after(0.02, fn() => done.put(1))
+    let last = after(milliseconds(20), fn() => done.put(1))
     print(wait.get())
-    print((ms(start) < 60000, spawn(fn() => sleep(0.001)).wait()))
+    print((ms(start) < 60000, spawn(fn() => sleep(milliseconds(1))).wait()))

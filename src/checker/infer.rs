@@ -1082,12 +1082,21 @@ impl<'a> Infer<'a> {
                 return ". Call it with `()`".to_string();
             }
         }
-        let is_number = |infer: &Self, ty: &Ty| match ty {
-            Ty::Prim(prim) => prim.is_number(),
-            ty => matches!(infer.open_kind(ty), Some(Kind::Int | Kind::Float)),
-        };
         let text = Ty::Prim(Prim::String);
-        match (is_number(self, &from), is_number(self, &to)) {
+        let is = |ty: &Ty, name: &str| matches!(ty, Ty::Named(id, _) if Some(*id) == self.env.prelude_type(name));
+        if is(&to, "Path") && from == text {
+            return ". Write `path(...)` around it".to_string();
+        }
+        if is(&from, "Path") && to == text {
+            return ". Use `.toString()`, or `.name()` for its last part".to_string();
+        }
+        if is(&to, "Duration") && self.is_number(&from) {
+            return ". Say which unit it has, as in `seconds(...)` or `milliseconds(...)`".to_string();
+        }
+        if is(&from, "Duration") && self.is_number(&to) {
+            return ". Use `.toSeconds()` or `.toMilliseconds()`".to_string();
+        }
+        match (self.is_number(&from), self.is_number(&to)) {
             (true, true) if matches!(to, Ty::Prim(_)) => format!(". Convert it with `{}(...)`", self.env.show(&to)),
             (true, true) => ". Convert it, as in `i32(...)`".to_string(),
             (true, false) if to == text => ". Use `.toString()`".to_string(),
@@ -1108,6 +1117,13 @@ impl<'a> Infer<'a> {
         match is_wrapped(left) != is_wrapped(right) {
             true => ". Use `?`, `match` or `.or(...)` to get the value first".to_string(),
             false => String::new(),
+        }
+    }
+
+    pub fn is_number(&self, ty: &Ty) -> bool {
+        match self.resolve(ty).unheld() {
+            Ty::Prim(prim) => prim.is_number(),
+            ty => matches!(self.open_kind(ty), Some(Kind::Int | Kind::Float)),
         }
     }
 

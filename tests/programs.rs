@@ -365,13 +365,49 @@ fn files_are_closed_and_report_problems() {
     assert!(code == 1 && errors.contains("No such file"), "{}", errors);
     let (code, _, errors) = run("a", directory.path(), &path("out.txt"));
     assert!(code == 1 && errors.contains("Is a directory"), "{}", errors);
-    // Nobody asks for this problem, so it is printed.
     let (code, printed, errors) = run("o", &path("bad.txt"), &path("out.txt"));
-    assert_eq!((code, printed.as_str()), (0, "1 lines\n"));
+    assert_eq!((code, printed.as_str()), (1, ""));
     assert!(errors.contains("bad.txt: line 2 is not valid UTF-8"), "{}", errors);
     if Path::new("/dev/full").exists() {
         let (code, _, errors) = run("error", &path("in.txt"), Path::new("/dev/full"));
         assert!(code == 1 && errors.contains("No space left"), "{}", errors);
+    }
+}
+
+/// They are printed, and the program does not end as if it had worked.
+#[test]
+fn problems_with_files_are_not_lost() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("bad.txt"), b"ok\n\xff\n").unwrap();
+    let run = |code: &str, test: bool| {
+        fs::write(path("a.end"), code).unwrap();
+        let output = compiler().arg(if test { "test" } else { "run" }).arg("a.end").current_dir(directory.path()).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (output.status.code().unwrap(), text(&output.stdout), text(&output.stderr))
+    };
+    let read = "for line in File.open(path(\"bad.txt\"))?: print(line)";
+    let main = |result: &str, code: &str, end: &str| format!("def main() -> {} =\n    {}\n    print(\"end\")\n    {}\n", result, code, end);
+    let (code, printed, errors) = run(&main("Result[(), FileError]", read, "Ok(())"), false);
+    assert_eq!((code, &printed[..], &errors[..]), (1, "ok\nend\n", "bad.txt: line 2 is not valid UTF-8\n"));
+    // Another code says more.
+    let read = "match File.open(path(\"bad.txt\")):\n    | Ok(file) => print(file.readLine() == file.readLine())\n    | Err(e) => print(e)";
+    assert_eq!(run(&main("i32", read, "7"), false).0, 7);
+    // In a task, and in a test.
+    let task = "spawn(fn() => match File.open(path(\"bad.txt\")):\n        | Ok(file) => file.readLine().or(\"\") + file.readLine().or(\"\")\n        | Err(e) => e.message)";
+    assert_eq!(run(&main("()", task, "()"), false).0, 1);
+    let test = "def test \"reads\" -> Result[(), FileError] =\n    for line in File.open(path(\"bad.txt\"))?: print(line)\n    Ok(())\n";
+    let (code, printed, _) = run(test, true);
+    assert!(code == 1 && printed.contains("not valid UTF-8"), "{}", printed);
+    // Somebody asked.
+    let asked = "let file = File.open(path(\"bad.txt\"))?\n    for line in file.mut: print(line)\n    print(file.give.close().isErr())";
+    assert_eq!(run(&main("Result[(), FileError]", asked, "Ok(())"), false), (0, "ok\ntrue\nend\n".into(), String::new()));
+    if Path::new("/dev/full").exists() {
+        let write = "File.create(path(\"/dev/full\"))?.write(\"a\")";
+        let (code, _, errors) = run(&main("Result[(), FileError]", write, "Ok(())"), false);
+        assert!(code == 1 && errors.contains("No space left"), "{} {}", code, errors);
+        let write = "print(writeTo(path(\"/dev/full\"), fn(out) => out.write(\"a\")).isErr())";
+        assert_eq!(run(&main("()", write, "()"), false), (0, "true\nend\n".into(), String::new()));
     }
 }
 
@@ -386,24 +422,24 @@ def show(r: Result[T, FileError]) -> () for T: ToString = match r:
     | Err(NoPermission(e)) => print("NoPermission " + e.message)
     | Err(e) => print("other " + e.message)
 def main() -> () =
-    let d = args()[0]
-    show(makeDirectory(d + "/a/b/c"))
-    show(makeDirectory(d + "/a/b/c/"))
-    show(makeDirectory(d + "//a//x"))
-    show(writeFile(d + "/a/z.txt", ""))
-    show(writeFile(d + "/a/.h", ""))
-    show(listDirectory(d + "/a"))
-    show(listDirectory(d + "/a/b/c"))
-    show(listDirectory(d + "/a/z.txt"))
-    show(makeDirectory(d + "/a/z.txt"))
-    show(makeDirectory(d + "/a/z.txt/q"))
+    let d = path(args()[0])
+    show(makeDirectory(d / "a/b/c"))
+    show(makeDirectory(d / "a/b/c/"))
+    show(makeDirectory(d / "/a//x"))
+    show(writeFile(d / "a/z.txt", ""))
+    show(writeFile(d / "a/.h", ""))
+    show(listDirectory(d / "a"))
+    show(listDirectory(d / "a/b/c"))
+    show(listDirectory(d / "a/z.txt"))
+    show(makeDirectory(d / "a/z.txt"))
+    show(makeDirectory(d / "a/z.txt/q"))
 "#;
     fs::write(&source, program).unwrap();
     let output = compiler().arg("run").arg(&source).arg("--").arg(directory.path()).output().unwrap();
     let printed = String::from_utf8_lossy(&output.stdout).replace(directory.path().to_str().unwrap(), "D");
     assert_eq!(
         printed,
-        "()\n()\n()\n()\n()\n[.h, b, x, z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
+        "()\n()\n()\n()\n()\n[D/a/.h, D/a/b, D/a/x, D/a/z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
          other D/a/z.txt: File exists\nNotFound D/a/z.txt/q: Not a directory\n"
     );
 }
@@ -469,29 +505,29 @@ def kind(e: FileError) -> String = match e:
 def show(r: Result[T, FileError]) -> () for T: type = match r:
     | Ok(_) => print("ok")
     | Err(e) => print(kind(e))
-def closed(path: String) -> Result[(), FileError] =
+def closed(path: Path) -> Result[(), FileError] =
     let file = File.open(path)?
     for line in file.mut: print(line)
     file.give.close()?
     Ok(())
-def written(path: String) -> Result[(), FileError] =
+def written(path: Path) -> Result[(), FileError] =
     let file = File.create(path)?
     file.write("text")
     file.give.close()?
     Ok(())
-def removed(path: String) -> Result[(), FileError] = Ok(removeFile(path)?)
+def removed(path: Path) -> Result[(), FileError] = Ok(removeFile(path)?)
 def main() -> Result[(), FileError] =
-    show(readFile("none"))
-    show(readFile("bad"))
-    show(readFile("."))
-    show(closed("none/x"))
-    show(closed("bad"))
-    show(written("none/x"))
-    show(written("new"))
-    show(removed("new"))
-    show(removed("new"))
-    if args().len() > 0: show(removed(args()[0]))
-    print(readFile("last")?)
+    show(readFile(path("none")))
+    show(readFile(path("bad")))
+    show(readFile(path(".")))
+    show(closed(path("none/x")))
+    show(closed(path("bad")))
+    show(written(path("none/x")))
+    show(written(path("new")))
+    show(removed(path("new")))
+    show(removed(path("new")))
+    if args().len() > 0: show(removed(path(args()[0])))
+    print(readFile(path("last"))?)
     Ok(())
 "#;
     fs::write(&source, program).unwrap();
@@ -523,7 +559,7 @@ fn files_can_be_shared_and_not_used_after_closing() {
         &source,
         "
 def main() -> () =
-    let path = args()[0]
+    let path = path(args()[0])
     match File.create(path):
     | Ok(file) =>
         let tasks = collect(range(0, 4)).map(fn(i) => spawn(fn() =>
@@ -545,7 +581,7 @@ def main() -> () =
 "
         .to_string()
             + "
-def check(file: Result[File, FileError]) -> () = match file:
+def check(file: Result[Reader, FileError]) -> () = match file:
     | Ok(_) => ()
     | Err(error) => panic(error.message)
 ",
@@ -816,7 +852,7 @@ def test "false" =
     print("printed")
     assert(1 > 2)
 def test "result" -> Result[(), FileError] =
-    readFile("nothing.txt")?
+    readFile(path("nothing.txt"))?
     Ok(())
 def test "should stop" = shouldStop("overflow")
 def test "ends" = exit(3)
@@ -824,7 +860,7 @@ def test "waits" =
     let (put, get) = channel()
     get.get()
     put.put(1)
-def test "fine" = assert(readFile("math.end").isOk())
+def test "fine" = assert(readFile(path("math.end")).isOk())
 "#;
     fs::write(directory.path().join("math.end"), program).unwrap();
     let run = |arguments: &[&str]| {

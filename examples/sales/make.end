@@ -13,16 +13,16 @@ def categories: Vec[String] = ["Kitchen", "Garden", "Books", "Toys", "Office"]
 def first_names: Vec[String] = ["Ann", "Bo", "Carla", "Deniz", "Emil", "Freja", "Göran", "Hana"]
 def last_names: Vec[String] = ["Smith", "Nilsson", "O'Hara", "Garcia", "Yilmaz", "Novak"]
 
-export def make(dir: String, shops: i32, rows: i32) -> Result[(), FileError] =
+export def make(dir: Path, shops: i32, rows: i32) -> Result[(), FileError] =
     makeDirectory(dir)?
-    let products = File.create(dir + "/products.csv")?
+    let products = File.create(dir / "products.csv")?
     products.write("code,name,category\n")
     for i in range(0, 200):
         # Names with commas need quotes
         let name = categories[i % 5] + " item " + i.toString() + (if i % 9 == 0: ", large" else: "")
         products.write(row([code(i), name, categories[i % 5]]) + "\n")
     products.give.close()?
-    let list = File.create(dir + "/shops.csv")?
+    let list = File.create(dir / "shops.csv")?
     list.write("name,file,rate\n")
     for i in range(0, shops): list.write(row(["Shop " + i.toString(), "shop" + i.toString() + ".csv", rate(i).toString()]) + "\n")
     list.give.close()?
@@ -33,9 +33,9 @@ export def make(dir: String, shops: i32, rows: i32) -> Result[(), FileError] =
 def rate(shop: i32) -> i32 = [10000, 9200, 870][shop % 3]
 def code(i: i32) -> String = "P" + (1000 + i).toString()
 
-def shop_file(dir: String, shop: i32, rows: i32) -> Result[(), FileError] =
+def shop_file(dir: Path, shop: i32, rows: i32) -> Result[(), FileError] =
     let random: given Random = {state = u32(shop * 7919 + 17)}
-    let file = File.create(dir + "/shop" + shop.toString() + ".csv")?
+    let file = File.create(dir / ("shop" + shop.toString() + ".csv"))?
     file.write("order,date,product,customer,quantity,price\n")
     let last = ""
     for i in range(0, rows):

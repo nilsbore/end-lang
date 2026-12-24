@@ -35,7 +35,7 @@ def test "a task can give the value away again" =
     assertEqual((get.get(), get.get()), (Some("closed log"), Some("released log")))
 
 def test "files can be handed over" -> Result[(), FileError] =
-    let path = "/tmp/end-tasks-" + i64(seconds() * 1000000.0).toString()
+    let path = path("/tmp/end-tasks-test")
     let file = File.create(path)?
     file.write("a")
     spawnWith(file.give, fn(file) => file.write("b")).wait()

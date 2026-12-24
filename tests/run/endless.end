@@ -45,7 +45,7 @@ def kept(put: Sender[String]) -> i32 =
 
 def ticks() -> i32 =
     let (put, get) = channel()
-    let clock = every(0.001, fn() => put.put(1))
+    let clock = every(milliseconds(1), fn() => put.put(1))
     let n = 0
     while true:
         n = n + get.get().or(1000)

@@ -281,7 +281,7 @@ fn texts_behave_like_those_of_rust() {
     let code = r#"
 def show(text: String) -> String = text.bytes().toString()
 def main() -> Result[(), FileError] =
-    let bytes = readBytes(args()[0])?
+    let bytes = readBytes(path(args()[0]))?
     let sample: given Vec[u8] = []
     for byte in bytes:
         if byte == 10:
@@ -349,7 +349,7 @@ def check(bytes: Vec[u8]) -> () =
 /// Prints where each line can be taken apart, forward and backward.
 const GRAPHEMES: &str = r#"
 def main() -> Result[(), FileError] =
-    for line in File.open(args()[0])?:
+    for line in File.open(path(args()[0]))?:
         # Line breaks are in the texts as well, so they are written in another way
         let text = line.replace("<n>", "\n").replace("<r>", "\r")
         let found: given Vec[i32] = []

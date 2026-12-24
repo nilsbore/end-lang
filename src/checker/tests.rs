@@ -1047,7 +1047,7 @@ fn borrowed_values_that_are_copied_have_the_type_itself() {
 
 #[test]
 fn tests_are_checked_like_functions() {
-    accepts("def f() -> i32 = 1\ndef test \"f\" = assertEqual(f(), 1)\ndef test \"g\" -> Result[(), FileError] =\n    readFile(\"a\")?\n    Ok(())");
+    accepts("def f() -> i32 = 1\ndef test \"f\" = assertEqual(f(), 1)\ndef test \"g\" -> Result[(), FileError] =\n    readFile(path(\"a\"))?\n    Ok(())");
     rejects("def test \"a\" = assertEqual(1, \"a\")", "expected");
     rejects("def test \"a\" = ()\ndef test \"a\" = ()", "`\"a\"` is already defined");
     rejects("def type P = {x: i32}\nopen P\ndef test \"a\" = ()\nclose P", "a test cannot be in an `open` block");
@@ -1278,8 +1278,8 @@ def f(words: given Vec[String]) -> () =
 
 #[test]
 fn values_with_a_cleanup_are_moved() {
-    let with = |code: &str| format!("def f(file: given File, all: given Vec[File]) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
-    accepts(&with("file.write(\"a\")\n    for line in file.mut: print(line)\n    file.give.close()?"));
+    let with = |code: &str| format!("def f(file: given Writer, all: given Vec[Writer], input: given Reader) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
+    accepts(&with("for line in input.mut: file.write(line)\n    file.give.close()?\n    input.give.close()?"));
     accepts(&with("file.share.close()?\n    file.give.close()?"));
     accepts(&with("all.mut.push(file.give)\n    for file in all: file.write(\"a\")"));
     accepts(&with("let other = file\n    other.write(\"a\")\n    file.give.close()?"));
@@ -1288,7 +1288,7 @@ fn values_with_a_cleanup_are_moved() {
     rejects(&with("file.give.close()?\n    file.write(\"late\")"), "`file` is used after it was moved");
     rejects(&with("let other = file\n    file.give.close()?\n    other.write(\"a\")"), "`file` cannot be moved while it is borrowed");
     rejects(&with("all.mut.push(file)"), "gets a new owner here");
-    rejects(&with("for line in file: print(line)"), "this loop changes `file`. Write `file.mut` to go on with it");
+    rejects(&with("for line in input: print(line)"), "this loop changes `input`. Write `input.mut` to go on with it");
     let own = "def type Temp without copy = {path: String, cleanup: Cleanup}\ndef keep(t: Temp) -> Temp = t";
     rejects(own, "`t` is only borrowed here");
 }
@@ -1302,10 +1302,10 @@ fn arms_after_an_error_are_not_blamed() {
 #[test]
 fn cleanups_need_an_owner() {
     let with = |code: &str| format!("def f() -> () =\n    {}\n    print(1)", code);
-    accepts(&with("let timer = every(1.0, fn() => print(2))"));
-    rejects(&with("every(1.0, fn() => print(2))"), "nobody has this `Cleanup`");
+    accepts(&with("let timer = every(seconds(1.0), fn() => print(2))"));
+    rejects(&with("every(seconds(1.0), fn() => print(2))"), "nobody has this `Cleanup`");
     rejects(&with("onRelease(fn() => print(2))"), "nobody has this `Cleanup`");
-    accepts("def f(r: Receiver[i32]) -> Result[i32, TimedOut | Closed] = r.getWithin(1.5)");
+    accepts("def f(r: Receiver[i32]) -> Result[i32, TimedOut | Closed] = r.getWithin(seconds(1.5))");
 }
 
 #[test]

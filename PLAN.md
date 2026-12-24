@@ -510,9 +510,9 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
 **Decided (2026-12-23): a value that calls a function when it is released, at the end of the block.**
 
 ```python
-def type TempFile = {path: String, cleanup: Cleanup}
+def type TempFile = {path: Path, cleanup: Cleanup}
 
-def TempFile.new(path: String) -> TempFile =
+def TempFile.new(path: Path) -> TempFile =
     {path = path, cleanup = onRelease(fn() => removeFile(path))}
 ```
 
@@ -535,9 +535,9 @@ How it works, all open to change:
 - A variable that is given away anywhere with `.give` follows the last use, since its new owner decides. In generic functions
   the type is not known, so there it is the last use as well.
 - It runs on the thread that releases the last owner, but not after a `panic` or `exit`, and never for constants.
-- It cannot report an error. `File.close` can, and also tells what went wrong before. If nobody calls it, problems are
-  printed to the error output, so they are not lost.
-- A `File` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
+- It cannot report an error. `close` of a file can, and also tells what went wrong before. If nobody calls it, problems are
+  printed to the error output, and the program ends with code 1, so they are not lost.
+- A `Reader` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
   the program, and never reaches another file.
 
 #### Found while writing `examples/sales`
@@ -588,6 +588,21 @@ mistakes, and all names in it still mean the same.
 - [ ] Everything is checked again after each change. That takes about 20 ms for a program of 1000 lines, most of it for the library
 - [ ] No suggestions for the fields in `{...}` and `T(...)`, and none for variants in patterns
 - [x] No formatter. It works like `gofmt`: no options, and long lines stay long
+
+#### Library
+
+**Decided (2026-12-24): types prevent mistakes in using it.** Before, a file opened for reading could be written, `sleep(500)` could be
+meant as milliseconds, and `writeFile(text, path)` compiled.
+
+- [x] `Path`, `Duration` and `Instant`, and `Reader` and `Writer` instead of one type for files
+- [ ] Modules that have to be imported, such as `std.json`, since every program checks the whole library today
+- [ ] `std.random`: a generator that moves, so that it never gives the same numbers twice unnoticed
+- [ ] `std.process`: programs with a list of arguments, and never a shell
+- [ ] `std.json`: reads into types, like `examples/toml`
+- [ ] `std.cli`: the options of a program, read into a type
+- [ ] Dates: those of a calendar and points in time as different types
+- Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
+  in the way of every small parser
 
 #### Messages
 

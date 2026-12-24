@@ -3,7 +3,7 @@ true
 1
 (Ok(after), true)
 Some(late)
-nothing came within 0.0 seconds
+nothing came within 0 ns
 true
 Some(1)
 (true, ())

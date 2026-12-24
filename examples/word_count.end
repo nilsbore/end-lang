@@ -23,7 +23,7 @@ def add_input(counts: mut Map[String, i32]) -> () =
         | None => going = false
         | Some(line) => add_line(counts.mut, line)
 
-def add_file(counts: mut Map[String, i32], path: String) -> () = match readFile(path):
+def add_file(counts: mut Map[String, i32], path: Path) -> () = match readFile(path):
     | Ok(text) =>
         for line in text.split("\n"): add_line(counts.mut, line)
     | Err(error) =>
@@ -32,7 +32,7 @@ def add_file(counts: mut Map[String, i32], path: String) -> () = match readFile(
 
 def main() -> () =
     let counts: given Map[String, i32] = Map.new()
-    let paths = args()
+    let paths = args().map(path)
     if paths.isEmpty(): add_input(counts.mut)
     for path in paths: add_file(counts.mut, path)
     let sorted: given Vec[Count] = []

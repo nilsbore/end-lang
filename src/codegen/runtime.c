@@ -1258,7 +1258,7 @@ static bool block_until(Waiters *waiters, int64_t end) {
     return woken;
 }
 
-void end_sleep(double seconds) {
+void end_sleepFor(double seconds) {
     int64_t end = time_after(seconds);
     // Nobody else knows of this list.
     Waiters waiters = {0};
@@ -1891,6 +1891,9 @@ void end_fileClose(Outcome *result, int64_t id) {
     free(problem);
 }
 
+// Something went wrong with a file, and nobody asked.
+static bool has_lost_problem;
+
 // When nobody has the file any more. Nobody can ask what went wrong either, so it is printed.
 void end_fileRelease(int64_t id) {
     OpenFile *entry = find_file(id);
@@ -1899,6 +1902,7 @@ void end_fileRelease(int64_t id) {
     if (problem) {
         fflush(stdout);
         fprintf(stderr, "%s: %s\n", entry->name, problem);
+        __atomic_store_n(&has_lost_problem, true, __ATOMIC_RELAXED);
     }
     free(problem);
     free(entry->name);
@@ -1979,4 +1983,16 @@ void end_tryMakeDirectory(Outcome *result, const String *path) {
     *result = error ? system_failure(error) : (Outcome){FINE, &no_text};
 }
 
-double end_seconds(void) { return now() / 1e9; }
+// The exit code of a program that ended with this one. Everything was released before.
+int32_t end_code(int32_t code) { return code ? code : __atomic_load_n(&has_lost_problem, __ATOMIC_RELAXED); }
+
+// 0 if nothing is there, 1 for a file, 2 for a directory, and 3 for something else.
+int32_t end_pathKind(const String *path) {
+    char *name = c_string(path);
+    struct stat found;
+    bool exists = name && !stat(name, &found);
+    free(name);
+    return !exists ? 0 : S_ISREG(found.st_mode) ? 1 : S_ISDIR(found.st_mode) ? 2 : 3;
+}
+
+int64_t end_clock(void) { return now(); }
