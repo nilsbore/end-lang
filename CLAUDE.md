@@ -747,6 +747,8 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
   backticks does not count. The advice says what to write, and has to be true, so try it
 - The place is the smallest one that is wrong, such as the name of a module and not the whole import. `Diagnostic::label` says what
   is there, and `notes` show other places. If a type was expected, `explain_since` in `body.rs` says why
+- A `Note` with a `file` is in another one. In the checker, that is the number of the module, which `check_all` turns into that of the
+  file. Notes about the library are dropped there. Definitions keep their places in the interfaces for this
 - One mistake gives one error. What follows from it is left out: `Ty::Error` fits everything, and names of an import that failed
   are not reported again
 - `Parser::advice` is for the syntax of other languages, by what was expected and what was found

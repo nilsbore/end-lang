@@ -3,7 +3,7 @@
 use super::infer::{needed_by, Infer};
 use super::permissions::{copyable, is_mut, member_passing, passing};
 use super::types::*;
-use crate::diagnostics::{Diagnostic, Span};
+use crate::diagnostics::{Diagnostic, Note, Span};
 
 pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     let interface = &env.modules[module];
@@ -68,15 +68,18 @@ fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
 }
 
 fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
-    let mut error = |message: String, span: &Span| errors.push(Diagnostic::new(message, span.clone()));
+    let mut error = |message: String, span: &Span, notes: Vec<Note>| {
+        errors.push(Diagnostic { notes, ..Diagnostic::new(message, span.clone()) })
+    };
     let trait_ = env.trait_(def.trait_.id);
+    let place = |note: &str, span: &Span| vec![Note::within(note, span.clone(), def.trait_.id.module)];
     let target = env.show(&def.target);
     let mut infer = Infer::new(env, &def.generics);
     let self_type = def.trait_.with(&def.target);
 
     if let Some(param) = trait_.generics.first() {
         if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)) {
-            error(needed_by(&problem, &trait_.name), &def.span);
+            error(needed_by(&problem, &trait_.name), &def.span, Vec::new());
         }
     }
 
@@ -105,18 +108,20 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     }
     if let Some(index) = known.iter().position(|known| !known) {
         let message = format!("nothing decides what `{}` is in this implementation", def.generics[index].name);
-        error(message, &def.span);
+        error(message, &def.span, Vec::new());
     }
 
+    let is_missing = |member: &&TraitMember| !def.methods.contains_key(&member.name);
+    let first_missing = trait_.members.iter().find(is_missing);
     let missing: Vec<_> = trait_
         .members
         .iter()
-        .filter(|member| !def.methods.contains_key(&member.name))
+        .filter(is_missing)
         .map(|member| format!("`{}`", member.name))
         .collect();
     if !missing.is_empty() {
         let missing = missing.join(", ");
-        error(format!("`{}` for `{}` is missing {}", trait_.name, target, missing), &def.span);
+        error(format!("`{}` for `{}` is missing {}", trait_.name, target, missing), &def.span, first_missing.map_or(Vec::new(), |member| place("the trait asks for it here", &member.span)));
     }
 
     for (name, id) in &def.methods {
@@ -129,11 +134,12 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
                     name, trait_.name, target
                 ),
                 &func.span,
+                place(&format!("`{}` is defined here", trait_.name), &trait_.span),
             );
             continue;
         };
         if func.generics != def.generics {
-            error(format!("`{}` must have the type parameters of its implementation", name), &func.span);
+            error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
             continue;
         }
         let actual = func.params.iter().map(|param| passing(func, param));
@@ -142,11 +148,11 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
                 "`{}` must have the same permissions on its parameters as in `{}`, such as `mut` or `given`",
                 name, trait_.name
             );
-            error(message, &func.span);
+            error(message, &func.span, place("the trait asks for it here", &member.span));
             continue;
         }
         if is_mut(&func.result_permission) != is_mut(&member.result_permission) {
-            error(format!("`{}` must give a `mut` exactly if it does in `{}`", name, trait_.name), &func.span);
+            error(format!("`{}` must give a `mut` exactly if it does in `{}`", name, trait_.name), &func.span, place("the trait asks for it here", &member.span));
             continue;
         }
         let params: Vec<_> = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
@@ -167,7 +173,7 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
                 show(actual, &func.result),
                 difference
             );
-            error(message, &func.span);
+            error(message, &func.span, place("the trait asks for it here", &member.span));
         }
     }
 }

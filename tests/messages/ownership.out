@@ -12,6 +12,10 @@ Error: `a` is used after it was moved
 Error: `a` is used after it was moved
     ╭─[ tests/messages/ownership.end:12:31 ]
     │
+  2 │ def eat(v: given Vec[i32]) -> () = ()
+    │         ────────┬────────
+    │                 ╰────────── it gets a new owner, as this says
+    │
  12 │     for i in range(0, 3): eat(a.give)
     │                               ───┬──
     │                                  ╰──── moved here, when the loop came by before

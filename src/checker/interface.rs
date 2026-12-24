@@ -8,7 +8,7 @@ use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
-use crate::diagnostics::{Diagnostic, Span, Spanned};
+use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::graph::cycles;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -659,6 +659,7 @@ impl<'a> Resolver<'a> {
             generics,
             without_copy: def.without_copy.is_some(),
             body,
+            places: places(&def.ty),
             private,
             required_traits,
             claims: self.finish(),
@@ -681,13 +682,15 @@ impl<'a> Resolver<'a> {
                 continue;
             };
             let params = params.iter().map(|ty| {
+                let span = ty.1.clone();
                 let (ty, permission) = self.permitted(ty);
-                ParamDef { name: None, ty, permission }
+                ParamDef { name: None, span, ty, permission }
             });
             let params = params.collect();
             let (ty, result_permission) = self.permitted_result(result);
             members.push(TraitMember {
                 name: item.name.clone(),
+                span: item.name_span.clone(),
                 params,
                 result: ty,
                 result_permission,
@@ -704,6 +707,7 @@ impl<'a> Resolver<'a> {
         });
         TraitDef {
             name: def.name.0.clone(),
+            span: def.name.1.clone(),
             generics,
             members,
             inheritable,
@@ -763,7 +767,7 @@ impl<'a> Resolver<'a> {
             }
             let (ty, permission) = self.permitted(&item.ty);
             self.origins(&permission, &func.args);
-            params.push(ParamDef { name: Some(item.name.clone()), ty, permission });
+            params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
         }
         self.origins = Some(Vec::new());
         let (rtn, must_use) = self.without_must_use(&func.rtn);
@@ -890,6 +894,16 @@ fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>)
     exported(names, source, item, seen).map_err(|_| missing())
 }
 
+/// The names of fields and variants in the definition of a type.
+fn places((ty, _): &Spanned<Type>) -> BTreeMap<String, Span> {
+    match ty {
+        Type::Struct(items) => items.iter().map(|item| (item.name.clone(), item.name_span.clone())).collect(),
+        Type::Enum(variants) => variants.iter().map(|variant| variant.name.clone()).collect(),
+        Type::Intersection(a, b) => places(a).into_iter().chain(places(b)).collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
 /// The names that can be used in a module.
 fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeMap<String, Symbol> {
     let own = &names[module];
@@ -898,7 +912,9 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
         scope.insert(name.to_string(), definition.symbol);
     }
     for import in &own.imports {
-        let mut error = |message, span: &Span| errors.push(Diagnostic::new(message, span.clone()));
+        let mut error = |message, span: &Span, note: Option<Note>| {
+            errors.push(Diagnostic { notes: note.into_iter().collect(), ..Diagnostic::new(message, span.clone()) })
+        };
         let Some(source) = imported_module(names, own, import) else {
             let package = import.module.split('.').next().unwrap_or_default();
             error(match own.visible.dependencies.contains_key(package) {
@@ -911,7 +927,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                     let near = hints::did_you_mean(&import.module, known.chain(packages));
                     format!("there is no module `{}`{}", import.module, near)
                 }
-            }, &import.module_span);
+            }, &import.module_span, None);
             continue;
         };
         for (item, item_span) in import.items.iter().zip(&import.item_spans) {
@@ -928,7 +944,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                     error(format!(
                         "module `{}` does not implement `{}^{}`",
                         import.module, trait_, ty
-                    ), item_span);
+                    ), item_span, None);
                 }
                 continue;
             }
@@ -936,7 +952,7 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                 Ok(symbol) => {
                     let previous = scope.insert(item.to_string(), symbol);
                     if previous.map_or(false, |previous| previous != symbol) {
-                        error(format!("`{}` is already defined", item), item_span);
+                        error(format!("`{}` is already defined", item), item_span, None);
                     }
                 }
                 Err(message) => {
@@ -946,7 +962,11 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                         true => String::new(),
                         false => hints::did_you_mean(item, known.chain(passed_on)),
                     };
-                    error(message.replace("{module}", &import.module) + &near, item_span)
+                    // It is there, but private.
+                    let module = names.iter().position(|other| other.path == source.path);
+                    let place = source.defined.get(&item[..]).zip(module);
+                    let note = place.map(|(def, module)| Note::within("it is defined here", def.span.clone(), module));
+                    error(message.replace("{module}", &import.module) + &near, item_span, note);
                 }
             }
         }

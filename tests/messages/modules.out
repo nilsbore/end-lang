@@ -1,0 +1,236 @@
+Error: `internal` is private to module `shop`
+    ╭─[ tests/messages/modules/main.end:2:61 ]
+    │
+  2 │ from shop import Item, Size, Describe, Box, total, restock, internal
+    │                                                             ────┬───
+    │                                                                 ╰───── here
+    │
+    ├─[ tests/messages/modules/shop.end:19:5 ]
+    │
+ 19 │ def internal() -> i32 = 1
+    │     ────┬───
+    │         ╰───── it is defined here
+    │
+    │ Help: Write `export def` there, if others should use it
+────╯
+
+Error: expected `i32`, found `String`
+    ╭─[ tests/messages/modules/main.end:5:22 ]
+    │
+  5 │     print(total([1], "2"))
+    │                      ─┬─
+    │                       ╰─── this is `discount` of `total`
+    │
+    ├─[ tests/messages/modules/shop.end:13:5 ]
+    │
+ 13 │     discount: i32,
+    │     ──────┬──────
+    │           ╰──────── it is defined here
+────╯
+
+Error: `total` takes 2 arguments, but 1 was given
+    ╭─[ tests/messages/modules/main.end:6:11 ]
+    │
+  6 │     print(total([1]))
+    │           ─────┬────
+    │                ╰────── here
+    │
+    ├─[ tests/messages/modules/shop.end:11:12 ]
+    │
+ 11 │ export def total(
+    │            ──┬──
+    │              ╰──── `total` is defined here
+    │
+    │ Help: They are `items: Vec[i32]`, `discount: i32`
+────╯
+
+Error: `total` has no parameter `discuont`
+    ╭─[ tests/messages/modules/main.end:7:22 ]
+    │
+  7 │     print(total([1], discuont = 2))
+    │                      ────┬───
+    │                          ╰───── here
+    │
+    ├─[ tests/messages/modules/shop.end:11:12 ]
+    │
+ 11 │ export def total(
+    │            ──┬──
+    │              ╰──── `total` is defined here
+    │
+    │ Help: Did you mean `discount`?
+────╯
+
+Error: expected `i32`, found `String`
+   ╭─[ tests/messages/modules/main.end:8:22 ]
+   │
+ 8 │     let size = Large("x")
+   │                      ─┬─
+   │                       ╰─── this is `String`
+   │
+   ├─[ tests/messages/modules/shop.end:2:34 ]
+   │
+ 2 │ export def type Size = | Small | Large(i32)
+   │                                  ──┬──
+   │                                    ╰──── `Large` is defined here
+───╯
+
+Error: field `secret` of `Item` is private to the module `shop`
+    ╭─[ tests/messages/modules/main.end:11:16 ]
+    │
+ 11 │     print(item.secret)
+    │                ───┬──
+    │                   ╰──── here
+    │
+    ├─[ tests/messages/modules/shop.end:1:59 ]
+    │
+  1 │ export def type Item = {name: String, price: i32, private secret: i32}
+    │                                                           ───┬──
+    │                                                              ╰──── it is defined here
+────╯
+
+Error: `Item` has no field `prize`
+    ╭─[ tests/messages/modules/main.end:12:16 ]
+    │
+ 12 │     print(item.prize)
+    │                ──┬──
+    │                  ╰──── here
+    │
+    ├─[ tests/messages/modules/shop.end:1:17 ]
+    │
+  1 │ export def type Item = {name: String, price: i32, private secret: i32}
+    │                 ──┬─
+    │                   ╰─── `Item` is defined here
+    │
+    │ Help: Did you mean the field `price`?
+────╯
+
+Error: method `hidden` is private to its module
+    ╭─[ tests/messages/modules/main.end:13:16 ]
+    │
+ 13 │     print(item.hidden())
+    │                ───┬──
+    │                   ╰──── here
+    │
+    ├─[ tests/messages/modules/shop.end:9:10 ]
+    │
+  9 │ def Item.hidden(self: Item) -> i32 = self.secret
+    │          ───┬──
+    │             ╰──── it is defined here
+    │
+    │ Help: Write `export def` there, if others should use it
+────╯
+
+Error: expected `i32`, found `String`
+    ╭─[ tests/messages/modules/main.end:14:27 ]
+    │
+ 14 │     let box = Box(width = "1", label = "a")
+    │                           ─┬─
+    │                            ╰─── this is the field `width` of `Box`
+    │
+    ├─[ tests/messages/modules/shop.end:18:24 ]
+    │
+ 18 │ export def type Box = {width: i32, label: String}
+    │                        ──┬──
+    │                          ╰──── it is defined here
+────╯
+
+Error: missing field `label` of `Box`
+    ╭─[ tests/messages/modules/main.end:15:17 ]
+    │
+ 15 │     let other = Box(width = 1)
+    │                 ───────┬──────
+    │                        ╰──────── here
+    │
+    ├─[ tests/messages/modules/shop.end:18:36 ]
+    │
+ 18 │ export def type Box = {width: i32, label: String}
+    │                                    ──┬──
+    │                                      ╰──── it is defined here
+────╯
+
+Error: this `match` does not cover `Large(_)`
+    ╭─[ tests/messages/modules/main.end:17:38 ]
+    │
+ 17 │ def sizes(size: Size) -> i32 = match size:
+    │                                      ──┬─
+    │                                        ╰─── here
+    │
+    ├─[ tests/messages/modules/shop.end:2:17 ]
+    │
+  2 │ export def type Size = | Small | Large(i32)
+    │                 ──┬─
+    │                   ╰─── `Size` is defined here
+────╯
+
+Error: this can be changed by the call, so it must be passed as `own.mut`
+    ╭─[ tests/messages/modules/main.end:22:13 ]
+    │
+ 22 │     restock(own, [2])
+    │             ─┬─
+    │              ╰─── here
+    │
+    ├─[ tests/messages/modules/shop.end:16:20 ]
+    │
+ 16 │ export def restock(items: mut Vec[i32], more: given Vec[i32]) -> () = items.mut.append(more.give)
+    │                    ─────────┬─────────
+    │                             ╰─────────── it can be changed, as this says
+────╯
+
+Error: `items` is only borrowed here, so it cannot be moved
+    ╭─[ tests/messages/modules/main.end:23:22 ]
+    │
+ 23 │     restock(own.mut, items)
+    │                      ──┬──
+    │                        ╰──── here
+    │
+    ├─[ tests/messages/modules/shop.end:16:41 ]
+    │
+ 16 │ export def restock(items: mut Vec[i32], more: given Vec[i32]) -> () = items.mut.append(more.give)
+    │                                         ──────────┬─────────
+    │                                                   ╰─────────── it gets a new owner, as this says
+    │
+    │ Help: Use `items.share` for another owner, or take `items: given ...`
+────╯
+
+Error: `Describe` for `Own` is missing `rank`
+    ╭─[ tests/messages/modules/main.end:26:5 ]
+    │
+ 26 │ def Describe^Own.describe(self: Own) -> i32 = 1
+    │     ──────┬─────
+    │           ╰─────── here
+    │
+    ├─[ tests/messages/modules/shop.end:5:5 ]
+    │
+  5 │     rank: (T, i32) -> i32,
+    │     ──┬─
+    │       ╰─── the trait asks for it here
+────╯
+
+Error: `describe` must have the type `(Own) -> String` to implement `Describe`, not `(Own) -> i32`
+    ╭─[ tests/messages/modules/main.end:26:18 ]
+    │
+ 26 │ def Describe^Own.describe(self: Own) -> i32 = 1
+    │                  ────┬───
+    │                      ╰───── here
+    │
+    ├─[ tests/messages/modules/shop.end:4:5 ]
+    │
+  4 │     describe: (T) -> String,
+    │     ────┬───
+    │         ╰───── the trait asks for it here
+────╯
+
+Error: `Describe` for `Other` is missing `rank`
+    ╭─[ tests/messages/modules/main.end:29:5 ]
+    │
+ 29 │ def Describe^Other.describe(self: Other) -> String = "other"
+    │     ───────┬──────
+    │            ╰──────── here
+    │
+    ├─[ tests/messages/modules/shop.end:5:5 ]
+    │
+  5 │     rank: (T, i32) -> i32,
+    │     ──┬─
+    │       ╰─── the trait asks for it here
+────╯
+

@@ -12,7 +12,7 @@ use super::infer::Infer;
 use super::typed::*;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Permission, PermissionKind};
-use crate::diagnostics::{Diagnostic, Span};
+use crate::diagnostics::{Diagnostic, Note, Span};
 use std::collections::{HashMap, HashSet};
 
 /// How a parameter gets its value.
@@ -828,6 +828,7 @@ impl<'a> Checker<'a> {
         };
         let mut changed: Vec<(Path, &Span)> = Vec::new();
         for (index, arg) in args {
+            let known = self.errors.len();
             match passed[*index] {
                 Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) => {
                     self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
@@ -846,6 +847,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.explain_passing(callee, *index, arg, passed[*index], known);
         }
         // A later argument could have moved it.
         for (path, span) in changed {
@@ -856,6 +858,26 @@ impl<'a> Checker<'a> {
             Some(PermissionKind::Ref) => Mode::Borrowed,
             Some(PermissionKind::Mut) => Mode::Mut,
             _ => Mode::Owned,
+        }
+    }
+
+    /// Show what the parameter says, for new errors about this argument.
+    fn explain_passing(&mut self, callee: &Callee, index: usize, arg: &Expr, passed: Passing, known: usize) {
+        let (module, param) = match callee {
+            Callee::Func(id, _) => (id.module, &self.env.func(*id).params[index]),
+            Callee::TraitMember { trait_, member, .. } => (trait_.id.module, &self.env.trait_(trait_.id).members[*member].params[index]),
+            Callee::Value(_) => return,
+        };
+        let note = match passed {
+            Passing::Borrow => "it is only read, as this says",
+            Passing::Mut => "it can be changed, as this says",
+            Passing::Own => "it gets a new owner, as this says",
+        };
+        for mut error in self.errors.split_off(known) {
+            if error.span == arg.span && error.notes.is_empty() {
+                error.notes.push(Note::within(note, param.span.clone(), module));
+            }
+            self.error(error);
         }
     }
 

@@ -117,6 +117,10 @@ Error: `cuont` is not defined, use `let cuont = ...`
 Error: `Person` has no field `birthyear`
     ╭─[ tests/messages/names.end:18:39 ]
     │
+  4 │ def type Person = {name: String, birthYear: i32}
+    │          ───┬──
+    │             ╰──── `Person` is defined here
+    │
  18 │     let person = Person(name = "Ada", birthyear = 1815)
     │                                       ────┬────
     │                                           ╰────── here
@@ -126,6 +130,10 @@ Error: `Person` has no field `birthyear`
 
 Error: `Person` has no field `nam`
     ╭─[ tests/messages/names.end:19:18 ]
+    │
+  4 │ def type Person = {name: String, birthYear: i32}
+    │          ───┬──
+    │             ╰──── `Person` is defined here
     │
  19 │     print(person.nam)
     │                  ─┬─
@@ -137,6 +145,10 @@ Error: `Person` has no field `nam`
 Error: `Person` has no field `size`
     ╭─[ tests/messages/names.end:20:18 ]
     │
+  4 │ def type Person = {name: String, birthYear: i32}
+    │          ───┬──
+    │             ╰──── `Person` is defined here
+    │
  20 │     print(person.size)
     │                  ──┬─
     │                    ╰─── here
@@ -146,6 +158,10 @@ Error: `Person` has no field `size`
 
 Error: `greet` has no parameter `prson`
     ╭─[ tests/messages/names.end:21:17 ]
+    │
+  7 │ def greet(person: Person, loud: bool) -> String = person.name
+    │     ──┬──
+    │       ╰──── `greet` is defined here
     │
  21 │     print(greet(prson = person, loud = true))
     │                 ──┬──
@@ -186,6 +202,10 @@ Error: `String` has no method `to_upper`
 
 Error: `Color` has no variant `Rde`
     ╭─[ tests/messages/names.end:28:11 ]
+    │
+  5 │ def type Color = | Red | Green
+    │          ──┬──
+    │            ╰──── `Color` is defined here
     │
  28 │         | Rde => 1
     │           ─┬─

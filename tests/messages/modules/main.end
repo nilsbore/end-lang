@@ -1,0 +1,31 @@
+# Errors about definitions in another file, which they show
+from shop import Item, Size, Describe, Box, total, restock, internal
+
+def arguments() -> () =
+    print(total([1], "2"))
+    print(total([1]))
+    print(total([1], discuont = 2))
+    let size = Large("x")
+
+def fields(item: Item) -> () =
+    print(item.secret)
+    print(item.prize)
+    print(item.hidden())
+    let box = Box(width = "1", label = "a")
+    let other = Box(width = 1)
+
+def sizes(size: Size) -> i32 = match size:
+    | Small => 1
+
+def passing(items: Vec[i32]) -> () =
+    let own = [1]
+    restock(own, [2])
+    restock(own.mut, items)
+
+def type Own = {x: i32}
+def Describe^Own.describe(self: Own) -> i32 = 1
+
+def type Other = {x: i32}
+def Describe^Other.describe(self: Other) -> String = "other"
+
+def main() -> () = ()

@@ -594,7 +594,8 @@ mistakes, and all names in it still mean the same.
 - [x] Every stage was read as somebody who is new to the language would (2026-12-24): what is wrong, exactly where, and what to write.
   Names that look alike are suggested, and the syntax of other languages is recognized. `ariadne` is at 0.6
 - `chumsky` is not coming back for that. Good messages came from knowing what was expected and found, which the parser does anyway
-- [ ] A note can only show a place in the same file, so nothing points at a definition in another module
+- [x] Notes can show places in other files: the parameter, field, variant or trait that a mistake is about (2026-12-24)
+- [ ] They cannot show the library, which is no file. And if a type parameter needs a trait, nothing shows which function asks for it
 
 #### Tests
 

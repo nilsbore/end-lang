@@ -387,6 +387,8 @@ pub struct TypeDef {
     pub generics: Vec<GenericParam>,
     pub without_copy: bool,
     pub body: TypeBody,
+    /// Where its fields and variants are, for errors.
+    pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,
     /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
@@ -398,6 +400,7 @@ pub struct TypeDef {
 #[derive(Debug)]
 pub struct TraitMember {
     pub name: String,
+    pub span: Span,
     pub params: Vec<ParamDef>,
     pub result: Ty,
     pub result_permission: Option<Permission>,
@@ -407,6 +410,7 @@ pub struct TraitMember {
 #[derive(Debug)]
 pub struct TraitDef {
     pub name: String,
+    pub span: Span,
     pub generics: Vec<GenericParam>,
     pub members: Vec<TraitMember>,
     /// Every member only takes the implementing type as a plain parameter, not `mut`. An implementation
@@ -418,6 +422,7 @@ pub struct TraitDef {
 #[derive(Clone, Debug)]
 pub struct ParamDef {
     pub name: Option<String>,
+    pub span: Span,
     pub ty: Ty,
     pub permission: Option<Permission>,
 }

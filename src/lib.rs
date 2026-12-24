@@ -331,7 +331,7 @@ fn default_output(options: &Options, package: Option<&str>) -> Result<PathBuf, S
 fn failed(problem: &Problem, format: ErrorFormat) -> ExitCode {
     match &problem.place {
         Some((path, text, span)) => {
-            report(&Diagnostic::new(&problem.message[..], span.clone()), &module_system::shown(path), text, format)
+            report(&Diagnostic::new(&problem.message[..], span.clone()), &module_system::shown(path), text, &[], format)
         }
         None => eprintln!("error: {}", problem.message),
     }
@@ -376,7 +376,7 @@ fn format(arguments: &[String]) -> ExitCode {
             Ok(new) if new == file.text => continue,
             Ok(new) => new,
             Err(errors) => {
-                errors.iter().for_each(|error| report(error, &file.shown, &file.text, ErrorFormat::Pretty));
+                errors.iter().for_each(|error| report(error, &file.shown, &file.text, &[], ErrorFormat::Pretty));
                 is_fine = false;
                 continue;
             }
@@ -428,9 +428,10 @@ fn run(options: &Options) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Failure::Errors(errors)) => {
+            let shown: Vec<_> = files.iter().map(|file| (module_system::shown(&file.path), &file.text[..])).collect();
             for (index, error) in &errors {
-                let file = &files[*index];
-                report(error, &module_system::shown(&file.path), &file.text, options.error_format);
+                let (path, text) = &shown[*index];
+                report(error, path, text, &shown, options.error_format);
             }
             ExitCode::FAILURE
         }

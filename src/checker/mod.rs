@@ -138,7 +138,15 @@ fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked,
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.span.end));
     errors.dedup();
     assert!(errors.is_empty() || errors[0].0 != PRELUDE, "error in the prelude: {:?}", errors[0]);
-    let errors = errors.into_iter().map(|(module, error)| (module - 1, error)).collect();
+    // Files do not include the library, so nothing can point into it.
+    let errors = errors.into_iter().map(|(module, mut error)| {
+        error.notes.retain(|note| note.file != Some(PRELUDE));
+        for note in &mut error.notes {
+            note.file = note.file.filter(|file| *file != module).map(|file| file - 1);
+        }
+        (module - 1, error)
+    });
+    let errors = errors.collect();
     let analysis = if is_indexing { analysis(&names, &env, &mut checked) } else { Analysis::default() };
     (Checked { env, modules: checked }, errors, analysis)
 }

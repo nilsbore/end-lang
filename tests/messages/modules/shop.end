@@ -1,0 +1,19 @@
+export def type Item = {name: String, price: i32, private secret: i32}
+export def type Size = | Small | Large(i32)
+export def trait Describe for T: type = {
+    describe: (T) -> String,
+    rank: (T, i32) -> i32,
+}
+
+export def Item.new(name: String, price: i32) -> Item = {name = name, price = price, secret = 1}
+def Item.hidden(self: Item) -> i32 = self.secret
+
+export def total(
+    items: Vec[i32],
+    discount: i32,
+) -> i32 = items.fold(0, fn(a, b) => a + b) - discount
+
+export def restock(items: mut Vec[i32], more: given Vec[i32]) -> () = items.mut.append(more.give)
+
+export def type Box = {width: i32, label: String}
+def internal() -> i32 = 1

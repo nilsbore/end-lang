@@ -306,7 +306,7 @@ impl Server {
                 let texts: Vec<Text> = files.iter().map(|file| Text::new(&file.text)).collect();
                 let (analysis, errors) = check(&files, self.threads);
                 for (file, error) in errors {
-                    problems.entry(paths[file].clone()).or_default().push(shown(&error, &texts[file], &paths[file]));
+                    problems.entry(paths[file].clone()).or_default().push(shown(&error, file, &texts, &paths));
                 }
                 let project = &mut self.projects[index];
                 (project.files, project.paths, project.texts, project.analysis) = (files, paths, texts, analysis);
@@ -316,7 +316,7 @@ impl Server {
                 let (path, text, span) = problem.place.unwrap_or((path.to_path_buf(), String::new(), 0..0));
                 let path = if path.is_dir() { path.join(packages::MANIFEST) } else { path };
                 let error = Diagnostic::new(problem.message, span);
-                problems.insert(real(&path), vec![shown(&error, &Text::new(&text), &path)]);
+                problems.insert(real(&path), vec![shown(&error, 0, &[Text::new(&text)], &[path.clone()])]);
             }
         }
         let project = &mut self.projects[index];
@@ -449,12 +449,13 @@ fn publish(path: &Path, errors: &[Value]) {
     }));
 }
 
-fn shown(error: &Diagnostic, text: &Text, path: &Path) -> Value {
-    let notes = error.notes.iter().map(|(message, span)| {
-        json!({"message": message, "location": {"uri": uri_of(path), "range": text.range(span)}})
+fn shown(error: &Diagnostic, file: usize, texts: &[Text], paths: &[PathBuf]) -> Value {
+    let notes = error.notes.iter().map(|note| {
+        let file = note.file.unwrap_or(file);
+        json!({"message": note.message, "location": {"uri": uri_of(&paths[file]), "range": texts[file].range(&note.span)}})
     });
     json!({
-        "range": text.range(&error.span),
+        "range": texts[file].range(&error.span),
         "severity": 1,
         "source": "end",
         "message": error.message,

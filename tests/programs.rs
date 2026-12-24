@@ -204,7 +204,7 @@ fn rejected_programs() {
 #[test]
 fn messages_look_right() {
     let mut wrong = Vec::new();
-    for path in programs("tests/messages").iter().filter(|path| path.extension().map_or(false, |end| end == "end")) {
+    for path in programs("tests/messages").iter().filter(|path| path.is_dir() || path.extension().map_or(false, |end| end == "end")) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let output = compiler().arg("check").arg(path.strip_prefix(root).unwrap_or(path)).current_dir(root).output().unwrap();
         let found = String::from_utf8(output.stderr).unwrap();

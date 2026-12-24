@@ -117,6 +117,10 @@ Error: expected `i32`, found `String`
 Error: expected `Person`, found `String`
     ╭─[ tests/messages/types.end:28:17 ]
     │
+  3 │ def greet(person: Person, times: i32) -> String = person.name
+    │           ───────┬──────
+    │                  ╰──────── it is defined here
+    │
  28 │     print(greet("Ada", 1))
     │                 ──┬──
     │                   ╰──── this is `person` of `greet`
@@ -125,6 +129,10 @@ Error: expected `Person`, found `String`
 Error: expected `i32`, found `String`
     ╭─[ tests/messages/types.end:29:44 ]
     │
+  2 │ def type Person = {name: String, age: i32}
+    │                                  ─┬─
+    │                                   ╰─── it is defined here
+    │
  29 │     print(greet(Person(name = "Ada", age = "x"), 1))
     │                                            ─┬─
     │                                             ╰─── this is the field `age` of `Person`
@@ -132,6 +140,10 @@ Error: expected `i32`, found `String`
 
 Error: `greet` takes 2 arguments, but 1 was given
     ╭─[ tests/messages/types.end:30:11 ]
+    │
+  3 │ def greet(person: Person, times: i32) -> String = person.name
+    │     ──┬──
+    │       ╰──── `greet` is defined here
     │
  30 │     print(greet(Person(name = "Ada", age = 1)))
     │           ──────────────────┬─────────────────

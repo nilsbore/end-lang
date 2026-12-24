@@ -14,7 +14,7 @@ use super::permissions;
 use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
 use super::types::*;
 use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
-use crate::diagnostics::{Diagnostic, Span, Spanned};
+use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::hints;
 use std::collections::HashMap;
 
@@ -97,6 +97,20 @@ pub struct BodyChecker<'a> {
 
 type Args = [(Option<Spanned<String>>, Spanned<ast::Expr>)];
 
+/// Where something that is called is defined, for errors.
+#[derive(Clone, Default)]
+struct Places {
+    module: usize,
+    whole: Option<Span>,
+    params: Vec<Span>,
+}
+
+impl Places {
+    fn of(module: usize, whole: &Span, params: &[ParamDef]) -> Self {
+        Places { module, whole: Some(whole.clone()), params: params.iter().map(|param| param.span.clone()).collect() }
+    }
+}
+
 pub fn check_func(
     env: &Env,
     names: &[Names],
@@ -143,7 +157,7 @@ pub fn check_func(
     let want = Want::Type(def.result.clone());
     checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
-    checker.explain_since(0, &results(body), None, Some((BECAUSE, &func.rtn.1)));
+    checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
         errors = check_ownership(env, Some(def), &mut body);
@@ -1055,7 +1069,7 @@ impl<'a> BodyChecker<'a> {
             found.push(self.check(item, &element));
             if !is_decided {
                 let note = "all elements have the type of the first one";
-                self.explain_since(before, &values_of(item), None, Some((note, &items[0].1)));
+                self.explain_since(before, &values_of(item), None, Some(Note::new(note, items[0].1.clone())));
             }
         }
         let items = found;
@@ -1457,9 +1471,11 @@ impl<'a> BodyChecker<'a> {
                     let before = self.errors.len();
                     values.push((name.clone(), self.check(value, &field)));
                     let label = format!("this is the field `{}` of `{}`", name, self.show(ty));
-                    self.explain_since(before, &values_of(value), Some(label), None);
+                    let place = self.defined(ty, Some(name));
+                    self.explain_since(before, &values_of(value), Some(label), place);
                 }
                 None => {
+                    let place = self.defined(ty, None).filter(|_| !expected.contains_key(name));
                     let message = match expected.contains_key(name) {
                         true => format!("field `{}` is repeated", name),
                         false => {
@@ -1471,6 +1487,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     };
                     self.error(message, name_span);
+                    self.add_note(place);
                     self.expr(value, None);
                 }
             }
@@ -1478,8 +1495,10 @@ impl<'a> BodyChecker<'a> {
         if !missing.is_empty() {
             let names: Vec<_> = missing.keys().map(|name| format!("`{}`", name)).collect();
             let plural = if names.len() == 1 { "" } else { "s" };
+            let place = self.defined(ty, missing.keys().next().map(|name| &name[..]));
             let ty = self.show(ty);
             self.error(format!("missing field{} {} of `{}`", plural, names.join(", "), ty), span);
+            self.add_note(place);
         }
         self.require_traits(ty, span);
         Expr { kind: ExprKind::Record(values), ty: ty.clone(), span: span.clone() }
@@ -1685,7 +1704,10 @@ impl<'a> BodyChecker<'a> {
                     (None, true) => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
                     (None, false) => self.no_member("field", &object.ty, &name.0),
                 };
-                self.failed(message, &name.1)
+                let place = self.defined(&object.ty, Some(&name.0)).or_else(|| self.defined(&object.ty, None));
+                let value = self.failed(message, &name.1);
+                self.add_note(place);
+                value
             }
         }
     }
@@ -2007,12 +2029,31 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// Say why a type was expected, for new errors about these values.
-    fn explain_since(&mut self, before: usize, values: &[Span], label: Option<String>, place: Option<(&str, &Span)>) {
+    fn explain_since(&mut self, before: usize, values: &[Span], label: Option<String>, place: Option<Note>) {
         for error in &mut self.errors[before..] {
             if values.contains(&error.span) && error.label.is_none() && error.message.starts_with("expected ") {
                 error.label = label.clone();
-                error.notes.extend(place.map(|(note, span)| (note.to_string(), span.clone())));
+                error.notes.extend(place.clone());
             }
+        }
+    }
+
+    /// For the last error.
+    fn add_note(&mut self, note: Option<Note>) {
+        if let (Some(error), Some(note)) = (self.errors.last_mut(), note) {
+            error.notes.push(note);
+        }
+    }
+
+    /// Where a type is defined, or this field or variant of it.
+    fn defined(&self, ty: &Ty, member: Option<&str>) -> Option<Note> {
+        let named = self.infer.facts(ty).named;
+        let mut types = named.iter().map(|(id, ..)| (*id, self.env.type_(*id)));
+        match member {
+            Some(name) => types.find_map(|(id, def)| {
+                Some(Note::within("it is defined here", def.places.get(name)?.clone(), id.module))
+            }),
+            None => types.next().map(|(id, def)| Note::within(format!("`{}` is defined here", def.name), def.span.clone(), id.module)),
         }
     }
 
@@ -2126,7 +2167,7 @@ impl<'a> BodyChecker<'a> {
         let function = if function.ty.is_changing() { function } else { self.fit(function, &ty) };
         let function = Box::new(function);
         let params: Vec<_> = params.iter().map(|ty| (None, ty.as_param().0.clone())).collect();
-        let args = self.args("this function", &params, args, span);
+        let args = self.args("this function", &params, args, span, &Places::default());
         Expr { kind: ExprKind::Call(Callee::Value(function), args), ty: *result, span: span.clone() }
     }
 
@@ -2137,7 +2178,9 @@ impl<'a> BodyChecker<'a> {
         params: &[(Option<&str>, Ty)],
         args: &Args,
         span: &Span,
+        places: &Places,
     ) -> Vec<(usize, Expr)> {
+        let whole = || places.whole.clone().map(|span| Note::within(format!("{} is defined here", callee), span, places.module));
         if args.len() != params.len() {
             let mut message = format!(
                 "{} takes {}, but {} given",
@@ -2150,6 +2193,7 @@ impl<'a> BodyChecker<'a> {
                 message += &format!(". {} {}", if named.len() == 1 { "It is" } else { "They are" }, named.join(", "));
             }
             self.error(message, span);
+            self.add_note(whole());
             self.infer_args(args);
             return Vec::new();
         }
@@ -2164,6 +2208,7 @@ impl<'a> BodyChecker<'a> {
                         None => {
                             let near = hints::did_you_mean(name, params.iter().filter_map(|(name, _)| *name));
                             self.error(format!("{} has no parameter `{}`{}", callee, name, near), name_span);
+                            self.add_note(whole());
                             self.expr(value, None);
                             continue;
                         }
@@ -2197,7 +2242,8 @@ impl<'a> BodyChecker<'a> {
                 None if params.len() > 1 => Some(format!("this is argument {} of {}", index + 1, callee)),
                 None => None,
             };
-            self.explain_since(before, &values_of(value), label, None);
+            let place = places.params.get(index).map(|span| Note::within("it is defined here", span.clone(), places.module));
+            self.explain_since(before, &values_of(value), label, place.or_else(whole));
         }
         self.decide_bounds();
         // They are still evaluated in the order they are written.
@@ -2225,7 +2271,8 @@ impl<'a> BodyChecker<'a> {
             .map(|param| (param.name.as_deref(), param.ty.subst(&type_args)))
             .collect();
         let callee = Callee::Func(id, type_args);
-        let call = self.call_with(&def.name, callee, &params, result, receiver, args, span);
+        let places = Places::of(id.module, &def.span, &def.params);
+        let call = self.call_with(&def.name, callee, &params, result, receiver, args, span, &places);
         // These never come back.
         if env.is_prelude_func(id, "panic") || env.is_prelude_func(id, "exit") {
             return Expr { ty: Ty::Never, ..call };
@@ -2243,10 +2290,11 @@ impl<'a> BodyChecker<'a> {
         receiver: Option<Expr>,
         args: &Args,
         span: &Span,
+        places: &Places,
     ) -> Expr {
         let shown = format!("`{}`", name);
         let checked = match receiver {
-            None => self.args(&shown, params, args, span),
+            None => self.args(&shown, params, args, span, places),
             Some(receiver) => {
                 let Some(((_, receiver_type), params)) = params.split_first() else {
                     self.infer_args(args);
@@ -2254,7 +2302,8 @@ impl<'a> BodyChecker<'a> {
                     return self.failed(message, span);
                 };
                 let receiver = self.fit(receiver, receiver_type);
-                let rest = self.args(&shown, params, args, span);
+                let places = Places { params: places.params[1..].to_vec(), ..places.clone() };
+                let rest = self.args(&shown, params, args, span, &places);
                 let rest = rest.into_iter().map(|(index, arg)| (index + 1, arg));
                 std::iter::once((0, receiver)).chain(rest).collect()
             }
@@ -2291,7 +2340,8 @@ impl<'a> BodyChecker<'a> {
             let params: Vec<_> =
                 variant.values.iter().map(|value| (None, value.subst(&type_args))).collect();
             let callee = format!("`{}`", variant.name);
-            let args = self.args(&callee, &params, args, span);
+            let whole = def.places.get(&variant.name).cloned();
+            let args = self.args(&callee, &params, args, span, &Places { module: id.module, whole, params: Vec::new() });
             let args = args.into_iter().map(|(_, arg)| arg).collect();
             return Expr { kind: ExprKind::Variant(index, args), ty, span: span.clone() };
         }
@@ -2554,8 +2604,9 @@ impl<'a> BodyChecker<'a> {
             Method::Own(id, target) => {
                 let def = env.func(id);
                 if !def.exported && id.module != self.module {
-                    let message = format!("method `{}` is private to its module", name.0);
+                    let message = format!("method `{}` is private to its module. Write `export def` there, if others should use it", name.0);
                     self.error(message, &name.1);
+                    self.add_note(Some(Note::within("it is defined here", def.span.clone(), id.module)));
                 }
                 let type_args = self.type_args(&def.name, &def.generics, &[], &name.1);
                 if let Owner::Type(owner) = &def.owner {
@@ -2594,13 +2645,15 @@ impl<'a> BodyChecker<'a> {
                     unreachable!("the trait was found by the name of its member");
                 };
                 let member = &members[index];
-                let trait_ = TraitRef { id: trait_.id, args: trait_args };
+                let trait_id = trait_.id;
+                let trait_ = TraitRef { id: trait_id, args: trait_args };
                 let self_type = trait_.with(&ty);
                 let params: Vec<_> =
                     member.params.iter().map(|param| (None, param.ty.subst(&self_type))).collect();
                 let result = member.result.subst(&self_type);
                 let callee = Callee::TraitMember { trait_, member: index, ty };
-                self.call_with(&member.name, callee, &params, result, receiver, args, span)
+                let places = Places::of(trait_id.module, &member.span, &member.params);
+                self.call_with(&member.name, callee, &params, result, receiver, args, span, &places)
             }
         }
     }
@@ -2713,7 +2766,7 @@ impl<'a> BodyChecker<'a> {
                         let (ty, permission) = self.permitted_annotation(ty);
                         let before = self.errors.len();
                         let value = self.assigned(&let_.value, Want::Type(ty.clone()));
-                        self.explain_since(before, &results(&let_.value), None, Some((BECAUSE, place)));
+                        self.explain_since(before, &results(&let_.value), None, Some(Note::new(BECAUSE, place.clone())));
                         (ty, permission, value)
                     }
                     None => {
@@ -2749,7 +2802,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 };
                 if let (true, Some(place)) = (self.outer.is_empty(), self.result_span.clone()) {
-                    self.explain_since(before, &returned, None, Some((BECAUSE, &place)));
+                    self.explain_since(before, &returned, None, Some(Note::new(BECAUSE, place)));
                 }
                 return Expr { kind: ExprKind::Return(value), ty: Ty::Never, span: span.clone() };
             }
@@ -2983,7 +3036,7 @@ impl<'a> BodyChecker<'a> {
         if let ExprKind::Local(id) = target.kind {
             if let Some(origin) = self.frame.locals[id].origin.clone() {
                 let note = format!("`{}` got its type here", self.frame.locals[id].name);
-                self.explain_since(before, &results(&assign.value), None, Some((&note, &origin)));
+                self.explain_since(before, &results(&assign.value), None, Some(Note::new(note, origin)));
             }
         }
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
@@ -3193,7 +3246,9 @@ impl<'a> BodyChecker<'a> {
                 "_" => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
                 _ => format!("this `match` does not cover {}{}", shown.join(", "), more),
             };
+            let place = self.defined(&value.ty, None).filter(|_| missing[0] != "_");
             self.error(message, &match_.expr.1);
+            self.add_note(place);
         }
         let ty = branches.ty();
         Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
@@ -3394,6 +3449,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 };
                 self.error(message, span);
+                self.add_note(self.infer.as_enum(ty).and_then(|_| self.defined(ty, None)));
             }
             for member in members.unwrap_or_default() {
                 self.pattern(member, &Ty::Error);
@@ -3490,7 +3546,7 @@ impl Branches {
         let mut value = check(checker, self.want.clone());
         if let Some(first) = &self.first {
             let note = "this branch comes first, and decides the type";
-            checker.explain_since(before, &[last(&value).span.clone()], None, Some((note, first)));
+            checker.explain_since(before, &[last(&value).span.clone()], None, Some(Note::new(note, first.clone())));
         }
         if value.ty == Ty::Never {
             return value;

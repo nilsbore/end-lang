@@ -108,6 +108,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
     let borrowed = Permission { kind: PermissionKind::Ref, origins: Vec::new() };
     let param = |local: &Local| ParamDef {
         name: Some(local.name.clone()),
+        span: span.clone(),
         ty: local.ty.clone(),
         permission: match is_mut(&local.permission) {
             true => local.permission.clone(),
@@ -972,7 +973,7 @@ impl<'a> Solver<'a> {
         }
         // What leaves the function is also used after its end. Once is enough.
         let others = errors.iter().filter(|error| error.label.is_none());
-        let places = others.flat_map(|error| error.notes.iter().map(|(_, span)| span).chain([&error.span]));
+        let places = others.flat_map(|error| error.notes.iter().map(|note| &note.span).chain([&error.span]));
         let leaving: Vec<Span> = places.cloned().collect();
         errors.retain(|error| error.label.is_none() || !leaving.contains(&error.span));
         errors

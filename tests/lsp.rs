@@ -211,6 +211,25 @@ fn names_are_explained_and_found() {
 }
 
 #[test]
+fn problems_link_to_definitions_in_other_files() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    editor.open("app/main.end", "from shapes import area\ndef main() -> () =\n    print(area(\"a\", 1))\n    print(min(1, \"a\"))\n");
+    let uri = editor.uri("app/main.end");
+    let found = loop {
+        let message = editor.receive();
+        if message["method"] == "textDocument/publishDiagnostics" && message["params"]["uri"] == uri[..] {
+            break message["params"]["diagnostics"].clone();
+        }
+    };
+    let related = &found[0]["relatedInformation"][0];
+    assert_eq!(related["location"]["uri"], editor.uri("shapes/mod.end"), "{}", found);
+    assert_eq!(related["location"]["range"]["start"], json!({"line": 2, "character": 16}));
+    // The library is no file.
+    assert_eq!(found[1]["relatedInformation"], json!([]), "{}", found);
+}
+
+#[test]
 fn problems_are_reported_while_typing() {
     let directory = app();
     let mut editor = Editor::new(directory.path());
