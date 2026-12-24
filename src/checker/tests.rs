@@ -1148,6 +1148,23 @@ fn types_say_that_their_values_move() {
 }
 
 #[test]
+fn what_tuples_can_do() {
+    accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
+    accepts("def f(a: (T, T, T, T, T, T, T, T), b: (T,)) -> u64 for T: Hash = a.hash() + b.hash()");
+    let nine = "(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+    for (code, message) in [
+        (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
+        (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
+        ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
+        ("print((1, 2, 3, true) < (1, 2, 3, true))".to_string(), "does not have, because value 4 is `bool`"),
+        ("[(1, true)].mut.sort()".to_string(), "`Order`, because value 2 is `bool`"),
+        ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
+    ] {
+        rejects(&format!("def main() -> () =\n    {}", code), message);
+    }
+}
+
+#[test]
 fn traits_without_a_body() {
     let common = "def trait Marker for T: type = {}\ndef marked(x: T) -> i32 for T: Marker = 1\n";
     accepts(&format!("{}def type P = {{x: i32}}\ndef Marker^P\ndef f() -> i32 = marked(P(x = 1))", common));

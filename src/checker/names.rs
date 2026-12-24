@@ -94,7 +94,7 @@ impl<'a> Names<'a> {
                     names.opens.push(open);
                 }
                 Def::Implement(def) => match &def.equals {
-                    Some(func) if !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None }),
+                    Some(func) if module == PRELUDE || !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None }),
                     // Without methods, it is all there is.
                     _ => names.opens.push(&def.open),
                 },

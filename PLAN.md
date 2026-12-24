@@ -551,7 +551,8 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
 - [x] No list of the files in a directory, and no way to make a directory
 - [x] No way to measure time
-- [ ] Tuples with four or more values cannot be printed or compared
+- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
+  every program 5 ms, so there are no longer ones
 
 #### Texts
 

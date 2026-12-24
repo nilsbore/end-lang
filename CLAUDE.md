@@ -106,6 +106,8 @@ def main() -> () =
 
 - `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
+- Tuples with up to 8 values can be printed, compared, sorted and used as keys, if all of their values can. Longer ones need a type
+  with names. The library lists every length, since a trait cannot be implemented for all of them at once
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 

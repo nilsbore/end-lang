@@ -297,6 +297,10 @@ def ToString^Result[T, E].toString(self: Result[T, E]) -> String for T: ToString
 
 def ToString^().toString(self: ()) -> String = "()"
 
+def ToString^(A,).toString(self: (A,)) -> String for A: ToString =
+    let (a,) = self
+    "(" + a.toString() + ",)"
+
 def ToString^(A, B).toString(self: (A, B)) -> String for A: ToString, B: ToString =
     let (a, b) = self
     "(" + a.toString() + ", " + b.toString() + ")"
@@ -305,15 +309,14 @@ def ToString^(A, B, C).toString(self: (A, B, C)) -> String for A: ToString, B: T
     let (a, b, c) = self
     "(" + a.toString() + ", " + b.toString() + ", " + c.toString() + ")"
 
-def Equal^(A, B).equals(a: (A, B), b: (A, B)) -> bool for A: Equal, B: Equal =
-    let (a1, a2) = a
-    let (b1, b2) = b
-    a1 == b1 && a2 == b2
+def Equal^(A,) for A: Equal
+def Equal^(A, B) for A: Equal, B: Equal
+def Equal^(A, B, C) for A: Equal, B: Equal, C: Equal
 
-def Equal^(A, B, C).equals(a: (A, B, C), b: (A, B, C)) -> bool for A: Equal, B: Equal, C: Equal =
-    let (a1, a2, a3) = a
-    let (b1, b2, b3) = b
-    a1 == b1 && a2 == b2 && a3 == b3
+def Order^(A,).compare(a: (A,), b: (A,)) -> i32 for A: Order =
+    let (a1,) = a
+    let (b1,) = b
+    a1.compare(b1)
 
 def Order^(A, B, C).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: Order, C: Order =
     let (a1, a2, a3) = a
@@ -579,6 +582,10 @@ def Hash^u8.hash(x: u8) -> u64 = builtin
 def Hash^u16.hash(x: u16) -> u64 = builtin
 def Hash^u32.hash(x: u32) -> u64 = builtin
 def Hash^u64.hash(x: u64) -> u64 = builtin
+
+def Hash^(A,).hash(x: (A,)) -> u64 for A: Hash =
+    let (a,) = x
+    a.hash()
 
 def Hash^(A, B).hash(x: (A, B)) -> u64 for A: Hash, B: Hash =
     let (a, b) = x
@@ -1364,3 +1371,137 @@ def stopTimer(timer: Timer) -> () = builtin
 
 # What was written after the name of the program when it was started.
 export def args() -> Vec[String] = builtin
+
+# Larger tuples
+#
+# Up to 8 values. With more, or if it is not clear what each of them is, a type with names is better.
+
+def Equal^(A, B, C, D) for A: Equal, B: Equal, C: Equal, D: Equal
+
+def ToString^(A, B, C, D).toString(self: (A, B, C, D)) -> String for A: ToString, B: ToString, C: ToString, D: ToString =
+    let (a, b, c, d) = self
+    "(" + join([a.toString(), b.toString(), c.toString(), d.toString()], ", ") + ")"
+
+def Order^(A, B, C, D).compare(a: (A, B, C, D), b: (A, B, C, D)) -> i32 for A: Order, B: Order, C: Order, D: Order =
+    let (a1, a2, a3, a4) = a
+    let (b1, b2, b3, b4) = b
+    let order = a1.compare(b1)
+    if order == 0: order = a2.compare(b2)
+    if order == 0: order = a3.compare(b3)
+    if order == 0: order = a4.compare(b4)
+    order
+
+def Hash^(A, B, C, D).hash(x: (A, B, C, D)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash =
+    let (a, b, c, d) = x
+    let hash = combinedHash(a.hash(), b.hash())
+    hash = combinedHash(hash, c.hash())
+    hash = combinedHash(hash, d.hash())
+    hash
+
+def Equal^(A, B, C, D, E) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal
+
+def ToString^(A, B, C, D, E).toString(self: (A, B, C, D, E)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString =
+    let (a, b, c, d, e) = self
+    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString()], ", ") + ")"
+
+def Order^(A, B, C, D, E).compare(a: (A, B, C, D, E), b: (A, B, C, D, E)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order =
+    let (a1, a2, a3, a4, a5) = a
+    let (b1, b2, b3, b4, b5) = b
+    let order = a1.compare(b1)
+    if order == 0: order = a2.compare(b2)
+    if order == 0: order = a3.compare(b3)
+    if order == 0: order = a4.compare(b4)
+    if order == 0: order = a5.compare(b5)
+    order
+
+def Hash^(A, B, C, D, E).hash(x: (A, B, C, D, E)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash =
+    let (a, b, c, d, e) = x
+    let hash = combinedHash(a.hash(), b.hash())
+    hash = combinedHash(hash, c.hash())
+    hash = combinedHash(hash, d.hash())
+    hash = combinedHash(hash, e.hash())
+    hash
+
+def Equal^(A, B, C, D, E, F) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal
+
+def ToString^(A, B, C, D, E, F).toString(self: (A, B, C, D, E, F)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString =
+    let (a, b, c, d, e, f) = self
+    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString()], ", ") + ")"
+
+def Order^(A, B, C, D, E, F).compare(a: (A, B, C, D, E, F), b: (A, B, C, D, E, F)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order =
+    let (a1, a2, a3, a4, a5, a6) = a
+    let (b1, b2, b3, b4, b5, b6) = b
+    let order = a1.compare(b1)
+    if order == 0: order = a2.compare(b2)
+    if order == 0: order = a3.compare(b3)
+    if order == 0: order = a4.compare(b4)
+    if order == 0: order = a5.compare(b5)
+    if order == 0: order = a6.compare(b6)
+    order
+
+def Hash^(A, B, C, D, E, F).hash(x: (A, B, C, D, E, F)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash =
+    let (a, b, c, d, e, f) = x
+    let hash = combinedHash(a.hash(), b.hash())
+    hash = combinedHash(hash, c.hash())
+    hash = combinedHash(hash, d.hash())
+    hash = combinedHash(hash, e.hash())
+    hash = combinedHash(hash, f.hash())
+    hash
+
+def Equal^(A, B, C, D, E, F, G) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal
+
+def ToString^(A, B, C, D, E, F, G).toString(self: (A, B, C, D, E, F, G)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString =
+    let (a, b, c, d, e, f, g) = self
+    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString()], ", ") + ")"
+
+def Order^(A, B, C, D, E, F, G).compare(a: (A, B, C, D, E, F, G), b: (A, B, C, D, E, F, G)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order =
+    let (a1, a2, a3, a4, a5, a6, a7) = a
+    let (b1, b2, b3, b4, b5, b6, b7) = b
+    let order = a1.compare(b1)
+    if order == 0: order = a2.compare(b2)
+    if order == 0: order = a3.compare(b3)
+    if order == 0: order = a4.compare(b4)
+    if order == 0: order = a5.compare(b5)
+    if order == 0: order = a6.compare(b6)
+    if order == 0: order = a7.compare(b7)
+    order
+
+def Hash^(A, B, C, D, E, F, G).hash(x: (A, B, C, D, E, F, G)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash =
+    let (a, b, c, d, e, f, g) = x
+    let hash = combinedHash(a.hash(), b.hash())
+    hash = combinedHash(hash, c.hash())
+    hash = combinedHash(hash, d.hash())
+    hash = combinedHash(hash, e.hash())
+    hash = combinedHash(hash, f.hash())
+    hash = combinedHash(hash, g.hash())
+    hash
+
+def Equal^(A, B, C, D, E, F, G, H) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal, H: Equal
+
+def ToString^(A, B, C, D, E, F, G, H).toString(self: (A, B, C, D, E, F, G, H)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString, H: ToString =
+    let (a, b, c, d, e, f, g, h) = self
+    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString(), h.toString()], ", ") + ")"
+
+def Order^(A, B, C, D, E, F, G, H).compare(a: (A, B, C, D, E, F, G, H), b: (A, B, C, D, E, F, G, H)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order, H: Order =
+    let (a1, a2, a3, a4, a5, a6, a7, a8) = a
+    let (b1, b2, b3, b4, b5, b6, b7, b8) = b
+    let order = a1.compare(b1)
+    if order == 0: order = a2.compare(b2)
+    if order == 0: order = a3.compare(b3)
+    if order == 0: order = a4.compare(b4)
+    if order == 0: order = a5.compare(b5)
+    if order == 0: order = a6.compare(b6)
+    if order == 0: order = a7.compare(b7)
+    if order == 0: order = a8.compare(b8)
+    order
+
+def Hash^(A, B, C, D, E, F, G, H).hash(x: (A, B, C, D, E, F, G, H)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash =
+    let (a, b, c, d, e, f, g, h) = x
+    let hash = combinedHash(a.hash(), b.hash())
+    hash = combinedHash(hash, c.hash())
+    hash = combinedHash(hash, d.hash())
+    hash = combinedHash(hash, e.hash())
+    hash = combinedHash(hash, f.hash())
+    hash = combinedHash(hash, g.hash())
+    hash = combinedHash(hash, h.hash())
+    hash

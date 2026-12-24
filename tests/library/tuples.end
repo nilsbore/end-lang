@@ -1,0 +1,57 @@
+def test "tuples are printed" =
+    assertEqual((1,).toString(), "(1,)")
+    assertEqual((1, "a", 'b', true).toString(), "(1, a, b, true)")
+    assertEqual((1, 2, 3, 4, 5).toString(), "(1, 2, 3, 4, 5)")
+    assertEqual((1, 2, 3, 4, 5, 6).toString(), "(1, 2, 3, 4, 5, 6)")
+    assertEqual((1, 2, 3, 4, 5, 6, 7).toString(), "(1, 2, 3, 4, 5, 6, 7)")
+    assertEqual((1, 2, 3, 4, 5, 6, 7, [8]).toString(), "(1, 2, 3, 4, 5, 6, 7, [8])")
+    assertEqual([(1, 2, 3, (4, 5))].toString(), "[(1, 2, 3, (4, 5))]")
+
+# Changes each value on its own, and looks if everything notices
+def differs(a: T, others: Vec[T]) -> () for T: Order^Hash^ToString =
+    assert(a == a && a.compare(a) == 0 && a.hash() == a.hash())
+    for other in others:
+        assert(a != other && a < other && other > a)
+        assert(a.hash() != other.hash())
+    # The first difference decides, so each is less than the one before
+    for i in range(1, others.len()): assert(others[i] < others[i - 1])
+
+def test "every value counts" =
+    differs((0,), [(1,)])
+    differs((0, 0), [(1, 0), (0, 1)])
+    differs((0, 0, 0), [(1, 0, 0), (0, 1, 0), (0, 0, 1)])
+    differs((0, 0, 0, 0), [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)])
+    differs((0, 0, 0, 0, 0), [(1, 0, 0, 0, 0), (0, 1, 0, 0, 0), (0, 0, 1, 0, 0), (0, 0, 0, 1, 0), (0, 0, 0, 0, 1)])
+    differs(
+        (0, 0, 0, 0, 0, 0),
+        [(1, 0, 0, 0, 0, 0), (0, 1, 0, 0, 0, 0), (0, 0, 1, 0, 0, 0), (0, 0, 0, 1, 0, 0), (0, 0, 0, 0, 1, 0), (0, 0, 0, 0, 0, 1)],
+    )
+    differs((0, 0, 0, 0, 0, 0, 0), [
+        (1, 0, 0, 0, 0, 0, 0),
+        (0, 1, 0, 0, 0, 0, 0),
+        (0, 0, 1, 0, 0, 0, 0),
+        (0, 0, 0, 1, 0, 0, 0),
+        (0, 0, 0, 0, 1, 0, 0),
+        (0, 0, 0, 0, 0, 1, 0),
+        (0, 0, 0, 0, 0, 0, 1),
+    ])
+    differs((0, 0, 0, 0, 0, 0, 0, 0), [
+        (1, 0, 0, 0, 0, 0, 0, 0),
+        (0, 1, 0, 0, 0, 0, 0, 0),
+        (0, 0, 1, 0, 0, 0, 0, 0),
+        (0, 0, 0, 1, 0, 0, 0, 0),
+        (0, 0, 0, 0, 1, 0, 0, 0),
+        (0, 0, 0, 0, 0, 1, 0, 0),
+        (0, 0, 0, 0, 0, 0, 1, 0),
+        (0, 0, 0, 0, 0, 0, 0, 1),
+    ])
+
+def test "sorting and keys" =
+    let rows = [("b", 1, 3, 2.5), ("a", 2, 3, 0.5), ("a", 1, 3, 1.5)]
+    rows.mut.sort()
+    assertEqual(rows, [("a", 1, 3, 1.5), ("a", 2, 3, 0.5), ("b", 1, 3, 2.5)])
+    let seats: given Map[(String, i32, i32, i32), String] = Map.new()
+    seats[("Oslo", 1, 2, 3)] = "Ada"
+    seats[("Oslo", 1, 2, 4)] = "Bo"
+    assertEqual(seats[("Oslo", 1, 2, 3)], "Ada")
+    assert(!seats.contains(("Rome", 1, 2, 3)))

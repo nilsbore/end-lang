@@ -950,12 +950,35 @@ impl<'a> Infer<'a> {
                         let others: Vec<_> = others.iter().map(|other| self.describe(other, trait_.id)).collect();
                         message += &format!(", only {}", others.join(" and "));
                     }
+                    message += &self.missing_in_tuple(ty, trait_);
                     return Some(message);
                 }
                 Err(ways) => return Some(self.several_ways(ty, trait_, &ways)),
             }
         }
         None
+    }
+
+    /// Why a tuple does not implement a trait that others do: because of one of its values, or because it is too long.
+    pub fn missing_in_tuple(&mut self, ty: &Ty, trait_: &TraitRef) -> String {
+        let Ty::Tuple(items) = self.resolve(ty).unheld().clone() else { return String::new() };
+        let impls = self.env.modules.iter().flat_map(|module| &module.impls).filter(|def| def.trait_.id == trait_.id);
+        let lengths = impls.filter_map(|def| match &def.target {
+            Ty::Tuple(items) => Some(items.len()),
+            _ => None,
+        });
+        match lengths.max() {
+            None => String::new(),
+            Some(longest) if items.len() > longest => {
+                format!(". Only tuples with up to {} values can. Use a type with names for them", longest)
+            }
+            Some(_) => {
+                let index = items.iter().position(|item| self.implementation(item, trait_).is_err());
+                index.map_or(String::new(), |index| {
+                    format!(", because value {} is `{}`", index + 1, self.env.show(&self.resolve(&items[index])))
+                })
+            }
+        }
     }
 
     pub fn resolve_trait(&self, trait_: &TraitRef) -> TraitRef {

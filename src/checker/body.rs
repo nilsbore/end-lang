@@ -183,6 +183,13 @@ fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignE
             code += &format!("| ({}, {}) => {}\n", pattern("x"), pattern("y"), same);
         }
         code + if variants.len() > 1 { "| _ => false\n" } else { "" }
+    } else if let Ty::Tuple(items) = ty {
+        for (index, item) in items.iter().enumerate() {
+            check(&format!("value {}", index + 1), item)?;
+        }
+        let names = |prefix: &str| (0..items.len()).map(|index| format!("{}{}, ", prefix, index)).collect::<String>();
+        let same = all((0..items.len()).map(|index| format!("x{0} == y{0}", index)).collect());
+        format!("match (a.ref, b.ref):\n| (({}), ({})) => {}\n", names("x"), names("y"), same)
     } else {
         let facts = shape.facts(ty);
         if facts.fields.is_empty() {
@@ -1533,6 +1540,10 @@ impl<'a> BodyChecker<'a> {
             let mut message = format!("`{}` cannot be applied to `{}` and `{}`", symbol, a, b);
             if let (Some(method), None) = (method, self.operand_type(&left.ty)) {
                 message += &format!(". It calls a method `{}`, which `{}` does not have", method, a);
+                let trait_ = if method == "equals" { "Equal" } else { "Order" };
+                if let (Some(id), false) = (self.env.prelude_trait(trait_), is_arithmetic) {
+                    message += &self.infer.missing_in_tuple(&left.ty, &TraitRef { id, args: Vec::new() });
+                }
             }
             return self.failed(message, span);
         };
