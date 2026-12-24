@@ -724,4 +724,5 @@ returning functions that change what they captured, and `mut` inside other types
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
+- `.github/workflows/checks.yml` runs the tests and the formatter on every push. Warnings of Rust are errors there
 - Run `cargo test` before committing. It covers the examples, single files and module collections

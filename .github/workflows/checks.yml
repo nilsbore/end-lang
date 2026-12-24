@@ -1,0 +1,50 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Only the newest push of a branch matters.
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Pull requests from this repository were already checked when they were pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Newer versions know other characters than `src/codegen/unicode.c`, which the tests compare with Rust.
+      # After a change here, run `UPDATE_UNICODE=1 cargo test --test unicode`.
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sudo apt-get update -q
+          # Without valgrind, the tests for released memory would be skipped.
+          sudo apt-get install -qy clang valgrind
+          clang --version
+          valgrind --version
+      - name: Build
+        run: cargo test --locked --no-run
+      - name: Format
+        run: |
+          status=0
+          for path in src/checker/prelude.end tests/library examples/*; do
+            # An early sketch of a different syntax
+            if [ "$path" != examples/simplified.end ]; then
+              cargo run --locked --quiet -- format --check "$path" || status=1
+            fi
+          done
+          if [ "$status" != 0 ]; then echo "::error::Run \`dacapo format\` for the files above"; fi
+          exit $status
+      - name: Test
+        run: cargo test --locked --no-fail-fast
