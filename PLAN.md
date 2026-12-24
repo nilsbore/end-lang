@@ -595,8 +595,9 @@ mistakes, and all names in it still mean the same.
 meant as milliseconds, and `writeFile(text, path)` compiled.
 
 - [x] `Path`, `Duration` and `Instant`, and `Reader` and `Writer` instead of one type for files
-- [ ] Modules that have to be imported, such as `std.json`, since every program checks the whole library today
-- [ ] `std.random`: a generator that moves, so that it never gives the same numbers twice unnoticed
+- [x] Modules that have to be imported, such as `std.random`. Every program checks what needs no import, so that part should not grow much
+- [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` still does. Only
+  `without share` could prevent that
 - [ ] `std.process`: programs with a list of arguments, and never a shell
 - [ ] `std.json`: reads into types, like `examples/toml`
 - [ ] `std.cli`: the options of a program, read into a type

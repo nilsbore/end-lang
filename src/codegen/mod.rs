@@ -102,7 +102,7 @@ pub fn generate(
     }
     let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
     files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
-    let placed = placed_functions(env, &graphs[PRELUDE].funcs);
+    let placed = placed_functions(env, &graphs);
     let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some() };
     // The main module is the first of the sources.
     let generated = parallel::map(threads, &modules, |module| {
@@ -140,15 +140,18 @@ fn test_ending(env: &Env, id: FuncId) -> Result<Ending, ModuleError> {
 }
 
 /// Those that call `panic`, look at an element that may not be there, or call one of the others.
-fn placed_functions(env: &Env, funcs: &[Function]) -> HashSet<FuncId> {
+fn placed_functions(env: &Env, modules: &[ModuleGraphs]) -> HashSet<FuncId> {
     fn has_element(place: &Place) -> bool {
         place.path.iter().any(|step| matches!(step, Step::Element(..)))
     }
     let is_element = |operand: &&Operand| matches!(operand, Operand::Place(place, _) if has_element(place));
     let mut placed = HashSet::new();
     let mut calls: Vec<(FuncId, Vec<FuncId>)> = Vec::new();
-    for (index, func) in funcs.iter().enumerate() {
-        let id = FuncId { module: PRELUDE, index };
+    let library = modules.iter().enumerate().filter(|(module, _)| env.is_library(*module));
+    let funcs = library.flat_map(|(module, graphs)| {
+        graphs.funcs.iter().enumerate().map(move |(index, func)| (FuncId { module, index }, func))
+    });
+    for (id, func) in funcs {
         let mut called = Vec::new();
         for block in &func.blocks {
             for statement in &block.statements {

@@ -12,6 +12,7 @@ mod graph;
 mod hints;
 mod ir;
 mod lexer;
+mod library;
 mod link;
 mod lower;
 mod lsp;
@@ -416,7 +417,8 @@ fn run(options: &Options) -> ExitCode {
         Err(problem) => return failed(&problem, options.error_format),
     };
     let has_tests = matches!(options.action, Action::Check | Action::Test);
-    let files: Vec<SourceFile> = files.into_iter().filter(|file| has_tests || !file.is_for_tests()).collect();
+    let mut files: Vec<SourceFile> = files.into_iter().filter(|file| has_tests || !file.is_for_tests()).collect();
+    library::add(&mut files);
     if files.is_empty() {
         eprintln!("error: there are only tests in {}", options.path.display());
         return ExitCode::FAILURE;

@@ -16,6 +16,7 @@
 use crate::hints;
 use crate::diagnostics::Span;
 use crate::lexer;
+use crate::library;
 use crate::link;
 use crate::module_system::{self, SourceFile};
 use crate::parallel;
@@ -216,7 +217,7 @@ fn is_name(name: &str) -> Result<(), String> {
     if name.is_empty() || !is_word || name.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(format!("`{}` cannot be written in an import. Use letters, digits and `_`", name));
     }
-    match lexer::is_reserved(name) || name == "main" || name == "mod" {
+    match lexer::is_reserved(name) || name == "main" || name == "mod" || name == library::NAME {
         true => Err(format!("`{}` has another meaning, so it cannot be the name of a package", name)),
         false => Ok(()),
     }

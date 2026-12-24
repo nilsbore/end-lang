@@ -1,4 +1,6 @@
 # Mistakes that the types of the library prevent
+from std.randon import Something
+from std.random import Random, mixed
 def f(path: Path) -> Result[(), FileError] =
     sleep(500)
     sleep(0.5)
@@ -23,3 +25,15 @@ def f(path: Path) -> Result[(), FileError] =
     let e: Reader = output
     if Instant.now().elapsed() > 5: print(1)
     Ok(())
+
+def dice(random: Random, state: Vec[i32]) -> () =
+    random.mut.next()
+    let own = Random.new()
+    own.within(range(1, 7))
+    let other = state.share
+    other.mut.push(1)
+
+def numbers() -> () =
+    let own = Random.new()
+    own.mut.within(6)
+    spawn(fn() => own.mut.next())

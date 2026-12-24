@@ -8,7 +8,7 @@ use crate::checker::index::{Analysis, Definition, Kind, Suggestion, Target, Use,
 use crate::checker::{self, Source};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::module_system::SourceFile;
-use crate::{ast, format, lexer, link, packages, parallel, parser};
+use crate::{ast, format, lexer, library, link, packages, parallel, parser};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -297,12 +297,16 @@ impl Server {
         match packages::load(path, self.threads) {
             Ok(program) => {
                 let mut files = program.files;
-                let paths: Vec<PathBuf> = files.iter().map(|file| real(&file.path)).collect();
+                let mut paths: Vec<PathBuf> = files.iter().map(|file| real(&file.path)).collect();
                 for (file, path) in files.iter_mut().zip(&paths) {
                     if let Some(text) = self.documents.get(path) {
                         file.text = text.clone();
                     }
                 }
+                // What is imported can change before it is saved.
+                library::add(&mut files);
+                let added = files[paths.len()..].iter();
+                paths.extend(added.map(|file| library::written(&file.shown, &file.text).unwrap_or(file.path.clone())).collect::<Vec<_>>());
                 let texts: Vec<Text> = files.iter().map(|file| Text::new(&file.text)).collect();
                 let (analysis, errors) = check(&files, self.threads);
                 for (file, error) in errors {
@@ -667,6 +671,7 @@ impl Project {
         let is_own = |file: usize| cache.as_ref().map_or(true, |cache| !self.paths[file].starts_with(cache));
         match module.checked_sub(1) {
             None => Err(Refused("this belongs to the library".to_string())),
+            Some(file) if self.files[file].module.starts_with(library::PREFIX) => Err(Refused("this belongs to the library".to_string())),
             Some(file) if !is_own(file) => Err(Refused("this belongs to a package that was downloaded".to_string())),
             Some(_) => Ok(self.texts[file].range(&used.span)),
         }
@@ -774,6 +779,8 @@ impl Project {
         let inside = written.rfind('.').map_or("", |dot| &written[..dot + 1]);
         let imports = &self.files[file].imports;
         let own = self.files.iter().filter_map(|other| other.module.strip_prefix(&imports.prefix)).filter(|name| !name.contains('/'));
+        let library: Vec<String> = library::modules().collect();
+        let own = own.chain(library.iter().map(|name| &name[..]));
         let all = own.chain(imports.dependencies.keys().map(|name| &name[..]));
         let names: BTreeSet<&str> = all.filter_map(|name| name.strip_prefix(inside)?.split('.').next()).filter(|name| !name.is_empty()).collect();
         Value::Array(names.into_iter().map(|name| json!({"label": name, "kind": 9})).collect())
@@ -825,13 +832,7 @@ fn described(definition: &Definition, text: &str) -> (String, String) {
     (lines.join("\n"), comments.join("\n"))
 }
 
-/// The library as a file, to look at.
+/// The part of the library that needs no import as a file, to look at.
 fn library() -> Option<PathBuf> {
-    let directory = link::cache_directory()?.join("library");
-    let path = directory.join(link::hash_of(&[checker::PRELUDE_SOURCE])).join("library.end");
-    if !path.is_file() {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, checker::PRELUDE_SOURCE).ok()?;
-    }
-    Some(path)
+    library::written("library.end", checker::PRELUDE_SOURCE)
 }

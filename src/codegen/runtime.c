@@ -1996,3 +1996,60 @@ int32_t end_pathKind(const String *path) {
 }
 
 int64_t end_clock(void) { return now(); }
+
+// Random numbers
+
+static uint64_t rotated(uint64_t x, int by) { return x << by | x >> (64 - by); }
+
+typedef struct {
+    uint64_t value, a, b, c, d;
+} RandomStep;
+
+// xoshiro256** by David Blackman and Sebastiano Vigna, https://prng.di.unimi.it. The state is never all zero, since `mixed`
+// gives four different numbers.
+void end_randomStep(RandomStep *result, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    result->value = rotated(b * 5, 7) * 9;
+    uint64_t shifted = b << 17;
+    c ^= a;
+    d ^= b;
+    b ^= c;
+    a ^= d;
+    c ^= shifted;
+    d = rotated(d, 45);
+    result->a = a, result->b = b, result->c = c, result->d = d;
+}
+
+// SplitMix64, which gives different numbers for different ones.
+uint64_t end_mixed(uint64_t value) {
+    value += 0x9e3779b97f4a7c15u;
+    value = (value ^ value >> 30) * 0xbf58476d1ce4e5b9u;
+    value = (value ^ value >> 27) * 0x94d049bb133111ebu;
+    return value ^ value >> 31;
+}
+
+// From the system. Nobody can guess these.
+static void fill_random(void *bytes, size_t count) {
+    FILE *source = fopen("/dev/urandom", "rb");
+    if (!source) end_panic("the system gives no random numbers");
+    setvbuf(source, NULL, _IONBF, 0);
+    if (fread(bytes, 1, count, source) != count) end_panic("the system gives no random numbers");
+    fclose(source);
+}
+
+uint64_t end_systemRandom(void) {
+    uint64_t value;
+    fill_random(&value, sizeof value);
+    return value;
+}
+
+const String *end_randomText(int32_t count) {
+    unsigned char *bytes = malloc(count);
+    char *digits = malloc(2 * (size_t)count + 1);
+    if (!bytes || !digits) end_panic("out of memory");
+    fill_random(bytes, count);
+    for (int32_t i = 0; i < count; i++) sprintf(digits + 2 * i, "%02x", bytes[i]);
+    const String *text = from_bytes(digits, 2 * (size_t)count);
+    free(bytes);
+    free(digits);
+    return text;
+}

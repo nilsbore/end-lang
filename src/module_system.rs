@@ -3,6 +3,7 @@
 //! In a directory, `main.end` is the main module, `math.end` or `math/mod.end` is `math`, and
 //! `math/geometry.end` or `math/geometry/mod.end` is `math.geometry`. In a package, `mod.end` is what others import.
 
+use crate::library;
 use crate::packages::{Imports, MANIFEST};
 use std::collections::HashMap;
 use std::fs;
@@ -33,6 +34,10 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
     files.sort_by(|a, b| (&a.module, &a.path).cmp(&(&b.module, &b.path)));
     if let Some(file) = files.iter().find(|file| file.module == "main") {
         return Err(format!("{} cannot be named `main`, which is main.end", file.path.display()));
+    }
+    let is_reserved = |file: &&SourceFile| file.module.split('.').next() == Some(library::NAME);
+    if let Some(file) = files.iter().find(is_reserved) {
+        return Err(format!("{} cannot be named `{}`, which is the library", file.path.display(), library::NAME));
     }
     let mut seen: HashMap<&str, &Path> = HashMap::new();
     for file in &files {
@@ -133,5 +138,13 @@ mod tests {
         let error = load(project(&["math.end", "math/mod.end"]).path()).unwrap_err();
         assert!(error.contains("are both the module `math`"), "{}", error);
         assert!(load(project(&["notes.txt"]).path()).unwrap_err().contains("no .end files"));
+    }
+
+    #[test]
+    fn the_library_has_its_name() {
+        for file in ["std.end", "std/mod.end", "std/random.end"] {
+            assert!(load(project(&["main.end", file]).path()).unwrap_err().contains("cannot be named `std`"));
+        }
+        assert!(load(project(&["main.end", "a/std.end", "stdx.end"]).path()).is_ok());
     }
 }

@@ -3,6 +3,7 @@
 use super::types::*;
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::library;
 use crate::packages::Imports;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -143,6 +144,9 @@ impl<'a> Names<'a> {
 
     /// The full path of a module that is written like this in this one.
     pub fn imported(&self, module: &str) -> String {
+        if let Some(name) = library::inside(module) {
+            return name;
+        }
         match self.visible.dependencies.get(module) {
             Some(prefix) => format!("{}mod", prefix),
             None => format!("{}{}", self.visible.prefix, module),

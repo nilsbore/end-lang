@@ -120,7 +120,7 @@ pub fn check_func(
     func: &ast::Func,
 ) -> (typed::Body, Vec<Diagnostic>) {
     let def = env.func(id);
-    if id.module == PRELUDE && is_builtin(&func.body) {
+    if env.is_library(id.module) && is_builtin(&func.body) {
         let locals = def.params.iter().map(|param| Local {
             name: param.name.clone().unwrap_or_default(),
             origin: None,

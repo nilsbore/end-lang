@@ -965,6 +965,10 @@ impl<'a> Checker<'a> {
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
+            Mode::Shared if !self.is_param(id) && !self.locals[id].is_captured && self.locals[id].name != LOOP => {
+                let ty = self.env.show(&self.locals[id].ty);
+                format!("`{0}` is shared, so it cannot be changed. Write `let {0}: given {1} = ...` to change it, which leaves the others as they are", name, ty)
+            }
             Mode::Shared => format!("`{}` is shared, so it cannot be changed", name),
             Mode::Borrowed if self.is_param(id) && !self.is_closure => {
                 format!("`{0}` can only be read here. To change it, declare it as `{0}: mut ...`", name)

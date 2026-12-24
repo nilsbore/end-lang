@@ -626,6 +626,11 @@ impl Env {
         &self.modules[id.module].impls[id.index]
     }
 
+    /// Whether it comes with the compiler. Then the compiler can supply bodies.
+    pub fn is_library(&self, module: usize) -> bool {
+        module == PRELUDE || self.modules[module].path.starts_with(crate::library::PREFIX)
+    }
+
     pub fn lookup(&self, module: usize, name: &str) -> Option<Symbol> {
         let prelude = &self.modules[PRELUDE];
         let shared = || prelude.scope.get(name).filter(|_| prelude.exported.contains(name));

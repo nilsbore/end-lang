@@ -61,6 +61,8 @@ This is **end-lang**, an experimental programming language that combines structu
 
 6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
+   - `src/library.rs` adds the modules of the library that are imported, such as `std.random`. They are in `src/library`, and part of the
+     compiler. In there they are called `std/random`, like a module of a package
    - `src/packages.rs` reads `dacapo.toml`, chooses versions, runs `git` and writes `dacapo.lock`. Modules of a dependency are called
      `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
 
@@ -365,6 +367,15 @@ def main() -> () =
   `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
 
 A definition of the program with the same name hides the one of the library.
+
+Other parts have to be imported, so that programs without them do not need to check them. `src/library` has these modules:
+
+- `from std.random import Random`: `Random.new()`, or `Random.seeded(1)` for the same numbers each time. `random.mut.within(range(1, 7))`,
+  `fraction()`, `chance(0.5)`, `pick(items)`, `shuffle(items.mut)`. A `Random` moves. `random.share` would give the same numbers again,
+  so use `random.mut.split()` for another task. `secretText(32)` is for passwords and tokens, since nobody can guess it
+
+They can have `builtin` functions, like the prelude. New modules go into `MODULES` in `src/library.rs`. No other module or package can be
+called `std`.
 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a

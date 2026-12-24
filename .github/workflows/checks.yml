@@ -38,7 +38,7 @@ jobs:
       - name: Format
         run: |
           status=0
-          for path in src/checker/prelude.end tests/library examples/*; do
+          for path in src/checker/prelude.end src/library tests/library examples/*; do
             # An early sketch of a different syntax
             if [ "$path" != examples/simplified.end ]; then
               cargo run --locked --quiet -- format --check "$path" || status=1

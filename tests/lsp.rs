@@ -211,6 +211,25 @@ fn names_are_explained_and_found() {
 }
 
 #[test]
+fn modules_of_the_library_are_known() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    // The import is not saved yet.
+    let text = "from std.random import Random\ndef main() -> () =\n    let random = Random.new()\n    print(random.mut.within(range(1, 7)))\n";
+    editor.open("app/main.end", text);
+    assert_eq!(editor.problems("app/main.end"), Vec::<String>::new());
+    let marked = text.replace("within", "wit|hin");
+    let hover = editor.at("hover", "app/main.end", &marked, json!({}));
+    assert!(hover["result"]["contents"]["value"].as_str().unwrap().contains("does not include its end"), "{}", hover);
+    let place = editor.at("definition", "app/main.end", &marked, json!({}));
+    let path = place["result"]["uri"].as_str().unwrap().strip_prefix("file://").unwrap().to_string();
+    assert!(path.ends_with("std/random.end"), "{}", place);
+    assert!(fs::read_to_string(path).unwrap().contains("export def Random.within"));
+    let answer = editor.at("rename", "app/main.end", &marked, json!({"newName": "between"}));
+    assert_eq!(answer["error"]["message"], "this belongs to the library");
+}
+
+#[test]
 fn problems_link_to_definitions_in_other_files() {
     let directory = app();
     let mut editor = Editor::new(directory.path());
@@ -304,7 +323,7 @@ fn what_fits_is_suggested_in_unfinished_code() {
         }
         assert!(!names.iter().any(|name| name.contains("completed")), "{:?}", names);
     }
-    for (line, expected) in [("from |", ["draw", "shapes"].as_slice()), ("from shapes import |", ["Box", "area"].as_slice())] {
+    for (line, expected) in [("from |", ["draw", "shapes", "std"].as_slice()), ("from shapes import |", ["Box", "area"].as_slice()), ("from std.|", ["random"].as_slice()), ("from std.random import |", ["Random", "secretText"].as_slice())] {
         let marked = format!("{}\n{}", line, MAIN);
         editor.change("app/main.end", &marked.replace('|', ""));
         let found = editor.at("completion", "app/main.end", &marked, json!({}))["result"].clone();

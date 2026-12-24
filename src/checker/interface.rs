@@ -8,6 +8,7 @@ use super::permissions::{is_mut, member_passing, Passing};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
+use crate::library;
 use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::graph::cycles;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -876,6 +877,7 @@ fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>)
     if let Some(definition) = source.defined.get(item) {
         return match definition.exported {
             true => Ok(definition.symbol),
+            false if source.path.starts_with(library::PREFIX) => Err(format!("`{}` is private to module `{{module}}`", item)),
             false => Err(format!("`{0}` is private to module `{{module}}`. Write `export def` there, if others should use it", item)),
         };
     }
@@ -925,7 +927,15 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                     let paths = names.iter().skip(PRELUDE + 1).filter(|other| other.path != own.path);
                     let known = paths.filter_map(|other| other.path.strip_prefix(&prefix[..]).filter(|path| !path.is_empty()));
                     let packages = own.visible.dependencies.keys().map(|name| &name[..]);
-                    let near = hints::did_you_mean(&import.module, known.chain(packages));
+                    let library: Vec<String> = library::modules().collect();
+                    let library = library.iter().map(|name| &name[..]);
+                    let near = match import.module.split('.').next() {
+                        Some(library::NAME) => match hints::closest(&import.module, library.clone()) {
+                            Some(name) => format!(". Did you mean `{}`?", name),
+                            None => format!(". The library has `{}`", library.collect::<Vec<_>>().join("`, `")),
+                        },
+                        _ => hints::did_you_mean(&import.module, known.chain(packages)),
+                    };
                     format!("there is no module `{}`{}", import.module, near)
                 }
             }, &import.module_span, None);

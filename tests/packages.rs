@@ -455,7 +455,7 @@ fn programs_are_formatted() {
 fn the_examples_are_formatted() {
     let world = World::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut paths = vec![root.join("src/checker/prelude.end"), root.join("tests/library")];
+    let mut paths = vec![root.join("src/checker/prelude.end"), root.join("src/library"), root.join("tests/library")];
     paths.extend(fs::read_dir(root.join("examples")).unwrap().map(|entry| entry.unwrap().path()));
     for path in paths {
         // An early sketch of a different syntax.

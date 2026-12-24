@@ -1,0 +1,75 @@
+# Random numbers.
+#
+#     from std.random import Random
+#
+#     let random = Random.new()
+#     print(random.mut.within(range(1, 7)))
+#
+# They are good enough for games, tests and simulations, but somebody who sees a few can compute the next ones. For something that
+# nobody may guess, there is `secretText`.
+
+# It moves, so that the same numbers are not used twice by accident. `random.share` would be a second one that gives the
+# same numbers. For another task, use `random.mut.split()`.
+export def type Random without copy = {private a: u64, private b: u64, private c: u64, private d: u64}
+
+# Other numbers each time the program runs.
+export def Random.new() -> Random = Random.seeded(systemRandom())
+
+# Always the same numbers for the same seed, to repeat a test or a simulation.
+export def Random.seeded(seed: u64) -> Random =
+    let a = mixed(seed)
+    let b = mixed(a)
+    let c = mixed(b)
+    {a = a, b = b, c = c, d = mixed(c)}
+
+# One with other numbers, for example for another task. What it gives only depends on this one, and not on the order in which tasks run.
+export def Random.split(self: mut Random) -> Random = Random.seeded(self.mut.next())
+
+# Any number. This is xoshiro256**.
+export def Random.next(self: mut Random) -> u64 =
+    let (value, a, b, c, d) = randomStep(self.a, self.b, self.c, self.d)
+    self.a = a
+    self.b = b
+    self.c = c
+    self.d = d
+    value
+
+# A number of the range, which does not include its end, as in a loop. All of them are equally likely.
+export def Random.within(self: mut Random, numbers: Range) -> i32 =
+    if numbers.start >= numbers.end: panic("there is no number in an empty range")
+    i32(i64(numbers.start) + i64(self.mut.below(u64(i64(numbers.end) - i64(numbers.start)))))
+
+def Random.below(self: mut Random, limit: u64) -> u64 =
+    # The numbers of the last part, which is not complete, would make some more likely than others.
+    let end = 18446744073709551615 / limit * limit
+    let value = self.mut.next()
+    while value >= end: value = self.mut.next()
+    value % limit
+
+# From 0 up to, but not including, 1.
+export def Random.fraction(self: mut Random) -> f64 = f64(self.mut.next() / 2048) / 9007199254740992.0
+
+# `true` with this probability, which is from 0 to 1.
+export def Random.chance(self: mut Random, probability: f64) -> bool =
+    if !(probability >= 0.0 && probability <= 1.0): panic("a probability is from 0 to 1, not " + probability.toString())
+    self.mut.fraction() < probability
+
+# One of the elements, or `None` if there are none.
+export def Random.pick(self: mut Random, items: Vec[T]) -> Option[ref[items] T] for T: type =
+    if items.isEmpty(): None
+    else: Some(items[self.mut.within(range(0, items.len()))].ref)
+
+# Every order is equally likely.
+export def Random.shuffle(self: mut Random, items: mut Vec[T]) -> () for T: type =
+    for i in range(0, items.len()): items.mut.swap(i, self.mut.within(range(i, items.len())))
+
+# A text that nobody can guess, for passwords, tokens and names of sessions. It has two characters of `0` to `9` and `a` to `f` for
+# each byte.
+export def secretText(bytes: i32) -> String =
+    if bytes < 16: panic("a secret with less than 16 bytes could be guessed")
+    randomText(bytes)
+
+def randomStep(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64, u64) = builtin
+def mixed(value: u64) -> u64 = builtin
+def systemRandom() -> u64 = builtin
+def randomText(bytes: i32) -> String = builtin

@@ -1,0 +1,78 @@
+from std.random import Random, secretText
+
+def test "a seed always gives the same numbers" =
+    # Computed by another program
+    let random = Random.seeded(42)
+    let found = collect(range(0, 4)).map(fn(_) => random.mut.next())
+    assertEqual(found, [6667968346354703667, 16249806489848801414, 11489548399102462488, 16627559554645684411])
+
+def test "numbers of a range are equally likely" =
+    let random = Random.seeded(1)
+    let counts: given Map[i32, i32] = Map.new()
+    for _ in range(0, 60000):
+        let count = counts.mut.at(random.mut.within(range(-2, 4)), 0)
+        count = count + 1
+    assertEqual(counts.len(), 6)
+    for (number, count) in counts: assert(number >= -2 && number < 4 && count > 9500 && count < 10500)
+    assertEqual(random.mut.within(range(7, 8)), 7)
+    let all = range(-2147483647, 2147483647)
+    for _ in range(0, 100): assert(random.mut.within(all) < 2147483647)
+
+def test "an empty range" =
+    shouldStop("there is no number in an empty range")
+    let random = Random.new()
+    random.mut.within(range(3, 3))
+
+def test "fractions and chances" =
+    let random = Random.seeded(2)
+    let sum = 0.0
+    let hits = 0
+    for _ in range(0, 100000):
+        let x = random.mut.fraction()
+        assert(x >= 0.0 && x < 1.0)
+        sum = sum + x
+        if random.mut.chance(0.3): hits = hits + 1
+        assert(random.mut.chance(1.0) && !random.mut.chance(0.0))
+    assert(sum > 49500.0 && sum < 50500.0 && hits > 29500 && hits < 30500)
+
+def test "a chance is not in percent" =
+    shouldStop("a probability is from 0 to 1, not 50")
+    let random = Random.new()
+    random.mut.chance(50)
+
+def test "picking and shuffling" =
+    let random = Random.seeded(3)
+    let nothing: Vec[i32] = []
+    assertEqual(random.mut.pick(nothing), None)
+    let words = ["a", "b", "c"]
+    let seen = toSet(collect(range(0, 50)).map(fn(_) => random.mut.pick(words).or("")))
+    assertEqual(seen.len(), 3)
+    # All orders come up equally often
+    let orders: given Map[String, i32] = Map.new()
+    for _ in range(0, 6000):
+        let own: given Vec[String] = words.share
+        random.mut.shuffle(own.mut)
+        let count = orders.mut.at(join(own, ""), 0)
+        count = count + 1
+    assertEqual(orders.len(), 6)
+    for (_, count) in orders: assert(count > 850 && count < 1150)
+    assertEqual(words, ["a", "b", "c"])
+
+def test "every task has numbers of its own" =
+    let make = fn(seed: u64) =>
+        let random = Random.seeded(seed)
+        let tasks = collect(range(0, 20)).map(fn(_) => spawnWith(random.mut.split(), fn(own) => own.mut.next()))
+        tasks.map(fn(task) => task.wait())
+    # Whichever comes first
+    assertEqual(make(5), make(5))
+    assertEqual(toSet(make(5)).len(), 20)
+
+def test "new ones and secrets are different" =
+    let (a, b) = (Random.new(), Random.new())
+    assert(a.mut.next() != b.mut.next())
+    let secret = secretText(16)
+    assert(secret.len() == 32 && secret != secretText(16) && secret.chars().all(fn(c) => c.isDigit() || c >= 'a' && c <= 'f'))
+
+def test "a short secret" =
+    shouldStop("a secret with less than 16 bytes could be guessed")
+    secretText(8)
