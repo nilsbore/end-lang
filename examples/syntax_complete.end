@@ -35,12 +35,12 @@ def getName(p: {name: String, age: i32}) -> String = p.name
 
 # Both Person and Employee can be passed to getName due to structural subtyping
 def example1() -> String =
-    let person: Person = {name="Alice", age=30, address="123 Main St"}
-    let employee: Employee = {name="Bob", age=25, id=1001, department="Engineering"}
-    
+    let person: Person = {name = "Alice", age = 30, address = "123 Main St"}
+    let employee: Employee = {name = "Bob", age = 25, id = 1001, department = "Engineering"}
+
     let name1 = getName(person)    # Person <: {name: String, age: i32}
     let name2 = getName(employee)  # Employee <: {name: String, age: i32}
-    
+
     return name1
 
 # ============================================================================
@@ -67,7 +67,7 @@ close Printable^Person
 # Now Person has type Person^{name: String, age: i32, address: String}^Printable
 # This means Person is a subtype of:
 # - Person (nominal)
-# - {name: String, age: i32, address: String} (structural)  
+# - {name: String, age: i32, address: String} (structural)
 # - Printable (trait)
 
 # Functions can require intersection types
@@ -89,7 +89,7 @@ def type Point for T: type = {
 def type Point2D = Point[f64]
 def type Point3D for T: type = {
     x: T,
-    y: T, 
+    y: T,
     z: T,
 }
 
@@ -99,7 +99,7 @@ def distance2D(p: {x: f64, y: f64}) -> f64 =
     sqrt(p.x * p.x + p.y * p.y)
 
 def example2() -> f64 =
-    let p3d: Point3D[f64] = {x=3.0, y=4.0, z=5.0}
+    let p3d: Point3D[f64] = {x = 3.0, y = 4.0, z = 5.0}
     return distance2D(p3d)  # Point3D[f64] <: {x: f64, y: f64}
 
 # ============================================================================
@@ -126,7 +126,7 @@ open Add^f64
 def add(a: f64, b: f64) -> f64 = a + b
 close Add^f64
 
-open Multiply^f64  
+open Multiply^f64
 def multiply(a: f64, b: f64) -> f64 = a * b
 close Multiply^f64
 
@@ -136,7 +136,7 @@ close Multiply^f64
 # ENUM TYPES WITH INTERSECTION SUPPORT
 # ============================================================================
 
-def type Option for T: type = 
+def type Option for T: type =
     | None
     | Some(T)
 
@@ -181,20 +181,20 @@ def processTimestamped(entity: {created_at: i64}) -> i64 = entity.created_at
 
 def example3() -> i64 =
     let full: FullEntity = {
-        name="MyEntity", 
-        created_at=1234567890,
-        id=42,
-        metadata="Important"
+        name = "MyEntity",
+        created_at = 1234567890,
+        id = 42,
+        metadata = "Important"
     }
-    
+
     # All of these work due to structural subtyping
-    let name = processNamed(full)           # FullEntity <: {name: String}
-    let timestamp = processTimestamped(full) # FullEntity <: {created_at: i64}
-    
+    let name = processNamed(full)  # FullEntity <: {name: String}
+    let timestamp = processTimestamped(full)  # FullEntity <: {created_at: i64}
+
     return timestamp
 
 # ============================================================================
-# METHOD SYNTAX SUGAR WITH INTERSECTION TYPES  
+# METHOD SYNTAX SUGAR WITH INTERSECTION TYPES
 # ============================================================================
 
 # Method syntax is sugar for open/close blocks
@@ -227,9 +227,9 @@ def Wrapper[T].addValues(self: Wrapper[T], other: Wrapper[T]) -> T for T: Add =
     self.value.add(other.value)
 
 def example4() -> f64 =
-    let w1: Wrapper[f64] = {value=3.14, id=1}
-    let w2: Wrapper[f64] = {value=2.71, id=2}
-    
+    let w1: Wrapper[f64] = {value = 3.14, id = 1}
+    let w2: Wrapper[f64] = {value = 2.71, id = 2}
+
     # This works because f64 implements Add
     return w1.addValues(w2)
 
@@ -252,16 +252,16 @@ def processRichEntity(entity: Person^Printable) -> String =
 def arithmetic_examples() -> i32 =
     let a = 10
     let b = 5
-    
+
     let sum = a + b       # Type: i32
-    let diff = a - b      # Type: i32  
+    let diff = a - b      # Type: i32
     let product = a * b   # Type: i32
     let quotient = a / b  # Type: i32
-    
-    let is_equal = a == b     # Type: bool
-    let is_greater = a > b    # Type: bool
-    let is_less_eq = a <= b   # Type: bool
-    
+
+    let is_equal = a == b    # Type: bool
+    let is_greater = a > b   # Type: bool
+    let is_less_eq = a <= b  # Type: bool
+
     return sum
 
 # ============================================================================
@@ -291,6 +291,6 @@ def processSecureData(data: T) -> T for T: SecureData^Encrypted^Logged =
 
 # This demonstrates end-lang's unique approach:
 # - Structural typing for flexibility
-# - Nominal anchoring for type identity  
+# - Nominal anchoring for type identity
 # - Intersection types for capability composition
 # - Retroactive trait implementation for extensibility

@@ -8,7 +8,7 @@ def answer: i32 = 42
 
 def times(a: T, b: T) -> T for T: Multiply = a.multiply(b)
 
-def times_lambda: (i32, i32) -> i32 = fn(a, b) => a*b
+def times_lambda: (i32, i32) -> i32 = fn(a, b) => a * b
 
 # A function can give a function, which keeps what it uses
 def add_to(n: i32) -> (i32) -> i32 = fn(x) => x + n
@@ -40,7 +40,7 @@ def Vec3[T].filled(value: T) -> Vec3[T] for T: type =
     {x = value.share, y = value.share, z = value.give}
 
 #def enum Option for T: type =
-def type Option for T: type = # trying comments
+def type Option for T: type =  # trying comments
     | None
     | Some(T)
 
@@ -134,7 +134,7 @@ def Person.changeAddress(self: mut Person, address: String) -> () =
 
 def let_examples() -> () =
 
-    let v: Vec3[f32] = Vec3(x=1, y=2, z=3)
+    let v: Vec3[f32] = Vec3(x = 1, y = 2, z = 3)
     # identical to
     # let v: Vec3 of f32 = Vec3(x=1, y=2, z=3)
 
@@ -145,7 +145,7 @@ def let_examples() -> () =
         y * 2
     let i = g(2)
     let i = 3
-    
+
     let t: (i32, String) = (1, "one")
     let (number, word) = t
     let l: Vec[i32] = [1, 2, 3, 4, 5]
@@ -153,15 +153,14 @@ def let_examples() -> () =
     let total = 0
     l.each(fn(x) =>
         total = total + x)
-    let doubled = l.filter(fn(x) => x != 5).map(fn(x) => 2*x)
+    let doubled = l.filter(fn(x) => x != 5).map(fn(x) => 2 * x)
     # TODO: let l: Vec[i32] = [2*i for i in range(0, 9) if i != 5]
-    
-    let p = Person(name="joe", address="Main str 1", age=42)
+
+    let p = Person(name = "joe", address = "Main str 1", age = 42)
     let p2: Person = {
-        name="joe",
-        address="Main str 1",
-        age=42,
+        name = "joe",
+        address = "Main str 1",
+        age = 42,
     }
     p.mut.changeAddress("High road 2")
     let one = Vec3[f32].filled(1)
-

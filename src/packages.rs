@@ -1,4 +1,4 @@
-//! Finds the packages that a program is made of. Each is a directory with an `end.toml`:
+//! Finds the packages that a program is made of. Each is a directory with an `dacapo.toml`:
 //!
 //! ```toml
 //! name = "report"
@@ -10,7 +10,7 @@
 //! ```
 //!
 //! A version means "at least this one, and compatible". Of all versions that are asked for, the highest is used, and
-//! never a newer one. So the result only depends on the files, and there is nothing to search for. `end.lock` has the
+//! never a newer one. So the result only depends on the files, and there is nothing to search for. `dacapo.lock` has the
 //! commits, so that a tag that was moved is noticed.
 
 use crate::diagnostics::Span;
@@ -26,8 +26,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use toml_edit::{Document, DocumentMut, InlineTable, Item, Value};
 
-pub const MANIFEST: &str = "end.toml";
-const LOCK: &str = "end.lock";
+pub const MANIFEST: &str = "dacapo.toml";
+const LOCK: &str = "dacapo.lock";
 
 /// What a module can import, besides those of its own package.
 #[derive(Debug, Default)]
@@ -38,7 +38,7 @@ pub struct Imports {
     pub dependencies: BTreeMap<String, String>,
 }
 
-/// Something is wrong, maybe at some place in an `end.toml`.
+/// Something is wrong, maybe at some place in an `dacapo.toml`.
 #[derive(Debug)]
 pub struct Problem {
     pub message: String,
@@ -254,7 +254,7 @@ struct Locked {
     commit: String,
 }
 
-/// What `end.toml` and those in folders ask for: repositories and versions.
+/// What `dacapo.toml` and those in folders ask for: repositories and versions.
 type Asked = BTreeSet<(String, Version)>;
 
 #[derive(Debug, Default, PartialEq)]

@@ -18,7 +18,7 @@ def Matrix[M, N].transposed(self: Matrix[M, N]) -> Matrix[N, M] for M: size, N: 
 
 # How large it is comes from where it is used
 def identity() -> Matrix[N, N] for N: size = Matrix.build(fn(i, j) => if i == j: 1.0
-else: 0.0)
+    else: 0.0)
 
 def main() -> () =
     let a = Matrix(rows = [[1, 2, 3], [4, 5, 6]])

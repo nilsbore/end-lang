@@ -1,0 +1,406 @@
+//! `dacapo format`: gives every program the same layout. Where lines end is up to whoever writes them. Indentation, spaces
+//! and empty lines are not.
+//!
+//! This only looks at tokens. The result has to have the same ones, with the same comments, so it means the same.
+
+use crate::diagnostics::{Diagnostic, Spanned};
+use crate::lexer::{lex, Token};
+use crate::parser;
+
+const STEP: usize = 4;
+
+/// A line with code or a comment.
+struct Line {
+    /// How many spaces it has now.
+    indent: usize,
+    /// Empty lines before it.
+    is_apart: bool,
+    /// The tokens, as indices.
+    tokens: std::ops::Range<usize>,
+    comment: Option<String>,
+    /// Where the comment is now.
+    column: usize,
+}
+
+/// What the indentation of a line depends on.
+enum Around {
+    /// An indented block, with this indentation.
+    Block(usize),
+    /// Between brackets, which were opened in a line with this indentation.
+    Brackets(usize),
+}
+
+fn is_layout(token: &Token) -> bool {
+    matches!(token, Token::Newline | Token::Indent | Token::Dedent | Token::Eof)
+}
+
+/// The program in its final layout, or its syntax errors.
+pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
+    parser::parse_program(source)?;
+    let tokens = lex(source)?;
+    let result = Formatter { chars: source.chars().collect(), tokens }.run();
+    let is_same = |other: &[Spanned<Token>]| {
+        let plain = |tokens: &[Spanned<Token>]| tokens.iter().map(|(token, _)| token.clone()).collect::<Vec<_>>();
+        lex(source).map_or(false, |tokens| plain(&tokens) == plain(other))
+    };
+    match lex(&result) {
+        Ok(other) if is_same(&other) && comments(source, &lex(source)?) == comments(&result, &other) => Ok(result),
+        _ => Err(vec![Diagnostic::new("the formatter would change what this means, which is a bug in it. Nothing was changed", 0..0)]),
+    }
+}
+
+/// Without the spaces at their ends.
+fn comments(source: &str, tokens: &[Spanned<Token>]) -> Vec<String> {
+    let chars = source.chars().collect();
+    let formatter = Formatter { chars, tokens: tokens.to_vec() };
+    formatter.lines().into_iter().filter_map(|line| line.comment).collect()
+}
+
+struct Formatter {
+    chars: Vec<char>,
+    tokens: Vec<Spanned<Token>>,
+}
+
+impl Formatter {
+    fn lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        let mut next = 0;
+        let mut start = 0;
+        let mut is_apart = false;
+        for text in self.chars.split(|c| *c == '\n') {
+            let end = start + text.len();
+            let first = next;
+            // Those that only say something about layout are at the start of the next one.
+            let mut code_end = start;
+            while next < self.tokens.len() {
+                let (token, span) = &self.tokens[next];
+                if span.start >= end && !(is_layout(token) && span.start == end && end == self.chars.len()) {
+                    break;
+                }
+                if !is_layout(token) {
+                    code_end = span.end;
+                }
+                next += 1;
+            }
+            let comment = self.chars[code_end..end].iter().position(|c| *c == '#').map(|at| code_end + at);
+            if code_end == start && comment.is_none() {
+                is_apart = true;
+            } else {
+                lines.push(Line {
+                    indent: text.iter().take_while(|c| **c == ' ').count(),
+                    is_apart: std::mem::take(&mut is_apart),
+                    tokens: first..next,
+                    comment: comment.map(|at| self.chars[at..end].iter().collect::<String>().trim_end().to_string()),
+                    column: comment.unwrap_or(0) - if comment.is_some() { start } else { 0 },
+                });
+            }
+            // Nothing is lost if an empty line had something about layout.
+            if code_end == start && comment.is_none() {
+                next = first;
+            }
+            start = end + 1;
+        }
+        lines
+    }
+
+    fn run(&self) -> String {
+        let lines = self.lines();
+        // The start of each new line, its code, and if it only has a comment.
+        let mut code: Vec<(usize, String)> = Vec::new();
+        let mut around = vec![Around::Block(0)];
+        // The old and the new indentation of the blocks around, for comments.
+        let mut levels: Vec<(usize, usize)> = vec![(0, 0)];
+        // Of the line that a statement starts in, and of the current one.
+        let (mut first, mut current) = (0, 0);
+        // Everything about layout between the lines belongs to the next one with code.
+        let mut seen = 0;
+        let mut waiting: Vec<usize> = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            let real: Vec<usize> = line.tokens.clone().filter(|at| !is_layout(&self.tokens[*at].0)).collect();
+            let Some(&start) = real.first() else {
+                waiting.push(index);
+                code.push((0, String::new()));
+                continue;
+            };
+            let before = levels.clone();
+            let mut is_new = index == 0 || code.iter().all(|(_, text)| text.is_empty());
+            for at in seen..start {
+                self.layout(at, &mut around, first, current);
+                is_new = true;
+            }
+            let token = &self.tokens[start].0;
+            let is_closing = matches!(token, Token::RParen | Token::RBracket | Token::RBrace);
+            let indent = match around.last().expect("the program is around everything") {
+                Around::Block(indent) if is_new => *indent,
+                Around::Block(_) => first + STEP,
+                Around::Brackets(outside) if is_closing => *outside,
+                Around::Brackets(outside) => outside + STEP,
+            };
+            if is_new && matches!(around.last(), Some(Around::Block(_))) {
+                first = indent;
+            }
+            current = indent;
+            levels.retain(|(old, new)| *old < line.indent && *new < indent);
+            levels.push((line.indent, indent));
+            // A comment belongs to the code before or after it, which its old indentation says.
+            for comment in waiting.drain(..) {
+                let old = lines[comment].indent;
+                let known = before.iter().copied().chain([(line.indent, indent)]).filter(|(level, _)| *level <= old);
+                let inside = if is_closing { indent + STEP } else { indent };
+                code[comment].0 = match around.last() {
+                    Some(Around::Block(_)) => known.max().map_or(indent, |(_, new)| new),
+                    _ => inside,
+                };
+            }
+
+            let mut text = String::new();
+            for (position, at) in real.iter().enumerate() {
+                if position > 0 {
+                    // A block in brackets can end in the middle of a line.
+                    for layout in real[position - 1] + 1..*at {
+                        self.layout(layout, &mut around, first, current);
+                    }
+                    if self.has_space(real[position - 1], *at) {
+                        text.push(' ');
+                    }
+                }
+                let (token, span) = &self.tokens[*at];
+                text.extend(&self.chars[span.clone()]);
+                match token {
+                    Token::LParen | Token::LBracket | Token::LBrace => around.push(Around::Brackets(current)),
+                    Token::RParen | Token::RBracket | Token::RBrace => drop(around.pop()),
+                    _ => {}
+                }
+            }
+            seen = real[real.len() - 1] + 1;
+            code.push((indent, text));
+        }
+        // After all code.
+        for comment in waiting {
+            let known = levels.iter().filter(|(level, _)| *level <= lines[comment].indent);
+            code[comment].0 = known.max_by_key(|(level, _)| *level).map_or(0, |(_, new)| *new);
+        }
+        self.print(&lines, &code)
+    }
+
+    /// Follow the start or end of a block.
+    fn layout(&self, at: usize, around: &mut Vec<Around>, first: usize, current: usize) {
+        match self.tokens[at].0 {
+            Token::Indent => around.push(match around.last() {
+                Some(Around::Brackets(_)) => Around::Block(current + STEP),
+                _ => Around::Block(first + STEP),
+            }),
+            Token::Dedent => drop(around.pop()),
+            _ => {}
+        }
+    }
+
+    fn print(&self, lines: &[Line], code: &[(usize, String)]) -> String {
+        let mut result = String::new();
+        let width = |index: usize| code[index].0 + code[index].1.chars().count();
+        let has_both = |index: usize| lines[index].comment.is_some() && !code[index].1.is_empty();
+        let mut column = 0;
+        for (index, line) in lines.iter().enumerate() {
+            if line.is_apart && index > 0 {
+                result.push('\n');
+            }
+            let (indent, text) = &code[index];
+            result.extend(std::iter::repeat(' ').take(*indent));
+            result += text;
+            if let Some(comment) = &line.comment {
+                if has_both(index) {
+                    // Comments below each other stay like that.
+                    let is_same = |other: usize| has_both(other) && lines[other].column == line.column;
+                    if index == 0 || line.is_apart || !is_same(index - 1) {
+                        let rest = (index + 1..lines.len()).take_while(|other| is_same(*other) && !lines[*other].is_apart);
+                        column = rest.map(width).fold(width(index), usize::max) + 2;
+                    }
+                    result.extend(std::iter::repeat(' ').take(column - width(index)));
+                }
+                result += comment;
+            }
+            result.push('\n');
+        }
+        result
+    }
+
+    /// Whether a token is a value or name, also `mut` in `x.mut`.
+    fn is_value(&self, at: usize) -> bool {
+        let is_member = at > 0 && self.tokens[at - 1].0 == Token::Dot;
+        is_member
+            || matches!(
+                self.tokens[at].0,
+                Token::Ident(_)
+                    | Token::Wildcard
+                    | Token::Int(_)
+                    | Token::Float(_)
+                    | Token::Str(_)
+                    | Token::Char(_)
+                    | Token::Bool(_)
+                    | Token::RParen
+                    | Token::RBracket
+                    | Token::RBrace
+                    | Token::Question
+                    | Token::BoolType
+                    | Token::IntType
+                    | Token::NatType
+                    | Token::RealType
+                    | Token::CharType
+                    | Token::StrType
+            )
+    }
+
+    /// Whether there is a space between two tokens in the same line.
+    fn has_space(&self, left: usize, right: usize) -> bool {
+        let is_unary = |at: usize| match self.tokens[at].0 {
+            Token::Not => true,
+            // At the start of a statement as well.
+            Token::Minus => at == 0 || !self.is_value(at - 1),
+            _ => false,
+        };
+        match (&self.tokens[left].0, &self.tokens[right].0) {
+            (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
+            (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
+            (Token::Dot | Token::Hat | Token::DoubleColon, _) | (_, Token::Dot | Token::Hat | Token::DoubleColon) => false,
+            (Token::Minus | Token::Not, _) if is_unary(left) => false,
+            (Token::Fn, Token::LParen) => false,
+            // `ref[a] T`
+            (Token::Ref | Token::Mut | Token::Shared | Token::Given, Token::LBracket) => false,
+            (_, Token::LParen | Token::LBracket) => !self.is_value(left),
+            _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format;
+
+    #[track_caller]
+    fn becomes(source: &str, expected: &str) {
+        assert_eq!(format(source).unwrap(), expected);
+        assert_eq!(format(expected).unwrap(), expected);
+    }
+
+    #[test]
+    fn spaces_are_where_they_should_be() {
+        becomes(
+            "def f( a:i32 ,b : Vec[ i32 ] )->i32=- a+b [0]*( -1 )- -a\n",
+            "def f(a: i32, b: Vec[i32]) -> i32 = -a + b[0] * (-1) - -a\n",
+        );
+        becomes(
+            "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",
+            "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
+        );
+        becomes(
+            "def Show ^ P . show(self:ref P)->ref [self] String=if !self.a&&x<-1:f (x) . y?else:( a, )",
+            "def Show^P.show(self: ref P) -> ref[self] String = if !self.a && x < -1: f(x).y? else: (a,)\n",
+        );
+        becomes(
+            "def f(g:mut (i32)->(),h:(mut T)->())->() for T:type=h (x . mut )",
+            "def f(g: mut (i32) -> (), h: (mut T) -> ()) -> () for T: type = h(x.mut)\n",
+        );
+        becomes("def a: i32 = f(fn ( x )=>x , fn y=>y , [ [1],[] ])", "def a: i32 = f(fn(x) => x, fn y => y, [[1], []])\n");
+        becomes("def f() -> i32 =\n    a()\n    -1\n", "def f() -> i32 =\n    a()\n    -1\n");
+        becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");
+        // How a number or text is written stays the same.
+        becomes("def a: (f64, String) = (1_000.50,\"a  b\\u{e9}\")", "def a: (f64, String) = (1_000.50, \"a  b\\u{e9}\")\n");
+        becomes("export  from  a . b   import C ,d", "export from a.b import C, d\n");
+    }
+
+    #[test]
+    fn blocks_and_brackets_are_indented_by_four() {
+        becomes(
+            "def f(x: i32) -> i32 =\n  let y = [\n        1,\n   2\n     ]\n  match x:\n  | 1 =>\n     let z = 2\n     z\n  | _ =>\n       if x > 2:\n         3\n       else: 4\n",
+            "def f(x: i32) -> i32 =\n    let y = [\n        1,\n        2\n    ]\n    match x:\n    | 1 =>\n        let z = 2\n        z\n    | _ =>\n        if x > 2:\n            3\n        else: 4\n",
+        );
+        // Functions without a name have blocks between brackets.
+        becomes(
+            "def f() -> () =\n  a(1, b([c, fn(x) =>\n     let y = x\n     y, match x:\n       | 1 =>\n         2\n       | _ => 3,\n     d\n   ]))\n  e()\n",
+            "def f() -> () =\n    a(1, b([c, fn(x) =>\n        let y = x\n        y, match x:\n        | 1 =>\n            2\n        | _ => 3,\n        d\n    ]))\n    e()\n",
+        );
+        // Lines that go on
+        becomes(
+            "def f(a: i32,\n      b: i32)\n   -> i32 = a\n  + b\n            .c()\n",
+            "def f(a: i32,\n    b: i32)\n    -> i32 = a\n    + b\n    .c()\n",
+        );
+    }
+
+    #[test]
+    fn comments_stay_where_they_belong() {
+        becomes(
+            "\n\n#  one  \n\n\n\ndef f() -> () =\n  # in it\n  a()   # x\n  bcd() # y\n  e() # z\n  # at the end of f\n# about g\ndef g() -> () =\n   if a:\n      b\n      # in the if\n   # in g\n   c\n     # last\n\n\n",
+            "#  one\n\ndef f() -> () =\n    # in it\n    a()    # x\n    bcd()  # y\n    e()  # z\n    # at the end of f\n# about g\ndef g() -> () =\n    if a:\n        b\n        # in the if\n    # in g\n    c\n    # last\n",
+        );
+        becomes("def a: Vec[i32] = [\n  # first\n  1, # one\n  # last\n]", "def a: Vec[i32] = [\n    # first\n    1,  # one\n    # last\n]\n");
+        becomes("# only this", "# only this\n");
+    }
+
+    fn programs(directory: &std::path::Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                programs(&path, found);
+            } else if path.extension().map_or(false, |extension| extension == "end") {
+                found.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+
+    /// Whatever the layout of a program was, the result is the same, and `format` checks that it means the same.
+    #[test]
+    fn every_program_has_one_layout() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut all = Vec::new();
+        ["src", "examples", "tests"].iter().for_each(|directory| programs(&root.join(directory), &mut all));
+        let mut seed = 1u64;
+        let mut random = |limit: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % limit
+        };
+        // Where comments are aligned depends on where they were.
+        let plain = |text: &str| {
+            let lines = text.lines().map(|line| match line.split_once(" # ") {
+                Some((code, comment)) if !code.trim().is_empty() => format!("{}  # {}", code.trim_end(), comment),
+                _ => line.to_string(),
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let mut count = 0;
+        for (name, text) in &all {
+            if crate::parser::parse_program(text).is_err() {
+                continue;
+            }
+            count += 1;
+            let expected = format(text).unwrap_or_else(|errors| panic!("{}: {:?}", name, errors));
+            assert_eq!(format(&expected).unwrap(), expected, "{}", name);
+            for step in [1, 2, 3, 7] {
+                let mut other = String::new();
+                for line in expected.lines() {
+                    let code = line.trim_start();
+                    other.extend(std::iter::repeat(' ').take((line.len() - code.len()) / 4 * step));
+                    if code.contains(['"', '#', '\'']) {
+                        other += code;
+                    } else {
+                        code.chars().for_each(|c| {
+                            other.push(c);
+                            other.extend((c == ' ').then_some(" ".repeat(random(3) as usize)));
+                        });
+                    }
+                    other += &" ".repeat(random(3) as usize);
+                    other += if line.is_empty() && random(2) == 0 { "\n  \n\n" } else { "\n" };
+                }
+                let found = format(&other).unwrap_or_else(|errors| panic!("{} with {}: {:?}\n{}", name, step, errors, other));
+                assert_eq!(plain(&found), plain(&expected), "{} with {}", name, step);
+            }
+        }
+        assert!(count > 100, "{}", count);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        assert!(format("def f( = 1").is_err());
+        assert!(format("def a: i32 = (").is_err());
+        assert_eq!(format("").unwrap(), "");
+    }
+}

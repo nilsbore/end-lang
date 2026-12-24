@@ -563,7 +563,7 @@ mistakes, and all names in it still mean the same.
 
 - [ ] Everything is checked again after each change. That takes about 20 ms for a program of 1000 lines, most of it for the library
 - [ ] No suggestions for the fields in `{...}` and `T(...)`, and none for variants in patterns
-- [ ] No formatter
+- [x] No formatter. It works like `gofmt`: no options, and long lines stay long
 
 #### Tests
 
@@ -588,7 +588,7 @@ How they work is in `CLAUDE.md`. What was decided, all open to change:
 Not there yet:
 
 - [ ] A package has to be at the top of its repository
-- [ ] No way to replace a dependency by a folder while working on both, other than changing `end.toml` in all that use it
+- [ ] No way to replace a dependency by a folder while working on both, other than changing `dacapo.toml` in all that use it
 - [ ] Modules of a dependency are checked and compiled also if nothing uses them
 
 #### Interfaces: `examples/gui` and `examples/todo`

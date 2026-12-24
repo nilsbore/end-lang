@@ -12,7 +12,7 @@ async function start() {
     client = new LanguageClient("end", "End", server, {
         documentSelector: [{ scheme: "file", language: "end" }],
         // Files that are changed by something else, such as `git`.
-        synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.end,end.toml}") },
+        synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.end,dacapo.toml}") },
     });
     try {
         await client.start();
@@ -26,7 +26,7 @@ function test() {
     if (!file) return;
     const terminal = vscode.window.createTerminal({ name: "End tests", cwd: path.dirname(file) });
     terminal.show();
-    // In a package, this finds the `end.toml` around it.
+    // In a package, this finds the `dacapo.toml` around it.
     terminal.sendText(`"${dacapo()}" test`);
 }
 

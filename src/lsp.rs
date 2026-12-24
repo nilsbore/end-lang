@@ -8,7 +8,7 @@ use crate::checker::index::{Analysis, Definition, Kind, Suggestion, Target, Use,
 use crate::checker::{self, Source};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::module_system::SourceFile;
-use crate::{ast, lexer, link, packages, parallel, parser};
+use crate::{ast, format, lexer, link, packages, parallel, parser};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -77,7 +77,7 @@ struct Project {
     paths: Vec<PathBuf>,
     texts: Vec<Text>,
     analysis: Analysis,
-    /// Mistakes for each file, also in an `end.toml`.
+    /// Mistakes for each file, also in an `dacapo.toml`.
     problems: Vec<(PathBuf, Vec<Value>)>,
     is_stale: bool,
 }
@@ -388,6 +388,7 @@ impl Server {
                 self.place(params).map(|(project, file, _)| project.outline(file)).unwrap_or_default()
             }
             "textDocument/inlayHint" => self.place(params).map(|(project, file, _)| project.hints(file, &params["range"])).unwrap_or_default(),
+            "textDocument/formatting" => self.place(params).map(|(project, file, _)| project.formatted(file)).unwrap_or_default(),
             "textDocument/prepareRename" => match self.place(params) {
                 Some((project, file, at)) => project.can_rename(file, at)?,
                 None => Value::Null,
@@ -427,6 +428,7 @@ fn capabilities() -> Value {
             "documentHighlightProvider": true,
             "documentSymbolProvider": true,
             "inlayHintProvider": true,
+            "documentFormattingProvider": true,
             "renameProvider": {"prepareProvider": true},
             "completionProvider": {"triggerCharacters": ["."]},
         },
@@ -455,7 +457,7 @@ fn shown(error: &Diagnostic, text: &Text, path: &Path) -> Value {
     })
 }
 
-/// Directories with an `end.toml`.
+/// Directories with an `dacapo.toml`.
 fn find_packages(directory: &Path, found: &mut BTreeSet<PathBuf>) {
     if directory.join(packages::MANIFEST).is_file() {
         found.insert(directory.to_path_buf());
@@ -609,6 +611,20 @@ impl Project {
             Some(json!({"position": text.position(used.span.end), "label": format!(": {}", used.shown), "kind": 1}))
         };
         Value::Array(self.analysis.uses[file + 1].iter().filter_map(hint).collect())
+    }
+
+    /// Only the part that changes, so that the cursor stays where it is. Nothing with syntax errors.
+    fn formatted(&self, file: usize) -> Value {
+        let Ok(new) = format::format(&self.files[file].text) else { return Value::Null };
+        let (old, new): (Vec<char>, Vec<char>) = (self.files[file].text.chars().collect(), new.chars().collect());
+        if old == new {
+            return json!([]);
+        }
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let rest = old.len().min(new.len()) - start;
+        let same = old.iter().rev().zip(new.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
+        let text: String = new[start..new.len() - same].iter().collect();
+        json!([{"range": self.texts[file].range(&(start..old.len() - same)), "newText": text}])
     }
 
     fn can_rename(&self, file: usize, at: usize) -> Answer {

@@ -7,6 +7,7 @@ mod ast;
 mod checker;
 mod codegen;
 mod diagnostics;
+mod format;
 mod graph;
 mod ir;
 mod lexer;
@@ -30,7 +31,7 @@ use crate::testing::Test;
 const COMPILER_USAGE: &str = "\
 usage: endc [options] <file.end | directory>
 
-Compiles a program to an executable. `dacapo` does that for packages, which have an end.toml.
+Compiles a program to an executable. `dacapo` does that for packages, which have a dacapo.toml.
 
 options:
   -o FILE                 where to put the executable. Otherwise, it is here and has the name of the file or directory
@@ -47,16 +48,17 @@ options:
 const USAGE: &str = "\
 usage: dacapo <command> [options] [file.end | directory] [-- arguments]
 
-Without a file or directory, it is the package around the current one, which has an end.toml.
+Without a file or directory, it is the package around the current one, which has a dacapo.toml.
 
 commands:
   new DIRECTORY [--lib]   make a package, for a program or a library
-  add FROM [NAME]         add a dependency to end.toml: the address of a git repository, or a directory.
+  add FROM [NAME]         add a dependency to dacapo.toml: the address of a git repository, or a directory.
                           If it is there already, use the newest version
   check                   report errors in the program
   build                   compile it to an executable. That of a package goes to target/debug or target/release
   run                     compile it and run it, with the arguments after `--`
   test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
+  format [--check]        give all files the same layout, or only list those that do not have it
   lsp                     tell an editor about mistakes, types and definitions, with the language server protocol
 
 options:
@@ -159,7 +161,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         }
         Some(path) => path,
         None if is_compiler => return Err("expected a file or a directory".to_string()),
-        None => package_here().ok_or("expected a file or a directory, or an end.toml here")?,
+        None => package_here().ok_or("expected a file or a directory, or a dacapo.toml here")?,
     };
     Ok(options)
 }
@@ -351,6 +353,43 @@ fn new(arguments: &[String]) -> ExitCode {
     }
 }
 
+/// `dacapo format [--check] [PATH]`
+fn format(arguments: &[String]) -> ExitCode {
+    let is_check = arguments.iter().any(|argument| argument == "--check");
+    let paths: Vec<_> = arguments.iter().filter(|argument| *argument != "--check").collect();
+    let path = match paths[..] {
+        [] => package_here(),
+        [path] if !path.starts_with('-') => Some(PathBuf::from(path)),
+        _ => return wrong("expected `format`, `format PATH` or `format --check`", USAGE),
+    };
+    let Some(path) = path else {
+        return wrong("expected a file or a directory, or a dacapo.toml here", USAGE);
+    };
+    let files = match module_system::load(&path) {
+        Ok(files) => files,
+        Err(message) => return failed(&message.into(), ErrorFormat::Pretty),
+    };
+    let mut is_fine = true;
+    for file in &files {
+        let new = match format::format(&file.text) {
+            Ok(new) if new == file.text => continue,
+            Ok(new) => new,
+            Err(errors) => {
+                errors.iter().for_each(|error| report(error, &file.shown, &file.text, ErrorFormat::Pretty));
+                is_fine = false;
+                continue;
+            }
+        };
+        println!("{}", file.shown);
+        if is_check {
+            is_fine = false;
+        } else if let Err(error) = std::fs::write(&file.path, new) {
+            return failed(&format!("cannot write {}: {}", file.shown, error).into(), ErrorFormat::Pretty);
+        }
+    }
+    if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 /// `dacapo add FROM [NAME]`
 fn add(arguments: &[String]) -> ExitCode {
     let (from, name) = match arguments {
@@ -438,6 +477,7 @@ pub fn dacapo(arguments: Vec<String>) -> ExitCode {
     let action = match command.as_str() {
         "new" => return new(rest),
         "add" => return add(rest),
+        "format" => return format(rest),
         "lsp" => {
             let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
             return with_large_stack(move || match lsp::run(threads) {

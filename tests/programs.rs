@@ -598,7 +598,7 @@ fn examples() {
         if name == OLD_SYNTAX {
             continue;
         }
-        if !path.join("end.toml").is_file() {
+        if !path.join("dacapo.toml").is_file() {
             let parsed = endc().arg("--parse-only").arg(&path).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
             assert!(parsed.status.success(), "{}: {:?}", path.display(), parsed);
         }
@@ -863,7 +863,7 @@ fn the_compiler_works_alone() {
     assert!(code == 1 && printed.starts_with("hello.end:2:16: error: "), "{}", printed);
     // Packages are for the other one.
     fs::create_dir(directory.path().join("package")).unwrap();
-    fs::write(directory.path().join("package/end.toml"), "name = \"package\"").unwrap();
+    fs::write(directory.path().join("package/dacapo.toml"), "name = \"package\"").unwrap();
     let (code, printed) = run(&["package"]);
     assert!(code == 2 && printed.contains("use `dacapo build package`"), "{}", printed);
     for wrong in [&["--check"][..], &["fine.end", "other.end"], &["--nonsense", "fine.end"]] {

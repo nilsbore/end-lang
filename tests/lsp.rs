@@ -150,9 +150,9 @@ const MAIN: &str = "from shapes import area, Box\n\
 
 fn app() -> TempDir {
     world(&[
-        ("shapes/end.toml", "name = \"shapes\""),
+        ("shapes/dacapo.toml", "name = \"shapes\""),
         ("shapes/mod.end", SHAPES),
-        ("app/end.toml", "name = \"app\"\n[dependencies]\nshapes = { path = \"../shapes\" }"),
+        ("app/dacapo.toml", "name = \"app\"\n[dependencies]\nshapes = { path = \"../shapes\" }"),
         ("app/draw.end", DRAW),
         ("app/main.end", MAIN),
     ])
@@ -233,17 +233,17 @@ fn problems_are_reported_while_typing() {
     editor.change("shapes/mod.end", SHAPES);
     assert!(editor.problems("app/main.end").is_empty());
     // In the list of packages.
-    let manifest = directory.path().join("app/end.toml");
+    let manifest = directory.path().join("app/dacapo.toml");
     let before = fs::read_to_string(&manifest).unwrap();
     fs::write(&manifest, before.replace("../shapes", "../nowhere")).unwrap();
-    let saved = json!({"textDocument": {"uri": editor.uri("app/end.toml")}});
+    let saved = json!({"textDocument": {"uri": editor.uri("app/dacapo.toml")}});
     editor.send(json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params": saved}));
     editor.problems("app/main.end");
-    assert!(editor.problems["app/end.toml"][0]["message"].as_str().unwrap().starts_with("there is no end.toml in"));
+    assert!(editor.problems["app/dacapo.toml"][0]["message"].as_str().unwrap().starts_with("there is no dacapo.toml in"));
     fs::write(&manifest, before).unwrap();
     editor.send(json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params": saved}));
     editor.problems("app/main.end");
-    assert!(editor.problems["app/end.toml"].is_empty());
+    assert!(editor.problems["app/dacapo.toml"].is_empty());
     let answer = editor.request("shutdown", json!(null));
     assert!(answer.get("result").is_some());
     editor.send(json!({"jsonrpc": "2.0", "method": "exit"}));
@@ -373,4 +373,45 @@ fn everything_in_the_examples_can_be_renamed() {
             });
         }
     });
+}
+
+#[test]
+fn only_what_changes_is_formatted() {
+    let directory = world(&[("single.end", "")]);
+    let mut editor = Editor::new(directory.path());
+    let cases = [
+        ("def a: i32 = 1\ndef f( ) -> i32 =\n  a\n\ndef b: i32 = 2\n", "def a: i32 = 1\ndef f() -> i32 =\n    a\n\ndef b: i32 = 2\n", 1),
+        ("def a: i32 = 1", "def a: i32 = 1\n", 0),
+        ("def a: i32 = 1\n\n\n\n", "def a: i32 = 1\n", 1),
+        ("\n\ndef  𝒳: i32 =  1\n", "def 𝒳: i32 = 1\n", 0),
+        ("def a: i32 = 1\n\n\n\ndef b: i32 = 1\n", "def a: i32 = 1\n\ndef b: i32 = 1\n", 1),
+        ("def a: i32 =  1", "def a: i32 = 1\n", 0),
+    ];
+    for (index, (text, expected, first)) in cases.into_iter().enumerate() {
+        match index {
+            0 => editor.open("single.end", text),
+            _ => editor.change("single.end", text),
+        }
+        let answer = editor.at("formatting", "single.end", "|", json!({"options": {}}))["result"].clone();
+        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let edits = answer.as_array().unwrap();
+        assert_eq!(edits.len(), 1, "{}", text);
+        // As an editor does it.
+        let place = |key: &str| {
+            let place = &edits[0]["range"][key];
+            (place["line"].as_u64().unwrap() as usize, place["character"].as_u64().unwrap() as usize)
+        };
+        let ((start, from), (end, to)) = (place("start"), place("end"));
+        assert!(start >= first, "{}: {}", text, answer);
+        let units = |line: &str| line.encode_utf16().collect::<Vec<u16>>();
+        let before = String::from_utf16(&units(&lines[start])[..from]).unwrap();
+        let after = String::from_utf16(&units(&lines[end])[to..]).unwrap();
+        let changed = format!("{}{}{}", before, edits[0]["newText"].as_str().unwrap(), after);
+        lines.splice(start..=end, [changed]);
+        assert_eq!(lines.join("\n"), expected, "{}", answer);
+    }
+    editor.change("single.end", "def a: i32 = 1\n");
+    assert_eq!(editor.at("formatting", "single.end", "|", json!({}))["result"], json!([]));
+    editor.change("single.end", "def a( = 1");
+    assert!(editor.at("formatting", "single.end", "|", json!({}))["result"].is_null());
 }

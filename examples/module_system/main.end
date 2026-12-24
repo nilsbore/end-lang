@@ -99,4 +99,3 @@ def process_drawable_style(drawable: Drawable) -> Color =
         | Gradient(start_color, end_color) => blend_colors(start_color, end_color)
         | Dashed(dash_color, spacing) => dash_color
     processed_color
-

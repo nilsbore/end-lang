@@ -81,7 +81,7 @@ impl World {
 /// A library that says which version it is.
 fn says(name: &str, version: &str, dependencies: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("end.toml", format!("name = \"{}\"\nversion = \"{}\"\n[dependencies]\n{}", name, version, dependencies)),
+        ("dacapo.toml", format!("name = \"{}\"\nversion = \"{}\"\n[dependencies]\n{}", name, version, dependencies)),
         ("mod.end", format!("export def {}() -> String = \"{} {}\"\n", name, name, version)),
     ]
 }
@@ -98,7 +98,7 @@ fn app(dependencies: &str) -> String {
 fn folders_are_dependencies() {
     let world = World::new();
     world.write("shapes", &[
-        ("end.toml", "name = \"shapes\"\nversion = \"0.1.0\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
+        ("dacapo.toml", "name = \"shapes\"\nversion = \"0.1.0\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
         ("mod.end", "export from circle import Circle, area\nexport from numbers import double\n\
                      from circle import helper\nexport def kind() -> String = helper()"),
         // `value` is also a module of the program, and `helper` a function of it.
@@ -112,18 +112,18 @@ fn folders_are_dependencies() {
         // Only for running it alone, so this mistake does not matter to others.
         ("main.end", "def main() -> () = nonsense"),
         // Not a part of the package
-        ("other/end.toml", "name = \"other\""),
+        ("other/dacapo.toml", "name = \"other\""),
         ("other/mod.end", "nonsense"),
     ]);
     world.write("numbers", &[
-        ("end.toml", "name = \"numbers\""),
+        ("dacapo.toml", "name = \"numbers\""),
         ("mod.end", "export from value import double\nexport def crash(v: Vec[i32]) -> i32 = v[9]"),
         ("value.end", "export def double(n: i32) -> i32 = n * 2"),
     ]);
     let program = "from circles import Circle, area, double, kind\nfrom value import helper\n\
                    def main() -> () = print((Circle.new(2), area(Circle.new(double(1))), kind() + helper()))";
     world.write("app", &[
-        ("end.toml", "name = \"app\"\n\n[dependencies]\ncircles = { path = \"../shapes\" } # another name"),
+        ("dacapo.toml", "name = \"app\"\n\n[dependencies]\ncircles = { path = \"../shapes\" } # another name"),
         ("main.end", program),
         ("value.end", "export def helper() -> String = \"!\""),
     ]);
@@ -133,7 +133,7 @@ fn folders_are_dependencies() {
     world.prints("app/some/where", "(O, 12, round!)\n");
     assert_eq!(world.compiler("numbers", &["run", "../app"]).1, "(O, 12, round!)\n");
     // Without anything from git, there is nothing to lock.
-    assert!(!world.path("app/end.lock").exists() && !world.path("cache/packages").exists());
+    assert!(!world.path("app/dacapo.lock").exists() && !world.path("cache/packages").exists());
     assert!(world.compiler("app", &["build"]).0 == 0 && world.path("app/target/debug/app").is_file());
     assert!(world.compiler("numbers", &["run"]).1.contains("`numbers` has no main.end"));
 
@@ -150,7 +150,7 @@ fn folders_are_dependencies() {
     fails("from circles import Circle\ndef ToString^Circle.toString(self: Circle) -> String = \"\"", "must be defined in this module");
     // Where something went wrong does not depend on where the package is.
     world.write("app", &[
-        ("end.toml", "name = \"app\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
+        ("dacapo.toml", "name = \"app\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
         ("main.end", "from numbers import crash\ndef main() -> () = print(crash([1]))"),
     ]);
     let (code, printed) = world.compiler("app", &["run"]);
@@ -164,12 +164,12 @@ fn folders_are_dependencies() {
 fn packages_can_need_each_other() {
     let world = World::new();
     world.write("a", &[
-        ("end.toml", "name = \"a\"\n[dependencies]\nb = { path = \"../b\" }"),
+        ("dacapo.toml", "name = \"a\"\n[dependencies]\nb = { path = \"../b\" }"),
         ("mod.end", "from b import odd\nexport def even(n: i32) -> bool = if n == 0: true else: odd(n - 1)"),
         ("main.end", "from mod import even\nfrom b import odd\ndef main() -> () = print((even(10), odd(10)))"),
     ]);
     world.write("b", &[
-        ("end.toml", "name = \"b\"\n[dependencies]\na = { path = \"../a\" }"),
+        ("dacapo.toml", "name = \"b\"\n[dependencies]\na = { path = \"../a\" }"),
         ("mod.end", "from a import even\nexport def odd(n: i32) -> bool = if n == 0: false else: even(n - 1)"),
     ]);
     world.prints("a", "(true, false)\n");
@@ -186,26 +186,26 @@ fn the_highest_version_that_is_asked_for_is_used() {
         world.release("low", version, &parts(&says("low", version.trim_start_matches('v'), "")));
     }
     world.release("mid", "v0.1.0", &[
-        ("end.toml", "name = \"mid\"\nversion = \"0.1.0\"\n[dependencies]\nlow = { git = \"REPOS/low\", version = \"1.3.0\" }"),
+        ("dacapo.toml", "name = \"mid\"\nversion = \"0.1.0\"\n[dependencies]\nlow = { git = \"REPOS/low\", version = \"1.3.0\" }"),
         ("mod.end", "export from low import low"),
     ]);
     let main = "from low import low\nfrom middle import both\ndef main() -> () = print((low(), both()))";
     world.write("app", &[
-        ("end.toml", &app("low = { git = \"REPOS/low.git/\", version = \"1.2.0\" }\nmid = { git = \"REPOS/mid\", version = \"0.1.0\" }")),
+        ("dacapo.toml", &app("low = { git = \"REPOS/low.git/\", version = \"1.2.0\" }\nmid = { git = \"REPOS/mid\", version = \"0.1.0\" }")),
         ("main.end", main),
         ("middle.end", "from mid import low\nexport def both() -> String = low()"),
     ]);
     world.fails("app", "cannot read file://");
-    assert!(!world.path("app/end.lock").exists());
+    assert!(!world.path("app/dacapo.lock").exists());
     // Both ways to write it are the same repository.
     fs::rename(world.path("low"), world.path("low.git")).unwrap();
     let (code, printed) = world.compiler("app", &["run"]);
     assert!(code == 0 && printed.starts_with("(low 1.3.0, low 1.3.0)\n"), "{}", printed);
     fs::rename(world.path("low.git"), world.path("low")).unwrap();
     fs::remove_dir_all(world.path("cache")).unwrap();
-    fs::remove_file(world.path("app/end.lock")).unwrap();
+    fs::remove_file(world.path("app/dacapo.lock")).unwrap();
     world.write("app", &[(
-        "end.toml",
+        "dacapo.toml",
         &app("low = { git = \"REPOS/low\", version = \"1.2.0\" }\nmid = { git = \"REPOS/mid\", version = \"0.1.0\" }"),
     )]);
     let (code, printed) = world.compiler("app", &["run"]);
@@ -213,26 +213,26 @@ fn the_highest_version_that_is_asked_for_is_used() {
     assert!(printed.contains("downloading mid 0.1.0") && !printed.contains("1.10.0"), "{}", printed);
 
     // Only what is used is in the lock file. With that, nothing is needed from outside.
-    let lock = world.read("app/end.lock");
+    let lock = world.read("app/dacapo.lock");
     assert_eq!(lock.matches("[[package]]").count(), 2, "{}", lock);
     assert!(lock.contains("version = \"1.3.0\"") && lock.contains("low 1.2.0\""), "{}", lock);
     fs::rename(world.path("low"), world.path("gone")).unwrap();
     fs::rename(world.path("mid"), world.path("gone-too")).unwrap();
     world.prints("app", "(low 1.3.0, low 1.3.0)\n");
-    assert_eq!(world.read("app/end.lock"), lock);
+    assert_eq!(world.read("app/dacapo.lock"), lock);
 
     // Lower again, once nobody needs more.
     fs::rename(world.path("gone"), world.path("low")).unwrap();
     world.write("app", &[
-        ("end.toml", &app("low = { git = \"REPOS/low\", version = \"1.0.0\" }")),
+        ("dacapo.toml", &app("low = { git = \"REPOS/low\", version = \"1.0.0\" }")),
         ("middle.end", "export def both() -> String = \"\""),
     ]);
     let (_, printed) = world.compiler("app", &["run"]);
     assert!(printed.starts_with("(low 1.0.0, )\n"), "{}", printed);
-    assert_eq!(world.read("app/end.lock").matches("[[package]]").count(), 1);
-    world.write("app", &[("end.toml", &app("")), ("main.end", "def main() -> () = print(1)")]);
+    assert_eq!(world.read("app/dacapo.lock").matches("[[package]]").count(), 1);
+    world.write("app", &[("dacapo.toml", &app("")), ("main.end", "def main() -> () = print(1)")]);
     world.prints("app", "1\n");
-    assert!(!world.read("app/end.lock").contains("[[package]]"));
+    assert!(!world.read("app/dacapo.lock").contains("[[package]]"));
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn versions_that_are_not_used_can_ask_for_something() {
     world.release("mid", "v1.1.0", &parts(&says("mid", "1.1.0", &low("1.1.0"))));
     world.release("other", "v1.0.0", &parts(&says("other", "1.0.0", "mid = { git = \"REPOS/mid\", version = \"1.0.0\" }")));
     world.write("app", &[
-        ("end.toml", &app(&format!(
+        ("dacapo.toml", &app(&format!(
             "{}\nmid = {{ git = \"REPOS/mid\", version = \"1.1.0\" }}\nother = {{ git = \"REPOS/other\", version = \"1.0.0\" }}",
             low("1.1.0")
         ))),
@@ -265,7 +265,7 @@ fn released_versions_do_not_change() {
     let world = World::new();
     world.release("low", "v1.0.0", &parts(&says("low", "1.0.0", "")));
     world.write("app", &[
-        ("end.toml", &app("low = { git = \"REPOS/low\", version = \"1.0.0\" }")),
+        ("dacapo.toml", &app("low = { git = \"REPOS/low\", version = \"1.0.0\" }")),
         ("main.end", "from low import low\ndef main() -> () = print(low())"),
     ]);
     assert_eq!(world.compiler("app", &["run"]).0, 0);
@@ -274,18 +274,18 @@ fn released_versions_do_not_change() {
     world.prints("app", "low 1.0.0\n");
     // Somebody else, who has the lock file, but not the package
     fs::remove_dir_all(world.path("cache")).unwrap();
-    world.fails("app", "end.toml:3:1: error: version 1.0.0 of");
+    world.fails("app", "dacapo.toml:3:1: error: version 1.0.0 of");
     world.fails("app", "was changed after it was released");
     // This says that it is fine.
-    fs::remove_file(world.path("app/end.lock")).unwrap();
+    fs::remove_file(world.path("app/dacapo.lock")).unwrap();
     let (_, printed) = world.compiler("app", &["run"]);
     assert!(printed.starts_with("something else\n"), "{}", printed);
 
-    fs::write(world.path("app/end.lock"), "asked = 1\n[[package]]\nname = 1").unwrap();
-    world.fails("app", "end.lock is damaged");
+    fs::write(world.path("app/dacapo.lock"), "asked = 1\n[[package]]\nname = 1").unwrap();
+    world.fails("app", "dacapo.lock is damaged");
     let lock = "asked = []\n[[package]]\nname = \"low\"\ngit = \"a\"\nversion = \"1.0.0\"\ncommit = \"../../../../../../../../../../../../../../..\"";
-    fs::write(world.path("app/end.lock"), lock).unwrap();
-    world.fails("app", "end.lock is damaged");
+    fs::write(world.path("app/dacapo.lock"), lock).unwrap();
+    world.fails("app", "dacapo.lock is damaged");
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn packages_that_do_not_fit_are_refused() {
     let mid = "mid = { git = \"REPOS/mid\", version = \"1.0.0\" }";
     world.write("app", &[("main.end", "def main() -> () = print(1)")]);
     let fails = |manifest: &str, message: &str| {
-        world.write("app", &[("end.toml", manifest)]);
+        world.write("app", &[("dacapo.toml", manifest)]);
         world.fails("app", message);
     };
     fails(&app(&format!("{}\n{}", low("1.0.0"), mid)), "there can only be one `low`, but `app` needs version 1.0.0, and `mid` needs version 2.0.0");
@@ -308,32 +308,32 @@ fn packages_that_do_not_fit_are_refused() {
     fails(&app(&format!("low = {{ path = \"../folder\" }}\n{}", mid)), "which are different packages");
 
     // What a release is missing
-    world.release("wrong", "v1.0.0", &[("end.toml", "name = \"wrong\"\nversion = \"1.0.1\""), ("mod.end", "")]);
-    world.release("wrong", "v1.1.0", &[("end.toml", "name = \"wrong\"\n[dependencies]\nlow = { path = \"../folder\" }")]);
-    world.release("wrong", "v1.2.0", &[("end.toml", "name = 1")]);
+    world.release("wrong", "v1.0.0", &[("dacapo.toml", "name = \"wrong\"\nversion = \"1.0.1\""), ("mod.end", "")]);
+    world.release("wrong", "v1.1.0", &[("dacapo.toml", "name = \"wrong\"\n[dependencies]\nlow = { path = \"../folder\" }")]);
+    world.release("wrong", "v1.2.0", &[("dacapo.toml", "name = 1")]);
     let wrong = |version: &str| app(&format!("wrong = {{ git = \"REPOS/wrong\", version = \"{}\" }}", version));
-    fails(&wrong("1.0.0"), "end.toml:3:1: error: the tag for version 1.0.0 of `wrong` has the version 1.0.1");
+    fails(&wrong("1.0.0"), "dacapo.toml:3:1: error: the tag for version 1.0.0 of `wrong` has the version 1.0.1");
     fails(&wrong("1.1.0"), "`wrong` was downloaded, so its dependencies cannot be folders");
-    fails(&wrong("1.2.0"), "end.toml:1:8: error: the name should be a text");
+    fails(&wrong("1.2.0"), "dacapo.toml:1:8: error: the name should be a text");
     world.release("empty", "v1.0.0", &[("readme", "")]);
-    fails(&app("empty = { git = \"REPOS/empty\", version = \"1.0.0\" }"), "has no end.toml");
-    world.write("no_library", &[("end.toml", "name = \"no_library\""), ("main.end", "")]);
+    fails(&app("empty = { git = \"REPOS/empty\", version = \"1.0.0\" }"), "has no dacapo.toml");
+    world.write("no_library", &[("dacapo.toml", "name = \"no_library\""), ("main.end", "")]);
     fails(&app("x = { path = \"../no_library\" }"), "`x` has no mod.end");
 
     // Mistakes in the file itself
-    fails("nam = \"app\"", "end.toml:1:1: error: unknown key `nam`");
+    fails("nam = \"app\"", "dacapo.toml:1:1: error: unknown key `nam`");
     fails("version = \"1.0.0\"", "the package needs a name");
-    fails("name = \"é\"\nversion = \"1.0\"", "end.toml:1:8: error: `é` cannot be written in an import");
+    fails("name = \"é\"\nversion = \"1.0\"", "dacapo.toml:1:8: error: `é` cannot be written in an import");
     fails("name = \"my-app\"", "Use letters, digits and `_`");
     fails("name = \"match\"", "`match` has another meaning");
-    fails("name = \"app\"\nversion = \"1.0\"", "end.toml:2:11: error: a version is a text with three numbers");
+    fails("name = \"app\"\nversion = \"1.0\"", "dacapo.toml:2:11: error: a version is a text with three numbers");
     fails("name = \"app\"\nversion = \"1.02.0\"", "a version is a text with three numbers");
-    fails("name = \"app", "end.toml:1:");
-    fails(&app("low = \"1.0.0\""), "end.toml:3:1: error: `low` should be `{ path = ");
+    fails("name = \"app", "dacapo.toml:1:");
+    fails(&app("low = \"1.0.0\""), "dacapo.toml:3:1: error: `low` should be `{ path = ");
     fails(&app("low = { path = \"../folder\", version = \"1.0.0\" }"), "which has no versions");
     fails(&app("low = { git = \"REPOS/low\" }"), "`low` needs a version");
     fails(&app("low = { git = \"REPOS/low\", version = \"1.0.0\", branch = \"x\" }"), "unknown key `branch`");
-    fails(&app("low = { path = \"../nowhere\" }"), "there is no end.toml in");
+    fails(&app("low = { path = \"../nowhere\" }"), "there is no dacapo.toml in");
     for url in ["ext::sh -c touch% pwned", "--upload-pack=touch pwned", "/tmp", "http://example.org"] {
         fails(&app(&format!("low = {{ git = \"{}\", version = \"1.0.0\" }}", url)), "should start with `https://`");
     }
@@ -348,34 +348,34 @@ fn dependencies_can_be_added() {
     world.release("low", "v1.9.0", &parts(&says("low", "1.9.0", "")));
     world.write("folder", &parts(&says("near", "1.0.0", "")));
     let before = "# My program\nname = \"app\"   # with a comment\n";
-    world.write("app", &[("end.toml", before), ("main.end", "def main() -> () = print(1)")]);
+    world.write("app", &[("dacapo.toml", before), ("main.end", "def main() -> () = print(1)")]);
     let url = format!("file://{}", world.path("low").display());
     let (code, printed) = world.compiler("app", &["add", &url]);
     assert!(code == 0 && printed.contains("`low` was added: { git = "), "{}", printed);
     let expected = format!("{}\n[dependencies]\nlow = {{ git = \"{}\", version = \"1.9.0\" }}\n", before, url);
-    assert_eq!(world.read("app/end.toml"), expected);
-    assert!(world.read("app/end.lock").contains("1.9.0"));
+    assert_eq!(world.read("app/dacapo.toml"), expected);
+    assert!(world.read("app/dacapo.lock").contains("1.9.0"));
 
     world.release("low", "v1.10.0", &parts(&says("low", "1.10.0", "")));
     assert!(world.compiler("app", &["add", &url]).1.contains("`low` is now { git = "));
-    assert_eq!(world.read("app/end.toml"), expected.replace("1.9.0", "1.10.0"));
+    assert_eq!(world.read("app/dacapo.toml"), expected.replace("1.9.0", "1.10.0"));
     assert!(world.compiler("app", &["add", &url]).1.contains("is there already"));
 
     fs::create_dir_all(world.path("app/inside")).unwrap();
     assert_eq!(world.compiler("app/inside", &["add", "../../folder", "nearby"]).0, 0);
-    assert!(world.read("app/end.toml").ends_with("nearby = { path = \"inside/../../folder\" }\n"));
+    assert!(world.read("app/dacapo.toml").ends_with("nearby = { path = \"inside/../../folder\" }\n"));
     world.write("app", &[("main.end", "from nearby import near\nfrom low import low\ndef main() -> () = print(near() + low())")]);
     world.prints("app", "near 1.0.0low 1.10.0\n");
 
     // Nothing changes if it does not work.
-    let before = world.read("app/end.toml");
-    world.write("bad", &[("end.toml", "name = \"bad\"")]);
+    let before = world.read("app/dacapo.toml");
+    world.write("bad", &[("dacapo.toml", "name = \"bad\"")]);
     assert!(world.compiler("app", &["add", "../bad"]).1.contains("`bad` has no mod.end"));
     assert!(world.compiler("app", &["add", "../folder", "my-name"]).1.contains("cannot be written in an import"));
     assert!(world.compiler("app", &["add", "example.org/x"]).1.contains("An address starts with `https://`"));
-    assert!(world.compiler(".", &["add", "folder"]).1.contains("there is no end.toml here"));
+    assert!(world.compiler(".", &["add", "folder"]).1.contains("there is no dacapo.toml here"));
     assert_eq!(world.compiler("app", &["add"]).0, 2);
-    assert_eq!(world.read("app/end.toml"), before);
+    assert_eq!(world.read("app/dacapo.toml"), before);
 }
 
 /// The packages in `examples`.
@@ -423,4 +423,44 @@ fn new_packages_work() {
     world.write("app", &[("tests/half.end", "def test \"x\" = nonsense")]);
     world.prints("app", "2\n");
     world.fails("app", "tests/half.end:1:16: error");
+}
+
+#[test]
+fn programs_are_formatted() {
+    let world = World::new();
+    assert_eq!(world.compiler(".", &["new", "app"]).0, 0);
+    // A new package needs nothing.
+    assert_eq!(world.compiler("app", &["format", "--check"]), (0, String::new()));
+    let (untidy, tidy) = ("def f( )->i32=1", "def f() -> i32 = 1\n");
+    world.write("app", &[("math.end", untidy), ("tests/more.end", untidy), ("other/dacapo.toml", "name = \"other\""), ("other/mod.end", untidy)]);
+    let listed = "math.end\ntests/more.end\n".to_string();
+    assert_eq!(world.compiler("app", &["format", "--check"]), (1, listed.clone()));
+    assert_eq!(world.read("app/math.end"), untidy);
+    assert_eq!(world.compiler("app", &["format"]), (0, listed));
+    assert_eq!((world.read("app/math.end"), world.read("app/tests/more.end")), (tidy.to_string(), tidy.to_string()));
+    // Another package.
+    assert_eq!(world.read("app/other/mod.end"), untidy);
+    assert_eq!(world.compiler("app", &["format"]), (0, String::new()));
+    assert_eq!(world.compiler(".", &["format", "app/other/mod.end"]), (0, "app/other/mod.end\n".to_string()));
+    // One that cannot be read stays as it is, and the others are done.
+    world.write("app", &[("math.end", "def f( = 1"), ("tests/more.end", untidy)]);
+    let (code, printed) = world.compiler("app", &["format"]);
+    assert!(code == 1 && printed.contains("math.end:1:") && printed.contains("tests/more.end\n"), "{}", printed);
+    assert_eq!((world.read("app/math.end").as_str(), world.read("app/tests/more.end").as_str()), ("def f( = 1", tidy));
+    assert_eq!(world.compiler("app", &["format", "--fast"]).0, 2);
+}
+
+/// What we write in this repository.
+#[test]
+fn the_examples_are_formatted() {
+    let world = World::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![root.join("src/checker/prelude.end"), root.join("tests/library")];
+    paths.extend(fs::read_dir(root.join("examples")).unwrap().map(|entry| entry.unwrap().path()));
+    for path in paths {
+        // An early sketch of a different syntax.
+        if !path.ends_with("simplified.end") {
+            assert_eq!(world.compiler(".", &["format", "--check", path.to_str().unwrap()]), (0, String::new()), "{}", path.display());
+        }
+    }
 }

@@ -20,7 +20,7 @@ This is **end-lang**, an experimental programming language that combines structu
 ## Programs
 
 - `endc` is the compiler (`src/bin/endc.rs`): `endc hello.end` makes `hello`. It takes a file or a directory with modules
-- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test` and `lsp`. It takes files too
+- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test`, `format` and `lsp`. It takes files too
 - Both are thin, and share everything in `src/lib.rs`. `dacapo` does not start `endc`
 - Neither is called `end`, because that is a reserved word in zsh and fish
 
@@ -61,7 +61,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
 6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
-   - `src/packages.rs` reads `end.toml`, chooses versions, runs `git` and writes `end.lock`. Modules of a dependency are called
+   - `src/packages.rs` reads `dacapo.toml`, chooses versions, runs `git` and writes `dacapo.lock`. Modules of a dependency are called
      `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
 
 7. **Diagnostics** (`src/diagnostics.rs`): Spans and error printing
@@ -75,7 +75,10 @@ This is **end-lang**, an experimental programming language that combines structu
    - With a syntax error anywhere, only those are shown. `parse_partly` gives the definitions without one
    - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
 
-10. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
+10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
+    works on tokens, and refuses a result with other tokens or comments. New syntax may need a rule in `has_space`
+
+11. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -388,7 +391,7 @@ examples/module_system/
 ### Packages
 
 ```toml
-# end.toml
+# dacapo.toml
 name = "report"
 version = "0.1.0"
 
@@ -405,12 +408,12 @@ export from value import Value, Part
 export from parse import parseToml
 ```
 
-- A package is a directory with an `end.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
-  directories without an `end.toml` still work, but have no dependencies
+- A package is a directory with an `dacapo.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
+  directories without an `dacapo.toml` still work, but have no dependencies
 - Methods of a type come along with it, if they are exported. `export from` works in every module
 - Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
   The highest that any package asks for is used, never a newer one. 1.x and 2.x together are an error
-- `end.lock` has the commits, and belongs into the repository of the program. With it, builds need no network once everything is in
+- `dacapo.lock` has the commits, and belongs into the repository of the program. With it, builds need no network once everything is in
   the cache, and a tag that was moved is an error. `dacapo add URL` gets the newest version
 - A dependency cannot run anything while it is compiled. There is no registry, and there are no features or build scripts
 
@@ -479,9 +482,10 @@ cargo run -- build             # Compile the package here, to target/debug/NAME
 cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `run` and `test`
 cargo run -- test <path>       # Run the tests of a file, directory or package
 cargo run -- new NAME [--lib]  # Make a package
+cargo run -- format [--check]  # Give all files the same layout, or list those that need it. The examples have to
 cargo run -- lsp               # The language server. `editors/vscode/README.md` says how to use it
 cargo run -- run               # The package around the current directory
-cargo run -- add <url | dir>   # Add a dependency to end.toml, or use its newest version
+cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
 cargo run --bin endc -- <path>             # Only the compiler
@@ -719,4 +723,5 @@ returning functions that change what they captured, and `mut` inside other types
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
+- Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - Run `cargo test` before committing. It covers the examples, single files and module collections
