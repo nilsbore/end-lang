@@ -477,4 +477,15 @@ fn a_forgotten_without_copy_can_be_added() {
     assert_eq!(changed, "def type B for T: type without copy = {all: Vec[T], x: T}\n");
     editor.change("single.end", &changed);
     assert!(editor.problems("single.end").is_empty());
+
+    // Also if a trait asks for it
+    let text = "def type C = {n: i32}\ndef Iterate[i32]^C.next(self: mut C) -> Option[i32] = None\n";
+    editor.change("single.end", text);
+    assert_eq!(editor.problems("single.end").len(), 1);
+    let problems = editor.problems["single.end"].clone();
+    let answer = editor.at("codeAction", "single.end", "|", json!({"context": {"diagnostics": problems}}))["result"].clone();
+    let edit = answer[0]["edit"]["changes"][editor.uri("single.end")][0].clone();
+    let at = edit["range"]["start"]["character"].as_u64().unwrap() as usize;
+    editor.change("single.end", &format!("{} without copy{}", &text[..at], &text[at..]));
+    assert!(editor.problems("single.end").is_empty(), "{:?}", editor.problems("single.end"));
 }

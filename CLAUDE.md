@@ -208,6 +208,8 @@ export def String.replace(self: String, part: String, other: String) -> String^M
   `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
 - Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
   `MustUse`, and `Cleanup` both. The compiler has no list of such types
+- `def trait Iterate for T: type without copy, ...` asks for it: a type whose implementation changes it (`mut self`) has to be `without copy`.
+  Otherwise a function that got a copy would move only that one forward. Generic code does not have to say anything
 - `without` and `copy` are ordinary names everywhere else
 - Why one is a trait and the other is not: a value can always be used as one with fewer facts, so a trait has to be something that
   can be forgotten. `without copy` takes something away, so it belongs to the name of the type

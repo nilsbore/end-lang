@@ -29,6 +29,7 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     }
     for def in &interface.impls {
         implementation(env, def, &mut errors);
+        errors.extend(can_be_copied(env, module, def));
     }
     for (index, def) in interface.types.iter().enumerate() {
         if let Some(reason) = moves_silently(env, TypeId { module, index }) {
@@ -37,6 +38,30 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
         }
     }
     errors
+}
+
+/// With `for T: type without copy`, a copy of a `T` would be a mistake, such as one of an iterator. A function that gets one only moves
+/// the copy forward. That does not matter if the value itself never changes.
+fn can_be_copied(env: &Env, module: usize, def: &ImplDef) -> Option<Diagnostic> {
+    let trait_ = env.trait_(def.trait_.id);
+    let changes = |id: &FuncId| {
+        let func = env.func(*id);
+        func.params.iter().any(|param| param.ty == def.target && passing(func, param) == Passing::Mut)
+    };
+    let args: Vec<Ty> = def.generics.iter().map(|param| if param.is_size { Ty::Size(1) } else { Ty::Prim(Prim::Bool) }).collect();
+    let Ty::Named(id, _) = &def.target else { return None };
+    if !trait_.without_copy || !def.methods.values().any(changes) || !copyable(env, &def.target.subst(&args)) {
+        return None;
+    }
+    let name = &env.type_(*id).name;
+    if id.module == module {
+        let message = format!("`{}` has to say `without copy`, because `{}` asks for it. Otherwise, a function could change only a copy", name, trait_.name);
+        let note = Note::within("it is implemented here", def.span.clone(), module);
+        return Some(Diagnostic { notes: vec![note], ..Diagnostic::new(message, env.type_(*id).span.clone()) });
+    }
+    let message = format!("`{}` can only be implemented for types that are `without copy`, and `{}` is not", trait_.name, name);
+    let note = Note::within("it is defined here", env.type_(*id).span.clone(), id.module);
+    Some(Diagnostic { notes: vec![note], ..Diagnostic::new(message, def.span.clone()) })
 }
 
 /// Why values of a type move, if its definition does not say it. With type parameters, whatever they stand for decides,

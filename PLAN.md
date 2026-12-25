@@ -548,7 +548,9 @@ the number of the item, can stop with an error, or only adds rows
 
 **A loop over an own iterator needs `.give`** (2026-12-25). `.mut` changes the elements of a collection, but it moves an iterator forward. As a
 loop only ends when nothing is left, or with the function, a second one over the same iterator did nothing, and nobody was told. Now it is
-used after it was moved. `Chars` and similar ones are `without copy`, because a function got a copy, and moved only that
+used after it was moved. `Chars` and similar ones are `without copy`, because a function got a copy, and moved only that.
+A trait can ask for that with `for T: type without copy`, as `Iterate` does. It only counts for implementations that change the value, so a
+`Receiver` can still be copied. Functions with `for I: Iterate[T]` do not have to say it. `Range` is `without copy` too
 
 Not chosen:
 

@@ -1,12 +1,12 @@
 # Traits with arguments, and loops over types of the program
-def type Countdown = {left_: i32}
+def type Countdown without copy = {left_: i32}
 def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
     if self.left_ == 0: return None
     self.left_ = self.left_ - 1
     Some(self.left_ + 1)
 
 # An iterator around another one, whose values it does not name
-def type Every for I: type = {values: I, step: i32}
+def type Every for I: type without copy = {values: I, step: i32}
 open Iterate[T]^Every[I] for I: Iterate[T], T: type
 def next(self: mut Every[I]) -> Option[T] =
     let result = self.values.mut.next()
@@ -14,7 +14,7 @@ def next(self: mut Every[I]) -> Option[T] =
     result
 close Iterate[T]^Every[I]
 
-def type Mapped for A: type, B: type, I: type = {values: I, f: (A) -> B}
+def type Mapped for A: type, B: type, I: type without copy = {values: I, f: (A) -> B}
 def Iterate[B]^Mapped[A, B, I].next(self: mut Mapped[A, B, I]) -> Option[B] for A: type, B: type, I: Iterate[A] =
     match self.values.mut.next():
     | Some(x) => Some((self.f)(x))
@@ -80,7 +80,7 @@ def main() -> () =
     show(c.mut)
     print(c.left_)
     let d = Countdown(left_ = 2)
-    for x in d: print(x)
+    for x in d.share: print(x)
     print(d.left_)
     print(collect(Every(values = Countdown(left_ = 10), step = 3)))
     print(total(Every(values = [1, 2, 3, 4].items(), step = 2)))

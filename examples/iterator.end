@@ -1,5 +1,5 @@
 # A trait can have more type parameters. Any type that implements Iterate works with for
-def type Countdown = {n: i32}
+def type Countdown without copy = {n: i32}
 
 def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
     if self.n == 0: return None

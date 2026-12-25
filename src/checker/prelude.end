@@ -190,12 +190,12 @@ export def max(a: T, b: T) -> T for T: Order = if b > a: b
 else: a
 
 # The numbers from `start` up to, but not including, `end`.
-export def type Range = {start: i32, end: i32}
+export def type Range without copy = {start: i32, end: i32}
 
 export def range(start: i32, end: i32) -> Range = {start = start, end = end}
 
 # Implement this to loop over a type with `for`. Each call gives the next value, and `None` after the last.
-export def trait Iterate for T: type, Item: type = {
+export def trait Iterate for T: type without copy, Item: type = {
     next: (mut T) -> Option[Item],
 }
 

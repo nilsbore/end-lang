@@ -442,6 +442,8 @@ pub struct TraitDef {
     /// Every member only takes the implementing type as a plain parameter, not `mut`. An implementation
     /// for a type then also works for its subtypes.
     pub inheritable: bool,
+    /// Types with an implementation that changes them have to say this.
+    pub without_copy: bool,
     pub claims: Claims,
 }
 

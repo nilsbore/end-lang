@@ -1204,6 +1204,34 @@ fn collections_can_be_looped_over() {
 }
 
 #[test]
+fn traits_can_ask_for_without_copy() {
+    let next = |mode: &str| format!("def Iterate[i32]^A.next(self: {}A) -> Option[i32] = None\n", mode);
+    accepts(&("def type A without copy = {n: i32}\n".to_string() + &next("mut ")));
+    rejects(&("def type A = {n: i32}\n".to_string() + &next("mut ")), "`A` has to say `without copy`, because `Iterate` asks for it");
+    // One that does not change itself can be copied.
+    accepts(&("def type A = {n: i32}\n".to_string() + &next("")));
+    accepts("def f(r: Receiver[i32]) -> Receiver[i32] = r");
+    // With type parameters, what they stand for does not count.
+    let pair = |word: &str| format!("def type P for T: type{} = {{inner: T}}\ndef Iterate[T]^P[T].next(self: mut P[T]) -> Option[T] for T: type = None", word);
+    accepts(&pair(" without copy"));
+    rejects(&pair(""), "`P` has to say `without copy`");
+    // One mistake gives one error.
+    rejects("def type A = {v: Vec[i32]}\ndef Iterate[i32]^A.next(self: mut A) -> Option[i32] = None", "`A` has to say `without copy`, because its values move: `v` is `Vec[i32]`");
+    // Own traits
+    let own = "def trait Reset for T: type without copy, U: type = {reset: (mut T, U) -> (), show: (T) -> U}\n";
+    let done = "open Reset[i32]^A\ndef reset(self: mut A, to: i32) -> () = self.n = to\ndef show(self: A) -> i32 = self.n\nclose Reset[i32]^A\n".replace("-> () = self.n = to", "-> () =\n    self.n = to");
+    accepts(&format!("{}def type A without copy = {{n: i32}}\n{}def f(x: mut T) -> () for T: Reset[i32] = x.mut.reset(1)", own, done));
+    rejects(&format!("{}def type A = {{n: i32}}\n{}", own, done), "`A` has to say `without copy`, because `Reset` asks for it");
+    rejects_modules(
+        &[("a", "export def type A = {n: i32}"), ("", "from a import A\ndef trait R for T: type without copy = {r: (mut T) -> ()}\ndef R^A.r(self: mut A) -> () = ()")],
+        "`R` can only be implemented for types that are `without copy`, and `A` is not",
+    );
+    // A range is one too.
+    accepts("def f() -> () =\n    let r = range(0, 3)\n    for i in r: print(i)\n    for i in r: print(i)\n    print(r.share.count() + r.give.count())");
+    rejects("def f() -> () =\n    let r = range(0, 3)\n    print(r.count() + r.count())", "`r` gets a new owner here. Write `r.give` to move it, or `r.share` to keep it too");
+}
+
+#[test]
 fn loops_use_up_iterators() {
     let with = |line: &str| format!("def f(it: given Items[Vec[i32], i32], theirs: mut Items[Vec[i32], i32], c: given Chars) -> () =\n    {}", line);
     accepts(&with("for x in it.share: print(x)\n    for x in it.give: print(x)\n    for x in theirs.mut: print(x)\n    for x in theirs.share: print(x)"));
@@ -1264,7 +1292,7 @@ fn every_iterator_has_map_and_filter() {
     rejects("def type P = {n: i32}\ndef f(v: Vec[P]) -> () = print(v.items().max().isSome())", "Only iterators whose items have `Order` have it");
     // The names are still free for others.
     accepts("def trait HasTake for I: type = {take: (I) -> i32}\ndef HasTake^Range.take(self: Range) -> i32 = 1\ndef f() -> i32 = range(0, 3).take()");
-    accepts("def type R = {n: i32}\ndef Iterate[i32]^R.next(self: mut R) -> Option[i32] = None\ndef R.count(self: R) -> String = \"\"\ndef f(r: R) -> String = r.count()");
+    accepts("def type R without copy = {n: i32}\ndef Iterate[i32]^R.next(self: mut R) -> Option[i32] = None\ndef R.count(self: R) -> String = \"\"\ndef f(r: R) -> String = r.count()");
 }
 
 #[test]
@@ -1738,7 +1766,7 @@ def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) ->
 
 const COUNTDOWN: &str = "
 def type Countdown = {n: i32}
-def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] = None
+def Iterate[i32]^Countdown.next(self: Countdown) -> Option[i32] = None
 def trait Into for A: type, B: type = {into: (A) -> B}
 def Into[i32]^Countdown.into(a: Countdown) -> i32 = 1
 def Into[String]^Countdown.into(a: Countdown) -> String = \"\"
@@ -1764,7 +1792,7 @@ def f(c: Countdown) -> bool = 2.0 * c
 def g(c: Countdown) -> String = c.into()
 def h(x: T) -> i32 for T: Into[i32]^Into[String] = x.into()
 def i(c: Countdown) -> i32 = h(c)
-def type Twice for I: type = {values: I}
+def type Twice for I: type without copy = {values: I}
 def Iterate[(T, T)]^Twice[I].next(self: mut Twice[I]) -> Option[(T, T)] for I: Iterate[T], T: type =
     match self.values.mut.next():
     | Some(x) => Some((x.share, x.share))
@@ -1785,9 +1813,9 @@ def j(c: Countdown) -> i32 =
     rejects(&with("def f(c: Countdown) -> f64 = c * true"), "None of them takes these arguments");
     rejects(&with("def Into[B]^Countdown.into(a: Countdown) -> B for B: type = panic(\"\")"), "is already implemented for `Countdown`");
     rejects(&with("def Into[ref Countdown]^i32.into(a: i32) -> ref Countdown = panic(\"\")\ndef Into[Countdown]^i32.into(a: i32) -> Countdown = panic(\"\")"), "is already implemented for `i32`");
-    rejects(&with("def type D = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[String] = None"), "must have the type `(D) -> Option[i32]`");
+    rejects(&with("def type D without copy = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[String] = None"), "must have the type `(D) -> Option[i32]`");
     rejects(
-        &with("def type Option for T: type = | None | Some(T)\ndef type D = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[i32] = None"),
+        &with("def type Option for T: type = | None | Some(T)\ndef type D without copy = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[i32] = None"),
         "The first `Option` is the built-in one, the second the one of the main module",
     );
     rejects(&with("def Equal^Countdown.equals(a: Countdown, b: Countdown) -> bool for U: type = true"), "nothing decides what `U` is");
@@ -1800,7 +1828,7 @@ fn loops_over_own_types() {
         format!(
             "
 def type Tree without copy = {{n: i32, kids: Vec[Tree]}}
-def type Kids = {{of: ref Tree, at: i32}}
+def type Kids without copy = {{of: ref Tree, at: i32}}
 def Iterate[ref Tree]^Kids.next(self: mut Kids) -> Option[ref Tree] = Some(self.of.kids[0].ref)
 def Tree.items(self: Tree) -> Kids = {{of = self, at = 0}}
 def type Queue without copy = {{waiting: Vec[i32]}}

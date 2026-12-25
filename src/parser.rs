@@ -443,9 +443,16 @@ impl Parser {
         self.advance();
         self.advance();
         let name = self.name("a trait name")?;
-        let Some(generics) = self.optional_generics()? else {
+        if !self.eat(&Token::For) {
             return self.error("a trait needs a type parameter, such as `for T: type`");
-        };
+        }
+        // The first one is the type that implements it.
+        let mut args = vec![self.type_parameter()?];
+        let without_copy = self.words("without", "copy")?;
+        while self.eat(&Token::Comma) {
+            args.push(self.type_parameter()?);
+        }
+        let generics = Generics { args };
         self.expect(Token::Assign)?;
         let members = self.maybe_indented(|parser| {
             parser.expect(Token::LBrace)?;
@@ -456,6 +463,7 @@ impl Parser {
             name,
             generics,
             members,
+            without_copy,
             params,
             exported: false,
         })
@@ -1468,6 +1476,11 @@ mod tests {
         let names: Vec<Vec<_>> = def.params.iter().map(|names| names.iter().map(|(name, _)| &name[..]).collect()).collect();
         assert_eq!(names, [vec!["c", "place"], vec![]]);
         assert!(parse_program("def trait A for C: type = {at: (c: C, i32) -> C}").is_err());
+        assert!(def.without_copy.is_none());
+        let parsed = parse_program("def trait A for C: Equal without copy, T: type = {at: (C) -> T}").unwrap();
+        assert!(matches!(&parsed.defs[0], Def::Trait(def) if def.without_copy.is_some() && def.generics.args.len() == 2));
+        // Only for the type that implements it
+        assert!(parse_program("def trait A for C: type, T: type without copy = {at: (C) -> T}").is_err());
     }
 
     #[test]

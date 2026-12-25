@@ -720,6 +720,7 @@ impl<'a> Resolver<'a> {
             generics,
             members,
             inheritable,
+            without_copy: def.without_copy.is_some(),
             claims: self.finish(),
         }
     }
