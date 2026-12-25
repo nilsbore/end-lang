@@ -32,6 +32,7 @@ def nextPlace(self: Bag[T], place: given Option[i32]) -> Option[i32] = self.thin
 def itemAt(self: Bag[T], place: i32) -> ref[self] T = self.things.itemAt(place)
 close Collection[T, i32]^Bag[T]
 def CollectionMut[T, i32]^Bag[T].changeAt(self: mut Bag[T], place: i32) -> mut[self] T for T: type = self.things.mut.changeAt(place)
+def CollectionGive[Taken[T]]^Bag[T].taken(self: given Bag[T]) -> Taken[T] for T: type = self.things.give.taken()
 
 # Around a map
 def type Phones without copy = {numbers: Map[String, Vec[i32]]}

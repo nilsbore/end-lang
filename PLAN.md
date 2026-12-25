@@ -528,6 +528,11 @@ or with a parameter that is a `ref`. So an element of an iterator, whose `next` 
 refers to, and can be kept while the loop goes on. Otherwise it could not be one type for all elements. An iterator that gives
 its own things has to share them.
 
+**Taking a collection apart** (2026-12-25) leaves nothing that could have places, so `for x in c.give` goes through an iterator that has the
+elements: `CollectionGive`, with `taken`. `Vec` uses it as well. Before, that loop shared the elements of a list that nobody
+could use any more, so each of them was copied when it was changed, and all were released at the end. If the list has other
+owners, that is still so. A loop over a new value, as in `for x in make()`, only reads it. `for x in make().give` takes it apart
+
 Not chosen:
 
 - `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements

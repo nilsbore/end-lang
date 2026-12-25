@@ -1186,12 +1186,12 @@ fn collections_can_be_looped_over() {
         def total(items: I) -> i32 for I: Iterate[i32] = 0\n";
     let with = |line: &str| format!("{}def main() -> () =\n    let b: given Bag = {{things = [[1]]}}\n    let o: given Other = {{things = [[1]]}}\n    {}", common, line);
     accepts(&with("for x in b: print(x.len())\n    for x in b.mut: x.mut.push(1)\n    b.things.mut.clear()"));
-    accepts(&with("for x in b.give: print(x.len())\n    for x in o.items(): print(x.len())"));
+    accepts(&with("for x in b: print(x.len())\n    for x in o.items(): print(x.len())"));
     rejects(&with("for x in b: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
     rejects(&with("for x in b.mut: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
     rejects(&with("for x in b: x.mut.push(1)"), "`x` is only borrowed here, so it cannot be changed");
     rejects(&with("for x in o.mut: x.mut.push(1)"), "a loop cannot change what is in a `Other`, because it does not implement `CollectionMut`");
-    rejects(&with("for x in b.give: print(x.len())\n    print(b.things.len())"), "after `b` was moved");
+    rejects(&with("for x in b.give: print(x.len())"), "a loop cannot take what is in a `Bag`, because it does not implement `CollectionGive`. Write it without `.give`");
     rejects(&with("for x in 1: print(x)"), "or a type that implements `Collection` or `Iterate`");
     // An element comes from the collection, and not from the loop.
     accepts(&format!("{}def find(b: Bag) -> Option[ref Vec[i32]] =\n    for x in b: if x.len() == 1: return Some(x)\n    None", common));
@@ -1201,6 +1201,26 @@ fn collections_can_be_looped_over() {
     accepts(&with("print(total([1].items()) + total(toSet([1]).items()))"));
     rejects(&with("print(total([1]))"), "`Vec[i32]` does not implement `Iterate[i32]`. Its `.items()` does");
     accepts("def sum(items: I) -> i32 for I: Iterate[(i32, String)] = 0\ndef f(m: Map[i32, String]) -> i32 = sum(m.items())");
+}
+
+#[test]
+fn loops_can_take_what_is_in_a_collection() {
+    let common = "def type Bag without copy = {things: Vec[Vec[i32]]}\n\
+        def CollectionGive[Taken[Vec[i32]]]^Bag.taken(self: given Bag) -> Taken[Vec[i32]] = self.things.give.taken()\n\
+        def keep(v: given Vec[i32]) -> i32 = v.len()\n";
+    let with = |line: &str| format!("{}def f(b: given Bag, lent: Bag, v: given Vec[Vec[i32]], m: given Map[i32, Vec[i32]], s: given Set[i32]) -> () =\n    {}", common, line);
+    accepts(&with("for x in b.give: keep(x.give)\n    for x in v.give: keep(x.give)\n    for (k, x) in m.give: keep(x.give)\n    for x in s.give: print(x)"));
+    accepts(&with("for x in b.things.give:\n        x.mut.push(1)\n        keep(x.give)"));
+    accepts(&with("for x in lent.share.give: keep(x.give)"));
+    rejects(&with("for x in b.give: keep(x.give)\n    print(b.things.len())"), "is used after `b` was moved");
+    rejects(&with("for x in v.give: keep(x.give)\n    print(v.len())"), "`v` is used after it was moved");
+    rejects(&with("for x in lent.give: keep(x.give)"), "`lent` is only borrowed here, so it cannot be moved");
+    rejects(&with("for x in b.give:\n        keep(x.give)\n        print(x.len())"), "`x` is used after it was moved");
+    rejects(&with("while true: for x in v.give: keep(x.give)"), "moved");
+    // Generic code, and what the trait asks for.
+    accepts("def all(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: given Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
+    let wrong = "def type C without copy = {n: i32}\ndef CollectionGive[i32]^C.taken(self: given C) -> i32 = 1\ndef f(c: given C) -> () = for x in c.give: print(1)";
+    rejects(wrong, "`taken` of `C` gives a `i32`, which does not implement `Iterate`");
 }
 
 #[test]

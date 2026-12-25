@@ -368,11 +368,13 @@ def main() -> () =
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
   `Vec` passes them on, as in `self.things.itemAt(place)`. `tests/run/collections.end` has some
+- Implement `CollectionGive[I]` for `for x in c.give`, where every `x` belongs to the loop. Its `taken` gives an iterator that has the
+  elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
   with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
-- `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, which
-  nobody can see, except that `for (key, value) in map.mut` can change values and generic code cannot
+- `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
+  those with `.give`. Nobody can see that, except that `for (key, value) in map.mut` can change values and generic code cannot
 
 A definition of the program with the same name hides the one of the library.
 

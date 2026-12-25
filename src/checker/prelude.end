@@ -217,6 +217,12 @@ export def trait CollectionMut for C: Collection[Item, Place], Item: type, Place
     changeAt: (collection: mut C, place: Place) -> mut[collection] Item,
 }
 
+# Implement this too for `for item in collection.give`, where each item belongs to the loop. Nothing is left to go through then, so
+# this gives an iterator that has the items. A type around a `Vec` can use `self.things.give.taken()`.
+export def trait CollectionGive for C: type, I: type = {
+    taken: (given C) -> I,
+}
+
 # Every collection has `items()`, for functions that take any iterator.
 export def trait HasItems for C: type, I: type = {
     items: (ref C) -> I,
@@ -400,6 +406,15 @@ def itemAt(self: Vec[T], place: i32) -> ref[self] T = self[place]
 close Collection[T, i32]^Vec[T]
 
 def CollectionMut[T, i32]^Vec[T].changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
+
+def CollectionGive[Taken[T]]^Vec[T].taken(self: given Vec[T]) -> Taken[T] for T: type =
+    self.mut.reverse()
+    {rest = self.give}
+
+# The items that are left, the next one last, where it can be taken out without moving the others.
+export def type Taken for T: type without copy = {private rest: Vec[T]}
+
+def Iterate[T]^Taken[T].next(self: mut Taken[T]) -> Option[T] for T: type = self.rest.mut.pop()
 
 export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
 
@@ -602,6 +617,8 @@ close Collection[T, i32]^Array[T, N]
 
 def CollectionMut[T, i32]^Array[T, N].changeAt(self: mut Array[T, N], place: i32) -> mut[self] T for T: type, N: size = self[place].mut
 
+def CollectionGive[Taken[T]]^Array[T, N].taken(self: given Array[T, N]) -> Taken[T] for T: type, N: size = self.toVec().taken()
+
 # `None` if the number of elements is another one.
 export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: size =
     if self.len() != N: return None
@@ -747,6 +764,16 @@ def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.a
 def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.allValues[place].ref)
 close Collection[(ref K, ref V), i32]^Map[K, V]
 
+def CollectionGive[TakenPairs[K, V]]^Map[K, V].taken(self: given Map[K, V]) -> TakenPairs[K, V] for K: type, V: type =
+    {keys = self.allKeys.give.taken(), values = self.allValues.give.taken()}
+
+export def type TakenPairs for K: type, V: type without copy = {private keys: Taken[K], private values: Taken[V]}
+
+def Iterate[(K, V)]^TakenPairs[K, V].next(self: mut TakenPairs[K, V]) -> Option[(K, V)] for K: type, V: type =
+    match (self.keys.mut.next(), self.values.mut.next()):
+    | (Some(key), Some(value)) => Some((key.give, value.give))
+    | _ => None
+
 export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
     self.allKeys = []
     self.allValues = []
@@ -841,6 +868,8 @@ open Collection[T, i32]^Set[T] for T: type
 def nextPlace(self: Set[T], place: given Option[i32]) -> Option[i32] = self.map.allKeys.nextPlace(place.give)
 def itemAt(self: Set[T], place: i32) -> ref[self] T = self.map.allKeys[place]
 close Collection[T, i32]^Set[T]
+
+def CollectionGive[Taken[T]]^Set[T].taken(self: given Set[T]) -> Taken[T] for T: type = self.map.allKeys.give.taken()
 
 export def Set[T].contains(self: Set[T], item: ref T) -> bool for T: Hash = self.map.contains(item)
 

@@ -3109,6 +3109,11 @@ impl<'a> BodyChecker<'a> {
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
         let values = self.expr(&for_.expr, None);
+        if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
+            if let Some((trait_, way)) = self.implements("CollectionGive", &values.ty) {
+                return self.for_taken(for_, values, trait_, way, span);
+            }
+        }
         if self.prelude_type(&values.ty, "Map").is_some() || self.prelude_type(&values.ty, "Set").is_some() {
             return self.for_map(for_, values, span);
         }
@@ -3173,16 +3178,49 @@ impl<'a> BodyChecker<'a> {
 
     /// How a type implements `Iterate` or `Collection` of the prelude, if loops over it are not built in.
     fn loops_with(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
+        let is_built_in = self.infer.element(ty).is_some()
+            || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
+        if is_built_in { None } else { self.implements(name, ty) }
+    }
+
+    /// How a type implements a trait of the prelude, with any arguments.
+    fn implements(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
         let id = self.env.prelude_trait(name)?;
         let args = self.env.trait_(id).generics.iter().skip(1).map(|_| self.infer.fresh_any()).collect();
         let trait_ = TraitRef { id, args };
-        let is_built_in = self.infer.element(ty).is_some()
-            || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
-        if is_built_in || ty.has_error() || self.infer.open_kind(ty).is_some() {
+        if ty.has_error() || self.infer.open_kind(ty).is_some() {
             return None;
         }
         let way = self.infer.implementation(ty, &trait_).ok()?;
         Some((trait_, way))
+    }
+
+    /// A loop over `values.give` is one over the iterator `values.give.taken()`.
+    fn for_taken(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        let (ty, start) = (values.ty.clone(), values.span.clone());
+        let name = ("taken".to_string(), start.clone());
+        let taken = self.call_method(Method::Trait(trait_, way), &ty, Some(values), &name, &[], &start, None);
+        if taken.ty.has_error() {
+            return error_expr(span);
+        }
+        match self.implements("Iterate", &taken.ty) {
+            Some((trait_, way)) => self.for_next(for_, taken, trait_, way, span),
+            None => {
+                let message = format!(
+                    "`taken` of `{}` gives a `{}`, which does not implement `Iterate`",
+                    self.show(&ty),
+                    self.show(&taken.ty)
+                );
+                self.failed(message, &start)
+            }
+        }
     }
 
     /// A loop over a collection of the program goes from place to place:
@@ -3213,6 +3251,14 @@ impl<'a> BodyChecker<'a> {
         let start = values.span.clone();
         let ty = values.ty.clone();
         let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
+            let message = format!(
+                "a loop cannot take what is in a `{}`, because it does not implement `CollectionGive`. \
+                 Write it without `.give` to only borrow",
+                self.show(&ty)
+            );
+            return self.failed(message, &start);
+        }
         let changing = if is_mut { self.loops_with("CollectionMut", &ty) } else { None };
         if is_mut && changing.is_none() {
             let message = format!(

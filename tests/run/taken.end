@@ -1,0 +1,50 @@
+# Loops that take a collection apart
+def type Named without copy = {name: String, cleanup: Cleanup}
+def Named.new(name: String) -> Named = {name = name, cleanup = onRelease(fn() => print(name + " is gone"))}
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def type Parts without copy = {rest: Vec[Tree]}
+def Iterate[String]^Parts.next(self: mut Parts) -> Option[String] = match self.rest.mut.pop().give:
+    | None => None
+    | Some(tree) =>
+        tree.kids.mut.reverse()
+        for kid in tree.kids.give: self.rest.mut.push(kid.give)
+        Some(tree.name)
+def CollectionGive[Parts]^Tree.taken(self: given Tree) -> Parts = {rest = [self.give]}
+
+def make() -> Vec[Named] = [Named.new("a"), Named.new("b"), Named.new("c")]
+def first(all: given Vec[Vec[String]]) -> Vec[String] =
+    for x in all.give:
+        x.mut.push("first")
+        return x
+    []
+def every(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =
+    let found: given Vec[T] = []
+    for x in c.give: found.mut.push(x.give)
+    found
+
+def main() -> () =
+    for x in make().give: print(x.name)
+    print("the end stops early:")
+    if true:
+        let kept: given Vec[Named] = []
+        for x in make().give:
+            if x.name == "b": kept.mut.push(x.give)
+        print("kept " + kept[0].name)
+    let words = [["x".repeat(2)], ["y"]]
+    let other = words.share
+    print(first(words.give))
+    for x in other.give:
+        x.mut.push("own")
+        print(x)
+    let map = toMap([("k".repeat(2), ["v"]), ("l", [])])
+    for (key, value) in map.give:
+        value.mut.push(key)
+        print(value)
+    print(every(toSet(["s".repeat(2), "s"])))
+    let two: Array[Vec[String], 2] = [["t".repeat(2)], []]
+    print(every(two.give))
+    let tree: given Tree = {name = "r".repeat(2), kids = [{name = "s", kids = [{name = "t", kids = []}]}, {name = "u", kids = []}]}
+    for name in tree.give: print(name)
+    for x in [[1], [2]].give: if x[0] == 1: print(x)
+    let none: given Vec[Vec[i32]] = []
+    for x in none.give: print(x)
