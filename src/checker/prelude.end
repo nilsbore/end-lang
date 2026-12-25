@@ -219,7 +219,7 @@ export def trait CollectionMut for C: Collection[Item, Place], Item: type, Place
 
 # Every collection has `items()`, for functions that take any iterator.
 export def trait HasItems for C: type, I: type = {
-    items: (C) -> I,
+    items: (ref C) -> I,
 }
 
 def HasItems[Items[C, P]]^C.items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None}

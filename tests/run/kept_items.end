@@ -1,0 +1,46 @@
+# What a loop over an iterator finds belongs to the collection, and can be kept
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def type Nodes without copy = {next_: Vec[ref Tree]}
+def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =
+    if self.next_.isEmpty(): return None
+    let node: ref Tree = self.next_[self.next_.len() - 1]
+    self.next_.mut.pop()
+    for i in range(0, node.kids.len()): self.next_.mut.push(node.kids[node.kids.len() - 1 - i].ref)
+    Some(node)
+def Tree.nodes(self: Tree) -> Nodes = {next_ = [self.ref]}
+def node(name: String, kids: given Vec[Tree]) -> Tree = {name = name.repeat(2), kids = kids.give}
+
+def find(tree: Tree, name: String) -> Option[ref Tree] =
+    for x in tree.nodes(): if x.name == name: return Some(x)
+    None
+def last(items: I) -> Option[T] for I: Iterate[T], T: type =
+    let found: given Option[T] = None
+    for x in items.mut: found = Some(x.give)
+    found.give
+def longest(all: Vec[Vec[i32]]) -> ref[all] Vec[i32] =
+    let best = all[0].ref
+    for x in all.items(): if x.len() > best.len(): best = x
+    best
+def second(tree: Tree) -> Option[ref Tree] =
+    let nodes = tree.nodes()
+    nodes.mut.next()
+    let found = nodes.mut.next()
+    nodes.mut.next()
+    found
+
+def main() -> () =
+    let tree: given Tree = node("a", [node("b", [node("c", [])]), node("d", [])])
+    print(find(tree, "cc").map(fn(x) => x.name))
+    print(last(tree.nodes()).map(fn(x) => x.name))
+    print(second(tree).map(fn(x) => x.kids.len()))
+    let kept: given Vec[ref Tree] = []
+    for x in tree.nodes(): if x.kids.isEmpty(): kept.mut.push(x)
+    print(kept.map(fn(x) => x.name))
+    print(longest([[1], [2, 3], [4]]))
+    # Nothing refers to the tree any more
+    tree.kids.mut.clear()
+    tree.name = "new"
+    print(collect(tree.nodes()).map(fn(x) => x.name))
+    let words = [["x".repeat(3)], ["y"]]
+    let found = last(words.items())
+    print(found)

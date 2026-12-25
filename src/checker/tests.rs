@@ -1204,6 +1204,43 @@ fn collections_can_be_looped_over() {
 }
 
 #[test]
+fn what_an_iterator_gives_is_not_borrowed_from_it() {
+    let common = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef type Nodes without copy = {next_: Vec[ref Tree], own: Tree}\n\
+        def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =\n    if self.next_.isEmpty(): return None\n    \
+        let node: ref Tree = self.next_[self.next_.len() - 1]\n    self.next_.mut.pop()\n    Some(node)\n\
+        def Tree.nodes(self: Tree) -> Nodes = {next_ = [self.ref], own = {n = 0, kids = []}}\n\
+        def leaf() -> Tree = {n = 0, kids = []}\n";
+    let with = |code: &str| format!("{}{}", common, code);
+    let found = "-> Option[ref Tree] =";
+    accepts(&with(&format!("def f(t: Tree) {}\n    for x in t.nodes(): if x.n == 1: return Some(x)\n    None", found)));
+    accepts(&with(&format!("def f(t: Tree) {}\n    let nodes = t.nodes()\n    for x in nodes.mut: return Some(x)\n    nodes.mut.next()", found)));
+    accepts(&with(&format!("def f(t: Vec[Tree]) {}\n    for x in t.items(): return Some(x)\n    None", found)));
+    accepts(&with("def f(t: Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    let b = nodes.mut.next()\n    print((a.isSome(), b.isSome()))"));
+    // The tree must stay as it is, and be there.
+    let changed = "cannot be changed while it is borrowed";
+    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    t.kids.mut.clear()\n    print(a.isSome())"), changed);
+    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    for x in nodes.mut:\n        t.n = 2\n        print(x.n)"), changed);
+    rejects(&with(&format!("def f() {}\n    let t = leaf()\n    for x in t.nodes(): return Some(x)\n    None", found)), "which ends with the function");
+    rejects(&with(&format!("def f(t: Tree, u: Tree) -> Option[ref[t] Tree] =\n    for x in u.nodes(): return Some(x)\n    None")), "its type only names `t`");
+    let twice = "def f(t: Tree) -> () =\n    let a: given Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        a = own.nodes().mut.next()\n    print(a.isSome())";
+    rejects(&with(twice), "");
+    let nested = "def f(t: Tree) -> () =\n    let a: given Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        let nodes = own.nodes()\n        a = nodes.mut.next()\n    print(a.isSome())";
+    rejects(&with(nested), "ends with its block");
+    // An iterator that gives its own things.
+    let own = |result: &str| format!("def type Own without copy = {{all: Vec[Tree]}}\ndef Iterate[ref Tree]^Own.next(self: mut Own) -> {} = Some(self.all[0].ref)", result);
+    let wrong = "`next` cannot give something that is borrowed from `self.all[...]`, since the trait `Iterate` does not say so";
+    rejects(&with(&own("Option[ref Tree]")), wrong);
+    rejects(&with(&own("Option[ref[self] Tree]")), wrong);
+    rejects(&with(&own("Option[ref Tree]").replace("Some(self.all[0].ref)", "\n    let all = self.all\n    all.first()")), "`next` cannot give something");
+    // Any trait works like that, and can say otherwise.
+    let get = |param: &str| format!("def trait Get for C: type, T: type = {{get: ({}) -> T}}\ndef Get[Option[ref Tree]]^Tree.get(self: Tree) {} self.kids.first()\n", param, found);
+    rejects(&with(&get("C")), "`get` cannot give something that is borrowed from `self.kids`, since the trait `Get` does not say so");
+    accepts(&with(&get("ref C")));
+    rejects(&with(&(get("ref C") + "def f(t: mut Tree) -> () =\n    let a = t.get()\n    t.n = 1\n    print(a.isSome())")), changed);
+    rejects(&with("def f(v: given Vec[Tree]) -> () =\n    let all = v.items()\n    v.mut.clear()\n    print(collect(all.give).len())"), changed);
+}
+
+#[test]
 fn traits_say_what_a_result_borrows_from() {
     let common = "def trait At for C: type, T: type = {at: (c: C, other: C) -> ref[c] T}\ndef type A without copy = {v: Vec[i32]}\n";
     let with = |line: &str| format!("{}{}", common, line);
@@ -1662,10 +1699,9 @@ def f(t: given Tree, q: given Queue) -> () =
     rejects(&with(&["for x in q: print(x)"]), "this loop changes `q`. Write `q.mut`");
     rejects(&with(&["for x in q.mut: q.waiting.mut.push(x)"]), "`q.waiting` cannot be changed while it is borrowed");
     rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
-    rejects(
-        &with(&["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"]),
-        "`the iterator of this loop` cannot be changed while it is borrowed",
-    );
+    let kept = ["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
+    accepts(&with(&kept));
+    rejects(&with(&[kept[0], kept[1], "t.n = 2", kept[2]]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["for x in t: print(1)"]), "cannot loop over `Tree`");
 }
 

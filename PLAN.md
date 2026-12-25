@@ -523,10 +523,14 @@ and `changeAt` gives it to change it. So `for x in c` and `for x in c.mut` work 
 borrowed from the collection. That needs nothing from the borrow checker that it could not do before. Loops over a type around a
 `Vec` are as fast as those over the `Vec`. The latter stay built in, for their messages and the time to compile.
 
+**What a method of a trait gives is only borrowed from an argument if the trait says so** (2026-12-25), with `ref[c] Item` as the result
+or with a parameter that is a `ref`. So an element of an iterator, whose `next` gives an `Option[Item]`, is borrowed from what the iterator
+refers to, and can be kept while the loop goes on. Otherwise it could not be one type for all elements. An iterator that gives
+its own things has to share them.
+
 Not chosen:
 
-- `items()` for each collection, which gives an iterator. That was the first version. It cannot change elements, and what a loop finds
-  seems to be borrowed from the iterator
+- `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements
 - The collection calls the body of the loop, as in Go. It is the fastest for trees, but code that looks like a part of a function
   would run in another one. `tree.each(fn(x) => ...)` does the same, and shows it
 - `mut` inside of types, as in Rust, where an iterator can give an `Option[mut T]`. It needs trusted code to know that elements are
@@ -536,8 +540,6 @@ Not chosen:
 
 Gaps:
 
-- [ ] An element of an own *iterator* cannot be returned as a `ref`, only as a share. The checker thinks that it can be borrowed from the
-  iterator. `Option[ref[self.nodes] Tree]` should say that it is from what is in there
 - [ ] Generic code cannot change the values of a `Map`, since a pair of a key and a `mut` value is not a type
 - [ ] Going through a tree with paths takes several times as long as a function that calls itself
 

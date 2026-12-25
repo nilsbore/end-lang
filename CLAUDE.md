@@ -716,6 +716,9 @@ Rules that are easy to miss:
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
+- What a trait gives without a `ref`, as in `next: (mut T) -> Option[Item]`, is not borrowed from the `T` itself, but can be from what that
+  refers to. With `(ref T)`, it can be from both. `Inside` in `borrows.rs` checks implementations for that, and calls rely on it. To
+  the checker, what a parameter refers to is a loan that `is_outside`
 - A `ref` of a tuple is the tuple itself if all of its parts are always copied, such as `(String, ref Tree)`
 - Small functions of the library that are not generic cannot be inlined into programs, since each module is compiled on its own
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method

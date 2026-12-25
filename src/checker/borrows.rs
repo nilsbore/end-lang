@@ -81,11 +81,47 @@ enum Event {
 #[derive(Debug, Clone, PartialEq)]
 enum Leaving {
     /// As its result, which may only borrow from these parameters, or from all.
-    Result(Option<Vec<Path>>),
+    Result(Option<Vec<Path>>, Option<Inside>),
     /// Into something that belongs to the caller.
     Store,
     /// Into a variable that says what it borrows from.
     Variable(Vec<Path>),
+}
+
+/// With `next: (mut T) -> Option[Item]` in a trait, an `Item` is not borrowed from the `T`, but it can be from what that refers to.
+/// Generic code could not know otherwise. A trait allows it with `ref[c] Item` as the result, or with a parameter that is a `ref`.
+#[derive(Debug, Clone, PartialEq)]
+struct Inside {
+    params: Vec<usize>,
+    /// For errors.
+    trait_: String,
+    member: String,
+}
+
+impl Inside {
+    fn of_member(env: &Env, trait_: TraitId, member: &TraitMember) -> Option<Inside> {
+        if borrows(&member.result_permission) || env.is_borrowing(&member.result) {
+            return None;
+        }
+        let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
+        let params = member.params.iter().enumerate().filter(|(_, param)| !is_ref(param)).map(|(index, _)| index).collect();
+        Some(Inside { params, trait_: env.trait_(trait_).name.clone(), member: member.name.clone() })
+    }
+
+    fn of_func(env: &Env, func: &FuncDef) -> Option<Inside> {
+        let Owner::Impl(id) = func.owner else { return None };
+        // It gives a `ref` where the trait has a value, which counts as one for generic code.
+        if borrows(&func.result_permission) {
+            return None;
+        }
+        let trait_ = env.impl_(id).trait_.id;
+        let member = env.trait_(trait_).members.iter().find(|member| member.name == func.name)?;
+        Inside::of_member(env, trait_, member)
+    }
+}
+
+fn borrows(permission: &Option<Permission>) -> bool {
+    permission.as_ref().map_or(false, |permission| matches!(permission.kind, PermissionKind::Ref | PermissionKind::Mut))
 }
 
 struct Node {
@@ -232,10 +268,7 @@ impl<'a> Builder<'a> {
     /// The function gives a value to its caller.
     fn leave(&mut self, sources: Vec<Source>, span: &Span) {
         let Some(func) = self.func else { return };
-        let borrows = func.result_permission.as_ref().map_or(false, |permission| {
-            matches!(permission.kind, PermissionKind::Ref | PermissionKind::Mut)
-        });
-        if !borrows && !self.env.is_borrowing(&func.result) {
+        if !borrows(&func.result_permission) && !self.env.is_borrowing(&func.result) {
             return;
         }
         let allowed = func.origins.as_ref().map(|origins| {
@@ -246,7 +279,8 @@ impl<'a> Builder<'a> {
             origins.iter().map(path).collect()
         });
         if let Some(id) = self.hold(sources) {
-            self.add(Event::Escape(id, Leaving::Result(allowed), span.clone()));
+            let inside = Inside::of_func(self.env, func);
+            self.add(Event::Escape(id, Leaving::Result(allowed, inside), span.clone()));
         }
     }
 
@@ -645,6 +679,27 @@ impl<'a> Builder<'a> {
             }
         }
         let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
+        let inside = match callee {
+            Callee::Func(id, _) => Inside::of_func(env, env.func(*id)),
+            Callee::TraitMember { trait_, member, .. } => {
+                Inside::of_member(env, trait_.id, &env.trait_(trait_.id).members[*member])
+            }
+            Callee::Value(_) => None,
+        };
+        // What the variable holds, without a loan of the variable. Loans of what can be changed are such ones as well.
+        let is_inside = |index: usize| {
+            let (_, arg) = args.iter().find(|(other, _)| *other == index)?;
+            // A value that moves has no loan of the variable, which can get another one in the meantime.
+            let moves = self.moves.contains(&(arg as *const Expr));
+            if !inside.as_ref()?.params.contains(&index) || matches!(arg.ty, Ty::Held(..)) || moves {
+                return None;
+            }
+            let place = match &arg.kind {
+                ExprKind::Access(AccessOp::Mut, place) => place,
+                _ => arg,
+            };
+            Path::of(place).map(|path| Source::HeldToRead(path.root))
+        };
         // These cannot be in the result.
         let is_value = matches!(callee, Callee::Value(_));
         let changing_args: Vec<usize> = args
@@ -659,6 +714,7 @@ impl<'a> Builder<'a> {
                 // The function does not know the type of its result, so it is not one of the functions that it got.
                 let param = params.get(*index).map(|param| param.ty.unheld());
                 Some(match param {
+                    _ if is_inside(*index).is_some() => is_inside(*index)?,
                     Some(Ty::Func(..)) if is_unknown => Source::ResultOf((*held)?),
                     _ if changing_args.contains(index) => Source::HeldToRead((*held)?),
                     _ => Source::All((*held)?),
@@ -988,7 +1044,7 @@ impl<'a> Solver<'a> {
         let held = self.forward();
         let mut found = BTreeSet::new();
         for (id, node) in self.nodes.iter().enumerate() {
-            if let (Event::Escape(holder, Leaving::Result(_), _), Some(held)) = (&node.event, &held[id]) {
+            if let (Event::Escape(holder, Leaving::Result(..), _), Some(held)) = (&node.event, &held[id]) {
                 let loans = held.get(holder).into_iter().flatten().map(|held| &self.loans[held.loan]);
                 found.extend(loans.map(|loan| loan.path.root));
             }
@@ -1244,8 +1300,9 @@ impl<'a> Solver<'a> {
         let belongs_to_caller = self.locals.get(root).map_or(false, |local| local.is_param)
             && (loan.is_outside || self.locals[root].holding != Holding::Own);
         match leaving {
-            Leaving::Store | Leaving::Result(None) => belongs_to_caller,
-            Leaving::Result(Some(allowed)) => {
+            Leaving::Result(_, Some(inside)) if !loan.is_outside && inside.params.contains(&root) => false,
+            Leaving::Store | Leaving::Result(None, _) => belongs_to_caller,
+            Leaving::Result(Some(allowed), _) => {
                 belongs_to_caller && allowed.iter().any(|origin| origin.contains(&loan.path))
             }
             Leaving::Variable(allowed) => allowed.iter().any(|origin| origin.contains(&loan.path)),
@@ -1312,8 +1369,12 @@ impl<'a> Solver<'a> {
         let belongs_to_caller = self.may_leave(loan, &Leaving::Store);
         let message = match leaving {
             Leaving::Variable(allowed) => self.other_origin(&path, allowed),
-            Leaving::Result(Some(allowed)) if belongs_to_caller => self.other_origin(&path, allowed),
-            Leaving::Result(_)
+            Leaving::Result(_, Some(inside)) if belongs_to_caller && !loan.is_outside && inside.params.contains(&loan.path.root) => format!(
+                "`{}` cannot give something that is borrowed from `{}`, since the trait `{}` does not say so. Use `.share` for another owner",
+                inside.member, path, inside.trait_
+            ),
+            Leaving::Result(Some(allowed), _) if belongs_to_caller => self.other_origin(&path, allowed),
+            Leaving::Result(..)
                 if self.is_closure && self.locals.get(loan.path.root).map_or(false, |local| !local.is_captured) =>
             {
                 format!("`{}` is only lent to this function while it runs, so the result cannot borrow from it", path)
@@ -1324,7 +1385,7 @@ impl<'a> Solver<'a> {
             Leaving::Store if self.is_closure && self.locals.get(loan.path.root).map_or(false, |local| local.is_param) => {
                 format!("`{}` is only lent to this function while it runs, so it cannot be kept", path)
             }
-            Leaving::Result(_) => format!("this borrows from `{}`, which ends with the function", path),
+            Leaving::Result(..) => format!("this borrows from `{}`, which ends with the function", path),
             Leaving::Store => format!("this borrows from `{}`, which ends before what it is stored in", path),
         };
         let error = Diagnostic::new(message, span.clone());
