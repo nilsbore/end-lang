@@ -1,26 +1,48 @@
 # Programming Language Design Summary
 
+End combines structural types with names, and traits that can be added to a type later. Programs are compiled to native code, and need no
+garbage collector: values have owners, and the compiler checks what is borrowed.
+
+This describes the language as it is. `PLAN.md` has the decisions with their reasons, and what is not done yet. A test checks all examples
+in here that are marked as `python`.
+
 ## Core Type System Philosophy
 
 ### Structural Typing with Nominal Classes
-- Types are compared by structure, but the nominal class is also part of the type identity
-- Enables both duck typing flexibility and nominal type safety
-- Types can be refined through intersection using the `^` operator
+- A type is a set of facts: the names it carries, its fields, and its traits. A value fits where all facts that are asked for are there
+- A name in a signature asks for that name. A type that only has the same fields does not fit
+- A function that only needs fields asks for them, and takes every type that has them
+
+```python
+def type Named = {name: String}
+def type Person = Named^{age: i32}
+
+def title(x: Named) -> String = "Dear " + x.name
+def shout(x: {name: String}) -> String = x.name.toUpper()
+
+def main() -> () =
+    let ada = Person(name = "Ada", age = 36)
+    # A `Person` is a `Named`, and also has a name
+    print(title(ada) + ", " + shout(ada))
+    # This has no name of a type, so `title` does not take it
+    print(shout({name = "x"}))
+```
 
 ### Intersection Types via `^` Operator
-- `^` creates intersection types: `i32^Add` means "a type that is both i32 AND has Add trait"
-- Creates subtyping relationships: `i32^Add <: i32` and `i32^Add <: Add`
-- Can chain multiple traits: `i32^Add^Print^Compare`
-- **Key insight**: Implementing `i32^Add` automatically implements Add for all structural types containing i32 fields
+- `^` puts facts together: `Named^{age: i32}` has the name `Named` and one more field, and `i32^Add` is an `i32` that has the trait `Add`
+- The result can be used as each of its parts: `Person <: Named` and `Person <: {age: i32}`
+- Traits can be chained as bounds: `for T: Add^Print^Order`
+- A type has the traits of what it is based on. If `Named` has `Show`, so does `Person`
+- **It does not get the traits of its fields.** If `i32` has `Add`, a `{x: i32}` has not. Generic code can use the `Add` of the field. The
+  first design wanted this to happen by itself, but nobody can say what `Person + Person` means
 
 ## Type Definitions
 
 ### Basic Type Definitions
 ```python
-def type Person = {
-    name: String,
-    address: String,
-    age: u8,
+def type Address = {
+    street: String,
+    city: String,
 }
 
 def type Vec3 for T: type = {
@@ -28,79 +50,178 @@ def type Vec3 for T: type = {
     y: T,
     z: T,
 }
+
+# Other modules do not see this field, and cannot make such a value
+export def type Account = {owner: String, private balance: i64}
+export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
 ```
+
+`def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
 
 ### Sum Types (Algebraic Data Types)
 ```python
-def type Option for T: type =
-    | None
-    | Some(T)
+def type Shape =
+    | Point
+    | Circle(f64)
+    | Rectangle(f64, f64)
+
+def area(shape: Shape) -> f64 = match shape:
+    | Point => 0.0
+    | Circle(r) => 3.14159 * r * r
+    | Rectangle(w, h) => w * h
+```
+
+### One of Several Types
+`A | B` is a value of one of these types. It needs no definition, and `match` takes it apart. It is mostly used for errors.
+
+```python
+def type TooLong = {message: String, by: i32}
+def type Empty = {message: String}
+
+def check(text: String) -> Result[String, TooLong | Empty] =
+    if text.isEmpty(): Err(Empty(message = "nothing there"))
+    elif text.len() > 5: Err(TooLong(message = "too long", by = text.len() - 5))
+    else: Ok(text)
+
+def main() -> () = match check("abcdefgh"):
+    | Ok(text) => print(text)
+    | Err(TooLong(e)) => print("remove " + e.by.toString())
+    # What is left can only be an `Empty`
+    | Err(e) => print(e.message)
+```
+
+### Tuples and Sizes
+`(1, "a")` has the type `(i32, String)`. An `Array[T, N]` has a size that is a part of its type, and functions can have sizes as parameters.
+
+```python
+def dot(a: Array[f64, N], b: Array[f64, N]) -> f64 for N: size =
+    let sum = 0.0
+    for i in range(0, N): sum = sum + a[i] * b[i]
+    sum
+
+def main() -> () =
+    let (x, y): (Array[f64, 2], Array[f64, 2]) = ([1.0, 2.0], [3.0, 4.0])
+    print(dot(x, y))
 ```
 
 ## Traits System
 
 ### Trait Definition
-- Traits define structural requirements (members and methods)
-- Traits can extend other traits
-- Implementation must be explicit via open/close blocks
+- A trait lists functions. The first type parameter is the type that has the trait
+- A trait can ask for another one, and can have more type parameters
+- It has no functions with a body
 
 ```python
-def trait Print for T: type = {
-    print: (T) -> str,
+def trait Show for T: type = {
+    show: (T) -> String,
 }
 
-def trait ScreenPrint for T: Print = {
-    screen_print: (T) -> (),
+# Everything with `Loud` has `Show` too
+def trait Loud for T: Show = {
+    loud: (T) -> String,
 }
+
+# A type can implement this several times, for other units
+def trait Into for A: type, B: type = {
+    into: (A) -> B,
+}
+
+def Show^i32.show(self: i32) -> String = self.toString()
+def Loud^i32.loud(self: i32) -> String = self.show() + "!"
+def Into[f64]^i32.into(self: i32) -> f64 = f64(self)
+
+def twice(x: T) -> String for T: Loud = x.show() + x.loud()
+
+def main() -> () = print(twice(1))
 ```
 
 ### Trait Implementation
-- Uses open/close blocks to add implementations
-- Can implement traits for existing types retroactively
-- Implementations propagate through structural composition
-
-```python
-open Add^i32
-def add(a: i32, b: i32) -> i32 = a + b
-close Add^i32
-# Now i32^Add exists as a type
-```
+- It is always written, for one type and one trait. Nothing gets a trait because it happens to have the right functions
+- It can come later than the type, also in another module. It has to be in the module of the trait or that of the type, so that
+  there cannot be two that nobody knows about
+- It holds everywhere, also for modules that do not import it
+- `def Equal^Color` without a body compares all parts, and `def MustUse^Change` is enough for traits without functions
 
 ## Open/Close Blocks
 
-### Dual Purpose
-1. **Type Extension**: Add methods and trait implementations to types
-2. **Namespacing**: Create and manage namespaces
+A method can be written alone, or in a block that says what the functions in it belong to. Both mean the same.
 
-### Syntax Variations
 ```python
-# Direct method syntax (syntactic sugar)
-def Person.changeAddress(self: Person, address: String) -> ()
+def type Money = {cents: i64}
 
-# Equivalent open/close syntax
-open Person
-def changeAddress(self: Person, address: String) -> ()
-close Person
+# One method
+def Money.isDebt(self: Money) -> bool = self.cents < 0
 
-# Trait implementation
-open Add^Vec[T] for T: Add
-def add(a: Vec[T], b: Vec[T]) -> Vec[T] = ...
-close Add^Vec[T]
+# Several
+open Money
+def euros(self: Money) -> i64 = self.cents / 100
+def new(euros: i64) -> Money = {cents = euros * 100}
+close Money
+
+# The functions of a trait
+open Order^Money
+def compare(a: Money, b: Money) -> i32 = a.cents.compare(b.cents)
+close Order^Money
+
+def Equal^Money
+def main() -> () = print((Money.new(3).euros(), Money.new(1) < Money.new(2)))
 ```
 
 ## Generic Programming
 
-### Type Parameters
-- `for T: type` - generic type parameter
-- `for T: Add` - bounded type parameter (T must have Add trait)
-- `for M: size, N: size` - size parameters for arrays/tensors
+- `for T: type` is any type, `for T: Order` one with this trait, and `for T: {name: String}` one with this field
+- `for N: size` is a number that is known when the program is compiled
+- A generic function is checked once, with what its bounds say. The compiler then makes a version for each type that it is used with
 
-### Generic Functions
 ```python
-def times(a: T, b: T) -> T for T: type = a * b
-def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] 
-    for T: type, L: size, M: size, N: size
+def largest(items: Vec[T]) -> Option[ref T] for T: Order =
+    if items.isEmpty(): return None
+    let best = 0
+    for i in range(1, items.len()): if items[i] > items[best]: best = i
+    Some(items[best].ref)
+
+def rename(x: mut T, name: String) -> () for T: {name: String} =
+    x.name = name
 ```
+
+## Ownership and Borrowing
+
+Every value has an owner, and is released after its last use. The model comes from Dada: everything is written with words, and no types have
+lifetimes with names of their own.
+
+- Numbers, texts, and types that only contain those are copied without a word
+- Lists, maps, trees, and what contains them move. The compiler asks what is meant: `x.give` hands `x` over, and `x.share` makes another owner
+- A share is the same value, and independent from then on. It costs nothing until one of them is changed, which then gets a copy
+- A parameter only borrows. `mut` can change what belongs to the caller, and `given` takes it over
+- While something is borrowed, it cannot be changed. What a result is borrowed from is a part of the signature, as in `ref[self] T`
+
+```python
+def total(v: Vec[i32]) -> i32 = v.fold(0, fn(a, b) => a + b)
+def add(v: mut Vec[i32], n: i32) -> () = v.mut.push(n)
+def closed(v: given Vec[i32]) -> Vec[i32] =
+    v.mut.push(0)
+    v
+def firstOf(v: Vec[Vec[i32]]) -> ref[v] Vec[i32] = v[0]
+
+def main() -> () =
+    let numbers = [1, 2]
+    add(numbers.mut, 3)
+    let before = numbers.share
+    add(numbers.mut, 4)
+    print((total(before), total(numbers)))
+    # `numbers` cannot be used after this
+    print(closed(numbers.give))
+    print(firstOf([[1], [2]]))
+```
+
+- `without copy` in the definition of a type says that its values move, although they could be copied. A random generator is one, since a
+  copy would give the same numbers again
+- `onRelease(fn() => ...)` calls a function when nobody has a value any more, for files and the like
+- There is no code that turns these checks off
+
+### Functions Without a Name
+`fn(x) => x + n` can use the variables around it, be stored and returned. One that changes a variable has another type, `mut (A) -> B`. It can only be
+called and passed on, so nothing else can happen to the variable in the meantime.
 
 ## Collections and Iterators
 
@@ -251,84 +372,127 @@ code relies on that, and implementations are checked for it. So the items of an 
   a part of a function would run in another one. `tree.each(fn(node) => ...)` does it visibly
 - **No conversion without a word.** A collection does not turn into an iterator on its own, so `items()`, `taken()` and `chars()` are written
 
+## Errors
+
+A function that can fail gives a `Result[T, E]`. `?` takes the value out, or returns the error. The error converts to what the function fails with:
+to a type with more alternatives, or to one that only asks for a field.
+
+```python
+def type BadNumber = {message: String, text: String}
+
+def number(text: String) -> Result[i64, BadNumber] = text.toInt().okOr({message = "`" + text + "` is no number", text = text})
+
+def sum(file: Path) -> Result[i64, FileError | BadNumber] =
+    let total = i64(0)
+    for line in readFile(file)?.lines(): total = total + number(line)?
+    Ok(total)
+
+# Here, all that matters is the message
+def main() -> Result[(), {message: String}] =
+    match sum(path("numbers.txt")):
+    | Err(NotFound) => print("there is no such file")
+    | Err(e) => return Err(e)
+    | Ok(n) => print(n)
+    Ok(())
+```
+
+- It is an error to do nothing with a `Result`. `let _ = f()` says that it does not matter
+- A mistake in the program, such as an index that is too large or a number that overflows, stops it with the place of the mistake
+
 ## Module System
 
-### Namespace Hierarchy
-- Files are automatic namespaces (like Python modules)
-- Folder hierarchy creates nested namespaces
-- `#import file` imports modules
-- `open NameSpace` enters a namespace scope
-- Close statements or EOF ends the scope
+- A file is a module, and a directory with a `mod.end` too. `math/geometry.end` is `math.geometry`
+- Only what is marked with `export` can be used by others
+- A package is a directory with a `dacapo.toml`, which names other packages that it needs
+
+```
+from math.geometry import area, Shape
+export from shapes import Circle
+
+export def type Number = {value: i32}
+```
+
+All types at the boundaries of functions are written. So a module can be checked without looking into the bodies of others, and all of them are
+compiled at the same time. They can also import each other.
 
 ## Control Flow
 
-### Pattern Matching
+- `if`/`elif`/`else` and `match` are values, and `while` and `for` are not
+- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
+- `let` makes a variable, which can be changed with `=`. There is no `break`, but `return` ends the function from everywhere
+
 ```python
-def isEmpty(v: Option[i32]) -> bool = 
-    match v:
-    | None => False
-    | Some(val) => True
+def describe(n: i32, unit: String) -> String = match (n, unit):
+    | (0, _) => "nothing"
+    | (1, "day") => "a day"
+    | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
+
+def main() -> () =
+    let left = 3
+    while left > 0:
+        print(describe(left, "day"))
+        left = left - 1
 ```
 
-### Standard Control Structures
-- `if`/`elif`/`else` chains
-- `while` loops
-- `for` loops with `range()` and `zip()`
-- `let` bindings for variables
-- Assignment with `=`
+## Threads
+
+`spawn(fn() => ...)` runs a function on another thread, and `task.wait()` gives its result. Only functions that change nothing around them can do that, which
+their type says. So there are no data races, and no type needs a mark for being sent. Channels pass values on, and a `Mutex` is for
+something that several tasks change.
+
+```python
+def main() -> () =
+    let numbers = collect(range(0, 1000))
+    let half = spawn(fn() => numbers.slice(0, 500).fold(0, fn(a, b) => a + b))
+    print(numbers.slice(500, 1000).fold(half.wait(), fn(a, b) => a + b))
+```
 
 ## Key Design Principles
 
-### Compositional Type Propagation
-When a base type implements a trait, structural types containing that base type can automatically leverage that implementation. This enables powerful composition without boilerplate.
+### Say What Happens
+Nothing that costs or changes something happens without a word: `.mut` where a function changes a variable, `.give` where it is gone, `?` where a
+function can end. What is the same for everybody needs no word, such as reading.
 
 ### Explicit Implementation Required
-Unlike pure structural typing, trait satisfaction must be explicitly declared through open/close blocks. This provides intentionality and prevents accidental interface satisfaction.
+A type has a trait because somebody wrote it. That prevents accidents, and tells why it is so.
 
 ### Retroactive Implementation
-Types can gain new capabilities after definition through open/close blocks, similar to extension methods but more powerful as they modify the type itself.
+Types can get new abilities after their definition, also those of others.
 
 ### Structural Subtyping with Nominal Anchoring
-The type system combines the flexibility of structural typing with the intentionality of nominal typing, allowing for both safe refactoring and flexible composition.
+Names say what a value means, and fields what it has. A function asks for what it needs.
 
-## Implementation Considerations
+### Mistakes Are Found When the Program Is Compiled
+The library is made so that it is hard to use wrongly: a path is not a text, a duration has a unit, and a result has to be looked at. But not every
+number needs a type of its own.
 
-### Type Inference
-- Complex due to intersection types and structural subtyping
-- Requires careful handling of type propagation through structures
-- Consider existing research on MLstruct for structural subtyping
+## How It Is Implemented
 
-### Method Resolution
-- Need clear rules for resolving methods when types have multiple traits
-- Consider precedence rules or explicit disambiguation syntax
-- Handle diamond problem in trait hierarchies
+- **Types** are kept as sets of facts, and not as trees of `^`. So order and nesting do not matter
+- **Checking goes both ways:** an expected type is passed down, and one that is found is passed up. Types are only inferred inside of bodies
+- **Implementations** are found by trait and type. Two that overlap are an error
+- **Generic functions** are compiled once for each type that they are used with. There are no tables of functions at run time
+- **Memory** is counted: lists, texts and trees know how many owners they have. The borrow checker makes most counting unnecessary, and allows to
+  change a value in place if there is one owner
+- The compiler writes LLVM code for each module, and `clang` turns it into native code
 
-### Type System Foundation
-Recommended hybrid approach combining:
-1. **MLstruct** - for core structural subtyping
-2. **DOT Calculus** - for intersection types (`^` operator)
-3. **Modular Type Classes** - for trait system and retroactive implementation
-4. **Row Polymorphism** - for extensible records
+## Questions That Were Open
 
-### Compilation Strategy
-- Track both structural and nominal type information
-- Maintain trait implementation tables for dispatch
-- Consider monomorphization vs. vtable approaches for generics
-- Optimize for common patterns (e.g., numeric types with arithmetic traits)
+1. **Can variables be changed?** Yes, all that own their value. `.mut` lets a function change them
+2. **What if several traits have a method with the same name?** A field comes first, then a method of the type, then one of a trait. If several still fit, it
+   is an error
+3. **Is there a `Self` type?** No. The first type parameter of the trait stands for it, and has a name like the others
+4. **How are conflicting implementations prevented?** They have to be in the module of the trait or the type, and may not overlap
+5. **How far does inference reach?** To the end of the function. Signatures are always written
+6. **How is memory managed?** With owners, borrowing and counts. See above
+7. **What about effects?** Only one is a part of the type: whether a function changes something around it
 
-## Open Questions for Design
-
-1. **Mutability Model**: Are `let` bindings immutable by default? Is there a `var` or `mut` keyword?
-2. **Method Resolution**: How to handle ambiguous method names from multiple traits?
-3. **Self Type**: Is there a `Self` type for traits, or always explicit type names?
-4. **Trait Coherence**: Rules for preventing conflicting implementations?
-5. **Type Inference Scope**: How far does type inference reach? Full program or function-local?
-6. **Memory Management**: Garbage collection, reference counting, or manual?
-7. **Async/Effects**: How do effects, async operations, or capabilities fit into the type system?
+What is still open is in `PLAN.md`: calling C libraries, arithmetic with sizes, and `mut` inside of other types, among others.
 
 ## Unique Contributions
 
-1. **Intersection types with structural propagation**: The insight that `i32^Add` provides Add to all structural types containing i32
-2. **Open/close blocks for retroactive implementation**: Clean syntax for extending types post-definition
-3. **Unified namespace and type extension mechanism**: Dual use of open/close for both purposes
-4. **Nominal anchoring in structural system**: Maintaining type names while using structural comparison
+1. **Names and structure in one type system:** a function decides for each parameter whether the name matters or only the fields
+2. **Errors that fit together:** an error can be used as every type that asks for less, so functions with different errors need no conversions
+3. **Owners without lifetimes to name, and every type can be shared:** generic code never has to ask for the permission to copy
+4. **Loops that say what they do** with a collection, by the same words as everywhere else
+5. **Open/close blocks** for methods, for traits and for types of others

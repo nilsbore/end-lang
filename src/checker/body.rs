@@ -2303,14 +2303,16 @@ impl<'a> BodyChecker<'a> {
 
     /// Call a known function. For a method, `receiver` is the first argument.
     /// The type of the error, if the function gives a `Result` and its arguments say more about that than what is expected. Another
-    /// `Result` can be expected, which it becomes then. Functions without a name still need to know what is expected.
+    /// `Result` can be expected, which it becomes then. An error that is passed, or made by a function without a name, still needs to
+    /// know what is expected.
     fn error_of_arguments(&mut self, def: &FuncDef, result: &Ty) -> Option<Ty> {
         let Ty::Named(id, args) = result else { return None };
         let error = args.get(1).filter(|_| Some(*id) == self.env.prelude_type("Result"))?;
         let Ty::Named(_, declared) = &def.result else { return None };
         let is_param = matches!(declared[1], Ty::Param(_)) && self.infer.open_kind(error) == Some(Kind::Any);
         let mut is_made = |ty: &Ty| matches!(ty, Ty::Func(_, result) if result.any(&mut |ty| *ty == declared[1]));
-        let is_made = def.params.iter().any(|param| param.ty.any(&mut is_made));
+        // The error itself can convert too, and `{message = ...}` has to know what to become.
+        let is_made = def.params.iter().any(|param| param.ty == declared[1] || param.ty.any(&mut is_made));
         (is_param && !is_made).then(|| error.clone())
     }
 
@@ -2615,7 +2617,7 @@ impl<'a> BodyChecker<'a> {
             }
             Ok(Some(method)) => {
                 let ty = object.ty.clone();
-                self.call_method(method, &ty, Some(object), name, args, span, None)
+                self.call_method(method, &ty, Some(object), name, args, span, hint)
             }
         }
     }

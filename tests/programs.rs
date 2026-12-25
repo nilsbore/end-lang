@@ -837,11 +837,9 @@ fn the_runner_only_does_what_is_needed() {
 #[test]
 fn examples_in_the_summary_are_programs() {
     let summary = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("lang-design-summary.md")).unwrap();
-    // The other parts are older, and only show ideas.
-    let part = &summary[summary.find("## Collections and Iterators").unwrap()..summary.find("## Module System").unwrap()];
     let directory = tempfile::tempdir().unwrap();
-    let blocks: Vec<_> = part.split("```python\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-    assert!(blocks.len() > 3);
+    let blocks: Vec<_> = summary.split("```python\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
+    assert!(blocks.len() > 12);
     for block in blocks {
         let file = directory.path().join("example.end");
         fs::write(&file, block).unwrap();

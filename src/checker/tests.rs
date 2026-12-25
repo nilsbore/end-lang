@@ -1306,7 +1306,10 @@ fn items_that_can_be_errors_are_gathered() {
     accepts(&with("def f(v: Vec[String]) -> Result[i32, {message: String}] =\n    let all: Vec[i32] = gatherOk(v.items().map(fn(s) => two(s)))?\n    Ok(all.len())"));
     rejects(&with("def f(v: Vec[String]) -> Result[Vec[i32], A] = gatherOk(v.items().map(fn(s) => two(s)))"), "expected `Result[Vec[i32], A]`, found `Result[Vec[i32], A | B]`");
     rejects(&with("def f(v: Vec[String]) -> Result[Vec[String], A] = gatherOk(v.items().map(fn(s) => one(s)))"), "does not implement `Iterate[Result[String, A]]`, only `Iterate[Result[i32, A]]");
-    // What is expected still decides for functions without a name, and if nothing else does.
+    // What is expected still decides for an error that is passed, for functions without a name, and if nothing else does.
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, A] = x.okOr({message = \"none\"})"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, A | C] = x.okOr(A(message = \"none\"))"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, {message: String}] = x.okOr(B(message = \"none\", b = 1))"));
     accepts(&with("def run(f: () -> Result[T, E]) -> Result[T, E] for T: type, E: type = f()\ndef g(x: bool) -> Result[i32, A | C] = run(fn() => if x: Err(A(message = \"\")) else: Err(C(c = 1)))"));
     accepts(&with("def none() -> Result[T, E] for T: type, E: type = none()\ndef g() -> Result[i32, A | C] = none()"));
 }
@@ -1881,8 +1884,8 @@ def k() -> () =
 ",
     );
     rejects("def f() -> () =\n    let g = fn(x) => x", "cannot tell what the type of `x` is here");
-    rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `Vec[bool]`, found `Vec[i32]`");
-    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `mut (i32) -> _`, found `(String) -> _`");
+    rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `bool`, found `i32`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `mut (i32) -> i32`, found `(String) -> i32`");
     rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "this function has 2 parameters, but it is called with 1 value");
     rejects("def f() -> i32 = (fn(a: i32, a: i32) => a)(1, 2)", "parameter `a` is repeated");
     rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x) => y)", "`y` is not defined");
