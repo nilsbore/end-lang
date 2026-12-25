@@ -933,7 +933,7 @@ static String *read_text(FILE *file, bool whole) {
 }
 
 // What the library turns into its types of errors.
-typedef enum { FINE = 0, NOT_FOUND = 1, NO_PERMISSION = 2, NOT_TEXT = 3, OTHER = 4 } Problem;
+typedef enum { FINE = 0, NOT_FOUND = 1, NO_PERMISSION = 2, NOT_TEXT = 3, OTHER = 4, CLOSED = 5 } Problem;
 
 typedef struct {
     int32_t problem;
@@ -1833,20 +1833,15 @@ static OpenFile *find_file(int64_t id) {
     return NULL;
 }
 
-static OpenFile *need_file(int64_t id) {
-    OpenFile *entry = find_file(id);
-    if (!entry) end_panic("this file was closed already");
-    return entry;
-}
-
 static void note_problem(OpenFile *entry, const char *problem) {
     if (!entry->problem) entry->problem = strdup(problem);
 }
 
-// Without its line break. Nothing at the end, or if it cannot be read, which is noted.
-void end_fileLine(MaybeString *result, int64_t id) {
-    OpenFile *entry = need_file(id);
-    *result = (MaybeString){false, &no_text};
+// Without its line break. `OTHER` at the end, or if it cannot be read, which is noted.
+void end_fileLine(Outcome *result, int64_t id) {
+    OpenFile *entry = find_file(id);
+    *result = (Outcome){entry ? OTHER : CLOSED, &no_text};
+    if (!entry) return;
     errno = 0;
     String *line = entry->problem ? NULL : read_text(entry->file, false);
     if (ferror(entry->file)) note_problem(entry, strerror(errno));
@@ -1862,18 +1857,21 @@ void end_fileLine(MaybeString *result, int64_t id) {
     } else if (line) {
         if (line->bytes[line->length - 1] == '\n') line->length--;
         if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
-        *result = (MaybeString){true, line};
+        *result = (Outcome){FINE, line};
     }
     pthread_mutex_unlock(&entry->lock);
 }
 
-void end_fileWrite(int64_t id, const String *text) {
-    OpenFile *entry = need_file(id);
+// Not if it was closed. Other problems are noted.
+bool end_fileWrite(int64_t id, const String *text) {
+    OpenFile *entry = find_file(id);
+    if (!entry) return false;
     errno = 0;
     if (fwrite(text->bytes, 1, text->length, entry->file) != (size_t)text->length) {
         note_problem(entry, strerror(errno ? errno : EIO));
     }
     pthread_mutex_unlock(&entry->lock);
+    return true;
 }
 
 // Gives the first problem, which belongs to the caller. Keeps the lock.
@@ -1887,7 +1885,11 @@ static char *close_entry(OpenFile *entry) {
 
 // The text is the reason if anything went wrong since the file was opened.
 void end_fileClose(Outcome *result, int64_t id) {
-    OpenFile *entry = need_file(id);
+    OpenFile *entry = find_file(id);
+    if (!entry) {
+        *result = (Outcome){CLOSED, &no_text};
+        return;
+    }
     char *problem = close_entry(entry);
     Problem kind = entry->is_not_text ? NOT_TEXT : OTHER;
     free(entry->name);

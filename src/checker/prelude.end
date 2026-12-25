@@ -1390,8 +1390,9 @@ export def type Reader without copy = {path: Path, private number: i64, private 
 # The next line without its line break, or `None` at the end. `for line in file.mut` reads all of them. It
 # also ends if the file cannot be read, or is not valid UTF-8, which `close` tells.
 export def Reader.readLine(self: Reader) -> Option[String] =
-    let (ok, line) = fileLine(self.number)
-    if ok: Some(line)
+    let (problem, line) = fileLine(self.number)
+    if problem == 5: closedAlready(self.path)
+    if problem == 0: Some(line)
     else: None
 
 def Iterate[String]^Reader.next(self: mut Reader) -> Option[String] = self.readLine()
@@ -1400,6 +1401,7 @@ def Iterate[String]^Reader.next(self: mut Reader) -> Option[String] = self.readL
 # error output, and the program ends with code 1. Nothing can use the file after `file.give.close()`.
 export def Reader.close(self: given Reader) -> Result[(), IoError | NotText] =
     let (problem, reason) = fileClose(self.number)
+    if problem == 5: closedAlready(self.path)
     if problem == 0: Ok(())
     elif problem == 3: Err(notText(self.path, reason))
     else: Err(IoError(path = self.path, message = self.path.toString() + ": " + reason))
@@ -1408,10 +1410,12 @@ export def Reader.close(self: given Reader) -> Result[(), IoError | NotText] =
 export def type Writer without copy = {path: Path, private number: i64, private cleanup: Cleanup}
 
 # Whether it worked is only known after `close`.
-export def Writer.write(self: Writer, text: String) -> () = fileWrite(self.number, text)
+export def Writer.write(self: Writer, text: String) -> () =
+    if !fileWrite(self.number, text): closedAlready(self.path)
 
 export def Writer.close(self: given Writer) -> Result[(), IoError] =
     let (problem, reason) = fileClose(self.number)
+    if problem == 5: closedAlready(self.path)
     if problem == 0: Ok(())
     else: Err(IoError(path = self.path, message = self.path.toString() + ": " + reason))
 
@@ -1423,9 +1427,11 @@ export def writeTo(path: Path, work: mut (Writer) -> T) -> Result[T, AccessError
     file.give.close()?
     Ok(value.give)
 
+def closedAlready(path: Path) -> () = panic(path.toString() + " was closed already, through another share of it")
+
 def tryOpen(path: String, mode: i32) -> (i32, i64, String) = builtin
-def fileLine(number: i64) -> (bool, String) = builtin
-def fileWrite(number: i64, text: String) -> () = builtin
+def fileLine(number: i64) -> (i32, String) = builtin
+def fileWrite(number: i64, text: String) -> bool = builtin
 def fileClose(number: i64) -> (i32, String) = builtin
 def fileRelease(number: i64) -> () = builtin
 

@@ -590,7 +590,7 @@ def check(file: Result[Reader, FileError]) -> () = match file:
     let data = directory.path().join("data.txt");
     let output = compiler().arg("run").arg(&source).arg("--").arg(&data).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "true\nbefore\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("this file was closed already"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("data.txt was closed already, through another share of it"));
     assert_eq!(fs::read_to_string(&data).unwrap(), "abc\n".repeat(400));
 }
 

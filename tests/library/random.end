@@ -76,3 +76,10 @@ def test "new ones and secrets are different" =
 def test "a short secret" =
     shouldStop("a secret with less than 16 bytes could be guessed")
     secretText(8)
+
+def test "a share continues with the same numbers" =
+    let random = Random.seeded(5)
+    random.mut.next()
+    let again = random.share
+    let found = [random.mut.next(), random.mut.next()]
+    assertEqual([again.mut.next(), again.mut.next()], found)

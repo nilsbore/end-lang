@@ -498,8 +498,19 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
   not help, since programs choose their own words
 - [x] Types that contain something `without copy` have to say it too (2026-12-24), so that one can see it without looking at the
   types of all fields. A quarter of the types in this repository do
-- [ ] `without share`, for values that can never have two owners. Generic code that uses `.share` would need `for T: Share`, which
-  are a dozen places in the library
+- Every type can be shared and given away, so generic code never has to ask. **`x.share` is the same value, and independent from then
+  on.** For a `Vec` that is the same elements, for an iterator the same position, and for a `Random` the same numbers again, which is what
+  an undo needs. A value that only refers to something outside of itself, such as a `Mutex`, `Reader` or `Task`, still refers to the same
+  thing. New types of the library should follow this
+- `mut` changes only this value, and no share sees that. A method without `mut` can change something outside, such as a file, and
+  every share sees that. The exception is a loop over a `Reader`, since `Iterate` asks for `mut`
+- Decided against (2026-12-25): `without share`, for values that can never have two owners. It needs a trait `Share` that nobody can
+  implement, since a type has the traits of its fields, and `for T: Share` in about 17 of 151 generic functions of the library and in
+  other people's code. Only `Random` would gain from it. A file could still be used by a task after it was closed. To think about
+  again if there are several types where a second one is a mistake
+- Also decided against: a `.share` that does something else for some types, such as splitting a `Random`. It only reads the value, so
+  two shares would still be the same, and types would need code of their own for it. A `Random` that all shares continue
+  would need a lock
 - Considered (2026-12-24), and not worth it: functions that are called once at most, so that they can move what they captured. It
   would be a third kind of function, and none of the examples needs it. `spawnWith` gives a value to a task with a channel. To
   think about again if real programs keep missing it
@@ -596,8 +607,7 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 
 - [x] `Path`, `Duration` and `Instant`, and `Reader` and `Writer` instead of one type for files
 - [x] Modules that have to be imported, such as `std.random`. Every program checks what needs no import, so that part should not grow much
-- [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` still does. Only
-  `without share` could prevent that. It matters more since a share can be changed without writing its type
+- [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` does, on purpose
 - [x] `std.process`: programs with a list of arguments, and never a shell. One that is not run is an error (`MustUse`)
 - [x] `std.json`: reads into types. Numbers keep their digits, and a key that is there twice is an error
 - [x] `std.toml`, which was `examples/toml` before. It has the errors of `std.json`, and the dates of `std.date`

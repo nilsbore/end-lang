@@ -724,6 +724,9 @@ Rules that are easy to miss:
 - While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
   Different fields do not conflict. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
   `Reader`, `Task` or `Cleanup`, both mean the same one
+- Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
+  gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
+  share sees, has no `mut`, such as `Writer.write`
 - Only a variable, parameter or result whose type says `shared T` is `Mode::Shared`. It can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it

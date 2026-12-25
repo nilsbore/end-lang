@@ -55,3 +55,39 @@ def test "files are written and read" -> Result[(), FileError] =
     removeDirectory(directory)?
     assert(!directory.exists() && removeDirectory(directory).isErr())
     Ok(())
+
+def test "shares of a file are the same file" -> Result[(), FileError] =
+    let file = path("/tmp") / ("end-" + secretText(16))
+    let out = File.create(file)?
+    out.write("1\n")
+    let other = out.share
+    out.write("2\n")
+    other.write("3\n")
+    out.write("4\n")
+    out.give.close()?
+    let input = File.open(file)?
+    let first = input.readLine()
+    let same = input.share
+    assertEqual((first, input.readLine(), same.readLine(), input.readLine(), same.readLine()), (Some("1"), Some("2"), Some("3"), Some("4"), None))
+    input.give.close()?
+    removeFile(file)
+
+def test "nothing is written after a share was closed" -> Result[(), FileError] =
+    let file = File.create(path("/dev/null"))?
+    file.share.close()?
+    shouldStop("/dev/null was closed already, through another share of it")
+    file.write("a")
+    Ok(())
+
+def test "nothing is read after a share was closed" -> Result[(), FileError] =
+    let file = File.open(path("/dev/null"))?
+    file.share.close()?
+    shouldStop("/dev/null was closed already")
+    for line in file.mut: print(line)
+    Ok(())
+
+def test "a file is closed once" -> Result[(), FileError] =
+    let file = File.create(path("/dev/null"))?
+    file.share.close()?
+    shouldStop("/dev/null was closed already")
+    file.give.close()
