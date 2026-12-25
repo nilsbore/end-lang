@@ -837,7 +837,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 ## Key Files to Understand
 
 - `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
-- `lang-design-summary.md` - Comprehensive language design document
+- `lang-design-summary.md` - Comprehensive language design document. Old, except for collections and iterators, whose examples are tested
 - `examples/syntax_complete.end` - Most current syntax examples
 - `src/lib.rs` - Both programs, with their options and all steps
 - `src/ast.rs` - Complete AST definitions
