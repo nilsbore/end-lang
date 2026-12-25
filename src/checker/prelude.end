@@ -238,7 +238,29 @@ def Iterate[ref T]^Items[C, P].next(self: mut Items[C, P]) -> Option[ref T] for 
     | Some(place) => Some(self.all.itemAt(place))
     | None => None
 
-# Everything that an iterator still gives.
+# Implement this to make a collection from the items of an iterator, with `gather`, and to add them to one, with `addAll`.
+export def trait CollectionFrom for C: type, Item: type = {
+    empty: () -> C,
+    addItem: (mut C, given Item) -> (),
+}
+
+# A collection with everything that an iterator still gives. What it is made for says which one:
+#
+#     let words: Set[String] = gather(text.split(" ").items())
+export def gather(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], T: type =
+    let result: given C = C.empty()
+    for item in items.give: result.mut.addItem(item.give)
+    result
+
+# `collection.mut.addAll(items)` adds everything that an iterator still gives.
+export def trait HasAddAll for C: type, I: type = {
+    addAll: (mut C, given I) -> (),
+}
+
+def HasAddAll[I]^C.addAll(self: mut C, items: given I) -> () for C: CollectionFrom[T], I: Iterate[T], T: type =
+    for item in items.give: self.mut.addItem(item.give)
+
+# Everything that an iterator still gives, as a `Vec`.
 export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
     let result: given Vec[T] = []
     for value in values.give: result.mut.push(value.give)
@@ -406,6 +428,11 @@ def itemAt(self: Vec[T], place: i32) -> ref[self] T = self[place]
 close Collection[T, i32]^Vec[T]
 
 def CollectionMut[T, i32]^Vec[T].changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
+
+open CollectionFrom[T]^Vec[T] for T: type
+def empty() -> Vec[T] = []
+def addItem(self: mut Vec[T], item: given T) -> () = self.mut.push(item.give)
+close CollectionFrom[T]^Vec[T]
 
 def CollectionGive[Taken[T]]^Vec[T].taken(self: given Vec[T]) -> Taken[T] for T: type =
     self.mut.reverse()
@@ -764,6 +791,14 @@ def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.a
 def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.allValues[place].ref)
 close Collection[(ref K, ref V), i32]^Map[K, V]
 
+# A later pair replaces one with the same key.
+open CollectionFrom[(K, V)]^Map[K, V] for K: Hash, V: type
+def empty() -> Map[K, V] = Map.new()
+def addItem(self: mut Map[K, V], item: given (K, V)) -> () =
+    let (key, value) = item.give
+    self.mut.set(key.give, value.give)
+close CollectionFrom[(K, V)]^Map[K, V]
+
 def CollectionGive[TakenPairs[K, V]]^Map[K, V].taken(self: given Map[K, V]) -> TakenPairs[K, V] for K: type, V: type =
     {keys = self.allKeys.give.taken(), values = self.allValues.give.taken()}
 
@@ -868,6 +903,11 @@ open Collection[T, i32]^Set[T] for T: type
 def nextPlace(self: Set[T], place: given Option[i32]) -> Option[i32] = self.map.allKeys.nextPlace(place.give)
 def itemAt(self: Set[T], place: i32) -> ref[self] T = self.map.allKeys[place]
 close Collection[T, i32]^Set[T]
+
+open CollectionFrom[T]^Set[T] for T: Hash
+def empty() -> Set[T] = Set.new()
+def addItem(self: mut Set[T], item: given T) -> () = self.mut.add(item.give)
+close CollectionFrom[T]^Set[T]
 
 def CollectionGive[Taken[T]]^Set[T].taken(self: given Set[T]) -> Taken[T] for T: type = self.map.allKeys.give.taken()
 

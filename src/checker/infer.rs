@@ -981,6 +981,9 @@ impl<'a> Infer<'a> {
                     if self.has_items(ty, trait_) {
                         message += ". Its `.items()` does";
                     }
+                    if self.only_borrows(ty, trait_) {
+                        message += ". The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them";
+                    }
                     message += &self.missing_in_tuple(ty, trait_);
                     if !message.contains(". ") {
                         message += &self.how_to_implement(ty, trait_);
@@ -991,6 +994,15 @@ impl<'a> Infer<'a> {
             }
         }
         None
+    }
+
+    /// Whether a collection could have these items if they were not borrowed.
+    fn only_borrows(&mut self, ty: &Ty, trait_: &TraitRef) -> bool {
+        if Some(trait_.id) != self.env.prelude_trait("CollectionFrom") {
+            return false;
+        }
+        let Ty::Held(Hold::Ref, item) = self.resolve(&trait_.args[0]) else { return false };
+        self.implementation(ty, &TraitRef { id: trait_.id, args: vec![*item] }).is_ok()
     }
 
     /// Whether this is a collection whose iterator is what is needed.

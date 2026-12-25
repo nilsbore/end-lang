@@ -370,6 +370,8 @@ def main() -> () =
   `Vec` passes them on, as in `self.things.itemAt(place)`. `tests/run/collections.end` has some
 - Implement `CollectionGive[I]` for `for x in c.give`, where every `x` belongs to the loop. Its `taken` gives an iterator that has the
   elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
+- `let words: Set[String] = gather(iterator)` makes the collection that is expected, and `c.mut.addAll(iterator)` adds to one. That works
+  for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
   with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`

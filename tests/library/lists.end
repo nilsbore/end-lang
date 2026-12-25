@@ -102,3 +102,39 @@ def test "every collection has items" =
     assertEqual(toMap(collect(map.items())), map)
     let none: Vec[i32] = []
     assertEqual(collect(none.items()).len() + collect(Map[i32, i32].new().items()).len(), 0)
+
+def type Bag without copy = {things: Vec[String]}
+open CollectionFrom[String]^Bag
+def empty() -> Bag = {things = []}
+def addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)
+close CollectionFrom[String]^Bag
+
+def lengths(words: Vec[String]) -> Map[String, i32] = gather(words.map(fn(word) => (word, word.len())).give.taken())
+
+def test "iterators become the collection that is expected" =
+    let set: Set[i32] = gather([3, 1, 3].items())
+    assertEqual(set, toSet([3, 1]))
+    let map: Map[i32, String] = gather([(1, "a"), (2, "b"), (1, "c")].items())
+    assertEqual(map, toMap([(1, "c"), (2, "b")]))
+    assertEqual(lengths(["a", "bb"]), toMap([("a", 1), ("bb", 2)]))
+    let deep: Vec[Vec[String]] = gather([["a".repeat(2)], []].give.taken())
+    assertEqual(deep, [["aa"], []])
+    let bag: Bag = gather("a b".split(" ").items())
+    assertEqual(bag.things, ["a", "b"])
+    let none: Set[char] = gather("".chars())
+    assertEqual(none.len(), 0)
+
+def test "items are added to a collection" =
+    let numbers = [1]
+    numbers.mut.addAll(range(5, 7))
+    numbers.mut.addAll(toSet([9]).items())
+    assertEqual(numbers, [1, 5, 6, 9])
+    let letters: given Set[char] = Set.new()
+    letters.mut.addAll("hello".chars())
+    assertEqual(letters.len(), 4)
+    let bag: given Bag = {things = ["x"]}
+    bag.mut.addAll(["y".repeat(2)].give.taken())
+    assertEqual(bag.things, ["x", "yy"])
+    let map = toMap([("a", [1])])
+    map.mut.addAll([("b", [2]), ("a", [3])].give.taken())
+    assertEqual(map, toMap([("a", [3]), ("b", [2])]))

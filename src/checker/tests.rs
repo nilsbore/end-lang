@@ -1204,6 +1204,25 @@ fn collections_can_be_looped_over() {
 }
 
 #[test]
+fn iterators_can_become_any_collection() {
+    let common = "def type Bag without copy = {things: Vec[String]}\nopen CollectionFrom[String]^Bag\n\
+        def empty() -> Bag = {things = []}\ndef addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)\n\
+        close CollectionFrom[String]^Bag\n";
+    let with = |line: &str| format!("{}def f(b: mut Bag, v: mut Vec[i32], w: given Vec[Vec[i32]]) -> () =\n    {}", common, line);
+    accepts(&with("let s: Set[i32] = gather(v.items())\n    let m: Map[i32, String] = gather([(1, \"a\")].items())\n    let c: Bag = gather(b.things.items())"));
+    accepts(&with("b.mut.addAll([\"a\"].items())\n    v.mut.addAll(range(0, 3))\n    let all: Vec[Vec[i32]] = gather(w.give.taken())"));
+    accepts(&format!("{}def f(v: Vec[String]) -> Bag = gather(v.items())", common));
+    accepts("def f(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], T: type = gather(items.give)");
+    rejects(&with("let s = gather(v.items())"), "cannot tell what `C` of `gather` is here. Add a type annotation");
+    rejects(&with("let s: Set[String] = gather(v.items())"), "`Set[String]` does not implement `CollectionFrom[i32]`, only `CollectionFrom[String]^Set[String]`");
+    rejects(&with("let s: Set[i32] = gather(v)"), "does not implement `Iterate[i32]`. Its `.items()` does");
+    rejects(&with("let a: Vec[Vec[i32]] = gather(w.items())"), "The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them");
+    rejects(&with("v.mut.addAll(v.items())"), "`v` cannot be");
+    rejects(&with("v.addAll(range(0, 3))"), "must be passed as `v.mut`");
+    rejects(&with("let a: Array[i32, 2] = gather(range(0, 2))"), "`Array[i32, 2]` does not implement `CollectionFrom[i32]`");
+}
+
+#[test]
 fn loops_can_take_what_is_in_a_collection() {
     let common = "def type Bag without copy = {things: Vec[Vec[i32]]}\n\
         def CollectionGive[Taken[Vec[i32]]]^Bag.taken(self: given Bag) -> Taken[Vec[i32]] = self.things.give.taken()\n\

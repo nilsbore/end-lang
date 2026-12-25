@@ -533,6 +533,9 @@ elements: `CollectionGive`, with `taken`. `Vec` uses it as well. Before, that lo
 could use any more, so each of them was copied when it was changed, and all were released at the end. If the list has other
 owners, that is still so. A loop over a new value, as in `for x in make()`, only reads it. `for x in make().give` takes it apart
 
+**Making a collection from an iterator** (2026-12-25): `CollectionFrom`, with `empty` and `addItem`. `gather` makes the one that is expected
+there, and `addAll` adds to one. `collect` still makes a `Vec`, since `print(collect(it))` would need a type otherwise
+
 Not chosen:
 
 - `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements
