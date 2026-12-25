@@ -2639,3 +2639,60 @@ fn errors_are_in_order_of_position() {
         assert_eq!(run(&modules, threads).unwrap_err(), expected);
     }
 }
+
+#[test]
+fn fields_can_be_spread() {
+    let with = |code: &str| {
+        format!(
+            "def type Order = {{id: i32, count: i32}}\ndef type Priced = Order^{{price: i32}}\n\
+             def type Box without copy = {{tags: Vec[i32], n: i32}}\ndef type E = | A(i32) | B\n\
+             def worth(count: i32, price: i32) -> i32 = count * price\ndef keep(tags: given Vec[i32]) -> i32 = tags.len()\n\
+             def change(n: mut i32) -> () = print(n)\n{}",
+            code
+        )
+    };
+    accepts(&with("def f(o: Order) -> Priced = {**o, price = 1}"));
+    accepts(&with("def f(o: Order) -> Priced = Priced(price = 1, **o)"));
+    accepts(&with("def f(p: Priced) -> i32 = worth(**p)"));
+    accepts(&with("def f(p: Priced) -> i32 = worth(2, **{price = 1})"));
+    accepts(&with("def f(p: Priced) -> Order = {**p}"));
+    accepts(&with("def f(o: Order) -> i32 =\n    let p = {**o, extra = 1}\n    p.id + p.extra"));
+    accepts(&with("def f(all: Vec[T]) -> i32 for T: {count: i32, price: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))"));
+    // Only what the bound names is there
+    rejects(&with("def f(x: T) -> i32 for T: {count: i32} = worth(**x)"), "`worth` also needs `price: i32`");
+    rejects(&with("def f(o: Order) -> i32 = worth(**o)"), "`worth` also needs `price: i32`");
+    rejects(&with("def f(o: Order) -> Priced = {**o}"), "missing field `price` of `Priced`");
+    // Nothing is overwritten
+    rejects(&with("def f(p: Priced) -> Priced = {**p, price = 1}"), "`price` is given twice, because `**p` has it too");
+    rejects(&with("def f(p: Priced) -> Order = {**p, **{id = 1}}"), "`id` is given twice");
+    rejects(&with("def f(p: Priced) -> i32 = worth(1, **p)"), "`count` is given twice");
+    rejects(&with("def f(p: Priced) -> i32 = worth(1, 2, **{x = 1})"), "`**value` has no field that is needed here");
+    rejects(&with("def f() -> i32 = worth(**5)"), "`**` is for a value with fields");
+    rejects(&with("def f() -> E = A(**{n = 1})"), "`A` has no names for its arguments");
+    rejects(&with("def f(g: (i32) -> i32) -> i32 = g(**{n = 1})"), "this function has no names for its arguments");
+    rejects(&with("def f() -> i32 = i32(**{n = 1})"), "`i32` converts exactly one value");
+    // The usual rules about owners
+    accepts(&with("def f(b: Box) -> Box = {**b.share}"));
+    accepts(&with("def f(b: given Box) -> Box = {**b.give}"));
+    // A result moves by itself
+    accepts(&with("def f(b: given Box) -> Box = {**b}"));
+    rejects(&with("def f(b: given Box) -> i32 =\n    let c = Box(**b)\n    c.n"), "field `tags` gets a new owner here. Write `**b.give` to move the fields, or `**b.share` to keep them too");
+    rejects(&with("def f(b: Box) -> Box = {**b.give}"), "field `tags` cannot be moved from here. Write `**b.share` for another owner");
+    rejects(&with("def f(b: Vec[Box]) -> Box = {**b[0]}"), "Write `**b[...].share`");
+    rejects(&with("def f(b: given Box) -> i32 = keep(**b.give) + b.tags.len()"), "`b.tags` is used after it was moved");
+    accepts(&with("def f(b: given Box) -> i32 = keep(**b.give) + b.n"));
+    rejects(&with("def f(b: mut Box) -> () = change(**b)"), ".mut");
+    rejects(&with("def f(b: mut Box) -> () = change(**b.mut)"), "`**` cannot be used with `.mut`");
+    // Private fields of others stay private
+    rejects("from std.date import Date\ndef f(d: Date) -> Date = {**d}", "");
+}
+
+#[test]
+fn errors_know_what_they_should_become() {
+    let with = |code: &str| format!("def type Bad = {{message: String}}\ndef one(n: i32) -> Result[i32, {{message: String}}] = Ok(n)\n{}", code);
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, Bad] =\n    let n = x.okOr({message = \"none\"})?\n    Ok(n)"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, Bad] = Ok(x.okOr({message = \"none\"})? + 1)"));
+    rejects(&with("def f() -> Result[i32, Bad] = Ok(one(1)?)"), "this fails with `{message: String}`, but the function with `Bad`");
+    let unknown = "def f() -> Result[(), {message: String}] =\n    let all = gatherOk(range(0, 3).map(fn(n) => one(n)))?\n    for x in all: print(x)\n    Ok(())";
+    rejects(&with(unknown), "the type must be known before a loop. Add a type annotation");
+}

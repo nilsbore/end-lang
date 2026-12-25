@@ -226,6 +226,25 @@ def MustUse^Change                               # there is nothing to write
 - `def Trait^Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
   `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
 
+### Spreading Fields
+
+```python
+def type Order = {id: i32, item: String, count: i32}
+def type Priced = Order^{price: i64}
+
+def withPrice(order: Order, price: i64) -> Priced = {**order, price = price}
+def worth(price: i64, count: i32) -> i64 = price * i64(count)
+def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))
+```
+
+- `**value` stands for all fields of a value that are needed there, by their names: in a call, in `Priced(...)` and in `{...}`. If nothing says
+  what is needed, those are all fields
+- Nothing is overwritten: a field that is there twice is an error. To change one, change a copy
+- `**x.give` moves the fields, and `**x.share` shares them, if they are not always copied. Only those that are needed move
+- For a type parameter, only the fields of its bound are there, and private fields of other modules never are
+- There is no `*` for tuples, and there are no functions with any number of arguments. The arguments of a function value and the values of a variant have
+  no names, so `**` is not for them
+
 ### Private Fields
 
 ```python
@@ -695,6 +714,8 @@ Rules that are easy to miss:
 - If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
+- `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
+  put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

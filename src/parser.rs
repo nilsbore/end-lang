@@ -157,6 +157,13 @@ impl Parser {
             }
             ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a = a + 1`".to_string(),
             ("an expression", Some(Token::Slash), Token::Slash) => "A comment starts with `#`".to_string(),
+            ("an expression", Some(Token::Star), Token::Star) => {
+                "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
+            }
+            ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `+`".to_string(),
+            ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
+                "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
+            }
             ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if`, in the same column".to_string(),
             ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
             // Conditions
@@ -1200,7 +1207,13 @@ impl Parser {
             let next = match self.peek() {
                 Token::LParen => {
                     self.advance();
-                    Expr::Call(inner, self.list(Token::RParen, Self::argument)?)
+                    let args = self.list(Token::RParen, Self::argument)?;
+                    let spread = args.iter().position(|(_, value)| matches!(value.0, Expr::Spread(_)));
+                    let is_unnamed = |(name, value): &&(Option<_>, Spanned<Expr>)| name.is_none() && !matches!(value.0, Expr::Spread(_));
+                    if let Some((_, value)) = spread.and_then(|first| args[first..].iter().find(is_unnamed)) {
+                        return Err(Diagnostic::new("arguments without a name come before `**`", value.1.clone()));
+                    }
+                    Expr::Call(inner, args)
                 }
                 Token::LBracket => {
                     self.advance();
@@ -1237,12 +1250,28 @@ impl Parser {
 
     /// `value` or `name = value`
     fn argument(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
+        if self.at_spread() {
+            return self.spread();
+        }
         let name = if *self.peek_at(1) == Token::Assign {
             Some(self.field_name()?)
         } else {
             None
         };
         Ok((name, self.value()?))
+    }
+
+    fn at_spread(&self) -> bool {
+        self.at(&Token::Star) && *self.peek_at(1) == Token::Star
+    }
+
+    /// `**order`
+    fn spread(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
+        let start = self.span().start;
+        self.advance();
+        self.advance();
+        let value = Box::new(self.value()?);
+        Ok((None, (Expr::Spread(value), self.span_from(start))))
     }
 
     /// `name =`
@@ -1277,7 +1306,10 @@ impl Parser {
             Token::LBrace => {
                 self.advance();
                 Expr::Object(self.list(Token::RBrace, |parser| {
-                    Ok((parser.field_name()?, parser.value()?))
+                    if parser.at_spread() {
+                        return parser.spread();
+                    }
+                    Ok((Some(parser.field_name()?), parser.value()?))
                 })?)
             }
             Token::LParen => {
@@ -1890,6 +1922,17 @@ def localHelper() -> i32 = 42
             func.args.iter().map(|arg| matches!(arg.ty.0, Type::Permission(..))).collect();
         assert_eq!(is_permission, [true, true, false]);
         assert!(matches!(func.rtn.0, Type::Permission(..)));
+    }
+
+    #[test]
+    fn spreads() {
+        for source in ["f(**a)", "f(1, **a.give, x = 2, **g(y))", "{**a, x = 1}", "{**a}", "f(\n        **a,\n        x = 1,\n    )"] {
+            assert!(parse_program(&format!("def f() -> A = {}", source)).is_ok(), "{}", source);
+        }
+        assert!(error("def a: A = f(**b, 1)").contains("come before `**`"));
+        assert!(error("def a: A = f(*b)").contains("A tuple is taken apart first"));
+        assert!(error("def a: A = 2 ** 3").contains("`power(a, b)`"));
+        assert!(error("def a: A = [**b]").contains("put together with `+`"));
     }
 
     #[test]

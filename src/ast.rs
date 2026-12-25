@@ -293,7 +293,8 @@ pub enum Expr {
     Tuple(Vec<Spanned<Self>>),
     /// `[a, b]`: a `Vec`.
     List(Vec<Spanned<Self>>),
-    Object(Vec<(Spanned<String>, Spanned<Self>)>),
+    /// `{x = 1, **other}`. What has no name is a `Spread`.
+    Object(Vec<(Option<Spanned<String>>, Spanned<Self>)>),
     QualifiedIdent(QualifiedType),
     Unary(UnaryOp, Box<Spanned<Self>>),
     Binary(Box<Spanned<Self>>, BinaryOp, Box<Spanned<Self>>),
@@ -301,6 +302,8 @@ pub enum Expr {
         Box<Spanned<Self>>,
         Vec<(Option<Spanned<String>>, Spanned<Self>)>,
     ),
+    /// `**value` in a call or an `Object`: all fields that are needed there, by their names.
+    Spread(Box<Spanned<Self>>),
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),

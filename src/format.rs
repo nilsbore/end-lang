@@ -256,13 +256,15 @@ impl Formatter {
             Token::Not => true,
             // At the start of a statement as well.
             Token::Minus => at == 0 || !self.is_value(at - 1),
+            // Both of `**order`
+            Token::Star => at > 0 && !self.is_value(at - 1),
             _ => false,
         };
         match (&self.tokens[left].0, &self.tokens[right].0) {
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
             (Token::Dot | Token::Hat | Token::DoubleColon, _) | (_, Token::Dot | Token::Hat | Token::DoubleColon) => false,
-            (Token::Minus | Token::Not, _) if is_unary(left) => false,
+            (Token::Minus | Token::Not | Token::Star, _) if is_unary(left) => false,
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
             (Token::Ref | Token::Mut | Token::Given, Token::LBracket) => false,
@@ -301,6 +303,8 @@ mod tests {
             "def f(g: mut (i32) -> (), h: (mut T) -> ()) -> () for T: type = h(x.mut)\n",
         );
         becomes("def a: i32 = f(fn ( x )=>x , fn y=>y , [ [1],[] ])", "def a: i32 = f(fn(x) => x, fn y => y, [[1], []])\n");
+        becomes("def f() -> P = g( * * a,x = b*c , ** d . give)", "def f() -> P = g(**a, x = b * c, **d.give)\n");
+        becomes("def f() -> P = { ** a,x=1 }", "def f() -> P = {**a, x = 1}\n");
         becomes("def f() -> i32 =\n    a()\n    -1\n", "def f() -> i32 =\n    a()\n    -1\n");
         becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");
         // How a number or text is written stays the same.

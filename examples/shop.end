@@ -51,28 +51,13 @@ def parseOrder(line: String) -> Result[Order, {message: String}] =
     })
 
 def withPrice(order: Order, prices: Map[String, i64]) -> Result[Priced, Unknown] =
-    let price = prices.get(order.item).okOr(Unknown(message = "no price for " + order.item, id = order.id))?
-    Ok({
-        id = order.id,
-        customer = order.customer,
-        item = order.item,
-        count = order.count,
-        date = order.date,
-        price = price
-    })
+    let price = prices.get(order.item).okOr({message = "no price for " + order.item, id = order.id})?
+    Ok({**order, price = price})
 
-def pack(order: Priced) -> Packed = {
-    id = order.id,
-    customer = order.customer,
-    item = order.item,
-    count = order.count,
-    date = order.date,
-    price = order.price,
-    parcels = (order.count + 9) / 10
-}
+def pack(order: Priced) -> Packed = {**order, parcels = (order.count + 9) / 10}
 
 def slip(order: Packed, customers: Vec[Customer]) -> Result[String, Unknown] =
-    let to = named(customers, order.customer).okOr(Unknown(message = "no customer " + order.customer, id = order.id))?
+    let to = named(customers, order.customer).okOr({message = "no customer " + order.customer, id = order.id})?
     Ok(order.parcels.toString() + " x " + order.item + " to " + label(to))
 
 # A result that is only used here needs no name

@@ -30,6 +30,8 @@ pub struct Body {
     pub locals: Vec<Local>,
     pub value: Expr,
     pub gives: Gives,
+    /// Each `**order`, and how to write it in errors about its fields.
+    pub spreads: Vec<(Span, String)>,
     /// What names in it refer to, if somebody wants to know.
     pub index: Option<Box<Index>>,
 }

@@ -84,6 +84,9 @@ pub struct BodyChecker<'a> {
     has_hidden_error: bool,
     /// Arguments that were checked to find out which method is called, by their address.
     checked: HashMap<*const Spanned<ast::Expr>, Expr>,
+    /// Values after `**` that are not a variable, which have to be there before the call.
+    hoisted: Vec<Expr>,
+    spreads: Vec<(Span, String)>,
     /// The functions around the one that is being checked, outermost first.
     outer: Vec<Frame>,
     obligations: Vec<Obligation>,
@@ -132,7 +135,7 @@ pub fn check_func(
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), index: None }, Vec::new());
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, Vec::new());
     }
     let derived = func.is_derived.then(|| derived_equals(env, def, id.module));
     let body = match &derived {
@@ -140,7 +143,7 @@ pub fn check_func(
         Some(Ok(body)) => body,
         Some(Err(message)) => {
             let value = Expr { ty: Ty::Error, ..error_expr(&func.ident_span) };
-            let body = typed::Body { locals: Vec::new(), value, gives: Default::default(), index: None };
+            let body = typed::Body { locals: Vec::new(), value, gives: Default::default(), spreads: Vec::new(), index: None };
             return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
         }
     };
@@ -239,7 +242,25 @@ fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignE
 }
 
 fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
-    check_ownership_with(env, func, body, &[])
+    let mut errors = check_ownership_with(env, func, body, &[]);
+    // Several fields of one `**order` have the same place.
+    let mut reported: Vec<Span> = Vec::new();
+    errors.retain_mut(|error| {
+        let Some((span, shown)) = body.spreads.iter().find(|(span, _)| *span == error.span) else { return true };
+        let field = error.message.split('`').nth(1).and_then(|path| path.rsplit('.').next()).unwrap_or_default().to_string();
+        if error.message.contains(" gets a new owner here") {
+            error.message = format!(
+                "field `{}` gets a new owner here. Write `**{1}.give` to move the fields, or `**{1}.share` to keep them too",
+                field, shown
+            );
+        } else if error.message.contains("so it cannot be moved") {
+            error.message = format!("field `{}` cannot be moved from here. Write `**{}.share` for another owner", field, shown);
+        }
+        let is_first = !reported.contains(span);
+        reported.push(span.clone());
+        is_first
+    });
+    errors
 }
 
 /// `captured` says what a function without a name can do with the variables of the one around it.
@@ -324,6 +345,8 @@ impl<'a> BodyChecker<'a> {
             endless: Vec::new(),
             deciding: Vec::new(),
             checked: HashMap::new(),
+            hoisted: Vec::new(),
+            spreads: Vec::new(),
             ignored: Vec::new(),
             is_constant: false,
             result_span: None,
@@ -452,7 +475,7 @@ impl<'a> BodyChecker<'a> {
         for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
-        (typed::Body { locals: self.frame.locals, value, gives: Default::default(), index: self.index }, self.errors)
+        (typed::Body { locals: self.frame.locals, value, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -735,7 +758,8 @@ impl<'a> BodyChecker<'a> {
             let fits = match expr {
                 ast::Expr::Object(fields) => {
                     let expected = self.infer.unhidden(|infer| infer.facts(ty).fields);
-                    expected.len() == fields.len() && fields.iter().all(|((name, _), _)| expected.contains_key(name))
+                    (expected.len() == fields.len() || has_spread(fields))
+                        && fields.iter().filter_map(|(name, _)| name.as_ref()).all(|(name, _)| expected.contains_key(name))
                 }
                 ast::Expr::List(_) => self.infer.element(ty).is_some(),
                 ast::Expr::QualifiedIdent(name) => self.has_variant(ty, name),
@@ -919,7 +943,26 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
             ast::Expr::List(items) => self.list(items, &span, hint),
+            ast::Expr::Call(_, args) | ast::Expr::Object(args) if has_spread(args) => {
+                let outer = std::mem::take(&mut self.hoisted);
+                let value = self.scoped(|checker| match expr {
+                    ast::Expr::Call(callee, args) => checker.call(callee, args, &span, hint),
+                    _ => checker.object(args, &span, hint),
+                });
+                let mut items = std::mem::replace(&mut self.hoisted, outer);
+                if items.is_empty() {
+                    return value;
+                }
+                let ty = value.ty.clone();
+                items.push(value);
+                Expr { kind: ExprKind::Block(items), ty, span }
+            }
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
+            // Whoever expects something else says so. This is for errors in the value.
+            ast::Expr::Spread(value) => {
+                self.expr(value, None);
+                error_expr(&span)
+            }
             ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Try(value) => self.try_(value, &span, hint),
@@ -1268,7 +1311,7 @@ impl<'a> BodyChecker<'a> {
     /// `i32(x)`
     fn conversion(&mut self, prim: Prim, args: &Args, span: &Span) -> Expr {
         let target = Ty::Prim(prim);
-        let [(None, value)] = args else {
+        let ([(None, value)], false) = (args, has_spread(args)) else {
             self.infer_args(args);
             return self.failed(format!("`{}` converts exactly one value", self.show(&target)), span);
         };
@@ -1413,7 +1456,7 @@ impl<'a> BodyChecker<'a> {
             captures: frame.captures.into_iter().map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value, gives: Default::default(), index: None },
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -1424,7 +1467,7 @@ impl<'a> BodyChecker<'a> {
 
     fn object(
         &mut self,
-        fields: &[(Spanned<String>, Spanned<ast::Expr>)],
+        fields: &Args,
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
@@ -1437,10 +1480,15 @@ impl<'a> BodyChecker<'a> {
         }
         let expected = match expected {
             Some(ty @ (Ty::Named(..) | Ty::Meet(_))) if !self.infer.facts(&ty).fields.is_empty() => ty,
+            _ if has_spread(fields) => {
+                return self.with_spreads(fields, None, Vec::new(), |checker, fields| checker.object(fields, span, hint))
+                    .unwrap_or_else(|| error_expr(span));
+            }
             _ => {
                 let mut types = Meet::default();
                 let mut values = Vec::new();
-                for ((name, name_span), value) in fields {
+                for (name, value) in fields {
+                    let Some((name, name_span)) = name else { continue };
                     let value = self.expr(value, None);
                     let value = self.stored(value);
                     if types.fields.insert(name.clone(), value.ty.clone()).is_some() {
@@ -1458,24 +1506,160 @@ impl<'a> BodyChecker<'a> {
                 };
             }
         };
-        let fields: Vec<_> = fields.iter().map(|(name, value)| (name, value)).collect();
-        self.record(&expected, &fields, span)
+        self.record(&expected, fields, span)
+    }
+
+    /// Replaces each `**order` with the fields of `order` that are needed, as arguments with a name. `None` if that was not possible,
+    /// which was reported. `needed` is `None` if nothing says what is needed. What has no name is in `given`.
+    fn with_spreads<T>(
+        &mut self,
+        args: &Args,
+        needed: Option<&[String]>,
+        mut given: Vec<String>,
+        then: impl FnOnce(&mut Self, &Args) -> T,
+    ) -> Option<T> {
+        given.extend(args.iter().filter_map(|(name, _)| Some(name.as_ref()?.0.clone())));
+        let mut found = Vec::new();
+        let mut values = Vec::new();
+        let mut is_fine = true;
+        for (name, arg) in args {
+            let ast::Expr::Spread(value) = &arg.0 else {
+                // It can have been checked already, to find out which method is called.
+                values.extend(self.checked.remove(&(arg as *const _)).map(|value| (found.len(), value)));
+                found.push((name.clone(), arg.clone()));
+                continue;
+            };
+            let Some((fields, shown)) = self.fields_after_spread(value, &arg.1) else {
+                is_fine = false;
+                continue;
+            };
+            let mut is_used = false;
+            for (name, value) in fields {
+                if given.contains(&name) {
+                    let message = format!("`{}` is given twice, because `**{}` has it too. To change a field, change a copy", name, shown);
+                    self.error(message, &arg.1);
+                    (is_used, is_fine) = (true, false);
+                } else if needed.map_or(true, |needed| needed.contains(&name)) {
+                    is_used = true;
+                    given.push(name.clone());
+                    values.push((found.len(), value));
+                    // Nobody wrote this name, so there is nothing to rename.
+                    found.push((Some((name, arg.1.end..arg.1.end)), (ast::Expr::Tuple(Vec::new()), arg.1.clone())));
+                }
+            }
+            if !is_used {
+                self.error(format!("`**{}` has no field that is needed here", shown), &arg.1);
+                is_fine = false;
+            }
+        }
+        for (index, value) in values {
+            self.checked.insert(&found[index].1, value);
+        }
+        let result = match is_fine {
+            true => Some(then(self, &found)),
+            false => {
+                self.infer_args(&found);
+                None
+            }
+        };
+        // Another value could be at the same address later.
+        found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+        result
+    }
+
+    /// The fields of a value after `**`, and how to write that value.
+    fn fields_after_spread(&mut self, value: &Spanned<ast::Expr>, span: &Span) -> Option<(Vec<(String, Expr)>, String)> {
+        let value = self.expr(value, None);
+        if value.ty.has_error() {
+            return None;
+        }
+        if self.infer.open_kind(&value.ty) == Some(Kind::Any) {
+            self.error("the type must be known before its fields are. Add a type annotation", &value.span);
+            return None;
+        }
+        let fields = self.infer.facts(&value.ty).fields;
+        if fields.is_empty() {
+            self.error(format!("`**` is for a value with fields, and this is {}", self.described(&value.ty)), &value.span);
+            return None;
+        }
+        let shown = self.shown_place(&value);
+        let (place, op) = match value.kind {
+            ExprKind::Access(ast::AccessOp::Mut, _) => {
+                self.error("`**` cannot be used with `.mut`. Write the arguments by their names, as in `x = value.x.mut`", &value.span);
+                return None;
+            }
+            ExprKind::Access(op, place) if is_plain(&place) => (*place, Some(op)),
+            _ if is_plain(&value) => (value, None),
+            // It is only computed once.
+            _ => {
+                let is_lent = matches!(value.ty, Ty::Held(..))
+                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_))
+                    || self.gives_ref(&value);
+                let id = self.declare(String::new(), value.ty.clone());
+                let place = Expr { kind: ExprKind::Local(id), ty: value.ty.clone(), span: value.span.clone() };
+                let start = value.span.clone();
+                self.hoisted.push(unit_expr(ExprKind::Let(id, Box::new(value)), &start));
+                (place, if is_lent { None } else { Some(ast::AccessOp::Give) })
+            }
+        };
+        self.spreads.push((span.clone(), shown.clone()));
+        let fields = fields.into_iter().map(|(name, ty)| {
+            let field = Expr { kind: ExprKind::Field(Box::new(place.clone()), name.clone()), ty: ty.clone(), span: span.clone() };
+            let Some(op) = op else { return (name, field) };
+            let ty = match op {
+                ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&ty).unheld().clone()),
+                ast::AccessOp::Share => self.infer.shallow(&ty).unheld().clone(),
+                ast::AccessOp::Give | ast::AccessOp::Mut => ty,
+            };
+            (name, Expr { kind: ExprKind::Access(op, Box::new(field)), ty, span: span.clone() })
+        });
+        Some((fields.collect(), shown))
+    }
+
+    /// `order.lines` as it was written.
+    fn shown_place(&self, place: &Expr) -> String {
+        match &place.kind {
+            ExprKind::Field(object, name) => format!("{}.{}", self.shown_place(object), name),
+            ExprKind::Index(object, _) => format!("{}[...]", self.shown_place(object)),
+            ExprKind::Access(_, inner) => self.shown_place(inner),
+            ExprKind::Local(id) if !self.frame.locals[*id].name.is_empty() => self.frame.locals[*id].name.clone(),
+            _ => "value".to_string(),
+        }
+    }
+
+    /// Whether this is a call whose result is borrowed.
+    fn gives_ref(&self, expr: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else { return false };
+        let permission = match callee {
+            Callee::Func(id, _) => &self.env.func(*id).result_permission,
+            Callee::TraitMember { trait_, member, .. } => &self.env.trait_(trait_.id).members[*member].result_permission,
+            Callee::Value(_) => return false,
+        };
+        permission.as_ref().map_or(false, |found| matches!(found.kind, ast::PermissionKind::Ref | ast::PermissionKind::Mut))
     }
 
     /// Build a value of a type from all of its fields.
     fn record(
         &mut self,
         ty: &Ty,
-        fields: &[(&Spanned<String>, &Spanned<ast::Expr>)],
+        fields: &Args,
         span: &Span,
     ) -> Expr {
+        if has_spread(fields) {
+            let needed: Vec<_> = self.infer.facts(ty).fields.into_keys().collect();
+            return self.with_spreads(fields, Some(&needed), Vec::new(), |checker, fields| checker.record(ty, fields, span))
+                .unwrap_or_else(|| error_expr(span));
+        }
         let mut missing = self.infer.facts(ty).fields;
         let expected = missing.clone();
         let mut values = Vec::new();
-        for ((name, name_span), value) in fields {
+        for (name, value) in fields {
+            let Some((name, name_span)) = name else { continue };
             match missing.remove(name) {
                 Some(field) => {
-                    self.refers_to_field(ty, &(name.clone(), name_span.clone()), &field);
+                    if !name_span.is_empty() {
+                        self.refers_to_field(ty, &(name.clone(), name_span.clone()), &field);
+                    }
                     let before = self.errors.len();
                     values.push((name.clone(), self.check(value, &field)));
                     let label = format!("this is the field `{}` of `{}`", name, self.show(ty));
@@ -2231,6 +2415,31 @@ impl<'a> BodyChecker<'a> {
         places: &Places,
     ) -> Vec<(usize, Expr)> {
         let whole = || places.whole.clone().map(|span| Note::within(format!("{} is defined here", callee), span, places.module));
+        if has_spread(args) {
+            let names: Vec<_> = params.iter().filter_map(|(name, _)| name.map(str::to_string)).collect();
+            if names.len() != params.len() {
+                self.infer_args(args);
+                self.error(format!("{} has no names for its arguments, so write them in order, without `**`", callee), span);
+                self.add_note(whole());
+                return Vec::new();
+            }
+            let is_value = |(name, value): &&(Option<_>, Spanned<ast::Expr>)| name.is_none() && !matches!(value.0, ast::Expr::Spread(_));
+            let given = names.iter().take(args.iter().filter(is_value).count()).cloned().collect();
+            let found = self.with_spreads(args, Some(&names), given, |checker, args| {
+                let count = args.iter().filter(|(name, _)| name.is_none()).count();
+                let is_given = |name: &str| args.iter().any(|(given, _)| given.as_ref().map_or(false, |(given, _)| given == name));
+                let missing: Vec<_> = params.iter().skip(count).filter(|(name, _)| !is_given(name.unwrap_or_default())).collect();
+                if missing.is_empty() || count > params.len() {
+                    return checker.args(callee, params, args, span, places);
+                }
+                let shown: Vec<_> = missing.iter().map(|(name, ty)| format!("`{}: {}`", name.unwrap_or_default(), checker.show(ty))).collect();
+                checker.error(format!("{} also needs {}", callee, shown.join(", ")), span);
+                checker.add_note(whole());
+                checker.infer_args(args);
+                Vec::new()
+            });
+            return found.unwrap_or_default();
+        }
         if args.len() != params.len() {
             let mut message = format!(
                 "{} takes {}, but {} given",
@@ -2429,15 +2638,18 @@ impl<'a> BodyChecker<'a> {
         }
         let facts = self.infer.facts(&ty);
         if !facts.fields.is_empty() {
-            if let Some((_, value)) = args.iter().find(|(name, _)| name.is_none()) {
+            let is_unnamed = |(name, value): &&(Option<_>, Spanned<ast::Expr>)| name.is_none() && !matches!(value.0, ast::Expr::Spread(_));
+            if let Some((_, value)) = args.iter().find(is_unnamed) {
                 let field = facts.fields.keys().next().cloned().unwrap_or_default();
                 self.infer_args(args);
                 let message = format!("name the fields of `{}`, as in `{} = ...`", def.name, field);
                 return self.failed(message, &value.1);
             }
-            let fields: Vec<_> =
-                args.iter().filter_map(|(name, value)| Some((name.as_ref()?, value))).collect();
-            return self.record(&ty, &fields, span);
+            return self.record(&ty, args, span);
+        }
+        if has_spread(args) {
+            self.infer_args(args);
+            return self.failed(format!("`{}` has no fields, so `**` cannot be used", def.name), span);
         }
         match (self.infer.underlying(&ty), args) {
             (Some(base), [(None, value)]) => {
@@ -2507,7 +2719,7 @@ impl<'a> BodyChecker<'a> {
             ));
         }
         let Some((trait_, mut ways)) = found.pop() else { return Ok(None) };
-        if ways.len() > 1 && args.iter().all(|(name, _)| name.is_none()) {
+        if ways.len() > 1 && args.iter().all(|(name, _)| name.is_none()) && !has_spread(args) {
             let types: Vec<Ty> = args.iter().map(|(_, arg)| self.type_of(arg)).collect();
             // First what the arguments say, then the expected type, and last the types that literals
             // have when nothing else decides.
@@ -2922,8 +3134,10 @@ impl<'a> BodyChecker<'a> {
             (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Option") => {
                 Some(Ty::Named(id, vec![hint.clone()]))
             }
-            (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Result") => {
-                Some(Ty::Named(id, vec![hint.clone(), self.infer.fresh_any()]))
+            // The error becomes the one of the function, so `{message = ...}` can be made as that.
+            (hint, Some((id, args))) if Some(id) == self.env.prelude_type("Result") => {
+                let value = hint.cloned().unwrap_or_else(|| self.infer.fresh_any());
+                Some(Ty::Named(id, vec![value, args[1].clone()]))
             }
             _ => None,
         };
@@ -3172,6 +3386,10 @@ impl<'a> BodyChecker<'a> {
         }
         let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
         let ty = match self.infer.element(&values.ty) {
+            None if self.infer.open_kind(&values.ty) == Some(Kind::Any) => {
+                self.error("the type must be known before a loop. Add a type annotation", &for_.expr.1);
+                Ty::Error
+            }
             _ if values.ty.has_error() => Ty::Error,
             Some(element) => element,
             None if range.map_or(false, |range| self.infer.coerce(&values.ty, &range)) => {
@@ -3870,6 +4088,19 @@ fn results(value: &AssignExpr) -> Vec<Span> {
         AssignExpr::BlockExpr(value, _) => block(value, &mut found),
     }
     found
+}
+
+fn has_spread(args: &Args) -> bool {
+    args.iter().any(|(_, value)| matches!(value.0, ast::Expr::Spread(_)))
+}
+
+/// A variable, or a field of one.
+fn is_plain(place: &Expr) -> bool {
+    match &place.kind {
+        ExprKind::Local(_) => true,
+        ExprKind::Field(object, _) => is_plain(object),
+        _ => false,
+    }
 }
 
 fn values_of(value: &Spanned<ast::Expr>) -> Vec<Span> {

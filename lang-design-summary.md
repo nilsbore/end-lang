@@ -58,6 +58,22 @@ export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
 
 `def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
 
+### Spreading Fields
+`**value` stands for all fields that are needed, in a call or a new value. So a record can get more fields without copying each by hand, and
+nothing is overwritten: a field that is there twice is an error.
+
+```python
+def type Order = {id: i32, item: String, count: i32}
+def type Priced = Order^{price: i64}
+
+def withPrice(order: Order, price: i64) -> Priced = {**order, price = price}
+def worth(price: i64, count: i32) -> i64 = price * i64(count)
+
+def main() -> () =
+    let order = Order(id = 1, item = "pen", count = 3)
+    print(worth(**withPrice(order, 150)))
+```
+
 ### Sum Types (Algebraic Data Types)
 ```python
 def type Shape =
