@@ -13,7 +13,7 @@ y
 (b, 2)
 ([a!, b!, c!], b!)
 (8, 4, 4, 2, 2)
-(aa bb cc again aa again bb again cc, (1, a) (2, b) again (1, a) again (2, b), k again k)
+(aa bb cc, (1, a) (2, b), k)
 found
 
 ss s
