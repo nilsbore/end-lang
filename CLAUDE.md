@@ -371,10 +371,11 @@ def main() -> () =
 - Implement `CollectionGive[I]` for `for x in c.give`, where every `x` belongs to the loop. Its `taken` gives an iterator that has the
   elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
 - `let words: Set[String] = gather(iterator)` makes the collection that is expected, and `c.mut.addAll(iterator)` adds to one. That works
-  for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types
+  for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types. For items that
+  can be an error, `gatherOk(iterator)?` gives all values, or the first error
 - Every iterator has `map`, `filter`, `take(n)`, `skip(n)`, `enumerate()` and `zip(other)`, which give another iterator. It does nothing until
   somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
-  cannot change variables outside. `fold`, `any`, `all` and `count` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
+  cannot change variables outside. `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
   but `text.chars().map(...)` is an iterator
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
   with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
@@ -685,6 +686,7 @@ Rules that are easy to miss:
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
 - A `ref` of something that is always copied is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
   is not known yet, `Infer::shallow` does that later
+- If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression

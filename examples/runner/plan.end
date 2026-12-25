@@ -6,8 +6,7 @@ export def type BadPlan = {message: String}
 
 # The wanted jobs and all that they need, each after the ones that it needs. Without any, all of them.
 export def plan(jobs: Vec[Job], wanted: Vec[String]) -> Result[Vec[Job], BadPlan] =
-    let known: given Map[String, Job] = Map.new()
-    for job in jobs: known[job.name] = job.share
+    let known: Map[String, Job] = gather(jobs.items().map(fn(job) => (job.name, job.share)))
     let ordered: given Vec[Job] = []
     let names = if wanted.isEmpty(): jobs.map(fn(job) => job.name) else: wanted.share
     let done: given Set[String] = Set.new()

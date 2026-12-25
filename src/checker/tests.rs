@@ -1226,9 +1226,28 @@ fn every_iterator_has_map_and_filter() {
     rejects(&with("print(5.count())"), "`i32` has no method `count`. Iterators have it, such as the `items()` of a collection");
     rejects("def f(x: T) -> i32 for T: type = x.count()", "Iterators have it, which are types with `Iterate`");
     rejects(&with("print(v.items().map(fn(n) => n))"), "does not implement `ToString`. This is an iterator. Use `collect(...)` for a `Vec` with its items");
+    rejects(&with("print(v.max())"), "so write `.items().max(...)`");
+    rejects(&with("print(v.items().join(\"\"))"), "Only iterators over texts have it");
+    rejects("def type P = {n: i32}\ndef f(v: Vec[P]) -> () = print(v.items().max().isSome())", "Only iterators whose items have `Order` have it");
     // The names are still free for others.
     accepts("def trait HasTake for I: type = {take: (I) -> i32}\ndef HasTake^Range.take(self: Range) -> i32 = 1\ndef f() -> i32 = range(0, 3).take()");
     accepts("def type R = {n: i32}\ndef Iterate[i32]^R.next(self: mut R) -> Option[i32] = None\ndef R.count(self: R) -> String = \"\"\ndef f(r: R) -> String = r.count()");
+}
+
+#[test]
+fn items_that_can_be_errors_are_gathered() {
+    let common = "def type A = {message: String}\ndef type B = {message: String, b: i32}\ndef type C = {c: i32}\n\
+        def one(s: String) -> Result[i32, A] = Ok(1)\ndef two(s: String) -> Result[i32, A | B] = Ok(1)\n";
+    let with = |line: &str| format!("{}{}", common, line);
+    accepts(&with("def f(v: Vec[String]) -> Result[Vec[i32], A] = gatherOk(v.items().map(fn(s) => one(s)))"));
+    // The error converts like that of every other `Result`.
+    accepts(&with("def f(v: Vec[String]) -> Result[Set[i32], A | B | C] = gatherOk(v.items().map(fn(s) => two(s)))"));
+    accepts(&with("def f(v: Vec[String]) -> Result[i32, {message: String}] =\n    let all: Vec[i32] = gatherOk(v.items().map(fn(s) => two(s)))?\n    Ok(all.len())"));
+    rejects(&with("def f(v: Vec[String]) -> Result[Vec[i32], A] = gatherOk(v.items().map(fn(s) => two(s)))"), "expected `Result[Vec[i32], A]`, found `Result[Vec[i32], A | B]`");
+    rejects(&with("def f(v: Vec[String]) -> Result[Vec[String], A] = gatherOk(v.items().map(fn(s) => one(s)))"), "does not implement `Iterate[Result[String, A]]`, only `Iterate[Result[i32, A]]");
+    // What is expected still decides for functions without a name, and if nothing else does.
+    accepts(&with("def run(f: () -> Result[T, E]) -> Result[T, E] for T: type, E: type = f()\ndef g(x: bool) -> Result[i32, A | C] = run(fn() => if x: Err(A(message = \"\")) else: Err(C(c = 1)))"));
+    accepts(&with("def none() -> Result[T, E] for T: type, E: type = none()\ndef g() -> Result[i32, A | C] = none()"));
 }
 
 #[test]

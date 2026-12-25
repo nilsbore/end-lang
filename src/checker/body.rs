@@ -1838,7 +1838,7 @@ impl<'a> BodyChecker<'a> {
             return message + ". Find out which one it is with `match`";
         }
         // Every iterator has these, so what to implement does not matter.
-        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasMap", "HasZip", "HasFold"].iter().any(|name| env.prelude_trait(name) == Some(id));
+        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasMap", "HasZip", "HasFold", "HasOrder", "HasJoin"].iter().any(|name| env.prelude_trait(name) == Some(id));
         let env = self.env;
         let is_method = |id: &TraitId| env.trait_(*id).members.iter().any(|member| member.name == name);
         let mut shared = env.modules[PRELUDE].scope.values().filter_map(|symbol| match symbol {
@@ -1847,6 +1847,9 @@ impl<'a> BodyChecker<'a> {
         });
         let own = env.modules[self.module].scope.values().any(|symbol| matches!(symbol, Symbol::Trait(id) if id.module != PRELUDE && is_method(id)));
         if !own && shared.any(|id| of_iterators(env, id) && is_method(&id)) {
+            if self.implements("Iterate", ty).is_some() {
+                return message + if name == "join" { ". Only iterators over texts have it" } else { ". Only iterators whose items have `Order` have it" };
+            }
             message += &match self.implements("HasItems", ty) {
                 Some(_) => format!(". Iterators have it, so write `.items().{}(...)`", name),
                 None if matches!(self.infer.shallow(ty).unheld(), Ty::Param(_)) => ". Iterators have it, which are types with `Iterate`".to_string(),
@@ -2299,6 +2302,18 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// Call a known function. For a method, `receiver` is the first argument.
+    /// The type of the error, if the function gives a `Result` and its arguments say more about that than what is expected. Another
+    /// `Result` can be expected, which it becomes then. Functions without a name still need to know what is expected.
+    fn error_of_arguments(&mut self, def: &FuncDef, result: &Ty) -> Option<Ty> {
+        let Ty::Named(id, args) = result else { return None };
+        let error = args.get(1).filter(|_| Some(*id) == self.env.prelude_type("Result"))?;
+        let Ty::Named(_, declared) = &def.result else { return None };
+        let is_param = matches!(declared[1], Ty::Param(_)) && self.infer.open_kind(error) == Some(Kind::Any);
+        let mut is_made = |ty: &Ty| matches!(ty, Ty::Func(_, result) if result.any(&mut |ty| *ty == declared[1]));
+        let is_made = def.params.iter().any(|param| param.ty.any(&mut is_made));
+        (is_param && !is_made).then(|| error.clone())
+    }
+
     fn call_func(
         &mut self,
         id: FuncId,
@@ -2311,7 +2326,14 @@ impl<'a> BodyChecker<'a> {
         let env = self.env;
         let def = env.func(id);
         let result = def.result.subst(&type_args);
-        self.use_hint(&result, hint);
+        let error = self.error_of_arguments(def, &result);
+        match (&error, hint.map(|hint| self.infer.shallow(hint))) {
+            (Some(_), Some(Ty::Named(id, args))) if Some(id) == env.prelude_type("Result") => {
+                let hint = Ty::Named(id, vec![args[0].clone(), self.infer.fresh_any()]);
+                self.use_hint(&result, Some(&hint));
+            }
+            _ => self.use_hint(&result, hint),
+        }
         let params: Vec<_> = def
             .params
             .iter()
@@ -2320,6 +2342,12 @@ impl<'a> BodyChecker<'a> {
         let callee = Callee::Func(id, type_args);
         let places = Places::of(id.module, &def.span, &def.params);
         let call = self.call_with(&def.name, callee, &params, result, receiver, args, span, &places);
+        if let Some(error) = error {
+            self.decide_bounds();
+            if self.infer.open_kind(&error) == Some(Kind::Any) {
+                self.use_hint(&call.ty, hint);
+            }
+        }
         // These never come back.
         if env.is_prelude_func(id, "panic") || env.is_prelude_func(id, "exit") {
             return Expr { ty: Ty::Never, ..call };

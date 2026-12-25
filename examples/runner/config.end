@@ -20,9 +20,7 @@ export def type Job without copy = {
 export def type ConfigError = TomlError | Missing | WrongType
 
 export def parseJobs(text: String) -> Result[Vec[Job], ConfigError] =
-    let jobs: given Vec[Job] = []
-    for (name, part) in parseToml(text)?.root().entries()?: jobs.mut.push(job(name, part)?)
-    Ok(jobs)
+    gatherOk(parseToml(text)?.root().entries()?.items().map(fn((name, part)) => job(name, part)))
 
 def job(name: String, part: Part) -> Result[Job, Missing | WrongType] =
     part.only(["run", "needs", "inputs", "limit", "retries"])?

@@ -542,6 +542,10 @@ its own `map` and `filter`, which made a list, and has those of all iterators no
 million numbers takes 30 ms, a loop 17 ms, and the same functions of a `Vec` 75 ms, since these make lists. Most of
 that is new memory. For lists of 1000 elements, they take about as long as the iterators
 
+Found while rewriting `examples/runner` with all this (2026-12-25): `first`, `max`, `min` and `join` were missing, and `gatherOk` for
+functions that can fail. An expected `Result` with more errors was taken for the type of the items. A plain loop stays clearer when it needs
+the number of the item, can stop with an error, or only adds rows
+
 Not chosen:
 
 - `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements

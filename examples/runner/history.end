@@ -48,17 +48,13 @@ export def type Summary = {job: String, runs: i32, fine: i32, typical: Duration,
 export def summaries(runs: Vec[Run]) -> Vec[Summary] =
     let by_job: given Map[String, Vec[Run]] = Map.new()
     for run in runs: by_job.mut.at(run.job, []).push(run)
-    let found: given Vec[Summary] = []
-    for (job, runs) in by_job:
-        let last = runs.fold(runs[0].start, fn(last, run) => max(last, run.start))
-        found.mut.push({
-            job = job,
-            runs = runs.len(),
-            fine = runs.filter(fn(run) => run.is_fine).len(),
-            typical = seconds(runs.map(fn(run) => run.time.toSeconds()).median().or(0)),
-            last = last,
-        })
-    found
+    collect(by_job.items().map(fn((job, runs)) => Summary(
+        job = job,
+        runs = runs.len(),
+        fine = runs.items().filter(fn(run) => run.is_fine).count(),
+        typical = seconds(runs.map(fn(run) => run.time.toSeconds()).median().or(0)),
+        last = runs.items().map(fn(run) => run.start).max().or(runs[0].start),
+    )))
 
 def test "runs are read again" =
     let run = Run(job = "a \"b\"", start = Moment.ofUnix(1700000000), time = milliseconds(1500), is_fine = true, inputs = "12")

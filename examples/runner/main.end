@@ -54,9 +54,7 @@ def main() -> Result[(), {message: String}] =
         Ok(())
 
 def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result[(), FileError | Problem] =
-    let last: given Map[String, String] = Map.new()
-    for run in runs:
-        if run.is_fine: last[run.job] = run.inputs
+    let last: Map[String, String] = gather(runs.items().filter(fn(run) => run.is_fine).map(fn(run) => (run.job, run.inputs)))
     let clock = Instant.now()
     let problems: given Vec[FileError] = []
     let remember = fn(run: Run) => match addRun(log, run):
@@ -88,7 +86,7 @@ def show_history(runs: Vec[Run]) -> () =
     for s in summaries(runs):
         let day = s.last.dateTime(Local).date.toString()
         rows.mut.push([s.job, s.runs.toString(), (s.fine * 100 / s.runs).toString() + "%", s.typical.toString(), day])
-    let widths = collect(range(0, 5)).map(fn(column) => rows.fold(0, fn(width, row) => max(width, row[column].graphemes().count())))
+    let widths = collect(range(0, 5).map(fn(column) => rows.items().map(fn(row) => row[column].graphemes().count()).max().or(0)))
     for row in rows:
-        let cells = row.zip(widths).map(fn((cell, width)) => cell + " ".repeat(width - cell.graphemes().count()))
-        print(join(cells, "  ").trimEnd())
+        let cells = row.items().zip(widths.items()).map(fn((cell, width)) => cell + " ".repeat(width - cell.graphemes().count()))
+        print(cells.give.join("  ").trimEnd())

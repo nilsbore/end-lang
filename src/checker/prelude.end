@@ -252,6 +252,17 @@ export def gather(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], 
     for item in items.give: result.mut.addItem(item.give)
     result
 
+# Like `gather`, for items that can be an error. Gives the first of those, and does not ask for more then:
+#
+#     let numbers: Vec[i32] = gatherOk(words.items().map(fn(word) => parse(word)))?
+export def gatherOk(items: given I) -> Result[C, E] for C: CollectionFrom[T], I: Iterate[Result[T, E]], T: type, E: type =
+    let result: given C = C.empty()
+    for item in items.give:
+        match item.give:
+        | Ok(value) => result.mut.addItem(value.give)
+        | Err(error) => return Err(error.give)
+    Ok(result.give)
+
 # `collection.mut.addAll(items)` adds everything that an iterator still gives.
 export def trait HasAddAll for C: type, I: type = {
     addAll: (mut C, given I) -> (),
@@ -279,6 +290,8 @@ export def trait Iterator for I: type, T: type = {
     any: (given I, mut (T) -> bool) -> bool,
     all: (given I, mut (T) -> bool) -> bool,
     count: (given I) -> i32,
+    # The next item, as in `items.filter(...).first()`. It does not ask for more.
+    first: (given I) -> Option[T],
 }
 
 open Iterator[T]^I for I: Iterate[T], T: type
@@ -296,7 +309,40 @@ def count(self: given I) -> i32 =
     let count = 0
     for item in self.give: count = count + 1
     count
+def first(self: given I) -> Option[T] = self.mut.next()
 close Iterator[T]^I
+
+# The largest and the smallest item, the first of them if there are several, or `None` if there are no items.
+export def trait HasOrder for I: type, T: type = {
+    max: (given I) -> Option[T],
+    min: (given I) -> Option[T],
+}
+
+open HasOrder[T]^I for I: Iterate[T], T: Order
+def max(self: given I) -> Option[T] =
+    let found: given Option[T] = self.mut.next()
+    for item in self.give:
+        let is_larger = match found:
+            | Some(other) => item > other
+            | None => true
+        if is_larger: found = Some(item.give)
+    found
+def min(self: given I) -> Option[T] =
+    let found: given Option[T] = self.mut.next()
+    for item in self.give:
+        let is_smaller = match found:
+            | Some(other) => item < other
+            | None => true
+        if is_smaller: found = Some(item.give)
+    found
+close HasOrder[T]^I
+
+# `words.join(", ")` is one text, with this between the items.
+export def trait HasJoin for I: type = {
+    join: (given I, String) -> String,
+}
+
+def HasJoin^I.join(self: given I, separator: String) -> String for I: Iterate[String] = join(collect(self.give), separator)
 
 # `items.map(fn(item) => ...)` gives what the function makes of each.
 export def trait HasMap for I: type, T: type, U: type = {

@@ -54,8 +54,8 @@ export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forc
     let running = 0
     while running > 0 || !waiting.isEmpty():
         let later: given Vec[Job] = []
-        for job in waiting:
-            match job.needs.filter(fn(need) => failed.contains(need)).first():
+        for job in waiting.give:
+            match job.needs.items().filter(fn(need) => failed.contains(need)).first():
             | Some(need) =>
                 failed.mut.add(job.name)
                 report(job, LeftOut(need))
@@ -64,7 +64,7 @@ export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forc
                     running = running + 1
                     let before = if is_forced: None else: last.get(job.name)
                     spawn(fn() => put.put((job.share, outcome(job, before))))
-                else: later.mut.push(job.share)
+                else: later.mut.push(job.give)
         waiting = later.give
         if running > 0:
             match outcomes.get():
