@@ -142,9 +142,9 @@ def Order^f64.compare(a: f64, b: f64) -> i32 =
 
 # Printing and stopping
 
-export def print(value: ref T) -> () for T: ToString = printLine(value.toString())
+export def print(value: T) -> () for T: ToString = printLine(value.toString())
 
-export def printError(value: ref T) -> () for T: ToString = printErrorLine(value.toString())
+export def printError(value: T) -> () for T: ToString = printErrorLine(value.toString())
 
 def printLine(line: String) -> () = builtin
 def printErrorLine(line: String) -> () = builtin
@@ -156,7 +156,7 @@ export def panic(message: String) -> () = builtin
 export def assert(condition: bool) -> () =
     if !condition: panic("this is false")
 
-export def assertEqual(found: ref T, expected: ref T) -> () for T: Equal^ToString =
+export def assertEqual(found: T, expected: T) -> () for T: Equal^ToString =
     if found != expected:
         let (found, expected) = (found.toString(), expected.toString())
         if found == expected: panic("not equal, although both are shown as " + found)
@@ -184,9 +184,9 @@ export def exp(x: f64) -> f64 = builtin
 export def log(x: f64) -> f64 = builtin
 export def pow(x: f64, y: f64) -> f64 = builtin
 
-export def min(a: T, b: T) -> T for T: Order = if b < a: b
+export def min(a: given T, b: given T) -> T for T: Order = if b < a: b
 else: a
-export def max(a: T, b: T) -> T for T: Order = if b > a: b
+export def max(a: given T, b: given T) -> T for T: Order = if b > a: b
 else: a
 
 # The numbers from `start` up to, but not including, `end`.
@@ -443,7 +443,7 @@ export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
 export def Option[T].isNone(self: Option[T]) -> bool for T: type = !self.isSome()
 
 # The value, or `other` if there is none.
-export def Option[T].or(self: given Option[T], other: T) -> T for T: type = match self:
+export def Option[T].or(self: given Option[T], other: given T) -> T for T: type = match self:
     | None => other
     | Some(value) => value
 
@@ -452,7 +452,7 @@ export def Option[T].map(self: Option[T], f: mut (T) -> U) -> Option[U] for T: t
     | Some(value) => Some(f(value))
 
 # To say what is wrong if there is no value, as in `line.toInt().okOr("not a number")?`.
-export def Option[T].okOr(self: given Option[T], error: E) -> Result[T, E] for T: type, E: type = match self:
+export def Option[T].okOr(self: given Option[T], error: given E) -> Result[T, E] for T: type, E: type = match self:
     | None => Err(error.give)
     | Some(value) => Ok(value.give)
 
@@ -463,7 +463,7 @@ export def Result[T, E].isOk(self: Result[T, E]) -> bool for T: type, E: type = 
 export def Result[T, E].isErr(self: Result[T, E]) -> bool for T: type, E: type = !self.isOk()
 
 # The value, or `other` if it failed.
-export def Result[T, E].or(self: given Result[T, E], other: T) -> T for T: type, E: type = match self:
+export def Result[T, E].or(self: given Result[T, E], other: given T) -> T for T: type, E: type = match self:
     | Ok(value) => value
     | Err(_) => other
 
@@ -566,7 +566,7 @@ def Order^(A, B).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
     else: a2.compare(b2)
 
 # Change a variable, and get what was in it before.
-export def replace(place: mut T, value: T) -> T for T: type =
+export def replace(place: mut T, value: given T) -> T for T: type =
     let old = place.share
     place = value.give
     old
@@ -608,7 +608,7 @@ def Iterate[T]^Taken[T].next(self: mut Taken[T]) -> Option[T] for T: type = self
 
 export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
 
-export def Vec[T].push(self: mut Vec[T], item: T) -> () for T: type = builtin
+export def Vec[T].push(self: mut Vec[T], item: given T) -> () for T: type = builtin
 
 export def Vec[T].swap(self: mut Vec[T], i: i32, j: i32) -> () for T: type = builtin
 
@@ -635,7 +635,7 @@ export def Vec[T].last(self: Vec[T]) -> Option[ref T] for T: type =
     if self.isEmpty(): None
     else: Some(self[self.len() - 1].ref)
 
-export def Vec[T].insert(self: mut Vec[T], index: i32, item: T) -> () for T: type =
+export def Vec[T].insert(self: mut Vec[T], index: i32, item: given T) -> () for T: type =
     if index < 0 || index > self.len(): panic("cannot insert at index " + index.toString())
     self.mut.push(item.give)
     let i = self.len() - 1
@@ -696,7 +696,7 @@ export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T]^MustUse 
     result
 
 # Combine all elements, as in `v.fold(0, fn(sum, x) => sum + x)`.
-export def Vec[T].fold(self: Vec[T], start: U, f: mut (U, T) -> U) -> U for T: type, U: type =
+export def Vec[T].fold(self: Vec[T], start: given U, f: mut (U, T) -> U) -> U for T: type, U: type =
     let result: U = start.give
     for item in self: result = f(result, item)
     result
@@ -712,12 +712,12 @@ export def Vec[T].all(self: Vec[T], test: mut (T) -> bool) -> bool for T: type =
     true
 
 # The position of the first element that equals this one.
-export def Vec[T].find(self: Vec[T], item: ref T) -> Option[i32] for T: Equal =
+export def Vec[T].find(self: Vec[T], item: T) -> Option[i32] for T: Equal =
     for i in range(0, self.len()):
         if self[i] == item: return Some(i)
     None
 
-export def Vec[T].contains(self: Vec[T], item: ref T) -> bool for T: Equal = self.find(item).isSome()
+export def Vec[T].contains(self: Vec[T], item: T) -> bool for T: Equal = self.find(item).isSome()
 
 # Smallest first. Equal elements can change their order.
 export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order = self.mut.sortWith(fn(a, b) => a.compare(b))
@@ -765,7 +765,7 @@ def Equal^Vec[T].equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
 export def type Array for T: type, N: size = pass
 
 # With the same value everywhere.
-export def Array[T, N].filled(value: ref T) -> Array[T, N] for T: type, N: size = builtin
+export def Array[T, N].filled(value: T) -> Array[T, N] for T: type, N: size = builtin
 
 # Only if N is 0.
 def noElements() -> Array[T, N] for T: type, N: size = builtin
@@ -788,7 +788,7 @@ export def Array[T, N].map(self: Array[T, N], f: mut (T) -> U) -> Array[U, N] fo
 export def Array[T, N].each(self: Array[T, N], f: mut (T) -> ()) -> () for T: type, N: size =
     for item in self: f(item)
 
-export def Array[T, N].fold(self: Array[T, N], start: U, f: mut (U, T) -> U) -> U for T: type, N: size, U: type =
+export def Array[T, N].fold(self: Array[T, N], start: given U, f: mut (U, T) -> U) -> U for T: type, N: size, U: type =
     let result: U = start.give
     for item in self: result = f(result, item)
     result
@@ -902,15 +902,15 @@ export def Map[K, V].len(self: Map[K, V]) -> i32 for K: type, V: type = self.all
 
 export def Map[K, V].isEmpty(self: Map[K, V]) -> bool for K: type, V: type = self.allKeys.isEmpty()
 
-export def Map[K, V].contains(self: Map[K, V], key: ref K) -> bool for K: Hash, V: type = self.slotOf(key, key.hash()) >= 0
+export def Map[K, V].contains(self: Map[K, V], key: K) -> bool for K: Hash, V: type = self.slotOf(key, key.hash()) >= 0
 
-export def Map[K, V].get(self: Map[K, V], key: ref K) -> Option[ref[self] V] for K: Hash, V: type =
+export def Map[K, V].get(self: Map[K, V], key: K) -> Option[ref[self] V] for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
     if slot < 0: None
     else: Some(self.allValues[self.slots[slot]].ref)
 
 # Add a value, or replace the one that has this key.
-export def Map[K, V].set(self: mut Map[K, V], key: K, value: V) -> () for K: Hash, V: type =
+export def Map[K, V].set(self: mut Map[K, V], key: given K, value: given V) -> () for K: Hash, V: type =
     let hash = key.hash()
     let slot = self.slotOf(key, hash)
     if slot < 0: self.mut.add(key.give, value.give, hash)
@@ -919,7 +919,7 @@ export def Map[K, V].set(self: mut Map[K, V], key: K, value: V) -> () for K: Has
 
 # The value of a key, which can be changed. If there is none, it is added first:
 # `groups.mut.at(name, []).push(item)`.
-export def Map[K, V].at(self: mut Map[K, V], key: K, initial: V) -> mut[self] V for K: Hash, V: type =
+export def Map[K, V].at(self: mut Map[K, V], key: given K, initial: given V) -> mut[self] V for K: Hash, V: type =
     let hash = key.hash()
     let slot = self.slotOf(key, hash)
     let position = if slot < 0: self.len()
@@ -933,7 +933,7 @@ export def Map[K, V].keys(self: Map[K, V]) -> ref[self] Vec[K] for K: type, V: t
 export def Map[K, V].values(self: Map[K, V]) -> ref[self] Vec[V] for K: type, V: type = self.allValues
 
 # Take out the value of a key.
-export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K: Hash, V: type =
+export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
     if slot < 0: return None
     let position = self.slots[slot]
@@ -982,7 +982,7 @@ export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
     self.slots = []
 
 # What `map[key]` uses. The compiler knows that this number stands for a key that is not there.
-def Map[K, V].positionOf(self: Map[K, V], key: ref K) -> i32 for K: Hash, V: type =
+def Map[K, V].positionOf(self: Map[K, V], key: K) -> i32 for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
     if slot < 0: -2147483648
     else: self.slots[slot]
@@ -994,7 +994,7 @@ def nextSlot(slot: i32, size: i32) -> i32 = if slot + 1 == size: 0
 else: slot + 1
 
 # The slot of a key, or -1.
-def Map[K, V].slotOf(self: Map[K, V], key: ref K, hash: u64) -> i32 for K: Hash, V: type =
+def Map[K, V].slotOf(self: Map[K, V], key: K, hash: u64) -> i32 for K: Hash, V: type =
     if self.slots.isEmpty(): return -1
     let slot = firstSlot(hash, self.slots.len())
     while self.slots[slot] >= 0:
@@ -1005,7 +1005,7 @@ def Map[K, V].slotOf(self: Map[K, V], key: ref K, hash: u64) -> i32 for K: Hash,
     -1
 
 # Add an entry whose key is not there yet.
-def Map[K, V].add(self: mut Map[K, V], key: K, value: V, hash: u64) -> () for K: type, V: type =
+def Map[K, V].add(self: mut Map[K, V], key: given K, value: given V, hash: u64) -> () for K: type, V: type =
     # At least a quarter of the slots stays empty.
     let size = self.slots.len()
     if self.len() >= size / 4 * 3:
@@ -1077,16 +1077,16 @@ close CollectionFrom[T]^Set[T]
 
 def CollectionGive[Taken[T]]^Set[T].taken(self: given Set[T]) -> Taken[T] for T: type = self.map.allKeys.give.taken()
 
-export def Set[T].contains(self: Set[T], item: ref T) -> bool for T: Hash = self.map.contains(item)
+export def Set[T].contains(self: Set[T], item: T) -> bool for T: Hash = self.map.contains(item)
 
 # Whether it was not there before.
-export def Set[T].add(self: mut Set[T], item: T) -> bool for T: Hash =
+export def Set[T].add(self: mut Set[T], item: given T) -> bool for T: Hash =
     if self.map.contains(item): return false
     self.map.mut.set(item.give, ())
     true
 
 # Whether it was there.
-export def Set[T].remove(self: mut Set[T], item: ref T) -> bool for T: Hash = self.map.mut.remove(item).isSome()
+export def Set[T].remove(self: mut Set[T], item: T) -> bool for T: Hash = self.map.mut.remove(item).isSome()
 
 def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
     let parts: Vec[String] = []
@@ -1107,7 +1107,7 @@ def startTask(work: given () -> Vec[T]) -> Task[T] for T: type = builtin
 
 # Like `spawn`, with a value that belongs to the task from then on. So it can change it without copying it first, and it is
 # released when the task is done. A `Vec` that the function around it still has would be copied.
-export def spawnWith(value: T, work: given (mut T) -> U) -> Task[U] for T: type, U: type =
+export def spawnWith(value: given T, work: given (mut T) -> U) -> Task[U] for T: type, U: type =
     # A function without a name cannot move what it uses, but what comes out of a channel is its own.
     let (put, get) = channel()
     put.put(value.give)
@@ -1188,7 +1188,7 @@ def newReceiver(limit: i32) -> Receiver[T] for T: type = builtin
 def senderOf(receiver: Receiver[T]) -> Sender[T] for T: type = builtin
 
 # If nobody has the receiver any more, this does nothing.
-export def Sender[T].put(self: Sender[T], value: T) -> () for T: type = channelPut(self, [value.give])
+export def Sender[T].put(self: Sender[T], value: given T) -> () for T: type = channelPut(self, [value.give])
 
 # Whether somebody can still receive something.
 export def Sender[T].isOpen(self: Sender[T]) -> bool for T: type = channelIsOpen(self)

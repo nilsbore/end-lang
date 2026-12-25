@@ -37,7 +37,7 @@ def map(list: List[T], f: (T) -> U) -> List[U] for T: type, U: type = match list
 
 def shout(x: String) -> String = x + "!"
 def length(x: String) -> i32 = 1
-def same(x: T) -> T for T: type = x
+def same(x: given T) -> T for T: type = x
 
 def main() -> () =
     let list = count_down(5)

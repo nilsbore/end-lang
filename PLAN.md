@@ -207,7 +207,7 @@ the original: a structural `mut` parameter is compiled as a generic, specialized
 | Position | Default |
 |---|---|
 | parameter `p: Person` | readable; the caller keeps ownership |
-| parameter `x: T` (type variable) | whatever the caller's `T` is, passed by move |
+| parameter `x: T` (type variable) | the same. `x: given T` owns |
 | return type, field type | owned |
 | `let q = p` | `ref[p]` |
 | numbers, `bool`, `String` | copyable |
@@ -382,7 +382,9 @@ test suite. So does `syntax_complete.end`. How it differs from section 5, all op
 - **Types without boxes are copyable**, also when they contain strings. Only types that contain themselves, and
   type parameters, have to be moved with `.give` or shared with `.share`.
 - `.share` leaves the original usable, because a later change to either copies.
-- `self` is borrowed also when its type is a type parameter. `x: ref T` does the same for other parameters.
+- Every parameter is borrowed unless it says `given`, also if its type is a type parameter. That was different until 2026-12-25: `x: T`
+  owned, except for `self` and in trait implementations. It made `show(v)` depend on how generic `show` is, and the library needed
+  `x: ref T` for that
 - A type is in a box if its definition leads back to it. `Option[Tree]` is not, but `Tree` is.
 
 ### M5. Borrowing (done)

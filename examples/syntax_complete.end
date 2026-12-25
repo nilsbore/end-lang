@@ -71,7 +71,7 @@ close Printable^Person
 # - Printable (trait)
 
 # Functions can require intersection types
-def printAndReturn(x: T) -> T for T: Printable =
+def printAndReturn(x: given T) -> T for T: Printable =
     print(x.toString())
     return x
 
@@ -153,7 +153,7 @@ def type Result for T: type, E: type =
 
 # Pattern matching with intersection types
 # `given` takes ownership, so that the value can be moved out
-def unwrapOrDefault(opt: given Option[T], default: T) -> T for T: type =
+def unwrapOrDefault(opt: given Option[T], default: given T) -> T for T: type =
     match opt:
     | None => default
     | Some(value) => value

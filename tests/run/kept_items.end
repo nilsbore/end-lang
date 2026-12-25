@@ -13,7 +13,7 @@ def node(name: String, kids: given Vec[Tree]) -> Tree = {name = name.repeat(2), 
 def find(tree: Tree, name: String) -> Option[ref Tree] =
     for x in tree.nodes(): if x.name == name: return Some(x)
     None
-def last(items: I) -> Option[T] for I: Iterate[T], T: type =
+def last(items: given I) -> Option[T] for I: Iterate[T], T: type =
     let found: Option[T] = None
     for x in items.give: found = Some(x.give)
     found.give

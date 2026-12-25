@@ -32,7 +32,7 @@ export def Report.merge(self: mut Report, other: Report) -> () =
     for (key, sum) in other.shops: add_to(self.shops.mut, key, sum)
     for (key, sum) in other.customers: add_to(self.customers.mut, key, sum)
 
-def add_to(sums: mut Map[K, Sum], key: K, sum: Sum) -> () for K: Hash =
+def add_to(sums: mut Map[K, Sum], key: given K, sum: Sum) -> () for K: Hash =
     let found = sums.mut.at(key.give, nothing)
     found = found.add(sum)
 

@@ -1,2 +1,2 @@
-def first(a: T, b: T) -> T for T: type =
+def first(a: given T, b: T) -> T for T: type =
     a

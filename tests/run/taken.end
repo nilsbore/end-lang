@@ -17,7 +17,7 @@ def first(all: given Vec[Vec[String]]) -> Vec[String] =
         x.mut.push("first")
         return x
     []
-def every(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =
+def every(c: given C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =
     let found: Vec[T] = []
     for x in c.give: found.mut.push(x.give)
     found

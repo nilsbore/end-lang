@@ -34,8 +34,8 @@ pub fn is_mut(permission: &Option<Permission>) -> bool {
     written(permission) == Some(PermissionKind::Mut)
 }
 
-/// For a member of a trait.
-pub fn member_passing(param: &ParamDef) -> Passing {
+/// Every parameter is borrowed, unless it says something else.
+pub fn passing(param: &ParamDef) -> Passing {
     match written(&param.permission) {
         Some(PermissionKind::Mut) => Passing::Mut,
         Some(PermissionKind::Given) => Passing::Own,
@@ -46,18 +46,6 @@ pub fn member_passing(param: &ParamDef) -> Passing {
 /// For a function that is called through a value. Its type only tells what it changes.
 pub fn value_passing(param: &Ty) -> Passing {
     if param.as_param().1 { Passing::Mut } else { Passing::Borrow }
-}
-
-pub fn passing(func: &FuncDef, param: &ParamDef) -> Passing {
-    match (&param.permission, &param.ty) {
-        // `x: T` takes whatever `T` is, unless it is the receiver or a trait decides.
-        (None, Ty::Param(_)) => match func.owner {
-            Owner::Impl(_) => Passing::Borrow,
-            _ if param.name.as_deref() == Some("self") => Passing::Borrow,
-            _ => Passing::Own,
-        },
-        _ => member_passing(param),
-    }
 }
 
 /// Whether values can be copied without anyone noticing: they have no parts that contain
@@ -139,7 +127,7 @@ pub fn check(
             _ => Need::Result,
         };
         for (id, param) in func.params.iter().enumerate() {
-            checker.modes[id] = match passing(func, param) {
+            checker.modes[id] = match passing(param) {
                 Passing::Mut => Mode::Mut,
                 Passing::Own => Mode::Owned,
                 Passing::Borrow => Mode::Borrowed,
@@ -350,7 +338,7 @@ impl<'a> Checker<'a> {
                 let func = self.env.func(*id);
                 let borrows = matches!(written(&func.result_permission), Some(PermissionKind::Ref | PermissionKind::Mut))
                     || self.env.is_borrowing(&func.result);
-                if borrows && func.params.iter().any(|param| passing(func, param) == Passing::Mut) {
+                if borrows && func.params.iter().any(|param| passing(param) == Passing::Mut) {
                     let message = format!(
                         "the result of `{}` can borrow from what it changes, so it cannot be used as a value",
                         func.name
@@ -832,12 +820,12 @@ impl<'a> Checker<'a> {
         let (passed, result): (Vec<Passing>, &Option<Permission>) = match callee {
             Callee::Func(id, _) => {
                 let func = env.func(*id);
-                let passed = func.params.iter().map(|param| passing(func, param)).collect();
+                let passed = func.params.iter().map(passing).collect();
                 (passed, &func.result_permission)
             }
             Callee::TraitMember { trait_, member, .. } => {
                 let member = &env.trait_(trait_.id).members[*member];
-                (member.params.iter().map(member_passing).collect(), &member.result_permission)
+                (member.params.iter().map(passing).collect(), &member.result_permission)
             }
             Callee::Value(function) => {
                 self.expr(function, Need::Read);

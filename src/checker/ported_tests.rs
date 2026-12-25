@@ -136,8 +136,8 @@ close Add^Number
 def increment(x: T) -> T for T: Add = x.add(x)
 
 def quadruple(x: T) -> T for T: Add =
-    let doubled = increment(x.give)
-    increment(doubled.give)
+    let doubled = increment(x)
+    increment(doubled)
 
 def test() -> Number =
     let n = Number(value = 5)
@@ -302,7 +302,7 @@ def addTwice(x: T, y: T) -> T for T: Add =
 
 def multiplyAndAdd(x: T, y: T) -> T for T: Add^Multiply =
     let prod = x.multiply(y)
-    addTwice(prod.give, x.give)
+    addTwice(prod, x)
 
 def test() -> Number =
     let n1 = Number(value = 5)
@@ -1896,7 +1896,7 @@ def trait Add for T: type = {
     add: (T, T) -> T
 }
 
-def identity(x: T) -> T for T: type = x
+def identity(x: given T) -> T for T: type = x
 
 def sum(x: T, y: T) -> T for T: Add = x.add(y)
 

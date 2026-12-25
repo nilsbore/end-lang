@@ -67,7 +67,7 @@ export def truncate(x: f64) -> f64 = if x < 0.0: ceil(x) else: floor(x)
 # Neither infinite nor the result of something like `0.0 / 0.0`.
 export def isFinite(x: f64) -> bool = x - x == 0.0
 
-export def clamp(x: T, low: T, high: T) -> T for T: Order =
+export def clamp(x: given T, low: given T, high: given T) -> T for T: Order =
     if high < low: panic("the lower limit is above the upper one")
     if x < low: low
     elif high < x: high

@@ -768,10 +768,10 @@ Rules that are easy to miss:
 - `match x.mut` binds variables that change parts of `x`
 - That only matters for types `without copy` such as `Vec` and `Cleanup`, those that contain themselves such as trees, type
   parameters, and types with one of these in them, such as `Reader`. All other types are copyable, also with strings in them
-- Parameters are borrowed: `p: Tree`. `p: given Tree` owns. `x: T` with a type parameter owns too, except `self`
-  and in trait implementations. `x: ref T` borrows
+- Parameters are borrowed, whatever their type is: `p: Tree` and `x: T`. Those that own say `given`, as in `x: given T`. In a function,
+  `x: ref T` is the same as `x: T`. In a trait, it allows a result to be borrowed from the `x` itself
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
-  Only `mut` and `given` parameters, and those whose type is a type parameter, can be changed.
+  Only `mut` and `given` parameters can be changed.
   `x: mut {name: String}` accepts every type with that field
 - A trait is not a type: write `x: T` with `for T: Show`
 

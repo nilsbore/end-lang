@@ -3,7 +3,7 @@
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
 use crate::checker::borrows::bound;
-use crate::checker::permissions::{declared, is_mut, member_passing, passing, value_passing, Passing, Path};
+use crate::checker::permissions::{declared, is_mut, passing, value_passing, Passing, Path};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -13,12 +13,12 @@ use std::collections::HashMap;
 
 /// `func` is `None` for a constant, which is like a function without parameters.
 pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body) -> Function {
-    let kind = |func: &FuncDef, param: &ParamDef| match passing(func, param) {
+    let kind = |param: &ParamDef| match passing(param) {
         Passing::Own => LocalKind::Owned,
         Passing::Borrow => LocalKind::Borrowed,
         Passing::Mut => LocalKind::Pointer,
     };
-    let params = func.iter().flat_map(|func| func.params.iter().map(|param| kind(*func, param)));
+    let params = func.iter().flat_map(|func| func.params.iter().map(kind));
     let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
     lower_body(env, params.collect(), Vec::new(), gives_mut, result, body)
 }
@@ -653,13 +653,13 @@ impl<'a> Lowering<'a> {
         let (callee, passed): (Callee, Vec<Passing>) = match callee {
             typed::Callee::Func(id, type_args) => {
                 let func = env.func(*id);
-                let passed = func.params.iter().map(|param| passing(func, param)).collect();
+                let passed = func.params.iter().map(passing).collect();
                 (Callee::Func(*id, type_args.clone()), passed)
             }
             typed::Callee::TraitMember { trait_, member, ty } => {
                 let params = &env.trait_(trait_.id).members[*member].params;
                 let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone() };
-                (callee, params.iter().map(member_passing).collect())
+                (callee, params.iter().map(passing).collect())
             }
             typed::Callee::Value(function) => {
                 let passed = function.ty.function_params().iter().map(value_passing).collect();

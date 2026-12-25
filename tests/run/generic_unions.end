@@ -17,7 +17,7 @@ def retry(times: i32, f: mut (i32) -> Option[Result[T, E]]) -> Result[T, E | Tim
     Err(Timeout(tries = times))
 
 # Takes the `Timeout` out again
-def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: type, E: type = match r.give:
+def patient(r: given Result[T, E | Timeout], other: given T) -> Result[T, E] for T: type, E: type = match r.give:
     | Ok(x) => Ok(x.give)
     | Err(Timeout) => Ok(other.give)
     | Err(rest) => Err(rest.give)
@@ -26,11 +26,11 @@ def mine(x: given E | Timeout) -> Option[E] for E: type = match x.give:
     | E(e) => Some(e.give)
     | Timeout(t) => None
 def widen(x: given E | Timeout) -> E | Timeout | String for E: type = x.give
-def more(x: T, stop: bool) -> T | bool | i32 for T: type =
+def more(x: given T, stop: bool) -> T | bool | i32 for T: type =
     if stop: return true
     x.give
 def show(x: E | Timeout) -> String for E: ToString = "<" + x.toString() + ">"
-def event(x: E) -> Event[E] for E: type = {what = x.give, at = 1}
+def event(x: given E) -> Event[E] for E: type = {what = x.give, at = 1}
 def two(x: A | B, y: Option[A | B]) -> () = print((x.toString(), y.share))
 
 def a_or(n: i32) -> Option[Result[String, A]] =

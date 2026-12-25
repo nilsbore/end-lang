@@ -102,7 +102,7 @@ impl<'a> Verifier<'a> {
             ExprKind::Func(id, args) => {
                 let (params, result) = self.signature(*id, args);
                 let func = env.func(*id);
-                let written = |(ty, param): (Ty, &ParamDef)| match passing(func, param) {
+                let written = |(ty, param): (Ty, &ParamDef)| match passing(param) {
                     Passing::Mut => Ty::held(Hold::MutParam, ty),
                     _ => ty,
                 };

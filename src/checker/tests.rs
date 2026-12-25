@@ -293,9 +293,9 @@ def three: i32 = sum(Item(1, Item(2, End)))
 fn type_arguments_are_inferred() {
     accepts_with_common(
         "
-def same(x: T) -> T for T: type = x
-def pair(x: T, y: U) -> (T, U) for T: type, U: type = (x.give, y.give)
-def or(x: given Option[T], y: T) -> T for T: type = match x:
+def same(x: given T) -> T for T: type = x
+def pair(x: given T, y: given U) -> (T, U) for T: type, U: type = (x.give, y.give)
+def or(x: given Option[T], y: given T) -> T for T: type = match x:
     | None => y
     | Some(z) => z
 def a() -> i64 = same(5)
@@ -773,7 +773,7 @@ def a() -> Result[i32, A] = Ok(1)
 def b() -> Result[i64, B] = Ok(1)
 def text() -> Result[i32, String] = Ok(1)
 def maybe() -> Option[i32] = None
-def id(x: T) -> Result[T, String] for T: type = Ok(x.give)
+def id(x: given T) -> Result[T, String] for T: type = Ok(x.give)
 ";
     let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
     let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
@@ -1084,7 +1084,7 @@ def next(r: mut Random) -> i32 = r.state
 def look(r: Random) -> i32 = r.state
 def number(r: {{state: i32}}) -> i32 = r.state
 def take(r: given Random) -> i32 = r.state
-def same(x: T) -> T for T: type = x
+def same(x: given T) -> T for T: type = x
 def f(r: given Random, g: given Game, c: given Card, b: given Better, a: given Array[Random, 2]) -> () =
     {}
     print(1)",
@@ -1240,8 +1240,8 @@ fn loops_use_up_iterators() {
     rejects(&with("for x in it.give: print(x)\n    for x in it.give: print(x)"), "`it` is used after it was moved");
     rejects(&with("for x in theirs: print(x)"), "this loop moves `theirs` forward, which belongs to the caller. Write `theirs.mut` to do that, or `theirs.share`");
     rejects(&with("for x in theirs.give: print(x)"), "`theirs` belongs to the caller");
-    accepts("def f(items: I) -> () for I: Iterate[i32] = for x in items.give: print(x)");
-    rejects("def f(items: I) -> () for I: Iterate[i32] = for x in items.mut: print(x)", "so write `items.give`");
+    accepts("def f(items: given I) -> () for I: Iterate[i32] = for x in items.give: print(x)");
+    rejects("def f(items: given I) -> () for I: Iterate[i32] = for x in items.mut: print(x)", "so write `items.give`");
     // A share goes its own way, but still needs the list.
     let own = |line: &str| format!("def f(v: mut Vec[Vec[i32]]) -> () =\n    let it = v.items()\n    {}", line);
     accepts(&own("let other = it.share\n    it.mut.next()\n    print(other.give.count())"));
@@ -1350,7 +1350,7 @@ fn loops_can_take_what_is_in_a_collection() {
     rejects(&with("for x in b.give:\n        keep(x.give)\n        print(x.len())"), "`x` is used after it was moved");
     rejects(&with("while true: for x in v.give: keep(x.give)"), "moved");
     // Generic code, and what the trait asks for.
-    accepts("def all(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
+    accepts("def all(c: given C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
     let wrong = "def type C without copy = {n: i32}\ndef CollectionGive[i32]^C.taken(self: given C) -> i32 = 1\ndef f(c: given C) -> () = for x in c.give: print(1)";
     rejects(wrong, "`taken` of `C` gives a `i32`, which does not implement `Iterate`");
 }
@@ -1413,7 +1413,7 @@ fn traits_say_what_a_result_borrows_from() {
 #[test]
 fn an_implementation_can_need_less_than_its_trait() {
     let trait_ = "def trait S for T: type = {s: (mut T) -> i32}\ndef type A = {x: i32}\n";
-    accepts(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: A) -> i32 = a.s()\ndef g(a: T) -> i32 for T: S = a.mut.s()", trait_));
+    accepts(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: A) -> i32 = a.s()\ndef g(a: given T) -> i32 for T: S = a.mut.s()", trait_));
     rejects(&format!("{}def S^A.s(a: A) -> i32 =\n    a.x = 1\n    1", trait_), "can only be read here");
     rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: mut A) -> i32 = a.mut.s()", trait_), "passed without `.mut`");
     rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef g(a: T) -> i32 for T: S = a.s()", trait_), ".mut");
@@ -1512,7 +1512,7 @@ def better() -> Better = {{n = 1, m = 2}}
 def change() -> Change = Nothing
 def either() -> Step | Special = Special(n = 1)
 def pure(n: i32) -> i32^MustUse = n
-def T_pure(x: T) -> T^MustUse for T: type = x
+def T_pure(x: given T) -> T^MustUse for T: type = x
 def f(words: given Vec[String]) -> () =
     {}
     print(1)",
@@ -2047,7 +2047,7 @@ def P.up(self: mut P) -> () = bump(self.mut)
     let with = |source: &str| format!("{}{}", bump, source);
     accepts(&with(
         "
-def f(a: mut P, b: given P, c: T, d: mut T) -> () for T: P =
+def f(a: mut P, b: given P, c: given T, d: mut T) -> () for T: P =
     bump(a.mut)
     a.mut.up()
     bump(b.mut)
@@ -2087,7 +2087,7 @@ def type A = {name: String, n: i32}
 def type B = {name: String, inner: A}
 def rename(x: mut {name: String}, name: String) -> () =
     x.name = name
-def both(x: mut {n: i32}, y: mut {name: String}, z: T) -> T for T: type =
+def both(x: mut {n: i32}, y: mut {name: String}, z: given T) -> T for T: type =
     x.n = x.n + 1
     rename(y.mut, x.n.toString())
     z
@@ -2258,10 +2258,24 @@ fn a_call_changes_each_value_once() {
 
 #[test]
 fn type_parameters_may_not_be_copyable() {
-    rejects("def f(x: T) -> (T, T) for T: type = (x, x)", "`x` gets a new owner here");
-    accepts("def f(x: T) -> (T, T) for T: type = (x.share, x.give)");
-    // `ref` borrows, and so does the receiver of a method.
-    rejects("def f(x: ref T) -> T for T: type = x", "`x` is only borrowed here");
+    rejects("def f(x: given T) -> (T, T) for T: type = (x, x)", "`x` gets a new owner here");
+    accepts("def f(x: given T) -> (T, T) for T: type = (x.share, x.give)");
+    // Every parameter is borrowed, whatever its type is.
+    for ty in ["T", "ref T", "Vec[T]"] {
+        let source = format!("def f(x: {}) -> {} for T: type = x", ty, ty.trim_start_matches("ref "));
+        rejects(&source, "`x` is only borrowed here, so it cannot be moved. Use `x.share` for another owner, or take `x: given ...`");
+    }
+    let show = "def show(x: T) -> () for T: ToString = print(x)\ndef keep(x: given T) -> T for T: type = x\n";
+    accepts(&format!("{}def f(v: Vec[i32]) -> () =\n    show(v)\n    show(v)\n    print(keep(v.share))", show));
+    rejects(&format!("{}def f(v: given Vec[i32]) -> () = print(keep(v))", show), "`v` gets a new owner here");
+    // So it can also be in the result, and in what the function changes. The caller knows.
+    accepts("def f(a: T, b: T) -> ref[a, b] T for T: Order = if a < b: b\nelse: a");
+    rejects("def f(a: given T, b: T) -> ref[a, b] T for T: Order = if a < b: b\nelse: a", "this borrows from `a`, which ends with the function");
+    let put = "def put(all: mut Vec[ref T], x: T) -> () for T: type = all.mut.push(x.ref)\ndef f(v: Vec[i32]) -> () =\n    let all: Vec[ref Vec[i32]] = []\n";
+    accepts(&format!("{}    put(all.mut, v)\n    print(all.len())", put));
+    rejects(&format!("{}    let own = [1]\n    put(all.mut, own)\n    own.mut.push(2)\n    print(all.len())", put), "`own` cannot be changed while it is borrowed");
+    rejects(&format!("{}    if true:\n        let own = [1]\n        put(all.mut, own)\n    print(all.len())", put), "`own` ends with its block");
+    // The receiver of a method is no exception.
     accepts(
         "def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef A.twice(self: T) -> i32 for T: S = self.s() + self.s()",
     );

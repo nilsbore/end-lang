@@ -8,7 +8,7 @@ use super::layout::{Kind, Layout, Layouts, UNION_TAG};
 use super::{Ending, Generated, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
-use crate::checker::permissions::{is_mut, member_passing, passing, value_passing, Passing};
+use crate::checker::permissions::{is_mut, passing, value_passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::*;
@@ -270,7 +270,7 @@ impl<'a> ModuleWriter<'a> {
             Instance::Func(id, args) => {
                 let def = env.func(*id);
                 let params = def.params.iter();
-                let params = params.map(|param| (param.ty.subst(args).erased(), passing(def, param)));
+                let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
                     params: params.collect(),
                     result: def.result.subst(args).erased(),
@@ -283,7 +283,7 @@ impl<'a> ModuleWriter<'a> {
                 let member = &env.trait_(*id).members[*member];
                 let args = std::slice::from_ref(ty);
                 let params = member.params.iter();
-                let params = params.map(|param| (param.ty.subst(args).erased(), member_passing(param)));
+                let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
                     params: params.collect(),
                     result: member.result.subst(args).erased(),

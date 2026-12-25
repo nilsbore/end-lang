@@ -4,7 +4,7 @@
 use super::index::{Index, Kind, Suggestion, Target, Use, MARKER};
 use super::infer::Infer;
 use super::names::{self, Names};
-use super::permissions::{is_mut, member_passing, Passing};
+use super::permissions::{is_mut, passing, Passing};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
@@ -708,7 +708,7 @@ impl<'a> Resolver<'a> {
         let inheritable = members.iter().all(|member| {
             let plain = |param: &ParamDef| match param.ty {
                 // Changing a value in place, or keeping it, needs its exact type.
-                Ty::Param(_) => member_passing(param) == Passing::Borrow,
+                Ty::Param(_) => passing(param) == Passing::Borrow,
                 _ => !mentions_self(&param.ty),
             };
             member.params.iter().all(plain) && !mentions_self(&member.result)

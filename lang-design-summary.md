@@ -192,7 +192,7 @@ lifetimes with names of their own.
 - Numbers, texts, and types that only contain those are copied without a word
 - Lists, maps, trees, and what contains them move. The compiler asks what is meant: `x.give` hands `x` over, and `x.share` makes another owner
 - A share is the same value, and independent from then on. It costs nothing until one of them is changed, which then gets a copy
-- A parameter only borrows. `mut` can change what belongs to the caller, and `given` takes it over
+- A parameter only borrows, also in generic code. `mut` can change what belongs to the caller, and `given` takes it over
 - While something is borrowed, it cannot be changed. What a result is borrowed from is a part of the signature, as in `ref[self] T`
 
 ```python

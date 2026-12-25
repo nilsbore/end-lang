@@ -7,7 +7,7 @@ def area(s: Shape) -> i32 = match s:
     | Square(n) => n * n
     | Line => 0
 export def total(a: Shape, b: Shape) -> i32 = area(a) + area(b)
-export def loud(x: T) -> String for T: Loud = quiet(x.give) + "!"
+export def loud(x: T) -> String for T: Loud = quiet(x) + "!"
 def quiet(x: T) -> String for T: Loud = x.shout()
 open Loud^Shape
 def shout(s: Shape) -> String = "SHAPE " + area(s).toString()

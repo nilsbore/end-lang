@@ -80,7 +80,7 @@ def Iterate[i32]^Boxed.next(self: Boxed) -> Option[i32] = match self:
         if n < 0: None
         else: Some(n * k))
 
-def text(items: I) -> String for I: Iterate[T], T: ToString =
+def text(items: given I) -> String for I: Iterate[T], T: ToString =
     let all: Vec[String] = []
     for x in items.share: all.mut.push(x.toString())
     for x in items.give: all.mut.push("again " + x.toString())

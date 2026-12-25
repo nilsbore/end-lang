@@ -73,7 +73,7 @@ def collect(t: Tree, into: given List[ref Tree]) -> List[ref Tree] =
     match t.right:
     | None => with_this
     | Some(r) => collect(r, with_this.give)
-def push(list: mut List[T], item: T) -> () for T: type =
+def push(list: mut List[T], item: given T) -> () for T: type =
     let old = list.share
     list = Item(item.give, old.give)
 

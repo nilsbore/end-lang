@@ -1,7 +1,7 @@
 //! Step 4: check the signatures of a module, and that its implementations are complete.
 
 use super::infer::{needed_by, Infer};
-use super::permissions::{copyable, is_mut, member_passing, passing, Passing};
+use super::permissions::{copyable, is_mut, passing, Passing};
 use super::types::*;
 use crate::diagnostics::{Diagnostic, Note, Span};
 
@@ -46,7 +46,7 @@ fn can_be_copied(env: &Env, module: usize, def: &ImplDef) -> Option<Diagnostic> 
     let trait_ = env.trait_(def.trait_.id);
     let changes = |id: &FuncId| {
         let func = env.func(*id);
-        func.params.iter().any(|param| param.ty == def.target && passing(func, param) == Passing::Mut)
+        func.params.iter().any(|param| param.ty == def.target && passing(param) == Passing::Mut)
     };
     let args: Vec<Ty> = def.generics.iter().map(|param| if param.is_size { Ty::Size(1) } else { Ty::Prim(Prim::Bool) }).collect();
     let Ty::Named(id, _) = &def.target else { return None };
@@ -169,7 +169,7 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
         }
         // A function that only reads also does where it could change something.
         let fits = |actual: Passing, asked: Passing| actual == asked || (actual, asked) == (Passing::Borrow, Passing::Mut);
-        let mut pairs = func.params.iter().map(|param| passing(func, param)).zip(member.params.iter().map(member_passing));
+        let mut pairs = func.params.iter().map(passing).zip(member.params.iter().map(passing));
         if func.params.len() == member.params.len() && !pairs.all(|(actual, asked)| fits(actual, asked)) {
             let message = format!(
                 "`{}` must have the same permissions on its parameters as in `{}`, such as `mut` or `given`",

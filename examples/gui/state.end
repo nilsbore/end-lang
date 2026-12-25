@@ -32,7 +32,7 @@ export def Ui.newId(self: Ui) -> i32 = self.core.change(fn(core) =>
     core.next)
 
 # A new state, which belongs to whoever has it.
-export def Ui.state(self: Ui, initial: T) -> State[T] for T: type =
+export def Ui.state(self: Ui, initial: given T) -> State[T] for T: type =
     {id = self.newId(), ui = self, value = Mutex.new(initial.give)}
 
 # Compute part `reader`, and give what it depends on now. `before` is what it depended on until now.

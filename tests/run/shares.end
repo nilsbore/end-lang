@@ -9,7 +9,7 @@ def grow(v: ref Vec[i32]) -> Vec[i32] =
     let own = v.share
     own.mut.push(4)
     own
-def swap(x: ref T, other: T) -> (T, T) for T: type =
+def swap(x: ref T, other: given T) -> (T, T) for T: type =
     let y = x.share
     let old = replace(y.mut, other.give)
     (old.give, y.give)

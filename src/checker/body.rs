@@ -1969,7 +1969,7 @@ impl<'a> BodyChecker<'a> {
                         return self.failed(message, span);
                     }
                     let args = self.type_args(text, &def.generics, &name.type_args, span);
-                    let params = def.params.iter().map(|param| match permissions::passing(def, param) {
+                    let params = def.params.iter().map(|param| match permissions::passing(param) {
                         permissions::Passing::Mut => Ty::held(Hold::MutParam, param.ty.subst(&args)),
                         _ => param.ty.subst(&args),
                     });
@@ -3415,7 +3415,7 @@ impl<'a> BodyChecker<'a> {
             let only_reads = match &way {
                 Implementation::Impl { id, .. } => checker.env.impl_(*id).methods.get("next").map_or(false, |id| {
                     let next = checker.env.func(*id);
-                    next.params.first().map_or(false, |param| permissions::passing(next, param) != permissions::Passing::Mut)
+                    next.params.first().map_or(false, |param| permissions::passing(param) != permissions::Passing::Mut)
                 }),
                 _ => false,
             };

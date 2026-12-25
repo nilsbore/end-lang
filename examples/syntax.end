@@ -36,7 +36,7 @@ def type Vec3 for T: type = {
 }
 
 # A function of a type, called like Vec3[f32].filled(1)
-def Vec3[T].filled(value: T) -> Vec3[T] for T: type =
+def Vec3[T].filled(value: given T) -> Vec3[T] for T: type =
     {x = value.share, y = value.share, z = value.give}
 
 #def enum Option for T: type =

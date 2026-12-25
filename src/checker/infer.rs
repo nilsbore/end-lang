@@ -4,7 +4,7 @@
 //! one type provides every fact of another. Inside a type argument, a tuple or a function type
 //! there is no conversion, so types must be the same there, which is what `unify` checks.
 
-use super::permissions::{member_passing, Passing};
+use super::permissions::{passing, Passing};
 use super::types::*;
 use std::collections::BTreeMap;
 
@@ -786,7 +786,7 @@ impl<'a> Infer<'a> {
         self.env.trait_(id).members.iter().all(|member| {
             let Some((first, others)) = member.params.split_first() else { return false };
             matches!(&first.ty, Ty::Param(param) if param.index == 0)
-                && member_passing(first) == Passing::Borrow
+                && passing(first) == Passing::Borrow
                 && !others.iter().any(|param| mentions(&param.ty))
                 && !mentions(&member.result)
         })

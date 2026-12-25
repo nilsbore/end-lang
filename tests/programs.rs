@@ -740,7 +740,7 @@ fn only_changed_modules_are_compiled_again() {
     write("a.end", "export def f() -> i32 = 2\n");
     assert_eq!(build(&[], "12\n"), 6);
     // A generic function is part of the modules that use it.
-    write("a.end", "export def f() -> i32 = 2\nexport def h(x: T) -> T for T: type = x\n");
+    write("a.end", "export def f() -> i32 = 2\nexport def h(x: given T) -> T for T: type = x\n");
     assert_eq!(build(&[], "12\n"), 6);
     write("b.end", "from a import h\nexport def g() -> i32 = h(20)\n");
     assert_eq!(build(&[], "22\n"), 7);

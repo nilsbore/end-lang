@@ -28,7 +28,7 @@ def count(x: Option[Option[i32]]) -> i32 =
     | Some(None) => 1
     | Some(Some(n)) => n
 
-def or(x: given Option[T], y: T) -> T for T: type = match x:
+def or(x: given Option[T], y: given T) -> T for T: type = match x:
     | Some(z) => z
     | None => y
 
