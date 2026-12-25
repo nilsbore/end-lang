@@ -741,7 +741,9 @@ Rules that are easy to miss:
   says so, write `fn() -> () => ...`. After `return`, there must be no value
 - If the first branch of an `if` or `match` gives a `ref` of something copyable, the result is a copy
 - In a pattern, a name that starts with a capital letter must be a variant
-- An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before
+- An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before.
+  Fields next to each other are independent, unless they are on the heap, where changing one can copy the others. Reading a value
+  before makes another owner, which costs a lot in a loop: it kept `Items.next` from being inlined
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
   `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves, also for
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`

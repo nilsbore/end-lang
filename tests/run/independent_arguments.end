@@ -1,0 +1,96 @@
+# An argument is not changed by the ones after it, also if they change something next to it
+def type Pair without copy = {a: Vec[String], b: Vec[String], n: i32}
+# On the heap, so that changing a part can copy all of it
+def type Tree without copy = {name: Vec[String], kids: Vec[Tree], next: Option[Tree], n: i32}
+def type Outer without copy = {tree: Tree, pair: Pair, list: Vec[Pair]}
+def type Holder for T: type without copy = {value: T, other: Vec[String]}
+
+def add(v: mut Vec[String]) -> i32 =
+    v.mut.push("new".repeat(2))
+    v.len()
+def clear(v: mut Vec[String]) -> i32 =
+    v.mut.clear()
+    v.len()
+def show(v: Vec[String], n: i32) -> String = join(v, ",") + "/" + n.toString()
+def two(v: Vec[String], n: i32, w: Vec[String]) -> String = show(v, n) + "+" + join(w, ",")
+def take(v: given Vec[String], n: i32) -> Vec[String] =
+    v.mut.push(n.toString())
+    v
+def up(n: mut i32) -> i32 =
+    n = n + 1
+    n
+def number(n: i32, m: i32) -> i32 = n * 100 + m
+def make(name: String) -> Tree = {name = [name.repeat(2)], kids = [], next = None, n = 1}
+def grow(t: mut Tree) -> i32 =
+    t.name.mut.push("t")
+    t.n = t.n + 1
+    t.n
+def replaced(t: mut Tree) -> i32 =
+    t = make("other")
+    7
+
+def inTree(t: mut Tree) -> () =
+    print(show(t.name, add(t.kids[0].name.mut)))
+    print(show(t.kids[0].name, add(t.name.mut)))
+    print(number(t.n, grow(t.kids[0].mut)))
+def inHolder(h: mut Holder[T]) -> () for T: {name: Vec[String], n: i32} =
+    print(show(h.value.name, add(h.other.mut)))
+    print(take(h.other.share, add(h.other.mut)))
+def fields(x: mut T) -> () for T: {name: Vec[String], n: i32} =
+    print(number(x.n, x.name.len()))
+def at(v: mut Vec[String], i: i32) -> i32 =
+    v.mut.push("at")
+    i
+
+def main() -> () =
+    let p: given Pair = {a = ["a".repeat(2)], b = ["b".repeat(2)], n = 5}
+    print(show(p.a, add(p.b.mut)))
+    print(take(p.a.share, add(p.a.mut)))
+    print(number(p.n, up(p.n.mut)))
+    print(number(up(p.n.mut), p.n))
+    print(two(p.a, add(p.b.mut), p.b))
+    print(take(p.a.share, add(p.b.mut)))
+    print(number(p.n, add(p.a.mut)))
+    let q = p.share
+    print(show(p.b, add(p.a.mut)))
+    print((q.a.len(), p.a.len()))
+    # A function without a name that changes something next to it
+    let change = fn() -> i32 =>
+        p.b.mut.push("fn")
+        p.n = p.n + 1
+        p.n
+    print(change())
+    print(show(p.a, p.b.mut.pop().or("").len()))
+    let t: given Tree = {name = ["root".repeat(2)], kids = [make("k")], next = Some(make("n")), n = 3}
+    let other = t.share
+    inTree(t.mut)
+    inTree(t.mut)
+    print((other.name.share, other.kids[0].name.share, t.name.len(), t.kids[0].n))
+    let copy: given Tree = t.share
+    print(show(copy.name, add(copy.kids[0].name.mut)))
+    print(show(t.name, replaced(t.kids[0].mut)))
+    print((take(t.name.share, replaced(t.mut)), t.name.share))
+    print(number(t.n, up(t.n.mut)))
+    print(number(t.n, grow(t.mut)))
+    let o: given Outer = {tree = make("o"), pair = p.share, list = [p.share, p.share]}
+    print(show(o.pair.a, grow(o.tree.mut)))
+    print(show(o.tree.name, add(o.pair.a.mut)))
+    let kept = o.list.share
+    print(show(o.list[0].a, add(o.list[0].b.mut)))
+    print(take(o.list[0].a.share, add(o.list[1].a.mut)))
+    print(number(o.list[0].n, up(o.list[1].n.mut)))
+    print(number(o.list[0].n, up(o.list[0].n.mut)))
+    print((kept[0].b.len(), o.list[0].b.len()))
+    let h: given Holder[Tree] = {value = make("h"), other = ["x"]}
+    let h2 = h.share
+    inHolder(h.mut)
+    print((h2.other.len(), h.other.len()))
+    # An index can change something too
+    let words = [["one"], ["two"]]
+    let names = ["n"]
+    print(take(names.share, add(words[at(names.mut, 1)].mut)))
+    print(names)
+    let counts = [1, 2]
+    let k = 0
+    print(number(k, up(counts[up(k.mut)].mut)))
+    print((k, counts.share))

@@ -3,7 +3,7 @@
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
 use crate::checker::borrows::bound;
-use crate::checker::permissions::{declared, is_mut, member_passing, passing, value_passing, Passing};
+use crate::checker::permissions::{declared, is_mut, member_passing, passing, value_passing, Passing, Path};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -140,22 +140,49 @@ struct Lowering<'a> {
     kept: Vec<LocalId>,
 }
 
-/// Whether evaluating an expression can change a variable.
-fn changes(expr: &Expr, id: LocalId) -> bool {
-    if let ExprKind::Access(AccessOp::Mut, place) = &expr.kind {
-        let mut root = &**place;
-        while let Some(whole) = root.whole() {
-            root = whole;
-        }
-        return matches!(root.kind, ExprKind::Local(other) if other == id);
-    }
-    let mut found = matches!(&expr.kind, ExprKind::Assign(target, _) if root(target) == Some(id));
+/// Whether evaluating an expression can change a place, or move it.
+fn changes(env: &Env, expr: &Expr, place: &Expr) -> bool {
+    let mut found = match &expr.kind {
+        ExprKind::Access(AccessOp::Mut, target) | ExprKind::Assign(target, _) => disturbs(env, target, place),
+        _ => false,
+    };
     if let ExprKind::Closure(closure) = &expr.kind {
         let mut changed = closure.captures.iter().filter(|capture| capture.changes);
-        found = changed.any(|capture| root(&capture.place) == Some(id));
+        found = changed.any(|capture| disturbs(env, &capture.place, place));
     }
-    expr.children(&mut |child| found |= changes(child, id));
+    expr.children(&mut |child| found |= changes(env, child, place));
     found
+}
+
+/// Whether a place is not the same any more after changing another one. Fields next to each other do not matter, but what is on the
+/// heap can be copied before something in it is changed. Then its other fields are somewhere else too.
+fn disturbs(env: &Env, changed: &Expr, place: &Expr) -> bool {
+    let (Some(changed_path), Some(path)) = (Path::of(changed), Path::of(place)) else {
+        // Something that was just made.
+        return false;
+    };
+    if changed_path.root != path.root {
+        return false;
+    }
+    if changed_path.overlaps(&path) {
+        return true;
+    }
+    // What both are a part of.
+    let mut whole = changed.whole();
+    while let Some(object) = whole {
+        let is_shared = Path::of(object).map_or(true, |object| path.fields.starts_with(&object.fields));
+        let is_direct = !matches!(object.kind, ExprKind::Index(..)) && match &object.ty {
+            Ty::Named(id, _) => !env.is_recursive(*id),
+            Ty::Tuple(_) => true,
+            // Generic code does not know.
+            _ => false,
+        };
+        if is_shared && !is_direct {
+            return true;
+        }
+        whole = object.whole();
+    }
+    false
 }
 
 /// Whether a variable can stand for this place without another owner. Behind a `ref`, nothing
@@ -245,8 +272,8 @@ impl<'a> Lowering<'a> {
             return constant;
         }
         let source = unconverted(expr);
-        if let Some(id) = root(source) {
-            if !later.iter().any(|other| changes(other, id)) {
+        if root(source).is_some() {
+            if !later.iter().any(|other| changes(self.env, other, source)) {
                 return Operand::Place(self.place(source), mode);
             }
         }

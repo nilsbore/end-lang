@@ -1,0 +1,37 @@
+aa/2
+[aa, 2]
+506
+707
+aa,newnew/3+bb,newnew,newnew
+[aa, newnew, 4]
+703
+bb,newnew,newnew,newnew/4
+(3, 4)
+8
+aa,newnew,newnew,newnew/2
+rootroot/2
+kk,newnew/2
+302
+rootroot,newnew/4
+kk,newnew,t,newnew/3
+303
+([rootroot], [kk], 3, 3)
+rootroot,newnew,newnew/6
+rootroot,newnew,newnew/7
+([rootroot, newnew, newnew, 7], [otherother])
+102
+203
+aa,newnew,newnew,newnew/2
+oo,t/5
+aa,newnew,newnew,newnew/5
+[aa, newnew, newnew, newnew, 5]
+809
+809
+(4, 5)
+hh/2
+[x, newnew, 3]
+(1, 3)
+[n, 2]
+[n, at]
+3
+(1, [1, 3])
