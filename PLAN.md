@@ -189,6 +189,10 @@ anyway) and treat the permission as part of the type, ownership is always known 
 mutability, cycles cannot be built, so counting does not leak. This part is my own reasoning, not
 taken from Dada, so milestone 4 tests it under a leak checker before more is built on it.
 
+Since there is `Mutex`, that is no longer quite true: a function that uses a `Mutex` can be put into that
+same `Mutex`, and then neither is ever released. It is a leak, but never a use of something released. Rust has the same with
+`Arc` and `Mutex`.
+
 **Structural types fit this well.** Passing a `FullEntity` as `{name: String}` copies a subset of
 fields, which is what a shallow-copy `ref` does already. Because that changes the layout, it applies
 to a value being passed, returned or bound, not inside a generic: `Vec[FullEntity]` is not a
