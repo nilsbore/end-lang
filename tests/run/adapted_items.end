@@ -1,0 +1,17 @@
+# Functions in an iterator keep what they use
+def plain() -> (i32) -> i32 =
+    let k = [1, 2]
+    fn(n) => n + k[0]
+def lazy() -> Mapped[Range, i32, i32] =
+    let k = [10, 20]
+    range(0, 3).map(fn(n) => n + k[0])
+def named(words: Vec[String]) -> Mapped[Range, i32, String] =
+    let own = words.map(fn(w) => w.repeat(2))
+    let f = fn(n: i32) => own[n]
+    range(0, 2).map(f)
+def main() -> () =
+    print(plain()(1))
+    let it = lazy()
+    let junk = [7, 7, 7]
+    print((collect(it.give), junk.len()))
+    print(collect(named(["a", "b"])))

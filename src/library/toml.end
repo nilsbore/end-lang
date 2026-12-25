@@ -765,12 +765,12 @@ def plain(value: Value) -> String = match value:
 def floatText(x: f64) -> String = x.toString()
 
 def quoted(text: String) -> String =
-    "\"" + join(text.chars().map(fn(c) => match c:
+    "\"" + join(collect(text.chars().map(fn(c) => match c:
         | '"' => "\\\""
         | '\\' => "\\\\"
         | '\n' => "\\n"
         | '\r' => "\\r"
         | '\t' => "\\t"
-        | _ => if c < ' ' || c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString()), "") + "\""
+        | _ => if c < ' ' || c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString())), "") + "\""
 
 def hex(digit: u32) -> String = "0123456789abcdef".slice(i32(digit), i32(digit) + 1)

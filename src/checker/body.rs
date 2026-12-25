@@ -1837,6 +1837,23 @@ impl<'a> BodyChecker<'a> {
         if let Ty::Union(_) = self.infer.shallow(ty).unheld() {
             return message + ". Find out which one it is with `match`";
         }
+        // Every iterator has these, so what to implement does not matter.
+        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasMap", "HasZip", "HasFold"].iter().any(|name| env.prelude_trait(name) == Some(id));
+        let env = self.env;
+        let is_method = |id: &TraitId| env.trait_(*id).members.iter().any(|member| member.name == name);
+        let mut shared = env.modules[PRELUDE].scope.values().filter_map(|symbol| match symbol {
+            Symbol::Trait(id) => Some(*id),
+            _ => None,
+        });
+        let own = env.modules[self.module].scope.values().any(|symbol| matches!(symbol, Symbol::Trait(id) if id.module != PRELUDE && is_method(id)));
+        if !own && shared.any(|id| of_iterators(env, id) && is_method(&id)) {
+            message += &match self.implements("HasItems", ty) {
+                Some(_) => format!(". Iterators have it, so write `.items().{}(...)`", name),
+                None if matches!(self.infer.shallow(ty).unheld(), Ty::Param(_)) => ". Iterators have it, which are types with `Iterate`".to_string(),
+                None => ". Iterators have it, such as the `items()` of a collection".to_string(),
+            };
+            return message;
+        }
         let mut members = self.members(ty, false);
         members.retain(|member| member.kind != Suggested::Keyword);
         let others = || members.iter().map(|member| &member.name[..]);

@@ -260,6 +260,119 @@ export def trait HasAddAll for C: type, I: type = {
 def HasAddAll[I]^C.addAll(self: mut C, items: given I) -> () for C: CollectionFrom[T], I: Iterate[T], T: type =
     for item in items.give: self.mut.addItem(item.give)
 
+# What every iterator can do. These give another iterator, which does nothing until somebody asks for its items, as with `for`,
+# `gather` or `collect`. So no list is made in between:
+#
+#     gather(words.items().filter(fn(word) => word.len() > 2).map(fn(word) => (word, word.len())))
+#
+# A `Vec` has some with the same names, which make a new `Vec` right away.
+export def trait Iterator for I: type, T: type = {
+    # Only the items for which `keep` gives `true`.
+    filter: (given I, (T) -> bool) -> Filtered[I, T],
+    # At most this many. It does not ask for more.
+    take: (given I, i32) -> Limited[I],
+    # All but this many at the start.
+    skip: (given I, i32) -> Skipping[I],
+    # With the position of each, from 0.
+    enumerate: (given I) -> Numbered[I],
+    # These go through the items right away.
+    any: (given I, mut (T) -> bool) -> bool,
+    all: (given I, mut (T) -> bool) -> bool,
+    count: (given I) -> i32,
+}
+
+open Iterator[T]^I for I: Iterate[T], T: type
+def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep = keep}
+def take(self: given I, count: i32) -> Limited[I] = {inner = self.give, left = count}
+def skip(self: given I, count: i32) -> Skipping[I] = {inner = self.give, left = count}
+def enumerate(self: given I) -> Numbered[I] = {inner = self.give, position = 0}
+def any(self: given I, test: mut (T) -> bool) -> bool =
+    for item in self.give: if test(item): return true
+    false
+def all(self: given I, test: mut (T) -> bool) -> bool =
+    for item in self.give: if !test(item): return false
+    true
+def count(self: given I) -> i32 =
+    let count = 0
+    for item in self.give: count = count + 1
+    count
+close Iterator[T]^I
+
+# `items.map(fn(item) => ...)` gives what the function makes of each.
+export def trait HasMap for I: type, T: type, U: type = {
+    map: (given I, (T) -> U) -> Mapped[I, T, U],
+}
+
+def HasMap[T, U]^I.map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change = change}
+
+# `items.zip(others)` gives pairs, until one of them ends.
+export def trait HasZip for I: type, J: type = {
+    zip: (given I, given J) -> Zipped[I, J],
+}
+
+def HasZip[J]^I.zip(self: given I, other: given J) -> Zipped[I, J] for I: Iterate[T], J: Iterate[U], T: type, U: type = {left = self.give, right = other.give}
+
+# `items.fold(0, fn(sum, item) => sum + item)` goes through the items right away.
+export def trait HasFold for I: type, T: type, U: type = {
+    fold: (given I, given U, mut (U, T) -> U) -> U,
+}
+
+def HasFold[T, U]^I.fold(self: given I, start: given U, step: mut (U, T) -> U) -> U for I: Iterate[T], T: type, U: type =
+    let result: given U = start.give
+    for item in self.give: result = step(result, item)
+    result
+
+export def type Filtered for I: type, T: type without copy = {private inner: I, private keep: (T) -> bool}
+export def type Mapped for I: type, T: type, U: type without copy = {private inner: I, private change: (T) -> U}
+export def type Limited for I: type without copy = {private inner: I, private left: i32}
+export def type Skipping for I: type without copy = {private inner: I, private left: i32}
+export def type Numbered for I: type without copy = {private inner: I, private position: i32}
+export def type Zipped for I: type, J: type without copy = {private left: I, private right: J}
+
+# Without anybody who asks for the items, the functions are never called.
+def MustUse^Filtered[I, T] for I: type, T: type
+def MustUse^Mapped[I, T, U] for I: type, T: type, U: type
+def MustUse^Limited[I] for I: type
+def MustUse^Skipping[I] for I: type
+def MustUse^Numbered[I] for I: type
+def MustUse^Zipped[I, J] for I: type, J: type
+
+def Iterate[T]^Filtered[I, T].next(self: mut Filtered[I, T]) -> Option[T] for I: Iterate[T], T: type =
+    while true:
+        match self.inner.mut.next().give:
+        | Some(item) => if self.keep(item): return Some(item.give)
+        | None => return None
+
+def Iterate[U]^Mapped[I, T, U].next(self: mut Mapped[I, T, U]) -> Option[U] for I: Iterate[T], T: type, U: type =
+    match self.inner.mut.next():
+    | Some(item) => Some(self.change(item))
+    | None => None
+
+def Iterate[T]^Limited[I].next(self: mut Limited[I]) -> Option[T] for I: Iterate[T], T: type =
+    if self.left <= 0: return None
+    self.left = self.left - 1
+    self.inner.mut.next()
+
+def Iterate[T]^Skipping[I].next(self: mut Skipping[I]) -> Option[T] for I: Iterate[T], T: type =
+    while self.left > 0:
+        self.left = self.left - 1
+        if self.inner.mut.next().isNone(): return None
+    self.inner.mut.next()
+
+def Iterate[(i32, T)]^Numbered[I].next(self: mut Numbered[I]) -> Option[(i32, T)] for I: Iterate[T], T: type =
+    match self.inner.mut.next().give:
+    | Some(item) =>
+        self.position = self.position + 1
+        Some((self.position - 1, item.give))
+    | None => None
+
+def Iterate[(T, U)]^Zipped[I, J].next(self: mut Zipped[I, J]) -> Option[(T, U)] for I: Iterate[T], J: Iterate[U], T: type, U: type =
+    match self.left.mut.next().give:
+    | None => None
+    | Some(item) => match self.right.mut.next().give:
+        | Some(other) => Some((item.give, other.give))
+        | None => None
+
 # Everything that an iterator still gives, as a `Vec`.
 export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
     let result: given Vec[T] = []
@@ -1217,31 +1330,7 @@ export def Chars.offset(self: Chars) -> i32 = self.at
 # The part of the text that is left.
 export def Chars.rest(self: Chars) -> String = sliceText(self.text, self.at, self.end)
 
-export def Chars.count(self: Chars) -> i32 = self.fold(0, fn(count, _) => count + 1)
 export def Chars.toVec(self: Chars) -> Vec[char] = collect(self)
-
-export def Chars.fold(self: Chars, start: U, f: mut (U, char) -> U) -> U for U: type =
-    let result = start.give
-    for c in self: result = f(result.give, c)
-    result
-
-export def Chars.map(self: Chars, f: mut (char) -> U) -> Vec[U] for U: type =
-    let result: given Vec[U] = []
-    for c in self: result.mut.push(f(c))
-    result
-
-export def Chars.filter(self: Chars, keep: mut (char) -> bool) -> Vec[char] =
-    let result: given Vec[char] = []
-    for c in self:
-        if keep(c): result.mut.push(c)
-    result
-
-export def Chars.any(self: Chars, test: mut (char) -> bool) -> bool =
-    for c in self:
-        if test(c): return true
-    false
-
-export def Chars.all(self: Chars, test: mut (char) -> bool) -> bool = !self.any(fn(c) => !test(c))
 
 export def type CharIndices = {private chars: Chars}
 def Iterate[(i32, char)]^CharIndices.next(self: mut CharIndices) -> Option[(i32, char)] =

@@ -1204,6 +1204,34 @@ fn collections_can_be_looped_over() {
 }
 
 #[test]
+fn every_iterator_has_map_and_filter() {
+    let with = |line: &str| format!("def f(v: Vec[i32], w: mut Vec[i32]) -> () =\n    {}", line);
+    accepts(&with("print(collect(v.items().filter(fn(n) => n > 1).map(fn(n) => (n, n.toString()))))"));
+    accepts(&with("for (i, (n, c)) in v.items().zip(\"abc\".chars()).skip(1).take(5).enumerate(): print(i + n)"));
+    accepts(&with("let sum = 0\n    print(range(0, 3).any(fn(n) =>\n        sum = sum + n\n        false))\n    print(range(0, 3).fold(\"\", fn(text, n) => text + n.toString()))"));
+    accepts("def total(items: given I) -> i32 for I: Iterate[i32] = items.give.map(fn(n) => n * 2).fold(0, fn(a, b) => a + b)");
+    accepts("def evens(v: Vec[i32], limit: i32) -> Filtered[Items[Vec[i32], i32], i32] = v.items().filter(fn(n) => n > limit)");
+    // Nothing would happen.
+    rejects(&with("range(0, 3).map(fn(n) => print(n))"), "a `Mapped` has to be used, but nothing is done with this one");
+    // It still needs what it goes through.
+    rejects(&with("let big = w.items().filter(fn(n) => n > 1)\n    w.mut.clear()\n    print(big.give.count())"), "`w` cannot be changed while it is borrowed");
+    rejects("def f() -> Mapped[Items[Vec[i32], i32], i32, i32] =\n    let v = [1]\n    v.items().map(fn(n) => n)", "which ends with the function");
+    // The function keeps what it uses, as when it is returned alone. But that cannot be changed in the meantime.
+    accepts("def f() -> Mapped[Range, i32, i32] =\n    let k = [1]\n    range(0, 3).map(fn(n) => n + k[0])");
+    rejects(&with("let it = range(0, 3).filter(fn(n) => n > w[0]).take(1).enumerate()\n    w.mut.push(1)\n    print(collect(it.give))"), "`w` cannot be changed while it is borrowed");
+    rejects(&with("let n = 0\n    print(collect(range(0, 3).map(fn(x) =>\n        n = n + x\n        n)))"), "this function changes `n`");
+    // What to write instead.
+    rejects(&with("print(v.enumerate())"), "`Vec[i32]` has no method `enumerate`. Iterators have it, so write `.items().enumerate(...)`");
+    rejects(&with("print(v.take(1))"), "so write `.items().take(...)`");
+    rejects(&with("print(5.count())"), "`i32` has no method `count`. Iterators have it, such as the `items()` of a collection");
+    rejects("def f(x: T) -> i32 for T: type = x.count()", "Iterators have it, which are types with `Iterate`");
+    rejects(&with("print(v.items().map(fn(n) => n))"), "does not implement `ToString`. This is an iterator. Use `collect(...)` for a `Vec` with its items");
+    // The names are still free for others.
+    accepts("def trait HasTake for I: type = {take: (I) -> i32}\ndef HasTake^Range.take(self: Range) -> i32 = 1\ndef f() -> i32 = range(0, 3).take()");
+    accepts("def type R = {n: i32}\ndef Iterate[i32]^R.next(self: mut R) -> Option[i32] = None\ndef R.count(self: R) -> String = \"\"\ndef f(r: R) -> String = r.count()");
+}
+
+#[test]
 fn iterators_can_become_any_collection() {
     let common = "def type Bag without copy = {things: Vec[String]}\nopen CollectionFrom[String]^Bag\n\
         def empty() -> Bag = {things = []}\ndef addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)\n\

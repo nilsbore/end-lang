@@ -536,6 +536,11 @@ owners, that is still so. A loop over a new value, as in `for x in make()`, only
 **Making a collection from an iterator** (2026-12-25): `CollectionFrom`, with `empty` and `addItem`. `gather` makes the one that is expected
 there, and `addAll` adds to one. `collect` still makes a `Vec`, since `print(collect(it))` would need a type otherwise
 
+**What every iterator can do** (2026-12-25): `map`, `filter`, `take`, `skip`, `enumerate` and `zip` give another iterator, and `fold`, `any`,
+`all` and `count` go through it. All are written in End. The first ones are `MustUse`, since they do nothing alone. `chars()` had
+its own `map` and `filter`, which made a list, and has those of all iterators now. They take about four times as long as a loop, but
+less than the same functions of a `Vec`
+
 Not chosen:
 
 - `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements

@@ -984,6 +984,9 @@ impl<'a> Infer<'a> {
                     if self.only_borrows(ty, trait_) {
                         message += ". The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them";
                     }
+                    if self.is_iterator(ty) && ["ToString", "Equal"].iter().any(|name| self.env.prelude_trait(name) == Some(trait_.id)) {
+                        message += ". This is an iterator. Use `collect(...)` for a `Vec` with its items";
+                    }
                     message += &self.missing_in_tuple(ty, trait_);
                     if !message.contains(". ") {
                         message += &self.how_to_implement(ty, trait_);
@@ -994,6 +997,14 @@ impl<'a> Infer<'a> {
             }
         }
         None
+    }
+
+    /// One of the library, which is only used through its traits.
+    fn is_iterator(&mut self, ty: &Ty) -> bool {
+        let Some(id) = self.env.prelude_trait("Iterate") else { return false };
+        let is_shared = matches!(self.resolve(ty).unheld(), Ty::Named(id, _) if id.module == PRELUDE);
+        let item = self.fresh_any();
+        is_shared && self.implementation(ty, &TraitRef { id, args: vec![item] }).is_ok()
     }
 
     /// Whether a collection could have these items if they were not borrowed.

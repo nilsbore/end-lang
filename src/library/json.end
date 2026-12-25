@@ -370,6 +370,6 @@ def quoted(text: String) -> String =
         | '\t' => "\\t"
         | '\r' => "\\r"
         | _ => if c < ' ': "\\u00" + hexDigit(u32(c) / 16) + hexDigit(u32(c) % 16) else: c.toString())
-    "\"" + join(parts, "") + "\""
+    "\"" + join(collect(parts.give), "") + "\""
 
 def hexDigit(value: u32) -> String = "0123456789abcdef".slice(i32(value), i32(value) + 1)

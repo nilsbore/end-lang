@@ -53,7 +53,7 @@ def test "a text is UTF-8" =
     assertEqual(('r'.utf8Len(), 'ü'.utf8Len()), (1, 2))
     assertEqual((text.slice(4, 6), text.slice(0, 2)), ("ß", "Gr"))
     assertEqual(text.get(3, 4), None)
-    assertEqual(text.chars().filter(fn(c) => !c.isAscii()), ['ü', 'ß'])
+    assertEqual(collect(text.chars().filter(fn(c) => !c.isAscii())), ['ü', 'ß'])
     assertEqual("éaéé".slice(0, 2) + "é".slice(0, 2) + "übrig".slice(0, 2).toUpper(), "ééÜ")
 
 def test "bytes from outside are checked" =

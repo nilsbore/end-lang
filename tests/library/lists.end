@@ -138,3 +138,32 @@ def test "items are added to a collection" =
     let map = toMap([("a", [1])])
     map.mut.addAll([("b", [2]), ("a", [3])].give.taken())
     assertEqual(map, toMap([("a", [3]), ("b", [2])]))
+
+def test "iterators can be changed on the way" =
+    assertEqual(collect(range(0, 10).map(fn(n) => n * n).filter(fn(n) => n % 2 == 0)), [0, 4, 16, 36, 64])
+    let words = ["a", "bb", "ccc"]
+    let long: Map[String, i32] = gather(words.items().filter(fn(word) => word.len() > 1).map(fn(word) => (word, word.len())))
+    assertEqual(long, toMap([("bb", 2), ("ccc", 3)]))
+    assertEqual(collect(words.items().enumerate()), [(0, "a"), (1, "bb"), (2, "ccc")])
+    assertEqual(collect("ab".chars().zip(range(5, 100))), [('a', 5), ('b', 6)])
+    assertEqual(collect(range(0, 100).zip("ab".chars())), [(0, 'a'), (1, 'b')])
+    let lists = [["x".repeat(2)], [], ["y"]]
+    assertEqual(collect(lists.give.taken().filter(fn(list) => !list.isEmpty())), [["xx"], ["y"]])
+
+def test "a part of an iterator" =
+    assertEqual((collect(range(0, 5).take(2)), collect(range(0, 5).take(9)).len(), collect(range(0, 5).take(0)).len()), ([0, 1], 5, 0))
+    assertEqual((collect(range(0, 5).skip(3)), collect(range(0, 5).skip(9)).len(), collect(range(0, 5).skip(-1)).len()), ([3, 4], 0, 5))
+    # It does not ask for more than it needs
+    let asked = Mutex.new(0)
+    let items = range(0, 9).map(fn(n) =>
+        asked.change(fn(count) => count = count + 1)
+        n)
+    assertEqual(asked.get(), 0)
+    assertEqual(collect(items.give.take(2)), [0, 1])
+    assertEqual(asked.get(), 2)
+
+def test "iterators to one value" =
+    assertEqual(range(1, 5).fold("", fn(text, n) => text + n.toString()), "1234")
+    assertEqual((range(0, 3).any(fn(n) => n == 2), range(0, 3).any(fn(n) => n == 3)), (true, false))
+    assertEqual((range(0, 3).all(fn(n) => n < 3), range(0, 3).all(fn(n) => n < 2)), (true, false))
+    assertEqual(("grün".chars().count(), range(0, 0).count(), "a b".split(" ").items().count()), (4, 0, 2))

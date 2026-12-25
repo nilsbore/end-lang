@@ -372,6 +372,10 @@ def main() -> () =
   elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
 - `let words: Set[String] = gather(iterator)` makes the collection that is expected, and `c.mut.addAll(iterator)` adds to one. That works
   for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types
+- Every iterator has `map`, `filter`, `take(n)`, `skip(n)`, `enumerate()` and `zip(other)`, which give another iterator. It does nothing until
+  somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
+  cannot change variables outside. `fold`, `any`, `all` and `count` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
+  but `text.chars().map(...)` is an iterator
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
   with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
@@ -717,6 +721,8 @@ Rules that are easy to miss:
 - Implementations that only differ in `ref` or `shared` count as the same, because compiled programs have neither
 - A method of an implementation can read a parameter that is `mut` in the trait, such as `Reader.next`, which only moves the file. Calls
   for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
+- `items()`, `addAll`, `map` and so on are methods of all iterators or collections. Each is in a trait with one implementation for every
+  `I` with `Iterate[T]`, so there cannot be a second one. A method of the type, or a trait of the program, is found first
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
