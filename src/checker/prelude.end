@@ -1357,7 +1357,7 @@ def textOf(bytes: Vec[u8]) -> String = builtin
 export def fromUtf8Lossy(bytes: Vec[u8]) -> String = builtin
 
 # Goes through the characters of a text, from both ends if needed.
-export def type Chars = {private text: String, private at: i32, private end: i32}
+export def type Chars without copy = {private text: String, private at: i32, private end: i32}
 
 def Iterate[char]^Chars.next(self: mut Chars) -> Option[char] =
     let c = self.peek()?
@@ -1383,15 +1383,15 @@ export def Chars.offset(self: Chars) -> i32 = self.at
 # The part of the text that is left.
 export def Chars.rest(self: Chars) -> String = sliceText(self.text, self.at, self.end)
 
-export def Chars.toVec(self: Chars) -> Vec[char] = collect(self)
+export def Chars.toVec(self: Chars) -> Vec[char] = collect(self.share)
 
-export def type CharIndices = {private chars: Chars}
+export def type CharIndices without copy = {private chars: Chars}
 def Iterate[(i32, char)]^CharIndices.next(self: mut CharIndices) -> Option[(i32, char)] =
     let at = self.chars.offset()
     Some((at, self.chars.mut.next()?))
 
 # Goes through a text like `Chars`.
-export def type Graphemes = {private text: String, private at: i32, private end: i32}
+export def type Graphemes without copy = {private text: String, private at: i32, private end: i32}
 
 def Iterate[String]^Graphemes.next(self: mut Graphemes) -> Option[String] =
     let found = self.peek()?
@@ -1413,7 +1413,7 @@ def graphemeStart(text: String, start: i32, end: i32) -> i32 = builtin
 
 export def Graphemes.offset(self: Graphemes) -> i32 = self.at
 export def Graphemes.rest(self: Graphemes) -> String = sliceText(self.text, self.at, self.end)
-export def Graphemes.toVec(self: Graphemes) -> Vec[String] = collect(self)
+export def Graphemes.toVec(self: Graphemes) -> Vec[String] = collect(self.share)
 
 export def Graphemes.count(self: Graphemes) -> i32 =
     let (at, count) = (self.at, 0)
@@ -1422,7 +1422,7 @@ export def Graphemes.count(self: Graphemes) -> i32 =
         count = count + 1
     count
 
-export def type GraphemeIndices = {private graphemes: Graphemes}
+export def type GraphemeIndices without copy = {private graphemes: Graphemes}
 def Iterate[(i32, String)]^GraphemeIndices.next(self: mut GraphemeIndices) -> Option[(i32, String)] =
     let at = self.graphemes.offset()
     Some((at, self.graphemes.mut.next()?))

@@ -283,7 +283,7 @@ def finished(table: given Branch) -> Value =
 # Reading the text
 
 # `depth` says how many tables and lists are around the current position.
-def type Parser = {text: String, chars: Chars, depth: i32}
+def type Parser without copy = {text: String, chars: Chars, depth: i32}
 
 # Every level needs some of the stack, and a text from somewhere else must not be able to use it up.
 def most_levels: i32 = 200
@@ -326,9 +326,9 @@ def Parser.skip_spaces(self: mut Parser) -> () =
 # A line break, if there is one. A `\r` alone is not.
 def Parser.line_break(self: mut Parser) -> bool =
     if self.mut.eat('\n'): return true
-    let ahead = self.chars
+    let ahead = self.chars.share
     if ahead.mut.next() == Some('\r') && ahead.mut.next() == Some('\n'):
-        self.chars = ahead
+        self.chars = ahead.give
         return true
     false
 
@@ -339,14 +339,12 @@ def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
         | None => return Ok(())
         | Some('\n') => return Ok(())
         | Some('\r') =>
-            let ahead = self.copy()
+            let ahead = self.share
             if ahead.mut.line_break(): return Ok(())
             return Err(self.error("a comment cannot have a `\\r` without a `\\n`"))
         | Some(c) =>
             if is_forbidden(c): return Err(self.error("a comment cannot have control characters"))
             self.chars.mut.next()
-
-def Parser.copy(self: Parser) -> Parser = {text = self.text, chars = self.chars, depth = self.depth}
 
 def Parser.end_of_line(self: mut Parser) -> Result[(), TomlError] =
     self.mut.skip_spaces()
@@ -424,10 +422,10 @@ def Parser.value(self: mut Parser) -> Result[Value, TomlError] = match self.char
         let word = self.mut.while_(fn(c) => is_bare(c) || c == '+' || c == '.' || c == ':')
         if word.isEmpty(): return Err(self.error("expected a value, found " + self.next_shown()))
         # A date and a time can have a space between them
-        let ahead = self.chars
+        let ahead = self.chars.share
         if word.len() == 10 && word.get(4, 5) == Some("-") && ahead.mut.next() == Some(' ')
             && ahead.peek().map(fn(c) => c.isDigit()).or(false):
-            self.chars = ahead
+            self.chars = ahead.give
             word = word + "T" + self.mut.while_(fn(c) => is_bare(c) || c == '+' || c == '.' || c == ':')
         scalar(word).mapErr(fn(message) => self.error_at(start, message))
 
@@ -464,21 +462,21 @@ def Parser.inline_table(self: mut Parser) -> Result[Value, TomlError] =
 
 # Three quotes, which start a text with several lines.
 def Parser.eat_quotes(self: mut Parser, quote: char) -> bool =
-    let ahead = self.chars
+    let ahead = self.chars.share
     for _ in range(0, 3):
         if ahead.mut.next() != Some(quote): return false
-    self.chars = ahead
+    self.chars = ahead.give
     true
 
 # The end of a text with several lines, which can have one or two quotes directly before it.
 def Parser.last_quotes(self: mut Parser, quote: char) -> Option[String] =
-    let ahead = self.chars
+    let ahead = self.chars.share
     let count = 0
     while count < 5 && ahead.peek() == Some(quote):
         ahead.mut.next()
         count = count + 1
     if count < 3: return None
-    self.chars = ahead
+    self.chars = ahead.give
     Some(quote.toString().repeat(count - 3))
 
 # After the first quote.
@@ -536,13 +534,13 @@ def Parser.text_char(self: mut Parser, has_lines: bool) -> Result[(), TomlError]
 
 # A `\` at the end of a line leaves out everything up to the next character.
 def Parser.continues(self: mut Parser) -> bool =
-    let ahead = self.copy()
+    let ahead = self.share
     ahead.mut.skip_spaces()
     if !ahead.mut.line_break(): return false
     while true:
         ahead.mut.skip_spaces()
         if !ahead.mut.line_break():
-            self.chars = ahead.chars
+            self.chars = ahead.chars.give
             return true
 
 def Parser.escape(self: mut Parser) -> Result[String, TomlError] =

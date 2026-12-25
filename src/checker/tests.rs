@@ -1204,6 +1204,37 @@ fn collections_can_be_looped_over() {
 }
 
 #[test]
+fn loops_use_up_iterators() {
+    let with = |line: &str| format!("def f(it: given Items[Vec[i32], i32], theirs: mut Items[Vec[i32], i32], c: given Chars) -> () =\n    {}", line);
+    accepts(&with("for x in it.share: print(x)\n    for x in it.give: print(x)\n    for x in theirs.mut: print(x)\n    for x in theirs.share: print(x)"));
+    rejects(&with("for x in it.mut: print(x)"), "this loop uses up `it`, so write `it.give`. `.mut` is for an iterator that belongs to somebody else");
+    rejects(&with("for x in it: print(x)"), "this loop uses up `it`. Write `it.give` if nothing else needs it, or `it.share`");
+    rejects(&with("for x in it.give: print(x)\n    for x in it.give: print(x)"), "`it` is used after it was moved");
+    rejects(&with("for x in theirs: print(x)"), "this loop moves `theirs` forward, which belongs to the caller. Write `theirs.mut` to do that, or `theirs.share`");
+    rejects(&with("for x in theirs.give: print(x)"), "`theirs` belongs to the caller");
+    accepts("def f(items: I) -> () for I: Iterate[i32] = for x in items.give: print(x)");
+    rejects("def f(items: I) -> () for I: Iterate[i32] = for x in items.mut: print(x)", "so write `items.give`");
+    // A share goes its own way, but still needs the list.
+    let own = |line: &str| format!("def f(v: mut Vec[Vec[i32]]) -> () =\n    let it = v.items()\n    {}", line);
+    accepts(&own("let other = it.share\n    it.mut.next()\n    print(other.give.count())"));
+    accepts(&own("let theirs = it.mut\n    let other = theirs.share\n    it.mut.next()\n    print(other.give.count())"));
+    rejects(&own("let other = it.share\n    v.mut.clear()\n    print(other.give.count())"), "`v` cannot be changed while it is borrowed");
+    rejects(&own("let theirs = it.mut\n    let other = theirs.share\n    v.mut.clear()\n    print(other.give.count())"), "`v` cannot be changed while it is borrowed");
+    rejects("def f() -> Items[Vec[i32], i32] =\n    let v = [1]\n    let it = v.items()\n    it.share", "which ends with the function");
+    accepts("def f(v: Vec[i32]) -> Items[Vec[i32], i32] =\n    let it = v.items()\n    it.share");
+    // An iterator in something else belongs to whoever has that.
+    let state = "def type S without copy = {items: Items[Vec[i32], i32], n: i32}\n";
+    accepts(&format!("{}def f(s: mut S) -> () = for x in s.items.mut: s.n = s.n + x", state));
+    rejects(&format!("{}def f(s: given S) -> () = for x in s.items.mut: print(x)", state), "so write `s.items.give`");
+    // Collections stay, and only their elements change.
+    accepts("def f(v: given Vec[i32]) -> () =\n    for x in v.mut: x = x + 1\n    for x in v.mut: x = x + 1\n    print(v)");
+    // Nobody else moves with a copy.
+    let skip = "def skip(c: given Chars) -> () = c.mut.next()\n";
+    rejects(&(skip.to_string() + &with("skip(c)")), "`c` gets a new owner here. Write `c.give` to move it, or `c.share` to keep it too");
+    accepts(&with("c.mut.next()\n    print(c.share.take(2).count())\n    print(c.rest())"));
+}
+
+#[test]
 fn every_iterator_has_map_and_filter() {
     let with = |line: &str| format!("def f(v: Vec[i32], w: mut Vec[i32]) -> () =\n    {}", line);
     accepts(&with("print(collect(v.items().filter(fn(n) => n > 1).map(fn(n) => (n, n.toString()))))"));
@@ -1301,13 +1332,13 @@ fn what_an_iterator_gives_is_not_borrowed_from_it() {
     let with = |code: &str| format!("{}{}", common, code);
     let found = "-> Option[ref Tree] =";
     accepts(&with(&format!("def f(t: Tree) {}\n    for x in t.nodes(): if x.n == 1: return Some(x)\n    None", found)));
-    accepts(&with(&format!("def f(t: Tree) {}\n    let nodes = t.nodes()\n    for x in nodes.mut: return Some(x)\n    nodes.mut.next()", found)));
+    accepts(&with(&format!("def f(t: Tree) {}\n    let nodes = t.nodes()\n    for x in nodes.share: return Some(x)\n    nodes.mut.next()", found)));
     accepts(&with(&format!("def f(t: Vec[Tree]) {}\n    for x in t.items(): return Some(x)\n    None", found)));
     accepts(&with("def f(t: Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    let b = nodes.mut.next()\n    print((a.isSome(), b.isSome()))"));
     // The tree must stay as it is, and be there.
     let changed = "cannot be changed while it is borrowed";
     rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    t.kids.mut.clear()\n    print(a.isSome())"), changed);
-    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    for x in nodes.mut:\n        t.n = 2\n        print(x.n)"), changed);
+    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    for x in nodes.give:\n        t.n = 2\n        print(x.n)"), changed);
     rejects(&with(&format!("def f() {}\n    let t = leaf()\n    for x in t.nodes(): return Some(x)\n    None", found)), "which ends with the function");
     rejects(&with(&format!("def f(t: Tree, u: Tree) -> Option[ref[t] Tree] =\n    for x in u.nodes(): return Some(x)\n    None")), "its type only names `t`");
     let twice = "def f(t: Tree) -> () =\n    let a: given Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        a = own.nodes().mut.next()\n    print(a.isSome())";
@@ -1781,11 +1812,13 @@ def f(t: given Tree, q: given Queue) -> () =
         )
     };
     accepts(&with(&["for k in t.items(): print(k.n)", "t.n = 2"]));
-    accepts(&with(&["for x in q.mut: print(x)", "for x in q.share: print(x)", "for x in q.give: print(x)"]));
+    accepts(&with(&["for x in q.share: print(x)", "for x in q.give: print(x)"]));
     rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
-    rejects(&with(&["for x in q: print(x)"]), "this loop uses up `q`. Write `q.give` if nothing else needs it, `q.share` to go through the same items again later, or `q.mut`");
-    rejects(&with(&["for x in q.mut: q.waiting.mut.push(x)"]), "`q.waiting` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in q: print(x)"]), "this loop uses up `q`. Write `q.give` if nothing else needs it, or `q.share` to go through the same items again later");
+    rejects(&with(&["for x in q.mut: print(x)"]), "so write `q.give`");
+    rejects(&with(&["for x in q.give: q.waiting.mut.push(x)"]), "after `q` was moved");
+    rejects(&(with(&[]) + "    ()\ndef g(q: mut Queue) -> () = for x in q.mut: q.waiting.mut.push(x)"), "`q.waiting` cannot be changed while it is borrowed");
     rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
     let kept = ["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
     accepts(&with(&kept));

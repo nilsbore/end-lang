@@ -15,7 +15,7 @@ def find(tree: Tree, name: String) -> Option[ref Tree] =
     None
 def last(items: I) -> Option[T] for I: Iterate[T], T: type =
     let found: given Option[T] = None
-    for x in items.mut: found = Some(x.give)
+    for x in items.give: found = Some(x.give)
     found.give
 def longest(all: Vec[Vec[i32]]) -> ref[all] Vec[i32] =
     let best = all[0].ref

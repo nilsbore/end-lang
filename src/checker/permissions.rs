@@ -580,7 +580,18 @@ impl<'a> Checker<'a> {
         if written == Some(PermissionKind::Mut) && !is_changeable {
             self.fail("this variable is `mut`, so its value must be written as `x.mut`", &value.span);
         }
-        if let ExprKind::Access(AccessOp::Mut, _) = value.kind {
+        if let ExprKind::Access(AccessOp::Mut, place) = &value.kind {
+            // There is no way out of a loop but the end and `return`. So it always uses up an iterator that belongs to this function,
+            // and another loop over it would do nothing.
+            let path = Path::of(place).filter(|path| self.locals[id].name == LOOP && !self.locals[path.root].is_captured);
+            if let Some(path) = path.filter(|path| self.mode_of(path, place) == Mode::Owned) {
+                let message = format!(
+                    "this loop uses up `{}`, so write `{0}.give`. `.mut` is for an iterator that belongs to somebody else, who can go on with it",
+                    self.show(&path)
+                );
+                self.fail(message, &value.span);
+                return self.declare(id, Mode::Owned);
+            }
             self.expr(value, Need::Change);
             return self.declare(id, Mode::Mut);
         }
@@ -596,8 +607,13 @@ impl<'a> Checker<'a> {
             if let Some((name, _)) = error.message.split_once(" gets a new owner here") {
                 let name = name.trim_matches('`');
                 error.message = format!(
-                    "this loop uses up `{}`. Write `{0}.give` if nothing else needs it, `{0}.share` to go through the same items again later, \
-                     or `{0}.mut` to go on after it where it stops",
+                    "this loop uses up `{}`. Write `{0}.give` if nothing else needs it, or `{0}.share` to go through the same items again later",
+                    name
+                );
+            } else if let Some((name, _)) = error.message.split_once(" belongs to the caller") {
+                let name = name.trim_matches('`');
+                error.message = format!(
+                    "this loop moves `{}` forward, which belongs to the caller. Write `{0}.mut` to do that, or `{0}.share` to leave it where it is",
                     name
                 );
             }

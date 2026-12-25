@@ -377,7 +377,14 @@ impl<'a> Builder<'a> {
             ExprKind::Access(AccessOp::Ref, place) => self.reference(place),
             ExprKind::Access(AccessOp::Give, inner) => self.value(inner),
             ExprKind::Access(AccessOp::Share, inner) => {
-                let sources = self.value(inner);
+                let mut sources = self.value(inner);
+                // It is independent of the variable, but not of what that refers to.
+                if let Some(path) = Path::of(inner) {
+                    sources.retain(|source| !matches!(source, Source::New(_)));
+                    if self.is_pointer(path.root) {
+                        sources = vec![Source::HeldToRead(path.root)];
+                    }
+                }
                 if self.env.is_borrowing(&expr.ty) { sources } else { Vec::new() }
             }
             ExprKind::Coerce(inner) | ExprKind::Name(inner) => {

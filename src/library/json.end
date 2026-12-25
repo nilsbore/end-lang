@@ -32,7 +32,7 @@ def ToString^JsonError.toString(self: JsonError) -> String = self.message
 # Lists and objects in each other. More than that is no document that somebody made on purpose, and would need a lot of the stack.
 def deepest: i32 = 500
 
-def type Parser = {text: String, chars: Chars, depth: i32}
+def type Parser without copy = {text: String, chars: Chars, depth: i32}
 
 # The value in a text. A key that is there twice is an error, since one of them would be lost.
 export def parseJson(text: String) -> Result[Json, JsonError] =

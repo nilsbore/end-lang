@@ -377,8 +377,9 @@ def main() -> () =
   somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
   cannot change variables outside. `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
   but `text.chars().map(...)` is an iterator
-- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
-  with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop always uses up an iterator,
+  since there is no `break`. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
+  belongs to the caller, who can go on with it if the function returns early. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
 - `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
   those with `.give`. Nobody can see that, except that `for (key, value) in map.mut` can change values and generic code cannot
@@ -450,7 +451,8 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 
 - A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
-- `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list
+- `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
+  since a function that got a copy would not move yours forward. `chars.share` looks ahead
 - `isAlphabetic` and so on, upper and lower case are those of Unicode, and of Rust. `"ß".toUpper()` is `"SS"`
 - What people see as one character can be several, such as `é` with an accent of its own, a flag, or a family of emojis.
   `text.graphemes()` goes through those, as texts, and is a cursor like `chars()`. Use it for the width of a column, or a

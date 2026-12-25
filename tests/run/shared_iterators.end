@@ -1,0 +1,17 @@
+# A share of an iterator goes its own way
+def rest(v: Vec[Vec[String]]) -> Items[Vec[Vec[String]], i32] =
+    let it = v.items()
+    it.mut.next()
+    it.share
+def first(v: Vec[Vec[String]]) -> Option[ref Vec[String]] =
+    let it = v.items()
+    for x in it.share: return Some(x)
+    None
+def main() -> () =
+    let v = [["a".repeat(2)], ["b".repeat(2)], ["c"]]
+    let it = v.items()
+    let other = it.share
+    print(it.mut.next())
+    let it = 1
+    print(collect(other.give))
+    print((collect(rest(v)), first(v)))

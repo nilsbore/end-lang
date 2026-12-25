@@ -546,6 +546,10 @@ Found while rewriting `examples/runner` with all this (2026-12-25): `first`, `ma
 functions that can fail. An expected `Result` with more errors was taken for the type of the items. A plain loop stays clearer when it needs
 the number of the item, can stop with an error, or only adds rows
 
+**A loop over an own iterator needs `.give`** (2026-12-25). `.mut` changes the elements of a collection, but it moves an iterator forward. As a
+loop only ends when nothing is left, or with the function, a second one over the same iterator did nothing, and nobody was told. Now it is
+used after it was moved. `Chars` and similar ones are `without copy`, because a function got a copy, and moved only that
+
 Not chosen:
 
 - `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements

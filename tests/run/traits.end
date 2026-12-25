@@ -72,10 +72,12 @@ def both(c: given C) -> E for C: Sized[E], E: type =
     | Some(x) => x
     | None => size
 
+def show(c: mut Countdown) -> () = for x in c.mut: print(x)
+
 def main() -> () =
     for x in Countdown(left_ = 3): print(x)
     let c = Countdown(left_ = 5)
-    for x in c.mut: print(x)
+    show(c.mut)
     print(c.left_)
     let d = Countdown(left_ = 2)
     for x in d: print(x)

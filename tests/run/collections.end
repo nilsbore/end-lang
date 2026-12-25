@@ -82,8 +82,8 @@ def Iterate[i32]^Boxed.next(self: Boxed) -> Option[i32] = match self:
 
 def text(items: I) -> String for I: Iterate[T], T: ToString =
     let all: given Vec[String] = []
-    for x in items.mut: all.mut.push(x.toString())
-    for x in items.mut: all.mut.push("again " + x.toString())
+    for x in items.share: all.mut.push(x.toString())
+    for x in items.give: all.mut.push("again " + x.toString())
     join(all, " ")
 def loops(c: C) -> i32 for C: Collection[T, P], T: type, P: type =
     let n = 0
