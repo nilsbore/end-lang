@@ -335,6 +335,9 @@ void *end_vec_new(int64_t length, int64_t size) {
     return vec;
 }
 
+// Without elements, but with space for them.
+void *end_vec_room(int32_t count, int64_t size) { return count > 0 ? vec_with(count, size) : &no_elements; }
+
 // Replace the `Vec` in a variable by one with this capacity that has no other owners.
 static Vec *move_vec(Vec **variable, size_t size, Retain *retain, Release *release, int64_t capacity) {
     Vec *old = *variable;
@@ -364,7 +367,9 @@ void *end_vec_push(Vec **variable, int64_t size, Retain *retain, Release *releas
     Vec *vec = *variable;
     if (vec->length == INT32_MAX) end_panic("a Vec cannot have more than 2147483647 elements");
     if (owners(&vec->count) != 1 || vec->length == vec->capacity) {
+        // Programs push without asking here as long as there is room, so there may not be too much.
         int64_t capacity = vec->length < vec->capacity ? vec->capacity : vec->length * 2;
+        if (capacity > INT32_MAX) capacity = INT32_MAX;
         vec = move_vec(variable, size, retain, release, capacity < 4 ? 4 : capacity);
     }
     return vec->elements + vec->length++ * size;

@@ -539,7 +539,8 @@ there, and `addAll` adds to one. `collect` still makes a `Vec`, since `print(col
 **What every iterator can do** (2026-12-25): `map`, `filter`, `take`, `skip`, `enumerate` and `zip` give another iterator, and `fold`, `any`,
 `all` and `count` go through it. All are written in End. The first ones are `MustUse`, since they do nothing alone. `chars()` had
 its own `map` and `filter`, which made a list, and has those of all iterators now. A chain of `map` and `filter` over 10
-million numbers takes 30 ms, a loop 17 ms, and the same functions of a `Vec` 80 ms, since these make lists
+million numbers takes 30 ms, a loop 17 ms, and the same functions of a `Vec` 75 ms, since these make lists. Most of
+that is new memory. For lists of 1000 elements, they take about as long as the iterators
 
 Not chosen:
 

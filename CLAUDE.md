@@ -792,6 +792,8 @@ Rules that are easy to miss:
   `parallelEach` makes sure of that first, and gives each thread other elements
 - The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
+- `push` and `takeLast` are a part of the program as long as a `Vec` has one owner and enough room (`vec_end` in `emit.rs`), and only call the
+  runtime otherwise. Functions that get a function have an `inlinehint`, since `map` is slow if it calls one for each element
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
 - Variables release what they hold after their last use, not at the end of their block. Those with a `Cleanup` somewhere

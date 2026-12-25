@@ -21,6 +21,7 @@ const BOX_HEADER: u64 = 8;
 
 /// In a `Vec`, counting from its start: the number of elements, and the elements.
 const VEC_LENGTH: u64 = 8;
+const VEC_CAPACITY: u64 = 16;
 const VEC_ELEMENTS: u64 = 24;
 
 /// A function value points at an object with, after the header, the code, the function that releases
@@ -640,13 +641,17 @@ impl<'a> ModuleWriter<'a> {
         let (result, params) = self.llvm_signature(signature)?;
         let numbered: Vec<_> =
             params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
+        // A function that gets another one, such as `map`, calls it for each element. That is only a part of the loop if both are inlined.
+        let gets_function = signature.params.iter().any(|(ty, _)| matches!(ty.unheld(), Ty::Func(..)));
+        let hint = if gets_function { " inlinehint" } else { "" };
         let _ = write!(
             self.text,
-            "\ndefine {}{} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
+            "\ndefine {}{} {}({}) nounwind{} \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
             linkage,
             result,
             quote(name),
             numbered.join(", "),
+            hint,
             code.text
         );
         self.generated.calls.push((symbol.to_string(), code.calls));
@@ -2273,6 +2278,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             },
             None => None,
         };
+        if let ("roomFor", Kind::Vec(element)) = (name, &self.layout(&signature.result)?.kind) {
+            let size = self.layout(element)?.size;
+            self.module.runtime("ptr @end_vec_room(i32, i64)");
+            let vec = self.value(format!("call ptr @end_vec_room(i32 %p0, i64 {})", size));
+            self.line(format!("ret ptr {}", vec));
+            return Ok(());
+        }
         if let (Some(element), "len" | "push" | "takeLast" | "swap") = (vec, name) {
             return self.vec_builtin(name, &element);
         }
@@ -2291,6 +2303,43 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         Ok(())
     }
 
+    /// Makes room for an element at the end of a `Vec`, or takes the last one off, and gives its address. That is only a call if the
+    /// `Vec` has to grow, has other owners, or is empty. Everything else becomes a part of the loops that use it.
+    fn vec_end(&mut self, variable: &str, size: u64, call: &str, is_new: bool) -> String {
+        let label = self.fresh()[1..].to_string();
+        let vec = self.value(format!("load ptr, ptr {}, align 8", variable));
+        let count = self.owners(&vec);
+        let single = self.value(format!("icmp eq i64 {}, 1", count));
+        let length = self.length(&vec);
+        let fits = match is_new {
+            // The runtime never makes the capacity larger than a `Vec` can be.
+            true => {
+                let capacity = self.offset(&vec, VEC_CAPACITY);
+                let capacity = self.value(format!("load i64, ptr {}, align 8", capacity));
+                self.value(format!("icmp slt i64 {}, {}", length, capacity))
+            }
+            false => self.value(format!("icmp sgt i64 {}, 0", length)),
+        };
+        let is_simple = self.value(format!("and i1 {}, {}", single, fits));
+        let expected = self.value(format!("call i1 @llvm.expect.i1(i1 {}, i1 true)", is_simple));
+        self.module.runtime("i1 @llvm.expect.i1(i1, i1)");
+        self.line(format!("br i1 {}, label %{}.simple, label %{1}.call", expected, label));
+        let _ = writeln!(self.body, "{}.simple:", label);
+        let changed = self.value(format!("add nsw i64 {}, {}", length, if is_new { 1 } else { -1 }));
+        let place = self.offset(&vec, VEC_LENGTH);
+        self.line(format!("store i64 {}, ptr {}, align 8", changed, place));
+        let elements = self.offset(&vec, VEC_ELEMENTS);
+        let position = if is_new { &length } else { &changed };
+        let offset = self.value(format!("mul nsw i64 {}, {}", position, size));
+        let near = self.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", elements, offset));
+        self.line(format!("br label %{}.done", label));
+        let _ = writeln!(self.body, "{}.call:", label);
+        let far = self.value(call.to_string());
+        self.line(format!("br label %{}.done", label));
+        let _ = writeln!(self.body, "{}.done:", label);
+        self.value(format!("phi ptr [ {}, %{}.simple ], [ {}, %{1}.call ]", near, label, far))
+    }
+
     fn vec_builtin(&mut self, name: &str, element: &Ty) -> Result<(), String> {
         let layout = self.layout(element)?;
         let size = layout.size;
@@ -2306,7 +2355,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         match name {
             "push" => {
                 self.module.runtime("ptr @end_vec_push(ptr, i64, ptr, ptr)");
-                let place = self.value(format!("call ptr @end_vec_push(ptr %p0, i64 {}, {})", size, retain));
+                let call = format!("call ptr @end_vec_push(ptr %p0, i64 {}, {})", size, retain);
+                let place = self.vec_end("%p0", size, &call, true);
                 if let Some(_) = layout.scalar() {
                     self.store("%p1", &place, &layout);
                 } else if is_in_memory {
@@ -2319,7 +2369,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let vec = if is_in_memory { "%p1" } else { "%p0" };
                 self.module.runtime("ptr @end_vec_take_last(ptr, i64, ptr, ptr)");
                 let call = format!("call ptr @end_vec_take_last(ptr {}, i64 {}, {})", vec, size, retain);
-                let place = self.value(call);
+                let place = self.vec_end(vec, size, &call, false);
                 if let Some(ty) = layout.scalar() {
                     let value = self.value(format!("load {}, ptr {}, align {}", ty, place, layout.align));
                     self.line(format!("ret {} {}", ty, value));

@@ -562,6 +562,9 @@ export def Vec[T].push(self: mut Vec[T], item: T) -> () for T: type = builtin
 
 export def Vec[T].swap(self: mut Vec[T], i: i32, j: i32) -> () for T: type = builtin
 
+# An empty `Vec` that does not have to grow for this many elements.
+def roomFor(count: i32) -> Vec[T] for T: type = builtin
+
 # There must be one.
 def Vec[T].takeLast(self: mut Vec[T]) -> T for T: type = builtin
 
@@ -620,13 +623,13 @@ export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
     for item in self: f(item)
 
 export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U]^MustUse for T: type, U: type =
-    let result: given Vec[U] = []
+    let result: given Vec[U] = roomFor(self.len())
     for item in self: result.mut.push(f(item))
     result
 
 # Pairs of the elements at the same position, as many as the shorter one has.
 export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)]^MustUse for T: type, U: type =
-    let result: given Vec[(T, U)] = []
+    let result: given Vec[(T, U)] = roomFor(min(self.len(), other.len()))
     for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
     result
 

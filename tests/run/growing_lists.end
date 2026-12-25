@@ -1,0 +1,54 @@
+# Adding at the end of a list and taking from there, which only sometimes needs the runtime
+def type Big = {a: i64, b: String, c: f64, d: String}
+def big(n: i32) -> Big = {a = i64(n), b = "b".repeat(n), c = f64(n), d = n.toString()}
+def fill(v: mut Vec[T], x: T, n: i32) -> () for T: type =
+    for i in range(0, n): v.mut.push(x.share)
+
+def main() -> () =
+    print([1, 2].map(fn(x) => x + 1))
+    let none: Vec[i32] = []
+    let empty = none.map(fn(x) => x)
+    print((empty.len(), empty.mut.pop()))
+    empty.mut.push(1)
+    print(empty)
+    # Each owner has its own list as soon as one of them changes it
+    let lists = [1, 2].map(fn(x) => ["x".repeat(x)])
+    let others = lists.share
+    lists.mut.push(["new"])
+    lists[0].mut.push("more")
+    others.mut.pop()
+    print((lists.share, others.share))
+    # With room for more, but another owner
+    let words = ["a".repeat(2)]
+    for i in range(0, 4): words.mut.push(i.toString())
+    let kept = words.share
+    words.mut.push("mine")
+    kept.mut.push("theirs")
+    print((words.share, kept.share))
+    let last = words.share
+    print((words.mut.pop(), words.mut.pop(), last.len(), words.len()))
+    # Elements of other sizes
+    let bigs: given Vec[Big] = []
+    for i in range(0, 6): bigs.mut.push(big(i))
+    print((bigs.mut.pop().map(fn(x) => x.b + x.d), bigs.len(), bigs[4].b))
+    let nothing: given Vec[()] = []
+    fill(nothing.mut, (), 5)
+    nothing.mut.pop()
+    print(nothing.len())
+    let flags: given Vec[bool] = []
+    fill(flags.mut, true, 100)
+    print((flags.len(), flags.all(fn(x) => x)))
+    let sum = 0
+    let many = collect(range(0, 1000))
+    while !many.isEmpty(): sum = sum + many.mut.pop().or(0)
+    print(sum)
+    many.mut.push(7)
+    print((many.share, [1, 2, 3].zip(["a", "b"])))
+    # Also when others on another thread use it
+    let data = ["d".repeat(3), "e"]
+    let tasks = collect(range(0, 8)).map(fn(n) => spawn(fn() =>
+        let own = data.share
+        for i in range(0, 50): own.mut.push(n.toString())
+        own.mut.pop()
+        own.len()))
+    print((tasks.map(fn(task) => task.wait()).fold(0, fn(a, b) => a + b), data.len()))
