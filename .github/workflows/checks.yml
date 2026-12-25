@@ -23,6 +23,8 @@ jobs:
       # After a change here, run `UPDATE_UNICODE=1 cargo test --test unicode`.
       RUSTUP_TOOLCHAIN: 1.97.0
       RUSTFLAGS: -D warnings
+      # Without this, `tests/random.rs` only compares what programs print if clang has no sanitizers.
+      REQUIRE_SANITIZERS: 1
     steps:
       - uses: actions/checkout@v5
       - name: Install tools
@@ -30,7 +32,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           sudo apt-get update -q
           # Without valgrind, the tests for released memory would be skipped.
-          sudo apt-get install -qy clang valgrind
+          sudo apt-get install -qy clang libclang-rt-18-dev valgrind
           clang --version
           valgrind --version
       - name: Build

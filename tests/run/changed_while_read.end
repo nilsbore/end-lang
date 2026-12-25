@@ -1,0 +1,22 @@
+# A value is changed while other threads may still read it, or have just stopped doing so. Whoever sees that nobody else has it any
+# more also has to wait until they are done reading. `threads_do_not_race` finds it if not.
+def type Tree without copy = {n: i32, kids: Vec[Tree]}
+
+def busy(n: i32) -> i32 =
+    let x = 0
+    for i in range(0, n): x = (x * 31 + i) % 1000003
+    x
+
+def main() -> () =
+    let sum = i64(0)
+    for round in range(0, 2000):
+        let data = collect(range(0, 50))
+        let tree: Tree = {n = 1, kids = []}
+        spawn(fn() =>
+            data.fold(0, fn(a, b) => a + b) + tree.n)
+        busy(round % 700)
+        data[0] = round
+        data.mut.push(1)
+        tree.n = 2
+        sum = sum + i64(data[0] + tree.n)
+    print(sum)

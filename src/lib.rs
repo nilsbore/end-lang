@@ -41,6 +41,8 @@ options:
   --release               optimize the program. This takes longer, so it is not done otherwise
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
+                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
   --no-cache              compile all modules again, also those that did not change
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads
@@ -69,6 +71,8 @@ options:
                           tests, which runs the one whose number it gets
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
+                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
   --no-cache              compile all modules again, also those that did not change
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads";
@@ -98,6 +102,7 @@ struct Options {
     emit_llvm: Option<PathBuf>,
     use_cache: bool,
     optimize: u8,
+    sanitize: Option<link::Sanitizer>,
     parse_only: bool,
     error_format: ErrorFormat,
     threads: usize,
@@ -117,6 +122,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         emit_llvm: None,
         use_cache: true,
         optimize: 0,
+        sanitize: None,
         parse_only: false,
         error_format: ErrorFormat::Pretty,
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
@@ -143,6 +149,9 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
                 let level = value.parse().ok().filter(|level| *level <= 3);
                 options.optimize = level.ok_or("`--opt` needs a number from 0 to 3")?;
             }
+            ("--sanitize", Some("address")) => options.sanitize = Some(link::Sanitizer::Address),
+            ("--sanitize", Some("thread")) => options.sanitize = Some(link::Sanitizer::Thread),
+            ("--sanitize", _) => return Err("`--sanitize` needs `address` or `thread`".to_string()),
             ("--emit-llvm", Some(value)) if !value.is_empty() => {
                 options.emit_llvm = Some(value.into());
             }
@@ -264,7 +273,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
             Some(output) => output.clone(),
             None => default_output(options, package)?,
         };
-        link::build(&modules, &output, options.optimize, options.threads, cache.as_ref())?;
+        link::build(&modules, &output, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
         if options.tool == Tool::Dacapo {
             println!("built {}", module_system::shown(&output));
         }
@@ -274,7 +283,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
     let program = directory.path().join("program");
     if options.action == Action::Test {
         let program = options.output.clone().unwrap_or(program);
-        link::build(&modules, &program, options.optimize, options.threads, cache.as_ref())?;
+        link::build(&modules, &program, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
         if options.output.is_some() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -294,7 +303,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
         let is_fine = testing::run(&program, &named, files, directory, options.threads)?;
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
-    link::build(&modules, &program, options.optimize, options.threads, cache.as_ref())?;
+    link::build(&modules, &program, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
     let status = Command::new(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // The system only keeps the last 8 bits.

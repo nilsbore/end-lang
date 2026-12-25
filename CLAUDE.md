@@ -601,6 +601,7 @@ cargo run -- lsp               # The language server. `editors/vscode/README.md`
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
+cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
 cargo run --bin endc -- <path>             # Only the compiler
 cargo run --bin endc -- --parse-only <p>   # Stop after parsing
@@ -634,6 +635,11 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   `UPDATE_MESSAGES=1 cargo test --test programs messages` writes them again
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
+- `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.
+  The sanitizers of `clang` look for races and wrong use of memory in them, and for races in the programs of `tests/run` with threads.
+  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. It always makes the same 3 programs, so after a change to ownership,
+  run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
+  belongs into `Maker::what`
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `cargo test --test programs -- --nocapture` lists the known failures
@@ -881,7 +887,7 @@ returning functions that change what they captured, and `mut` inside other types
 - **Nothing may depend on a function body** other than the checking of that body. That is what allows
   modules to be compiled in parallel
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
-  to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker
+  to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push. Warnings of Rust are errors there

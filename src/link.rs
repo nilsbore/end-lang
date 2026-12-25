@@ -24,11 +24,53 @@ pub fn write_modules(directory: &Path, modules: &[(String, &str)]) -> Result<Vec
     Ok(paths)
 }
 
+/// What `clang` adds to find mistakes while a program runs.
+#[derive(Copy, Clone, PartialEq)]
+pub enum Sanitizer {
+    /// Memory that is used after it was released, or never released.
+    Address,
+    /// Two threads that use the same memory without waiting for each other, if one changes it.
+    Thread,
+}
+
+impl Sanitizer {
+    fn name(self) -> &'static str {
+        match self {
+            Sanitizer::Address => "address",
+            Sanitizer::Thread => "thread",
+        }
+    }
+
+    /// Only functions that ask for it are checked.
+    fn mark(self, code: &str) -> String {
+        let attribute = format!(" sanitize_{} nounwind", self.name());
+        let mark = |line: &str| if line.starts_with("define") { line.replacen(" nounwind", &attribute, 1) } else { line.to_string() };
+        code.lines().map(|line| mark(line) + "\n").collect()
+    }
+}
+
 /// Compile every module at the same time, and link them together with the runtime.
 pub fn build(
     modules: &[(String, &str)],
     output: &Path,
     optimize: u8,
+    sanitize: Option<Sanitizer>,
+    threads: usize,
+    cache: Option<&Cache>,
+) -> Result<(), String> {
+    if let Some(sanitizer) = sanitize {
+        let marked: Vec<_> = modules.iter().map(|(name, code)| (name.clone(), sanitizer.mark(code))).collect();
+        let marked: Vec<_> = marked.iter().map(|(name, code)| (name.clone(), code.as_str())).collect();
+        return compile(&marked, output, optimize, sanitize, threads, cache);
+    }
+    compile(modules, output, optimize, None, threads, cache)
+}
+
+fn compile(
+    modules: &[(String, &str)],
+    output: &Path,
+    optimize: u8,
+    sanitize: Option<Sanitizer>,
     threads: usize,
     cache: Option<&Cache>,
 ) -> Result<(), String> {
@@ -42,14 +84,17 @@ pub fn build(
     let mut version = clang();
     version.arg("--version");
     let version = run(version)?;
-    let options = [&format!("-O{}", optimize), "-c", "-ffunction-sections", "-fdata-sections"];
+    let level = format!("-O{}", optimize);
+    let sanitize = sanitize.map(|sanitizer| format!("-fsanitize={}", sanitizer.name()));
+    let options: Vec<&str> =
+        [&level[..], "-c", "-ffunction-sections", "-fdata-sections"].into_iter().chain(sanitize.as_deref()).collect();
     let codes = modules.iter().map(|(_, code)| *code).chain([RUNTIME]);
     let work: Vec<_> = inputs.iter().zip(codes).collect();
     let results = parallel::map(threads, &work, |(input, code)| {
         let compile = |object: &Path| {
             let mut command = clang();
             // The code does not say for which machine it is, which means this one.
-            command.args(options).arg("-Wno-override-module").arg(input).arg("-o").arg(object);
+            command.args(&options).arg("-Wno-override-module").arg(input).arg("-o").arg(object);
             run(command).map(|_| ())
         };
         let is_c = input.extension().map_or(false, |extension| extension == "c");
@@ -65,7 +110,7 @@ pub fn build(
     });
     let objects = results.into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut command = clang();
-    command.args(&objects).args(["-lm", "-pthread", "-Wl,--gc-sections", "-o"]).arg(output);
+    command.args(&objects).args(["-lm", "-pthread", "-Wl,--gc-sections"]).args(&sanitize).arg("-o").arg(output);
     run(command).map(|_| ())
 }
 
