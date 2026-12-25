@@ -1185,8 +1185,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     /// The number of owners. Another thread can change it, unless it is one.
+    /// Whoever sees that nobody else has a value also has to see that all others are done with it, before changing it.
     fn owners(&mut self, pointer: &str) -> String {
-        self.value(format!("load atomic i64, ptr {} unordered, align 8", pointer))
+        self.value(format!("load atomic i64, ptr {} acquire, align 8", pointer))
     }
 
     /// Before changing a `Vec`, make sure that nobody else sees it.

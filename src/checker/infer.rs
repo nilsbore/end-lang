@@ -898,7 +898,16 @@ impl<'a> Infer<'a> {
         }
         // The arguments of the trait, or a bound, can decide the others.
         let args: Vec<Ty> = args.into_iter().map(|arg| arg.unwrap_or_else(|| self.fresh_any())).collect();
-        if !self.unify_all(&own.subst(&args).args, trait_args) {
+        let own = own.subst(&args).args;
+        // A `ref T` is a `ref Tree` if `T` is a `Tree`, but also if it is a `ref Tree`. A bound can tell, such as what is in a collection.
+        if own.iter().any(|ty| matches!(ty, Ty::Held(_, inner) if self.is_unknown(inner))) {
+            for (index, arg) in args.iter().enumerate().filter(|(_, arg)| self.open_kind(arg).is_none()).collect::<Vec<_>>() {
+                for trait_ in &def.generics[index].bound.subst(&args).traits {
+                    let _ = self.implementation_at(arg, trait_, depth + 1);
+                }
+            }
+        }
+        if !self.unify_all(&own, trait_args) {
             return None;
         }
         let mut waiting: Vec<usize> = (0..args.len()).collect();

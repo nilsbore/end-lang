@@ -1270,6 +1270,8 @@ fn every_iterator_has_map_and_filter() {
     accepts(&with("let sum = 0\n    print(range(0, 3).any(fn(n) =>\n        sum = sum + n\n        false))\n    print(range(0, 3).fold(\"\", fn(text, n) => text + n.toString()))"));
     accepts("def total(items: given I) -> i32 for I: Iterate[i32] = items.give.map(fn(n) => n * 2).fold(0, fn(a, b) => a + b)");
     accepts("def evens(v: Vec[i32], limit: i32) -> Filtered[Items[Vec[i32], i32], i32] = v.items().filter(fn(n) => n > limit)");
+    // Also over references
+    accepts("def f(v: Vec[Vec[i32]]) -> () =\n    let refs = [v[0].ref]\n    print(refs.items().map(fn(x) => x.len()).max())\n    print(collect(refs.items().filter(fn(x) => x.len() > 1)).len())");
     // Nothing would happen.
     rejects(&with("range(0, 3).map(fn(n) => print(n))"), "a `Mapped` has to be used, but nothing is done with this one");
     // It still needs what it goes through.
