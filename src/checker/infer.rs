@@ -965,6 +965,9 @@ impl<'a> Infer<'a> {
                         let others: Vec<_> = others.iter().map(|other| self.describe(other, trait_.id)).collect();
                         message += &format!(", only {}", others.join(" and "));
                     }
+                    if self.has_items(ty, trait_) {
+                        message += ". Its `.items()` does";
+                    }
                     message += &self.missing_in_tuple(ty, trait_);
                     if !message.contains(". ") {
                         message += &self.how_to_implement(ty, trait_);
@@ -975,6 +978,17 @@ impl<'a> Infer<'a> {
             }
         }
         None
+    }
+
+    /// Whether this is a collection whose iterator is what is needed.
+    fn has_items(&mut self, ty: &Ty, trait_: &TraitRef) -> bool {
+        let Some(id) = self.env.prelude_trait("Collection") else { return false };
+        if Some(trait_.id) != self.env.prelude_trait("Iterate") {
+            return false;
+        }
+        let items = self.fresh_any();
+        let is_collection = self.implementation(ty, &TraitRef { id, args: vec![items.clone()] }).is_ok();
+        is_collection && self.implementation(&items, trait_).is_ok()
     }
 
     /// What to write for a trait without arguments.

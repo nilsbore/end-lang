@@ -1,0 +1,76 @@
+# Loops over types of the program, which implement `Collection`
+def type Tree without copy = {n: i32, name: String, kids: Vec[Tree]}
+def type Nodes without copy = {next_: Vec[ref Tree]}
+def Collection[Nodes]^Tree.items(self: Tree) -> Nodes = {next_ = [self.ref]}
+def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =
+    if self.next_.isEmpty(): return None
+    let node: ref Tree = self.next_[self.next_.len() - 1]
+    self.next_.mut.pop()
+    for i in range(0, node.kids.len()): self.next_.mut.push(node.kids[node.kids.len() - 1 - i].ref)
+    Some(node)
+def node(n: i32, kids: given Vec[Tree]) -> Tree = {n = n, name = "n".repeat(n), kids = kids.give}
+
+def type Bag for T: type without copy = {things: Vec[T]}
+def Collection[Items[T]]^Bag[T].items(self: Bag[T]) -> Items[T] for T: type = self.things.items()
+
+# These only refer to what changes, so `next` does not change them
+def type Small = {left: Mutex[i32]}
+def Iterate[String]^Small.next(self: Small) -> Option[String] = self.left.change(fn(n) =>
+    n = n - 1
+    if n < 0: None
+    else: Some("s".repeat(n + 1)))
+def type Large without copy = {name: String, more: Vec[String], left: Mutex[i32], number: i64}
+def Iterate[String]^Large.next(self: Large) -> Option[String] = self.left.change(fn(n) =>
+    n = n - 1
+    if n < 0: None
+    else: Some(self.name + self.more[n]))
+def type Boxed without copy = | End | More(i32, Boxed, Mutex[i32])
+def Iterate[i32]^Boxed.next(self: Boxed) -> Option[i32] = match self:
+    | End => None
+    | More(k, _, left) => left.change(fn(n) =>
+        n = n - 1
+        if n < 0: None
+        else: Some(n * k))
+
+def text(items: I) -> String for I: Iterate[T], T: ToString =
+    let all: given Vec[String] = []
+    for x in items.mut: all.mut.push(x.toString())
+    for x in items.mut: all.mut.push("again " + x.toString())
+    join(all, " ")
+def loops(c: C) -> i32 for C: Collection[I], I: Iterate[T], T: type =
+    let n = 0
+    for x in c: n = n + 1
+    for x in c.items(): n = n + 1
+    n
+def firstLong(tree: Tree, n: i32) -> Option[Tree] =
+    for x in tree: if x.name.len() >= n: return Some(x.share)
+    None
+def make() -> Bag[String] = {things = ["x".repeat(2), "y"]}
+
+def main() -> () =
+    let tree = node(1, [node(2, [node(3, [])]), node(4, [])])
+    for x in tree: print(x.name)
+    print(firstLong(tree, 3).map(fn(x) => x.n))
+    let bag: given Bag[Vec[i32]] = {things = [[1], [2, 3]]}
+    for x in bag:
+        bag.things.mut.push(x.share)
+        x.mut.push(0)
+        print(x)
+    print(bag.things.len())
+    for x in make(): print(x)
+    for x in bag.give: print(x.len())
+    print((loops(tree.share), loops(make()), loops([1, 2]), loops(toSet([1, 1])), loops(toMap([(1, "a")]))))
+    let three: Array[String, 3] = ["a", "b", "c"]
+    print((text(three.items()), text(toMap([(1, "a"), (2, "b")]).items()), text(toSet(["k", "k"]).items())))
+    let small = Small(left = Mutex.new(3))
+    for x in small: if x == "ss": print("found")
+    print(text(small))
+    print(text(Small(left = Mutex.new(2))))
+    let large: given Large = {name = "l".repeat(3), more = ["1", "2"], left = Mutex.new(2), number = 5}
+    print(text(large.share))
+    print(large.left.get())
+    print(text(More(2, More(1, End, Mutex.new(1)), Mutex.new(3))))
+    let (put, get) = channel()
+    for word in ["p", "q"]: put.put(word.repeat(2))
+    let _ = put.give
+    for x in get: print(x)

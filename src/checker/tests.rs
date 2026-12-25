@@ -1176,6 +1176,42 @@ fn shares_are_checked_like_other_values() {
 }
 
 #[test]
+fn collections_can_be_looped_over() {
+    let common = "def type Bag without copy = {things: Vec[Vec[i32]]}\n\
+        def Collection[Items[Vec[i32]]]^Bag.items(self: Bag) -> Items[Vec[i32]] = self.things.items()\n\
+        def type Walk without copy = {all: ref Vec[Vec[i32]], at: i32}\n\
+        def Iterate[ref Vec[i32]]^Walk.next(self: mut Walk) -> Option[ref Vec[i32]] =\n    \
+        self.at = self.at + 1\n    if self.at > self.all.len(): None\n    else: Some(self.all[self.at - 1].ref)\n\
+        def type Lent without copy = {things: Vec[Vec[i32]]}\n\
+        def Collection[Walk]^Lent.items(self: Lent) -> Walk = {all = self.things.ref, at = 0}\n\
+        def total(items: I) -> i32 for I: Iterate[i32] = 0\n";
+    let with = |line: &str| format!("{}def main() -> () =\n    let b: given Bag = {{things = [[1]]}}\n    let l: given Lent = {{things = [[1]]}}\n    {}", common, line);
+    accepts(&with("for x in b: print(x.len())\n    for x in b: b.things.mut.push(x.give)"));
+    accepts(&with("for x in b.give: print(x.len())"));
+    accepts(&with("for x in l: print(x.len())\n    l.things.mut.clear()"));
+    rejects(&with("for x in l: l.things.mut.clear()"), "`l.things` cannot be changed while it is borrowed");
+    rejects(&with("for x in b.give: print(x.len())\n    print(b.things.len())"), "after `b` was moved");
+    rejects(&with("for x in b.mut: x.mut.push(1)"), "a loop cannot change what is in a `Bag`");
+    rejects(&with("for x in 1: print(x)"), "or a type that implements `Collection` or `Iterate`");
+    // Functions ask for an iterator.
+    accepts(&with("print(total([1].items()) + total(toSet([1]).items()))"));
+    rejects(&with("print(total([1]))"), "`Vec[i32]` does not implement `Iterate[i32]`. Its `.items()` does");
+    rejects(&with("print(total(b))"), "`Bag` does not implement `Iterate[i32]`");
+    let wrong = "def type C = {n: i32}\ndef Collection[i32]^C.items(self: C) -> i32 = 1\ndef f(c: C) -> () = for x in c: print(1)";
+    rejects(wrong, "`items` of `C` gives a `i32`, which does not implement `Iterate`");
+}
+
+#[test]
+fn an_implementation_can_need_less_than_its_trait() {
+    let trait_ = "def trait S for T: type = {s: (mut T) -> i32}\ndef type A = {x: i32}\n";
+    accepts(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: A) -> i32 = a.s()\ndef g(a: T) -> i32 for T: S = a.mut.s()", trait_));
+    rejects(&format!("{}def S^A.s(a: A) -> i32 =\n    a.x = 1\n    1", trait_), "can only be read here");
+    rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: mut A) -> i32 = a.mut.s()", trait_), "passed without `.mut`");
+    rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef g(a: T) -> i32 for T: S = a.s()", trait_), ".mut");
+    rejects(&format!("{}def S^A.s(a: given A) -> i32 = a.x", trait_), "the same permissions");
+}
+
+#[test]
 fn one_mistake_gives_one_error() {
     for (source, message) in [
         ("def type P = {birthYear: i32}\ndef f() -> P = P(birthyear = 1)", ":2: `P` has no field `birthyear`. Did you mean `birthYear`?"),
@@ -1305,7 +1341,7 @@ def f(words: given Vec[String]) -> () =
 #[test]
 fn values_with_a_cleanup_are_moved() {
     let with = |code: &str| format!("def f(file: given Writer, all: given Vec[Writer], input: given Reader) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
-    accepts(&with("for line in input.mut: file.write(line)\n    file.give.close()?\n    input.give.close()?"));
+    accepts(&with("for line in input: file.write(line)\n    file.give.close()?\n    input.give.close()?"));
     accepts(&with("file.share.close()?\n    file.give.close()?"));
     accepts(&with("all.mut.push(file.give)\n    for file in all: file.write(\"a\")"));
     accepts(&with("let other = file\n    other.write(\"a\")\n    file.give.close()?"));
@@ -1314,7 +1350,8 @@ fn values_with_a_cleanup_are_moved() {
     rejects(&with("file.give.close()?\n    file.write(\"late\")"), "`file` is used after it was moved");
     rejects(&with("let other = file\n    file.give.close()?\n    other.write(\"a\")"), "`file` cannot be moved while it is borrowed");
     rejects(&with("all.mut.push(file)"), "gets a new owner here");
-    rejects(&with("for line in input: print(line)"), "this loop changes `input`. Write `input.mut` to go on with it");
+    accepts(&with("for line in input: print(line)\n    print(input.readLine())"));
+    rejects(&with("for line in input.mut: print(line)"), "this loop does not change the `Reader`. Write it without `.mut`");
     let own = "def type Temp without copy = {path: String, cleanup: Cleanup}\ndef keep(t: Temp) -> Temp = t";
     rejects(own, "`t` is only borrowed here");
 }
@@ -1781,7 +1818,7 @@ fn panic_and_exit_never_return() {
 #[test]
 fn loops() {
     accepts("def f() -> i32 =\n    let sum = 0\n    for i in range(0, 5):\n        sum = sum + i\n    sum");
-    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`");
+    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec`, `range(...)`, or a type that implements `Collection` or `Iterate`");
 }
 
 // Mut
@@ -1856,7 +1893,10 @@ def both(x: mut {n: i32}, y: mut {name: String}, z: T) -> T for T: type =
 fn implementations_agree_on_mut() {
     let trait_ = "def type A = {x: i32}\ndef trait R for T: type = {r: (mut T) -> ()}\n";
     accepts(&format!("{}def R^A.r(a: mut A) -> () = pass", trait_));
-    rejects(&format!("{}def R^A.r(a: A) -> () = pass", trait_), "must have the same permissions on its parameters");
+    // One that only reads is fine too, but not the other way around.
+    accepts(&format!("{}def R^A.r(a: A) -> () = pass", trait_));
+    let reads = trait_.replace("(mut T)", "(T)");
+    rejects(&format!("{}def R^A.r(a: mut A) -> () = pass", reads), "must have the same permissions on its parameters");
     rejects(
         &format!(
             "{}def R^A.r(a: mut A) -> () = pass\ndef type B = A^{{y: i32}}\n\

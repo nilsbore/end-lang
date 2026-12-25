@@ -91,3 +91,14 @@ def test "trees are changed in place, and copies are independent" =
     assertEqual(total(tree), 34)
     let old = replace(tree.children[1].mut, deep(0))
     assertEqual((total(old), total(tree)), (30, 5))
+
+def test "every collection has items" =
+    let three: Array[String, 3] = ["a", "b", "c"]
+    assertEqual(collect(three.items()), ["a", "b", "c"])
+    assertEqual(collect([1, 2].items()), [1, 2])
+    assertEqual(collect(toSet([3, 1, 3]).items()), [3, 1])
+    let map = toMap([(1, "x"), (2, "y")])
+    assertEqual(collect(map.items()), [(1, "x"), (2, "y")])
+    assertEqual(toMap(collect(map.items())), map)
+    let none: Vec[i32] = []
+    assertEqual(collect(none.items()).len() + collect(Map[i32, i32].new().items()).len(), 0)

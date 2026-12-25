@@ -400,7 +400,7 @@ fn problems_with_files_are_not_lost() {
     let (code, printed, _) = run(test, true);
     assert!(code == 1 && printed.contains("not valid UTF-8"), "{}", printed);
     // Somebody asked.
-    let asked = "let file = File.open(path(\"bad.txt\"))?\n    for line in file.mut: print(line)\n    print(file.give.close().isErr())";
+    let asked = "let file = File.open(path(\"bad.txt\"))?\n    for line in file: print(line)\n    print(file.give.close().isErr())";
     assert_eq!(run(&main("Result[(), FileError]", asked, "Ok(())"), false), (0, "ok\ntrue\nend\n".into(), String::new()));
     if Path::new("/dev/full").exists() {
         let write = "File.create(path(\"/dev/full\"))?.write(\"a\")";
@@ -507,7 +507,7 @@ def show(r: Result[T, FileError]) -> () for T: type = match r:
     | Err(e) => print(kind(e))
 def closed(path: Path) -> Result[(), FileError] =
     let file = File.open(path)?
-    for line in file.mut: print(line)
+    for line in file: print(line)
     file.give.close()?
     Ok(())
 def written(path: Path) -> Result[(), FileError] =

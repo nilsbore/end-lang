@@ -132,7 +132,7 @@ Error: `Writer` has no method `readLine`
     │ Help: It was opened to write it. `File.open(path)` gives a `Reader`
 ────╯
 
-Error: cannot loop over `Writer`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`
+Error: cannot loop over `Writer`, only over a `Vec`, `range(...)`, or a type that implements `Collection` or `Iterate`
     ╭─[ tests/messages/library.end:19:17 ]
     │
  19 │     for line in output.mut: print(line)

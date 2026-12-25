@@ -1854,7 +1854,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         // Converted for the call, but only borrowed by it.
         let mut converted: Vec<(String, Ty)> = Vec::new();
         for (arg, (ty, passing)) in args.iter().zip(&signature.params) {
+            let read;
             let operand = match arg {
+                // Generic code lets a function change this, but the one of this type only reads it.
+                Argument::Mut(place) if *passing != Passing::Mut => {
+                    read = Operand::Place(place.clone(), Mode::Borrow);
+                    &read
+                }
                 Argument::Mut(place) => {
                     let (address, actual) = self.place(place, Access::Change)?;
                     let same = Infer::new(self.module.program.env, &[]).unify(&actual, ty);

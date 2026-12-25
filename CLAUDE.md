@@ -353,7 +353,7 @@ def main() -> () =
 - A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, ...
   A variable called `path` hides the function
 - `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it. `removeDirectory(path)` is only for empty ones
-- `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file.mut` reads,
+- `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file` reads,
   `file.write(text)` writes, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
   any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
 - A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `minutes`, `hours`. It is never negative, and can be added, compared,
@@ -365,8 +365,10 @@ def main() -> () =
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
-- Implement `Iterate[T]` to loop over a type with `for`. `for x in it.mut` continues with `it` where another loop stopped.
-  `collect(it)` makes a `Vec`, and `v.items()` is an iterator for functions that take `for I: Iterate[T], T: type`
+- Two traits are for loops with `for`. A `Collection[I]` has `items()`, which gives an iterator `I`, and `for x in c` calls it. An
+  `Iterate[T]` is an iterator, whose `next()` gives a value or `None`. `for x in it.mut` continues with `it` where another loop stopped
+- `Vec`, `Array`, `Map` and `Set` are collections too. Functions take `for I: Iterate[T], T: type`, and are called with `v.items()`.
+  `collect(it)` makes a `Vec`. Only the ones of the library can be changed in a loop. Others need a method that takes a function
 
 A definition of the program with the same name hides the one of the library.
 
@@ -705,6 +707,8 @@ Rules that are easy to miss:
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not
   known yet. Otherwise the arguments of the call choose, then the expected type
 - Implementations that only differ in `ref` or `shared` count as the same, because compiled programs have neither
+- A method of an implementation can read a parameter that is `mut` in the trait, such as `Reader.next`, which only moves the file. Calls
+  for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
 - A `for` over a type that implements `Iterate` becomes a `while` with a `match` in the typed tree
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the

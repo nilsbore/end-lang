@@ -103,7 +103,7 @@ def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[
     let lines: given Vec[String] = []
     let count = 0
     let part = 0
-    for line in file.mut:
+    for line in file:
         lines.mut.push(line)
         count = count + 1
         if lines.len() == batch_size:

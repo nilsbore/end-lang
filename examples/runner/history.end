@@ -29,7 +29,7 @@ export def readHistory(file: Path) -> Result[Vec[Run], FileError | Problem] =
     | Err(NotFound) => ()
     | Err(e) => return Err(e)
     | Ok(lines) =>
-        for line in lines.mut:
+        for line in lines:
             let place = file.toString() + ":" + (runs.len() + 1).toString()
             runs.mut.push(readRun(line).context(place)?)
         lines.give.close()?

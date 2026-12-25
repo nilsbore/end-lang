@@ -1,7 +1,7 @@
 //! Step 4: check the signatures of a module, and that its implementations are complete.
 
 use super::infer::{needed_by, Infer};
-use super::permissions::{copyable, is_mut, member_passing, passing};
+use super::permissions::{copyable, is_mut, member_passing, passing, Passing};
 use super::types::*;
 use crate::diagnostics::{Diagnostic, Note, Span};
 
@@ -142,8 +142,10 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
             error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
             continue;
         }
-        let actual = func.params.iter().map(|param| passing(func, param));
-        if func.params.len() == member.params.len() && !actual.eq(member.params.iter().map(member_passing)) {
+        // A function that only reads also does where it could change something.
+        let fits = |actual: Passing, asked: Passing| actual == asked || (actual, asked) == (Passing::Borrow, Passing::Mut);
+        let mut pairs = func.params.iter().map(|param| passing(func, param)).zip(member.params.iter().map(member_passing));
+        if func.params.len() == member.params.len() && !pairs.all(|(actual, asked)| fits(actual, asked)) {
             let message = format!(
                 "`{}` must have the same permissions on its parameters as in `{}`, such as `mut` or `given`",
                 name, trait_.name

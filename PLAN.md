@@ -503,7 +503,7 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
   an undo needs. A value that only refers to something outside of itself, such as a `Mutex`, `Reader` or `Task`, still refers to the same
   thing. New types of the library should follow this
 - `mut` changes only this value, and no share sees that. A method without `mut` can change something outside, such as a file, and
-  every share sees that. The exception is a loop over a `Reader`, since `Iterate` asks for `mut`
+  every share sees that
 - Decided against (2026-12-25): `without share`, for values that can never have two owners. It needs a trait `Share` that nobody can
   implement, since a type has the traits of its fields, and `for T: Share` in about 17 of 151 generic functions of the library and in
   other people's code. Only `Random` would gain from it. A file could still be used by a task after it was closed. To think about
@@ -515,6 +515,27 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
   would be a third kind of function, and none of the examples needs it. `spawnWith` gives a value to a task with a channel. To
   think about again if real programs keep missing it
 - Not planned: values that cannot be dropped. Nearly all generic code drops something, and every `?` is a way out
+
+#### Loops over types of the program
+
+**Decided (2026-12-25): a trait `Collection`, whose `items()` gives an iterator.** `for x in c` calls it, and functions that take any
+iterator are called with `c.items()`. An iterator can borrow from the collection or have a share of it. Both are as fast as the loop
+over a `Vec`, which stays built in.
+
+Not chosen:
+
+- Positions, as in Swift: `after(place)` and `at(place)`. They would allow `for x in c.mut`, but following a path in a tree is five
+  times as slow, and there is more to write
+- The collection calls the body of the loop, as in Go. It is the fastest for trees and can change them, but code that looks like a
+  part of a function would run in another one. `tree.change(fn(x) => ...)` does the same, and shows it
+- `mut` inside of types, as in Rust, where an iterator can give an `Option[mut T]`. It needs trusted code for each kind of collection
+- Generators with `yield`. The nicest to write, and the most work
+- Turning a collection into an iterator without a word, where a function asks for one
+
+Gaps:
+
+- [ ] An element that a loop over an own collection found cannot be returned as a `ref`, only as a share. The checker thinks that it can be
+  borrowed from the iterator. `Option[ref[self.nodes] Tree]` should say that it is from what is in there
 
 #### Destructors
 

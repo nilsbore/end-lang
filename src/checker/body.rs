@@ -3112,8 +3112,11 @@ impl<'a> BodyChecker<'a> {
         if self.prelude_type(&values.ty, "Map").is_some() || self.prelude_type(&values.ty, "Set").is_some() {
             return self.for_map(for_, values, span);
         }
-        if let Some((trait_, way)) = self.iterator(&values.ty) {
+        if let Some((trait_, way)) = self.loops_with("Iterate", &values.ty) {
             return self.for_next(for_, values, trait_, way, span);
+        }
+        if let Some((trait_, way)) = self.loops_with("Collection", &values.ty) {
+            return self.for_items(for_, values, trait_, way, span);
         }
         let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
         let ty = match self.infer.element(&values.ty) {
@@ -3125,7 +3128,7 @@ impl<'a> BodyChecker<'a> {
             None => {
                 let ty = self.show(&values.ty);
                 let message = format!(
-                    "cannot loop over `{}`, only over a `Vec`, `range(...)`, or a type that implements `Iterate`",
+                    "cannot loop over `{}`, only over a `Vec`, `range(...)`, or a type that implements `Collection` or `Iterate`",
                     ty
                 );
                 self.error(message, &for_.expr.1);
@@ -3168,9 +3171,9 @@ impl<'a> BodyChecker<'a> {
         (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
     }
 
-    /// How a type implements `Iterate` of the prelude.
-    fn iterator(&mut self, ty: &Ty) -> Option<(TraitRef, Implementation)> {
-        let trait_ = TraitRef { id: self.env.prelude_trait("Iterate")?, args: vec![self.infer.fresh_any()] };
+    /// How a type implements `Iterate` or `Collection` of the prelude, if loops over it are not built in.
+    fn loops_with(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
+        let trait_ = TraitRef { id: self.env.prelude_trait(name)?, args: vec![self.infer.fresh_any()] };
         let is_built_in = self.infer.element(ty).is_some()
             || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
         if is_built_in || ty.has_error() || self.infer.open_kind(ty).is_some() {
@@ -3178,6 +3181,44 @@ impl<'a> BodyChecker<'a> {
         }
         let way = self.infer.implementation(ty, &trait_).ok()?;
         Some((trait_, way))
+    }
+
+    /// A loop over a collection of the program is one over its `items()`.
+    fn for_items(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        let shown = self.show(&values.ty);
+        let start = values.span.clone();
+        if matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
+            let message = format!(
+                "a loop cannot change what is in a `{}`, only in a `Vec`, `Array` or `Map`. \
+                 Write a method for it that takes a function, such as `change(self: mut {0}, f: mut (mut T) -> ())`",
+                shown
+            );
+            return self.failed(message, &start);
+        }
+        let ty = values.ty.clone();
+        let name = ("items".to_string(), start.clone());
+        let items = self.call_method(Method::Trait(trait_, way), &ty, Some(values), &name, &[], &start, None);
+        if items.ty.has_error() {
+            return error_expr(span);
+        }
+        match self.loops_with("Iterate", &items.ty) {
+            Some((trait_, way)) => self.for_next(for_, items, trait_, way, span),
+            None => {
+                let message = format!(
+                    "`items` of `{}` gives a `{}`, which does not implement `Iterate`",
+                    shown,
+                    self.show(&items.ty)
+                );
+                self.failed(message, &start)
+            }
+        }
     }
 
     /// A loop over an iterator asks for the next value until there is none:
@@ -3205,14 +3246,29 @@ impl<'a> BodyChecker<'a> {
             let ty = values.ty.clone();
             let iterator = checker.declare(String::new(), ty.clone());
             checker.frame.locals[iterator].name = permissions::LOOP.to_string();
+            // Such as a file, which knows itself how far the loop got.
+            let only_reads = match &way {
+                Implementation::Impl { id, .. } => checker.env.impl_(*id).methods.get("next").map_or(false, |id| {
+                    let next = checker.env.func(*id);
+                    next.params.first().map_or(false, |param| permissions::passing(next, param) != permissions::Passing::Mut)
+                }),
+                _ => false,
+            };
+            let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+            if only_reads && is_mut {
+                let message = format!("this loop does not change the `{}`. Write it without `.mut`", checker.show(&ty));
+                return checker.failed(message, &start);
+            }
             // With `it.mut`, the variable knows how far the loop got. Otherwise the loop has its own.
-            if !matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
+            if !only_reads && !is_mut {
                 let kind = ast::PermissionKind::Given;
                 checker.frame.locals[iterator].permission = Some(Permission { kind, origins: Vec::new() });
             }
             let more = checker.declare(String::new(), bool_.clone());
-            let place = Box::new(local(iterator, &ty));
-            let changed = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, place), ty: ty.clone(), span: start.clone() };
+            let mut changed = local(iterator, &ty);
+            if !only_reads {
+                changed.kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(local(iterator, &ty)));
+            }
             let name = ("next".to_string(), start.clone());
             let next = checker.call_method(Method::Trait(trait_, way), &ty, Some(changed), &name, &[], &start, None);
             let next = checker.matched(next);

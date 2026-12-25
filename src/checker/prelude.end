@@ -205,6 +205,12 @@ def Iterate[i32]^Range.next(self: mut Range) -> Option[i32] =
     self.start = value + 1
     Some(value)
 
+# Implement this to loop over a collection with `for`. `items` gives an iterator that starts at the beginning. Functions that take
+# any iterator can be called with `collection.items()`.
+export def trait Collection for C: type, I: type = {
+    items: (C) -> I,
+}
+
 # Everything that an iterator still gives.
 export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
     let result: given Vec[T] = []
@@ -362,8 +368,8 @@ export def Vec[T].new() -> Vec[T] for T: type = []
 
 export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
 
-# An iterator, for functions that take any of them.
-export def Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
+# The iterator has an owner of its own, so the `Vec` can be changed while it is used.
+def Collection[Items[T]]^Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
 
 export def type Items for T: type without copy = {private vec: Vec[T], private at: i32}
 
@@ -561,6 +567,8 @@ export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
     for item in self: result.mut.push(item.share)
     result
 
+def Collection[Items[T]]^Array[T, N].items(self: Array[T, N]) -> Items[T] for T: type, N: size = self.toVec().items()
+
 # `None` if the number of elements is another one.
 export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: size =
     if self.len() != N: return None
@@ -699,6 +707,17 @@ export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K:
     self.allKeys.mut.pop()
     self.allValues.mut.pop()
 
+# Pairs, in the order of `keys()`.
+def Collection[Entries[K, V]]^Map[K, V].items(self: Map[K, V]) -> Entries[K, V] for K: type, V: type =
+    {keys = self.allKeys.items(), values = self.allValues.items()}
+
+export def type Entries for K: type, V: type without copy = {private keys: Items[K], private values: Items[V]}
+
+def Iterate[(K, V)]^Entries[K, V].next(self: mut Entries[K, V]) -> Option[(K, V)] for K: type, V: type =
+    match (self.keys.mut.next(), self.values.mut.next()):
+    | (Some(key), Some(value)) => Some((key.give, value.give))
+    | _ => None
+
 export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
     self.allKeys = []
     self.allValues = []
@@ -788,6 +807,8 @@ export def toSet(items: Vec[T]) -> Set[T] for T: Hash =
 export def Set[T].len(self: Set[T]) -> i32 for T: type = self.map.len()
 
 export def Set[T].isEmpty(self: Set[T]) -> bool for T: type = self.map.isEmpty()
+
+def Collection[Items[T]]^Set[T].items(self: Set[T]) -> Items[T] for T: type = self.map.keys().items()
 
 export def Set[T].contains(self: Set[T], item: ref T) -> bool for T: Hash = self.map.contains(item)
 
@@ -926,7 +947,7 @@ export def Receiver[T].getWithin(self: Receiver[T], time: Duration) -> Result[T,
 def channelGetWithin(receiver: Receiver[T], seconds: f64) -> Vec[T] for T: type = builtin
 def hasTimedOut(value: Vec[T]) -> bool for T: type = builtin
 
-def Iterate[T]^Receiver[T].next(self: mut Receiver[T]) -> Option[T] for T: type = self.get()
+def Iterate[T]^Receiver[T].next(self: Receiver[T]) -> Option[T] for T: type = self.get()
 
 # A value that several tasks can change, one after the other. All copies of a mutex mean the same one.
 export def type Mutex for T: type = {private value: Receiver[T], private back: Sender[T]}
@@ -1387,7 +1408,7 @@ def openFile(path: Path, mode: i32) -> Result[(i64, Cleanup), AccessError] =
 # using it after one of them closed it stops the program.
 export def type Reader without copy = {path: Path, private number: i64, private cleanup: Cleanup}
 
-# The next line without its line break, or `None` at the end. `for line in file.mut` reads all of them. It
+# The next line without its line break, or `None` at the end. `for line in file` reads all of them. It
 # also ends if the file cannot be read, or is not valid UTF-8, which `close` tells.
 export def Reader.readLine(self: Reader) -> Option[String] =
     let (problem, line) = fileLine(self.number)
@@ -1395,7 +1416,7 @@ export def Reader.readLine(self: Reader) -> Option[String] =
     if problem == 0: Some(line)
     else: None
 
-def Iterate[String]^Reader.next(self: mut Reader) -> Option[String] = self.readLine()
+def Iterate[String]^Reader.next(self: Reader) -> Option[String] = self.readLine()
 
 # Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are printed to the
 # error output, and the program ends with code 1. Nothing can use the file after `file.give.close()`.

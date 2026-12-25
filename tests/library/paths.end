@@ -83,7 +83,7 @@ def test "nothing is read after a share was closed" -> Result[(), FileError] =
     let file = File.open(path("/dev/null"))?
     file.share.close()?
     shouldStop("/dev/null was closed already")
-    for line in file.mut: print(line)
+    for line in file: print(line)
     Ok(())
 
 def test "a file is closed once" -> Result[(), FileError] =

@@ -7,7 +7,7 @@ def copy_lines(word: String, source: Path, target: Path) -> Result[i32, FileErro
     # Closes the file as well, and fails if not everything could be written
     let count = writeTo(target, fn(output) =>
         let count = 0
-        for line in input.mut:
+        for line in input:
             if line.contains(word):
                 output.write(line + "\n")
                 count = count + 1
