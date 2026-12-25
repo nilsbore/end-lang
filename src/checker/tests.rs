@@ -1177,28 +1177,48 @@ fn shares_are_checked_like_other_values() {
 
 #[test]
 fn collections_can_be_looped_over() {
-    let common = "def type Bag without copy = {things: Vec[Vec[i32]]}\n\
-        def Collection[Items[Vec[i32]]]^Bag.items(self: Bag) -> Items[Vec[i32]] = self.things.items()\n\
-        def type Walk without copy = {all: ref Vec[Vec[i32]], at: i32}\n\
-        def Iterate[ref Vec[i32]]^Walk.next(self: mut Walk) -> Option[ref Vec[i32]] =\n    \
-        self.at = self.at + 1\n    if self.at > self.all.len(): None\n    else: Some(self.all[self.at - 1].ref)\n\
-        def type Lent without copy = {things: Vec[Vec[i32]]}\n\
-        def Collection[Walk]^Lent.items(self: Lent) -> Walk = {all = self.things.ref, at = 0}\n\
+    let bag = |name: &str| format!(
+        "def type {0} without copy = {{things: Vec[Vec[i32]]}}\nopen Collection[Vec[i32], i32]^{0}\n\
+         def nextPlace(self: {0}, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)\n\
+         def itemAt(self: {0}, place: i32) -> ref[self] Vec[i32] = self.things.itemAt(place)\n\
+         close Collection[Vec[i32], i32]^{0}\n", name);
+    let common = bag("Bag") + &bag("Other") + "def CollectionMut[Vec[i32], i32]^Bag.changeAt(self: mut Bag, place: i32) -> mut[self] Vec[i32] = self.things.mut.changeAt(place)\n\
         def total(items: I) -> i32 for I: Iterate[i32] = 0\n";
-    let with = |line: &str| format!("{}def main() -> () =\n    let b: given Bag = {{things = [[1]]}}\n    let l: given Lent = {{things = [[1]]}}\n    {}", common, line);
-    accepts(&with("for x in b: print(x.len())\n    for x in b: b.things.mut.push(x.give)"));
-    accepts(&with("for x in b.give: print(x.len())"));
-    accepts(&with("for x in l: print(x.len())\n    l.things.mut.clear()"));
-    rejects(&with("for x in l: l.things.mut.clear()"), "`l.things` cannot be changed while it is borrowed");
+    let with = |line: &str| format!("{}def main() -> () =\n    let b: given Bag = {{things = [[1]]}}\n    let o: given Other = {{things = [[1]]}}\n    {}", common, line);
+    accepts(&with("for x in b: print(x.len())\n    for x in b.mut: x.mut.push(1)\n    b.things.mut.clear()"));
+    accepts(&with("for x in b.give: print(x.len())\n    for x in o.items(): print(x.len())"));
+    rejects(&with("for x in b: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
+    rejects(&with("for x in b.mut: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
+    rejects(&with("for x in b: x.mut.push(1)"), "`x` is only borrowed here, so it cannot be changed");
+    rejects(&with("for x in o.mut: x.mut.push(1)"), "a loop cannot change what is in a `Other`, because it does not implement `CollectionMut`");
     rejects(&with("for x in b.give: print(x.len())\n    print(b.things.len())"), "after `b` was moved");
-    rejects(&with("for x in b.mut: x.mut.push(1)"), "a loop cannot change what is in a `Bag`");
     rejects(&with("for x in 1: print(x)"), "or a type that implements `Collection` or `Iterate`");
+    // An element comes from the collection, and not from the loop.
+    accepts(&format!("{}def find(b: Bag) -> Option[ref Vec[i32]] =\n    for x in b: if x.len() == 1: return Some(x)\n    None", common));
+    accepts("def find(c: ref C) -> Option[ref T] for C: Collection[T, P], T: type, P: type =\n    for x in c: return Some(x)\n    None");
+    rejects(&format!("{}def find() -> Option[ref Vec[i32]] =\n    let b: given Bag = {{things = []}}\n    for x in b: return Some(x)\n    None", common), "which ends with the function");
     // Functions ask for an iterator.
     accepts(&with("print(total([1].items()) + total(toSet([1]).items()))"));
     rejects(&with("print(total([1]))"), "`Vec[i32]` does not implement `Iterate[i32]`. Its `.items()` does");
-    rejects(&with("print(total(b))"), "`Bag` does not implement `Iterate[i32]`");
-    let wrong = "def type C = {n: i32}\ndef Collection[i32]^C.items(self: C) -> i32 = 1\ndef f(c: C) -> () = for x in c: print(1)";
-    rejects(wrong, "`items` of `C` gives a `i32`, which does not implement `Iterate`");
+    accepts("def sum(items: I) -> i32 for I: Iterate[(i32, String)] = 0\ndef f(m: Map[i32, String]) -> i32 = sum(m.items())");
+}
+
+#[test]
+fn traits_say_what_a_result_borrows_from() {
+    let common = "def trait At for C: type, T: type = {at: (c: C, other: C) -> ref[c] T}\ndef type A without copy = {v: Vec[i32]}\n";
+    let with = |line: &str| format!("{}{}", common, line);
+    accepts(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref[self] Vec[i32] = self.v"));
+    accepts(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> Vec[i32] = [1]"));
+    accepts(&with("def f(a: ref C, b: ref C) -> ref[a] T for C: At[T], T: type = a.at(b)"));
+    rejects(&with("def f(a: ref C, b: ref C) -> ref[b] T for C: At[T], T: type = a.at(b)"), "its type only names `b`");
+    let wrong = "what `at` gives can only be borrowed from `self`. Write `ref[self]` in its result";
+    rejects(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref Vec[i32] = self.v"), wrong);
+    rejects(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref[other] Vec[i32] = other.v"), wrong);
+    rejects("def trait At for C: type = {at: (c: C) -> ref[d] C}", "`d` is not a parameter");
+    rejects("def trait At for C: type = {at: (c: C, c: C) -> i32}", "parameter `c` is repeated");
+    // Without names, it can be from all of them.
+    let open = "def trait At for C: type, T: type = {at: (C, C) -> ref T}\ndef f(a: ref C, b: ref C) -> ref[a] T for C: At[T], T: type = a.at(b)";
+    rejects(open, "its type only names `a`");
 }
 
 #[test]

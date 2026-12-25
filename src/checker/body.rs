@@ -3116,7 +3116,7 @@ impl<'a> BodyChecker<'a> {
             return self.for_next(for_, values, trait_, way, span);
         }
         if let Some((trait_, way)) = self.loops_with("Collection", &values.ty) {
-            return self.for_items(for_, values, trait_, way, span);
+            return self.for_places(for_, values, trait_, way, span);
         }
         let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
         let ty = match self.infer.element(&values.ty) {
@@ -3173,7 +3173,9 @@ impl<'a> BodyChecker<'a> {
 
     /// How a type implements `Iterate` or `Collection` of the prelude, if loops over it are not built in.
     fn loops_with(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
-        let trait_ = TraitRef { id: self.env.prelude_trait(name)?, args: vec![self.infer.fresh_any()] };
+        let id = self.env.prelude_trait(name)?;
+        let args = self.env.trait_(id).generics.iter().skip(1).map(|_| self.infer.fresh_any()).collect();
+        let trait_ = TraitRef { id, args };
         let is_built_in = self.infer.element(ty).is_some()
             || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
         if is_built_in || ty.has_error() || self.infer.open_kind(ty).is_some() {
@@ -3183,8 +3185,21 @@ impl<'a> BodyChecker<'a> {
         Some((trait_, way))
     }
 
-    /// A loop over a collection of the program is one over its `items()`.
-    fn for_items(
+    /// A loop over a collection of the program goes from place to place:
+    ///
+    ///     let collection = values
+    ///     let place = None
+    ///     let more = true
+    ///     while more:
+    ///         place = collection.nextPlace(place.give)
+    ///         match place:
+    ///         | Some(here) =>
+    ///             let x = collection.itemAt(here)
+    ///             body
+    ///         | None => more = false
+    ///
+    /// With `values.mut`, it is `collection.mut.changeAt(here)`.
+    fn for_places(
         &mut self,
         for_: &ast::ForExpr,
         values: Expr,
@@ -3192,33 +3207,90 @@ impl<'a> BodyChecker<'a> {
         way: Implementation,
         span: &Span,
     ) -> Expr {
-        let shown = self.show(&values.ty);
+        const WHOLE: &str = "what this loop goes through";
+        const PLACE: &str = "the place of this loop";
+        const HERE: &str = "the place of this element";
         let start = values.span.clone();
-        if matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
+        let ty = values.ty.clone();
+        let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        let changing = if is_mut { self.loops_with("CollectionMut", &ty) } else { None };
+        if is_mut && changing.is_none() {
             let message = format!(
-                "a loop cannot change what is in a `{}`, only in a `Vec`, `Array` or `Map`. \
-                 Write a method for it that takes a function, such as `change(self: mut {0}, f: mut (mut T) -> ())`",
-                shown
+                "a loop cannot change what is in a `{}`, because it does not implement `CollectionMut`",
+                self.show(&ty)
             );
             return self.failed(message, &start);
         }
-        let ty = values.ty.clone();
-        let name = ("items".to_string(), start.clone());
-        let items = self.call_method(Method::Trait(trait_, way), &ty, Some(values), &name, &[], &start, None);
-        if items.ty.has_error() {
-            return error_expr(span);
-        }
-        match self.loops_with("Iterate", &items.ty) {
-            Some((trait_, way)) => self.for_next(for_, items, trait_, way, span),
-            None => {
-                let message = format!(
-                    "`items` of `{}` gives a `{}`, which does not implement `Iterate`",
-                    shown,
-                    self.show(&items.ty)
-                );
-                self.failed(message, &start)
-            }
-        }
+        let Some(option) = self.env.prelude_type("Option") else { return error_expr(span) };
+        let bool_ = Ty::Prim(Prim::Bool);
+        let place_ty = Ty::Named(option, vec![trait_.args[1].clone()]);
+        let variants = self.env.variants(option).unwrap_or_default();
+        let index = |name: &str| variants.iter().position(|variant| variant.name == name).unwrap_or_default();
+        let (some, none) = (index("Some"), index("None"));
+        let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: start.clone() };
+        let literal =
+            |value: bool| Expr { kind: ExprKind::Literal(Literal::Bool(value)), ty: bool_.clone(), span: start.clone() };
+        // These names cannot be written in a program.
+        let name = |name: &str| {
+            let path = vec![(name.to_string(), start.clone())];
+            (ast::Expr::QualifiedIdent(ast::QualifiedType { path, type_args: Vec::new() }), start.clone())
+        };
+        self.scoped(|checker| {
+            let whole = checker.declare(WHOLE.to_string(), ty.clone());
+            let place = checker.declare(PLACE.to_string(), place_ty.clone());
+            let kind = ast::PermissionKind::Given;
+            checker.frame.locals[place].permission = Some(Permission { kind, origins: Vec::new() });
+            let more = checker.declare(String::new(), bool_.clone());
+
+            let before = (ast::Expr::Access(Box::new(name(PLACE)), ast::AccessOp::Give), start.clone());
+            let method = |name: &str| (name.to_string(), start.clone());
+            let next = checker.call_method(
+                Method::Trait(trait_.clone(), way.clone()),
+                &ty,
+                Some(local(whole, &ty)),
+                &method("nextPlace"),
+                &[(None, before)],
+                &start,
+                Some(&place_ty),
+            );
+            let (here, items) = checker.scoped(|checker| {
+                let here = checker.declare(HERE.to_string(), trait_.args[1].clone());
+                let args = [(None, name(HERE))];
+                let item = match changing {
+                    Some((trait_, way)) => {
+                        let place = Box::new(local(whole, &ty));
+                        let whole = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, place), ty: ty.clone(), span: start.clone() };
+                        checker.call_method(Method::Trait(trait_, way), &ty, Some(whole), &method("changeAt"), &args, &start, None)
+                    }
+                    None => {
+                        let whole = local(whole, &ty);
+                        checker.call_method(Method::Trait(trait_, way), &ty, Some(whole), &method("itemAt"), &args, &start, None)
+                    }
+                };
+                let op = if is_mut { Some(ast::AccessOp::Mut) } else { None };
+                let (id, body) = checker.loop_body(for_, item.ty.clone(), op, span);
+                (here, vec![unit_expr(ExprKind::Let(id, Box::new(item)), &start), body])
+            });
+            let arm = |index: usize, values: Vec<Pattern>| Pattern::Variant { of: Cases::Enum(option), index, values };
+            let stop = unit_expr(ExprKind::Assign(Box::new(local(more, &bool_)), Box::new(literal(false))), span);
+            let arms = vec![
+                (arm(some, vec![Pattern::Bind(here)]), unit_expr(ExprKind::Block(items), span)),
+                (arm(none, Vec::new()), stop),
+            ];
+            let step = vec![
+                unit_expr(ExprKind::Assign(Box::new(local(place, &place_ty)), Box::new(next)), &start),
+                unit_expr(ExprKind::Match(Box::new(local(place, &place_ty)), arms), span),
+            ];
+            let step = unit_expr(ExprKind::Block(step), span);
+            let nothing = Expr { kind: ExprKind::Variant(none, Vec::new()), ty: place_ty.clone(), span: start.clone() };
+            let items = vec![
+                unit_expr(ExprKind::Let(whole, Box::new(values)), &start),
+                unit_expr(ExprKind::Let(place, Box::new(nothing)), &start),
+                unit_expr(ExprKind::Let(more, Box::new(literal(true))), &start),
+                unit_expr(ExprKind::While(Box::new(local(more, &bool_)), Box::new(step)), span),
+            ];
+            unit_expr(ExprKind::Block(items), span)
+        })
     }
 
     /// A loop over an iterator asks for the next value until there is none:

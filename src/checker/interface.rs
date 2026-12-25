@@ -674,7 +674,7 @@ impl<'a> Resolver<'a> {
             self.error("a trait is implemented for a type, not for a size", &def.generics.args[0].ty.1);
         }
         let mut members: Vec<TraitMember> = Vec::new();
-        for item in &def.members {
+        for (item, names) in def.members.iter().zip(&def.params) {
             if members.iter().any(|member| member.name == item.name) {
                 self.error(format!("member `{}` is repeated", item.name), &item.name_span);
                 continue;
@@ -683,19 +683,26 @@ impl<'a> Resolver<'a> {
                 self.error("a trait member must be a function, such as `(T) -> T`", &item.ty.1);
                 continue;
             };
-            let params = params.iter().map(|ty| {
+            for (index, (name, span)) in names.iter().enumerate() {
+                if names[..index].iter().any(|(other, _)| other == name) {
+                    self.error(format!("parameter `{}` is repeated", name), span);
+                }
+            }
+            let params = params.iter().enumerate().map(|(index, ty)| {
                 let span = ty.1.clone();
                 let (ty, permission) = self.permitted(ty);
-                ParamDef { name: None, span, ty, permission }
+                ParamDef { name: names.get(index).map(|(name, _)| name.clone()), span, ty, permission }
             });
             let params = params.collect();
-            let (ty, result_permission) = self.permitted_result(result);
+            let names: Vec<_> = names.iter().map(|(name, _)| &name[..]).collect();
+            let (ty, result_permission, origins) = self.result(result, &names);
             members.push(TraitMember {
                 name: item.name.clone(),
                 span: item.name_span.clone(),
                 params,
                 result: ty,
                 result_permission,
+                origins,
             });
         }
         let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
@@ -758,6 +765,31 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The type of a result, and the parameters that it can borrow from.
+    fn result(&mut self, ty: &Spanned<Type>, params: &[&str]) -> (Ty, Option<Permission>, Option<Vec<Place>>) {
+        self.origins = Some(Vec::new());
+        let (result, permission) = self.permitted_result(ty);
+        let mut origins = self.origins.take().unwrap_or_default();
+        if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) = &permission {
+            match outer.is_empty() {
+                true => origins.push(None),
+                false => origins.extend(outer.iter().cloned().map(Some)),
+            }
+        }
+        for (place, span) in origins.iter().flatten() {
+            if !params.contains(&&place.root[..]) {
+                self.error(format!("`{}` is not a parameter", place.root), span);
+            }
+        }
+        // One that does not say leaves all of them possible, and so does a type that has a `ref`
+        // in its definition.
+        if origins.is_empty() {
+            origins.push(None);
+        }
+        let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
+        (result, permission, origins)
+    }
+
     /// `generics` are those of the surrounding `open` block.
     fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
         self.params = generics.iter().map(TypeParam::of).collect();
@@ -771,29 +803,9 @@ impl<'a> Resolver<'a> {
             self.origins(&permission, &func.args);
             params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
         }
-        self.origins = Some(Vec::new());
         let (rtn, must_use) = self.without_must_use(&func.rtn);
-        let (result, result_permission) = self.permitted_result(&rtn);
-        let mut origins = self.origins.take().unwrap_or_default();
-        if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) =
-            &result_permission
-        {
-            match outer.is_empty() {
-                true => origins.push(None),
-                false => origins.extend(outer.iter().cloned().map(Some)),
-            }
-        }
-        for (place, span) in origins.iter().flatten() {
-            if !func.args.iter().any(|param| param.name == place.root) {
-                self.error(format!("`{}` is not a parameter", place.root), span);
-            }
-        }
-        // One that does not say leaves all of them possible, and so does a type that has a `ref`
-        // in its definition.
-        if origins.is_empty() {
-            origins.push(None);
-        }
-        let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
+        let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
+        let (result, result_permission, origins) = self.result(&rtn, &names);
         if must_use && result.is_unit() {
             self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
         }

@@ -205,11 +205,32 @@ def Iterate[i32]^Range.next(self: mut Range) -> Option[i32] =
     self.start = value + 1
     Some(value)
 
-# Implement this to loop over a collection with `for`. `items` gives an iterator that starts at the beginning. Functions that take
-# any iterator can be called with `collection.items()`.
-export def trait Collection for C: type, I: type = {
+# Implement this to loop over a collection with `for`. A place says where an element is, such as its position. `nextPlace` gives the
+# first one for `None`, and `None` after the last. It gets the one before to change it, so it can also remember something in there.
+export def trait Collection for C: type, Item: type, Place: type = {
+    nextPlace: (collection: C, place: given Option[Place]) -> Option[Place],
+    itemAt: (collection: C, place: Place) -> ref[collection] Item,
+}
+
+# Implement this too for `for item in collection.mut`, which can change the elements.
+export def trait CollectionMut for C: Collection[Item, Place], Item: type, Place: type = {
+    changeAt: (collection: mut C, place: Place) -> mut[collection] Item,
+}
+
+# Every collection has `items()`, for functions that take any iterator.
+export def trait HasItems for C: type, I: type = {
     items: (C) -> I,
 }
+
+def HasItems[Items[C, P]]^C.items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None}
+
+export def type Items for C: type, P: type without copy = {private all: ref C, private place: Option[P]}
+
+def Iterate[ref T]^Items[C, P].next(self: mut Items[C, P]) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
+    self.place = self.all.nextPlace(replace(self.place.mut, None))
+    match self.place:
+    | Some(place) => Some(self.all.itemAt(place))
+    | None => None
 
 # Everything that an iterator still gives.
 export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
@@ -368,15 +389,17 @@ export def Vec[T].new() -> Vec[T] for T: type = []
 
 export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
 
-# The iterator has an owner of its own, so the `Vec` can be changed while it is used.
-def Collection[Items[T]]^Vec[T].items(self: Vec[T]) -> Items[T] for T: type = {vec = self.share, at = 0}
+open Collection[T, i32]^Vec[T] for T: type
+def nextPlace(self: Vec[T], place: given Option[i32]) -> Option[i32] =
+    let next = match place:
+        | Some(position) => position + 1
+        | None => 0
+    if next < self.len(): Some(next)
+    else: None
+def itemAt(self: Vec[T], place: i32) -> ref[self] T = self[place]
+close Collection[T, i32]^Vec[T]
 
-export def type Items for T: type without copy = {private vec: Vec[T], private at: i32}
-
-def Iterate[T]^Items[T].next(self: mut Items[T]) -> Option[T] for T: type =
-    if self.at >= self.vec.len(): return None
-    self.at = self.at + 1
-    Some(self.vec[self.at - 1].share)
+def CollectionMut[T, i32]^Vec[T].changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
 
 export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
 
@@ -567,7 +590,17 @@ export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
     for item in self: result.mut.push(item.share)
     result
 
-def Collection[Items[T]]^Array[T, N].items(self: Array[T, N]) -> Items[T] for T: type, N: size = self.toVec().items()
+open Collection[T, i32]^Array[T, N] for T: type, N: size
+def nextPlace(self: Array[T, N], place: given Option[i32]) -> Option[i32] =
+    let next = match place:
+        | Some(position) => position + 1
+        | None => 0
+    if next < N: Some(next)
+    else: None
+def itemAt(self: Array[T, N], place: i32) -> ref[self] T = self[place]
+close Collection[T, i32]^Array[T, N]
+
+def CollectionMut[T, i32]^Array[T, N].changeAt(self: mut Array[T, N], place: i32) -> mut[self] T for T: type, N: size = self[place].mut
 
 # `None` if the number of elements is another one.
 export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: size =
@@ -707,16 +740,12 @@ export def Map[K, V].remove(self: mut Map[K, V], key: ref K) -> Option[V] for K:
     self.allKeys.mut.pop()
     self.allValues.mut.pop()
 
-# Pairs, in the order of `keys()`.
-def Collection[Entries[K, V]]^Map[K, V].items(self: Map[K, V]) -> Entries[K, V] for K: type, V: type =
-    {keys = self.allKeys.items(), values = self.allValues.items()}
-
-export def type Entries for K: type, V: type without copy = {private keys: Items[K], private values: Items[V]}
-
-def Iterate[(K, V)]^Entries[K, V].next(self: mut Entries[K, V]) -> Option[(K, V)] for K: type, V: type =
-    match (self.keys.mut.next(), self.values.mut.next()):
-    | (Some(key), Some(value)) => Some((key.give, value.give))
-    | _ => None
+# Pairs, in the order of `keys()`. `for (key, value) in map.mut` can change the values, but generic code cannot, since a pair with a
+# part that can be changed is not a type.
+open Collection[(ref K, ref V), i32]^Map[K, V] for K: type, V: type
+def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.allKeys.nextPlace(place.give)
+def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.allValues[place].ref)
+close Collection[(ref K, ref V), i32]^Map[K, V]
 
 export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
     self.allKeys = []
@@ -808,7 +837,10 @@ export def Set[T].len(self: Set[T]) -> i32 for T: type = self.map.len()
 
 export def Set[T].isEmpty(self: Set[T]) -> bool for T: type = self.map.isEmpty()
 
-def Collection[Items[T]]^Set[T].items(self: Set[T]) -> Items[T] for T: type = self.map.keys().items()
+open Collection[T, i32]^Set[T] for T: type
+def nextPlace(self: Set[T], place: given Option[i32]) -> Option[i32] = self.map.allKeys.nextPlace(place.give)
+def itemAt(self: Set[T], place: i32) -> ref[self] T = self.map.allKeys[place]
+close Collection[T, i32]^Set[T]
 
 export def Set[T].contains(self: Set[T], item: ref T) -> bool for T: Hash = self.map.contains(item)
 

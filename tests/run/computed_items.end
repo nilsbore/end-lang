@@ -1,0 +1,17 @@
+# Elements that are computed, and not in the collection
+def type Bag without copy = {things: Vec[Vec[i32]]}
+open Collection[Vec[i32], i32]^Bag
+def nextPlace(self: Bag, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
+def itemAt(self: Bag, place: i32) -> Vec[i32] = [place, place]
+close Collection[Vec[i32], i32]^Bag
+def every(c: ref C, f: (ref T) -> ()) -> () for C: Collection[T, P], T: type, P: type =
+    for x in c: f(x)
+def find(c: ref C) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
+    for x in c: return Some(x)
+    None
+def main() -> () =
+    let b: given Bag = {things = [[1], [2]]}
+    for x in b: print(x)
+    every(b.ref, fn(x) => print(x.len()))
+    print(find(b.ref))
+    print(collect(b.items()))

@@ -365,10 +365,14 @@ def main() -> () =
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
-- Two traits are for loops with `for`. A `Collection[I]` has `items()`, which gives an iterator `I`, and `for x in c` calls it. An
-  `Iterate[T]` is an iterator, whose `next()` gives a value or `None`. `for x in it.mut` continues with `it` where another loop stopped
-- `Vec`, `Array`, `Map` and `Set` are collections too. Functions take `for I: Iterate[T], T: type`, and are called with `v.items()`.
-  `collect(it)` makes a `Vec`. Only the ones of the library can be changed in a loop. Others need a method that takes a function
+- Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
+  `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
+  `Vec` passes them on, as in `self.things.itemAt(place)`. `tests/run/collections.end` has some
+- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. `for x in it.mut` continues
+  with `it` where another loop stopped. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+  `collect(it)` makes a `Vec`
+- `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, which
+  nobody can see, except that `for (key, value) in map.mut` can change values and generic code cannot
 
 A definition of the program with the same name hides the one of the library.
 
@@ -709,7 +713,11 @@ Rules that are easy to miss:
 - Implementations that only differ in `ref` or `shared` count as the same, because compiled programs have neither
 - A method of an implementation can read a parameter that is `mut` in the trait, such as `Reader.next`, which only moves the file. Calls
   for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
-- A `for` over a type that implements `Iterate` becomes a `while` with a `match` in the typed tree
+- A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
+- A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
+  and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
+- A `ref` of a tuple is the tuple itself if all of its parts are always copied, such as `(String, ref Tree)`
+- Small functions of the library that are not generic cannot be inlined into programs, since each module is compiled on its own
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
   block lasts until the end of the file

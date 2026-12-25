@@ -157,6 +157,28 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
             error(format!("`{}` must give a `mut` exactly if it does in `{}`", name, trait_.name), &func.span, place("the trait asks for it here", &member.span));
             continue;
         }
+        // Generic code relies on what the trait says.
+        if let Some(allowed) = &member.origins {
+            let index = |params: &[ParamDef], place: &crate::ast::Place| {
+                params.iter().position(|param| param.name.as_ref() == Some(&place.root))
+            };
+            let allowed: Vec<_> = allowed.iter().filter_map(|place| index(&member.params, place)).collect();
+            let fits = |place| index(&func.params, place).map_or(false, |index| allowed.contains(&index));
+            let is_borrowing = func.result_permission.is_some() || env.is_borrowing(&func.result);
+            if is_borrowing && !func.origins.as_ref().map_or(false, |origins| origins.iter().all(fits)) {
+                let names: Vec<_> = allowed.iter().filter_map(|index| func.params.get(*index)?.name.clone()).collect();
+                let kind = if is_mut(&func.result_permission) { "mut" } else { "ref" };
+                let message = format!(
+                    "what `{}` gives can only be borrowed from {}. Write `{}[{}]` in its result",
+                    name,
+                    names.iter().map(|name| format!("`{}`", name)).collect::<Vec<_>>().join(" and "),
+                    kind,
+                    names.join(", ")
+                );
+                error(message, &func.span, place("the trait says so here", &member.span));
+                continue;
+            }
+        }
         let params: Vec<_> = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
         let result = member.result.subst(&self_type);
         let actual: Vec<_> = func.params.iter().map(|param| param.ty.clone()).collect();

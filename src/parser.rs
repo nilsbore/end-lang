@@ -449,14 +449,38 @@ impl Parser {
         self.expect(Token::Assign)?;
         let members = self.maybe_indented(|parser| {
             parser.expect(Token::LBrace)?;
-            parser.list(Token::RBrace, |parser| parser.typed_name("a member name"))
+            parser.list(Token::RBrace, Self::trait_member)
         })?;
+        let (members, params) = members.into_iter().unzip();
         Ok(Trait {
             name,
             generics,
             members,
+            params,
             exported: false,
         })
+    }
+
+    /// `at: (C, i32) -> T`, or `at: (c: C, place: i32) -> ref[c] T`.
+    fn trait_member(&mut self) -> Parse<(Item, Vec<Spanned<String>>)> {
+        let has_names = matches!(self.peek(), Token::Ident(_))
+            && *self.peek_at(1) == Token::Colon
+            && *self.peek_at(2) == Token::LParen
+            && matches!(self.peek_at(3), Token::Ident(_))
+            && *self.peek_at(4) == Token::Colon;
+        if !has_names {
+            return Ok((self.typed_name("a member name")?, Vec::new()));
+        }
+        let (name, name_span) = self.name("a member name")?;
+        self.expect(Token::Colon)?;
+        let start = self.span().start;
+        self.expect(Token::LParen)?;
+        let params = self.list(Token::RParen, |parser| parser.typed_name("a parameter name"))?;
+        self.expect(Token::Arrow)?;
+        let result = Box::new(self.type_()?);
+        let (names, types) = params.into_iter().map(|param| ((param.name, param.name_span), param.ty)).unzip();
+        let ty = (Type::Func(types, result), self.span_from(start));
+        Ok((Item { name, name_span, ty, private: false }, names))
     }
 
     fn function_or_constant(&mut self) -> Parse<Def> {
@@ -1435,6 +1459,15 @@ mod tests {
         for wrong in ["def test \"a\"() = 1", "def test \"a\" for T: type = 1", "def \"a\" = 1"] {
             assert!(parse_test_program(wrong).is_err());
         }
+    }
+
+    #[test]
+    fn members_of_traits_can_name_their_parameters() {
+        let parsed = parse_program("def trait A for C: type = {\n    at: (c: C, place: i32) -> ref[c] C,\n    len: (C) -> i32,\n}\n").unwrap();
+        let Def::Trait(def) = &parsed.defs[0] else { panic!("not a trait") };
+        let names: Vec<Vec<_>> = def.params.iter().map(|names| names.iter().map(|(name, _)| &name[..]).collect()).collect();
+        assert_eq!(names, [vec!["c", "place"], vec![]]);
+        assert!(parse_program("def trait A for C: type = {at: (c: C, i32) -> C}").is_err());
     }
 
     #[test]

@@ -336,6 +336,8 @@ pub struct Trait {
     pub name: Spanned<String>,
     pub generics: Generics,
     pub members: Vec<Item>,
+    /// The names of the parameters of each member, or none.
+    pub params: Vec<Vec<Spanned<String>>>,
     pub exported: bool,
 }
 

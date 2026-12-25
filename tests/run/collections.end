@@ -1,17 +1,64 @@
 # Loops over types of the program, which implement `Collection`
 def type Tree without copy = {n: i32, name: String, kids: Vec[Tree]}
-def type Nodes without copy = {next_: Vec[ref Tree]}
-def Collection[Nodes]^Tree.items(self: Tree) -> Nodes = {next_ = [self.ref]}
-def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =
-    if self.next_.isEmpty(): return None
-    let node: ref Tree = self.next_[self.next_.len() - 1]
-    self.next_.mut.pop()
-    for i in range(0, node.kids.len()): self.next_.mut.push(node.kids[node.kids.len() - 1 - i].ref)
-    Some(node)
+def Tree.follow(self: Tree, way: Vec[i32], depth: i32) -> ref[self] Tree =
+    if depth == way.len(): self
+    else: self.kids[way[depth]].follow(way, depth + 1)
+def Tree.go(self: mut Tree, way: Vec[i32], depth: i32) -> mut[self] Tree =
+    if depth == way.len(): self.mut
+    else: self.kids[way[depth]].mut.go(way, depth + 1)
+open Collection[Tree, Vec[i32]]^Tree
+def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = match place.give:
+    | None => Some([])
+    | Some(way) =>
+        if !self.itemAt(way).kids.isEmpty():
+            way.mut.push(0)
+            return Some(way.give)
+        while !way.isEmpty():
+            let last = way.mut.pop().or(0)
+            if last + 1 < self.itemAt(way).kids.len():
+                way.mut.push(last + 1)
+                return Some(way.give)
+        None
+def itemAt(self: Tree, place: Vec[i32]) -> ref[self] Tree = self.follow(place, 0)
+close Collection[Tree, Vec[i32]]^Tree
+def CollectionMut[Tree, Vec[i32]]^Tree.changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = self.mut.go(place, 0)
+
 def node(n: i32, kids: given Vec[Tree]) -> Tree = {n = n, name = "n".repeat(n), kids = kids.give}
 
+# Around a list
 def type Bag for T: type without copy = {things: Vec[T]}
-def Collection[Items[T]]^Bag[T].items(self: Bag[T]) -> Items[T] for T: type = self.things.items()
+open Collection[T, i32]^Bag[T] for T: type
+def nextPlace(self: Bag[T], place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
+def itemAt(self: Bag[T], place: i32) -> ref[self] T = self.things.itemAt(place)
+close Collection[T, i32]^Bag[T]
+def CollectionMut[T, i32]^Bag[T].changeAt(self: mut Bag[T], place: i32) -> mut[self] T for T: type = self.things.mut.changeAt(place)
+
+# Around a map
+def type Phones without copy = {numbers: Map[String, Vec[i32]]}
+open Collection[(String, ref Vec[i32]), i32]^Phones
+def nextPlace(self: Phones, place: given Option[i32]) -> Option[i32] = self.numbers.nextPlace(place.give)
+def itemAt(self: Phones, place: i32) -> (String, ref[self] Vec[i32]) = self.numbers.itemAt(place)
+close Collection[(String, ref Vec[i32]), i32]^Phones
+
+# With places that are pairs
+def type Grid without copy = {rows: Vec[Vec[String]]}
+open Collection[String, (i32, i32)]^Grid
+def nextPlace(self: Grid, place: given Option[(i32, i32)]) -> Option[(i32, i32)] =
+    let (y, x) = match place:
+        | Some((y, x)) => (y, x + 1)
+        | None => (0, 0)
+    while y < self.rows.len():
+        if x < self.rows[y].len(): return Some((y, x))
+        y = y + 1
+        x = 0
+    None
+def itemAt(self: Grid, place: (i32, i32)) -> ref[self] String =
+    let (y, x) = place
+    self.rows[y][x]
+close Collection[String, (i32, i32)]^Grid
+def CollectionMut[String, (i32, i32)]^Grid.changeAt(self: mut Grid, place: (i32, i32)) -> mut[self] String =
+    let (y, x) = place
+    self.rows[y][x].mut
 
 # These only refer to what changes, so `next` does not change them
 def type Small = {left: Mutex[i32]}
@@ -37,30 +84,46 @@ def text(items: I) -> String for I: Iterate[T], T: ToString =
     for x in items.mut: all.mut.push(x.toString())
     for x in items.mut: all.mut.push("again " + x.toString())
     join(all, " ")
-def loops(c: C) -> i32 for C: Collection[I], I: Iterate[T], T: type =
+def loops(c: C) -> i32 for C: Collection[T, P], T: type, P: type =
     let n = 0
     for x in c: n = n + 1
     for x in c.items(): n = n + 1
     n
-def firstLong(tree: Tree, n: i32) -> Option[Tree] =
-    for x in tree: if x.name.len() >= n: return Some(x.share)
+def every(c: mut C, f: mut (mut T) -> ()) -> () for C: CollectionMut[T, P], T: type, P: type =
+    for x in c.mut: f(x.mut)
+def find(c: ref C, test: (ref T) -> bool) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
+    for x in c: if test(x): return Some(x)
+    None
+def named(tree: Tree, n: i32) -> Option[ref Tree] =
+    for x in tree: if x.name.len() >= n: return Some(x)
     None
 def make() -> Bag[String] = {things = ["x".repeat(2), "y"]}
 
 def main() -> () =
     let tree = node(1, [node(2, [node(3, [])]), node(4, [])])
     for x in tree: print(x.name)
-    print(firstLong(tree, 3).map(fn(x) => x.n))
+    let old = tree.share
+    for x in tree.mut:
+        x.name = x.name + x.n.toString()
+        # What it changes is what comes next
+        if x.n == 2: x.kids.mut.push(node(5, []))
+        if x.n == 1: x.kids.mut.pop()
+    print((named(old, 3).map(fn(x) => x.n), named(tree, 3).map(fn(x) => x.name), named(tree, 9).isNone()))
+    print(collect(tree.items()).map(fn(x) => x.name))
     let bag: given Bag[Vec[i32]] = {things = [[1], [2, 3]]}
-    for x in bag:
-        bag.things.mut.push(x.share)
-        x.mut.push(0)
-        print(x)
-    print(bag.things.len())
+    for x in bag.mut: x.mut.push(0)
+    every(bag.mut, fn(x) => x.mut.push(9))
+    print(find(bag.ref, fn(x) => x.len() == 4))
     for x in make(): print(x)
     for x in bag.give: print(x.len())
+    let phones: given Phones = {numbers = toMap([("a", [1]), ("b", [2, 3])])}
+    for (name, numbers) in phones: print((name, numbers.len()))
+    let grid: given Grid = {rows = [["a", "b"], [], ["c"]]}
+    for x in grid.mut: x = x + "!"
+    print((collect(grid.items()), grid.rows[0][1]))
     print((loops(tree.share), loops(make()), loops([1, 2]), loops(toSet([1, 1])), loops(toMap([(1, "a")]))))
     let three: Array[String, 3] = ["a", "b", "c"]
+    every(three.mut, fn(x) => x = x.repeat(2))
     print((text(three.items()), text(toMap([(1, "a"), (2, "b")]).items()), text(toSet(["k", "k"]).items())))
     let small = Small(left = Mutex.new(3))
     for x in small: if x == "ss": print("found")

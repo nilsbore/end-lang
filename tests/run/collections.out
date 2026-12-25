@@ -2,18 +2,18 @@ n
 nn
 nnn
 nnnn
-Some(3)
-[1, 0]
-[2, 3, 0]
-4
+(Some(3), Some(nn2), true)
+[n1, nn2, nnn3, nnnnn5]
+Some([2, 3, 0, 9])
 xx
 y
-1
-2
-1
-2
+3
+4
+(a, 1)
+(b, 2)
+([a!, b!, c!], b!)
 (8, 4, 4, 2, 2)
-(a b c, (1, a) (2, b), k)
+(aa bb cc again aa again bb again cc, (1, a) (2, b) again (1, a) again (2, b), k again k)
 found
 
 ss s

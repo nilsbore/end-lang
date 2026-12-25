@@ -165,7 +165,17 @@ impl Ty {
             // These can always be copied, and nothing is borrowed twice.
             Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
             Ty::Func(..) if hold != Hold::Mut => ty,
+            Ty::Tuple(_) if hold != Hold::Mut && ty.is_copied(&|_| false) => ty,
             ty => Ty::Held(hold, Box::new(ty)),
+        }
+    }
+
+    /// Can always be copied, whatever is known about types with a name. `is_known` decides about the others.
+    pub fn is_copied(&self, is_known: &dyn Fn(&Ty) -> bool) -> bool {
+        match self {
+            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Held(Hold::Ref | Hold::Shared, _) => true,
+            Ty::Tuple(items) => items.iter().all(|item| item.is_copied(is_known)),
+            ty => is_known(ty),
         }
     }
 
@@ -418,6 +428,8 @@ pub struct TraitMember {
     pub params: Vec<ParamDef>,
     pub result: Ty,
     pub result_permission: Option<Permission>,
+    /// As in `FuncDef`.
+    pub origins: Option<Vec<Place>>,
 }
 
 /// Type parameter 0 is the type that implements the trait. The others are its arguments.

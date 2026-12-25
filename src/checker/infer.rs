@@ -130,10 +130,12 @@ impl<'a> Infer<'a> {
         }
         // A `ref T` is only a `String` once `T` is known to be one, and numbers of all types are copied.
         if let Ty::Held(hold @ (Hold::Ref | Hold::Shared), inner) = ty {
-            if matches!(**inner, Ty::Meta(_)) {
-                let inner = self.shallow(inner);
-                let is_number = matches!(self.open_kind(&inner), Some(Kind::Int | Kind::Float));
-                return if is_number { inner } else { Ty::held(*hold, inner) };
+            if matches!(**inner, Ty::Meta(_) | Ty::Tuple(_)) {
+                let mut inner = self.shallow(inner);
+                if let Ty::Tuple(_) = inner {
+                    inner = self.resolve(&inner);
+                }
+                return if self.is_copied(&inner) { inner } else { Ty::held(*hold, inner) };
             }
         }
         ty.clone()
@@ -236,6 +238,12 @@ impl<'a> Infer<'a> {
             // Only a type that can be copied is the same as one that is borrowed.
             (Ty::Held(Hold::Ref | Hold::Shared, inner), Ty::Prim(_)) if self.is_unknown(inner) => self.unify(inner, &b),
             (Ty::Prim(_), Ty::Held(Hold::Ref | Hold::Shared, inner)) if self.is_unknown(inner) => self.unify(&a, inner),
+            (Ty::Held(Hold::Ref | Hold::Shared, inner), Ty::Tuple(_)) if self.is_unknown(inner) && self.is_copied(&b) => {
+                self.unify(inner, &b)
+            }
+            (Ty::Tuple(_), Ty::Held(Hold::Ref | Hold::Shared, inner)) if self.is_unknown(inner) && self.is_copied(&a) => {
+                self.unify(&a, inner)
+            }
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
             }
@@ -276,6 +284,11 @@ impl<'a> Infer<'a> {
             (_, [unknown]) if self.is_unknown(unknown) => self.unify(unknown, &Ty::union(left)),
             _ => false,
         }
+    }
+
+    /// Also numbers whose type is not known yet.
+    fn is_copied(&self, ty: &Ty) -> bool {
+        self.resolve(ty).is_copied(&|ty| matches!(self.open_kind(ty), Some(Kind::Int | Kind::Float)))
     }
 
     fn is_unknown(&self, ty: &Ty) -> bool {
@@ -982,7 +995,7 @@ impl<'a> Infer<'a> {
 
     /// Whether this is a collection whose iterator is what is needed.
     fn has_items(&mut self, ty: &Ty, trait_: &TraitRef) -> bool {
-        let Some(id) = self.env.prelude_trait("Collection") else { return false };
+        let Some(id) = self.env.prelude_trait("HasItems") else { return false };
         if Some(trait_.id) != self.env.prelude_trait("Iterate") {
             return false;
         }

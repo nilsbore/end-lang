@@ -564,7 +564,11 @@ impl<'a> Builder<'a> {
             }
             Callee::TraitMember { trait_, member, .. } => {
                 let member = &env.trait_(trait_.id).members[*member];
-                (&member.params, &member.result_permission, None)
+                let position = |place: &crate::ast::Place| {
+                    member.params.iter().position(|param| param.name.as_ref() == Some(&place.root))
+                };
+                let origins = member.origins.as_ref().map(|origins| origins.iter().filter_map(position).collect());
+                (&member.params, &member.result_permission, origins)
             }
             Callee::Value(_) => (&[], &None, None),
         };
