@@ -192,3 +192,17 @@ def test "all values or the first error" =
     assertEqual(read(["1", "x", "y", "3"]), "`x` is not a number")
     # It stopped there
     assertEqual(asked.get(), 4)
+
+def test "an iterator that ended does not start again" =
+    let items = [1, 2].items()
+    for item in items.mut: assert(item > 0)
+    assertEqual((items.mut.next(), items.mut.next()), (None, None))
+    let pairs = toMap([(1, 2)]).give.taken()
+    for (key, value) in pairs.mut: assert(key < value)
+    assert(pairs.mut.next().isNone())
+    let changed = [3].items().map(fn(n) => n + 1).filter(fn(n) => n > 0).enumerate().skip(0).take(9)
+    for (_, n) in changed.mut: assertEqual(n, 4)
+    assert(changed.mut.next().isNone())
+    let both = [1, 2, 3].items().zip([4].items())
+    for (a, b) in both.mut: assertEqual((a, b), (1, 4))
+    assert(both.mut.next().isNone())

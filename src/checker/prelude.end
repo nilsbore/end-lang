@@ -228,15 +228,19 @@ export def trait HasItems for C: type, I: type = {
     items: (ref C) -> I,
 }
 
-def HasItems[Items[C, P]]^C.items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None}
+def HasItems[Items[C, P]]^C.items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None, is_done = false}
 
-export def type Items for C: type, P: type without copy = {private all: ref C, private place: Option[P]}
+export def type Items for C: type, P: type without copy = {private all: ref C, private place: Option[P], private is_done: bool}
 
 def Iterate[ref T]^Items[C, P].next(self: mut Items[C, P]) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
+    # Without a place, `nextPlace` would start again.
+    if self.is_done: return None
     self.place = self.all.nextPlace(replace(self.place.mut, None))
     match self.place:
     | Some(place) => Some(self.all.itemAt(place))
-    | None => None
+    | None =>
+        self.is_done = true
+        None
 
 # Implement this to make a collection from the items of an iterator, with `gather`, and to add them to one, with `addAll`.
 export def trait CollectionFrom for C: type, Item: type = {

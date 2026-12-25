@@ -590,11 +590,14 @@ impl<'a> Checker<'a> {
         };
         let known = self.errors.len();
         let mode = self.expr(value, need);
-        if let (LOOP, Some(error)) = (&self.locals[id].name[..], self.errors.get_mut(known)) {
+        // Not for what a call in there needs, as in `for (i, line) in file.enumerate()`.
+        let is_loop = self.locals[id].name == LOOP && Path::of(value).is_some();
+        if let (true, Some(error)) = (is_loop, self.errors.get_mut(known)) {
             if let Some((name, _)) = error.message.split_once(" gets a new owner here") {
                 let name = name.trim_matches('`');
                 error.message = format!(
-                    "this loop changes `{}`. Write `{0}.mut` to go on with it after the loop, or `{0}.give` if nothing else needs it",
+                    "this loop uses up `{}`. Write `{0}.give` if nothing else needs it, `{0}.share` to go through the same items again later, \
+                     or `{0}.mut` to go on after it where it stops",
                     name
                 );
             }
@@ -745,13 +748,21 @@ impl<'a> Checker<'a> {
                     "`{}` gets a new owner here. Write `{0}.give` to move it, or `{0}.share` to keep it too{}",
                     self.show(path),
                     // Something that can be a `ref T`.
-                    if need == Need::Own { ", or `.ref` to only borrow it" } else { "" }
+                    if need == Need::Own && !self.is_iterator(ty) { ", or `.ref` to only borrow it" } else { "" }
                 );
                 self.fail(message, span);
             }
             _ => self.not_owned(path, span),
         }
         Mode::Owned
+    }
+
+    /// Nobody can get items from it if it is only borrowed.
+    fn is_iterator(&self, ty: &Ty) -> bool {
+        let Some(id) = self.env.prelude_trait("Iterate") else { return false };
+        let mut infer = Infer::new(self.env, &[]);
+        let trait_ = TraitRef { id, args: vec![infer.fresh_any()] };
+        infer.implementation(ty, &trait_).is_ok()
     }
 
     /// Using a value requires that no part of it was moved.

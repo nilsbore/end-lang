@@ -120,12 +120,10 @@ def clean_all(work: Receiver[Lines], shops: Vec[Shop], catalog: Map[String, Prod
         let shop = shops[part.shop]
         let sales: given Vec[Sale] = []
         let rejected: given Vec[Rejected] = []
-        let number = part.first + 1
-        for line in part.lines:
-            number = number + 1
+        for (i, line) in part.lines.items().enumerate():
             match sale(line, shop, catalog):
             | Ok(sale) => sales.mut.push(sale)
-            | Err(reason) => rejected.mut.push({file = shop.file, line = number, reason = reason})
+            | Err(reason) => rejected.mut.push({file = shop.file, line = part.first + i + 2, reason = reason})
         put.put({shop = part.shop, part = part.part, sales = sales.give, rejected = rejected.give})
 
 # Batches arrive in any order, and the result should not depend on that.

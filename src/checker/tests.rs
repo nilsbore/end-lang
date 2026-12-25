@@ -1220,6 +1220,8 @@ fn every_iterator_has_map_and_filter() {
     accepts("def f() -> Mapped[Range, i32, i32] =\n    let k = [1]\n    range(0, 3).map(fn(n) => n + k[0])");
     rejects(&with("let it = range(0, 3).filter(fn(n) => n > w[0]).take(1).enumerate()\n    w.mut.push(1)\n    print(collect(it.give))"), "`w` cannot be changed while it is borrowed");
     rejects(&with("let n = 0\n    print(collect(range(0, 3).map(fn(x) =>\n        n = n + x\n        n)))"), "this function changes `n`");
+    accepts(&with("let twice = v.items().map(fn(n) => n * 2)\n    for n in twice.share: print(n)\n    print(twice.share.count())\n    for n in twice.give: print(n)"));
+    rejects(&with("let twice = v.items().map(fn(n) => n * 2)\n    for (i, n) in twice.enumerate(): print(n)"), "`twice` gets a new owner here. Write `twice.give` to move it, or `twice.share` to keep it too");
     // What to write instead.
     rejects(&with("print(v.enumerate())"), "`Vec[i32]` has no method `enumerate`. Iterators have it, so write `.items().enumerate(...)`");
     rejects(&with("print(v.take(1))"), "so write `.items().take(...)`");
@@ -1782,7 +1784,7 @@ def f(t: given Tree, q: given Queue) -> () =
     accepts(&with(&["for x in q.mut: print(x)", "for x in q.share: print(x)", "for x in q.give: print(x)"]));
     rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
-    rejects(&with(&["for x in q: print(x)"]), "this loop changes `q`. Write `q.mut`");
+    rejects(&with(&["for x in q: print(x)"]), "this loop uses up `q`. Write `q.give` if nothing else needs it, `q.share` to go through the same items again later, or `q.mut`");
     rejects(&with(&["for x in q.mut: q.waiting.mut.push(x)"]), "`q.waiting` cannot be changed while it is borrowed");
     rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
     let kept = ["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
