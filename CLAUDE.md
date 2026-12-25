@@ -635,6 +635,8 @@ The `examples/` directory contains various language examples:
 - `settings/` - A package that reads its settings into types with `std.toml`
 - `runner/` - Runs the tasks of a project in parallel, like `make`. The largest use of the library: settings, options, other programs,
   threads, a history in JSON, dates and statistics
+- `shop.end` - The books of a shop. The best example of structural types: functions that only ask for the fields they need, for orders,
+  refunds and purchases, and records that get more fields on their way
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse

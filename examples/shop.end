@@ -1,0 +1,111 @@
+# The books of a small shop. Orders, refunds and purchases have little in common, but all have a price, a count and a date. So each
+# function only asks for the fields that it needs, and works for all of them.
+from std.date import Date, parseDate
+
+def type Customer = {name: String, street: String, city: String, points: i32}
+def type Supplier = {name: String, street: String, city: String, minimum: i64}
+
+def type Order = {id: i32, customer: String, item: String, count: i32, date: Date}
+# An order gets more fields on its way
+def type Priced = Order^{price: i64}
+def type Packed = Priced^{parcels: i32}
+
+def type Refund = {order: i32, price: i64, count: i32, date: Date, reason: String}
+def type Purchase = {supplier: String, item: String, price: i64, count: i32, date: Date}
+
+def type Unknown = {message: String, id: i32}
+def type BadLine = {message: String, line: String}
+
+# What the functions need
+
+def worth(x: {price: i64, count: i32}) -> i64 = x.price * i64(x.count)
+
+def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(sum, x) => sum + worth(x))
+
+def during(all: Vec[T], month: i32) -> Vec[T] for T: {date: Date} = all.filter(fn(x) => x.date.month() == month)
+
+def named(all: Vec[T], name: String) -> Option[ref T] for T: {name: String} = all.items().filter(fn(x) => x.name == name).first()
+
+def label(to: {name: String, street: String, city: String}) -> String = to.name + ", " + to.street + ", " + to.city
+
+def raise(x: mut {price: i64}, percent: i64) -> () =
+    x.price = x.price * (100 + percent) / 100
+
+def euros(cents: i64) -> String =
+    let rest = (cents % 100).toString()
+    (cents / 100).toString() + "." + (if rest.len() == 1: "0" + rest else: rest)
+
+# The way of an order
+
+# This can fail with a `BadLine`, or a `BadDate` of the library. All that anybody needs is the message.
+def parseOrder(line: String) -> Result[Order, {message: String}] =
+    let parts = line.split(",").map(fn(part) => part.trim())
+    let bad = BadLine(message = "cannot read `" + line + "`", line = line)
+    if parts.len() != 5: return Err(bad)
+    Ok({
+        id = i32(parts[0].toInt().okOr(bad)?),
+        customer = parts[1],
+        item = parts[2],
+        count = i32(parts[3].toInt().okOr(bad)?),
+        date = parseDate(parts[4])?
+    })
+
+def withPrice(order: Order, prices: Map[String, i64]) -> Result[Priced, Unknown] =
+    let price = prices.get(order.item).okOr(Unknown(message = "no price for " + order.item, id = order.id))?
+    Ok({
+        id = order.id,
+        customer = order.customer,
+        item = order.item,
+        count = order.count,
+        date = order.date,
+        price = price
+    })
+
+def pack(order: Priced) -> Packed = {
+    id = order.id,
+    customer = order.customer,
+    item = order.item,
+    count = order.count,
+    date = order.date,
+    price = order.price,
+    parcels = (order.count + 9) / 10
+}
+
+def slip(order: Packed, customers: Vec[Customer]) -> Result[String, Unknown] =
+    let to = named(customers, order.customer).okOr(Unknown(message = "no customer " + order.customer, id = order.id))?
+    Ok(order.parcels.toString() + " x " + order.item + " to " + label(to))
+
+# A result that is only used here needs no name
+def month(number: i32, sold: Vec[Packed], refunds: Vec[Refund], bought: Vec[Purchase]) -> {sold: i64, back: i64, spent: i64} = {
+    sold = total(during(sold, number)),
+    back = total(during(refunds, number)),
+    spent = total(during(bought, number))
+}
+
+def lines: Vec[String] = [
+    "1, Ada, pen, 12, 2026-03-02",
+    "2, Bo, paper, 3, 2026-03-20",
+    "3, Ada, paper, 25, 2026-04-01"
+]
+
+def main() -> Result[(), {message: String}] =
+    let customers = [
+        Customer(name = "Ada", street = "Elm Road 1", city = "York", points = 3),
+        Customer(name = "Bo", street = "Mill Lane 9", city = "Leeds", points = 0)
+    ]
+    let suppliers = [Supplier(name = "Paper Mill", street = "Dock 4", city = "Hull", minimum = 5000)]
+    let prices = toMap([("pen", i64(150)), ("paper", i64(499))])
+    let orders: Vec[Order] = gatherOk(lines.items().map(fn(line) => parseOrder(line)))?
+    let refunds = [Refund(order = 2, price = 499, count = 1, date = parseDate("2026-04-03")?, reason = "torn")]
+    let bought = [Purchase(supplier = "Paper Mill", item = "paper", price = 210, count = 40, date = parseDate("2026-03-01")?)]
+
+    let priced: Vec[Priced] = gatherOk(orders.items().map(fn(o) => withPrice(o, prices)))?
+    for order in priced.mut:
+        if order.date.month() == 4: raise(order.mut, 10)
+    let packed: Vec[Packed] = priced.map(fn(o) => pack(o))
+    for order in packed: print(slip(order, customers)?)
+    for number in range(3, 5):
+        let m = month(number, packed, refunds, bought)
+        print("month " + number.toString() + ": " + euros(m.sold) + " sold, " + euros(m.back) + " back, " + euros(m.spent) + " spent")
+    print("order from " + suppliers.map(fn(s) => label(s)).items().join("; "))
+    Ok(())
