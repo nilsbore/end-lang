@@ -56,7 +56,7 @@ def main() -> Result[(), {message: String}] =
 def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result[(), FileError | Problem] =
     let last: Map[String, String] = gather(runs.items().filter(fn(run) => run.is_fine).map(fn(run) => (run.job, run.inputs)))
     let clock = Instant.now()
-    let problems: given Vec[FileError] = []
+    let problems: Vec[FileError] = []
     let remember = fn(run: Run) => match addRun(log, run):
         | Ok(_) => ()
         | Err(e) => problems.mut.push(e)

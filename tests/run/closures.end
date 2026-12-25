@@ -52,7 +52,7 @@ def main() -> () =
     print(v.map(fn(x) => v.map(fn(y) => x * y).fold(0, fn(a, b) => a + b)))
 
     # Trees are borrowed, and can be changed once the function is not used any more
-    let tree: given Tree = {n = 1, children = [leaf(2), leaf(3)]}
+    let tree: Tree = {n = 1, children = [leaf(2), leaf(3)]}
     let sum = fn(extra: i32) => tree.children.fold(tree.n + extra, fn(total, child) => total + child.n)
     print(sum(10))
     tree.children[0].n = 50
@@ -82,7 +82,7 @@ def main() -> () =
     print(Some(3).map(fn(x) => f64(x) * 1.5))
 
     # A long chain is released without overflowing the stack
-    let chain: given (i32) -> i32 = fn(x) => x
+    let chain: (i32) -> i32 = fn(x) => x
     for i in range(0, 100000):
         let inner = chain
         let first = i == 0

@@ -43,7 +43,7 @@ def at(v: mut Vec[String], i: i32) -> i32 =
     i
 
 def main() -> () =
-    let p: given Pair = {a = ["a".repeat(2)], b = ["b".repeat(2)], n = 5}
+    let p: Pair = {a = ["a".repeat(2)], b = ["b".repeat(2)], n = 5}
     print(show(p.a, add(p.b.mut)))
     print(take(p.a.share, add(p.a.mut)))
     print(number(p.n, up(p.n.mut)))
@@ -61,18 +61,18 @@ def main() -> () =
         p.n
     print(change())
     print(show(p.a, p.b.mut.pop().or("").len()))
-    let t: given Tree = {name = ["root".repeat(2)], kids = [make("k")], next = Some(make("n")), n = 3}
+    let t: Tree = {name = ["root".repeat(2)], kids = [make("k")], next = Some(make("n")), n = 3}
     let other = t.share
     inTree(t.mut)
     inTree(t.mut)
     print((other.name.share, other.kids[0].name.share, t.name.len(), t.kids[0].n))
-    let copy: given Tree = t.share
+    let copy: Tree = t.share
     print(show(copy.name, add(copy.kids[0].name.mut)))
     print(show(t.name, replaced(t.kids[0].mut)))
     print((take(t.name.share, replaced(t.mut)), t.name.share))
     print(number(t.n, up(t.n.mut)))
     print(number(t.n, grow(t.mut)))
-    let o: given Outer = {tree = make("o"), pair = p.share, list = [p.share, p.share]}
+    let o: Outer = {tree = make("o"), pair = p.share, list = [p.share, p.share]}
     print(show(o.pair.a, grow(o.tree.mut)))
     print(show(o.tree.name, add(o.pair.a.mut)))
     let kept = o.list.share
@@ -81,7 +81,7 @@ def main() -> () =
     print(number(o.list[0].n, up(o.list[1].n.mut)))
     print(number(o.list[0].n, up(o.list[0].n.mut)))
     print((kept[0].b.len(), o.list[0].b.len()))
-    let h: given Holder[Tree] = {value = make("h"), other = ["x"]}
+    let h: Holder[Tree] = {value = make("h"), other = ["x"]}
     let h2 = h.share
     inHolder(h.mut)
     print((h2.other.len(), h.other.len()))

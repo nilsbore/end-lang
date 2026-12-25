@@ -27,7 +27,7 @@ def main() -> () =
     let c = a[1].share.give
     c.mut.push(8)
     print((a.share, b.share, c.share))
-    let t: given Tree = {n = 1, kids = [{n = 2, kids = []}]}
+    let t: Tree = {n = 1, kids = [{n = 2, kids = []}]}
     let u = t.share
     u.kids[0].n = 5
     print((t.kids[0].n, u.kids[0].n))

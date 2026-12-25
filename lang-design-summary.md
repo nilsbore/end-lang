@@ -281,7 +281,7 @@ def CollectionMut[String, (i32, i32)]^Grid.changeAt(self: mut Grid, place: (i32,
     self.rows[y][x].mut
 
 def main() -> () =
-    let grid: given Grid = {rows = [["a", "b"], ["c"]]}
+    let grid: Grid = {rows = [["a", "b"], ["c"]]}
     for cell in grid.mut: cell = cell + "!"
     for cell in grid: print(cell)
     print(grid.items().join(" "))
@@ -305,7 +305,7 @@ def addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item
 close CollectionFrom[String]^Bag
 
 def main() -> () =
-    let bag: given Bag = gather("a b c".split(" ").items())
+    let bag: Bag = gather("a b c".split(" ").items())
     bag.mut.addAll(["d"].items())
     for thing in bag.give: print(thing)
 ```

@@ -38,7 +38,7 @@ pub struct Infer<'a> {
     /// How many `attempt`s are running, and what they have to undo.
     attempts: usize,
     changed: Vec<(usize, Slot)>,
-    /// Compiled programs do not have `ref` and `shared`, so implementations are found without.
+    /// Compiled programs do not have `ref`, so implementations are found without.
     erased: bool,
     /// While bounds are checked. Generic code finds fields where the type of its argument has them, so
     /// nothing can become an `A | B` there, or the other way around.
@@ -92,7 +92,7 @@ impl<'a> Infer<'a> {
         Infer { viewer: Some(module), ..Infer::new(env, generics) }
     }
 
-    /// For types from which `ref` and `shared` were removed.
+    /// For types from which `ref` was removed.
     pub fn erased(env: &'a Env) -> Self {
         Infer { erased: true, ..Infer::new(env, &[]) }
     }
@@ -129,7 +129,7 @@ impl<'a> Infer<'a> {
             return self.resolve(ty);
         }
         // A `ref T` is only a `String` once `T` is known to be one, and numbers of all types are copied.
-        if let Ty::Held(hold @ (Hold::Ref | Hold::Shared), inner) = ty {
+        if let Ty::Held(hold @ Hold::Ref, inner) = ty {
             if matches!(**inner, Ty::Meta(_) | Ty::Tuple(_)) {
                 let mut inner = self.shallow(inner);
                 if let Ty::Tuple(_) = inner {
@@ -236,12 +236,12 @@ impl<'a> Infer<'a> {
             (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
             // Only a type that can be copied is the same as one that is borrowed.
-            (Ty::Held(Hold::Ref | Hold::Shared, inner), Ty::Prim(_)) if self.is_unknown(inner) => self.unify(inner, &b),
-            (Ty::Prim(_), Ty::Held(Hold::Ref | Hold::Shared, inner)) if self.is_unknown(inner) => self.unify(&a, inner),
-            (Ty::Held(Hold::Ref | Hold::Shared, inner), Ty::Tuple(_)) if self.is_unknown(inner) && self.is_copied(&b) => {
+            (Ty::Held(Hold::Ref, inner), Ty::Prim(_)) if self.is_unknown(inner) => self.unify(inner, &b),
+            (Ty::Prim(_), Ty::Held(Hold::Ref, inner)) if self.is_unknown(inner) => self.unify(&a, inner),
+            (Ty::Held(Hold::Ref, inner), Ty::Tuple(_)) if self.is_unknown(inner) && self.is_copied(&b) => {
                 self.unify(inner, &b)
             }
-            (Ty::Tuple(_), Ty::Held(Hold::Ref | Hold::Shared, inner)) if self.is_unknown(inner) && self.is_copied(&a) => {
+            (Ty::Tuple(_), Ty::Held(Hold::Ref, inner)) if self.is_unknown(inner) && self.is_copied(&a) => {
                 self.unify(&a, inner)
             }
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {

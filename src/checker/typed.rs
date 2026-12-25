@@ -40,7 +40,7 @@ pub struct Local {
     /// Where its name was written first.
     pub origin: Option<Span>,
     pub ty: Ty,
-    /// As written in a `let`, as in `let x: shared T = ...`.
+    /// As written in a `let`, as in `let x: ref T = ...`. `given` is only for those that the compiler makes.
     pub permission: Option<Permission>,
     /// Its value comes from outside, also if it is captured.
     pub is_param: bool,
@@ -159,7 +159,7 @@ pub enum Pattern {
     /// Exactly this literal, whose type is the built-in one that the value has or is based on.
     Is(Box<Expr>),
     Tuple(Vec<Pattern>),
-    /// The value is behind a `ref` or `shared`.
+    /// The value is behind a `ref`.
     Held(Hold, Box<Pattern>),
     /// For an `A | B`, the only value is the one of that type.
     Variant { of: Cases, index: usize, values: Vec<Pattern> },

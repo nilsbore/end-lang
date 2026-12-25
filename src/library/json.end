@@ -98,7 +98,7 @@ def Parser.nested(self: mut Parser, read: (mut Parser) -> Result[Json, JsonError
 
 def Parser.list(self: mut Parser) -> Result[Json, JsonError] =
     self.chars.mut.next()
-    let items: given Vec[Json] = []
+    let items: Vec[Json] = []
     self.mut.skip()
     if self.mut.eat(']'): return Ok(List(items))
     while true:
@@ -109,7 +109,7 @@ def Parser.list(self: mut Parser) -> Result[Json, JsonError] =
 
 def Parser.object(self: mut Parser) -> Result[Json, JsonError] =
     self.chars.mut.next()
-    let entries: given Map[String, Json] = Map.new()
+    let entries: Map[String, Json] = Map.new()
     self.mut.skip()
     if self.mut.eat('}'): return Ok(Object(entries))
     while true:
@@ -146,7 +146,7 @@ def Parser.number(self: mut Parser) -> Result[Json, JsonError] =
 def Parser.string(self: mut Parser) -> Result[String, JsonError] =
     let first = self.chars.offset()
     self.chars.mut.next()
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     let start = self.chars.offset()
     while true:
         let at = self.chars.offset()
@@ -256,7 +256,7 @@ export def Part.boolean(self: Part) -> Result[bool, WrongType] = match self.valu
 
 export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
     | List(items) =>
-        let parts: given Vec[Part] = []
+        let parts: Vec[Part] = []
         for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
         Ok(parts)
     | _ => Err(self.wrong("a list"))
@@ -269,14 +269,14 @@ export def Part.optional(self: Part, key: String, read: (Part) -> Result[T, E]) 
 
 # What `read` finds in each part of a list, such as `part.listOf(fn(name) => name.text())?`.
 export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T], E | WrongType] for T: type, E: type =
-    let found: given Vec[T] = []
+    let found: Vec[T] = []
     for part in self.list()?: found.mut.push(read(part)?)
     Ok(found)
 
 # In the order of the document.
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Object(entries) =>
-        let parts: given Vec[(String, Part)] = []
+        let parts: Vec[(String, Part)] = []
         for (key, value) in entries: parts.mut.push((key, {value = value.share, path = inside(self.path, key)}))
         Ok(parts)
     | _ => Err(self.wrong("an object"))
@@ -316,13 +316,13 @@ def ToJson^Option[T].toJson(self: Option[T]) -> Json for T: ToJson = match self:
     | None => Null
 def ToJson^Vec[T].toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
 def ToJson^Map[String, T].toJson(self: Map[String, T]) -> Json for T: ToJson =
-    let entries: given Map[String, Json] = Map.new()
+    let entries: Map[String, Json] = Map.new()
     for (key, value) in self: entries[key] = value.toJson()
     Object(entries)
 
 # An object with these entries, in this order.
 export def object(entries: Vec[(String, Json)]) -> Json =
-    let found: given Map[String, Json] = Map.new()
+    let found: Map[String, Json] = Map.new()
     for (key, value) in entries:
         if found.contains(key): panic("the key `" + key + "` is there twice")
         found[key] = value.share
@@ -330,13 +330,13 @@ export def object(entries: Vec[(String, Json)]) -> Json =
 
 # On one line, for other programs.
 def ToString^Json.toString(self: Json) -> String =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     self.write(parts.mut, "", "", "")
     join(parts, "")
 
 # With line breaks, for people.
 export def Json.pretty(self: Json) -> String =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     self.write(parts.mut, "\n", "  ", " ")
     join(parts, "")
 

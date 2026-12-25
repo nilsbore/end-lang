@@ -67,7 +67,7 @@ def test "writing" =
 def type Case without copy = {name: String, content: Vec[u8], json: String}
 
 def cases(kind: String) -> Result[Vec[Case], FileError] =
-    let result: given Vec[Case] = []
+    let result: Vec[Case] = []
     for line in File.open(path("toml_cases.txt"))?:
         if line.startsWith(kind):
             let parts = line.split("\t")
@@ -76,7 +76,7 @@ def cases(kind: String) -> Result[Vec[Case], FileError] =
 
 # `\n`, `\\` and `\x00` are bytes. Not all of them are valid UTF-8.
 def unescaped(text: String) -> Vec[u8] =
-    let bytes: given Vec[u8] = []
+    let bytes: Vec[u8] = []
     let chars = text.chars()
     while true:
         match chars.mut.next():

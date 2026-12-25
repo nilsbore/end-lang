@@ -94,7 +94,6 @@ impl fmt::Display for Place {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PermissionKind {
     Given,
-    Shared,
     Ref,
     Mut,
 }
@@ -114,7 +113,6 @@ impl fmt::Display for Permission {
             "{}",
             match self.kind {
                 PermissionKind::Given => "given",
-                PermissionKind::Shared => "shared",
                 PermissionKind::Ref => "ref",
                 PermissionKind::Mut => "mut",
             }

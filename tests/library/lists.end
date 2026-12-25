@@ -35,9 +35,9 @@ def test "elements that may not be there" =
     assert(words.get(-1).isNone())
     assertEqual([words.first(), words.last(), words.get(7)], [Some("a"), Some("b"), None])
     assertEqual(words.first().map(fn(word) => word + "!").or("nothing"), "a!")
-    let empty: given Vec[String] = []
+    let empty: Vec[String] = []
     assertEqual(empty.mut.pop(), None)
-    let rows: given Vec[Vec[i32]] = [[1, 2], [3]]
+    let rows: Vec[Vec[i32]] = [[1, 2], [3]]
     rows.mut.push([])
     assertEqual(rows.map(fn(row) => row.len()), [2, 1, 0])
     match rows.get(1):
@@ -66,7 +66,7 @@ def test "loops take pairs apart, and can change them" =
     assert(grid != [[1]])
 
 def test "many elements" =
-    let big: given Vec[i64] = []
+    let big: Vec[i64] = []
     for i in range(0, 100000): big.mut.push(i64(i) * i64(i))
     let sum = 0
     for x in big: sum = sum + x
@@ -129,10 +129,10 @@ def test "items are added to a collection" =
     numbers.mut.addAll(range(5, 7))
     numbers.mut.addAll(toSet([9]).items())
     assertEqual(numbers, [1, 5, 6, 9])
-    let letters: given Set[char] = Set.new()
+    let letters: Set[char] = Set.new()
     letters.mut.addAll("hello".chars())
     assertEqual(letters.len(), 4)
-    let bag: given Bag = {things = ["x"]}
+    let bag: Bag = {things = ["x"]}
     bag.mut.addAll(["y".repeat(2)].give.taken())
     assertEqual(bag.things, ["x", "yy"])
     let map = toMap([("a", [1])])

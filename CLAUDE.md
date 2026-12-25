@@ -308,7 +308,7 @@ def main() -> () =
 
 ```python
 def main() -> () =
-    let data: given Vec[i32] = [1, 2, 3]
+    let data: Vec[i32] = [1, 2, 3]
     let task = spawn(fn() => data.fold(0, fn(a, b) => a + b))
     data.mut.push(4)                                # the task still sees the old data
     print(task.wait())
@@ -558,7 +558,7 @@ before they appear. The output does not depend on the number of threads.
 **Parser Features**:
 - **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
 - **Definition words**: `open`, `close`, `from` and `import` can be names after a dot, as in `File.open(path)`
-- **Permission words**: `mut`, `give`, `given`, `share`, `shared` and `ref` are reserved, so they cannot be names
+- **Permission words**: `mut`, `give`, `given`, `share` and `ref` are reserved, so they cannot be names
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
@@ -724,7 +724,7 @@ Rules that are easy to miss:
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not
   known yet. Otherwise the arguments of the call choose, then the expected type
-- Implementations that only differ in `ref` or `shared` count as the same, because compiled programs have neither
+- Implementations that only differ in `ref` count as the same, because compiled programs do not have it
 - A method of an implementation can read a parameter that is `mut` in the trait, such as `Reader.next`, which only moves the file. Calls
   for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
 - `items()`, `addAll`, `map` and so on are methods of all iterators or collections. Each is in a trait with one implementation for every
@@ -760,7 +760,8 @@ Rules that are easy to miss:
 - Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
   gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
   share sees, has no `mut`, such as `Writer.write`
-- Only a variable, parameter or result whose type says `shared T` is `Mode::Shared`. It can be passed on without a word, but not changed
+- A `let` has no `given`. It owns what is new, moved or shared, and borrows everything else. Only what comes from a constant is `Mode::Shared`,
+  which can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter

@@ -19,13 +19,13 @@ def is_prime(n: i32) -> bool =
 
 def main() -> () =
     # Tasks see what was there when they were made
-    let data: given Vec[i32] = [1, 2, 3]
+    let data: Vec[i32] = [1, 2, 3]
     let task = spawn(fn() => data.fold(0, fn(a, b) => a + b))
     data.mut.push(4)
     print((task.wait(), data.len()))
     print(task.wait() + 1)
     let words = spawn(fn() => ["a", "b" + "c"])
-    let mine: given Vec[String] = words.wait()
+    let mine: Vec[String] = words.wait()
     mine.mut.push("d")
     print((mine.give, words.wait()))
 
@@ -64,7 +64,7 @@ def main() -> () =
             for n in todo:
                 if is_prime(n): results.put(n))
     spawn(fn() => jobs_into(jobs, 3000))
-    let primes: given Vec[i32] = collect(done)
+    let primes: Vec[i32] = collect(done)
     primes.mut.sort()
     print((primes.len(), primes[primes.len() - 1]))
 

@@ -59,7 +59,7 @@ export def Ui.forget(self: Ui, reader: i32, before: Set[i32], kept: Set[i32]) ->
 # What has to be computed again, oldest first. An outer part comes before those in it.
 export def Ui.takeOutdated(self: Ui) -> Vec[i32] =
     let outdated = self.core.change(fn(core) => replace(core.outdated.mut, Set.new()))
-    let sorted: given Vec[i32] = []
+    let sorted: Vec[i32] = []
     for id in outdated: sorted.mut.push(id)
     sorted.mut.sort()
     sorted

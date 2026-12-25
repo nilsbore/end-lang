@@ -35,7 +35,7 @@ def choose(n: given i32) -> i32 =
 
 # What is kept until the end of the block stays during the loop
 def kept(put: Sender[String]) -> i32 =
-    let owned: given Vec[String] = ["kept"]
+    let owned: Vec[String] = ["kept"]
     let cleanup = onRelease(fn() => put.put("released"))
     let n = 0
     while true:

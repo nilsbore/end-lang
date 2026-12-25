@@ -157,6 +157,9 @@ February 2026) and [dada-model](https://github.com/dada-lang/dada-model), the fo
 | `ref[x] T` | read access borrowed from `x` | yes | `&T` |
 | `mut[x] T` | exclusive access borrowed from `x` | no | `&mut T` |
 
+`shared T` is not part of the language any more: no program used it, since `.share` gives an owned value that can be changed.
+Neither is `given` for a `let`, where it had no effect except to add an owner without saying so.
+
 - Naming a variable gives a `ref`; moving and mutating are explicit.
 - Borrows name *places*, not lifetimes. Changing `x` is an error only while something borrowed from
   `x` is still *live*.
@@ -388,7 +391,7 @@ The author chose to check borrows as in Dada (2026-12-23), instead of only remov
 - [x] While something borrowed from a variable is still used, the variable cannot be changed or moved, and
       cannot end. While something can change it through `mut`, it cannot be read either
 - [x] Borrows of single fields, through calls (`-> ref[a] T`), and out of blocks and functions
-- [x] `ref T` and `shared T` inside other types, `x.ref`, and types that hold borrows
+- [x] `ref T` and `shared T` (removed later) inside other types, `x.ref`, and types that hold borrows
 - [x] `mut` for variables, results (`-> mut[p] T`) and patterns (`match x.mut`)
 - [x] `x: mut {name: String}` accepts any type with that field, and compiles a version for each
 - [x] Variables and patterns that only borrow do not count
@@ -682,8 +685,7 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `output` of a program showed its warnings, whoever they came from: `capture`
 - [x] Options could only be texts and numbers, and nothing suggested a name that looks alike
 - [x] `let copy = list.share` could not be changed. `let copy: given Vec[String] = list.share` could, although both are copies. Now
-  `x.share` is owned, like the result of a function. So passing it to several functions that keep it needs `.share` or `.give`, unless
-  its type is written as `shared T`. `x.share.give` is the same as `x.share`
+  `x.share` is owned, like the result of a function. So passing it to several functions that keep it needs `.share` or `.give`. `x.share.give` is the same as `x.share`
 - [ ] `def f(x: mut T) -> () = x.n = 1` has to be on two lines, but `fn(x) => x.n = 1` does not
 
 #### Messages

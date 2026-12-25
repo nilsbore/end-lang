@@ -282,7 +282,7 @@ fn texts_behave_like_those_of_rust() {
 def show(text: String) -> String = text.bytes().toString()
 def main() -> Result[(), FileError] =
     let bytes = readBytes(path(args()[0]))?
-    let sample: given Vec[u8] = []
+    let sample: Vec[u8] = []
     for byte in bytes:
         if byte == 10:
             check(sample)
@@ -301,7 +301,7 @@ def check(bytes: Vec[u8]) -> () =
         let places = collect(range(-1, text.len() + 2)).filter(fn(at) => text.isCharBoundary(at))
         print("places " + places.toString() + " " + text.chars().count().toString())
         print("chars " + collect(text.charIndices()).map(fn((at, c)) => at.toString() + ":" + u32(c).toString()).toString())
-        let back: given Vec[u32] = []
+        let back: Vec[u32] = []
         let chars = text.chars()
         let going = true
         while going:
@@ -352,11 +352,11 @@ def main() -> Result[(), FileError] =
     for line in File.open(path(args()[0]))?:
         # Line breaks are in the texts as well, so they are written in another way
         let text = line.replace("<n>", "\n").replace("<r>", "\r")
-        let found: given Vec[i32] = []
+        let found: Vec[i32] = []
         for (at, part) in text.graphemeIndices():
             found.mut.push(at)
             if text.slice(at, at + part.len()) != part: panic("not at its place")
-        let back: given Vec[i32] = []
+        let back: Vec[i32] = []
         let parts = text.graphemes()
         let going = true
         while going:
@@ -366,7 +366,7 @@ def main() -> Result[(), FileError] =
         back.mut.reverse()
         # From both ends in turn
         let ends = text.graphemes()
-        let mixed: given Vec[String] = []
+        let mixed: Vec[String] = []
         let going = true
         while going:
             match ends.mut.next():
@@ -378,7 +378,7 @@ def main() -> Result[(), FileError] =
         let all = text.graphemes().toVec()
         if back != found || join(all, "") != text || all.len() != text.graphemes().count(): panic("backward: " + back.toString() + found.toString())
         mixed.mut.sort()
-        let sorted: given Vec[String] = all.share
+        let sorted: Vec[String] = all.share
         sorted.mut.sort()
         if mixed != sorted: panic("from both ends: " + text)
         print(found)

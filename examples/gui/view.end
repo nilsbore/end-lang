@@ -37,7 +37,7 @@ export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Bindi
     Rows(fn() =>
         let now = items.get()
         known.change(fn(known) =>
-            let kept: given Map[String, State[T]] = Map.new()
+            let kept: Map[String, State[T]] = Map.new()
             let rows = now.map(fn(item) =>
                 let name = key(item)
                 if kept.contains(name): panic("two rows of a list have the key " + name)

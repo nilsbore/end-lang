@@ -24,7 +24,7 @@ def readRun(line: String) -> Result[Run, JsonError | Missing | WrongType | BadDa
     })
 
 export def readHistory(file: Path) -> Result[Vec[Run], FileError | Problem] =
-    let runs: given Vec[Run] = []
+    let runs: Vec[Run] = []
     match File.open(file):
     | Err(NotFound) => ()
     | Err(e) => return Err(e)
@@ -45,7 +45,7 @@ export def addRun(file: Path, run: Run) -> Result[(), FileError] =
 export def type Summary = {job: String, runs: i32, fine: i32, typical: Duration, last: Moment}
 
 export def summaries(runs: Vec[Run]) -> Vec[Summary] =
-    let by_job: given Map[String, Vec[Run]] = Map.new()
+    let by_job: Map[String, Vec[Run]] = Map.new()
     for run in runs: by_job.mut.at(run.job, []).push(run)
     collect(by_job.items().map(fn((job, runs)) => Summary(
         job = job,

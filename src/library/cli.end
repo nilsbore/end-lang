@@ -145,8 +145,8 @@ export def Cli.flag(self: mut Cli, names: String, about: String) -> bool =
 # The values of an option that can be there several times: `--include a --include=b`.
 export def Cli.options(self: mut Cli, names: String, about: String) -> Vec[String] =
     let all = self.mut.declare(names, names + " VALUE", about)
-    let left: given Vec[String] = []
-    let values: given Vec[String] = []
+    let left: Vec[String] = []
+    let values: Vec[String] = []
     let i = 0
     while i < self.words.len():
         let word = self.words[i]
@@ -240,7 +240,7 @@ export def Cli.optional(self: mut Cli, name: String, about: String) -> Option[St
 export def Cli.rest(self: mut Cli, name: String, about: String) -> Vec[String] =
     self.usage.mut.push("[" + name + "...]")
     self.shown.mut.push((name, about))
-    let found: given Vec[String] = []
+    let found: Vec[String] = []
     while true:
         match self.mut.next():
         | Some(word) => found.mut.push(word)

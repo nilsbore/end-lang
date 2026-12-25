@@ -36,7 +36,7 @@ def in_loop(v: Vec[String]) -> Result[i32, BadNumber] =
     Ok(sum)
 def in_closure(v: Vec[String]) -> Vec[Result[i32, BadNumber]] = v.map(fn(x) => Ok(number(x)? * 2))
 def changes(r: Result[i32, String]) -> Result[i32, String] =
-    let v: given Vec[i32] = [1]
+    let v: Vec[i32] = [1]
     v.mut.push(r.share?)
     v[0] = r.share? + 1
     Ok(v[0] + v.len())

@@ -270,14 +270,12 @@ Error: this can be changed by the call, so it must be passed as `own.mut`
     │                                  ╰───────── it can be changed, as this says
 ────╯
 
-Error: `other` is shared, so it cannot be changed
+Error: `other` is only borrowed here, so it cannot be changed
     ╭─[ tests/messages/library.end:37:5 ]
     │
  37 │     other.mut.push(1)
     │     ──┬──
     │       ╰──── here
-    │
-    │ Help: Write `let other: given Vec[i32] = ...` to change it, which leaves the others as they are
 ────╯
 
 Error: expected `Range`, found an integer

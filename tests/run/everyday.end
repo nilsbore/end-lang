@@ -7,7 +7,7 @@ def loud(name: String) -> Loud = {name = name, cleanup = onRelease(fn() => print
 
 # In the parts of a result, variables move by themselves
 def built(n: i32) -> Result[(Vec[i32], i32), String] =
-    let rows: given Vec[i32] = []
+    let rows: Vec[i32] = []
     for i in range(0, n): rows.mut.push(i)
     if n == 9: return Err("nine")
     # The length is taken before the move
@@ -98,11 +98,11 @@ def main() -> () =
     let all: Vec[i32 | String | bool] = [1, "1", true, 2, "2", false]
     print(all.map(fn(x) => mixed(x)))
     print((sizes(255, -9223372036854775808), sizes(0, 9223372036854775807), sizes(1, 1)))
-    let o: given Option[i32] = Some(4)
+    let o: Option[i32] = Some(4)
     grow(o.mut)
     print(o)
     print([values(1), values(6), values(7), values(3)])
-    let v: given Vec[i32] = [1, 2]
+    let v: Vec[i32] = [1, 2]
     print(show(if v.len() > 1: v else: [0]) + (if v.isEmpty(): "" else: "!"))
     let list = [if v.len() == 2: "two" else: "?", match v.first():
         | Some(1) => "starts with 1"

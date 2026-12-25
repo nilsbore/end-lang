@@ -112,7 +112,7 @@ pub enum Ty {
     /// `A | B`, one of these types. Only made by `Ty::union`, so that the order in which they were
     /// written does not matter.
     Union(Vec<Ty>),
-    /// `ref T` or `shared T` inside another type, which can be copied freely. Or `mut (A) -> B`.
+    /// `ref T` inside another type, which can be copied freely. Or `mut (A) -> B`.
     Held(Hold, Box<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
@@ -126,8 +126,6 @@ pub enum Ty {
 pub enum Hold {
     /// Borrowed from a variable, which cannot be changed as long as this is used.
     Ref,
-    /// One of several owners.
-    Shared,
     /// Only for functions, which can change what they captured. There is never a second one that
     /// changes the same, so it cannot be copied, or be inside of another type.
     Mut,
@@ -173,13 +171,13 @@ impl Ty {
     /// Can always be copied, whatever is known about types with a name. `is_known` decides about the others.
     pub fn is_copied(&self, is_known: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
-            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Held(Hold::Ref | Hold::Shared, _) => true,
+            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Held(Hold::Ref, _) => true,
             Ty::Tuple(items) => items.iter().all(|item| item.is_copied(is_known)),
             ty => is_known(ty),
         }
     }
 
-    /// The type itself, when it is behind a `ref` or `shared`.
+    /// The type itself, when it is behind a `ref`.
     pub fn unheld(&self) -> &Ty {
         match self {
             Ty::Held(_, ty) => ty.unheld(),
@@ -222,7 +220,7 @@ impl Ty {
         }
     }
 
-    /// Without any `ref` and `shared`, which make no difference when a program runs.
+    /// Without any `ref`, which makes no difference when a program runs.
     pub fn erased(&self) -> Ty {
         self.map(&mut |ty| match ty {
             Ty::Held(Hold::MutParam, inner) => Some(Ty::held(Hold::MutParam, inner.erased())),
@@ -770,7 +768,6 @@ impl Env {
                 parts.join("^")
             }
             Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
-            Ty::Held(Hold::Shared, ty) => format!("shared {}", self.show(ty)),
             Ty::Held(Hold::Mut | Hold::MutParam, ty) => format!("mut {}", self.show(ty)),
             Ty::Meta(_) => "_".to_string(),
             Ty::Never => "no value".to_string(),

@@ -19,7 +19,7 @@ def ends(random: given Random, flag: bool) -> Option[Random] =
     print("not taken: " + random.name)
     None
 def rolls(random: mut Random, n: i32) -> Vec[i32] =
-    let found: given Vec[i32] = []
+    let found: Vec[i32] = []
     for _ in range(0, n): found.mut.push(random.mut.next())
     found
 
@@ -31,12 +31,12 @@ def main() -> () =
     let same = random
     print(same.name + same.state.toString())
     print((ends(random.share, true).isSome(), ends(random.give, false).isSome()))
-    let all: given Vec[Random] = [Random.new("x" + "1"), Random.new("x" + "2")]
+    let all: Vec[Random] = [Random.new("x" + "1"), Random.new("x" + "2")]
     for r in all.mut: r.mut.next()
     all[0].state = 5
     let last = all.mut.pop()
     print(all.map(fn(r) => r.state).toString() + last.map(fn(r) => r.name + r.state.toString()).or("none"))
-    let game: given Game = {random = saved.give, seats = [Named("Al" + "ice"), Taken(3)]}
+    let game: Game = {random = saved.give, seats = [Named("Al" + "ice"), Taken(3)]}
     let look = fn(i: i32) => shown(game.seats[i]) + " with " + game.random.name
     print([look(0), look(1)])
     let old = replace(game.seats[0].mut, Free)

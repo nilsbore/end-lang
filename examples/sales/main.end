@@ -75,7 +75,7 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
 
 # The rows of a small file, without the names of the columns.
 def read_table(path: Path, columns: i32) -> Result[Vec[Vec[String]], FileError | BadTable] =
-    let rows: given Vec[Vec[String]] = []
+    let rows: Vec[Vec[String]] = []
     for line in readFile(path)?.trim().split("\n").items():
         let values = fields(line).mapErr(fn(e) => BadTable(message = path.toString() + ": the quotes in `" + line + "` are not closed"))?
         if values.len() != columns: return Err(BadTable(message = path.toString() + ": `" + line + "` needs " + columns.toString() + " columns"))
@@ -84,14 +84,14 @@ def read_table(path: Path, columns: i32) -> Result[Vec[Vec[String]], FileError |
     Ok(rows.slice(1, rows.len()))
 
 def read_shops(dir: Path) -> Result[Vec[Shop], FileError | BadTable] =
-    let shops: given Vec[Shop] = []
+    let shops: Vec[Shop] = []
     for values in read_table(dir / "shops.csv", 3)?:
         let rate = values[2].toInt().okOr(BadTable(message = "the rate of " + values[0] + " is not a number"))?
         shops.mut.push({name = values[0], file = values[1], rate = rate})
     Ok(shops)
 
 def read_catalog(dir: Path) -> Result[Map[String, Product], FileError | BadTable] =
-    let catalog: given Map[String, Product] = Map.new()
+    let catalog: Map[String, Product] = Map.new()
     for values in read_table(dir / "products.csv", 3)?:
         catalog[values[0]] = Product(code = values[0], name = values[1], category = values[2])
     Ok(catalog)
@@ -100,7 +100,7 @@ def read_catalog(dir: Path) -> Result[Map[String, Product], FileError | BadTable
 def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[i32, FileError] =
     let file = File.open(dir / shop.file)?
     file.readLine()
-    let lines: given Vec[String] = []
+    let lines: Vec[String] = []
     let count = 0
     let part = 0
     for line in file:
@@ -118,8 +118,8 @@ def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[
 def clean_all(work: Receiver[Lines], shops: Vec[Shop], catalog: Map[String, Product], put: Sender[Batch]) -> () =
     for part in work:
         let shop = shops[part.shop]
-        let sales: given Vec[Sale] = []
-        let rejected: given Vec[Rejected] = []
+        let sales: Vec[Sale] = []
+        let rejected: Vec[Rejected] = []
         for (i, line) in part.lines.items().enumerate():
             match sale(line, shop, catalog):
             | Ok(sale) => sales.mut.push(sale)
@@ -133,7 +133,7 @@ def in_order(batches: Receiver[Batch]) -> Vec[Batch] =
     all
 
 def by_shop(batches: Vec[Batch], shops: i32) -> Vec[Vec[Batch]] =
-    let found: given Vec[Vec[Batch]] = collect(range(0, shops)).map(fn(_) => [])
+    let found: Vec[Vec[Batch]] = collect(range(0, shops)).map(fn(_) => [])
     for batch in batches: found[batch.shop].mut.push(batch.share)
     found
 
@@ -142,9 +142,9 @@ def by_shop(batches: Vec[Batch], shops: i32) -> Vec[Vec[Batch]] =
 # Order numbers are only unique in one shop. The first sale of each order counts.
 def finish(batches: Vec[Batch]) -> Part =
     let report = Report.new()
-    let seen: given Set[String] = Set.new()
-    let clean: given Vec[String] = []
-    let rejected: given Vec[String] = []
+    let seen: Set[String] = Set.new()
+    let clean: Vec[String] = []
+    let rejected: Vec[String] = []
     let doubles = 0
     for batch in batches:
         for sale in batch.sales:

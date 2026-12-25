@@ -265,7 +265,7 @@ impl Formatter {
             (Token::Minus | Token::Not, _) if is_unary(left) => false,
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
-            (Token::Ref | Token::Mut | Token::Shared | Token::Given, Token::LBracket) => false,
+            (Token::Ref | Token::Mut | Token::Given, Token::LBracket) => false,
             (_, Token::LParen | Token::LBracket) => !self.is_value(left),
             _ => true,
         }

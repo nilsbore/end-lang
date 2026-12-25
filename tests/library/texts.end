@@ -1,6 +1,6 @@
 def test "letters can be changed as a list" =
     let text = "héllo, wörld"
-    let letters: given Vec[char] = text.chars().toVec()
+    let letters: Vec[char] = text.chars().toVec()
     letters[0] = 'H'
     letters.mut.reverse()
     assertEqual(fromChars(letters), "dlröw ,olléH")
@@ -65,7 +65,7 @@ def test "bytes from outside are checked" =
 
 # A small scanner, with a cursor that looks ahead
 def words(text: String) -> Vec[String] =
-    let found: given Vec[String] = []
+    let found: Vec[String] = []
     let chars = text.chars()
     while true:
         match chars.peek():

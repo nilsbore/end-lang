@@ -37,11 +37,11 @@ def add_to(sums: mut Map[K, Sum], key: K, sum: Sum) -> () for K: Hash =
     found = found.add(sum)
 
 def ToString^Report.toString(self: Report) -> String =
-    let months: given Vec[((i32, i32), Sum)] = entries(self.months)
+    let months: Vec[((i32, i32), Sum)] = entries(self.months)
     months.mut.sortBy(fn(entry) =>
         let (month, _) = entry
         month)
-    let lines: given Vec[String] = [line("Total", self.total), "", "By month"]
+    let lines: Vec[String] = [line("Total", self.total), "", "By month"]
     for ((year, month), sum) in months: lines.mut.push(line(year.toString() + "-" + two(month), sum))
     lines.mut.append(section("By category", largest(self.categories, 10)))
     lines.mut.append(section("By shop", largest(self.shops, 10)))
@@ -49,7 +49,7 @@ def ToString^Report.toString(self: Report) -> String =
     join(lines, "\n") + "\n"
 
 def section(title: String, sums: Vec[(String, Sum)]) -> Vec[String] =
-    let lines: given Vec[String] = ["", title]
+    let lines: Vec[String] = ["", title]
     for (name, sum) in sums: lines.mut.push(line(name, sum))
     lines
 
@@ -62,7 +62,7 @@ def largest(sums: Map[String, Sum], count: i32) -> Vec[(String, Sum)] =
     all.slice(0, min(count, all.len()))
 
 def entries(map: Map[K, V]) -> Vec[(K, V)] for K: type, V: type =
-    let found: given Vec[(K, V)] = []
+    let found: Vec[(K, V)] = []
     for (key, value) in map: found.mut.push((key.share, value.share))
     found
 

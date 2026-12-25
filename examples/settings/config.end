@@ -7,7 +7,7 @@ export def type ConfigError = Missing | WrongType
 
 # From a list such as `[[server]]`. Only the host is needed.
 export def servers(document: Value) -> Result[Vec[Server], ConfigError] =
-    let result: given Vec[Server] = []
+    let result: Vec[Server] = []
     for part in document.root().get("server")?.list()?: result.mut.push(server(part)?)
     Ok(result)
 

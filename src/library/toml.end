@@ -93,7 +93,7 @@ export def Part.moment(self: Part) -> Result[Moment, WrongType] = match self.val
 
 export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
     | List(items) =>
-        let parts: given Vec[Part] = []
+        let parts: Vec[Part] = []
         for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
         Ok(parts)
     | _ => Err(self.wrong("a list"))
@@ -106,14 +106,14 @@ export def Part.optional(self: Part, key: String, read: (Part) -> Result[T, E]) 
 
 # What `read` finds in each part of a list, such as `part.listOf(fn(name) => name.text())?`.
 export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T], E | WrongType] for T: type, E: type =
-    let found: given Vec[T] = []
+    let found: Vec[T] = []
     for part in self.list()?: found.mut.push(read(part)?)
     Ok(found)
 
 # The entries of a table, in the order of the file.
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Table(entries) =>
-        let parts: given Vec[(String, Part)] = []
+        let parts: Vec[(String, Part)] = []
         for (key, value) in entries: parts.mut.push((key, {value = value.share, path = self.inside(key)}))
         Ok(parts)
     | _ => Err(self.wrong("a table"))
@@ -139,7 +139,7 @@ export def Value.kind(self: Value) -> String = match self:
 
 # A table with these entries, in this order.
 export def table(entries: Vec[(String, Value)]) -> Value =
-    let found: given Map[String, Value] = Map.new()
+    let found: Map[String, Value] = Map.new()
     for (key, value) in entries:
         if found.contains(key): panic("the key `" + key + "` is there twice")
         found[key] = value.share
@@ -191,7 +191,7 @@ export def parseToml(text: String) -> Result[Value, TomlError] =
     let parser = Parser(text = text, chars = text.chars(), depth = 0)
     let root = branch(Header)
     # The table that keys go into
-    let current: given Vec[String] = []
+    let current: Vec[String] = []
     while true:
         parser.mut.skip_lines()?
         match parser.chars.peek():
@@ -272,7 +272,7 @@ def add_value(table: mut Branch, path: Vec[String], at: i32, value: given Value)
 def shown(path: Vec[String], last: i32) -> String = "`" + join(path.slice(0, last + 1), ".") + "`"
 
 def finished(table: given Branch) -> Value =
-    let entries: given Map[String, Value] = Map.new()
+    let entries: Map[String, Value] = Map.new()
     for (name, node) in table.entries:
         entries[name] = match node:
             | Leaf(value) => value.share
@@ -366,7 +366,7 @@ def is_bare(c: char) -> bool = c.isAscii() && c.isAlphanumeric() || c == '_' || 
 # Keys
 
 def Parser.key(self: mut Parser) -> Result[Vec[String], TomlError] =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     while true:
         self.mut.skip_spaces()
         parts.mut.push(match self.chars.peek():
@@ -431,7 +431,7 @@ def Parser.value(self: mut Parser) -> Result[Value, TomlError] = match self.char
 
 def Parser.list(self: mut Parser) -> Result[Value, TomlError] =
     self.mut.expect_here('[')?
-    let items: given Vec[Value] = []
+    let items: Vec[Value] = []
     while true:
         self.mut.skip_lines()?
         if self.mut.eat(']'): return Ok(List(items))
@@ -498,7 +498,7 @@ def Parser.literal(self: mut Parser, has_lines: bool) -> Result[String, TomlErro
 # After the first quote, with escapes.
 def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError] =
     if has_lines: self.mut.line_break()
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     # The part since the last escape
     let start = self.chars.offset()
     while true:
@@ -703,7 +703,7 @@ def two_digits(text: String, at: i32, most: i32) -> Option[i32] =
 # Writing
 
 export def toToml(document: Value) -> String =
-    let lines: given Vec[String] = []
+    let lines: Vec[String] = []
     write_table(document, [], lines.mut)
     join(lines, "\n") + (if lines.isEmpty(): "" else: "\n")
 
@@ -746,7 +746,7 @@ def inline(value: Value) -> String = match value:
     | Float(x) => floatText(x)
     | List(items) => "[" + join(items.map(fn(item) => inline(item)), ", ") + "]"
     | Table(entries) =>
-        let parts: given Vec[String] = []
+        let parts: Vec[String] = []
         for (key, value) in entries: parts.mut.push(keyText(key) + " = " + inline(value))
         if parts.isEmpty(): "{}" else: "{ " + join(parts, ", ") + " }"
     | other => plain(other)

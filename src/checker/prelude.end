@@ -252,7 +252,7 @@ export def trait CollectionFrom for C: type, Item: type = {
 #
 #     let words: Set[String] = gather(text.split(" ").items())
 export def gather(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], T: type =
-    let result: given C = C.empty()
+    let result: C = C.empty()
     for item in items.give: result.mut.addItem(item.give)
     result
 
@@ -260,7 +260,7 @@ export def gather(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], 
 #
 #     let numbers: Vec[i32] = gatherOk(words.items().map(fn(word) => parse(word)))?
 export def gatherOk(items: given I) -> Result[C, E] for C: CollectionFrom[T], I: Iterate[Result[T, E]], T: type, E: type =
-    let result: given C = C.empty()
+    let result: C = C.empty()
     for item in items.give:
         match item.give:
         | Ok(value) => result.mut.addItem(value.give)
@@ -324,7 +324,7 @@ export def trait HasOrder for I: type, T: type = {
 
 open HasOrder[T]^I for I: Iterate[T], T: Order
 def max(self: given I) -> Option[T] =
-    let found: given Option[T] = self.mut.next()
+    let found: Option[T] = self.mut.next()
     for item in self.give:
         let is_larger = match found:
             | Some(other) => item > other
@@ -332,7 +332,7 @@ def max(self: given I) -> Option[T] =
         if is_larger: found = Some(item.give)
     found
 def min(self: given I) -> Option[T] =
-    let found: given Option[T] = self.mut.next()
+    let found: Option[T] = self.mut.next()
     for item in self.give:
         let is_smaller = match found:
             | Some(other) => item < other
@@ -368,7 +368,7 @@ export def trait HasFold for I: type, T: type, U: type = {
 }
 
 def HasFold[T, U]^I.fold(self: given I, start: given U, step: mut (U, T) -> U) -> U for I: Iterate[T], T: type, U: type =
-    let result: given U = start.give
+    let result: U = start.give
     for item in self.give: result = step(result, item)
     result
 
@@ -425,7 +425,7 @@ def Iterate[(T, U)]^Zipped[I, J].next(self: mut Zipped[I, J]) -> Option[(T, U)] 
 
 # Everything that an iterator still gives, as a `Vec`.
 export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
-    let result: given Vec[T] = []
+    let result: Vec[T] = []
     for value in values.give: result.mut.push(value.give)
     result
 
@@ -661,7 +661,7 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
 
 # The elements from `start` up to, but not including, `end`.
 export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T]^MustUse for T: type =
-    let result: given Vec[T] = []
+    let result: Vec[T] = []
     for i in range(start, end): result.mut.push(self[i].share)
     result
 
@@ -673,31 +673,31 @@ export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
     for item in self: f(item)
 
 export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U]^MustUse for T: type, U: type =
-    let result: given Vec[U] = roomFor(self.len())
+    let result: Vec[U] = roomFor(self.len())
     for item in self: result.mut.push(f(item))
     result
 
 # Pairs of the elements at the same position, as many as the shorter one has.
 export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)]^MustUse for T: type, U: type =
-    let result: given Vec[(T, U)] = roomFor(min(self.len(), other.len()))
+    let result: Vec[(T, U)] = roomFor(min(self.len(), other.len()))
     for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
     result
 
 # The elements of all elements, one after the other.
 export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T]^MustUse for T: type =
-    let result: given Vec[T] = []
+    let result: Vec[T] = []
     for part in self: result.mut.extend(part)
     result
 
 export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T]^MustUse for T: type =
-    let result: given Vec[T] = []
+    let result: Vec[T] = []
     for item in self:
         if keep(item): result.mut.push(item.share)
     result
 
 # Combine all elements, as in `v.fold(0, fn(sum, x) => sum + x)`.
 export def Vec[T].fold(self: Vec[T], start: U, f: mut (U, T) -> U) -> U for T: type, U: type =
-    let result: given U = start.give
+    let result: U = start.give
     for item in self: result = f(result, item)
     result
 
@@ -749,7 +749,7 @@ def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32)
         root = child
 
 def ToString^Vec[T].toString(self: Vec[T]) -> String for T: ToString =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "[" + join(parts, ", ") + "]"
 
@@ -773,7 +773,7 @@ def noElements() -> Array[T, N] for T: type, N: size = builtin
 # With what a function gives for each index.
 export def Array[T, N].build(f: mut (i32) -> T) -> Array[T, N] for T: type, N: size =
     if N == 0: return noElements[T, N]()
-    let result: given Array[T, N] = Array[T, N].filled(f(0))
+    let result: Array[T, N] = Array[T, N].filled(f(0))
     for i in range(1, N): result[i] = f(i)
     result
 
@@ -781,7 +781,7 @@ export def Array[T, N].len(self: Array[T, N]) -> i32 for T: type, N: size = N
 
 export def Array[T, N].map(self: Array[T, N], f: mut (T) -> U) -> Array[U, N] for T: type, N: size, U: type =
     if N == 0: return noElements[U, N]()
-    let result: given Array[U, N] = Array[U, N].filled(f(self[0]))
+    let result: Array[U, N] = Array[U, N].filled(f(self[0]))
     for i in range(1, N): result[i] = f(self[i])
     result
 
@@ -789,12 +789,12 @@ export def Array[T, N].each(self: Array[T, N], f: mut (T) -> ()) -> () for T: ty
     for item in self: f(item)
 
 export def Array[T, N].fold(self: Array[T, N], start: U, f: mut (U, T) -> U) -> U for T: type, N: size, U: type =
-    let result: given U = start.give
+    let result: U = start.give
     for item in self: result = f(result, item)
     result
 
 export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
-    let result: given Vec[T] = []
+    let result: Vec[T] = []
     for item in self: result.mut.push(item.share)
     result
 
@@ -818,7 +818,7 @@ export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: s
     Some(Array[T, N].build(fn(i) => self[i].share))
 
 def ToString^Array[T, N].toString(self: Array[T, N]) -> String for T: ToString, N: size =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "[" + join(parts, ", ") + "]"
 
@@ -894,7 +894,7 @@ export def type Map for K: type, V: type without copy = {
 export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {allKeys = [], allValues = [], hashes = [], slots = []}
 
 export def toMap(entries: Vec[(K, V)]) -> Map[K, V] for K: Hash, V: type =
-    let result: given Map[K, V] = Map[K, V].new()
+    let result: Map[K, V] = Map[K, V].new()
     for (key, value) in entries: result.mut.set(key.share, value.share)
     result
 
@@ -1037,7 +1037,7 @@ def Map[K, V].empty(self: mut Map[K, V], slot: i32) -> () for K: type, V: type =
     self.slots[gap] = -1
 
 def ToString^Map[K, V].toString(self: Map[K, V]) -> String for K: ToString, V: ToString =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     for (key, value) in self: parts.mut.push(key.toString() + ": " + value.toString())
     "{" + join(parts, ", ") + "}"
 
@@ -1057,7 +1057,7 @@ export def type Set for T: type without copy = {private map: Map[T, ()]}
 export def Set[T].new() -> Set[T] for T: type = {map = Map[T, ()].new()}
 
 export def toSet(items: Vec[T]) -> Set[T] for T: Hash =
-    let result: given Set[T] = Set[T].new()
+    let result: Set[T] = Set[T].new()
     for item in items: result.mut.add(item.share)
     result
 
@@ -1089,7 +1089,7 @@ export def Set[T].add(self: mut Set[T], item: T) -> bool for T: Hash =
 export def Set[T].remove(self: mut Set[T], item: ref T) -> bool for T: Hash = self.map.mut.remove(item).isSome()
 
 def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
-    let parts: given Vec[String] = []
+    let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "{" + join(parts, ", ") + "}"
 
@@ -1117,7 +1117,7 @@ export def spawnWith(value: T, work: given (mut T) -> U) -> Task[U] for T: type,
 
 # What the task gives, once it is done. This can be asked for several times.
 export def Task[T].wait(self: Task[T]) -> T for T: type =
-    let result: given Vec[T] = taskResult(self)
+    let result: Vec[T] = taskResult(self)
     result.mut.takeLast()
 
 def taskResult(task: Task[T]) -> Vec[T] for T: type = builtin
@@ -1132,17 +1132,17 @@ export def both(f: given () -> A, g: given () -> B) -> (A, B) for A: type, B: ty
 export def Vec[T].parallelMap(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, U: type =
     # Several parts for each thread, since some may take longer than others.
     let size = self.len() / (threads() * 8) + 1
-    let parts: given Vec[Task[Vec[U]]] = []
+    let parts: Vec[Task[Vec[U]]] = []
     let start = 0
     while start < self.len():
         let first = start
         let end = min(start + size, self.len())
         parts.mut.push(spawn(fn() =>
-            let results: given Vec[U] = []
+            let results: Vec[U] = []
             for i in range(first, end): results.mut.push(f(self[i]))
             results))
         start = end
-    let result: given Vec[U] = []
+    let result: Vec[U] = []
     for part in parts.give: result.mut.append(part.wait())
     result
 
@@ -1151,7 +1151,7 @@ export def Vec[T].parallelEach(self: mut Vec[T], f: (mut T) -> ()) -> () for T: 
     # From here on, nobody else can see the elements, and each thread gets others.
     ownElements(self.mut)
     let size = self.len() / (threads() * 8) + 1
-    let parts: given Vec[Task[()]] = []
+    let parts: Vec[Task[()]] = []
     let start = 0
     while start < self.len():
         let first = start
@@ -1195,7 +1195,7 @@ export def Sender[T].isOpen(self: Sender[T]) -> bool for T: type = channelIsOpen
 
 # The next value. Waits for one, or gives `None` if there will not be any more.
 export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
-    let value: given Vec[T] = channelGet(self)
+    let value: Vec[T] = channelGet(self)
     value.mut.pop()
 
 # There was no value in time.
@@ -1208,7 +1208,7 @@ def ToString^Closed.toString(self: Closed) -> String = self.message
 
 # Like `get`, but does not wait longer than this.
 export def Receiver[T].getWithin(self: Receiver[T], time: Duration) -> Result[T, TimedOut | Closed] for T: type =
-    let value: given Vec[T] = channelGetWithin(self, time.toSeconds())
+    let value: Vec[T] = channelGetWithin(self, time.toSeconds())
     if hasTimedOut(value): return Err(TimedOut(message = "nothing came within " + time.toString()))
     value.mut.pop().okOr(Closed(message = "nobody can send anything"))
 def channelGetWithin(receiver: Receiver[T], seconds: f64) -> Vec[T] for T: type = builtin
@@ -1228,7 +1228,7 @@ export def Mutex[T].new(value: given T) -> Mutex[T] for T: type =
 # result, which cannot borrow from the value.
 export def Mutex[T].change(self: Mutex[T], f: mut (mut T) -> U) -> U for T: type, U: type =
     # Whoever takes the value out of the channel is the only one that has it.
-    let taken: given Vec[T] = channelGet(self.value)
+    let taken: Vec[T] = channelGet(self.value)
     let result = f(taken[0].mut)
     channelPut(self.back, taken.give)
     result
@@ -1317,7 +1317,7 @@ export def String.splitOnce(self: String, separator: String) -> Option[(String, 
 
 # The lines without their line breaks. One at the end of the text does not start another line.
 export def String.lines(self: String) -> Vec[String] =
-    let lines: given Vec[String] = self.split("\n")
+    let lines: Vec[String] = self.split("\n")
     if lines[lines.len() - 1].isEmpty(): lines.mut.pop()
     lines.map(fn(line) => line.stripSuffix("\r").or(line))
 

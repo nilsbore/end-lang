@@ -715,15 +715,18 @@ impl Parser {
         let start = self.span().start;
         let kind = match self.peek() {
             Token::Given => PermissionKind::Given,
-            Token::Shared => PermissionKind::Shared,
             Token::Ref => PermissionKind::Ref,
             Token::Mut => PermissionKind::Mut,
+            // Dada has it, and so did this language.
+            Token::Ident(word) if word == "shared" && (matches!(self.peek_at(1), Token::Ident(_)) || is_builtin_type(self.peek_at(1))) => {
+                return self.error("there is no `shared` in types. Leave it out, and write `.share` after the value");
+            }
             _ => return self.union_type(),
         };
         self.advance();
         let mut origins = Vec::new();
         if self.at(&Token::LBracket) {
-            if matches!(kind, PermissionKind::Given | PermissionKind::Shared) {
+            if kind == PermissionKind::Given {
                 return self.error("only `ref` and `mut` can name the places they borrow from");
             }
             self.advance();
@@ -732,7 +735,7 @@ impl Parser {
                 return Err(Diagnostic::new("name at least one place", self.span_from(start)));
             }
         }
-        if matches!(self.peek(), Token::Given | Token::Shared | Token::Ref | Token::Mut) {
+        if matches!(self.peek(), Token::Given | Token::Ref | Token::Mut) {
             return self.error("a type can only have one permission");
         }
         // `given (A) -> B` is about the function, and not its parameter.
@@ -896,6 +899,11 @@ impl Parser {
                 self.advance();
                 let pattern = self.variable()?;
                 let ty = if self.eat(&Token::Colon) {
+                    if self.at(&Token::Given) {
+                        return self.error(
+                            "a variable needs no `given`. Leave it out, and write `.give` or `.share` after a value that something else has",
+                        );
+                    }
                     Some(self.type_()?)
                 } else {
                     None
@@ -1792,7 +1800,7 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("A^B^C[T]"), "A^B^C[T]");
         assert_eq!(ty("mut Person"), "mut Person");
         assert_eq!(ty("ref[p, q.a.b] A^B"), "ref[p, q.a.b] A^B");
-        assert_eq!(ty("Vec[shared Person]"), "Vec[shared Person]");
+        assert_eq!(ty("Vec[ref Person]"), "Vec[ref Person]");
         assert_eq!(ty("(A)"), "A");
         assert_eq!(ty("(A) -> B"), "fn/1 -> B");
         assert_eq!(ty("((A, B)) -> C"), "fn/1 -> C");
@@ -1801,7 +1809,11 @@ def localHelper() -> i32 = 42
         assert_eq!(ty("(A, B) -> ref[x] C"), "fn/2 -> ref[x] C");
         assert_eq!(ty("() -> A"), "fn/0 -> A");
         assert!(error("def x: mut given A = 0").contains("only have one permission"));
-        assert!(error("def x: shared[a] A = 0").contains("only `ref` and `mut`"));
+        assert!(error("def x: given[a] A = 0").contains("only `ref` and `mut`"));
+        assert!(error("def f() -> () =\n    let x: given A = a").contains("a variable needs no `given`"));
+        assert!(error("def f(x: shared A) -> () = ()").contains("there is no `shared` in types"));
+        assert!(error("def f() -> Option[shared i32] = None").contains("there is no `shared` in types"));
+        assert!(parse_program("def f(shared: i32) -> i32 = shared + 1").is_ok());
     }
 
     #[test]

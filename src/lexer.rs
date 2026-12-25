@@ -48,7 +48,6 @@ pub enum Token {
     // Permissions
     Given,
     Give,
-    Shared,
     Share,
     Ref,
     Mut,
@@ -126,7 +125,6 @@ fn keyword(word: &str) -> Option<Token> {
         "fn" => Token::Fn,
         "given" => Token::Given,
         "give" => Token::Give,
-        "shared" => Token::Shared,
         "share" => Token::Share,
         "ref" => Token::Ref,
         "mut" => Token::Mut,
@@ -175,7 +173,6 @@ impl fmt::Display for Token {
             Token::Fn => "fn",
             Token::Given => "given",
             Token::Give => "give",
-            Token::Shared => "shared",
             Token::Share => "share",
             Token::Ref => "ref",
             Token::Mut => "mut",

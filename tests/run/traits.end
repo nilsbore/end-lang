@@ -89,7 +89,7 @@ def main() -> () =
     print(collect(Mapped(values = range(0, 3), f = fn(x: i32) => "n" + x.toString())))
     let tree: Tree = {n = 2, left = Some(leaf(1)), right = Some({n = 4, left = Some(leaf(3)), right = None})}
     for t in tree.walk(): print(t.n)
-    let walk: given Walk = tree.walk()
+    let walk: Walk = tree.walk()
     print(firstOf(walk.mut).map(fn(t) => t.n))
     for t in walk.give: print(t.n)
 

@@ -18,7 +18,7 @@ def first(all: given Vec[Vec[String]]) -> Vec[String] =
         return x
     []
 def every(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =
-    let found: given Vec[T] = []
+    let found: Vec[T] = []
     for x in c.give: found.mut.push(x.give)
     found
 
@@ -26,7 +26,7 @@ def main() -> () =
     for x in make().give: print(x.name)
     print("the end stops early:")
     if true:
-        let kept: given Vec[Named] = []
+        let kept: Vec[Named] = []
         for x in make().give:
             if x.name == "b": kept.mut.push(x.give)
         print("kept " + kept[0].name)
@@ -43,8 +43,8 @@ def main() -> () =
     print(every(toSet(["s".repeat(2), "s"])))
     let two: Array[Vec[String], 2] = [["t".repeat(2)], []]
     print(every(two.give))
-    let tree: given Tree = {name = "r".repeat(2), kids = [{name = "s", kids = [{name = "t", kids = []}]}, {name = "u", kids = []}]}
+    let tree: Tree = {name = "r".repeat(2), kids = [{name = "s", kids = [{name = "t", kids = []}]}, {name = "u", kids = []}]}
     for name in tree.give: print(name)
     for x in [[1], [2]].give: if x[0] == 1: print(x)
-    let none: given Vec[Vec[i32]] = []
+    let none: Vec[Vec[i32]] = []
     for x in none.give: print(x)

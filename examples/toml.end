@@ -45,7 +45,7 @@ def json(value: Value) -> Json = match value:
     | Boolean(b) => b.toJson()
     | List(items) => items.map(fn(item) => json(item)).toJson()
     | Table(entries) =>
-        let parts: given Vec[(String, Json)] = []
+        let parts: Vec[(String, Json)] = []
         for (key, value) in entries: parts.mut.push((key, json(value)))
         object(parts)
     | LocalDate(date) => date.toString().toJson()

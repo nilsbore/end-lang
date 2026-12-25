@@ -38,7 +38,7 @@ pub fn is_mut(permission: &Option<Permission>) -> bool {
 pub fn member_passing(param: &ParamDef) -> Passing {
     match written(&param.permission) {
         Some(PermissionKind::Mut) => Passing::Mut,
-        Some(PermissionKind::Given | PermissionKind::Shared) => Passing::Own,
+        Some(PermissionKind::Given) => Passing::Own,
         Some(PermissionKind::Ref) | None => Passing::Borrow,
     }
 }
@@ -141,9 +141,6 @@ pub fn check(
         for (id, param) in func.params.iter().enumerate() {
             checker.modes[id] = match passing(func, param) {
                 Passing::Mut => Mode::Mut,
-                Passing::Own if written(&param.permission) == Some(PermissionKind::Shared) => {
-                    Mode::Shared
-                }
                 Passing::Own => Mode::Owned,
                 Passing::Borrow => Mode::Borrowed,
             };
@@ -162,7 +159,7 @@ pub fn check(
 pub enum Mode {
     /// Anything.
     Owned,
-    /// Read it, and make more owners.
+    /// Read it, and make more owners. It comes from a constant.
     Shared,
     /// Read it.
     Borrowed,
@@ -406,19 +403,15 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Name(inner) => self.expr(inner, need),
             ExprKind::Coerce(inner) => {
-                // A `ref T` or `shared T` is used as a `T`, or the other way around.
+                // A `ref T` is used as a `T`, or the other way around.
                 match (&inner.ty, &expr.ty) {
                     (_, Ty::Held(Hold::Ref, _)) => {
                         self.expr(inner, Need::Read);
                         return Mode::Owned;
                     }
-                    (Ty::Held(from, _), _) if !self.copyable(expr.ty.unheld()) => {
+                    (Ty::Held(..), _) if !self.copyable(expr.ty.unheld()) => {
                         self.expr(inner, Need::Read);
-                        return if *from == Hold::Ref { Mode::Borrowed } else { Mode::Shared };
-                    }
-                    (_, Ty::Held(Hold::Shared, _)) => {
-                        self.own(inner);
-                        return Mode::Owned;
+                        return Mode::Borrowed;
                     }
                     _ => {}
                 }
@@ -596,7 +589,7 @@ impl<'a> Checker<'a> {
             return self.declare(id, Mode::Mut);
         }
         let need = match written {
-            Some(PermissionKind::Given | PermissionKind::Shared) => Need::Own,
+            Some(PermissionKind::Given) => Need::Own,
             _ => Need::Read,
         };
         let known = self.errors.len();
@@ -621,7 +614,6 @@ impl<'a> Checker<'a> {
         let ty = &self.locals[id].ty;
         let mode = match written {
             Some(PermissionKind::Given) => Mode::Owned,
-            Some(PermissionKind::Shared) => Mode::Shared,
             Some(PermissionKind::Ref) if !self.copyable(ty) => Mode::Borrowed,
             Some(PermissionKind::Mut) => Mode::Mut,
             // Pointing at what a call gives `mut` access to.
@@ -705,7 +697,6 @@ impl<'a> Checker<'a> {
     fn mode_of(&self, path: &Path, expr: &Expr) -> Mode {
         match hold_on_the_way(expr) {
             Some(Hold::Ref) => Mode::Borrowed,
-            Some(Hold::Shared) => Mode::Shared,
             // Nothing is reached through a function.
             Some(Hold::Mut | Hold::MutParam) | None => self.modes[path.root],
         }
@@ -881,7 +872,6 @@ impl<'a> Checker<'a> {
             self.read(&path, span);
         }
         match written(result) {
-            Some(PermissionKind::Shared) => Mode::Shared,
             Some(PermissionKind::Ref) => Mode::Borrowed,
             Some(PermissionKind::Mut) => Mode::Mut,
             _ => Mode::Owned,
@@ -986,17 +976,16 @@ impl<'a> Checker<'a> {
             return false;
         };
         if hold_on_the_way(place).is_some() {
-            self.fail("this is behind a `ref` or `shared`, so it cannot be changed", &place.span);
+            self.fail("this is behind a `ref`, so it cannot be changed", &place.span);
             return false;
         }
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
             Mode::Shared if !self.is_param(id) && !self.locals[id].is_captured && self.locals[id].name != LOOP => {
-                let ty = self.env.show(&self.locals[id].ty);
-                format!("`{0}` is shared, so it cannot be changed. Write `let {0}: given {1} = ...` to change it, which leaves the others as they are", name, ty)
+                format!("`{0}` comes from a constant, so it cannot be changed. With `.share` after the constant, `{0}` is independent of it", name)
             }
-            Mode::Shared => format!("`{}` is shared, so it cannot be changed", name),
+            Mode::Shared => format!("`{}` comes from a constant, so it cannot be changed", name),
             Mode::Borrowed if self.is_param(id) && !self.is_closure => {
                 format!("`{0}` can only be read here. To change it, declare it as `{0}: mut ...`", name)
             }
@@ -1020,9 +1009,9 @@ impl<'a> Checker<'a> {
         }
         // The variable has a `ref`, but not what is behind it.
         let mode = match unconverted(value).ty {
-            Ty::Held(hold, _) => {
+            Ty::Held(..) => {
                 source = None;
-                if hold == Hold::Ref { Mode::Borrowed } else { Mode::Shared }
+                Mode::Borrowed
             }
             _ => mode,
         };
@@ -1078,9 +1067,8 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
-            Pattern::Held(Hold::Ref | Hold::Mut | Hold::MutParam, inner) => self.bind(inner, Mode::Borrowed, &None),
+            Pattern::Held(_, inner) => self.bind(inner, Mode::Borrowed, &None),
             Pattern::Part(_, inner) => self.bind(inner, mode, source),
-            Pattern::Held(Hold::Shared, inner) => self.bind(inner, Mode::Shared, &None),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
             }
@@ -1127,7 +1115,7 @@ fn can_be_mut(expr: &Expr) -> bool {
         )
 }
 
-/// If a place is reached through a `ref` or `shared`, or is one that is used as its contents.
+/// If a place is reached through a `ref`, or is one that is used as its contents.
 pub fn hold_on_the_way(expr: &Expr) -> Option<Hold> {
     let object = expr.whole()?;
     hold_on_the_way(object).or(match object.ty {

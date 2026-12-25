@@ -40,7 +40,7 @@ def firsts(trees: Vec[Tree], found: mut Vec[ref Tree]) -> () =
 
 def main() -> () =
     let total = 0
-    let words: given Vec[String] = []
+    let words: Vec[String] = []
     let v = [3, 1, 2]
     v.each(fn(x) =>
         total = total + x
@@ -64,13 +64,13 @@ def main() -> () =
     print(f(f(f(1))))
 
     let a = "a"
-    let b: given Vec[i32] = []
+    let b: Vec[i32] = []
     both(fn(x) =>
         a = a + x.toString()
-    , fn(x) => b.mut.push(x))
+        , fn(x) => b.mut.push(x))
     print((a, b.share))
     both(plain, fn(x) => plain(x * total))
-    let out: given Vec[String] = []
+    let out: Vec[String] = []
     choose(true, out.mut)
     choose(false, out.mut)
     print(out)
@@ -90,12 +90,12 @@ def main() -> () =
 
     let tree: Tree = {n = 1, kids = [{n = 2, kids = [{n = 3, kids = []}]}, {n = 4, kids = []}]}
     let sum = 0
-    let names: given Vec[i32] = []
+    let names: Vec[i32] = []
     tree.visit(fn(t) =>
         sum = sum * 10 + t.n
         t.kids.each(fn(kid) => names.mut.push(kid.n)))
     print((sum, names.share))
-    let found: given Vec[ref Tree] = []
+    let found: Vec[ref Tree] = []
     firsts(tree.kids, found.mut)
     print(found.map(fn(t) => t.n))
 

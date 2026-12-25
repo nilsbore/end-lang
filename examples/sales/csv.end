@@ -7,8 +7,8 @@ def ToString^BadQuotes.toString(self: BadQuotes) -> String = "quotes of field " 
 export def fields(line: String) -> Result[Vec[String], BadQuotes] =
     # Most rows have no quotes, and this is much faster
     if !line.contains("\""): return Ok(line.split(",").map(fn(field) => field.trim()))
-    let found: given Vec[String] = []
-    let field: given Vec[char] = []
+    let found: Vec[String] = []
+    let field: Vec[char] = []
     let quoted = false
     # A quote inside of quotes ends them, unless another one follows
     let after_quote = false

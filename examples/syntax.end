@@ -17,7 +17,7 @@ def add_to(n: i32) -> (i32) -> i32 = fn(x) => x + n
 def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
 
 def mmul(a: tensor[f64, M, N], b: tensor[f64, N, L]) -> tensor[f64, M, L] for L: size, M: size, N: size =
-    let result: given tensor[f64, M, L] = {rows = Array.filled(Array.filled(0))}
+    let result: tensor[f64, M, L] = {rows = Array.filled(Array.filled(0))}
     for i in range(0, M):
         for j in range(0, L):
             for k in range(0, N): result.rows[i][j] = result.rows[i][j] + a.rows[i][k] * b.rows[k][j]
@@ -112,7 +112,7 @@ close Add^i32
 # type of i32 is now i32^Add, so it is a subtype of i32 and Add
 
 def Add^Vec[T].add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
-    let c: given Vec[T] = []
+    let c: Vec[T] = []
     for i in range(0, a.len()):
         c.mut.push(a[i].add(b[i]))
     return c

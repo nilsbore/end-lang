@@ -81,7 +81,7 @@ def Iterate[i32]^Boxed.next(self: Boxed) -> Option[i32] = match self:
         else: Some(n * k))
 
 def text(items: I) -> String for I: Iterate[T], T: ToString =
-    let all: given Vec[String] = []
+    let all: Vec[String] = []
     for x in items.share: all.mut.push(x.toString())
     for x in items.give: all.mut.push("again " + x.toString())
     join(all, " ")
@@ -111,15 +111,15 @@ def main() -> () =
         if x.n == 1: x.kids.mut.pop()
     print((named(old, 3).map(fn(x) => x.n), named(tree, 3).map(fn(x) => x.name), named(tree, 9).isNone()))
     print(collect(tree.items()).map(fn(x) => x.name))
-    let bag: given Bag[Vec[i32]] = {things = [[1], [2, 3]]}
+    let bag: Bag[Vec[i32]] = {things = [[1], [2, 3]]}
     for x in bag.mut: x.mut.push(0)
     every(bag.mut, fn(x) => x.mut.push(9))
     print(find(bag.ref, fn(x) => x.len() == 4))
     for x in make(): print(x)
     for x in bag.give: print(x.len())
-    let phones: given Phones = {numbers = toMap([("a", [1]), ("b", [2, 3])])}
+    let phones: Phones = {numbers = toMap([("a", [1]), ("b", [2, 3])])}
     for (name, numbers) in phones: print((name, numbers.len()))
-    let grid: given Grid = {rows = [["a", "b"], [], ["c"]]}
+    let grid: Grid = {rows = [["a", "b"], [], ["c"]]}
     for x in grid.mut: x = x + "!"
     print((collect(grid.items()), grid.rows[0][1]))
     print((loops(tree.share), loops(make()), loops([1, 2]), loops(toSet([1, 1])), loops(toMap([(1, "a")]))))
@@ -130,7 +130,7 @@ def main() -> () =
     for x in small: if x == "ss": print("found")
     print(text(small))
     print(text(Small(left = Mutex.new(2))))
-    let large: given Large = {name = "l".repeat(3), more = ["1", "2"], left = Mutex.new(2), number = 5}
+    let large: Large = {name = "l".repeat(3), more = ["1", "2"], left = Mutex.new(2), number = 5}
     print(text(large.share))
     print(large.left.get())
     print(text(More(2, More(1, End, Mutex.new(1)), Mutex.new(3))))

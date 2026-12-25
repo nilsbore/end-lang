@@ -36,7 +36,7 @@ def test "files are written and read" -> Result[(), FileError] =
     let more = File.append(directory / "a.txt")?
     more.write("end")
     more.give.close()?
-    let lines: given Vec[String] = []
+    let lines: Vec[String] = []
     for line in File.open(directory / "a.txt")?: lines.mut.push(line)
     assertEqual(lines, ["0", "1", "2", "end"])
     # Whole paths, which can be opened

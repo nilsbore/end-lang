@@ -3,7 +3,7 @@ from bank import Account
 def greet(x: {owner: String}) -> String = "hello " + x.owner
 
 def main() -> () =
-    let a: given Account = Account.new("al")
+    let a: Account = Account.new("al")
     a.mut.deposit(5)
     let before = a.share
     a.mut.deposit(7)

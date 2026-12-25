@@ -45,7 +45,7 @@ def sale_row(random: mut Random, shop: i32, i: i32) -> String =
     let customer = random.mut.pick(last_names).or("") + ", " + random.mut.pick(first_names).or("")
     let price = random.mut.within(range(1, 2001)).toString() + "." + two(random.mut.within(range(0, 100)))
     let product = code(random.mut.within(range(0, 200)))
-    let values: given Vec[String] = [shop.toString() + "-" + i.toString(), date, product, customer, random.mut.within(range(1, 10)).toString(), price]
+    let values: Vec[String] = [shop.toString() + "-" + i.toString(), date, product, customer, random.mut.within(range(1, 10)).toString(), price]
     if random.mut.chance(0.025):
         let wrong = random.mut.within(range(0, 6))
         values[wrong] = random.mut.pick(["", "n/a", "31.02.2024", "-5", "P9999", "abc"]).or("")

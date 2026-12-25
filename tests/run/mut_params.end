@@ -30,7 +30,7 @@ def main() -> () =
     twice(n.mut, fn(x) => x = x * 2)
     for step in steps: step(n.mut)
     print(n)
-    let t: given Tree = leaf(5)
+    let t: Tree = leaf(5)
     let copy = t.share
     twice(t.mut, add_kid)
     twice(t.mut, fn(tree) => tree.n = tree.n + tree.kids.len())
@@ -54,17 +54,17 @@ def main() -> () =
     let before = numbers.share
     numbers.mut.parallelEach(fn(x) => x = x * 2)
     print(numbers.fold(0, fn(a, b) => a + b) - before.fold(0, fn(a, b) => a + b))
-    let trees: given Vec[Tree] = before.map(leaf)
+    let trees: Vec[Tree] = before.map(leaf)
     let old = trees.share
     trees.mut.parallelEach(fn(tree) =>
         tree.kids = [leaf(tree.n), leaf(1)]
         tree.kids[0].n = 7
         tree.n = tree.kids.len())
     print((trees[999].n, (trees[3].kids[0].n, old[999].n)))
-    let words: given Vec[String] = before.map(fn(i) => i.toString())
+    let words: Vec[String] = before.map(fn(i) => i.toString())
     words.mut.parallelEach(fn(w) => w = "w" + w)
     print(words.slice(8, 11))
-    let empty: given Vec[i32] = []
+    let empty: Vec[i32] = []
     empty.mut.parallelEach(bump)
     print(empty)
 
@@ -78,7 +78,7 @@ def main() -> () =
         if i % 100 == 0: log.change(fn(v) => v.mut.push(i)))
     let total = counts.get()
     print((total["k0"], (total["k1"], total["k2"])))
-    let sorted: given Vec[i32] = log.get()
+    let sorted: Vec[i32] = log.get()
     sorted.mut.sort()
     print(sorted)
     let account = Mutex.new(Account(name = "a", amount = 100))
@@ -89,5 +89,5 @@ def main() -> () =
             a.amount = a.amount - 7
             true)))
     let paid = tasks.fold(0, fn(sum, task) => if task.wait(): sum + 1
-    else: sum)
+        else: sum)
     print((paid, account.get().amount))

@@ -217,7 +217,6 @@ impl<'a> Resolver<'a> {
         let ty = self.value(ty);
         let hold = match permission.kind {
             PermissionKind::Ref => Hold::Ref,
-            PermissionKind::Shared => Hold::Shared,
             // Everything is owned unless it says otherwise.
             PermissionKind::Given => return ty,
             PermissionKind::Mut => {

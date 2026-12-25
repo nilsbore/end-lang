@@ -15,7 +15,7 @@ export def type Outcome =
 
 # What is in all of its inputs, as a short text. Changes if one of the files does.
 def fingerprint(job: Job) -> Result[String, FileError] =
-    let hashes: given Vec[(String, u64)] = []
+    let hashes: Vec[(String, u64)] = []
     for input in job.inputs: add_hashes(input, hashes.mut)?
     Ok((job.words.hash(), hashes.hash()).hash().toString())
 
@@ -49,11 +49,11 @@ def run(job: Job, inputs: String) -> Outcome =
 export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forced: bool, report: mut (Job, Outcome) -> ()) -> bool =
     let (put, outcomes) = channel()
     let waiting = jobs.share
-    let worked: given Set[String] = Set.new()
-    let failed: given Set[String] = Set.new()
+    let worked: Set[String] = Set.new()
+    let failed: Set[String] = Set.new()
     let running = 0
     while running > 0 || !waiting.isEmpty():
-        let later: given Vec[Job] = []
+        let later: Vec[Job] = []
         for job in waiting.give:
             match job.needs.items().filter(fn(need) => failed.contains(need)).first():
             | Some(need) =>
@@ -85,7 +85,7 @@ def test "jobs run after what they need" =
     let job = fn(name: String, words: Vec[String], needs: Vec[String]) =>
         Job(name = name, words = words.share, needs = needs.share, inputs = [], limit = None, retries = 0)
     let jobs = [job("a", ["sleep", "0.05"], []), job("b", ["true"], ["a"]), job("c", ["false"], []), job("d", ["true"], ["c"]), job("e", ["true"], ["d"])]
-    let order: given Vec[String] = []
+    let order: Vec[String] = []
     let is_fine = runAll(jobs, 3, Map.new(), false, fn(job, outcome) => order.mut.push(job.name + (match outcome:
         | Worked(_, _) => " worked"
         | Broke(_, why) => ": " + why

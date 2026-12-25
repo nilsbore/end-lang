@@ -28,14 +28,14 @@ def main() -> () =
     let last = words.share
     print((words.mut.pop(), words.mut.pop(), last.len(), words.len()))
     # Elements of other sizes
-    let bigs: given Vec[Big] = []
+    let bigs: Vec[Big] = []
     for i in range(0, 6): bigs.mut.push(big(i))
     print((bigs.mut.pop().map(fn(x) => x.b + x.d), bigs.len(), bigs[4].b))
-    let nothing: given Vec[()] = []
+    let nothing: Vec[()] = []
     fill(nothing.mut, (), 5)
     nothing.mut.pop()
     print(nothing.len())
-    let flags: given Vec[bool] = []
+    let flags: Vec[bool] = []
     fill(flags.mut, true, 100)
     print((flags.len(), flags.all(fn(x) => x)))
     let sum = 0

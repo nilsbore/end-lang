@@ -8,7 +8,7 @@ def test "a seed always gives the same numbers" =
 
 def test "numbers of a range are equally likely" =
     let random = Random.seeded(1)
-    let counts: given Map[i32, i32] = Map.new()
+    let counts: Map[i32, i32] = Map.new()
     for _ in range(0, 60000):
         let count = counts.mut.at(random.mut.within(range(-2, 4)), 0)
         count = count + 1
@@ -48,7 +48,7 @@ def test "picking and shuffling" =
     let seen = toSet(collect(range(0, 50)).map(fn(_) => random.mut.pick(words).or("")))
     assertEqual(seen.len(), 3)
     # All orders come up equally often
-    let orders: given Map[String, i32] = Map.new()
+    let orders: Map[String, i32] = Map.new()
     for _ in range(0, 6000):
         let own = words.share
         random.mut.shuffle(own.mut)

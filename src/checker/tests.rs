@@ -1012,11 +1012,11 @@ def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
     rejects(&with("let h = fn() => v.len()\nlet g = (fn() => h)()"), changed);
     rejects(&with("let h = fn() => v.len()\nlet g = wrap(fn() => h)()"), changed);
     rejects(&with("let g = (fn() -> () -> i32 =>\n    if b: return fn() => v.len()\n    fn() => 1)()"), changed);
-    rejects(&with("let all = (fn() =>\n    let all: given Vec[() -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
+    rejects(&with("let all = (fn() =>\n    let all: Vec[() -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
     rejects(&with("let g = [1].fold(fn() => 0, fn(a, i) => fn() => a() + v.len())"), changed);
     // The second call gives what the first one stored.
     rejects(
-        &with("let last: given Vec[() -> i32] = [fn() => 0]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = fn() => v.len()\n    old\nlet a = next()\nlet g = next()"),
+        &with("let last: Vec[() -> i32] = [fn() => 0]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = fn() => v.len()\n    old\nlet a = next()\nlet g = next()"),
         changed,
     );
 }
@@ -1067,7 +1067,7 @@ fn endless_loops_need_no_value_after_them() {
     accepts(&with("if v.isEmpty():\n            take(v.give)\n            return 1"));
     rejects(&with("take(v.give)"), "moved");
     rejects(
-        "def f() -> ref Vec[i32] =\n    let v: given Vec[i32] = [1]\n    while true: return v",
+        "def f() -> ref Vec[i32] =\n    let v: Vec[i32] = [1]\n    while true: return v",
         "borrow",
     );
 }
@@ -1184,7 +1184,7 @@ fn collections_can_be_looped_over() {
          close Collection[Vec[i32], i32]^{0}\n", name);
     let common = bag("Bag") + &bag("Other") + "def CollectionMut[Vec[i32], i32]^Bag.changeAt(self: mut Bag, place: i32) -> mut[self] Vec[i32] = self.things.mut.changeAt(place)\n\
         def total(items: I) -> i32 for I: Iterate[i32] = 0\n";
-    let with = |line: &str| format!("{}def main() -> () =\n    let b: given Bag = {{things = [[1]]}}\n    let o: given Other = {{things = [[1]]}}\n    {}", common, line);
+    let with = |line: &str| format!("{}def main() -> () =\n    let b: Bag = {{things = [[1]]}}\n    let o: Other = {{things = [[1]]}}\n    {}", common, line);
     accepts(&with("for x in b: print(x.len())\n    for x in b.mut: x.mut.push(1)\n    b.things.mut.clear()"));
     accepts(&with("for x in b: print(x.len())\n    for x in o.items(): print(x.len())"));
     rejects(&with("for x in b: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
@@ -1196,7 +1196,7 @@ fn collections_can_be_looped_over() {
     // An element comes from the collection, and not from the loop.
     accepts(&format!("{}def find(b: Bag) -> Option[ref Vec[i32]] =\n    for x in b: if x.len() == 1: return Some(x)\n    None", common));
     accepts("def find(c: ref C) -> Option[ref T] for C: Collection[T, P], T: type, P: type =\n    for x in c: return Some(x)\n    None");
-    rejects(&format!("{}def find() -> Option[ref Vec[i32]] =\n    let b: given Bag = {{things = []}}\n    for x in b: return Some(x)\n    None", common), "which ends with the function");
+    rejects(&format!("{}def find() -> Option[ref Vec[i32]] =\n    let b: Bag = {{things = []}}\n    for x in b: return Some(x)\n    None", common), "which ends with the function");
     // Functions ask for an iterator.
     accepts(&with("print(total([1].items()) + total(toSet([1]).items()))"));
     rejects(&with("print(total([1]))"), "`Vec[i32]` does not implement `Iterate[i32]`. Its `.items()` does");
@@ -1350,7 +1350,7 @@ fn loops_can_take_what_is_in_a_collection() {
     rejects(&with("for x in b.give:\n        keep(x.give)\n        print(x.len())"), "`x` is used after it was moved");
     rejects(&with("while true: for x in v.give: keep(x.give)"), "moved");
     // Generic code, and what the trait asks for.
-    accepts("def all(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: given Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
+    accepts("def all(c: C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
     let wrong = "def type C without copy = {n: i32}\ndef CollectionGive[i32]^C.taken(self: given C) -> i32 = 1\ndef f(c: given C) -> () = for x in c.give: print(1)";
     rejects(wrong, "`taken` of `C` gives a `i32`, which does not implement `Iterate`");
 }
@@ -1374,9 +1374,9 @@ fn what_an_iterator_gives_is_not_borrowed_from_it() {
     rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    for x in nodes.give:\n        t.n = 2\n        print(x.n)"), changed);
     rejects(&with(&format!("def f() {}\n    let t = leaf()\n    for x in t.nodes(): return Some(x)\n    None", found)), "which ends with the function");
     rejects(&with(&format!("def f(t: Tree, u: Tree) -> Option[ref[t] Tree] =\n    for x in u.nodes(): return Some(x)\n    None")), "its type only names `t`");
-    let twice = "def f(t: Tree) -> () =\n    let a: given Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        a = own.nodes().mut.next()\n    print(a.isSome())";
+    let twice = "def f(t: Tree) -> () =\n    let a: Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        a = own.nodes().mut.next()\n    print(a.isSome())";
     rejects(&with(twice), "");
-    let nested = "def f(t: Tree) -> () =\n    let a: given Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        let nodes = own.nodes()\n        a = nodes.mut.next()\n    print(a.isSome())";
+    let nested = "def f(t: Tree) -> () =\n    let a: Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        let nodes = own.nodes()\n        a = nodes.mut.next()\n    print(a.isSome())";
     rejects(&with(nested), "ends with its block");
     // An iterator that gives its own things.
     let own = |result: &str| format!("def type Own without copy = {{all: Vec[Tree]}}\ndef Iterate[ref Tree]^Own.next(self: mut Own) -> {} = Some(self.all[0].ref)", result);
@@ -1751,7 +1751,7 @@ def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) ->
     };
     accepts(&with(&["c[\"a\"] = 1", "c[\"a\"] = c[\"a\"] + 1", "m[\"b\"] = []", "m[\"b\"].mut.push(1)", "m[\"b\"][0] = 2"]));
     accepts(&with(&["for (k, v) in c: print(k + v.toString())", "for (_, v) in m.mut: v.mut.push(1)", "for x in s: print(x)"]));
-    accepts(&with(&["let t: given Map[(i32, Q), Map[i32, bool]] = Map.new()", "let q = Q(x = 1)", "t[(1, q)] = Map.new()", "t[(1, q)][2] = true"]));
+    accepts(&with(&["let t: Map[(i32, Q), Map[i32, bool]] = Map.new()", "let q = Q(x = 1)", "t[(1, q)] = Map.new()", "t[(1, q)][2] = true"]));
     accepts(&with(&["let v = m.get(\"a\")", "print(m[\"b\"])", "print(v)", "m[\"c\"] = []"]));
     accepts(&with(&["for (k, v) in toMap([(1, 2)]): print(k + v)", "print(toMap([(1, 2)])[1])"]));
     rejects(&with(&["print(c[1])"]), "expected `String`, found an integer");
@@ -1763,7 +1763,7 @@ def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) ->
     rejects(&with(&["for (k, _) in c: c.mut.remove(k)"]), "`c` cannot be changed while it is borrowed");
     rejects(&with(&["for entry in c: print(1)"]), "write `for (key, value) in ...`");
     rejects(&with(&["for x in s.mut: print(x)"]), "what is in a `Set` cannot be changed");
-    rejects(&with(&["let t: given Map[P, i32] = Map.new()", "t[P(x = 1)] = 1"]), "`P` does not implement `Hash`");
+    rejects(&with(&["let t: Map[P, i32] = Map.new()", "t[P(x = 1)] = 1"]), "`P` does not implement `Hash`");
     rejects(&with(&["let t = toMap([(1.5, 1)])"]), "`f64` does not implement `Hash`");
     rejects("def type P = {x: i32}\ndef Hash^P.hash(p: P) -> u64 = 1", "`P` does not implement `Equal` (needed by `Hash`)");
     rejects("def f(m: Map[i32, i32]) -> () =\n    m[1] = 2", "`m` can only be read here");
@@ -1788,7 +1788,7 @@ fn traits_with_arguments() {
         "
 def a(c: Countdown) -> Vec[i32] = collect(c)
 def b(x: given I) -> Option[T] for I: Iterate[T], T: type =
-    let own: given I = x.give
+    let own: I = x.give
     own.mut.next()
 def c(c: Countdown) -> Option[i32] = b(c)
 def d(c: Countdown) -> f64 = c * c
@@ -1853,7 +1853,7 @@ def f(t: given Tree, q: given Queue) -> () =
     rejects(&with(&["for x in q.give: q.waiting.mut.push(x)"]), "after `q` was moved");
     rejects(&(with(&[]) + "    ()\ndef g(q: mut Queue) -> () = for x in q.mut: q.waiting.mut.push(x)"), "`q.waiting` cannot be changed while it is borrowed");
     rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
-    let kept = ["let all: given Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
+    let kept = ["let all: Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
     accepts(&with(&kept));
     rejects(&with(&[kept[0], kept[1], "t.n = 2", kept[2]]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["for x in t: print(1)"]), "cannot loop over `Tree`");
@@ -1949,9 +1949,9 @@ def pure(f: () -> ()) -> () = f()
 def lend(f: mut (ref Tree) -> (), t: Tree) -> () = f(t.ref)
 def type Lists without copy = {{a: Vec[i32], b: Vec[i32]}}
 def g(t: given Tree, w: Tree, n: i32) -> i32 =
-    let out: given Vec[i32] = []
-    let refs: given Vec[ref Tree] = []
-    let s: given Lists = Lists(a = [], b = [])
+    let out: Vec[i32] = []
+    let refs: Vec[ref Tree] = []
+    let s: Lists = Lists(a = [], b = [])
     let m = 1
     {}
     1",
@@ -2188,9 +2188,7 @@ fn only_owners_can_move() {
     rejects(&body(&["let l = c.left.give"]), "`c.left` belongs to the caller");
     rejects(&body(&["let t = a", "eat(t.give)"]), "`t` is only borrowed here");
     rejects(&body(&["let t = b", "t.n = 1"]), "`t` is only borrowed here, so it cannot be changed");
-    accepts(&body(&["let t: shared Tree = a.give", "eat(t)", "eat(t)"]));
-    rejects(&body(&["let t: shared Tree = a.share", "t.n = 1"]), "`t` is shared, so it cannot be changed");
-    accepts(&body(&["let t: given Tree = a.share", "t.n = 1"]));
+    accepts(&body(&["let t: Tree = a.share", "t.n = 1"]));
 
     // What `.share` gives belongs to the variable, whatever it is a share of.
     for value in ["a.share", "a.share.give", "b.share", "c.share", "leaf().share", "b.ref.share"] {
@@ -2200,7 +2198,8 @@ fn only_owners_can_move() {
     rejects(&body(&["let t = a.share", "eat(t.give)", "see(t)"]), "`t` is used after it was moved");
     accepts(&body(&["match b.left.share:\n    | Some(t) =>\n        t.n = 2\n        eat(t.give)\n    | None => 0"]));
     rejects(&body(&["let t = if x: a.share\n    else: b", "t.n = 1"]), "`t` is only borrowed here");
-    rejects(&body(&["let t: given Tree = a"]), "`a` gets a new owner here");
+    // A type that is written changes nothing about who owns it.
+    rejects(&body(&["let t: Tree = a", "eat(t.give)"]), "`t` is only borrowed here");
 }
 
 #[test]
@@ -2422,11 +2421,11 @@ fn tuples_borrow_and_move_like_other_values() {
 
 #[test]
 fn nothing_changes_or_moves_through_a_ref() {
-    borrow_rejects(&["let v = give_view(a)", "v.tree.n = 1"], "this is behind a `ref` or `shared`");
+    borrow_rejects(&["let v = give_view(a)", "v.tree.n = 1"], "this is behind a `ref`");
     borrow_rejects(&["let v = give_view(a)", "eat(v.tree)"], "this is only borrowed, use `.share`");
     borrow_rejects(&["let v = give_view(a)", "let l = v.tree.left.give"], "`v.tree.left` is only borrowed here");
     borrow_accepts(&["let v = give_view(a)", "eat(v.tree.share)", "v.n = 2", "v.tree = b.ref"]);
-    borrow_accepts(&["let r = a.ref", "see(r)", "print(r.n)", "let s: shared Tree = a.share", "eat(s)"]);
+    borrow_accepts(&["let r = a.ref", "see(r)", "print(r.n)", "let s = a.share", "eat(s.give)"]);
     // Not even when the field has a type with fewer fields.
     rejects(&format!("{}def type P = {{t: ref Tree}}\ndef f(p: P) -> {{t: Tree}} = p", TREES), "expected `{t: Tree}`, found `P`");
 }

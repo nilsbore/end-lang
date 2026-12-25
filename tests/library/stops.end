@@ -57,7 +57,7 @@ def test "a cut through a character" =
 
 def test "functions of the library say who called them" =
     shouldStop("stops.end:61:5: cannot insert at index 4")
-    let v: given Vec[i32] = []
+    let v: Vec[i32] = []
     v.mut.insert(4, 1)
 
 def test "also through others of the library" =

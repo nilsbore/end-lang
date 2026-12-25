@@ -299,7 +299,7 @@ impl<'a> Builder<'a> {
     fn borrow(&mut self, path: &Path, place: &Expr, is_mut: bool, span: &Span) -> Vec<Source> {
         let root = path.root;
         let mut sources = Vec::new();
-        let is_reference = matches!(place.ty, Ty::Held(Hold::Ref | Hold::Shared, _));
+        let is_reference = matches!(place.ty, Ty::Held(Hold::Ref, _));
         let is_behind = hold_on_the_way(place).is_some() || is_reference;
         if is_behind || self.is_borrowed(root) || self.is_pointer(root) || self.env.is_borrowing(&place.ty) {
             sources.push(Source::Held(root));
@@ -338,7 +338,7 @@ impl<'a> Builder<'a> {
         if is_changing {
             return self.borrow(path, expr, true, span);
         }
-        let is_shared = self.modes[path.root] == Mode::Shared || hold_on_the_way(expr) == Some(Hold::Shared);
+        let is_shared = self.modes[path.root] == Mode::Shared;
         if copyable(self.env, &expr.ty) || is_shared {
             return if borrows { vec![Source::Held(path.root)] } else { Vec::new() };
         }

@@ -31,11 +31,11 @@ def add_file(counts: mut Map[String, i32], path: Path) -> () = match readFile(pa
         exit(1)
 
 def main() -> () =
-    let counts: given Map[String, i32] = Map.new()
+    let counts: Map[String, i32] = Map.new()
     let paths = args().map(path)
     if paths.isEmpty(): add_input(counts.mut)
     for path in paths: add_file(counts.mut, path)
-    let sorted: given Vec[Count] = []
+    let sorted: Vec[Count] = []
     for (word, times) in counts: sorted.mut.push({word = word, times = times})
     sorted.mut.sort()
     for count in sorted.slice(0, min(10, sorted.len())):

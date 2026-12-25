@@ -14,7 +14,7 @@ def find(tree: Tree, name: String) -> Option[ref Tree] =
     for x in tree.nodes(): if x.name == name: return Some(x)
     None
 def last(items: I) -> Option[T] for I: Iterate[T], T: type =
-    let found: given Option[T] = None
+    let found: Option[T] = None
     for x in items.give: found = Some(x.give)
     found.give
 def longest(all: Vec[Vec[i32]]) -> ref[all] Vec[i32] =
@@ -29,11 +29,11 @@ def second(tree: Tree) -> Option[ref Tree] =
     found
 
 def main() -> () =
-    let tree: given Tree = node("a", [node("b", [node("c", [])]), node("d", [])])
+    let tree: Tree = node("a", [node("b", [node("c", [])]), node("d", [])])
     print(find(tree, "cc").map(fn(x) => x.name))
     print(last(tree.nodes()).map(fn(x) => x.name))
     print(second(tree).map(fn(x) => x.kids.len()))
-    let kept: given Vec[ref Tree] = []
+    let kept: Vec[ref Tree] = []
     for x in tree.nodes(): if x.kids.isEmpty(): kept.mut.push(x)
     print(kept.map(fn(x) => x.name))
     print(longest([[1], [2, 3], [4]]))

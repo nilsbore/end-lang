@@ -66,10 +66,10 @@ def main() -> () =
         print(d.size + e.size)
     print("3 in other types")
     if true:
-        let v: given Vec[Temp] = [Temp.new("x"), Temp.new("y")]
+        let v: Vec[Temp] = [Temp.new("x"), Temp.new("y")]
         v.mut.pop()
         print("popped")
-        let m: given Map[i32, Temp] = Map.new()
+        let m: Map[i32, Temp] = Map.new()
         m[1] = Temp.new("m1")
         m[1] = Temp.new("m2")
         print("replaced")
@@ -77,10 +77,10 @@ def main() -> () =
         print(report.parts.len())
     print("4 replaced and given away")
     if true:
-        let r: given Temp = Temp.new("r1")
+        let r: Temp = Temp.new("r1")
         r = Temp.new("r2")
         print("other")
-        let g: given Temp = Temp.new("g")
+        let g: Temp = Temp.new("g")
         take(g.give)
         print("after take")
         let back = pass_on(Temp.new("back"))

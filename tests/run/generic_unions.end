@@ -63,7 +63,7 @@ def main() -> () =
     match more([1, 2], false):
     | Vec(v) => print(v)
     | _ => print("?")
-    let e: given Event[A | B] = event(A(name = "e", list = [1, 2]))
+    let e: Event[A | B] = event(A(name = "e", list = [1, 2]))
     let before = e.share
     e.what = Timeout(tries = 3)
     print((e.what.share, before.what.share, e.at))

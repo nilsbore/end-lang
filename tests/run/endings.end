@@ -28,12 +28,12 @@ def pick(m: given Map[String, P], key: String) -> P =
     P(name = found.name + other.name, n = found.n)
 
 def main() -> () =
-    let v: given Vec[i32] = [1, 2]
+    let v: Vec[i32] = [1, 2]
     block(v.mut, true)
     block(v.mut, false)
     arms(v.mut, 1)
     print((v.share, tried(v.mut)))
-    let seen: given Set[i32] = Set.new()
+    let seen: Set[i32] = Set.new()
     each(v, fn(x) => seen.mut.add(x))
     print(seen)
     let m = toMap([("a", P(name = "a", n = 5))])

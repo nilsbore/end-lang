@@ -78,7 +78,7 @@ def main() -> () =
     print(show(5) + show("x") + show(false))
     # An `Employee` is a `Person`
     print(name_of({name = "al"}) + name_of(Employee(name = "bo", salary = 1)) + name_of("cy"))
-    let t: given Tree | i32 = {n = 1, kids = [{n = 2, kids = []}]}
+    let t: Tree | i32 = {n = 1, kids = [{n = 2, kids = []}]}
     let before = t.share
     grow(t.mut)
     print((sum(t), sum(before)))
@@ -86,7 +86,7 @@ def main() -> () =
     grow(t.mut)
     print(sum(t))
     print(item({what = 1, more = None}) + item({what = "x", more = Some("y")}) + item({what = 2, more = Some({n = 1, kids = []})}))
-    let v: given Vec[Loud | i32] = [loud("a"), 1, loud("b")]
+    let v: Vec[Loud | i32] = [loud("a"), 1, loud("b")]
     v[0] = 7
     v.mut.pop()
     print("popped")

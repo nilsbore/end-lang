@@ -3,7 +3,7 @@
 #     dacapo run examples/pipeline.end -- PLAN.md CLAUDE.md
 
 def count_words(text: String) -> Map[String, i32] =
-    let counts: given Map[String, i32] = Map.new()
+    let counts: Map[String, i32] = Map.new()
     for line in text.split("\n"):
         for word in line.split(" "):
             if !word.isEmpty():

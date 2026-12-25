@@ -12,7 +12,7 @@ def mmul(a: tensor[f64, M, N], b: tensor[f64, N, L]) -> tensor[f64, M, L] for L:
         sum)
 def shape(t: tensor[T, M, N]) -> (i32, i32) for T: type, M: size, N: size = (M, N)
 def identity() -> tensor[f64, N, N] for N: size = tensor.build(fn(i, j) => if i == j: 1.0
-else: 0.0)
+    else: 0.0)
 def ToString^tensor[T, M, N].toString(self: tensor[T, M, N]) -> String for T: ToString, M: size, N: size =
     self.rows.toString()
 
@@ -60,30 +60,30 @@ def main() -> () =
     print(r[0] + r.len())
 
     # Elements on the heap
-    let words: given Array[String, 3] = Array.filled("x" + "y")
+    let words: Array[String, 3] = Array.filled("x" + "y")
     words[1] = words[1] + "z"
     let copy = words
     words[0] = "new"
     print((words, copy))
-    let lists: given Array[Vec[i32], 2] = Array.filled([1])
+    let lists: Array[Vec[i32], 2] = Array.filled([1])
     lists[0].mut.push(2)
     let shared_ = lists.share
     lists[1].mut.push(3)
     print((lists.give, shared_.give))
     let empty: Array[String, 0] = []
     print((empty, empty.len()))
-    let t: given Tree = {n = 1, kids = [Some(leaf(2)), Some({n = 3, kids = [None, Some(leaf(4))]})]}
+    let t: Tree = {n = 1, kids = [Some(leaf(2)), Some({n = 3, kids = [None, Some(leaf(4))]})]}
     let before = t.share
     t.kids[0] = None
     print((total(t), total(before)))
     for (n, name) in Array[(i32, String), 2].build(fn(i) => (i, "p" + i.toString())): print(name + n.toString())
 
     # Keys, functions and matching
-    let m: given Map[Array[i32, 2], String] = Map.new()
+    let m: Map[Array[i32, 2], String] = Map.new()
     m[[1, 2]] = "first"
     m[[2, 1]] = "second"
     print(m[[2, 1]])
-    let grid: given Array[Array[i32, 8], 8] = Array.filled(Array.filled(0))
+    let grid: Array[Array[i32, 8], 8] = Array.filled(Array.filled(0))
     let mark = fn(x: i32) =>
         grid[x][7 - x] = x
     for x in range(0, 8): mark(x)

@@ -10,7 +10,7 @@ def find(c: ref C) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
     for x in c: return Some(x)
     None
 def main() -> () =
-    let b: given Bag = {things = [[1], [2]]}
+    let b: Bag = {things = [[1], [2]]}
     for x in b: print(x)
     every(b.ref, fn(x) => print(x.len()))
     print(find(b.ref))

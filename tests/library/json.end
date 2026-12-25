@@ -40,7 +40,7 @@ def type Server without copy = {name: String, port: i32, tags: Vec[String], weig
 def server(part: Part) -> Result[Server, Missing | WrongType] =
     part.only(["name", "port", "tags", "weight"])?
     let tags = part.get("tags")?.list()?
-    let texts: given Vec[String] = []
+    let texts: Vec[String] = []
     for tag in tags: texts.mut.push(tag.text()?)
     let weight = match part.find("weight")?:
     | Some(weight) => Some(weight.number()?)

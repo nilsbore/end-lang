@@ -43,7 +43,7 @@ def ToString^Work.toString(self: Work) -> String =
 export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private work: Work}
 
 export def Screen.new(ui: Ui, view: View) -> Screen =
-    let screen: given Screen = {ui = ui, nodes = Map.new(), root = 0, work = no_work}
+    let screen: Screen = {ui = ui, nodes = Map.new(), root = 0, work = no_work}
     screen.root = screen.mut.mount(view)
     screen
 
@@ -52,7 +52,7 @@ export def Screen.takeWork(self: mut Screen) -> Work = replace(self.work.mut, no
 
 # Compute what is outdated, until nothing is.
 export def Screen.refresh(self: mut Screen) -> () =
-    let outdated: given Vec[i32] = self.ui.takeOutdated()
+    let outdated: Vec[i32] = self.ui.takeOutdated()
     while !outdated.isEmpty():
         # Something further out could have removed it in the meantime
         for id in outdated:
@@ -61,7 +61,7 @@ export def Screen.refresh(self: mut Screen) -> () =
 
 def Screen.mount(self: mut Screen, view: View) -> i32 =
     let id = self.ui.newId()
-    let children: given Vec[i32] = []
+    let children: Vec[i32] = []
     let action: () -> () = fn() => ()
     let enter: (String) -> () = fn(_) => ()
     let kept: Option[Cleanup] = None
@@ -123,10 +123,10 @@ def Screen.look(self: mut Screen, id: i32, look: Look) -> () =
 # Rows with a key that was there already keep their nodes, and everything in them.
 def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
     let before = self.nodes[id].children.share
-    let old: given Map[String, (i32, i32)] = Map.new()
+    let old: Map[String, (i32, i32)] = Map.new()
     for (at, key) in collect(range(0, before.len())).zip(self.nodes[id].keys): old[key] = (at, before[at])
-    let children: given Vec[i32] = []
-    let kept: given Vec[i32] = []
+    let children: Vec[i32] = []
+    let kept: Vec[i32] = []
     for row in rows:
         children.mut.push(match old.mut.remove(row.key):
             | Some((at, child)) =>
@@ -141,7 +141,7 @@ def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
 # How many can stay where they are, while the others move around them: the longest part in increasing order.
 def in_order(positions: Vec[i32]) -> i32 =
     # The smallest end of such a part, for each length
-    let ends: given Vec[i32] = []
+    let ends: Vec[i32] = []
     for at in positions:
         let (low, high) = (0, ends.len())
         while low < high:
@@ -164,7 +164,7 @@ export def Screen.enter(self: Screen, number: i32, text: String) -> () = match s
     | None => ()
 
 def Screen.usable(self: Screen, number: i32) -> Option[ref[self] Node] =
-    let ids: given Vec[i32] = []
+    let ids: Vec[i32] = []
     self.list_usable(self.root, ids.mut)
     if number < 1 || number > ids.len(): None
     else: self.nodes.get(ids[number - 1])
