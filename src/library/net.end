@@ -1,0 +1,221 @@
+# The network: connections of TCP, and messages of UDP.
+#
+#     from std.net import connect, listen
+#
+#     let connection = connect("example.org", 7)?.give.within(seconds(10))
+#     connection.write("hello\n")?
+#     print(connection.readLine()?)
+#
+#     let listener = listen("127.0.0.1", 7000)?
+#     listener.serve(100, fn(connection) =>
+#         for line in connection.lines(): connection.write(line + "\n").or(()))
+#
+# A task that waits for the network does not keep others from running. Nothing here is encrypted: see `std.tls` and `std.http`.
+
+# The other side could not be reached: there is no such name, or nobody listens there.
+export def type Unreachable = {message: String}
+
+# A connection ended in the middle, or the system does not let the program use the network.
+export def type ConnectionLost = {message: String}
+def ToString^Unreachable.toString(self: Unreachable) -> String = self.message
+def ToString^ConnectionLost.toString(self: ConnectionLost) -> String = self.message
+
+export def type NetError = Unreachable | ConnectionLost | TimedOut
+
+# A computer and a port. The host is a name, or numbers such as `192.0.2.1` and `2001:db8::1`.
+export def type Address = {host: String, port: u16}
+def Equal^Address
+def ToString^Address.toString(self: Address) -> String =
+    (if self.host.contains(":"): "[" + self.host + "]" else: self.host) + ":" + self.port.toString()
+
+# Such as `example.org:80` or `[::1]:80`.
+export def parseAddress(text: String) -> Option[Address] =
+    let at = text.findLast(":")?
+    let host = text.slice(0, at)
+    let digits = text.slice(at + 1, text.len())
+    if digits.isEmpty() || digits.len() > 5 || digits.chars().any(fn(c) => !c.isDigit()): return None
+    let port = digits.toInt()?
+    let is_inside = host.startsWith("[") && host.endsWith("]")
+    let host = if is_inside: host.slice(1, host.len() - 1) else: host
+    # Without the brackets, nobody knows where the port starts.
+    if host.isEmpty() || port > 65535 || !is_inside && host.contains(":"): None
+    else: Some({host, port = u16(port)})
+
+# The addresses of a computer in numbers, the best one first.
+export def lookUp(host: String) -> Result[Vec[String], Unreachable] =
+    let {reason, found} = resolve(host)
+    if reason.isEmpty(): Ok(found.split("\n"))
+    else: Err(Unreachable(message = "`" + host + "`: " + reason))
+
+# What goes through a connection arrives complete and in order, but not in the same pieces. So both sides need to know where something
+# ends, for example at the end of a line.
+#
+# It is closed when nobody has it any more. A `.share` means the same connection, so one task can read while another one writes.
+export def type Connection without copy = {
+    # The other side
+    peer: Address,
+    private input: Input,
+    private output: Output,
+    private limit: i64,
+}
+def MustUse^Connection
+
+# Tries all addresses of the host, for half a minute at most.
+export def connect(host: String, port: u16) -> Result[Connection, Unreachable | TimedOut] = connectWithin(host, port, seconds(30))
+
+export def connectWithin(host: String, port: u16, limit: Duration) -> Result[Connection, Unreachable | TimedOut] =
+    let {problem, reason, input, output} = open_(host, i32(port), nanoseconds(limit)).give
+    let address: Address = {host, port}
+    if problem == 2: return Err(TimedOut(message = address.toString() + " did not answer in " + limit.toString()))
+    let message = address.toString() + ": " + reason
+    match (input.give, output.give):
+    | (Some(input), Some(output)) => Ok({peer = address, input.give, output.give, limit = -1})
+    | _ => Err(Unreachable(message = message))
+
+def nanoseconds(time: Duration) -> i64 = i64(min(time.toSeconds(), 9000000000.0) * 1000000000.0)
+
+# The longest time that each `read` and `write` waits for the other side. Without this, they wait forever, also if the other computer
+# was turned off.
+export def Connection.within(self: given Connection, limit: Duration) -> Connection =
+    self.limit = nanoseconds(limit)
+    self
+
+export def Connection.withoutLimit(self: given Connection) -> Connection =
+    self.limit = -1
+    self
+
+def Connection.error(self: Connection, problem: i32, reason: String) -> ConnectionLost | TimedOut =
+    let message = self.peer.toString() + ": " + reason
+    if problem == 2: TimedOut(message = message)
+    else: ConnectionLost(message = message)
+
+# What has arrived, but waits until there is something. It is empty if the other side sends nothing any more.
+export def Connection.read(self: Connection) -> Result[Vec[u8], ConnectionLost | TimedOut] =
+    let {problem, reason, bytes} = receive(self.input, 0, self.limit).give
+    if problem == 0: Ok(bytes.give)
+    else: Err(self.error(problem, reason))
+
+# Exactly this many bytes. It is an error if the other side sends less.
+export def Connection.readExactly(self: Connection, count: i32) -> Result[Vec[u8], ConnectionLost | TimedOut] =
+    if count < 0: panic("nobody can read " + count.toString() + " bytes")
+    if count == 0: return Ok([])
+    let {problem, reason, bytes} = receive(self.input, count, self.limit).give
+    if problem == 0: Ok(bytes.give)
+    else: Err(self.error(problem, reason))
+
+# The next line without its line break, or `None` at the end. A line that is longer than a megabyte is an error, since somebody could
+# fill the memory with it.
+export def Connection.readLine(self: Connection) -> Result[Option[String], ConnectionLost | TimedOut | NotUtf8] =
+    let {problem, reason, bytes, is_line} = receiveLine(self.input, 1048576, self.limit).give
+    if problem != 0: return Err(self.error(problem, reason))
+    if !is_line: return Ok(None)
+    Ok(Some(fromUtf8(bytes)?))
+
+# All lines until the end, or until something goes wrong. If that matters, call `readLine` in a loop.
+export def Connection.lines(self: Connection) -> Lines = {connection = self.share}
+export def type Lines without copy = {private connection: Connection}
+def Iterate[String]^Lines.next(self: mut Lines) -> Option[String] = self.connection.readLine().ok()?
+
+# Sends all of it right away. That it worked does not mean that the other side has got it: that is only known once it answers.
+export def Connection.write(self: Connection, text: String) -> Result[(), ConnectionLost | TimedOut] = self.writeBytes(text.bytes())
+export def Connection.writeBytes(self: Connection, bytes: Vec[u8]) -> Result[(), ConnectionLost | TimedOut] =
+    let {problem, reason} = send(self.output, bytes, self.limit)
+    if problem == 0: Ok(())
+    else: Err(self.error(problem, reason))
+
+# Tells the other side that nothing more comes. It can still send something.
+export def Connection.finish(self: Connection) -> () = shut(self.output)
+
+# Waits for others to connect.
+export def type Listener without copy = {
+    # With the port that was found, if it was 0
+    address: Address,
+    private socket: Waiting,
+    private stopper: Stopper,
+}
+def MustUse^Listener
+
+# `127.0.0.1` is only for programs on this computer, and `0.0.0.0` or `::` for all. With port 0, the system chooses one that is free.
+export def listen(host: String, port: u16) -> Result[Listener, Unreachable] =
+    let {reason, port = found, socket, stopper} = bind(host, i32(port)).give
+    let address: Address = {host, port = u16(found)}
+    match (socket.give, stopper.give):
+    | (Some(socket), Some(stopper)) => Ok({address, socket.give, stopper.give})
+    | _ => Err(Unreachable(message = address.toString() + ": " + reason))
+
+# The next connection, or `None` after `stop`. `for connection in listener.share` takes one after the other.
+export def Listener.accept(self: Listener) -> Option[Connection] =
+    let {host, port, input, output} = acceptOne(self.socket).give
+    match (input.give, output.give):
+    | (Some(input), Some(output)) => Some({peer = {host, port = u16(port)}, input.give, output.give, limit = -1})
+    | _ => None
+
+def Iterate[Connection]^Listener.next(self: Listener) -> Option[Connection] = self.accept()
+
+# Nobody can connect any more. Can be called by any task that has a share.
+export def Listener.stop(self: Listener) -> () = stopWaiting(self.stopper)
+
+# Calls a function in a task of its own for each connection, for at most so many at the same time. Others wait until one is done. Ends
+# after `stop`, once all are done.
+#
+# A `panic` in there stops the whole program, as in every task. So what others send must never lead to one.
+export def Listener.serve(self: Listener, most: i32, answer: (Connection) -> ()) -> () =
+    if most < 1: panic("a listener has to serve at least one at the same time")
+    # Has as many values as there are tasks
+    let (start, end) = boundedChannel(most)
+    for connection in self.share:
+        start.put(())
+        spawnWith(connection.give, fn(own) =>
+            answer(own)
+            end.get())
+    for _ in range(0, most): start.put(())
+
+# Messages without a connection. Each one arrives as a whole, or not at all, and in any order.
+export def type Udp without copy = {address: Address, private socket: Messages, private limit: i64}
+def MustUse^Udp
+
+# With port 0, the system chooses one that is free. That is enough to ask somebody else.
+export def Udp.bind(host: String, port: u16) -> Result[Udp, Unreachable] =
+    let {reason, port = found, socket} = bindMessages(host, i32(port)).give
+    let address: Address = {host, port = u16(found)}
+    match socket.give:
+    | Some(socket) => Ok({address, socket.give, limit = -1})
+    | None => Err(Unreachable(message = address.toString() + ": " + reason))
+
+# The longest time that `receive` waits.
+export def Udp.within(self: given Udp, limit: Duration) -> Udp =
+    self.limit = nanoseconds(limit)
+    self
+
+# At most 65507 bytes, and better not more than 1200, since larger ones get lost more often.
+export def Udp.send(self: Udp, to: Address, bytes: Vec[u8]) -> Result[(), Unreachable] =
+    let {reason} = sendMessage(self.socket, to.host, i32(to.port), bytes)
+    if reason.isEmpty(): Ok(())
+    else: Err(Unreachable(message = to.toString() + ": " + reason))
+
+# The next message, and who has sent it. Anybody can send one, and say that it comes from somebody else.
+export def Udp.receive(self: Udp) -> Result[(Vec[u8], Address), ConnectionLost | TimedOut] =
+    let {problem, reason, bytes, host, port} = receiveMessage(self.socket, self.limit).give
+    if problem == 0: Ok((bytes.give, {host, port = u16(port)}))
+    elif problem == 2: Err(TimedOut(message = self.address.toString() + ": " + reason))
+    else: Err(ConnectionLost(message = self.address.toString() + ": " + reason))
+
+# Both directions of a connection are something of their own, so that they can be used at the same time.
+def type Input without copy = c
+def type Output without copy = c
+def type Waiting without copy = c
+def type Stopper without copy = c
+def type Messages without copy = c
+
+def resolve(host: String) -> {reason: String, found: String} = c
+def open_(host: String, port: i32, limit: i64) -> {problem: i32, reason: String, input: Option[Input], output: Option[Output]} = c
+def receive(input: Input, count: i32, limit: i64) -> {problem: i32, reason: String, bytes: Vec[u8]} = c
+def receiveLine(input: Input, longest: i32, limit: i64) -> {problem: i32, reason: String, bytes: Vec[u8], is_line: bool} = c
+def send(output: Output, bytes: Vec[u8], limit: i64) -> {problem: i32, reason: String} = c
+def shut(output: Output) -> () = c
+def bind(host: String, port: i32) -> {reason: String, port: i32, socket: Option[Waiting], stopper: Option[Stopper]} = c
+def acceptOne(socket: Waiting) -> {host: String, port: i32, input: Option[Input], output: Option[Output]} = c
+def stopWaiting(stopper: Stopper) -> () = c
+def bindMessages(host: String, port: i32) -> {reason: String, port: i32, socket: Option[Messages]} = c
+def sendMessage(socket: Messages, host: String, port: i32, bytes: Vec[u8]) -> {reason: String, sent: bool} = c
+def receiveMessage(socket: Messages, limit: i64) -> {problem: i32, reason: String, bytes: Vec[u8], host: String, port: i32} = c

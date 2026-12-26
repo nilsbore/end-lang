@@ -3108,7 +3108,12 @@ impl<'a> BodyChecker<'a> {
                     }
                 };
                 let copy_of = self.original(&value);
-                let ast::Pattern::Name((name, name_span), None) = &let_.pattern else {
+                // `let _ = x.give` releases it now, like every other `_`, and not at the end of the block.
+                let named = match &let_.pattern {
+                    ast::Pattern::Name((name, span), None) if name != "_" => Some((name, span)),
+                    _ => None,
+                };
+                let Some((name, name_span)) = named else {
                     let first = self.frame.locals.len();
                     let value = self.destructure(&let_.pattern, value, span);
                     self.frame.locals[first..].iter_mut().for_each(|local| local.copy_of = copy_of.clone());

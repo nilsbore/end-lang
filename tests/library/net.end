@@ -1,0 +1,140 @@
+from std.net import connect, connectWithin, listen, lookUp, parseAddress, Address, Connection, Listener, Udp
+
+# Answers in a task of its own, until the listener stops.
+def echo(listener: Listener) -> Task[()] =
+    let own = listener.share
+    spawn(fn() => own.serve(4, fn(connection) =>
+        for line in connection.lines(): connection.write(line + "\n").or(())))
+
+def test "lines go there and back" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let task = echo(listener)
+    let one = connect("127.0.0.1", listener.address.port)?.give.within(seconds(10))
+    let two = connect("localhost", listener.address.port)?.give.within(seconds(10))
+    one.write("Grüße\r\nand")?
+    two.write("two\n")?
+    assertEqual(two.readLine()?, Some("two"))
+    assertEqual(one.readLine()?, Some("Grüße"))
+    one.write(" more\nlast")?
+    assertEqual(one.readLine()?, Some("and more"))
+    # Without a line break at the end
+    one.finish()
+    assertEqual(one.readLine()?, Some("last"))
+    assertEqual((one.readLine()?, one.readLine()?, one.read()?), (None, None, []))
+    two.finish()
+    listener.stop()
+    task.wait()
+    assertEqual(one.peer, Address(host = "127.0.0.1", port = listener.address.port))
+    Ok(())
+
+def test "large amounts in both directions" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let server = spawn(fn() => match listener.accept():
+        | Some(connection) => assert(connection.writeBytes(connection.readExactly(3000000).or([])).isOk())
+        | None => panic("nobody came"))
+    let connection = connect("127.0.0.1", listener.address.port)?.give.within(seconds(20))
+    let data: Vec[u8] = gather(range(0, 3000000).map(fn(i) => u8(i % 251)))
+    # One task writes, while this one reads.
+    let own = connection.share
+    let writer = spawn(fn() => own.writeBytes(data).isOk())
+    let found: Vec[u8] = []
+    while found.len() < data.len():
+        let more = connection.read()?
+        assert(!more.isEmpty())
+        found.mut.extend(more)
+    assert(found == data && writer.wait())
+    server.wait()
+    Ok(())
+
+def test "many at the same time" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let task = echo(listener)
+    let port = listener.address.port
+    let clients = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(fn(i) => spawn(fn() -> Result[bool, {message: String}] =>
+        let connection = connect("127.0.0.1", port)?.give.within(seconds(20))
+        for n in range(0, 20):
+            connection.write((i * n).toString() + "\n")?
+            if connection.readLine()? != Some((i * n).toString()): return Ok(false)
+        Ok(true)))
+    for client in clients: assert(client.wait().or(false))
+    listener.stop()
+    task.wait()
+    assert(connectWithin("127.0.0.1", port, seconds(5)).isErr())
+    Ok(())
+
+def test "limits" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let connection = connect("127.0.0.1", listener.address.port)?.give.within(milliseconds(30))
+    let start = Instant.now()
+    assert(match connection.readLine():
+        | Err(TimedOut(e)) => e.message.endsWith("nothing arrived in time")
+        | _ => false)
+    assert(start.elapsed() >= milliseconds(30) && start.elapsed() < seconds(5))
+    # Nobody reads this, so at some point it is too much.
+    assert(match connection.write("x".repeat(50000000)):
+        | Err(TimedOut(_)) => true
+        | _ => false)
+    Ok(())
+
+def test "connections that end" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let connection = connect("127.0.0.1", listener.address.port)?.give.within(seconds(10))
+    if true:
+        let other = listener.accept().okOr({message = "nobody came"})?
+        other.write("abc")?
+    assert(match connection.readExactly(4):
+        | Err(ConnectionLost(e)) => e.message.endsWith("the connection ended too early")
+        | _ => false)
+    # It is still there after an error.
+    assertEqual(connection.readExactly(3)?, "abc".bytes())
+    Ok(())
+
+def test "nobody is there" -> Result[(), {message: String}] =
+    let port = listen("127.0.0.1", 0)?.address.port
+    assert(match connect("127.0.0.1", port):
+        | Err(Unreachable(e)) => e.message == "127.0.0.1:" + port.toString() + ": Connection refused"
+        | _ => false)
+    assert(connect("", port).isErr() && connect("no such name.invalid", port).isErr())
+    let first = listen("127.0.0.1", 0)?
+    assert(match listen("127.0.0.1", first.address.port):
+        | Err(e) => e.message.contains("in use")
+        | Ok(_) => false)
+    assert(lookUp("localhost")?.any(fn(address) => address == "127.0.0.1" || address == "::1"))
+    Ok(())
+
+def test "a long line is not kept forever" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let port = listener.address.port
+    let task = spawn(fn() => match connect("127.0.0.1", port):
+        | Ok(connection) => connection.write("x".repeat(2000000)).isOk()
+        | Err(_) => false)
+    let connection = listener.accept().okOr({message = "nobody came"})?.give.within(seconds(10))
+    assert(match connection.readLine():
+        | Err(ConnectionLost(e)) => e.message.endsWith("a line is too long")
+        | _ => false)
+    # So that the other task can go on
+    while !connection.read().or([]).isEmpty(): ()
+    task.wait()
+    Ok(())
+
+def test "messages" -> Result[(), {message: String}] =
+    let one = Udp.bind("127.0.0.1", 0)?.give.within(seconds(10))
+    let two = Udp.bind("127.0.0.1", 0)?.give.within(seconds(10))
+    one.send(two.address, "hello".bytes())?
+    one.send(two.address, [])?
+    let (bytes, sender) = two.receive()?
+    assertEqual((fromUtf8(bytes)?, sender), ("hello", one.address))
+    let (empty, _) = two.receive()?
+    assertEqual(empty.len(), 0)
+    two.send(sender, bytes)?
+    assertEqual(one.receive()?, ("hello".bytes(), two.address))
+    let quick = one.give.within(milliseconds(10))
+    assert(match quick.receive():
+        | Err(TimedOut(_)) => true
+        | _ => false)
+    Ok(())
+
+def test "addresses" =
+    assertEqual(parseAddress("example.org:80"), Some({host = "example.org", port = 80}))
+    assertEqual(parseAddress("[::1]:65535").map(fn(a) => a.toString()), Some("[::1]:65535"))
+    for wrong in ["example.org", ":80", "a:", "a:x", "a:65536", "::1:80", "a:-1", "a:+1", "[]:1"]: assertEqual(parseAddress(wrong), None)

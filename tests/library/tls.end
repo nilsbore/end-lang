@@ -1,0 +1,138 @@
+from std.net import listen, connect, Connection, ConnectionLost
+from std.tls import connectTls, connectTlsWith, startTls, answerTls, Trust, Identity, TlsConnection, TlsError
+
+# Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
+def certificate: String = join([
+    "-----BEGIN CERTIFICATE-----",
+    "MIIBmzCCAUGgAwIBAgIUKRUuFMiYqQzqSj/hNZn5/QdX0NkwCgYIKoZIzj0EAwIw",
+    "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjExMzgwNVoYDzIxMjYxMjAy",
+    "MTEzODA1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
+    "PQMBBwNCAARbcN080e1odJcp4dKaZqkjhQVmlBS7oCQaoWWUdBn8cQUQ2i2Oydhl",
+    "CPRx/PgJsyliE9wwaOD4g53pCUkQhhyco28wbTAdBgNVHQ4EFgQUalE+w9fuoaOd",
+    "RL0wf5FZczkGdkIwHwYDVR0jBBgwFoAUalE+w9fuoaOdRL0wf5FZczkGdkIwDwYD",
+    "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI",
+    "zj0EAwIDSAAwRQIhAPltmM144J+EqaR16c9ccKrLRZCt58MNNCfT/uigTXonAiAQ",
+    "dFjslclgK8hYLlQTMId/a1PLzBEod2BtbUScZ/czzQ==",
+    "-----END CERTIFICATE-----",
+], "\n") + "\n"
+def key: String = join([
+    "-----BEGIN PRIVATE KEY-----",
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgI17loYBhlhWX5Ake",
+    "i6WBTp+4/xeozgQ3WrpSt7jT/X+hRANCAARbcN080e1odJcp4dKaZqkjhQVmlBS7",
+    "oCQaoWWUdBn8cQUQ2i2OydhlCPRx/PgJsyliE9wwaOD4g53pCUkQhhyc",
+    "-----END PRIVATE KEY-----",
+], "\n") + "\n"
+
+# Calls a function with both sides of a connection, each in a task of its own.
+def together(host: String, server: (TlsConnection) -> (), client: (TlsConnection) -> Result[(), {message: String}]) -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let port = listener.address.port
+    let task = spawn(fn() => match listener.accept():
+        | Some(connection) =>
+            let identity = Identity.of(certificate, key).mapErr(fn(e) => panic(e.message)).ok()
+            match identity:
+            | Some(identity) => match answerTls(connection.share, identity, seconds(20)):
+                | Ok(connection) => server(connection.share.within(seconds(20)))
+                | Err(_) => ()
+            | None => ()
+        | None => panic("nobody came"))
+    let connection = connectTlsWith(host, port, Trust.only(certificate)?, seconds(20))
+    let result = match connection:
+        | Ok(connection) => client(connection.share.within(seconds(20)))
+        | Err(e) => Err(e)
+    # Without this, the server could still wait for it
+    let _ = connection.give
+    task.wait()
+    result
+
+def echo(connection: TlsConnection) -> () =
+    while true:
+        match connection.readLine():
+        | Ok(Some(line)) => connection.write(line + "\n").or(())
+        | _ =>
+            connection.finish().or(())
+            return
+
+def test "lines go there and back" -> Result[(), {message: String}] = together("localhost", echo, fn(connection) =>
+    connection.write("Grüße\r\nand")?
+    assertEqual(connection.readLine()?, Some("Grüße"))
+    connection.write(" more\n\nlast")?
+    assertEqual((connection.readLine()?, connection.readLine()?), (Some("and more"), Some("")))
+    connection.finish()?
+    assertEqual((connection.readLine()?, connection.readLine()?, connection.read()?), (Some("last"), None, []))
+    Ok(()))
+
+def test "an address in numbers" -> Result[(), {message: String}] = together("127.0.0.1", echo, fn(connection) =>
+    connection.write("a\n")?
+    assertEqual(connection.readExactly(2)?, "a\n".bytes())
+    Ok(()))
+
+def test "large amounts in both directions" -> Result[(), {message: String}] =
+    let count = 2000000
+    let server = fn(connection: TlsConnection) =>
+        while true:
+            let bytes = connection.read().or([])
+            if bytes.isEmpty(): return
+            connection.writeBytes(bytes).or(())
+    together("localhost", server, fn(connection) =>
+        let data: Vec[u8] = gather(range(0, count).map(fn(i) => u8(i % 251)))
+        let own = connection.share
+        let writer = spawn(fn() => own.writeBytes(data).isOk())
+        let found = connection.readExactly(count)?
+        assert(found == data && writer.wait())
+        connection.finish()?
+        Ok(()))
+
+def test "somebody that nobody trusts" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let port = listener.address.port
+    let task = spawn(fn() =>
+        for connection in listener.share:
+            let identity = Identity.of(certificate, key).ok()
+            match identity:
+            | Some(identity) => assert(answerTls(connection.share, identity, seconds(20)).isErr())
+            | None => panic("this is a certificate"))
+    # This computer does not know the certificate.
+    assert(match connectTls("localhost", port):
+        | Err(NotTrusted(e)) => e.message.startsWith("localhost: The certificate is not correctly signed by the trusted CA")
+        | _ => false)
+    # It is known, but for another name.
+    let connection = connect("127.0.0.1", port)?
+    assert(match startTls(connection.give, "example.org", Trust.only(certificate)?, seconds(20)):
+        | Err(NotTrusted(e)) => e.message.contains("does not match with the expected CN")
+        | _ => false)
+    listener.stop()
+    task.wait()
+    Ok(())
+
+def test "somebody who does not speak TLS" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    let port = listener.address.port
+    let task = spawn(fn() =>
+        for connection in listener.share: connection.write("HTTP/1.1 400 Bad Request\r\n\r\n").or(()))
+    assert(match connectTlsWith("localhost", port, Trust.only(certificate)?, seconds(20)):
+        | Err(ConnectionLost(_)) => true
+        | _ => false)
+    listener.stop()
+    task.wait()
+    Ok(())
+
+# If somebody in between cuts the connection, what was read must not look complete.
+def test "a connection that is cut off" -> Result[(), {message: String}] =
+    together("localhost", fn(connection) => connection.write("half").or(()), fn(connection) =>
+        assertEqual(connection.readExactly(4)?, "half".bytes())
+        assert(match connection.read():
+            | Err(ConnectionLost(e)) => e.message.endsWith("the connection was cut off")
+            | _ => false)
+        Ok(()))
+
+def test "too slow" -> Result[(), {message: String}] =
+    let listener = listen("127.0.0.1", 0)?
+    assert(match connectTlsWith("localhost", listener.address.port, Trust.only(certificate)?, milliseconds(50)):
+        | Err(TimedOut(_)) => true
+        | _ => false)
+    Ok(())
+
+def test "certificates that are none" =
+    assert(Trust.only("").isErr() && Trust.only("x").isErr() && Trust.only(key).isErr() && Trust.only(certificate).isOk())
+    assert(Identity.of(certificate, "").isErr() && Identity.of(key, certificate).isErr() && Identity.of(certificate, key).isOk())

@@ -324,7 +324,7 @@ fn what_fits_is_suggested_in_unfinished_code() {
         }
         assert!(!names.iter().any(|name| name.contains("completed")), "{:?}", names);
     }
-    for (line, expected) in [("from |", ["draw", "shapes", "std"].as_slice()), ("from shapes import |", ["Box", "area"].as_slice()), ("from std.|", ["cli", "csv", "date", "encoding", "files", "hash", "json", "math", "process", "random", "toml"].as_slice()), ("from std.random import |", ["Random", "secretText"].as_slice())] {
+    for (line, expected) in [("from |", ["draw", "shapes", "std"].as_slice()), ("from shapes import |", ["Box", "area"].as_slice()), ("from std.|", ["cli", "csv", "date", "encoding", "files", "hash", "json", "math", "net", "process", "random", "tls", "toml"].as_slice()), ("from std.random import |", ["Random", "secretText"].as_slice())] {
         let marked = format!("{}\n{}", line, MAIN);
         editor.change("app/main.end", &marked.replace('|', ""));
         let found = editor.at("completion", "app/main.end", &marked, json!({}))["result"].clone();

@@ -1,0 +1,180 @@
+# Connections that nobody else can read or change, with TLS 1.2 and 1.3.
+#
+#     from std.tls import connectTls
+#
+#     let connection = connectTls("example.org", 443)?
+#     connection.write("hello\n")?
+#     print(connection.readLine()?)
+#
+# The other side has to prove who it is, with a certificate from somebody that this computer trusts. There is no way to leave that out. For
+# a computer of your own, use `Trust.only` with its certificate.
+#
+# This downloads Mbed TLS when a program is compiled for the first time.
+from std.net import Connection, connect, connectWithin, Address, Unreachable, ConnectionLost
+
+# The other side could not prove who it is. This can also mean that somebody is in between.
+export def type NotTrusted = {message: String}
+def ToString^NotTrusted.toString(self: NotTrusted) -> String = self.message
+
+export def type TlsError = Unreachable | ConnectionLost | TimedOut | NotTrusted
+
+# Whose certificates count.
+export def type Trust = {private certificates: String}
+
+# Those that this computer trusts, or else those in the file that the variable `SSL_CERT_FILE` names.
+export def Trust.system() -> Trust = {certificates = ""}
+
+# Only these, as the text of a `.pem` file.
+export def Trust.only(certificates: String) -> Result[Trust, BadCertificate] =
+    let reason = checkCertificates(certificates)
+    if reason.isEmpty(): Ok({certificates})
+    else: Err(BadCertificate(message = "this is no certificate: " + reason))
+
+export def type BadCertificate = {message: String}
+def ToString^BadCertificate.toString(self: BadCertificate) -> String = self.message
+
+# Like a `Connection`. A `.share` means the same one, so one task can read while another one writes.
+export def type TlsConnection without copy = {
+    peer: Address,
+    private session: Session,
+    private connection: Connection,
+    # What was read and not used yet. Only one task at a time reads, and only one writes, since the order matters.
+    private arrived: Mutex[Vec[u8]],
+    private sending: Mutex[()],
+}
+def MustUse^TlsConnection
+
+export def connectTls(host: String, port: u16) -> Result[TlsConnection, TlsError] = connectTlsWith(host, port, Trust.system(), seconds(30))
+
+# With other certificates, and another time until the connection has to be there.
+export def connectTlsWith(host: String, port: u16, trust: Trust, limit: Duration) -> Result[TlsConnection, TlsError] =
+    startTls(connectWithin(host, port, limit)?.give, host, trust, limit)
+
+# Goes on with a connection that is there already, as some protocols do. `host` is who the other side has to be.
+export def startTls(connection: given Connection, host: String, trust: Trust, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
+    let {reason, session} = newClient(host, trust.certificates).give
+    match session.give:
+    | None => Err(NotTrusted(message = host + ": " + reason))
+    | Some(session) => shakeHands(session.give, connection.give, limit)
+
+# What a server shows to prove who it is.
+export def type Identity without copy = {private keys: Keys}
+
+# From the texts of two `.pem` files. The first one also has the certificates in between, up to one that others trust.
+export def Identity.of(certificates: String, key: String) -> Result[Identity, BadCertificate] =
+    let {reason, keys} = readIdentity(certificates, key).give
+    match keys.give:
+    | Some(keys) => Ok({keys.give})
+    | None => Err(BadCertificate(message = "this is no certificate with its key: " + reason))
+
+# The side of the server, for a connection from `Listener.accept`.
+export def answerTls(connection: given Connection, identity: Identity, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
+    shakeHands(newServer(identity.keys), connection.give, limit)
+
+def shakeHands(session: given Session, connection: given Connection, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
+    let connection = connection.give.within(limit)
+    let start = Instant.now()
+    while true:
+        let {state, reason} = handshake(session)
+        # Also what tells the other side what was wrong
+        let sent = connection.writeBytes(outgoing(session))
+        if state == 2: return Err(NotTrusted(message = connection.peer.host + ": " + reason))
+        if state == 3: return Err(ConnectionLost(message = connection.peer.toString() + ": " + reason))
+        sent?
+        if state == 0:
+            let peer = connection.peer
+            return Ok({peer, session.give, connection = connection.give.withoutLimit(), arrived = Mutex.new([]), sending = Mutex.new(())})
+        if start.elapsed() > limit: return Err(TimedOut(message = connection.peer.toString() + " was too slow"))
+        let bytes = connection.read()?
+        if bytes.isEmpty(): return Err(ConnectionLost(message = connection.peer.toString() + ": the connection ended too early"))
+        incoming(session, bytes)
+
+# The longest time that each `read` and `write` waits for the other side.
+export def TlsConnection.within(self: given TlsConnection, limit: Duration) -> TlsConnection =
+    self.connection = self.connection.share.within(limit)
+    self
+
+def type Lost = ConnectionLost | TimedOut
+
+# What has arrived, but waits until there is something. It is empty if the other side sends nothing any more. If the connection ends without
+# saying so, that is an error, since somebody could have cut it off.
+export def TlsConnection.read(self: TlsConnection) -> Result[Vec[u8], Lost] = self.arrived.change(fn(arrived) =>
+    if arrived.isEmpty(): self.more(arrived.mut)?
+    Ok(replace(arrived.mut, [])))
+
+# Gives if there is more.
+def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool, Lost] =
+    while true:
+        let {state, reason, bytes} = decrypt(self.session).give
+        # An answer to something that is not data
+        self.flush()?
+        if !bytes.isEmpty():
+            arrived.mut.extend(bytes)
+            return Ok(true)
+        if state == 0: return Ok(false)
+        if state == 3: return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
+        let encrypted = self.connection.read()?
+        if encrypted.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": the connection was cut off"))
+        incoming(self.session, encrypted)
+
+def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] =
+    if !hasOutgoing(self.session): return Ok(())
+    self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
+
+# Exactly this many bytes. It is an error if the other side sends less.
+export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[Vec[u8], Lost] = self.arrived.change(fn(arrived) =>
+    if count < 0: panic("nobody can read " + count.toString() + " bytes")
+    while arrived.len() < count:
+        if !self.more(arrived.mut)?: return Err(ConnectionLost(message = self.peer.toString() + ": the connection ended too early"))
+    let found = arrived.slice(0, count)
+    arrived = arrived.slice(count, arrived.len())
+    Ok(found))
+
+# The next line without its line break, or `None` at the end. A line that is longer than a megabyte is an error.
+export def TlsConnection.readLine(self: TlsConnection) -> Result[Option[String], Lost | NotUtf8] = self.arrived.change(fn(arrived) -> Result[Option[String], Lost | NotUtf8] =>
+    let at = 0
+    while true:
+        while at < arrived.len() && arrived[at] != 10: at = at + 1
+        if at < arrived.len() || !self.more(arrived.mut)?:
+            if arrived.isEmpty(): return Ok(None)
+            let end = if at > 0 && at < arrived.len() && arrived[at - 1] == 13: at - 1 else: at
+            let line = arrived.slice(0, end)
+            arrived = arrived.slice(min(at + 1, arrived.len()), arrived.len())
+            return Ok(Some(fromUtf8(line)?))
+        if at > 1048576: return Err(ConnectionLost(message = self.peer.toString() + ": a line is too long")))
+
+# Sends all of it right away.
+export def TlsConnection.write(self: TlsConnection, text: String) -> Result[(), Lost] = self.writeBytes(text.bytes())
+export def TlsConnection.writeBytes(self: TlsConnection, bytes: Vec[u8]) -> Result[(), Lost] = self.sending.change(fn(_) -> Result[(), Lost] =>
+    let at = 0
+    # In parts, so that a large text is not there twice
+    while at < bytes.len():
+        let end = min(at + 262144, bytes.len())
+        let reason = encrypt(self.session, bytes.slice(at, end))
+        if !reason.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
+        self.connection.writeBytes(outgoing(self.session))?
+        at = end
+    Ok(()))
+
+# Tells the other side that nothing more comes. Without it, the other side cannot know if something is missing.
+export def TlsConnection.finish(self: TlsConnection) -> Result[(), Lost] = self.sending.change(fn(_) =>
+    sayGoodbye(self.session)
+    self.connection.writeBytes(outgoing(self.session)))
+
+# It only turns bytes into others, and knows nothing of the network.
+def type Session without copy = c
+def type Keys without copy = c
+
+def checkCertificates(text: String) -> String = c
+def readIdentity(certificates: String, key: String) -> {reason: String, keys: Option[Keys]} = c
+def newClient(host: String, certificates: String) -> {reason: String, session: Option[Session]} = c
+def newServer(keys: Keys) -> Session = c
+# 0 if it is done, 1 if it needs more, 2 if the other side is somebody else, and 3 if something else is wrong
+def handshake(session: Session) -> {state: i32, reason: String} = c
+def incoming(session: Session, bytes: Vec[u8]) -> () = c
+def outgoing(session: Session) -> Vec[u8] = c
+def hasOutgoing(session: Session) -> bool = c
+# 0 at the end, 1 if it needs more, and 3 if something is wrong
+def decrypt(session: Session) -> {state: i32, reason: String, bytes: Vec[u8]} = c
+def encrypt(session: Session, bytes: Vec[u8]) -> String = c
+def sayGoodbye(session: Session) -> () = c

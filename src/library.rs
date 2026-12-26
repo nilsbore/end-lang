@@ -6,7 +6,7 @@ use crate::module_system::SourceFile;
 use crate::native::Native;
 use crate::packages::Imports;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// How the names of these modules start in an import. No other module or package can be called this.
@@ -22,17 +22,19 @@ struct Module {
     c: Option<&'static str>,
     /// What a package would have as `[c]` in its `dacapo.toml`. Large libraries are not a part of the compiler, but downloaded when needed.
     native: &'static str,
+    /// Another file next to the C file: its path, and the text.
+    more: Option<(&'static str, &'static str)>,
 }
 
 macro_rules! module {
     ($name:literal) => {
-        Module { name: $name, text: include_str!(concat!("library/", $name, ".end")), c: None, native: "" }
+        Module { name: $name, text: include_str!(concat!("library/", $name, ".end")), c: None, native: "", more: None }
     };
     ($name:literal, c) => {
         Module { c: Some(include_str!(concat!("library/", $name, ".c"))), ..module!($name) }
     };
-    ($name:literal, c, $native:expr) => {
-        Module { native: $native, ..module!($name, c) }
+    ($name:literal, c, native) => {
+        Module { native: include_str!(concat!("library/", $name, ".toml")), ..module!($name, c) }
     };
 }
 
@@ -45,8 +47,10 @@ const MODULES: &[Module] = &[
     module!("hash", c),
     module!("json"),
     module!("math"),
+    module!("net", c),
     module!("process"),
     module!("random"),
+    Module { more: Some(("config/tls_config.h", include_str!("library/tls.h"))), ..module!("tls", c, native) },
     module!("toml"),
 ];
 
@@ -88,12 +92,13 @@ fn imported(text: &str) -> Vec<String> {
 }
 
 fn source(module: &Module) -> SourceFile {
-    let Module { name, text, c, native } = module;
+    let Module { name, text, c, native, more } = module;
     let c = c.map(|c| {
         let file = format!("{}.c", name);
-        // Without a cache, this is not a file, and `clang` says so.
-        let path = written(&file, c).unwrap_or_else(|| PathBuf::from(&file));
-        let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let files: Vec<(&str, &str)> = [(&file[..], c)].into_iter().chain(*more).collect();
+        // Without a cache, these are not files, and `clang` says so.
+        let directory = write(&files).unwrap_or_default();
+        let path = directory.join(&file);
         let settings: toml_edit::DocumentMut = native.parse().expect("the library has valid settings");
         let native = Native::read(&directory, settings.as_item()).map_err(|(message, _)| message);
         (path, Arc::new(native.expect("the library has valid settings")))
@@ -112,16 +117,24 @@ fn source(module: &Module) -> SourceFile {
 
 /// A file with this text, for editors to look at.
 pub fn written(name: &str, text: &str) -> Option<PathBuf> {
-    let directory = link::cache_directory()?.join("library");
-    let path = directory.join(link::hash_of(&[text])).join(name);
-    if !path.is_file() {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        // Others can do the same right now, and must not see half of it.
-        let part = path.with_extension(format!("{}.part", std::process::id()));
-        std::fs::write(&part, text).ok()?;
-        std::fs::rename(&part, &path).ok()?;
+    Some(write(&[(name, text)])?.join(name))
+}
+
+/// The directory with these files in the cache.
+fn write(files: &[(&str, &str)]) -> Option<PathBuf> {
+    let texts: Vec<_> = files.iter().map(|(_, text)| *text).collect();
+    let directory = link::cache_directory()?.join("library").join(link::hash_of(&texts));
+    for (name, text) in files {
+        let path = directory.join(name);
+        if !path.is_file() {
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            // Others can do the same right now, and must not see half of it.
+            let part = path.with_extension(format!("{}.part", std::process::id()));
+            std::fs::write(&part, text).ok()?;
+            std::fs::rename(&part, &path).ok()?;
+        }
     }
-    Some(path)
+    Some(directory)
 }
 
 #[cfg(test)]
@@ -136,7 +149,7 @@ mod tests {
 
     #[test]
     fn modules_are_added_once() {
-        let file = |text: &'static str| SourceFile { module: String::new(), ..source(&Module { name: "x", text, c: None, native: "" }) };
+        let file = |text: &'static str| SourceFile { module: String::new(), ..source(&Module { name: "x", text, c: None, native: "", more: None }) };
         let mut files = vec![file("from std.random import Random"), file("from std.random import Random\nfrom std.nothing import a")];
         add(&mut files);
         assert_eq!(files.iter().map(|file| &file.module[..]).collect::<Vec<_>>(), ["", "", "std/random"]);
