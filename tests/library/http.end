@@ -1,9 +1,9 @@
-from std.http import get, request, Response, HttpError, BadStatus, BadMessage
+from std.http import get, request, Client, Response, HttpError, BadStatus, BadMessage, BadUpload
 from std.net import listen, connect, Connection, ConnectionLost
 from std.tls import answerTls, Identity, Trust, NotTrusted
 from std.files import temporaryDirectory
 from std.headers import Wire
-from answers import startApp, startOne, answerSecurely
+from answers import startApp, startOne, startRude, answerSecurely
 
 # Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
 def certificate: String = join([
@@ -123,4 +123,129 @@ def test "encrypted" -> Result[(), {message: String}] =
         | Err(NotTrusted(_)) => true
         | _ => false)
     task.wait()
+    Ok(())
+
+def test "connections are used again" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    assert(get(start + "/peer")?.text()? != get(start + "/peer")?.text()?)
+    let client = Client.new()
+    let first = client.get(start + "/peer")?.text()?
+    assertEqual(client.get(start + "/peer")?.text()?, first)
+    # Also after a redirect, an error, an answer in parts, and other methods
+    assertEqual(client.get(start + "/peer/moved")?.text()?, first)
+    assert(client.get(start + "/nothing").isErr())
+    assertEqual(client.get(start + "/parts")?.text()?.len(), 35)
+    assertEqual(client.request("HEAD", start + "/large")?.send()?.body.len(), 0)
+    assertEqual(client.request("POST", start + "/peer")?.text("abc").send()?.text()?, first + " 3")
+    # Not if the rest of the last answer is still on its way
+    assert(client.request("GET", start + "/large")?.atMost(10).send().isErr())
+    let second = client.get(start + "/peer")?.text()?
+    assert(second != first)
+    client.request("GET", start + "/parts")?.receive(fn(_) => false)?
+    # Settings of one connection are not those of another request.
+    assert(client.request("GET", start + "/peer")?.within(seconds(7)).send()?.text()? != second)
+    Ok(())
+
+def test "connections that are gone" -> Result[(), {message: String}] =
+    let (address, task) = startRude(4, "")
+    let client = Client.new()
+    let url = "http://" + address.toString() + "/"
+    assertEqual((client.get(url)?.text()?, client.get(url)?.text()?), ("0", "1"))
+    sleep(milliseconds(20))
+    # That one cannot be asked twice, so it has to notice before that the connection is gone.
+    assertEqual((client.request("POST", url)?.text("x").send()?.text()?, client.get(url)?.text()?), ("2", "3"))
+    task.wait()
+    Ok(())
+
+# What comes after an answer must never be taken for the next one.
+def test "more than the answer" -> Result[(), {message: String}] =
+    let (address, task) = startRude(2, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil")
+    let client = Client.new()
+    let url = "http://" + address.toString() + "/"
+    assertEqual((client.get(url)?.text()?, client.get(url)?.text()?), ("0", "1"))
+    task.wait()
+    Ok(())
+
+def test "several tasks with one client" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    let client = Client.new()
+    let tasks = collect(range(0, 8)).map(fn(task) => spawn(fn() -> Result[Set[String], {message: String}] =>
+        let peers: Set[String] = Set.new()
+        for i in range(0, 25):
+            let name = (task * 100 + i).toString()
+            if client.get(start + "/users/" + name)?.text()? != "GET " + name + " [] ": return Err({message = "the wrong answer"})
+            peers.mut.add(client.get(start + "/peer")?.text()?)
+        Ok(peers)))
+    let all: Set[String] = Set.new()
+    for task in tasks: all.mut.addAll(task.wait()?.items())
+    assert(all.len() <= 16)
+    Ok(())
+
+def test "encrypted connections are used again" -> Result[(), {message: String}] =
+    # The server only takes one.
+    let (port, task) = answerSecurely(certificate, key, 1)
+    let client = Client.new()
+    let trust = Trust.only(certificate)?
+    for name in ["a", "b", "c"]:
+        let page = client.request("GET", "https://localhost:" + port.toString() + "/users/" + name)?.trusting(trust).within(seconds(5)).send()?
+        assertEqual(page.text()?, "GET " + name + " [] ")
+    let _ = client.give
+    task.wait()
+    Ok(())
+
+def test "answers bit by bit" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    let count = 0
+    request("GET", start + "/large")?.atMost(10).receive(fn(bytes) =>
+        count = count + bytes.len()
+        true)?
+    assertEqual(count, 3000000)
+    let lines: Vec[String] = []
+    request("GET", start + "/parts")?.receiveLines(fn(line) =>
+        lines.mut.push(line)
+        lines.len() < 3)?
+    assertEqual(lines, ["part 0", "part 1", "part 2"])
+    assert(match request("GET", start + "/nothing")?.receive(fn(_) => panic("this is an error")):
+        | Err(BadStatus(e)) => e.status == 404 && e.details == "404 Not Found"
+        | _ => false)
+    # Half of an answer is not an answer.
+    assert(match get(start + "/cut"):
+        | Err(BadMessage(e)) => e.message.endsWith("the message ends too early")
+        | _ => false)
+    Ok(())
+
+def test "events" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let url = "http://" + server.address.toString() + "/events"
+    let lines: Vec[String] = []
+    request("GET", url)?.receiveLines(fn(line) =>
+        lines.mut.push(line)
+        lines.len() < 6)?
+    assertEqual(lines, ["event: tick", "data: 0", "data: ü", "", "event: tick", "data: 1"])
+    # They would never end, but the server can.
+    let (put, started) = channel()
+    let task = spawn(fn() -> Result[bool, HttpError] =>
+        let result = request("GET", url)?.receive(fn(_) =>
+            put.put(())
+            true)
+        Ok(result.isErr()))
+    started.get()
+    server.give.stop()
+    assert(task.wait()?)
+    Ok(())
+
+def test "files are sent and given" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    let work = temporaryDirectory()?
+    let file = work.path / "a"
+    writeFile(file, "x".repeat(2500000))?
+    let answer = request("POST", start + "/peer")?.upload("text/plain", file).send()?
+    assert(answer.text()?.endsWith(" 2500000"))
+    assert(match request("POST", start + "/peer")?.upload("text/plain", work.path / "no").send():
+        | Err(BadUpload(e)) => e.path == work.path / "no"
+        | _ => false)
     Ok(())

@@ -20,6 +20,7 @@ from std.net import listen, Listener, Connection, Address, Unreachable, Connecti
 from std.headers import Headers, Wire, Source, framingOf, Framing, BadMessage
 from std.encoding import fromUrlPart, parseQuery
 from std.date import Moment, Zone
+from std.files import fileInfo
 export from std.headers import Headers
 export from std.net import Unreachable
 
@@ -36,6 +37,7 @@ export def type Request without copy = {
     peer: Address,
     # Those of the path, where a `/` can be inside of one if it was sent as `%2F`
     private segments: Vec[String],
+    private is_old: bool,
     # What `{name}` in a route stands for
     private parts: Vec[(String, String)],
 }
@@ -70,7 +72,15 @@ def valueOf(values: Vec[(String, String)], name: String) -> Option[String] =
         if other == name: return Some(value)
     None
 
-export def type Response without copy = {status: i32, headers: Headers, body: Vec[u8]}
+export def type Response without copy = {
+    status: i32,
+    headers: Headers,
+    body: Vec[u8],
+    # Writes the body, if it is not there as a whole
+    private parts: Option[(Output) -> Result[(), {message: String}]],
+    # How long that will be, if it is known
+    private length: Option[i64],
+}
 
 # Without anything in it, such as 204 or 404. The text of an error is only its name then.
 export def Response.of(status: i32) -> Response =
@@ -84,7 +94,7 @@ export def Response.bytes(kind: String, body: given Vec[u8]) -> Response =
     if !body.isEmpty(): headers.mut.set("Content-Type", kind)
     # Browsers would like to guess what it is, and can be tricked with that.
     headers.mut.set("X-Content-Type-Options", "nosniff")
-    {status = 200, headers.give, body.give}
+    {status = 200, headers.give, body.give, parts = None, length = None}
 
 export def Response.text(text: String) -> Response = Response.bytes("text/plain; charset=utf-8", text.bytes())
 
@@ -96,6 +106,39 @@ export def Response.json(text: String) -> Response = Response.bytes("application
 
 # Sends a browser to another page, which it asks for with `GET`.
 export def Response.redirect(url: String) -> Response = Response.of(303).header("Location", url)
+
+# An answer that is written bit by bit, for something that is large, or that takes long and should start to arrive before all of it is there:
+#
+#     Response.stream("text/csv", fn(out) =>
+#         for row in rows: out.write(csvLine(row))?
+#         Ok(()))
+#
+# If the function gives an error, the connection is cut, so that nobody takes the part before that for everything. The other side can also be
+# gone in the middle, which is an error of `write`.
+export def Response.stream(kind: String, write: given (Output) -> Result[(), {message: String}]) -> Response =
+    let response = Response.bytes(kind, [])
+    response.headers.mut.set("Content-Type", kind)
+    response.parts = Some(write.give)
+    response
+
+# Events for a page that listens with `new EventSource(url)`. The function goes on as long as there are more, and sends them with
+# `out.event`. Browsers ask again when it ends.
+export def Response.events(write: given (Output) -> Result[(), {message: String}]) -> Response =
+    Response.stream("text/event-stream", write.give).header("Cache-Control", "no-cache")
+
+# Where a function writes an answer.
+export def type Output = {private send: (Vec[u8]) -> Result[(), Lost], private stops: () -> bool}
+
+# Is sent right away.
+export def Output.write(self: Output, text: String) -> Result[(), Lost] = self.send(text.bytes())
+export def Output.writeBytes(self: Output, bytes: Vec[u8]) -> Result[(), Lost] = self.send(bytes)
+
+# With a name such as `message`, which is what `onmessage` in a page gets. It is an error once the server stops.
+export def Output.event(self: Output, name: String, text: String) -> Result[(), Lost] =
+    if name.contains("\n") || name.contains("\r"): panic("the name of an event is one line")
+    if self.stops(): return Err(ConnectionLost(message = "the server stops"))
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    self.write("event: " + name + "\n" + lines.map(fn(line) => "data: " + line + "\n").items().join("") + "\n")
 
 export def Response.withStatus(self: given Response, status: i32) -> Response =
     self.status = status
@@ -181,10 +224,31 @@ export def fileResponse(directory: Path, name: String) -> Response =
     let file = directory
     for part in parts: file = file / part
     if !file.isFile(): return Response.of(404)
+    let kind = kindOf(file.extension().or("").toLower())
+    let size = fileInfo(file).map(fn(info) => info.size).or(0)
+    # Large ones are never in the memory as a whole.
+    if size > 1000000: return largeFile(file, kind, size)
     match readBytes(file):
-    | Ok(bytes) => Response.bytes(kindOf(file.extension().or("").toLower()), bytes.give)
+    | Ok(bytes) => Response.bytes(kind, bytes.give)
     | Err(NoPermission) => Response.of(403)
     | Err(_) => Response.of(404)
+
+def largeFile(file: Path, kind: String, size: i64) -> Response =
+    match File.open(file):
+    | Err(NoPermission) => Response.of(403)
+    | Err(_) => Response.of(404)
+    | Ok(reader) =>
+        let own = reader.share
+        let response = Response.stream(kind, fn(out) =>
+            let left = size
+            while left > 0:
+                let bytes = own.readBytes(i32(min(left, 131072)))
+                if bytes.isEmpty(): return Err({message = "the file became shorter"})
+                out.writeBytes(bytes)?
+                left = left - i64(bytes.len())
+            Ok(()))
+        response.length = Some(size)
+        response
 
 def kindOf(extension: String) -> String = match extension:
     | "html" => "text/html; charset=utf-8"
@@ -246,7 +310,7 @@ export def startServerWith(host: String, port: u16, limits: Limits, answer: give
         let waits = fn(is_waiting: bool) => open_ones.change(fn(all) =>
             if is_waiting && !all.is_over: all.waiting[id] = connection.share
             else: all.waiting.mut.remove(id)
-            !is_waiting || !all.is_over)
+            !all.is_over)
         let wire: Wire = {read = fn() => limited.read(), write = fn(bytes) => limited.writeBytes(bytes)}
         converse(wire.give, connection.peer, limits.bytes, answer, waits)
         waits(false)
@@ -284,10 +348,10 @@ def converse(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Re
             goes_on = keeps
             let is_head = request.method == "HEAD"
             let response = answer(request.share.asGet())
-            if send(write, response, is_head, keeps).isErr(): return
+            if send(write, response, is_head, keeps, request.is_old, fn() => !waits(false)).isErr(): return
         | Err(BadMessage(e)) =>
             # Nobody knows where the next request would start.
-            let _ = send(write, Response.of(e.status), false, false)
+            let _ = send(write, Response.of(e.status), false, false, false, fn() => false)
             return
         | Err(_) => return
 
@@ -327,21 +391,58 @@ def readRequest(
         body.mut.extend(bytes)
         Ok(()))?
     let keeps = if version == "HTTP/1.0": headers.has("Connection", "keep-alive") else: !headers.has("Connection", "close")
-    Ok(Some(({method, path, query.give, headers.give, body.give, peer, segments.give, parts = []}, keeps)))
+    Ok(Some(({method, path, query.give, headers.give, body.give, peer, segments.give, is_old = version == "HTTP/1.0", parts = []}, keeps)))
 
-def send(write: (Vec[u8]) -> Result[(), Lost], response: Response, is_head: bool, keeps: bool) -> Result[(), Lost] =
+def send(
+    write: (Vec[u8]) -> Result[(), Lost],
+    response: Response,
+    is_head: bool,
+    keeps: bool,
+    is_old: bool,
+    stops: () -> bool,
+) -> Result[(), {message: String}] =
     let headers = response.headers.share
     let status = response.status
     if headers.get("Date").isNone(): headers.mut.set("Date", httpDate(Moment.now()))
-    headers.mut.remove("Transfer-Encoding")
+    for name in ["Transfer-Encoding", "Content-Length"]: headers.mut.remove(name)
     # These never have a body, and a length would confuse the other side.
     let has_body = status != 204 && status != 304
-    if has_body: headers.mut.set("Content-Length", response.body.len().toString())
-    else: headers.mut.remove("Content-Length")
-    headers.mut.set("Connection", if keeps: "keep-alive" else: "close")
+    let length = if response.parts.isSome(): response.length else: Some(i64(response.body.len()))
+    # Old programs only know that it ends with the connection.
+    let is_open = has_body && length.isNone() && is_old
+    if has_body:
+        match length:
+        | Some(length) => headers.mut.set("Content-Length", length.toString())
+        | None => if !is_old: headers.mut.set("Transfer-Encoding", "chunked")
+    headers.mut.set("Connection", if keeps && !is_open: "keep-alive" else: "close")
     let all = ("HTTP/1.1 " + status.toString() + " " + nameOf(status) + "\r\n" + headers.text() + "\r\n").bytes()
     if has_body && !is_head: all.mut.extend(response.body)
-    write(all)
+    write(all)?
+    match response.parts:
+    | None => Ok(())
+    | Some(parts) =>
+        if !has_body || is_head: return Ok(())
+        let in_parts = length.isNone() && !is_old
+        parts({send = fn(bytes) -> Result[(), Lost] =>
+            # An empty part would be the end.
+            if bytes.isEmpty(): return Ok(())
+            if !in_parts: return write(bytes)
+            let part = (hexText(bytes.len()) + "\r\n").bytes()
+            part.mut.extend(bytes)
+            part.mut.extend("\r\n".bytes())
+            write(part), stops = stops})?
+        if is_open: return Err({message = "this ends with the connection"})
+        if in_parts: write("0\r\n\r\n".bytes())?
+        Ok(())
+
+def hexText(number: i32) -> String =
+    let digits = "0123456789abcdef"
+    let text = ""
+    let left = number
+    while left > 0:
+        text = digits.slice(left % 16, left % 16 + 1) + text
+        left = left / 16
+    text
 
 # Such as `Sun, 06 Nov 1994 08:49:37 GMT`.
 export def httpDate(moment: Moment) -> String =

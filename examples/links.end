@@ -2,7 +2,7 @@
 #
 # Asks for a page, and then for everything that it links to, several at the same time.
 from std.cli import Cli, readArgs
-from std.http import get, request, Url, HttpError
+from std.http import Client, Url, HttpError
 from std.regex import regex, Regex, BadRegex
 
 def type Options = {page: String, tasks: i32}
@@ -28,9 +28,9 @@ def links(html: String, page: Url, link: Regex) -> Set[String] =
     found
 
 # `None` if it is there
-def problem(url: String) -> Option[String] =
+def problem(client: Client, url: String) -> Option[String] =
     let answer = fn(method: String) -> Result[(), HttpError] =>
-        request(method, url)?.within(seconds(15)).atMost(10000000).send()?
+        client.request(method, url)?.within(seconds(15)).atMost(10000000).send()?
         Ok(())
     match answer("HEAD"):
     | Ok(_) => None
@@ -41,7 +41,9 @@ def problem(url: String) -> Option[String] =
 def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
     let {page, tasks} = readArgs("Finds links that lead nowhere", options)
     let link = regex("(?i)<a\\s[^>]*?href\\s*=\\s*[\"'](?<url>[^\"'#]+)")?
-    let answer = get(page)?
+    # Most links are to the same few servers.
+    let client = Client.new()
+    let answer = client.get(page)?
     let all = links(answer.text()?, answer.url, link)
     let (put, waiting) = channel()
     for url in all: put.put(url)
@@ -49,7 +51,7 @@ def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
     let workers = collect(range(0, tasks)).map(fn(_) => spawn(fn() =>
         let bad = 0
         for url in waiting:
-            match problem(url):
+            match problem(client, url):
             | Some(message) =>
                 bad = bad + 1
                 print(message)

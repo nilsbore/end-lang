@@ -11,6 +11,23 @@ def app() -> (Request) -> Response = routes([
     ("POST", "/echo", fn(request) => Response.text(
         request.method + " " + request.headers.get("Content-Type").or("") + " " + request.headers.get("x-test").or("") + " " + request.text().or("?"))),
     ("POST", "/form", fn(request) => Response.text(request.form().or([]).toString())),
+    # Which connection this came through
+    ("GET", "/peer", fn(request) => Response.text(request.peer.port.toString())),
+    ("GET", "/peer/moved", fn(_) => Response.redirect("/peer")),
+    ("POST", "/peer", fn(request) => Response.text(request.peer.port.toString() + " " + request.body.len().toString())),
+    ("GET", "/parts", fn(_) => Response.stream("text/plain", fn(out) =>
+        for i in range(0, 5): out.write("part " + i.toString() + "\n")?
+        out.write("")?
+        Ok(()))),
+    ("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
+        out.write("half")?
+        Err({message = "this went wrong"}))),
+    ("GET", "/events", fn(_) => Response.events(fn(out) =>
+        let count = 0
+        while true:
+            out.event("tick", count.toString() + "\nü")?
+            count = count + 1
+            sleep(milliseconds(5)))),
     ("GET", "/large", fn(_) => Response.bytes("application/octet-stream", "x".repeat(3000000).bytes())),
     ("GET", "/old/{name...}", fn(request) => Response.of(301).header("Location", "../users/" + request.part("name"))),
     ("POST", "/see", fn(_) => Response.redirect("/users/see")),
@@ -35,6 +52,21 @@ export def startOne(answer: String) -> (Address, Task[()]) =
                         connection.write(answer).or(())
                         connection.finish()
             | None => ())
+        (listener.address, task)
+
+# Answers one request for each connection and ends it then, although it does not say so. `extra` comes after each answer.
+export def startRude(count: i32, extra: String) -> (Address, Task[()]) =
+    match listen("127.0.0.1", 0):
+    | Err(e) => panic(e.message)
+    | Ok(listener) =>
+        let own = listener.share
+        let task = spawn(fn() =>
+            for i in range(0, count):
+                match own.accept():
+                | Some(connection) =>
+                    while !connection.readLine().or(None).or("").isEmpty(): ()
+                    connection.write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + i.toString() + extra).or(())
+                | None => ())
         (listener.address, task)
 
 # Answers so many connections with TLS.

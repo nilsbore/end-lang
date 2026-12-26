@@ -685,7 +685,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `std.regex` in the way of Rust: all ways through a pattern go on at the same time. Reading patterns is written in End. The search was too, but
   is in C now, which is 150 times faster. 160,000 random patterns were compared with the `regex` crate of Rust
 - [x] `std.compress` with zlib, and zip archives in End
-- [ ] Not there yet: using a connection for several requests, HTTP/2, answers that are sent bit by bit, WebSockets, and names with other letters in URLs
+- [x] Connections are used again with a `Client`. It looks if one is still there before it is used, and only asks again for what can be done twice.
+  Nothing hidden: `get` alone has a connection of its own. Answers can be sent and read bit by bit
+- [ ] Not there yet: HTTP/2, WebSockets, only a part of a file, requests to a server bit by bit, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser

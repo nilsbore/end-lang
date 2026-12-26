@@ -8,6 +8,11 @@
 #
 # An answer that says that something went wrong, such as 404, is an error. `sendAny` gives those as well.
 #
+# For several requests to the same server, a `Client` uses the same connection again, which saves most of the time:
+#
+#     let client = Client.new()
+#     for name in names: print(client.get("https://example.org/" + name)?.text()?)
+#
 # The variables `https_proxy`, `http_proxy` and `no_proxy` are used as by other programs, but never for this computer itself.
 from std.url import Url, parseUrl, BadUrl
 from std.headers import Headers, Wire, Source, Framing, framingOf, BadMessage
@@ -15,7 +20,7 @@ from std.net import connectWithin, Connection, Unreachable, ConnectionLost
 from std.tls import startTls, Trust, NotTrusted
 from std.encoding import toQuery, toBase64, fromUrlPart
 from std.process import environment
-from std.files import moveOver
+from std.files import moveOver, fileInfo
 export from std.headers import Headers, BadMessage
 export from std.url import Url, parseUrl, BadUrl
 
@@ -28,7 +33,11 @@ export def type BadStatus = {
 }
 def ToString^BadStatus.toString(self: BadStatus) -> String = self.message
 
-export def type HttpError = BadUrl | Unreachable | ConnectionLost | TimedOut | NotTrusted | BadMessage | BadStatus
+export def type HttpError = BadUrl | Unreachable | ConnectionLost | TimedOut | NotTrusted | BadMessage | BadStatus | BadUpload
+
+# The file that should be sent cannot be read.
+export def type BadUpload = {path: Path, message: String}
+def ToString^BadUpload.toString(self: BadUpload) -> String = self.message
 
 export def type Response without copy = {
     # Such as 200
@@ -43,6 +52,32 @@ export def Response.text(self: Response) -> Result[String, NotUtf8] = fromUtf8(s
 
 export def get(url: String) -> Result[Response, HttpError] = request("GET", url)?.send()
 
+# Keeps connections for the next request. Several tasks can use a `.share` of it, and each request has a connection for itself meanwhile.
+export def type Client without copy = {private idle: Mutex[Vec[Idle]], private keeps: bool}
+export def Client.new() -> Client = {idle = Mutex.new([]), keeps = true}
+
+export def Client.get(self: Client, url: String) -> Result[Response, HttpError] = self.request("GET", url)?.send()
+export def Client.request(self: Client, method: String, url: String) -> Result[Request, BadUrl] =
+    Ok(requestTo(method, checked(parseUrl(url)?)?, self.share))
+
+def type Idle without copy = {origin: String, trust: Trust, limit: Duration, since: Instant, link: Link}
+
+# One that is still there
+def Client.take(self: Client, url: Url, request: Request) -> Option[Link] = self.idle.change(fn(idle) -> Option[Link] =>
+    let (found, others): (Option[Link], Vec[Idle]) = (None, [])
+    for one in replace(idle.mut, []).give:
+        let fits = one.origin == url.origin() && one.trust == request.trust && one.limit == request.limit
+        # Servers end them at some point, and mostly after a few seconds more.
+        if one.since.elapsed() < seconds(20) && one.link.is_quiet():
+            if fits && found.isNone(): found = Some(one.link.share)
+            else: others.mut.push(one.give)
+    idle = others.give
+    found)
+
+def Client.keep(self: Client, url: Url, request: Request, link: given Link) -> () = self.idle.change(fn(idle) =>
+    if idle.len() >= 32: idle.mut.remove(0)
+    idle.mut.push({origin = url.origin(), trust = request.trust, limit = request.limit, since = Instant.now(), link = link.share}))
+
 # Something to ask for. Nothing is sent before `send`, `sendAny` or `download`, and each of them can be called several times.
 export def type Request without copy = {
     private method: String,
@@ -52,21 +87,24 @@ export def type Request without copy = {
     private limit: Duration,
     private most: i64,
     private trust: Trust,
+    private client: Client,
+    # Is sent instead of the body
+    private file: Option[Path],
 }
 def MustUse^Request
 
-export def request(method: String, url: String) -> Result[Request, BadUrl] = Ok(requestTo(method, checked(parseUrl(url)?)?))
+export def request(method: String, url: String) -> Result[Request, BadUrl] = Client(idle = Mutex.new([]), keeps = false).request(method, url)
 
 def checked(url: Url) -> Result[Url, BadUrl] =
     if url.scheme == "http" || url.scheme == "https": Ok(url)
     else: Err(BadUrl(message = "`" + url.toString() + "` does not start with `https://` or `http://`"))
 
-def requestTo(method: String, url: Url) -> Request =
+def requestTo(method: String, url: Url, client: given Client) -> Request =
     if method.isEmpty() || method.chars().any(fn(c) => c < 'A' || c > 'Z'): panic("`" + method + "` is not a method, such as `GET`")
     let headers = Headers.new()
     headers.mut.set("User-Agent", "end")
     headers.mut.set("Accept", "*/*")
-    {method, url, headers.give, body = None, limit = seconds(30), most = 100000000, trust = Trust.system()}
+    {method, url, headers.give, body = None, limit = seconds(30), most = 100000000, trust = Trust.system(), client.give, file = None}
 
 # With one more value after the `?` of the URL.
 export def Request.query(self: given Request, name: String, value: String) -> Request =
@@ -81,6 +119,14 @@ export def Request.header(self: given Request, name: String, value: String) -> R
 export def Request.bytes(self: given Request, kind: String, body: given Vec[u8]) -> Request =
     self.headers.mut.set("Content-Type", kind)
     self.body = Some(body.give)
+    self.file = None
+    self
+
+# Sends a file, without keeping it in the memory.
+export def Request.upload(self: given Request, kind: String, file: Path) -> Request =
+    self.headers.mut.set("Content-Type", kind)
+    self.body = None
+    self.file = Some(file)
     self
 
 export def Request.text(self: given Request, body: String) -> Request = self.give.bytes("text/plain; charset=utf-8", body.bytes())
@@ -135,13 +181,48 @@ export def Request.sendAny(self: Request) -> Result[Response, HttpError] =
         Ok(()))?.give
     Ok({status, headers.give, body.give, url})
 
+# Gives the answer to a function piece by piece, as soon as something arrives, and also if it is larger than `atMost`. Where a piece ends means
+# nothing. If the function gives `false`, nothing more is read. That is for answers that are large, or never end.
+export def Request.receive(self: Request, take: mut (Vec[u8]) -> bool) -> Result[(), HttpError] =
+    let problem: Vec[u8] = []
+    let is_enough = false
+    let result = self.follow(fn(status) => if status > 299: i64(1000000) else: endless, fn(status, bytes) -> Result[(), HttpError] =>
+        if status <= 299: is_enough = !take(bytes)
+        elif problem.len() < 1000: problem.mut.extend(bytes)
+        if is_enough: Err(ConnectionLost(message = "this was enough"))
+        else: Ok(()))
+    if is_enough: return Ok(())
+    let (status, _, url) = result.give?
+    if status < 200 || status > 299: Err(badStatus(status, url, problem.slice(0, min(problem.len(), 1000))))
+    else: Ok(())
+
+def endless: i64 = 9000000000000000
+
+# The same for lines, without their line breaks, such as those of `text/event-stream`. What is not valid UTF-8 becomes `\u{fffd}`.
+export def Request.receiveLines(self: Request, take: mut (String) -> bool) -> Result[(), HttpError] =
+    let rest: Vec[u8] = []
+    let goes_on = true
+    self.receive(fn(bytes) =>
+        let start = 0
+        for (at, byte) in bytes.items().enumerate():
+            if byte == 10 && goes_on:
+                rest.mut.extend(bytes.slice(start, at))
+                if !rest.isEmpty() && rest[rest.len() - 1] == 13: rest.mut.pop()
+                goes_on = take(fromUtf8Lossy(rest))
+                rest.mut.clear()
+                start = at + 1
+        rest.mut.extend(bytes.slice(start, bytes.len()))
+        goes_on)?
+    if goes_on && !rest.isEmpty(): take(fromUtf8Lossy(rest))
+    Ok(())
+
 # Writes the answer to a file, without keeping it in the memory, and also if it is larger than `atMost`. It replaces the file if there is one,
 # but only once everything has arrived.
 export def Request.download(self: Request, target: Path) -> Result[(), HttpError | FileError] =
     let part = path(target.toString() + ".part")
     let file = File.create(part)?
     let problem: Vec[u8] = []
-    let result = self.follow(fn(status) => if status > 299: i64(1000000) else: i64(9000000000000000), fn(status, bytes) =>
+    let result = self.follow(fn(status) => if status > 299: i64(1000000) else: endless, fn(status, bytes) =>
         if status <= 299: file.writeBytes(bytes)
         elif problem.len() < 1000: problem.mut.extend(bytes)
         Ok(()))
@@ -169,20 +250,24 @@ def Request.follow(
     most: mut (i32) -> i64,
     take: mut (i32, Vec[u8]) -> Result[(), HttpError],
 ) -> Result[(i32, Headers, Url), HttpError] =
-    let (method, url, headers, body) = (self.method, self.url, self.headers.share, self.body.share)
+    let (method, url, headers, body, file) = (self.method, self.url, self.headers.share, self.body.share, self.file)
     for _ in range(0, 11):
         let place = url.origin() + url.path
         let named = fn(e: BadMessage) => BadMessage(status = e.status, message = place + ": " + e.message)
-        let source = open_(url, self)?
-        source.mut.ask(method, url, headers, body)?
-        let (status, found) = source.mut.answer().mapErr(fn(e) => match e:
+        let (link, status, found, can_stay) = self.exchange(method, url, headers, body, file).mapErr(fn(e) => match e:
             | BadMessage(e) => named(e)
             | rest => rest)?.give
+        let is_empty = method == "HEAD" || status == 204 || status == 304
+        let framing = if is_empty: Nothing else: framingOf(found, UntilTheEnd).mapErr(fn(e) => named(e))?
+        let can_stay = can_stay && framing != UntilTheEnd
         let is_redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
         let next = if is_redirect: found.get("Location") else: None
         match next:
-        | Some(link) =>
-            let next = checked(url.resolve(link)?)?
+        | Some(place) =>
+            let next = checked(url.resolve(place)?)?
+            # What it says does not matter, but has to be out of the way.
+            if can_stay && link.source.mut.body(framing, 100000, fn(_) -> Result[(), ConnectionLost] => Ok(())).isOk() && link.source.isEmpty():
+                self.client.keep(url, self, link.give)
             if url.scheme == "https" && next.scheme != "https":
                 return Err(named({status = 502, message = "leads to `" + next.toString() + "`, which is not encrypted"}))
             # Nobody else may see these.
@@ -191,16 +276,41 @@ def Request.follow(
             if status == 303 && method != "HEAD" || (status == 301 || status == 302) && method == "POST":
                 method = "GET"
                 body = None
+                file = None
                 headers.mut.remove("Content-Type")
             url = next
         | None =>
-            let is_empty = method == "HEAD" || status == 204 || status == 304
-            let framing = if is_empty: Nothing else: framingOf(found, UntilTheEnd).mapErr(fn(e) => named(e))?
-            source.source.mut.body(framing, most(status), fn(bytes) => take(status, bytes)).mapErr(fn(e) => match e:
+            link.source.mut.body(framing, most(status), fn(bytes) => take(status, bytes)).mapErr(fn(e) => match e:
                 | BadMessage(e) => named(e)
                 | rest => rest)?
+            if can_stay && link.source.isEmpty(): self.client.keep(url, self, link.give)
             return Ok((status, found.give, url))
     Err(BadMessage(status = 502, message = self.url.origin() + self.url.path + ": there are too many redirects"))
+
+# Asks once, and gives the status and the headers of the answer, and whether the connection can be used again after its body.
+def Request.exchange(
+    self: Request,
+    method: String,
+    url: Url,
+    headers: Headers,
+    body: Option[Vec[u8]],
+    file: Option[Path],
+) -> Result[(Link, i32, Headers, bool), HttpError] =
+    match self.client.take(url, self):
+    | None => ()
+    | Some(link) =>
+        # The server can end it at the same moment. These can be asked twice without doing something twice.
+        let can_repeat = method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
+        match link.mut.once(method, url, headers, body, file, true):
+        | Ok(found) =>
+            let (status, found, can_stay) = found.share
+            return Ok((link.give, status, found.give, can_stay))
+        | Err(ConnectionLost(e)) => if !can_repeat: return Err(e)
+        | Err(BadMessage(e)) => if !can_repeat || e.message != noAnswer: return Err(e)
+        | Err(e) => return Err(e)
+    let link = open_(url, self)?
+    let (status, found, can_stay) = link.mut.once(method, url, headers, body, file, self.client.keeps)?.give
+    Ok((link.give, status, found.give, can_stay && self.client.keeps))
 
 # A connection to a server, or to the proxy in between.
 def type Link without copy = {
@@ -209,6 +319,8 @@ def type Link without copy = {
     # For a proxy that needs to know the whole URL
     is_whole: bool,
     extra: Headers,
+    # Whether it could be used for something else
+    is_quiet: () -> bool,
 }
 
 def open_(url: Url, request: Request) -> Result[Link, HttpError] =
@@ -221,45 +333,79 @@ def open_(url: Url, request: Request) -> Result[Link, HttpError] =
             if !proxy.login.isEmpty(): extra.mut.set("Proxy-Authorization", "Basic " + toBase64(proxy.login.bytes()))
             connectWithin(proxy.url.host, proxy.url.portNumber().or(80), request.limit)?.give
     let connection = connection.give.within(request.limit)
-    if url.scheme == "http": return Ok(link(plain(connection.give), proxy.isSome(), extra.give))
+    if url.scheme == "http":
+        let own = connection.share
+        return Ok(link(plain(connection.give), proxy.isSome(), extra.give, fn() => own.isQuiet()))
     if proxy.isSome():
         let name = (if url.host.contains(":"): "[" + url.host + "]" else: url.host) + ":" + port.toString()
         connection.write("CONNECT " + name + " HTTP/1.1\r\nHost: " + name + "\r\n" + extra.text() + "\r\n")?
-        let tunnel = link(plain(connection.share), false, Headers.new())
-        let (status, _) = tunnel.mut.answer()?
+        let tunnel = link(plain(connection.share), false, Headers.new(), fn() => false)
+        let (status, _, _) = tunnel.mut.answer()?
         if status != 200: return Err(Unreachable(message = name + ": the proxy answered with status " + status.toString()))
     let secure = startTls(connection.give, url.host, request.trust, request.limit)?.give.within(request.limit)
     let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
-    Ok(link(wire.give, false, Headers.new()))
+    Ok(link(wire.give, false, Headers.new(), fn() => secure.isQuiet()))
 
 def plain(connection: given Connection) -> Wire = {read = fn() => connection.read(), write = fn(bytes) => connection.writeBytes(bytes)}
 
-def link(wire: given Wire, is_whole: bool, extra: given Headers) -> Link =
+def link(wire: given Wire, is_whole: bool, extra: given Headers, is_quiet: given () -> bool) -> Link =
     let write = wire.write
-    {source = Source.new(wire.give), write, is_whole, extra.give}
+    {source = Source.new(wire.give), write, is_whole, extra.give, is_quiet.give}
 
-def Link.ask(self: mut Link, method: String, url: Url, headers: Headers, body: Option[Vec[u8]]) -> Result[(), HttpError] =
+def Link.once(
+    self: mut Link,
+    method: String,
+    url: Url,
+    headers: Headers,
+    body: Option[Vec[u8]],
+    file: Option[Path],
+    keeps: bool,
+) -> Result[(i32, Headers, bool), HttpError] =
+    self.ask(method, url, headers, body, file, keeps)?
+    let (status, found, is_old) = self.mut.answer()?.give
+    let can_stay = if is_old: found.has("Connection", "keep-alive") else: !found.has("Connection", "close")
+    Ok((status, found.give, can_stay))
+
+def Link.ask(self: Link, method: String, url: Url, headers: Headers, body: Option[Vec[u8]], file: Option[Path], keeps: bool) -> Result[(), HttpError] =
     let target = if self.is_whole: url.origin() + url.target() else: url.target()
-    let length = match body:
-        | Some(body) => "Content-Length: " + body.len().toString() + "\r\n"
-        | None => if method == "POST" || method == "PUT" || method == "PATCH": "Content-Length: 0\r\n" else: ""
+    let size = match (body.ref, file):
+        | (Some(body), _) => Some(i64(body.len()))
+        | (_, Some(file)) => Some(fileInfo(file).mapErr(fn(e) => BadUpload(path = file, message = e.message))?.size)
+        | _ => if method == "POST" || method == "PUT" || method == "PATCH": Some(i64(0)) else: None
+    let length = size.map(fn(size) => "Content-Length: " + size.toString() + "\r\n").or("")
     let host = if headers.get("Host").isSome(): "" else: "Host: " + url.authority() + "\r\n"
-    let head = method + " " + target + " HTTP/1.1\r\n" + host + headers.text() + self.extra.text() + length + "Connection: close\r\n\r\n"
-    let all = head.bytes()
+    let end = "Connection: " + (if keeps: "keep-alive" else: "close") + "\r\n\r\n"
+    let all = (method + " " + target + " HTTP/1.1\r\n" + host + headers.text() + self.extra.text() + length + end).bytes()
     match body:
     | Some(body) => all.mut.extend(body)
     | None => ()
-    Ok(self.write(all)?)
+    self.write(all)?
+    match file:
+    | None => Ok(())
+    | Some(file) => self.sendFile(file, size.or(0))
 
-# The status and the headers of the answer.
-def Link.answer(self: mut Link) -> Result[(i32, Headers), ConnectionLost | TimedOut | BadMessage] =
+def Link.sendFile(self: Link, file: Path, size: i64) -> Result[(), HttpError] =
+    let bad = fn(message: String) => BadUpload(path = file, message = message)
+    let reader = File.open(file).mapErr(fn(e) => bad(e.message))?
+    let left = size
+    while left > 0:
+        let bytes = reader.readBytes(i32(min(left, 131072)))
+        if bytes.isEmpty(): return Err(bad(file.toString() + " became shorter while it was sent"))
+        self.write(bytes)?
+        left = left - i64(bytes.len())
+    reader.give.close().mapErr(fn(e) => bad(e.message))
+
+def noAnswer: String = "there was no answer"
+
+# The status and the headers of the answer, and whether it is from an old server.
+def Link.answer(self: mut Link) -> Result[(i32, Headers, bool), ConnectionLost | TimedOut | BadMessage] =
     while true:
-        let (line, headers) = self.source.mut.head()?.okOr(BadMessage(status = 502, message = "there was no answer"))?.give
+        let (line, headers) = self.source.mut.head()?.okOr(BadMessage(status = 502, message = noAnswer))?.give
         let words = line.split(" ")
         let status = if words.len() > 1 && words[1].len() == 3 && line.startsWith("HTTP/1."): words[1].toInt().or(0) else: i64(0)
         if status < 100: return Err(BadMessage(status = 502, message = "this is not an answer of HTTP: `" + fromUtf8Lossy(line.bytes().slice(0, min(line.len(), 80))) + "`"))
         # Such as `100 Continue`, after which comes the real one
-        if status >= 200: return Ok((i32(status), headers.give))
+        if status >= 200: return Ok((i32(status), headers.give, line.startsWith("HTTP/1.0")))
 
 def type Proxy = {url: Url, login: String}
 

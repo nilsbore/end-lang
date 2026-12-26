@@ -126,6 +126,10 @@ export def Connection.writeBytes(self: Connection, bytes: Vec[u8]) -> Result[(),
 # Tells the other side that nothing more comes. It can still send something.
 export def Connection.finish(self: Connection) -> () = shut(self.output)
 
+# Whether nothing has arrived, and the other side has not ended it as far as this computer knows. Does not wait. For a connection that was
+# not used for a while, that says if it still can be.
+export def Connection.isQuiet(self: Connection) -> bool = hasNothing(self.input)
+
 # Ends it in both directions right now. A task that waits for the other side goes on, as if that had ended.
 export def Connection.abort(self: Connection) -> () = cut(self.output)
 
@@ -217,6 +221,7 @@ def receiveLine(input: Input, longest: i32, limit: i64) -> {problem: i32, reason
 def send(output: Output, bytes: Vec[u8], limit: i64) -> {problem: i32, reason: String} = c
 def shut(output: Output) -> () = c
 def cut(output: Output) -> () = c
+def hasNothing(input: Input) -> bool = c
 def bind(host: String, port: i32) -> {reason: String, port: i32, socket: Option[Waiting], stopper: Option[Stopper]} = c
 def acceptOne(socket: Waiting) -> {host: String, port: i32, input: Option[Input], output: Option[Output]} = c
 def stopWaiting(stopper: Stopper) -> () = c

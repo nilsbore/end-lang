@@ -345,6 +345,12 @@ void net_send(net_Output *handle, const end_u8s *bytes, int64_t limit, net_send_
 
 void net_shut(net_Output *handle) { shutdown(((Socket *)end_pointer(handle))->fd, SHUT_WR); }
 
+bool net_hasNothing(net_Input *handle) {
+    Input *input = end_pointer(handle);
+    struct pollfd file = {input->socket->fd, POLLIN, 0};
+    return input->start == input->end && !poll(&file, 1, 0);
+}
+
 void net_cut(net_Output *handle) { shutdown(((Socket *)end_pointer(handle))->fd, SHUT_RDWR); }
 
 // Finds an address of this computer that works. Gives the socket, or -1.

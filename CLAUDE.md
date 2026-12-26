@@ -468,9 +468,11 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.tls import connectTls`: the same, encrypted. The other side always has to prove who it is. `Trust.only(pem)?` is for own certificates, and
   `answerTls` for servers
 - `from std.http import get, request`: `get(url)?.text()?`, or `request("POST", url)?.header(name, value).json(text).within(seconds(5)).send()?`. An answer such as 404
-  is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file. Each request makes a new connection
+  is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file, `receive(fn(bytes) => ...)?` and `receiveLines` give it bit by bit, and
+  `upload(kind, path)` sends a file. `Client.new()` keeps connections for its next requests, also for several tasks
 - `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
-  answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page
+  answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
+  `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory
 - `from std.url import parseUrl`: `url.host`, `url.with("q", text)`, `url / "part"` and `url.resolve(link)?`. The parts stay as they are written
 - `from std.compress import gzip, gunzip, gunzipFile, readZip, makeZip`: always with a limit for how large something can get.
   `readZip(bytes.give)?.extract(directory)?` never writes outside of the directory

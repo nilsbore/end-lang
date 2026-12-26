@@ -30,6 +30,8 @@ export def Trust.only(certificates: String) -> Result[Trust, BadCertificate] =
     if reason.isEmpty(): Ok({certificates})
     else: Err(BadCertificate(message = "this is no certificate: " + reason))
 
+def Equal^Trust
+
 export def type BadCertificate = {message: String}
 def ToString^BadCertificate.toString(self: BadCertificate) -> String = self.message
 
@@ -120,6 +122,9 @@ def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool
 def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] =
     if !hasOutgoing(self.session): return Ok(())
     self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
+
+# Whether nothing has arrived, and the other side has not ended it as far as this computer knows. Does not wait.
+export def TlsConnection.isQuiet(self: TlsConnection) -> bool = self.arrived.change(fn(arrived) => arrived.isEmpty()) && self.connection.isQuiet()
 
 # Exactly this many bytes. It is an error if the other side sends less.
 export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[Vec[u8], Lost] = self.arrived.change(fn(arrived) =>

@@ -1,4 +1,4 @@
-from std.server import startServer, startServerWith, routes, Limits, Request, Response, answerWire, escapeHtml, fileResponse, httpDate
+from std.server import startServer, startServerWith, routes, Limits, Request, Response, Output, answerWire, escapeHtml, fileResponse, httpDate
 from std.http import get
 from std.net import connect, Address
 from std.headers import Wire
@@ -6,7 +6,10 @@ from std.date import parseMoment
 from std.files import temporaryDirectory
 
 # What a server says to these bytes, which arrive in pieces of this size. Without the headers that are always the same.
-def said(bytes: String, size: i32) -> String =
+def said(bytes: String, size: i32) -> String = saidWith(bytes, size, fn(request) =>
+    Response.text(request.method + " " + request.path + " " + request.query.toString() + " " + request.text().or("?")))
+
+def saidWith(bytes: String, size: i32, answer: (Request) -> Response) -> String =
     let (all, position) = (bytes.bytes(), Mutex.new(0))
     let answers: Mutex[Vec[u8]] = Mutex.new([])
     let wire: Wire = {
@@ -16,8 +19,7 @@ def said(bytes: String, size: i32) -> String =
             all.slice(start, at))),
         write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
     }
-    answerWire(wire.give, Address(host = "test", port = 1), 100, fn(request) =>
-        Response.text(request.method + " " + request.path + " " + request.query.toString() + " " + request.text().or("?")))
+    answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
     let lines = fromUtf8Lossy(answers.get()).split("\r\n")
     let is_known = fn(line: String) => ["Date:", "X-Content", "Content-Type"].any(fn(start) => line.startsWith(start))
     lines.filter(fn(line) => !is_known(line)).items().join("|")
@@ -96,6 +98,37 @@ def test "files of a directory" -> Result[(), {message: String}] =
     for name in ["../secret", "a/../../secret", "/secret", ".hidden", "a", "", "a/", "..", "a//x.html", "a/x.html\0", "..\\secret", work.path.toString() + "/secret"]:
         assertEqual(status(name), 404)
     Ok(())
+
+def test "large files" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    writeFile(work.path / "a.txt", "0123456789".repeat(300000))?
+    let server = startServer("127.0.0.1", 0, fn(request) => fileResponse(work.path, request.path.slice(1, request.path.len())))?
+    let page = get("http://" + server.address.toString() + "/a.txt")?
+    assertEqual((page.headers.get("Content-Length"), page.headers.get("Transfer-Encoding")), (Some("3000000"), None))
+    assert(page.text()? == readFile(work.path / "a.txt")?)
+    Ok(())
+
+def test "answers in parts" =
+    let write = fn(out: Output) -> Result[(), {message: String}] =>
+        for text in ["ab", "", "0123456789abcdefg"]: out.write(text)?
+        Ok(())
+    let answer = fn(_: Request) => Response.stream("text/plain", write)
+    assertEqual(
+        saidWith("GET / HTTP/1.1\r\nHost: h\r\n\r\nHEAD / HTTP/1.1\r\nHost: h\r\n\r\n", 1000, answer),
+        "HTTP/1.1 200 OK|Transfer-Encoding: chunked|Connection: keep-alive||2|ab|11|0123456789abcdefg|0||HTTP/1.1 200 OK|Transfer-Encoding: chunked|Connection: keep-alive||",
+    )
+    # Old programs do not know parts, and only one answer fits into a connection then.
+    assertEqual(
+        saidWith("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n", 1000, answer),
+        "HTTP/1.1 200 OK|Connection: close||ab0123456789abcdefg",
+    )
+    # Without the end of it
+    assertEqual(
+        saidWith("GET / HTTP/1.1\r\nHost: h\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\n\r\n", 1000, fn(_) => Response.stream("text/plain", fn(out) =>
+            out.write("ab")?
+            Err({message = "wrong"}))),
+        "HTTP/1.1 200 OK|Transfer-Encoding: chunked|Connection: keep-alive||2|ab|",
+    )
 
 def test "stops without waiting for idle connections" -> Result[(), {message: String}] =
     let server = startServer("127.0.0.1", 0, fn(request) => Response.text(request.path))?

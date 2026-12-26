@@ -63,6 +63,9 @@ export def type Wire = {read: () -> Result[Vec[u8], Lost], write: (Vec[u8]) -> R
 export def type Source without copy = {private wire: Wire, private bytes: Vec[u8], private at: i32}
 export def Source.new(wire: given Wire) -> Source = {wire.give, bytes = [], at = 0}
 
+# Whether all of what was read is used.
+export def Source.isEmpty(self: Source) -> bool = self.at == self.bytes.len()
+
 # Gives if there is something to read.
 def Source.fill(self: mut Source) -> Result[bool, Lost] =
     if self.at < self.bytes.len(): return Ok(true)
