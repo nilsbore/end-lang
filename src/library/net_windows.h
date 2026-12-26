@@ -96,7 +96,8 @@ static ssize_t receive(int fd, void *bytes, size_t count) {
     // After `shutdown`, this is the end as on other systems.
     return found < 0 && WSAGetLastError() == WSAESHUTDOWN ? 0 : found;
 }
-static ssize_t transmit(int fd, const void *bytes, size_t count) { return send(fd, bytes, at_most(count), 0); }
+// In small parts, because Windows would take any amount at once, and keep all of it in the memory.
+static ssize_t transmit(int fd, const void *bytes, size_t count) { return send(fd, bytes, count > 1 << 16 ? 1 << 16 : (int)count, 0); }
 
 static int failure_of(int fd) {
     int error = 0, size = sizeof error;

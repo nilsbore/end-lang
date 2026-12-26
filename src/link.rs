@@ -198,9 +198,10 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
         .map(|file| file + "\n")
         .collect();
     let place = key(&files).ok_or_else(|| format!("{} changed while it was compiled", crate::module_system::shown(&unit.path)))?;
-    fs::rename(&object, &place).map_err(error)?;
+    // Another build can have made the same one, and be using it.
+    fs::rename(&object, &place).or_else(|problem| if place.is_file() { Ok(()) } else { Err(error(problem)) })?;
     fs::write(&included, &files).map_err(error)?;
-    fs::rename(&included, &list).map_err(error)?;
+    fs::rename(&included, &list).or_else(|problem| if list.is_file() { Ok(()) } else { Err(error(problem)) })?;
     Ok(place)
 }
 
@@ -280,7 +281,12 @@ impl Cache {
         let new = tempfile::Builder::new().suffix(".new").tempfile_in(&self.directory);
         let new = new.map_err(|error| error.to_string())?.into_temp_path();
         compile(&new)?;
-        new.persist(&path).map_err(|error| error.to_string())?;
+        // Windows does not replace a file that is in use. Whoever made that one had the same code.
+        if let Err(error) = new.persist(&path) {
+            if !path.is_file() {
+                return Err(error.to_string());
+            }
+        }
         Ok(path)
     }
 

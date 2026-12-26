@@ -74,6 +74,10 @@ def test "limits" -> Result[(), {message: String}] =
     assert(match connection.write("x".repeat(50000000)):
         | Err(TimedOut(_)) => true
         | _ => false)
+    # What comes now would be in the middle of that.
+    assert(match connection.write("y"):
+        | Err(ConnectionLost(e)) => e.message.endsWith("something before this was only sent in part")
+        | _ => false)
     Ok(())
 
 def test "connections that end" -> Result[(), {message: String}] =

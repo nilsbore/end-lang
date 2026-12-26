@@ -73,7 +73,9 @@ def test "large amounts in both directions" -> Result[(), {message: String}] =
         while true:
             let bytes = connection.read().or([])
             if bytes.isEmpty(): return
-            connection.writeBytes(bytes).or(())
+            match connection.writeBytes(bytes):
+            | Ok(_) => ()
+            | Err(e) => panic("the server cannot write: " + e.message)
     together("localhost", server, fn(connection) =>
         let data: Vec[u8] = gather(range(0, count).map(fn(i) => u8(i % 251)))
         let own = connection.share

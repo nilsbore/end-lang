@@ -89,22 +89,26 @@ def test "shares of a file are the same file" -> Result[(), FileError] =
     input.give.close()?
     removeFile(file)
 
+# Everything can be written there, and nothing read.
+def nothing() -> String = if environment("SystemRoot").isSome(): "NUL"
+else: "/dev/null"
+
 def test "nothing is written after a share was closed" -> Result[(), FileError] =
-    let file = File.create(path("/dev/null"))?
+    let file = File.create(path(nothing()))?
     file.share.close()?
-    shouldStop("/dev/null was closed already, through another share of it")
+    shouldStop(nothing() + " was closed already, through another share of it")
     file.write("a")
     Ok(())
 
 def test "nothing is read after a share was closed" -> Result[(), FileError] =
-    let file = File.open(path("/dev/null"))?
+    let file = File.open(path(nothing()))?
     file.share.close()?
-    shouldStop("/dev/null was closed already")
+    shouldStop(nothing() + " was closed already")
     for line in file: print(line)
     Ok(())
 
 def test "a file is closed once" -> Result[(), FileError] =
-    let file = File.create(path("/dev/null"))?
+    let file = File.create(path(nothing()))?
     file.share.close()?
-    shouldStop("/dev/null was closed already")
+    shouldStop(nothing() + " was closed already")
     file.give.close()

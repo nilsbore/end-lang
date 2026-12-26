@@ -20,6 +20,8 @@ typedef struct {
     int owners;
     // After `net_cut`
     bool is_cut;
+    // Something was only sent in part, so the other side would misunderstand all that comes after it. Only `net_send` uses this.
+    bool is_broken;
 } Socket;
 
 // Nothing but this function uses the buffer, since the handle is locked.
@@ -118,7 +120,7 @@ static void give_both(int fd, net_Input **input, net_Output **output) {
     // Small messages are sent at once. Whoever writes many small pieces should put them together first.
     set_option(fd, IPPROTO_TCP, TCP_NODELAY, 1);
     Socket *both = allocate(sizeof *both);
-    *both = (Socket){fd, 2, false};
+    *both = (Socket){fd, 2, false, false};
     Input *in = allocate(sizeof *in);
     in->socket = both;
     *input = end_make_handle(in, release_input);
@@ -319,7 +321,11 @@ void net_send(net_Output *handle, const end_u8s *bytes, int64_t limit, net_send_
     int32_t problem = FINE;
     const char *reason = "";
     int64_t end = end_of(limit), at = 0;
-    while (at < bytes->count) {
+    if (socket->is_broken) {
+        problem = LOST;
+        reason = "something before this was only sent in part";
+    }
+    while (!problem && at < bytes->count) {
         ssize_t count = transmit(socket->fd, bytes->items + at, bytes->count - at);
         if (count >= 0) {
             at += count;
@@ -327,13 +333,12 @@ void net_send(net_Output *handle, const end_u8s *bytes, int64_t limit, net_send_
             if (wait_for_socket(socket, POLLOUT, end)) continue;
             problem = TOO_LATE;
             reason = "the other side did not take it in time";
-            break;
         } else if (socket_error() != EINTR) {
             problem = LOST;
             reason = explain(socket_error());
-            break;
         }
     }
+    if (problem && at) socket->is_broken = true;
     result->problem = problem;
     result->reason = end_make_text_lossy(reason, -1);
 }

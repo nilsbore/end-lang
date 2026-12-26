@@ -101,8 +101,10 @@ def test "a file" -> Result[(), {message: String}] =
         let db = Database.open(file)?
         db.script("create table a (x)")?
         db.run("insert into a values (?)", [5.toValue()])?
-    let again = Database.open(file)?
-    assertEqual(again.query("select x from a", [])?[0].integer("x")?, 5)
+    if true:
+        let again = Database.open(file)?
+        assertEqual(again.query("select x from a", [])?[0].integer("x")?, 5)
+    # Windows only does that once nobody has it open.
     removeFile(file)?
     Ok(())
 

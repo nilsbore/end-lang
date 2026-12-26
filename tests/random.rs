@@ -882,7 +882,7 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
             return Ok(Program { source, expected: world.printed, size });
         }
         let errors = String::from_utf8_lossy(&output.stderr).into_owned();
-        let prefix = format!("{}:", path.display());
+        let prefix = format!("{}:", path.display()).replace('\\', "/");
         let wrong = errors.lines().filter_map(|line| line.strip_prefix(&prefix)?.split(':').next()?.parse::<usize>().ok());
         let new: Vec<_> = wrong.map(|line| lines[line - 1].1).filter(|id| *id != 0).collect();
         if new.is_empty() {

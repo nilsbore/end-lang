@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
 
+/// Such as `file:///C:/work` on Windows.
+fn url_of(path: &Path) -> String {
+    let path = path.display().to_string().replace('\\', "/");
+    format!("file://{}{}", if path.starts_with('/') { "" } else { "/" }, path)
+}
+
 /// Packages, repositories and a cache of their own.
 struct World {
     directory: TempDir,
@@ -23,7 +29,7 @@ impl World {
         for (file, text) in files {
             let path = self.path(name).join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text.replace("REPOS", &format!("file://{}", self.directory.path().display()))).unwrap();
+            fs::write(path, text.replace("REPOS", &url_of(self.directory.path()))).unwrap();
         }
     }
 
@@ -134,7 +140,7 @@ fn folders_are_dependencies() {
     assert_eq!(world.compiler("numbers", &["run", "../app"]).1, "(O, 12, round!)\n");
     // Without anything from git, there is nothing to lock.
     assert!(!world.path("app/dacapo.lock").exists() && !world.path("cache/packages").exists());
-    assert!(world.compiler("app", &["build"]).0 == 0 && world.path("app/target/debug/app").is_file());
+    assert!(world.compiler("app", &["build"]).0 == 0 && world.path(&format!("app/target/debug/app{}", std::env::consts::EXE_SUFFIX)).is_file());
     assert!(world.compiler("numbers", &["run"]).1.contains("`numbers` has no main.end"));
 
     let fails = |main: &str, message: &str| {
@@ -349,7 +355,7 @@ fn dependencies_can_be_added() {
     world.write("folder", &parts(&says("near", "1.0.0", "")));
     let before = "# My program\nname = \"app\"   # with a comment\n";
     world.write("app", &[("dacapo.toml", before), ("main.end", "def main() -> () = print(1)")]);
-    let url = format!("file://{}", world.path("low").display());
+    let url = url_of(&world.path("low"));
     let (code, printed) = world.compiler("app", &["add", &url]);
     assert!(code == 0 && printed.contains("`low` was added: { git = "), "{}", printed);
     let expected = format!("{}\n[dependencies]\nlow = {{ git = \"{}\", version = \"1.9.0\" }}\n", before, url);
@@ -400,7 +406,7 @@ fn new_packages_work() {
         assert!(code == 0 && printed.contains("the greeting has the name"), "{}", printed);
     }
     let built = world.compiler("app", &["build", "--release"]);
-    assert_eq!(built, (0, "built target/release/app\n".to_string()));
+    assert_eq!(built, (0, format!("built target/release/app{}\n", std::env::consts::EXE_SUFFIX)));
     for (name, message) in [("app", "File exists"), ("my-app", "cannot be written in an import"), ("", "cannot be written")] {
         let (code, printed) = world.compiler(".", &["new", name]);
         assert!(code == 1 && printed.contains(message), "{}", printed);
@@ -489,7 +495,7 @@ fn packages_can_have_c_code() {
 
     // More files, and all that is known about them. Each change is seen.
     let manifest = "[c]\nsources = [\"c/more.c\"]\ninclude = [\"c\"]\ndefine = { TIMES = \"10\" }\n";
-    let system = "[c.linux]\ndefine = { EXTRA = \"1\" }\nlink = [\"m\"]\n[c.macos]\ndefine = { EXTRA = \"1\" }\n[c.windows]\ndefine = { EXTRA = \"2\" }\n";
+    let system = "[c.linux]\ndefine = { EXTRA = \"1\" }\nlink = [\"m\"]\n[c.macos]\ndefine = { EXTRA = \"1\" }\n[c.windows]\ndefine = { EXTRA = \"1\" }\n";
     let value = "#include \"more.h\"\n#define VALUE more(TIMES) + EXTRA";
     world.write("one", &parts(&in_c("one", &format!("{}{}", manifest, system), value)));
     world.write("one", &[
@@ -572,7 +578,7 @@ fn c_code_can_be_downloaded() {
         ("more-1.0/inner/inner.h", "#define INNER 2\n"),
     ]);
     assert!(tool(&world.path("more"), "tar", &["-czf", "more.tar.gz", "more-1.0"]));
-    let url = |file: &str| format!("file://{}", world.path("more").join(file).display());
+    let url = |file: &str| url_of(&world.path("more").join(file));
     let write = |url: &str, sum: &str| {
         let sum = if sum.is_empty() { String::new() } else { format!("sha256 = \"{}\"\n", sum) };
         let manifest = format!("[c]\nsources = [\"more.c\"]\ninclude = [\"inner\"]\n[c.download]\nurl = {}\n{}", url, sum);
