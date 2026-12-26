@@ -893,6 +893,23 @@ fn packages_pass_their_tests() {
     });
 }
 
+/// With a screen that nobody sees.
+#[test]
+fn windows_work() {
+    let has = |program: &str, arguments: &[&str]| {
+        Command::new(program).args(arguments).output().map_or(false, |output| output.status.success())
+    };
+    if !has("pkg-config", &["--exists", "gtk4"]) || !has("which", &["xvfb-run"]) {
+        println!("skipped, because GTK 4 or xvfb is not installed");
+        return;
+    }
+    let mut command = with_cache("xvfb-run");
+    command.args(["-a", env!("CARGO_BIN_EXE_dacapo"), "test", "examples/gtk"]);
+    let output = command.env("GSK_RENDERER", "cairo").current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{}{}", printed, String::from_utf8_lossy(&output.stderr));
+}
+
 #[test]
 fn tests_of_the_library_release_their_memory() {
     if Command::new("valgrind").arg("--version").output().is_err() {

@@ -1,0 +1,29 @@
+# A window that greets, counts, and gets something from another thread
+from mod import startGtk, untilClosed, later, Window, Label, Button, Entry, column, row
+
+def main() -> Result[(), {message: String}] =
+    startGtk()?
+    let count = Mutex.new(0)
+    let greeting = Label.new("Hello!")
+    let name = Entry.new("")
+    name.onChange(fn(text) => greeting.set(if text.isEmpty(): "Hello!" else: "Hello, " + text + "!"))
+
+    let clicks = Label.new("Nobody has clicked yet")
+    let button = Button.new("Click me")
+    button.onClick(fn() =>
+        count.change(fn(n) => n = n + 1)
+        clicks.set(count.get().toString() + " clicks"))
+
+    let slow = Label.new("A task is running")
+    spawn(fn() =>
+        sleep(milliseconds(500))
+        later(fn() => slow.set("The task is done")))
+
+    let window = Window.new("End", 360, 240)
+    let done = Button.new("Close")
+    done.onClick(fn() => window.close())
+    window.setContent(column([greeting.share, name.share, clicks.share, row([button.share, done.share]), slow.share]))
+    window.show()
+    untilClosed()
+    print("closed after " + count.get().toString() + " clicks")
+    Ok(())

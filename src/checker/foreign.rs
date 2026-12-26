@@ -119,16 +119,14 @@ pub fn check(env: &Env, id: FuncId) -> Vec<Diagnostic> {
     } else {
         for param in &def.params {
             let is_function = matches!(param.ty.unheld(), Ty::Func(..));
-            if is_function && passing(param) == Passing::Own {
-                error("C cannot keep a function yet, only call it until its own is done. Leave out `given`".to_string(), &param.span);
-            } else if is_function && lent(env, &param.ty).is_none() {
+            if is_function && lent(env, &param.ty).is_none() {
                 let message = format!(
                     "C cannot call a `{}`. Such a function can get {}, and give a number, `bool`, `char` or nothing",
                     env.show(&param.ty),
                     ALLOWED
                 );
                 error(message, &param.span);
-            } else if passing(param) != Passing::Borrow {
+            } else if passing(param) != Passing::Borrow && !is_function {
                 error("C only borrows its arguments. Leave out `given` and `mut`".to_string(), &param.span);
             } else if cross(env, &param.ty).is_none() && !param.ty.has_error() {
                 error(format!("C cannot get a `{}`, only {}", env.show(&param.ty), ALLOWED), &param.span);
@@ -241,7 +239,9 @@ pub fn header(env: &Env, module: usize, funcs: &[FuncId]) -> String {
                     }
                     let result = result.map_or("void", c_number);
                     let symbol = bridge_symbol(env, *id, index);
-                    let _ = write!(text, "\nstruct {};\n{} {}({}) END_SYMBOL(\"{}\");\n", own, result, own, args.join(", "), symbol);
+                    // Only for those that can be kept, there is something to call `end_keep` with.
+                    let inside = if passing(param) == Passing::Own { " { end_kept kept; }" } else { "" };
+                    let _ = write!(text, "\nstruct {}{};\n{} {}({}) END_SYMBOL(\"{}\");\n", own, inside, result, own, args.join(", "), symbol);
                     format!("struct {} *", own)
                 }
                 Cross::Prim(prim) => format!("{} ", c_number(prim)),

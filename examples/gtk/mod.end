@@ -1,0 +1,67 @@
+# Windows, with GTK 4:
+#
+#     startGtk()?
+#     let count = Mutex.new(0)
+#     let label = Label.new("Nobody has clicked yet")
+#     let button = Button.new("Click")
+#     button.onClick(fn() =>
+#         count.change(fn(n) => n = n + 1)
+#         label.set(count.get().toString() + " clicks"))
+#     let window = Window.new("Counter", 300, 150)
+#     window.setContent(column([label, button]))
+#     window.show()
+#     untilClosed()
+#
+# Widgets only work on the thread that called `startGtk`. Tasks use `later(fn() => label.set("done"))`.
+#
+# A function keeps what it uses. One for a button of a window can use that window, since closing it lets go of all functions.
+from raw import Widget, initialize, loop, window, setContent, show, destroy, askToClose, box, append
+from raw import label, setLabel, labelText, button, onClick, click, entry, entryText, setEntry, onChange
+export from raw import later, Widget
+
+export def type NoDisplay = {message: String}
+
+# Call this first.
+export def startGtk() -> Result[(), NoDisplay] = if initialize(): Ok(())
+else: Err({message = "GTK found no display to show windows on"})
+
+# Handles everything that happens, until all windows are closed.
+export def untilClosed() -> () = loop()
+
+# Whatever can be in a window
+export def type Shown without copy = {widget: Widget}
+
+export def type Window without copy = {private widget: Widget}
+export def Window.new(title: String, width: i32, height: i32) -> Window = {widget = window(title, width, height)}
+export def Window.setContent(self: Window, content: Shown) -> () = setContent(self.widget, content.widget)
+export def Window.show(self: Window) -> () = show(self.widget)
+export def Window.close(self: Window) -> () = destroy(self.widget)
+# As if somebody closed it, for tests
+export def Window.askToClose(self: Window) -> () = askToClose(self.widget)
+
+export def type Label without copy = Shown
+export def Label.new(text: String) -> Label = {widget = label(text)}
+export def Label.set(self: Label, text: String) -> () = setLabel(self.widget, text)
+export def Label.text(self: Label) -> String = labelText(self.widget)
+
+export def type Button without copy = Shown
+export def Button.new(text: String) -> Button = {widget = button(text)}
+export def Button.onClick(self: Button, f: given () -> ()) -> () = onClick(self.widget, f.give)
+# As if somebody clicked it, for tests
+export def Button.click(self: Button) -> () = click(self.widget)
+
+export def type Entry without copy = Shown
+export def Entry.new(text: String) -> Entry = {widget = entry(text)}
+export def Entry.text(self: Entry) -> String = entryText(self.widget)
+export def Entry.set(self: Entry, text: String) -> () = setEntry(self.widget, text)
+# Gets the new text after each change.
+export def Entry.onChange(self: Entry, f: given (String) -> ()) -> () = onChange(self.widget, f.give)
+
+# One below the other
+export def column(children: Vec[Shown]) -> Shown = with(box(false, 12), children)
+# Next to each other
+export def row(children: Vec[Shown]) -> Shown = with(box(true, 12), children)
+
+def with(box: given Widget, children: Vec[Shown]) -> Shown =
+    for child in children: append(box, child.widget)
+    {widget = box.give}

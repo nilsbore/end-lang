@@ -1,0 +1,6 @@
+name = "gtk"
+version = "0.1.0"
+
+# Uses the GTK 4 of the computer, such as `libgtk-4-dev` on Debian and Ubuntu.
+[c]
+pkg-config = ["gtk4"]

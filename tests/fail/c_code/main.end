@@ -9,7 +9,7 @@
 # error: 31: `Handle` has no field `pointer`
 # error: 32: `Handle` does not implement `ToString`
 # error: 33: `h` gets a new owner here
-# error: 35: C cannot keep a function yet
+# error: 35: C cannot call a `() -> String`
 # error: 36: C cannot call a `(mut i32) -> ()`. Such a function can get
 # error: 37: C cannot call a `() -> String`
 # error: 38: C cannot call a `(() -> ()) -> ()`
@@ -32,7 +32,7 @@ def pointer(h: Handle) -> i32 = h.pointer
 def show(h: Handle) -> () = print(h)
 def both(h: given Handle) -> Vec[Handle] = [h, h]
 
-def keep(f: given () -> ()) -> () = c
+def keep(f: given () -> String) -> () = c
 def change(f: (mut i32) -> ()) -> () = c
 def text(f: () -> String) -> () = c
 def nested(f: (() -> ()) -> ()) -> () = c

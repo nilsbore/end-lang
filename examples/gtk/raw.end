@@ -1,0 +1,30 @@
+# The parts of GTK that `mod.end` uses. All widgets only work on the thread that calls `initialize`.
+export def type Widget without copy = c
+
+export def initialize() -> bool = c
+# Until there are no windows any more
+export def loop() -> () = c
+# On the thread of the widgets, as soon as it has time. Other threads can call this.
+export def later(f: given () -> ()) -> () = c
+
+export def window(title: String, width: i32, height: i32) -> Widget = c
+export def setContent(window: Widget, content: Widget) -> () = c
+export def show(window: Widget) -> () = c
+export def destroy(window: Widget) -> () = c
+export def askToClose(window: Widget) -> () = c
+
+export def box(isRow: bool, spacing: i32) -> Widget = c
+export def append(box: Widget, child: Widget) -> () = c
+
+export def label(text: String) -> Widget = c
+export def setLabel(label: Widget, text: String) -> () = c
+export def labelText(label: Widget) -> String = c
+
+export def button(text: String) -> Widget = c
+export def onClick(button: Widget, f: given () -> ()) -> () = c
+export def click(button: Widget) -> () = c
+
+export def entry(text: String) -> Widget = c
+export def entryText(entry: Widget) -> String = c
+export def setEntry(entry: Widget, text: String) -> () = c
+export def onChange(entry: Widget, f: given (String) -> ()) -> () = c

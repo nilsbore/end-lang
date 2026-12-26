@@ -573,6 +573,7 @@ url = "https://sqlite.org/2024/sqlite-amalgamation-3460000.zip"    # or a list, 
 sha256 = "712a7d09..."              # without it, the error says what it is
 
 [c.linux]                           # also macos and windows
+pkg-config = ["gtk4"]               # installed libraries that `pkg-config` knows. `PKG_CONFIG` names another one
 link = ["ssl"]                      # `libssl.so` of the computer. On macOS, there are `frameworks`
 ```
 
@@ -584,7 +585,14 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut (i32) -> bool) -> () = c`, until its own one is done. For C, that
   is `bool raw_each_f(struct raw_each_f *f, int32_t value1)`. It can pass `f` through a library as the `void *` that comes with a callback.
   Such a function can use the same handles again, and gives a number, `bool`, `char` or nothing
-- C cannot keep a function (`f: given (...) -> ...`) yet, and there is no C++. For events, C can put them into a queue, and End asks for the next one
+- C can keep a function whose parameter is `given`, as in `def onClick(button: Widget, f: given () -> ()) -> () = c`. `end_keep(&f->kept)` keeps it, and
+  `end_drop(f)` lets go of it, which most libraries call themselves if they get it as the cleanup function. Any thread can call such a function, also
+  one that C has started. As its type says, it changes nothing outside, except through a `Mutex` or a handle. While C keeps one, no deadlock is
+  reported, because C could still call it
+- A function that uses the handle which keeps it is never released, unless the library lets go of it when something is closed. `examples/gtk` does
+- `end_make_handle_here` is for what only works on the thread that made it, such as windows. Using it on another one stops the program. If the last
+  owner is on another thread, it is released on its own one, the next time that this calls C or is called
+- There is no C++. For events, C can also put them into a queue, and End asks for the next one
 - `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
 
 ### Export/Import Syntax
@@ -699,6 +707,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   belongs into `Maker::what`
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
+- `windows_work` runs the tests of `examples/gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
 
 ### Example Files
@@ -721,6 +730,7 @@ The `examples/` directory contains various language examples:
   refunds and purchases, and records that get more fields on their way
 - `sqlite/` - A package for databases, which downloads the source of SQLite. `raw.end` and `raw.c` are the border to C, and `mod.end` makes it hard to use
   wrongly
+- `gtk/` - A package for windows with the GTK 4 of the computer, and a small program. Its tests need a display
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse
@@ -917,6 +927,7 @@ Rules that are easy to miss:
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found
+- Threads that C has started only count as running between `end_enter` and `end_leave`, around calls of functions that C can keep
 - `c_object` in `link.rs` remembers which files a C file includes, and compiles it again if one of them has changed
 - Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions

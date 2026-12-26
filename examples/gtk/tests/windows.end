@@ -1,0 +1,69 @@
+# These need a display. Without a screen, `xvfb-run dacapo test` has one.
+from mod import NoDisplay, startGtk, untilClosed, later, Window, Label, Button, Entry, column, row
+
+def test "clicks and texts" -> Result[(), NoDisplay] =
+    startGtk()?
+    let count = Mutex.new(0)
+    let label = Label.new("start")
+    let button = Button.new("Click")
+    button.onClick(fn() => label.set("first"))
+    button.onClick(fn() => count.change(fn(n) => n = n + 1))
+    button.click()
+    button.click()
+    assertEqual((label.text(), count.get()), ("first", 2))
+    let entry = Entry.new("a")
+    entry.onChange(fn(text) => label.set("now " + text))
+    entry.set("Grüße")
+    assertEqual((entry.text(), label.text()), ("Grüße", "now Grüße"))
+    Ok(())
+
+def type Traced without copy = {name: String, cleanup: Cleanup}
+def look(traced: Traced) -> () = assert(traced.name.len() > 0)
+
+def test "closing a window lets go of functions that use it" -> Result[(), NoDisplay] = closes(true)
+def test "also if somebody else closes it" -> Result[(), NoDisplay] = closes(false)
+
+def closes(byButton: bool) -> Result[(), NoDisplay] =
+    startGtk()?
+    let gone = Mutex.new(false)
+    if true:
+        let traced = Traced(name = "one", cleanup = onRelease(fn() => gone.change(fn(it) => it = true)))
+        let window = Window.new("Test", 100, 100)
+        let button = Button.new("Close")
+        button.onClick(fn() =>
+            look(traced)
+            window.close())
+        window.setContent(column([button.share, Label.new("text")]))
+        window.show()
+        if byButton: later(fn() => button.click())
+        else: later(fn() => window.askToClose())
+        untilClosed()
+    assert(gone.get())
+    Ok(())
+
+def test "a task can change a window later" -> Result[(), NoDisplay] =
+    startGtk()?
+    let label = Label.new("waiting")
+    let window = Window.new("Test", 100, 100)
+    window.setContent(row([label.share]))
+    window.show()
+    let task = spawn(fn() =>
+        sleep(milliseconds(20))
+        for i in range(0, 100): later(fn() => label.set(i.toString()))
+        later(fn() => window.close()))
+    untilClosed()
+    task.wait()
+    assertEqual(label.text(), "99")
+    Ok(())
+
+def test "but not directly" -> Result[(), NoDisplay] =
+    shouldStop("this can only be used on the thread that made it")
+    startGtk()?
+    let label = Label.new("waiting")
+    let (started, start) = channel()
+    let task = spawn(fn() =>
+        started.put(true)
+        label.set("done"))
+    start.get()
+    task.wait()
+    Ok(())

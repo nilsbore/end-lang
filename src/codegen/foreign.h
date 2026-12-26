@@ -64,5 +64,18 @@ void *end_make_handle_in(void *whole, void *pointer, void (*release)(void *point
 // What a handle is for.
 void *end_pointer(const void *handle);
 
+// The same for something that only works on the thread that made it, as in most libraries for windows. Using it on another one stops the
+// program. If the last owner is on another thread, it is released the next time that its own one calls C, or is called.
+void *end_make_handle_here(void *pointer, void (*release)(void *pointer));
+
+// Functions that C can keep are those whose parameter is `given`, such as `f: given (i32) -> ()`. `end_keep(&f->kept)` keeps it, and
+// `end_drop(f)` is for when it is not needed any more. That can be passed on as the cleanup function that many libraries ask for. Any
+// thread can call such a function, also several at the same time.
+typedef struct {
+    int64_t private_;
+} end_kept;
+void end_keep(end_kept *function);
+void end_drop(void *function);
+
 // Stops the program with a message, for mistakes of whoever calls this.
 _Noreturn void end_stop_with(const char *message);

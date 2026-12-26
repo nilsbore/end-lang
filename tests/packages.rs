@@ -383,7 +383,7 @@ fn dependencies_can_be_added() {
 fn the_examples_are_packages() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let world = World::new();
-    for name in ["gui", "todo", "settings", "runner", "sqlite"] {
+    for name in ["gui", "todo", "settings", "runner", "sqlite", "gtk"] {
         let path = examples.join(name);
         assert_eq!(world.compiler(".", &["check", path.to_str().unwrap()]), (0, String::new()));
     }
@@ -530,6 +530,11 @@ fn mistakes_in_c_code_are_found() {
         assert!(code == 1 && printed.contains(message), "expected: {}\nfound: {}", message, printed);
     }
 
+    world.write("three", &parts(&in_c("three", "[c]\npkg-config = [\"no-such-library\"]", "#define VALUE 1")));
+    world.write("three", &[("main.end", "def main() -> () = ()")]);
+    let (code, printed) = world.compiler("three", &["run"]);
+    assert!(code == 1 && printed.contains("`no-such-library`"), "{}", printed);
+
     // C code has to be mentioned by a package.
     world.write("two", &parts(&in_c("two", "", "#define VALUE 1")));
     world.fails("two", "A package also needs a `[c]` in its `dacapo.toml`");
@@ -541,6 +546,7 @@ fn mistakes_in_c_code_are_found() {
         ("sources = \"raw.c\"", "`sources` should be a list of texts"),
         ("include = [\"raw.c\"]", "there is no directory `raw.c`"),
         ("link = [\"-Wl,x\"]", "is not the name of a library"),
+        ("pkg-config = [\"--version\"]", "is not the name of a library"),
         ("flags = [\"-O3\"]", "unknown key `flags`. There are `sources`"),
         ("[c.linus]", "unknown key `linus`. Did you mean `linux`?"),
         ("define = { A = 1 }", "`define` should be a table with texts"),

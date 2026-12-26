@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use toml_edit::Item;
 
 pub const SYSTEMS: [&str; 3] = ["linux", "macos", "windows"];
-const KEYS: [&str; 5] = ["sources", "include", "define", "link", "frameworks"];
+const KEYS: [&str; 6] = ["sources", "include", "define", "link", "pkg-config", "frameworks"];
 
 /// The C code of a package.
 #[derive(Clone, Debug, Default)]
@@ -44,6 +44,8 @@ pub struct Native {
     download: Option<Download>,
     /// Where the download is, once somebody needs it. Checking a program does not.
     archive: OnceLock<PathBuf>,
+    /// What `pkg-config` says: options for compiling, and for linking.
+    installed: OnceLock<(Vec<String>, Vec<String>)>,
 }
 
 /// An archive with C code that is not in the package itself.
@@ -62,6 +64,8 @@ pub struct Part {
     pub define: Vec<(String, String)>,
     /// Libraries that are already on the computer.
     pub link: Vec<String>,
+    /// The same, for those that `pkg-config` knows more about, such as where their headers are.
+    pub pkg_config: Vec<String>,
     pub frameworks: Vec<String>,
 }
 
@@ -145,6 +149,7 @@ impl Native {
             part.include.extend(more.include);
             part.define.extend(more.define);
             part.link.extend(more.link);
+            part.pkg_config.extend(more.pkg_config);
             part.frameworks.extend(more.frameworks);
         }
         part
@@ -152,6 +157,15 @@ impl Native {
 
     /// Get what is not in the package, and look if everything is there then.
     pub fn fetch(&self, system: &str) -> Result<(), String> {
+        let wanted = self.part(system).pkg_config;
+        if !wanted.is_empty() {
+            // For `isystem`, see `options`.
+            let compile = pkg_config("--cflags", &wanted)?.into_iter().flat_map(|option| match option.strip_prefix("-I") {
+                Some(path) => vec!["-isystem".to_string(), path.to_string()],
+                None => vec![option],
+            });
+            let _ = self.installed.set((compile.collect(), pkg_config("--libs", &wanted)?));
+        }
         let Some(download) = &self.download else { return Ok(()) };
         let archive = download.fetch()?;
         let part = self.part(system);
@@ -179,7 +193,7 @@ impl Native {
         let include = part.include.iter().flat_map(|path| ["-isystem".to_string(), self.find(path).display().to_string()]);
         let archive = self.archive.get().into_iter().flat_map(|path| ["-isystem".to_string(), path.display().to_string()]);
         let define = part.define.iter().map(|(name, value)| format!("-D{}={}", name, value));
-        include.chain(archive).chain(define).collect()
+        include.chain(archive).chain(define).chain(self.installed.get().into_iter().flat_map(|(compile, _)| compile.clone())).collect()
     }
 
     pub fn source_units(&self, system: &str) -> Units {
@@ -187,7 +201,7 @@ impl Native {
         let unit = |path: &String| Unit { path: self.find(path), header: None, options: [vec!["-w".to_string()], self.options(&part)].concat() };
         let link = part.link.iter().map(|name| format!("-l{}", name));
         let frameworks = part.frameworks.iter().flat_map(|name| ["-framework".to_string(), name.clone()]);
-        Units { files: part.sources.iter().map(unit).collect(), link: link.chain(frameworks).collect() }
+        Units { files: part.sources.iter().map(unit).collect(), link: link.chain(frameworks).chain(self.installed.get().into_iter().flat_map(|(_, link)| link.clone())).collect() }
     }
 
     /// The C file of a module. What is only a warning elsewhere would be a wrong use of memory here.
@@ -248,6 +262,7 @@ impl Part {
                 "sources" => part.sources = paths(true)?,
                 "include" => part.include = paths(false)?,
                 "link" => part.link = names()?,
+                "pkg-config" => part.pkg_config = names()?,
                 "frameworks" => part.frameworks = names()?,
                 "define" => {
                     let wrong = || ("`define` should be a table with texts, as in `define = { NAME = \"1\" }`".to_string(), item.span());
@@ -360,6 +375,19 @@ fn run(mut command: Command) -> Result<(), String> {
         true => Ok(()),
         false => Err(errors.lines().last().unwrap_or("it failed").to_string()),
     }
+}
+
+/// `PKG_CONFIG` can name another one, for another system.
+fn pkg_config(what: &str, wanted: &[String]) -> Result<Vec<String>, String> {
+    let program = std::env::var("PKG_CONFIG").unwrap_or_else(|_| "pkg-config".to_string());
+    let output = Command::new(&program).arg(what).args(wanted).stdin(Stdio::null()).output();
+    let output = output.map_err(|error| format!("cannot run `{}`, which knows where `{}` is: {}", program, wanted.join("`, `"), error))?;
+    if !output.status.success() {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let reason = errors.lines().find(|line| line.contains("not found") || line.starts_with("No package")).unwrap_or("it failed");
+        return Err(format!("`{}` has to be installed, with its headers: {}", wanted.join("`, `"), reason));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().map(str::to_string).collect())
 }
 
 fn download(url: &str, file: &Path) -> Result<(), String> {

@@ -709,10 +709,10 @@ Decided on 2026-12-26, and built:
   older `clang`, and was not smaller for SQLite: 2.7 MB, and 2.4 MB for the compressed source. It saved 8 of 26 seconds, once
 - **Handles have a lock**, because every value can be sent to other threads, and most C libraries do not expect that. It costs little if nobody waits
 - [x] C can call functions that are lent to it until its own function is done. The permission says it: without a word, C only borrows them
-- [ ] Functions that C keeps, as `f: given (i32) -> ()`. The type already says that such a function changes nothing outside, so C can call it from any
-  thread. It would be released with the handle that it belongs to. Open points: a function that uses the handle that keeps it is never released, so it
-  should get that as an argument; threads that C started have to be counted, and there is no deadlock while C could still call something; and
-  many graphics libraries need a handle that only works on the thread that made it
+- [x] Functions that C keeps, as `f: given (i32) -> ()`. The type already says that such a function changes nothing outside, so C can call it from
+  any thread. They were tried with GTK. As feared, a button whose function closes its window was never released: the window remembers
+  which widget had the focus, also after it was closed. So the package takes windows apart when they are closed
+- [ ] `examples/gui` could show real windows with that
 - [ ] C++, whose functions have no plain names, and which has exceptions
 - [ ] The runtime itself does not work on Windows
 

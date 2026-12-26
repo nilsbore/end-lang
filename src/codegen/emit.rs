@@ -664,6 +664,7 @@ impl<'a> ModuleWriter<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// What C calls for a function that it got as an argument. It turns what C gives into values of the program, and releases them.
     fn bridge(
         &mut self,
@@ -673,6 +674,7 @@ impl<'a> ModuleWriter<'a> {
         graph: &Function,
         params: &[(Cross, Ty)],
         result: Option<Prim>,
+        is_given: bool,
     ) -> Result<(), String> {
         let env = self.program.env;
         let def = env.func(id);
@@ -680,6 +682,12 @@ impl<'a> ModuleWriter<'a> {
         let mut writer = FunctionWriter::new(self, home, graph, &[]);
         let mut args = Vec::new();
         let mut given = Vec::new();
+        if is_given {
+            // It can come from a thread that the program does not know.
+            writer.module.runtime("void @end_enter()");
+            writer.module.runtime("void @end_leave()");
+            writer.line("call void @end_enter()".to_string());
+        }
         for (index, (cross, ty)) in params.iter().enumerate() {
             let param = format!("%p{}", index + 1);
             match cross {
@@ -716,6 +724,9 @@ impl<'a> ModuleWriter<'a> {
         };
         for (space, ty) in given {
             writer.count(&space, &ty, Count::Release)?;
+        }
+        if is_given {
+            writer.line("call void @end_leave()".to_string());
         }
         writer.line(result.map_or("ret void".to_string(), |prim| format!("ret {} {}", in_register(prim), value)));
         let code = writer.finish();
@@ -2265,7 +2276,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let is_in_memory = result.scalar().is_none() && result.size > 0;
         let mut args = Vec::new();
         let mut handles = Vec::new();
-        for (index, (ty, _)) in signature.params.iter().enumerate() {
+        let mut owned = Vec::new();
+        for (index, (ty, passing)) in signature.params.iter().enumerate() {
             let param = format!("%p{}", index + is_in_memory as usize);
             match foreign::cross(env, ty).expect("the checker allows nothing else") {
                 Cross::Prim(prim) => args.push(format!("{} {}", c_type(prim), param)),
@@ -2282,7 +2294,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 Cross::Function => {
                     args.push(format!("ptr {}", param));
                     let (params, result) = foreign::lent(env, ty).expect("the checker allows nothing else");
-                    self.module.bridge(id, index, self.home, self.graph, &params, result)?;
+                    let is_given = *passing == Passing::Own;
+                    self.module.bridge(id, index, self.home, self.graph, &params, result, is_given)?;
+                    if is_given {
+                        let layout = self.layout(ty)?;
+                        let space = self.space(&layout);
+                        self.store(&param, &space, &layout);
+                        owned.push((space, ty.clone()));
+                    }
                 }
                 Cross::Handle(_) => {
                     handles.push(param.clone());
@@ -2344,6 +2363,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         };
         if let Some(lock) = &lock {
             self.line(format!("call void @end_unlock_handles{}", lock));
+        }
+        // C has made itself another owner if it keeps them.
+        for (space, ty) in owned {
+            self.count(&space, &ty, Count::Release)?;
         }
 
         match gives {

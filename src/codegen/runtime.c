@@ -1066,7 +1066,10 @@ void end_printErrorLine(const String *line) {
 static int argument_count;
 static char **argument_values;
 
+static void own_this_thread(void);
+
 void end_start(int32_t count, char **values) {
+    own_this_thread();
     argument_count = count;
     argument_values = values;
     static char space[SIGNAL_STACK];
@@ -1145,6 +1148,11 @@ static int sleeping;
 static struct Timer *next_timer;
 static int64_t unfinished;
 static bool leaving;
+// Functions that C keeps. As long as there are some, it can still call them, also if all threads of the program wait.
+static int64_t kept;
+// Threads that C has started are only counted while they are in such a function.
+static _Thread_local bool is_own_thread;
+static _Thread_local int visits;
 
 // Times are in nanoseconds, of a clock that nobody can change.
 #define FOREVER INT64_MAX
@@ -1223,6 +1231,8 @@ static void wake_all(Waiters *waiters) {
     while (wake_one(waiters)) {}
 }
 
+static void own_this_thread(void) { is_own_thread = true; }
+
 static void *worker(void *unused);
 
 // Let another thread run tasks, if there are any and not too many threads run already.
@@ -1252,7 +1262,7 @@ static void show_output(void) {
 // Give up the turn of this thread until something wakes it up.
 static void block(Waiters *waiters) {
     // The first thread is one of those that wait, or the program would have ended.
-    if (--running == 0 && !first_task && !sleeping && !next_timer) {
+    if (--running == 0 && !first_task && !sleeping && !next_timer && !kept) {
         end_panic("all threads wait for each other, so none can go on");
     }
     provide();
@@ -1337,6 +1347,7 @@ static void run(Task *task) {
 }
 
 static void *worker(void *unused) {
+    own_this_thread();
     (void)unused;
     void *space = malloc(SIGNAL_STACK);
     if (!space) end_panic("out of memory");
@@ -1691,7 +1702,13 @@ typedef struct Foreign {
     const char *user;
     int uses;
     Waiters waiters;
+    // The thread that made it, if it only works there.
+    int64_t home;
+    struct Foreign *next_unreleased;
 } Foreign;
+
+// Those that lost their last owner on another thread than their own, which releases them later.
+static Foreign *unreleased;
 
 // Its address is different for each thread.
 static _Thread_local char this_thread;
@@ -1760,9 +1777,89 @@ static Foreign *with_lock(Foreign *foreign) {
     return foreign;
 }
 
+static int64_t thread_number(void) {
+    static int64_t last;
+    static _Thread_local int64_t number;
+    if (!number) number = __atomic_add_fetch(&last, 1, __ATOMIC_RELAXED);
+    return number;
+}
+
+void *end_make_handle_here(void *pointer, void (*release)(void *)) {
+    Foreign *foreign = end_make_handle(pointer, release);
+    if (foreign) foreign->home = thread_number();
+    return foreign;
+}
+
+static void release_foreign(Foreign *foreign);
+
+static void release_what_waits(void) {
+    for (;;) {
+        if (!__atomic_load_n(&unreleased, __ATOMIC_RELAXED)) return;
+        pthread_mutex_lock(&lock);
+        Foreign **at = &unreleased;
+        while (*at && with_lock(*at)->home != thread_number()) at = &(*at)->next_unreleased;
+        Foreign *found = *at;
+        if (found) __atomic_store_n(at, found->next_unreleased, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&lock);
+        if (!found) return;
+        release_foreign(found);
+    }
+}
+
+// Functions that C keeps
+
+void end_keep(Function *function) {
+    // From now on, any thread can call it.
+    if (!end_threads) end_threads = 1;
+    if (owners(&function->count)) add_owner(&function->count);
+    pthread_mutex_lock(&lock);
+    kept++;
+    pthread_mutex_unlock(&lock);
+}
+
+// Around each call of a function that C can keep.
+void end_enter(void) {
+    if (!is_own_thread && visits++ == 0) {
+        pthread_mutex_lock(&lock);
+        running++;
+        pthread_mutex_unlock(&lock);
+    }
+    release_what_waits();
+}
+
+void end_leave(void) {
+    if (is_own_thread || --visits) return;
+    pthread_mutex_lock(&lock);
+    running--;
+    provide();
+    show_output();
+    pthread_mutex_unlock(&lock);
+    // This thread may never come back.
+    free(unowned);
+    unowned = NULL;
+    unowned_capacity = 0;
+}
+
+// Releasing it can also call functions of the program.
+void end_drop(void *function) {
+    end_enter();
+    release_function(function);
+    pthread_mutex_lock(&lock);
+    kept--;
+    pthread_mutex_unlock(&lock);
+    end_leave();
+}
+
 // Take the locks of these, always in the same order, so that two threads never wait for each other. Some can be NULL. This is also counted
 // while there is only one thread, since a function that C calls can start others.
 void end_lock_handles(Foreign **handles, int32_t count) {
+    release_what_waits();
+    for (int32_t i = 0; i < count; i++) {
+        int64_t home = handles[i] ? with_lock(handles[i])->home : 0;
+        if (home && home != thread_number()) {
+            stop_with("this can only be used on the thread that made it, which most programs with windows call `main` on");
+        }
+    }
     bool has_threads = end_threads;
     if (has_threads) pthread_mutex_lock(&lock);
     Foreign *before = NULL;
@@ -1796,6 +1893,14 @@ void end_unlock_handles(Foreign **handles, int32_t count) {
 static void release_foreign(Foreign *foreign) {
     while (foreign) {
         Foreign *whole = foreign->whole;
+        int64_t home = with_lock(foreign)->home;
+        if (home && home != thread_number()) {
+            pthread_mutex_lock(&lock);
+            foreign->next_unreleased = unreleased;
+            __atomic_store_n(&unreleased, foreign, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&lock);
+            return;
+        }
         end_lock_handles(&foreign, 1);
         if (foreign->release) foreign->release(foreign->pointer);
         end_unlock_handles(&foreign, 1);
