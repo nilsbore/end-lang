@@ -1,0 +1,25 @@
+from page import parsePage, urlOf, summary, words, Page, Mistake
+from std.date import Date
+
+def parsed(text: String) -> Result[Page, Mistake] = parsePage(path("content/a.md"), "a.md", text)
+
+def test "addresses" =
+    assertEqual(["index.md", "a.md", "blog/index.md", "blog/a b.md", "reindex.md"].map(urlOf), ["/", "/a/", "/blog/", "/blog/a b/", "/reindex/"])
+
+def test "a page" =
+    let page = parsed("+++\ntitle = 'A'\ndate = 2024-05-01\ntags = ['x', 'y']\n+++\n# A\n\nOne *two*\nthree.\n\nFour").orPanic()
+    assertEqual((page.title, page.url, page.date, page.tags.ref, page.is_draft, page.template), ("A", "/a/", Date.of(2024, 5, 1), ["x", "y"].ref, false, "page"))
+    assertEqual((summary(page), words(page)), ("One two three.", 5))
+
+def test "mistakes" =
+    let cases = [
+        ("# A", "content/a.md:1: a page starts with its settings, between two lines with `+++`"),
+        ("+++\ntitle = 'a'\n", "content/a.md:1: these settings never end. They need a line with `+++`"),
+        ("+++\n+++\na", "content/a.md: title is missing"),
+        ("+++\n\ntitle = \n+++\n", "content/a.md:3: "),
+        ("+++\ntitle = 'a'\ntag = 'b'\n+++\n", "content/a.md: tag has no meaning. There can be title, date, tags, draft, template"),
+        ("+++\ntitle = 'a'\n+++\nb\n\n```\nc", "content/a.md:6: this code never ends"),
+    ]
+    for (text, message) in cases:
+        let found = parsed(text).err().map(fn(e) => e.message).or("no mistake")
+        assert(found.startsWith(message))

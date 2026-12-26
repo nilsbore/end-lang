@@ -689,6 +689,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   Nothing hidden: `get` alone has a connection of its own. Answers can be sent and read bit by bit
 - [x] HTTP/2 for `Client` and `std.https`, and WebSockets on both sides (2026-12-26). The rules are written in End and not in C, because they read what strangers send. Compared with
   the implementations of Python, Node, curl and Chrome. The headers that are sent are not remembered by the other side, since their size could tell secrets
+- [x] `examples/site`, a program that uses most of the library at once (2026-12-26). It showed what was missing: functions with a name that ask for less than they
+  get, `orPanic`, `gatherAll`, `Path.relativeTo`, an order for `Option`, and arms in brackets that belonged to the wrong `match`
+- [ ] Open: `ref Path` and `Path` are two types, although a `Path` is always copied, so `(file, 1)` in a loop is a `(ref Path, i32)`. For a `String` they are the same
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be

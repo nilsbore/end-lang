@@ -1,0 +1,84 @@
+# Makes a website from texts.
+#
+#     dacapo run examples/site -- new blog
+#     dacapo run examples/site -- serve blog           # shows it, and again after each change
+#     dacapo run examples/site -- build blog --to public
+#     dacapo run examples/site -- check blog --outside
+#
+# See `site.end` for what is in the directory of a site, `page.end` for pages, and `template.end` for templates.
+from links import deadLinks, deadLinksOutside
+from output import writeSite
+from page import Mistake
+from serve import serve
+from site import readSite, Site, Output, Mistakes
+from start import starter
+from std.cli import Cli, readArgs
+from std.compress import makeZip
+from std.files import replaceBytes, Exists
+from std.http import Client
+from std.server import Unreachable
+
+def type Options without copy = {directory: Path, action: Action}
+
+def type Action without copy =
+    | New
+    | Build(Path, Option[Path], bool)
+    | Check(bool)
+    | Serve(u16, bool)
+
+def options(cli: mut Cli) -> Options =
+    let command = cli.mut.command([
+        ("new", "make a small site to start from"),
+        ("build", "make all files that a server needs"),
+        ("check", "look for mistakes and dead links"),
+        ("serve", "show the site on this computer, and again after each change"),
+    ])
+    let drafts = fn(cli: mut Cli) => cli.mut.flag("--drafts", "also pages that are not finished")
+    let action = match command:
+        | "new" => New
+        | "build" => Build(path(cli.mut.option("--to -t", "where to put the files").or("public")),
+            cli.mut.option("--zip", "also put all of them into this file").map(path), drafts(cli.mut))
+        | "check" => Check(cli.mut.flag("--outside", "also ask other sites if their pages are there"))
+        | _ => Serve(u16(cli.mut.number("--port -p", "where to show it", range(1, 65536)).or(8000)), drafts(cli.mut))
+    {action.give, directory = path(cli.mut.argument("DIRECTORY", "the one with `site.toml`"))}
+
+def type Problems = Mistakes | FileError | Exists | Unreachable | Problem
+
+def main() -> Result[(), Problems] =
+    let {directory, action} = readArgs("Makes a website from texts.", options).give
+    match action:
+    | New => create(directory)
+    | Build(target, zip, drafts) =>
+        let start = Instant.now()
+        let site = readSite(directory, drafts)?.give
+        let outputs = site.render("")?.give
+        # They are wrong, but not a reason to keep everything else from the readers.
+        for {message} in deadLinks(site, outputs): printError(message)
+        let {changed, same, removed} = writeSite(site, outputs, target)?
+        match zip:
+        | Some(file) => writeZip(file, site, outputs)?
+        | None => ()
+        print(changed.toString() + " new, " + same.toString() + " the same, " + removed.toString() + " removed, in " + start.elapsed().toString())
+        Ok(())
+    | Check(outside) =>
+        let site = readSite(directory, true)?.give
+        let wrong = deadLinks(site, site.render("")?)
+        if outside: wrong.mut.extend(deadLinksOutside(site, Client.new()))
+        for {message} in wrong: print(message)
+        if wrong.isEmpty(): Ok(()) else: Err(Problem(message = "there are " + wrong.len().toString() + " dead links"))
+    | Serve(port, drafts) => serve(directory, port, drafts)
+
+def writeZip(file: Path, site: Site, outputs: Vec[Output]) -> Result[(), FileError] =
+    let all = outputs.map(fn({name, bytes}) => (name, bytes.share))
+    for {name, source} in site.files: all.mut.push((name, readBytes(source)?))
+    replaceBytes(file, makeZip(all))
+
+# Never writes over anything.
+def create(directory: Path) -> Result[(), FileError | Exists] =
+    if directory.exists(): return Err(Exists(path = directory, message = directory.toString() + " exists already"))
+    for (name, text) in starter:
+        let file = directory / name
+        makeDirectory(file.parent().or(directory))?
+        writeFile(file, text)?
+    print("made " + directory.toString() + ". `serve " + directory.toString() + "` shows it")
+    Ok(())

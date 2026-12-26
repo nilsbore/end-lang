@@ -1,0 +1,118 @@
+# Templates: HTML with places for values.
+#
+#     <h1>{{title}}</h1>
+#     {{if tags}}<ul>{{each tags}}<li>{{name}}</li>{{end}}</ul>{{else}}<p>No tags</p>{{end}}
+#     {{include footer}}
+#
+# A `Text` is always escaped, and only an `Html` is not. So whoever writes a template cannot forget it. A name that does not exist is an error.
+from std.regex import regex, Regex
+from std.server import escapeHtml
+
+export def type Value without copy = | Text(String) | Html(String) | Flag(bool) | List(Vec[Map[String, Value]])
+
+# What a name stands for. Inside of `each`, those of the item come first.
+export def type Names = (String) -> Option[Value]
+
+export def type Template without copy = {name: String, parts: Vec[Part]}
+
+def type Part without copy =
+    | Words(String)
+    | Insert(String, i32)
+    | Include(String, i32)
+    | Each(String, i32, Vec[Part])
+    | If(String, i32, Vec[Part], Vec[Part])
+
+export def type TemplateError = {name: String, line: i32, message: String}
+
+def broken(name: String, line: i32, message: String) -> TemplateError = {name, line, message}
+
+# Reading
+
+def tag: Regex = regex("\\{\\{\\s*([\\w./-]+)(?:\\s+([\\w.-]+))?\\s*\\}\\}").orPanic()
+
+# The text before a tag, and what is in it
+def type Tag = {before: String, word: String, about: String, line: i32}
+
+export def parseTemplate(name: String, text: String) -> Result[Template, TemplateError] =
+    let tags: Vec[Tag] = []
+    let (at, line) = (0, 1)
+    for found in tag.findAll(text).give:
+        let before = text.slice(at, found.start)
+        line = line + before.split("\n").len() - 1
+        tags.mut.push({before, word = found.group(1).or(""), about = found.group(2).or(""), line})
+        at = found.end
+    let tags = Tags(name = name, all = tags.give, at = 0)
+    let (parts, end) = tags.mut.parts()?.give
+    match end:
+    | Some(end) => return Err(broken(name, end.line, "there is nothing that `" + end.word + "` belongs to"))
+    | None => ()
+    parts.mut.push(Words(text.slice(at, text.len())))
+    Ok({name, parts.give})
+
+def type Tags without copy = {name: String, all: Vec[Tag], at: i32}
+
+# Everything up to an `end` or `else`, which it also gives
+def Tags.parts(self: mut Tags) -> Result[(Vec[Part], Option[Tag]), TemplateError] =
+    let parts: Vec[Part] = []
+    while self.at < self.all.len():
+        let {before, word, about, line} = self.all[self.at]
+        self.at = self.at + 1
+        parts.mut.push(Words(before))
+        let is_alone = word != "each" && word != "if" && word != "include"
+        if is_alone != about.isEmpty():
+            return Err(broken(self.name, line, if is_alone: "`" + word + "` stands alone" else: "`" + word + "` needs a name"))
+        match word:
+        | "end" => return Ok((parts, Some({before, word, about, line})))
+        | "else" => return Ok((parts, Some({before, word, about, line})))
+        | "include" => parts.mut.push(Include(about, line))
+        | "each" =>
+            let (inside, _) = self.mut.block(word, line, ["end"])?.give
+            parts.mut.push(Each(about, line, inside.give))
+        | "if" =>
+            let (inside, end) = self.mut.block(word, line, ["end", "else"])?.give
+            let (other, _) = if end == "else": self.mut.block(word, line, ["end"])?.give else: ([], "")
+            parts.mut.push(If(about, line, inside.give, other.give))
+        | _ => parts.mut.push(Insert(word, line))
+    Ok((parts, None))
+
+# The parts inside of an `if` or `each`, and the word after them
+def Tags.block(self: mut Tags, word: String, line: i32, ends: Vec[String]) -> Result[(Vec[Part], String), TemplateError] =
+    let (parts, end) = self.mut.parts()?.give
+    match end:
+    | None => Err(broken(self.name, line, "this `" + word + "` has no `{{end}}`"))
+    | Some(end) => if ends.contains(end.word): Ok((parts.give, end.word)) else: Err(broken(self.name, end.line, "this `else` belongs to no `if`"))
+
+# Filling
+
+export def Template.fill(self: Template, all: Map[String, Template], names: Names) -> Result[String, TemplateError] = fill(self, self.parts, all, names, 0)
+
+def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names: Names, depth: i32) -> Result[String, TemplateError] =
+    let texts: Vec[String] = []
+    let find = fn(name: String, line: i32) => names(name).okOr(broken(template.name, line, "there is no `" + name + "` here"))
+    for part in parts:
+        texts.mut.push(match part:
+            | Words(text) => text
+            | Insert(name, line) => match find(name, line)?:
+                | Text(text) => escapeHtml(text)
+                | Html(text) => text
+                | _ => return Err(broken(template.name, line, "`" + name + "` is not a text"))
+            | Include(name, line) =>
+                let other = all.get(name).okOr(broken(template.name, line, "there is no template `" + name + "`"))?
+                if depth > 20: return Err(broken(template.name, line, "`" + name + "` includes itself"))
+                fill(other, other.parts, all, names, depth + 1)?
+            | If(name, line, inside, other) =>
+                let is_there = match find(name, line)?:
+                    | Text(text) => !text.isEmpty()
+                    | Html(text) => !text.isEmpty()
+                    | Flag(value) => value
+                    | List(items) => !items.isEmpty()
+                fill(template, if is_there: inside else: other, all, names, depth)?
+            | Each(name, line, inside) => match find(name, line)?:
+                | List(items) =>
+                    let filled = items.items().map(fn(item) => fill(template, inside, all, fn(name) => match item.get(name):
+                        | Some(value) => Some(value.share)
+                        | None => names(name), depth))
+                    let filled: Vec[String] = gatherOk(filled.give)?
+                    join(filled, "")
+                | _ => return Err(broken(template.name, line, "`" + name + "` is not a list")))
+    Ok(join(texts, ""))

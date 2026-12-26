@@ -1,0 +1,43 @@
+# Puts a finished site into a directory. Only what changed is written, so that tools that copy it have little to do. Files that are not
+# part of the site any more are removed, but only those that this program has written itself.
+from site import Site, Output, File
+from std.files import copyOver, replaceBytes, replaceFile
+from std.hash import sha256
+from std.json import parseJson, ToJson
+
+export def type Written = {changed: i32, same: i32, removed: i32}
+
+# The names of all files that are there because of this program
+def listName: String = ".site.json"
+
+export def writeSite(site: {files: Vec[File]}, outputs: Vec[Output], target: Path) -> Result[Written, AccessError] =
+    makeDirectory(target)?
+    let changed = outputs.items().map(fn({name, bytes}) => write(target / name, bytes))
+    let changed: Vec[bool] = gatherOk(changed.give)?
+    let copied: Vec[bool] = gatherOk(site.files.items().map(fn({source, name}) => write(target / name, readBytes(source)?)))?
+    let names: Set[String] = gather(outputs.items().map(fn(one) => one.name))
+    names.mut.addAll(site.files.items().map(fn(file) => file.name))
+    let old = written(target).filter(fn(name) => !names.contains(name) && (target / name).isFile())
+    for name in old: removeFile(target / name)?
+    let sorted = collect(names.items().map(fn(name) => name))
+    sorted.mut.sort()
+    replaceFile(target / listName, sorted.toJson().toString())?
+    let all = [changed.give, copied.give].flatten()
+    let new = all.filter(fn(is_new) => is_new).len()
+    Ok({changed = new, same = all.len() - new, removed = old.len()})
+
+# Whether it is new or different
+def write(file: Path, bytes: Vec[u8]) -> Result[bool, AccessError] =
+    if file.isFile() && readBytes(file)? == bytes: return Ok(false)
+    match file.parent():
+    | Some(directory) => makeDirectory(directory)?
+    | None => ()
+    replaceBytes(file, bytes)?
+    Ok(true)
+
+# What this program has written before. Somebody could have changed the list, so nothing outside of the directory counts.
+def written(target: Path) -> Vec[String] =
+    let names = match readFile(target / listName):
+        | Ok(text) => parseJson(text).map(fn(list) => list.root().listOf(fn(name) => name.text()).or([])).or([])
+        | Err(_) => []
+    names.filter(fn(name) => !name.startsWith("/") && !name.contains("\\") && !name.contains(":") && !name.split("/").contains(".."))

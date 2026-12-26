@@ -81,7 +81,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
 
 10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
-    works on tokens, and refuses a result with other tokens or comments. New syntax may need a rule in `has_space`
+    works on tokens, and refuses a result with other tokens or comments, or that means something else (`shape`). New syntax may need a rule in `has_space`
 
 11. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
@@ -127,6 +127,7 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 
 - Patterns can be numbers, texts, characters, `true` and `false`, but no numbers with a decimal point. Something has to cover
   all other values, which the compiler checks
+- Inside of brackets, there are no blocks, but an arm or `else` still belongs to the `match` or `if` above it whose column fits
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
 
@@ -150,6 +151,8 @@ def main() -> Result[(), {message: String}] =
   a name, it returns from that one
 - The error becomes the type that the function fails with. Above, both have the field that it asks for
 - A `Result` that is passed on converts in the same way, as in `def save() -> Result[(), FileError] = writeFile(path, text)`
+- `r.orPanic()` stops the program if there is an error. It is for what can only fail if the program is wrong, such as `regex("[a-z]+").orPanic()`,
+  and for tests. For an `Option`, it says what is missing: `words.first().orPanic("there is a word")`
 - `r.mapErr(fn(e) => ...)?` changes the error, `option.okOr(error)?` adds one, and `r.ok()?` leaves it out
 - A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
 - `r.context("settings.toml")?` puts what it is about in front of the message, and makes it a `Problem`, which has nothing else
@@ -324,6 +327,7 @@ def main() -> () =
   if nothing says what they are
 - They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
   Only the fields that are used count, such as `self.items`
+- A function with a name can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
 - They can be returned and stored, because they keep what they use. They cannot move it
 
 One that changes a variable around it has the type `mut (A) -> B`:
@@ -406,7 +410,7 @@ def main() -> () =
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
-- A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, ...
+- A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, `relativeTo(directory)`, ...
   A variable called `path` hides the function
 - `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it. `removeDirectory(path)` is only for empty ones
 - `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file` reads,
@@ -428,7 +432,7 @@ def main() -> () =
   elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
 - `let words: Set[String] = gather(iterator)` makes the collection that is expected, and `c.mut.addAll(iterator)` adds to one. That works
   for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types. For items that
-  can be an error, `gatherOk(iterator)?` gives all values, or the first error
+  can be an error, `gatherOk(iterator)?` gives all values, or the first error, and `gatherAll(iterator)` all errors, in a `Vec`
 - Every iterator has `map`, `filter`, `take(n)`, `skip(n)`, `enumerate()` and `zip(other)`, which give another iterator. It does nothing until
   somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
   cannot change variables outside. `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
@@ -814,6 +818,8 @@ The `examples/` directory contains various language examples:
 - `errors.end` - Different types of errors, also of the library, `?` and `A | B`
 - `log_lines.end` - Reads and writes files line by line
 - `pipeline.end` - Counts words of files on several threads, with channels
+- `site/` - Makes a website from Markdown, with templates, a feed, a check for dead links, and a server whose pages load themselves again after
+  each change. It uses more of the library than anything else here, and has functions that only ask for some fields of a page
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
@@ -892,6 +898,9 @@ Rules that are easy to miss:
   of the value, and does not work inside other types
 - `src/checker/foreign.rs` has all about `= c`: what can cross, and the header for C. `FunctionWriter::foreign` in `emit.rs` calls such a
   function, and `ModuleWriter::bridge` makes what C calls for an argument that is a function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
+- `wrapped_function` in `body.rs` makes `fn(x) => f(x)` from `f`, if its type does not fit but calling it would. An `(A) -> B` fits a `(ref A) -> B`
+  without that (`Infer::coerce_functions`)
+- An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `Pattern::Fields` has the type that it is for, since `check_left_out` in `permissions.rs` looks for a `Cleanup` that is not listed. In `patterns.rs`, all

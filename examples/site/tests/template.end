@@ -1,0 +1,35 @@
+from template import parseTemplate, Value, TemplateError
+
+def filled(text: String) -> Result[String, TemplateError] =
+    let footer = parseTemplate("footer", "[{{title}}]")?
+    let itself = parseTemplate("itself", "{{include itself}}")?
+    let all = toMap([("footer", footer.give), ("itself", itself.give)])
+    let tags = List([toMap([("name", Text("a"))]), toMap([("name", Text("<b>")), ("title", Text("own"))])])
+    let names = toMap([("title", Text("A & B")), ("content", Html("<p>")), ("tags", tags.give), ("none", List([])), ("draft", Flag(false))])
+    parseTemplate("page", text)?.fill(all, fn(name) => names.get(name).map(fn(value) => value.share))
+
+def test "values" =
+    let cases = [
+        ("", ""),
+        ("{{title}} {{ content }} {title}", "A &amp; B <p> {title}"),
+        ("{{each tags}}{{name}}, {{title}}; {{end}}.", "a, A &amp; B; &lt;b&gt;, own; ."),
+        ("{{if tags}}yes{{end}}{{if none}}no{{else}}none{{end}}{{if draft}}draft{{end}}", "yesnone"),
+        ("{{include footer}}{{each tags}}{{include footer}}{{end}}", "[A &amp; B][A &amp; B][own]"),
+        ("{{each tags}}{{if draft}}x{{else}}{{each tags}}{{name}}{{end}}{{end}}|{{end}}", "a&lt;b&gt;|a&lt;b&gt;|"),
+    ]
+    for (text, expected) in cases: assertEqual(filled(text).orPanic(), expected)
+
+def test "mistakes" =
+    let cases = [
+        ("a\n\n{{tilte}}", "page:3: there is no `tilte` here"),
+        ("{{each title}}{{end}}", "page:1: `title` is not a list"),
+        ("{{tags}}", "page:1: `tags` is not a text"),
+        ("\n{{if tags}}", "page:2: this `if` has no `{{end}}`"),
+        ("{{each tags}}{{else}}{{end}}", "page:1: this `else` belongs to no `if`"),
+        ("{{end}}", "page:1: there is nothing that `end` belongs to"),
+        ("{{each}}", "page:1: `each` needs a name"),
+        ("{{title now}}", "page:1: `title` stands alone"),
+        ("{{include header}}", "page:1: there is no template `header`"),
+        ("{{include itself}}", "itself:1: `itself` includes itself"),
+    ]
+    for (text, message) in cases: assertEqual(filled(text).err().map(fn({name, line, message}) => name + ":" + line.toString() + ": " + message), Some(message))
