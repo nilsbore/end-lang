@@ -1,0 +1,116 @@
+from std.random import secretText
+from mod import Database, SqlError, Value, ToValue, Row
+
+def people() -> Result[Database, SqlError] =
+    let db = Database.memory()?
+    db.script("create table people (id integer primary key, name text not null unique, age integer); create table notes (body);")?
+    let add = "insert into people (name, age) values (?, ?)"
+    for (name, age) in [("Ada", Some(36)), ("Bo", Some(7)), ("Cy", None)]: db.run(add, [name.toValue(), age.toValue()])?
+    Ok(db)
+
+def names(db: Database) -> Result[Vec[String], SqlError] =
+    gatherOk(db.query("select name from people order by id", [])?.items().map(fn(row) => row.text("name")))
+
+def test "rows and values" -> Result[(), SqlError] =
+    let db = people()?
+    let found = db.query("select name, age, age / 2.0 as half from people where age > ? order by age", [6.toValue()])?
+    assertEqual(found.len(), 2)
+    assertEqual(found[0].names().share, ["name", "age", "half"])
+    assertEqual((found[0].text("name")?, found[0].integer("age")?, found[0].number("half")?), ("Bo", 7, 3.5))
+    assertEqual(found[1].values().toString(), "[Ada, 36, 18.0]")
+    let none = db.query("select age from people where name = ?", ["Cy".toValue()])?
+    assert(none[0].isNull("age"))
+    Ok(())
+
+def test "changes" -> Result[(), SqlError] =
+    let db = people()?
+    assertEqual(db.run("update people set age = age + 1 where age is not null", [])?, 2)
+    assertEqual(db.run("delete from people where name = ?", ["nobody".toValue()])?, 0)
+    db.run("insert into people (name) values ('Di')", [])?
+    assertEqual(db.lastRow(), 4)
+    Ok(())
+
+def test "every kind of value comes back" -> Result[(), SqlError] =
+    let db = people()?
+    let bytes: Vec[u8] = [0, 255, 7]
+    let empty: Vec[u8] = []
+    let values = [Null, Integer(-9000000000), Real(0.1), Text("Grüße\0 ' ; drop table notes"), Text(""), Bytes(bytes.share), Bytes(empty.share), true.toValue()]
+    for value in values: db.run("insert into notes values (?)", [value.share])?
+    let found = db.query("select body from notes order by rowid", [])?
+    for (row, value) in found.items().zip(values.items()).give: assertEqual(row.value("body").share, value.share)
+    assertEqual(found.len(), values.len())
+    assertEqual(found[5].bytes("body")?, bytes)
+    Ok(())
+
+def test "a name cannot change the statement" -> Result[(), SqlError] =
+    let db = people()?
+    let name = "x'); drop table people; --"
+    db.run("insert into people (name) values (?)", [name.toValue()])?
+    assertEqual(names(db)?, ["Ada", "Bo", "Cy", name])
+    Ok(())
+
+def message(result: Result[T, SqlError]) -> String for T: type = match result:
+    | Ok(_) => "fine"
+    | Err(error) => error.message
+
+def test "mistakes" -> Result[(), SqlError] =
+    let db = people()?
+    assertEqual(message(db.run("selct 1", [])), "near \"selct\": syntax error, in `selct 1`")
+    assertEqual(message(db.query("select x from people", [])), "no such column: x, in `select x from people`")
+    assertEqual(message(db.run("select ?, ?", [1.toValue()])), "`select ?, ?` needs 2 values, and not 1")
+    assert(message(db.run("select 1; drop table people", [])).startsWith("there is more than one statement"))
+    assert(message(db.run("  -- nothing", [])).startsWith("there is no statement"))
+    assertEqual(message(db.run("insert into people (name) values ('Ada')", [])), "UNIQUE constraint failed: people.name")
+    assertEqual(message(db.script("create table a (x); create tabel b (x)")), "near \"tabel\": syntax error")
+    let row = db.query("select 'x' as a, null as b", [])?
+    assertEqual(message(row[0].integer("a")), "column `a` is the text `x`, and not an integer")
+    assertEqual(message(row[0].text("b")), "column `b` is null, and not a text")
+    assert(message(Database.open(path("no/such/directory/a.db"))).contains("unable to open database file"))
+    Ok(())
+
+def test "a column that is not there" -> Result[(), SqlError] =
+    shouldStop("there is no column `nam`, only `name`")
+    print(people()?.query("select name from people", [])?[0].value("nam"))
+    Ok(())
+
+def test "all or nothing" -> Result[(), {message: String}] =
+    let db = people()?
+    let failed: Result[i32, SqlError] = db.transaction(fn() =>
+        db.run("delete from people", [])?
+        db.run("insert into nowhere values (1)", [])?
+        Ok(1))
+    assert(message(failed).startsWith("no such table: nowhere"))
+    assertEqual(names(db)?, ["Ada", "Bo", "Cy"])
+    let count = db.transaction(fn() => db.run("delete from people where age is null", []))?
+    assertEqual(count, 1)
+    assertEqual(names(db)?, ["Ada", "Bo"])
+    Ok(())
+
+def test "one row after the other" -> Result[(), SqlError] =
+    let rows = people()?.rows("with recursive n(x) as (select 1 union all select x + 1 from n) select x from n", [])?
+    # Nobody has the database itself any more, and this never ends
+    let sum = i64(0)
+    for row in rows.give.take(1000).give: sum = sum + row.give?.integer("x")?
+    assertEqual(sum, 500500)
+    Ok(())
+
+def test "a file" -> Result[(), {message: String}] =
+    let file = path("target") / (secretText(16) + ".db")
+    makeDirectory(path("target"))?
+    if true:
+        let db = Database.open(file)?
+        db.script("create table a (x)")?
+        db.run("insert into a values (?)", [5.toValue()])?
+    let again = Database.open(file)?
+    assertEqual(again.query("select x from a", [])?[0].integer("x")?, 5)
+    removeFile(file)?
+    Ok(())
+
+def test "several threads" -> Result[(), SqlError] =
+    let db = people()?
+    let tasks = collect(range(0, 8)).map(fn(task) => spawn(fn() =>
+        for i in range(0, 200): db.run("insert into notes values (?)", [(task * 1000 + i).toValue()])?
+        db.query("select body from notes where body / 1000 = ?", [task.toValue()]).map(fn(rows) => rows.len())))
+    for task in tasks: assertEqual(task.wait()?, 200)
+    assertEqual(db.query("select count(*) as n from notes", [])?[0].integer("n")?, 1600)
+    Ok(())

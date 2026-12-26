@@ -1,0 +1,22 @@
+# Something that C makes and releases
+def type Handle without copy = c
+def type PartHandle without copy = c
+
+export def type Counter without copy = {private handle: Handle}
+export def type Part without copy = {private handle: PartHandle}
+
+def make(name: String) -> Handle = c
+def find(name: String) -> Option[Handle] = c
+def next(counter: Handle) -> i32 = c
+def makePart(counter: Handle, number: i32) -> PartHandle = c
+def number(part: PartHandle, other: Option[Handle]) -> i32 = c
+
+export def Counter.new(name: String) -> Counter = {handle = make(name)}
+export def Counter.find(name: String) -> Option[Counter] = match find(name).give:
+    | Some(handle) => Some({handle = handle.give})
+    | None => None
+export def Counter.next(self: Counter) -> i32 = next(self.handle)
+export def Counter.part(self: Counter, number: i32) -> Part = {handle = makePart(self.handle, number)}
+export def Part.number(self: Part) -> i32 =
+    let other = make("other")
+    number(self.handle, None) + number(self.handle, Some(other.share))

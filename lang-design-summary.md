@@ -435,6 +435,20 @@ export def type Number = {value: i32}
 All types at the boundaries of functions are written. So a module can be checked without looking into the bodies of others, and all of them are
 compiled at the same time. They can also import each other.
 
+## C Libraries
+A module can have a C file next to it. `def f(...) -> T = c` is a function in there, and `def type Handle without copy = c` something that only C can
+use, and that it releases when nobody has it any more:
+
+```
+# sqlite/raw.end                                              # sqlite/raw.c
+def type Connection without copy = c
+def lastRow(database: Connection) -> i64 = c                  int64_t raw_lastRow(raw_Connection *database) { ... }
+```
+
+The language itself has no pointers and no `unsafe`: whatever could go wrong with memory is in the C files. `clang` checks them against a header that the
+compiler makes from the End module. Packages use the source of the C library, so that it can be compiled for every system. Their `dacapo.toml`
+says that there is C code, and can have an address and a checksum for it, as in `examples/sqlite`, which is a package with all of SQLite.
+
 ## Control Flow
 
 - `if`/`elif`/`else` and `match` are values, and `while` and `for` are not

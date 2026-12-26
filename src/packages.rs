@@ -19,6 +19,7 @@ use crate::lexer;
 use crate::library;
 use crate::link;
 use crate::module_system::{self, SourceFile};
+use crate::native::Native;
 use crate::parallel;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -60,6 +61,8 @@ pub struct Program {
     pub name: Option<String>,
     /// Those of the program itself are first.
     pub files: Vec<SourceFile>,
+    /// The packages with C code.
+    pub native: Vec<Arc<Native>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -109,13 +112,15 @@ struct Manifest {
     name: String,
     version: Option<Version>,
     dependencies: Vec<Dependency>,
+    /// `None` if it does not say that there is C code.
+    native: Option<Native>,
 }
 
 impl Manifest {
     fn read(directory: &Path) -> Load<Manifest> {
         let path = directory.join(MANIFEST);
         let text = fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
-        let mut manifest = Manifest { path, text, name: String::new(), version: None, dependencies: Vec::new() };
+        let mut manifest = Manifest { path, text, name: String::new(), version: None, dependencies: Vec::new(), native: None };
         let text = manifest.text.clone();
         let document = Document::parse(text.as_str()).map_err(|error| {
             let message = error.message().lines().collect::<Vec<_>>().join(", ");
@@ -139,10 +144,15 @@ impl Manifest {
                         manifest.dependencies.push(dependency);
                     }
                 }
+                "c" => {
+                    let native = Native::read(directory, item);
+                    let native = native.map_err(|(message, bytes)| manifest.problem(message, manifest.span(bytes.or(item.span()))))?;
+                    manifest.native = Some(native);
+                }
                 _ => {
                     let near = hints::did_you_mean(key, ["name", "version", "dependencies"]);
                     let message = match &near[..] {
-                        "" => format!("unknown key `{}`. There are `name`, `version` and `dependencies`", key),
+                        "" => format!("unknown key `{}`. There are `name`, `version`, `dependencies` and `c`", key),
                         near => format!("unknown key `{}`{}", key, near),
                     };
                     return Err(manifest.problem(message, manifest.span(key_span)));
@@ -661,8 +671,11 @@ pub fn around(directory: &Path) -> Option<PathBuf> {
 /// Everything that belongs to the program at `path`: a file, a directory, or a package with its dependencies.
 pub fn load(path: &Path, threads: usize) -> Load<Program> {
     if !path.join(MANIFEST).is_file() {
-        let files = module_system::load(path)?;
-        return Ok(Program { name: None, files });
+        let mut files = module_system::load(path)?;
+        let directory = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        let native = Arc::new(Native::of(if directory.as_os_str().is_empty() { Path::new(".") } else { directory }));
+        files.iter_mut().for_each(|file| file.find_c(&native));
+        return Ok(Program { name: None, files, native: Vec::new() });
     }
     let root = Manifest::read(path)?;
     let directory = path.canonicalize().map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
@@ -694,8 +707,11 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
         })
         .collect();
     let mut files = Vec::new();
+    let mut native = Vec::new();
     for (index, package) in packages.iter().enumerate() {
         let manifest = &package.manifest;
+        let c = manifest.native.clone().map(Arc::new);
+        native.extend(c.clone());
         let mut own = module_system::load(if index == 0 { path } else { &package.directory })?;
         for dependency in &manifest.dependencies {
             let inside = format!("{}.", dependency.name);
@@ -714,6 +730,7 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
         for file in &mut own {
             file.module = format!("{}{}", imports.prefix, file.module);
             file.imports = imports.clone();
+            c.iter().for_each(|c| file.find_c(c));
             if index > 0 {
                 let inside = file.path.strip_prefix(&package.directory).unwrap_or(&file.path);
                 file.shown = format!("{}{}", imports.prefix, inside.display());
@@ -721,7 +738,7 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
         }
         files.append(&mut own);
     }
-    Ok(Program { name: Some(root.name), files })
+    Ok(Program { name: Some(root.name), files, native })
 }
 
 /// Add a dependency to the package around the current directory, or change it to the newest version. Gives a message.
@@ -729,7 +746,7 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
     let here = std::env::current_dir().map_err(|error| error.to_string())?;
     let directory = around(&here).ok_or_else(|| format!("there is no {} here. It needs at least `name = \"...\"`", MANIFEST))?;
     let manifest = Manifest::read(&directory)?;
-    let (own_name, mut fields) = if is_url(from) {
+    let (own, mut fields) = if is_url(from) {
         let tags = versions(from)?;
         let newest = tags.last().ok_or_else(|| format!("{} has no versions, which are tags such as `v1.2.0`", from))?;
         let packages = link::cache_directory().map(|cache| cache.join("packages"));
@@ -738,7 +755,7 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
         let mut fields = InlineTable::new();
         fields.insert("git", from.into());
         fields.insert("version", newest.version.to_string().into());
-        (Manifest::read(&found)?.name, fields)
+        (Manifest::read(&found)?, fields)
     } else {
         if !here.join(from).join(MANIFEST).is_file() {
             return Err(format!("there is no {} in {}. An address starts with `https://`", MANIFEST, from).into());
@@ -752,10 +769,10 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
         };
         let mut fields = InlineTable::new();
         fields.insert("path", path.to_string_lossy().into_owned().into());
-        (Manifest::read(&here.join(from))?.name, fields)
+        (Manifest::read(&here.join(from))?, fields)
     };
     fields.fmt();
-    let name = name.map_or(own_name, str::to_string);
+    let name = name.map_or(own.name, str::to_string);
     is_name(&name)?;
     let mut document: DocumentMut = manifest.text.parse().map_err(|error| format!("{}", error))?;
     let table = document.entry("dependencies").or_insert(toml_edit::table());
@@ -777,5 +794,9 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
         Some(_) => "is now",
         None => "was added:",
     };
-    Ok(format!("`{}` {} {}", name, what, shown.trim()))
+    let c = match own.native {
+        Some(_) => "\nIt contains C code, where the compiler cannot find wrong uses of memory",
+        None => "",
+    };
+    Ok(format!("`{}` {} {}{}", name, what, shown.trim(), c))
 }

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -17,6 +18,7 @@ mod link;
 mod lower;
 mod lsp;
 mod module_system;
+mod native;
 mod packages;
 mod parallel;
 mod parser;
@@ -26,7 +28,10 @@ mod testing;
 use crate::checker::types::{Env, FuncId};
 use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};
+use crate::checker::foreign;
+use crate::checker::typed::Checked;
 use crate::module_system::SourceFile;
+use crate::native::{Native, Units};
 use crate::packages::Problem;
 use crate::testing::Test;
 
@@ -43,6 +48,8 @@ options:
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
                           (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
+                          the C headers and libraries for that one
   --no-cache              compile all modules again, also those that did not change
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads
@@ -73,6 +80,8 @@ options:
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
                           (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
+                          the C headers and libraries for that one
   --no-cache              compile all modules again, also those that did not change
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads";
@@ -103,6 +112,7 @@ struct Options {
     use_cache: bool,
     optimize: u8,
     sanitize: Option<link::Sanitizer>,
+    target: Option<String>,
     parse_only: bool,
     error_format: ErrorFormat,
     threads: usize,
@@ -123,6 +133,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         use_cache: true,
         optimize: 0,
         sanitize: None,
+        target: None,
         parse_only: false,
         error_format: ErrorFormat::Pretty,
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
@@ -152,6 +163,8 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--sanitize", Some("address")) => options.sanitize = Some(link::Sanitizer::Address),
             ("--sanitize", Some("thread")) => options.sanitize = Some(link::Sanitizer::Thread),
             ("--sanitize", _) => return Err("`--sanitize` needs `address` or `thread`".to_string()),
+            ("--target", Some(target)) if !target.is_empty() && options.action == Action::Build => options.target = Some(target.to_string()),
+            ("--target", _) => return Err("`--target` is for building, as in `--target=aarch64-linux-gnu`".to_string()),
             ("--emit-llvm", Some(value)) if !value.is_empty() => {
                 options.emit_llvm = Some(value.into());
             }
@@ -205,7 +218,7 @@ impl From<String> for Failure {
 }
 
 /// Compile as far as the options ask. Returns the exit code.
-fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
+fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
     let has_tests = matches!(options.action, Action::Check | Action::Test);
     let parsed = parallel::map(options.threads, files, |file| parser::parse_program(&file.text));
     let mut programs = Vec::new();
@@ -233,7 +246,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
 
     let source = |(file, program)| {
         let file: &SourceFile = file;
-        Source { path: file.module.clone(), imports: file.imports.clone(), program }
+        Source { path: file.module.clone(), imports: file.imports.clone(), has_c: file.c.is_some(), program }
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
     let checked = checker::check(&sources, options.threads)?;
@@ -268,12 +281,20 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
         link::write_modules(directory, &modules)?;
     }
     let cache = if options.use_cache { link::Cache::open() } else { None };
+    let settings = link::Settings {
+        optimize: options.optimize,
+        sanitize: options.sanitize,
+        target: options.target.as_deref(),
+        threads: options.threads,
+        cache: cache.as_ref(),
+    };
+    let units = units(files, native, &checked, options.target.as_deref())?;
     if options.action == Action::Build {
         let output = match &options.output {
             Some(output) => output.clone(),
             None => default_output(options, package)?,
         };
-        link::build(&modules, &output, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
+        link::build(&modules, &units, &output, settings)?;
         if options.tool == Tool::Dacapo {
             println!("built {}", module_system::shown(&output));
         }
@@ -283,7 +304,7 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
     let program = directory.path().join("program");
     if options.action == Action::Test {
         let program = options.output.clone().unwrap_or(program);
-        link::build(&modules, &program, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
+        link::build(&modules, &units, &program, settings)?;
         if options.output.is_some() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -303,13 +324,36 @@ fn compile(files: &[SourceFile], package: Option<&str>, options: &Options) -> Re
         let is_fine = testing::run(&program, &named, files, directory, options.threads)?;
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
-    link::build(&modules, &program, options.optimize, options.sanitize, options.threads, cache.as_ref())?;
+    link::build(&modules, &units, &program, settings)?;
     let status = Command::new(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // The system only keeps the last 8 bits.
         Some(code) => Ok(ExitCode::from(code as u8)),
         None => Err(format!("the program was stopped: {}", status).into()),
     }
+}
+
+/// Everything that is written in C: the files next to modules, if something in there is `= c`, and those that packages have.
+fn units(files: &[SourceFile], native: &[Arc<Native>], checked: &Checked, target: Option<&str>) -> Result<Units, String> {
+    let system = native::system(target);
+    native.iter().try_for_each(|native| native.fetch(system))?;
+    let mut units = Units::default();
+    for (index, file) in files.iter().enumerate() {
+        let Some((path, native)) = &file.c else { continue };
+        // The library is the first module.
+        let funcs = foreign::functions(checked, index + 1);
+        if !funcs.is_empty() {
+            let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+            let header = (format!("{}.h", name), foreign::header(&checked.env, index + 1, &funcs));
+            units.files.push(native.module_unit(system, path, header));
+        }
+    }
+    for native in native {
+        let mut more = native.source_units(system);
+        units.files.append(&mut more.files);
+        units.link.append(&mut more.link);
+    }
+    Ok(units)
 }
 
 /// In the order of the files.
@@ -421,8 +465,8 @@ fn add(arguments: &[String]) -> ExitCode {
 }
 
 fn run(options: &Options) -> ExitCode {
-    let (package, files) = match packages::load(&options.path, options.threads) {
-        Ok(program) => (program.name, program.files),
+    let (package, files, native) = match packages::load(&options.path, options.threads) {
+        Ok(program) => (program.name, program.files, program.native),
         Err(problem) => return failed(&problem, options.error_format),
     };
     let has_tests = matches!(options.action, Action::Check | Action::Test);
@@ -432,7 +476,7 @@ fn run(options: &Options) -> ExitCode {
         eprintln!("error: there are only tests in {}", options.path.display());
         return ExitCode::FAILURE;
     }
-    match compile(&files, package.as_deref(), options) {
+    match compile(&files, &native, package.as_deref(), options) {
         Ok(code) => code,
         Err(Failure::Other(message)) => {
             eprintln!("error: {}", message);

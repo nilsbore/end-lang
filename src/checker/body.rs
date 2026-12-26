@@ -5,6 +5,7 @@
 
 use super::borrows;
 use super::captures;
+use super::foreign;
 use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
 use super::interface::{count, was, Resolver, TypeParam};
@@ -125,7 +126,8 @@ pub fn check_func(
     func: &ast::Func,
 ) -> (typed::Body, Vec<Diagnostic>) {
     let def = env.func(id);
-    if env.is_library(id.module) && is_builtin(&func.body) {
+    let is_foreign = foreign::is_foreign(env, id, &func.body);
+    if is_foreign || env.is_library(id.module) && is_builtin(&func.body) {
         let locals = def.params.iter().map(|param| Local {
             name: param.name.clone().unwrap_or_default(),
             origin: None,
@@ -139,7 +141,7 @@ pub fn check_func(
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, Vec::new());
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() });
     }
     let derived = func.is_derived.then(|| derived_equals(env, def, id.module));
     let body = match &derived {
@@ -2266,6 +2268,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn instead_of(&self, name: &str) -> String {
+        if name == foreign::WORD && !self.env.modules[self.module].has_c {
+            return foreign::NO_FILE.to_string();
+        }
         let names = self.known_names();
         match hints::value(name) {
             Some(advice) => format!(". {}", advice),

@@ -2,6 +2,7 @@
 //! other modules define. Step 3: merge the interfaces.
 
 use super::index::{Index, Kind, Suggestion, Target, Use, MARKER};
+use super::foreign;
 use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
@@ -507,6 +508,9 @@ impl<'a> Resolver<'a> {
 
     /// What was probably meant by the name of a type.
     fn instead_of(&self, name: &str) -> String {
+        if name == foreign::WORD && !self.names[self.module].has_c {
+            return foreign::NO_FILE.to_string();
+        }
         if let Some(advice) = hints::type_(name) {
             return format!(". {}", advice);
         }
@@ -606,8 +610,18 @@ impl<'a> Resolver<'a> {
         let generics = self.generics(&def.generics);
         let mut required_traits = Vec::new();
         let mut private = BTreeSet::new();
+        let is_foreign = self.names[self.module].has_c && foreign::is_type(&def.ty.0) && self.is_unknown(&def.ty);
         let body = match &def.ty.0 {
             Type::Opaque => TypeBody::Opaque,
+            _ if is_foreign => {
+                if !generics.is_empty() {
+                    self.error("a type that is `= c` cannot have type parameters", &def.name.1);
+                } else if def.without_copy.is_none() {
+                    let message = format!("C has to release each `{0}`, so write `def type {0} without copy = c`", def.name.0);
+                    self.error(message, &def.name.1);
+                }
+                TypeBody::Opaque
+            }
             Type::Enum(variants) => {
                 let mut seen = HashSet::new();
                 for variant in variants {
@@ -659,6 +673,7 @@ impl<'a> Resolver<'a> {
             span: def.name.1.clone(),
             generics,
             without_copy: def.without_copy.is_some(),
+            is_foreign,
             body,
             places: places(&def.ty),
             private,
@@ -1098,7 +1113,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let exported = exported.map(|(name, _)| name.to_string()).collect();
     let path = own.path.clone();
     let interface =
-        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, index };
+        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
     (interface, errors)
 }
 
@@ -1198,6 +1213,12 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     env.array = env.prelude_type("Array");
     env.cleanup = env.prelude_type("Cleanup");
     env.handles = ["Task", "Sender", "Receiver", "Cleanup", "Timer"].iter().filter_map(|name| env.prelude_type(name)).collect();
+    let foreign = env.modules.iter().enumerate().flat_map(|(module, interface)| {
+        let types = interface.types.iter().enumerate().filter(|(_, def)| def.is_foreign);
+        types.map(move |(index, _)| TypeId { module, index })
+    });
+    let foreign: Vec<_> = foreign.collect();
+    env.handles.extend(foreign);
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 

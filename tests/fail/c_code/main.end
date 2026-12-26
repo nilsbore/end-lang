@@ -1,0 +1,29 @@
+# error: 14: C has to release each `Copied`, so write `def type Copied without copy = c`
+# error: 15: a type that is `= c` cannot have type parameters
+# error: 18: C only borrows its arguments. Leave out `given` and `mut`
+# error: 19: C only borrows its arguments. Leave out `given` and `mut`
+# error: 20: a function that is written in C cannot have type parameters
+# error: 21: C cannot get a `Vec[String]`, only numbers, `bool`, `char`, `String`, a `Vec` of numbers, and types that are `= c`
+# error: 22: C cannot give a `(i32, i32)`
+# error: 23: C cannot get a `() -> ()`
+# error: 24: only a function without a type can be written in C. Call it from the method
+# error: 27: `Handle` has no field `pointer`
+# error: 28: `Handle` does not implement `ToString`
+# error: 29: `h` gets a new owner here
+
+def type Copied = c
+def type Generic for T: type without copy = c
+def type Handle without copy = c
+
+def a(x: given String) -> i32 = c
+def b(x: mut i32) -> i32 = c
+def d(x: T) -> i32 for T: type = c
+def e(x: Vec[String]) -> i32 = c
+def f() -> (i32, i32) = c
+def g(x: () -> ()) -> () = c
+def Handle.close(self: Handle) -> () = c
+def fine(h: Handle, all: Vec[u8]) -> {h: Option[Handle], n: i32} = c
+
+def pointer(h: Handle) -> i32 = h.pointer
+def show(h: Handle) -> () = print(h)
+def both(h: given Handle) -> Vec[Handle] = [h, h]

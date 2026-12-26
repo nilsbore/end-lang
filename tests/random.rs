@@ -925,8 +925,8 @@ fn threads_do_not_race() {
     let mut paths: Vec<_> = fs::read_dir(root.join("tests/run")).unwrap().map(|entry| entry.unwrap().path()).collect();
     paths.sort();
     let mut count = 0;
-    for path in paths.iter().filter(|path| path.extension().map_or(false, |extension| extension == "end")) {
-        let source = fs::read_to_string(path).unwrap();
+    for path in paths.iter().filter(|path| path.is_dir() || path.extension().map_or(false, |extension| extension == "end")) {
+        let source = fs::read_to_string(if path.is_dir() { path.join("main.end") } else { path.clone() }).unwrap();
         let has_threads = ["spawn", "parallel", "both(", "after(", "every("].iter().any(|name| source.contains(name));
         // Those that are stopped by an error do not wait for the others.
         if !has_threads || source.contains("# exit: ") || source.contains("# stdin: ") {

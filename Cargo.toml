@@ -13,6 +13,8 @@ doctest = false
 [dependencies]
 ariadne = "0.6"
 tempfile = "3.0"
+# Checksums of downloaded C code
+sha2 = "0.10"
 toml_edit = "0.25"
 
 # For editors.

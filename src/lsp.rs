@@ -99,7 +99,7 @@ fn check(files: &[SourceFile], threads: usize) -> (Analysis, Vec<(usize, Diagnos
     }
     let source = |(file, program)| {
         let file: &SourceFile = file;
-        Source { path: file.module.clone(), imports: file.imports.clone(), program }
+        Source { path: file.module.clone(), imports: file.imports.clone(), has_c: file.c.is_some(), program }
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
     // A mistake in the compiler should not end the server.

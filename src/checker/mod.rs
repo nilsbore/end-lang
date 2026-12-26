@@ -11,6 +11,7 @@ mod body;
 pub mod borrows;
 mod captures;
 mod declarations;
+pub mod foreign;
 pub mod infer;
 pub mod index;
 mod interface;
@@ -39,6 +40,8 @@ use types::*;
 pub struct Source<'a> {
     pub path: String,
     pub imports: Arc<Imports>,
+    /// There is a C file for the functions that are `= c`.
+    pub has_c: bool,
     pub program: &'a Program,
 }
 
@@ -81,14 +84,15 @@ pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
 fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked, Vec<ModuleError>, Analysis) {
     let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");
-    let mut programs: Vec<(usize, String, Arc<Imports>, &Program)> =
-        vec![(PRELUDE, "-prelude".to_string(), Arc::default(), &prelude)];
+    let mut programs: Vec<(usize, String, Arc<Imports>, bool, &Program)> =
+        vec![(PRELUDE, "-prelude".to_string(), Arc::default(), false, &prelude)];
     for source in sources {
-        programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.program));
+        programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.has_c, source.program));
     }
-    let names = parallel::map(threads, &programs, |(module, path, imports, program)| {
+    let names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
         let mut names = Names::collect(*module, path.clone(), imports.clone(), program);
         names.is_indexing = is_indexing;
+        names.has_c = *has_c;
         names
     });
     let modules: Vec<usize> = (0..names.len()).collect();

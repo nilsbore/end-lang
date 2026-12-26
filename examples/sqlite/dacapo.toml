@@ -1,0 +1,18 @@
+name = "sqlite"
+version = "0.1.0"
+
+[c]
+sources = ["sqlite3.c"]
+
+# SQLite itself, which is in the public domain
+[c.download]
+url = "https://sqlite.org/2024/sqlite-amalgamation-3460000.zip"
+sha256 = "712a7d09d2a22652fb06a49af516e051979a3984adb067da86760e60ed51a7f5"
+
+[c.define]
+# Each connection has a lock already.
+SQLITE_THREADSAFE = "2"
+# Then "name" is always a column, and never a text by accident.
+SQLITE_DQS = "0"
+SQLITE_OMIT_LOAD_EXTENSION = "1"
+SQLITE_DEFAULT_FOREIGN_KEYS = "1"

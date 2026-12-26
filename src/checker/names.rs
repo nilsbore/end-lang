@@ -21,6 +21,7 @@ pub struct Names<'a> {
     pub imports: Vec<Import<'a>>,
     pub defined: HashMap<&'a str, Definition>,
     pub errors: Vec<Diagnostic>,
+    pub has_c: bool,
     /// Note what names refer to.
     pub is_indexing: bool,
 }
@@ -61,6 +62,7 @@ impl<'a> Names<'a> {
             imports: Vec::new(),
             defined: HashMap::new(),
             errors: Vec::new(),
+            has_c: false,
             is_indexing: false,
         };
         // The `open` blocks around the current definition. One that is never closed

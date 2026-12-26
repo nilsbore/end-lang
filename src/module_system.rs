@@ -4,6 +4,7 @@
 //! `math/geometry.end` or `math/geometry/mod.end` is `math.geometry`. In a package, `mod.end` is what others import.
 
 use crate::library;
+use crate::native::Native;
 use crate::packages::{Imports, MANIFEST};
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +20,8 @@ pub struct SourceFile {
     pub shown: String,
     pub text: String,
     pub imports: Arc<Imports>,
+    /// The C file next to it, for what is `= c`, and what the package says about C.
+    pub c: Option<(PathBuf, Arc<Native>)>,
 }
 
 /// The file at `path`, or all modules in the directory at `path`, ordered by name.
@@ -57,7 +60,7 @@ fn read(path: &Path, module: String) -> Result<SourceFile, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
     let shown = shown(path);
-    Ok(SourceFile { module, path: path.to_path_buf(), shown, text, imports: Arc::default() })
+    Ok(SourceFile { module, path: path.to_path_buf(), shown, text, imports: Arc::default(), c: None })
 }
 
 /// Without the `./` of files in the current directory.
@@ -66,6 +69,12 @@ pub fn shown(path: &Path) -> String {
 }
 
 impl SourceFile {
+    /// Look for the C file of the module. `sqlite.c` belongs to `sqlite.end`.
+    pub fn find_c(&mut self, native: &Arc<Native>) {
+        let path = self.path.with_extension("c");
+        self.c = path.is_file().then(|| (path, native.clone()));
+    }
+
     /// In the directory `tests`, which only `test` and `check` look at.
     pub fn is_for_tests(&self) -> bool {
         self.module == "tests" || self.module.starts_with("tests.")

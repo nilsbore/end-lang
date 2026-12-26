@@ -408,6 +408,8 @@ pub struct TypeDef {
     pub span: Span,
     pub generics: Vec<GenericParam>,
     pub without_copy: bool,
+    /// Something that C makes and releases.
+    pub is_foreign: bool,
     pub body: TypeBody,
     /// Where its fields and variants are, for errors.
     pub places: BTreeMap<String, Span>,
@@ -531,6 +533,8 @@ pub struct Interface {
     pub scope: BTreeMap<String, Symbol>,
     /// Enum variants that can be used without naming their type.
     pub variants: BTreeMap<String, Vec<(TypeId, usize)>>,
+    /// It has a C file, for what is `= c`.
+    pub has_c: bool,
     /// What the names in signatures refer to, if somebody wants to know.
     pub index: Index,
 }
@@ -551,7 +555,7 @@ pub struct Env {
     pub vec: Option<TypeId>,
     /// `Array`, whose elements are part of the value.
     pub array: Option<TypeId>,
-    /// `Task`, `Sender`, `Receiver`, `Cleanup` and `Timer`. Copies of these all mean the same one.
+    /// `Task`, `Sender`, `Receiver`, `Cleanup` and `Timer`, and those that are `= c`. Copies of these all mean the same one.
     pub handles: Vec<TypeId>,
     /// `Cleanup`, which calls a function when it is released.
     pub cleanup: Option<TypeId>,
@@ -589,7 +593,7 @@ impl Env {
 
     fn finds_cleanup(&self, ty: &Ty, seen: &mut BTreeSet<TypeId>) -> bool {
         let mut named = |id: TypeId, args: &[Ty]| {
-            if self.cleanup == Some(id) {
+            if self.cleanup == Some(id) || self.type_(id).is_foreign {
                 return true;
             }
             // What is on its way through a channel does not belong to who has an end of it.

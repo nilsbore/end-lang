@@ -154,7 +154,7 @@ fn fails(path: &Path, extra: &[&str]) -> Result<(), String> {
     }
     for error in &expected {
         let (line, text) = error.split_once(": ").expect("`# error: line: text`");
-        let place = format!("{}:{}:", path.display(), line);
+        let place = format!("{}:{}:", if path.is_dir() { path.join("main.end") } else { path.to_path_buf() }.display(), line);
         let found = outcome.stderr.lines().any(|line| {
             line.strip_prefix(&place).map_or(false, |rest| rest.contains(text))
         });
@@ -872,7 +872,7 @@ def main() -> Result[(), {message: String}] =
 }
 
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 4] = ["tests/library", "examples/runner", "examples/settings", "examples/todo"];
+const PACKAGES: [&str; 5] = ["tests/library", "examples/runner", "examples/settings", "examples/sqlite", "examples/todo"];
 
 #[test]
 fn packages_pass_their_tests() {

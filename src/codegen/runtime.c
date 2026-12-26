@@ -107,7 +107,7 @@ static void unwatch_stack(void *space) {
     free(space);
 }
 
-// Values of type `String` point to one of these. Strings are never changed.
+// Values of type `String` point to one of these. Strings are never changed. After the bytes comes a zero, for C.
 typedef struct {
     int64_t count;
     int64_t length;
@@ -200,10 +200,11 @@ void end_release_closure(void *contents) {
 }
 
 static String *allocate(size_t length) {
-    String *string = malloc(sizeof(String) + length);
+    String *string = malloc(sizeof(String) + length + 1);
     if (!string) end_panic("out of memory");
     string->count = 1;
     string->length = length;
+    string->bytes[length] = 0;
     return string;
 }
 
@@ -505,11 +506,11 @@ int32_t end_validBytes(const Vec *bytes) {
 // Only for bytes that were checked.
 const String *end_textOf(const Vec *bytes) { return from_bytes(bytes->elements, bytes->length); }
 
-const String *end_fromUtf8Lossy(const Vec *bytes) {
-    size_t length = bytes->length, used = 0, wrong;
+static const String *lossy(const char *from, size_t length) {
+    size_t used = 0, wrong;
     // One wrong byte becomes three.
     String *text = allocate(length * 3);
-    for (const char *from = bytes->elements; length;) {
+    while (length) {
         size_t valid = valid_utf8(from, length, &wrong);
         memcpy(text->bytes + used, from, valid);
         used += valid;
@@ -518,8 +519,11 @@ const String *end_fromUtf8Lossy(const Vec *bytes) {
         length -= valid + wrong;
     }
     text->length = used;
+    text->bytes[used] = 0;
     return text;
 }
+
+const String *end_fromUtf8Lossy(const Vec *bytes) { return lossy(bytes->elements, bytes->length); }
 
 const String *end_fromChars(const Vec *chars) {
     const uint32_t *codes = (const uint32_t *)chars->elements;
@@ -906,7 +910,7 @@ void end_tryToFloat(MaybeFloat *result, const String *text) {
     free(copy);
 }
 
-static const String no_text;
+static const String no_text = {0, 0, {0}};
 
 // Reads until a line ends or, if `whole`, until the file does. NULL at the end of the file.
 static String *read_locked(FILE *file, bool whole) {
@@ -916,7 +920,7 @@ static String *read_locked(FILE *file, bool whole) {
     while ((c = getc_unlocked(file)) != EOF) {
         if (length == capacity) {
             capacity *= 2;
-            text = realloc(text, sizeof(String) + capacity);
+            text = realloc(text, sizeof(String) + capacity + 1);
             if (!text) end_panic("out of memory");
         }
         text->bytes[length++] = c;
@@ -927,6 +931,7 @@ static String *read_locked(FILE *file, bool whole) {
         return NULL;
     }
     text->length = length;
+    text->bytes[length] = 0;
     return text;
 }
 
@@ -1106,7 +1111,7 @@ typedef struct {
 // What a `Task`, `Sender`, `Receiver`, `Cleanup` or `Timer` points at. The count is that of the owners.
 typedef struct {
     int64_t count;
-    enum { TASK, SENDER, RECEIVER, CLEANUP, TIMER } kind;
+    enum { TASK, SENDER, RECEIVER, CLEANUP, TIMER, FOREIGN } kind;
 } Handle;
 
 // A function value of the program. Its captures come after the count, code and release function.
@@ -1292,6 +1297,7 @@ void end_tryReadLine(MaybeString *result) {
     if (!is_utf8(line->bytes, line->length)) end_panic("the input is not valid UTF-8");
     if (line->bytes[line->length - 1] == '\n') line->length--;
     if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
+    line->bytes[line->length] = 0;
 }
 
 static void unqueue(Task *task) {
@@ -1674,9 +1680,134 @@ void *end_cleanupWith(Function *work) {
     return cleanup;
 }
 
+// Something that a C file of the program made. See `foreign.h`.
+typedef struct Foreign {
+    Handle handle;
+    void *pointer;
+    void (*release)(void *pointer);
+    // What it is a part of, and which has the lock then.
+    struct Foreign *whole;
+    pthread_mutex_t lock;
+} Foreign;
+
+static void out_of_c(const char *problem, const char *function) {
+    char text[1024];
+    snprintf(text, sizeof text, "%s, which is written in C, %s", function, problem);
+    stop_with(text);
+}
+
+// Nobody should go on with something that is missing.
+void *end_from_c(void *value, const char *function) {
+    if (!value) out_of_c("gave nothing where there has to be something", function);
+    return value;
+}
+
+typedef struct {
+    const char *bytes;
+    int64_t length;
+} TextView;
+
+const char *end_c_text(const TextView *text) {
+    if (memchr(text->bytes, 0, text->length)) stop_with("a text with `\\0` in it cannot be passed on to C, which would only see the start of it");
+    return text->bytes;
+}
+
+const String *end_make_text(const char *bytes, int64_t length) {
+    if (!bytes) return NULL;
+    if (length < 0) length = strlen(bytes);
+    size_t wrong;
+    if (valid_utf8(bytes, length, &wrong) != (size_t)length) stop_with("a text that comes from C is not valid UTF-8");
+    return from_bytes(bytes, length);
+}
+
+const String *end_make_text_lossy(const char *bytes, int64_t length) {
+    if (!bytes) return NULL;
+    if (length < 0) length = strlen(bytes);
+    return lossy(bytes, length);
+}
+
+void *end_make_list(const void *items, int64_t count, int64_t size) {
+    if (count < 0 || count > INT32_MAX) stop_with("a list that comes from C has too many elements");
+    if (!items && count) return NULL;
+    Vec *vec = end_vec_new(count, size);
+    if (count) memcpy(vec->elements, items, count * size);
+    return vec;
+}
+
+void *end_pointer(const void *handle) { return ((const Foreign *)handle)->pointer; }
+
+void *end_make_handle_in(Foreign *whole, void *pointer, void (*release)(void *)) {
+    if (!pointer) return NULL;
+    Foreign *foreign = malloc(sizeof(Foreign));
+    if (!foreign) end_panic("out of memory");
+    *foreign = (Foreign){{1, FOREIGN}, pointer, release, whole};
+    if (whole) {
+        add_owner(&whole->handle.count);
+    } else {
+        // A function can release something with the same lock.
+        pthread_mutexattr_t attributes;
+        pthread_mutexattr_init(&attributes);
+        pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&foreign->lock, &attributes);
+        pthread_mutexattr_destroy(&attributes);
+    }
+    return foreign;
+}
+
+void *end_make_handle(void *pointer, void (*release)(void *)) { return end_make_handle_in(NULL, pointer, release); }
+
+_Noreturn void end_stop_with(const char *message) { stop_with(message); }
+
+static Foreign *with_lock(Foreign *foreign) {
+    while (foreign->whole) foreign = foreign->whole;
+    return foreign;
+}
+
+// Always in the same order, so that two threads never wait for each other. Some can be NULL.
+void end_lock_handles(Foreign **handles, int32_t count) {
+    if (!end_threads) return;
+    Foreign *before = NULL;
+    for (int32_t i = 0; i < count; i++) {
+        Foreign *next = NULL;
+        for (int32_t j = 0; j < count; j++) {
+            Foreign *other = handles[j] ? with_lock(handles[j]) : NULL;
+            if (other && (uintptr_t)other > (uintptr_t)before && (!next || other < next)) next = other;
+        }
+        if (!next) return;
+        pthread_mutex_lock(&next->lock);
+        before = next;
+    }
+}
+
+void end_unlock_handles(Foreign **handles, int32_t count) {
+    if (!end_threads) return;
+    for (int32_t i = 0; i < count; i++) {
+        Foreign *foreign = handles[i] ? with_lock(handles[i]) : NULL;
+        bool is_first = foreign;
+        for (int32_t j = 0; j < i; j++) is_first = is_first && !(handles[j] && with_lock(handles[j]) == foreign);
+        if (is_first) pthread_mutex_unlock(&foreign->lock);
+    }
+}
+
+static void release_foreign(Foreign *foreign) {
+    while (foreign) {
+        Foreign *whole = foreign->whole;
+        end_lock_handles(&foreign, 1);
+        if (foreign->release) foreign->release(foreign->pointer);
+        end_unlock_handles(&foreign, 1);
+        if (!whole) pthread_mutex_destroy(&foreign->lock);
+        free(foreign);
+        foreign = whole && drop_owner(&whole->handle.count) ? whole : NULL;
+    }
+}
+
 // Nobody has this any more.
 void end_release_handle(void *pointer) {
     Handle *handle = pointer;
+    if (handle->kind == FOREIGN) {
+        release_foreign(pointer);
+        return;
+    }
     if (handle->kind == CLEANUP) {
         Function *work = ((Cleanup *)pointer)->work;
         free(pointer);
@@ -1862,6 +1993,7 @@ void end_fileLine(Outcome *result, int64_t id) {
     } else if (line) {
         if (line->bytes[line->length - 1] == '\n') line->length--;
         if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
+        line->bytes[line->length] = 0;
         *result = (Outcome){FINE, line};
     }
     pthread_mutex_unlock(&entry->lock);

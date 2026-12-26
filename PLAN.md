@@ -696,6 +696,23 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   could take any number of arguments, which is a large change
 - [ ] There is no pattern for fields, such as `let {name, city} = customer`
 
+#### C libraries
+
+Decided on 2026-12-26, and built:
+
+- **C stays in `.c` files, and End gets no pointers.** The other way is that of Rust, with pointers and `unsafe` blocks. It saves the few lines of C
+  for each function, but makes the language larger for everybody, and whoever writes the block has to know the rules of both sides. With a
+  C file, `clang` checks one side against the real header of the library, and the End compiler the other one
+- **Packages use the source**, which they have themselves, or download with a checksum. SQLite was in the repository of this compiler first, which made it
+  2.4 MB larger for one example. A git dependency would not do: the repository of SQLite only has the finished `sqlite3.c` after running scripts.
+  An intermediate product such as LLVM bitcode is already decided for one system (sizes, `#ifdef`), cannot be read by an
+  older `clang`, and was not smaller for SQLite: 2.7 MB, and 2.4 MB for the compressed source. It saved 8 of 26 seconds, once
+- **Handles have a lock**, because every value can be sent to other threads, and most C libraries do not expect that. It costs little if nobody waits
+- [ ] C cannot call functions of the program. Libraries for graphics or events need that. A function could be lent for the time of a call, like
+  every other argument. Keeping it for longer is harder, since it can come from any thread
+- [ ] C++, whose functions have no plain names, and which has exceptions
+- [ ] The runtime itself does not work on Windows
+
 #### Messages
 
 - [x] Every stage was read as somebody who is new to the language would (2026-12-24): what is wrong, exactly where, and what to write.

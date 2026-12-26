@@ -8,6 +8,7 @@ use super::layout::{Kind, Layout, Layouts, UNION_TAG};
 use super::{Ending, Generated, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::infer::{Implementation, Infer};
+use crate::checker::foreign::{self, Cross, Gives};
 use crate::checker::permissions::{is_mut, passing, value_passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
@@ -20,6 +21,8 @@ use std::rc::Rc;
 const BOX_HEADER: u64 = 8;
 
 /// In a `Vec`, counting from its start: the number of elements, and the elements.
+/// After the count and the length.
+const STRING_BYTES: u64 = 16;
 const VEC_LENGTH: u64 = 8;
 const VEC_CAPACITY: u64 = 16;
 const VEC_ELEMENTS: u64 = 24;
@@ -433,9 +436,9 @@ impl<'a> ModuleWriter<'a> {
         let length = text.len();
         let _ = writeln!(
             self.text,
-            "{} = private unnamed_addr constant {{ i64, i64, [{} x i8] }} {{ i64 0, i64 {}, [{1} x i8] c\"{}\" }}, align 8",
+            "{} = private unnamed_addr constant {{ i64, i64, [{} x i8] }} {{ i64 0, i64 {}, [{1} x i8] c\"{}\\00\" }}, align 8",
             name,
-            length,
+            length + 1,
             length,
             escape(text.as_bytes())
         );
@@ -509,7 +512,10 @@ impl<'a> ModuleWriter<'a> {
                 let mut writer = FunctionWriter::new(self, id.module, graph, args);
                 writer.definition = Some(ClosureId { definition: Definition::Func(*id), path: Vec::new() });
                 if graph.builtin {
-                    writer.builtin(&program.env.func(*id).name, &signature)?;
+                    match program.env.is_library(id.module) {
+                        true => writer.builtin(&program.env.func(*id).name, &signature)?,
+                        false => writer.foreign(*id, &signature)?,
+                    }
                 } else {
                     writer.function(&signature)?;
                 }
@@ -807,6 +813,43 @@ fn size(ty: &Ty) -> usize {
 /// A name for use in LLVM, where quotes allow any character.
 fn quote(symbol: &str) -> String {
     format!("@\"{}\"", escape(symbol.as_bytes()))
+}
+
+/// The type of an argument for C, which can expect that small numbers fill the whole register.
+fn c_type(prim: Prim) -> &'static str {
+    match prim {
+        Prim::Bool => "i1 zeroext",
+        Prim::Int(8, true) => "i8 signext",
+        Prim::Int(8, false) => "i8 zeroext",
+        Prim::Int(16, true) => "i16 signext",
+        Prim::Int(16, false) => "i16 zeroext",
+        Prim::Int(32, _) | Prim::Char => "i32",
+        Prim::Int(..) => "i64",
+        Prim::Float(64) => "double",
+        Prim::Float(_) => "float",
+        Prim::String => unreachable!("a text is a `Cross::Text`"),
+    }
+}
+
+/// `signext i8`, as it is written for a result.
+fn reversed(ty: &str) -> String {
+    ty.split(' ').rev().collect::<Vec<_>>().join(" ")
+}
+
+/// In a struct of C.
+fn in_struct(cross: Cross) -> &'static str {
+    match cross {
+        Cross::Prim(Prim::Bool) => "i8",
+        Cross::Prim(prim) => c_type(prim).split(' ').next().unwrap_or_default(),
+        _ => "ptr",
+    }
+}
+
+/// An `Option` with a pointer: the type of its tag, the tag of `Some`, and where the pointer is.
+fn maybe(layout: &Layout) -> (&'static str, i64, u64) {
+    let Kind::Enum { tag, variants, .. } = &layout.kind else { unreachable!("{:?}", layout) };
+    let some = variants.iter().position(|values| !values.is_empty()).expect("an `Option` has a `Some`");
+    (tag, some as i64, variants[some][0].0)
 }
 
 fn escape(bytes: &[u8]) -> String {
@@ -2138,6 +2181,150 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     /// Functions of the prelude without a body of their own.
+    /// Calls a function that is written in C. `foreign::header` declares it for C.
+    fn foreign(&mut self, id: FuncId, signature: &Signature) -> Result<(), String> {
+        let env = self.module.program.env;
+        let name = self.module.message(&format!("`{}`", env.func(id).name));
+        let gives = foreign::gives(env, &signature.result).expect("the checker allows nothing else");
+        let result = self.layout(&signature.result)?;
+        let is_in_memory = result.scalar().is_none() && result.size > 0;
+        let mut args = Vec::new();
+        let mut handles = Vec::new();
+        for (index, (ty, _)) in signature.params.iter().enumerate() {
+            let param = format!("%p{}", index + is_in_memory as usize);
+            match foreign::cross(env, ty).expect("the checker allows nothing else") {
+                Cross::Prim(prim) => args.push(format!("{} {}", c_type(prim), param)),
+                cross @ (Cross::Text | Cross::List(_)) => {
+                    let start = if cross == Cross::Text { STRING_BYTES } else { VEC_ELEMENTS };
+                    let view = self.fresh();
+                    let _ = writeln!(self.entry, "  {} = alloca {{ ptr, i64 }}, align 8", view);
+                    let (bytes, length) = (self.offset(&param, start), self.length(&param));
+                    self.line(format!("store ptr {}, ptr {}, align 8", bytes, view));
+                    let place = self.offset(&view, 8);
+                    self.line(format!("store i64 {}, ptr {}, align 8", length, place));
+                    args.push(format!("ptr {}", view));
+                }
+                Cross::Handle(_) => {
+                    handles.push(param.clone());
+                    args.push(format!("ptr {}", param));
+                }
+                Cross::MaybeHandle(_) => {
+                    let layout = self.layout(ty)?;
+                    let (tag, some, offset) = maybe(&layout);
+                    let value = self.value(format!("load {}, ptr {}, align {}", tag, param, layout.align));
+                    let is_some = self.value(format!("icmp eq {} {}, {}", tag, value, some));
+                    let place = self.offset(&param, offset);
+                    let handle = self.value(format!("load ptr, ptr {}, align 8", place));
+                    let handle = self.value(format!("select i1 {}, ptr {}, ptr null", is_some, handle));
+                    handles.push(handle.clone());
+                    args.push(format!("ptr {}", handle));
+                }
+            }
+        }
+        let struct_ = match &gives {
+            Gives::Record(fields) => {
+                let types: Vec<_> = fields.iter().map(|(_, cross)| in_struct(*cross)).collect();
+                let ty = format!("{{ {} }}", types.join(", "));
+                let space = self.fresh();
+                let _ = writeln!(self.entry, "  {} = alloca {}, align 8", space, ty);
+                self.line(format!("store {} zeroinitializer, ptr {}, align 8", ty, space));
+                args.push(format!("ptr {}", space));
+                Some((ty, space))
+            }
+            _ => None,
+        };
+        let lock = (!handles.is_empty()).then(|| {
+            let list = self.fresh();
+            let _ = writeln!(self.entry, "  {} = alloca [{} x ptr], align 8", list, handles.len());
+            for (index, handle) in handles.iter().enumerate() {
+                let place = self.offset(&list, 8 * index as u64);
+                self.line(format!("store ptr {}, ptr {}, align 8", handle, place));
+            }
+            format!("(ptr {}, i32 {})", list, handles.len())
+        });
+        if let Some(lock) = &lock {
+            self.module.runtime("void @end_lock_handles(ptr, i32)");
+            self.module.runtime("void @end_unlock_handles(ptr, i32)");
+            self.line(format!("call void @end_lock_handles{}", lock));
+        }
+        let given = match &gives {
+            Gives::One(Cross::Prim(prim)) => c_type(*prim),
+            Gives::One(_) => "ptr",
+            _ => "void",
+        };
+        let symbol = foreign::symbol(env, id);
+        let types: Vec<_> = args.iter().map(|arg| arg.rsplit_once(' ').map_or("", |(ty, _)| ty)).collect();
+        self.module.runtime(&format!("{} @{}({})", reversed(given), symbol, types.join(", ")));
+        let call = format!("call {} @{}({})", reversed(given), symbol, args.join(", "));
+        let value = if given == "void" {
+            self.line(call);
+            String::new()
+        } else {
+            self.value(call)
+        };
+        if let Some(lock) = &lock {
+            self.line(format!("call void @end_unlock_handles{}", lock));
+        }
+
+        match gives {
+            Gives::Nothing => self.line("ret void"),
+            Gives::One(cross @ Cross::MaybeHandle(_)) => {
+                self.store_given(cross, &value, "%p0", &signature.result, &name)?;
+                self.line("ret void");
+            }
+            Gives::One(cross) => {
+                if !matches!(cross, Cross::Prim(_)) {
+                    self.expect_given(&value, &name);
+                }
+                self.line(format!("ret {} {}", result.scalar().expect("it is in a register"), value));
+            }
+            Gives::Record(fields) => {
+                let (ty, space) = struct_.expect("it was made above");
+                let Kind::Record(places) = &result.kind else { unreachable!("{:?}", result) };
+                for (index, (field, cross)) in fields.iter().enumerate() {
+                    let place = self.value(format!("getelementptr inbounds {}, ptr {}, i32 0, i32 {}", ty, space, index));
+                    let mut value = self.value(format!("load {}, ptr {}", in_struct(*cross), place));
+                    if *cross == Cross::Prim(Prim::Bool) {
+                        value = self.value(format!("icmp ne i8 {}, 0", value));
+                    }
+                    let (offset, ty) = &places[field];
+                    let target = self.offset("%p0", *offset);
+                    let name = self.module.message(&format!("`{}` of the result of `{}`", field, env.func(id).name));
+                    self.store_given(*cross, &value, &target, ty, &name)?;
+                }
+                self.line("ret void");
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops the program if C gave a null pointer.
+    fn expect_given(&mut self, value: &str, name: &str) {
+        self.module.runtime("ptr @end_from_c(ptr, ptr)");
+        self.line(format!("call ptr @end_from_c(ptr {}, ptr {})", value, name));
+    }
+
+    fn store_given(&mut self, cross: Cross, value: &str, target: &str, ty: &Ty, name: &str) -> Result<(), String> {
+        let layout = self.layout(ty)?;
+        match cross {
+            Cross::MaybeHandle(_) => {
+                let (tag, some, offset) = maybe(&layout);
+                let is_none = self.value(format!("icmp eq ptr {}, null", value));
+                let number = self.value(format!("select i1 {}, {} {}, {1} {}", is_none, tag, 1 - some, some));
+                self.line(format!("store {} {}, ptr {}, align {}", tag, number, target, layout.align));
+                let place = self.offset(target, offset);
+                self.line(format!("store ptr {}, ptr {}, align 8", value, place));
+            }
+            cross => {
+                if !matches!(cross, Cross::Prim(_)) {
+                    self.expect_given(value, name);
+                }
+                self.store(value, target, &layout);
+            }
+        }
+        Ok(())
+    }
+
     fn builtin(&mut self, name: &str, signature: &Signature) -> Result<(), String> {
         let prim = match &signature.params[..] {
             [(Ty::Prim(prim), _), ..] => Some(*prim),

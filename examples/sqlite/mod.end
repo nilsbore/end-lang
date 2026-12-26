@@ -1,0 +1,173 @@
+# Databases in a file, with SQLite:
+#
+#     let db = Database.open(path("shop.db"))?
+#     db.run("insert into people (name, age) values (?, ?)", ["Ada".toValue(), 36.toValue()])?
+#     for person in db.query("select name, age from people where age > ?", [30.toValue()])?:
+#         print(person.text("name")? + " " + person.integer("age")?.toString())
+#
+# Values always go into the `?`, and never into the statement itself. So nobody can change what it does with a name such as `'; drop`.
+from raw import Connection, Statement, ROW, DONE
+from raw import connect, script, prepare, changes, lastRow, step
+from raw import parameters, bindNull, bindInteger, bindReal, bindText, bindBytes
+from raw import columns, columnName, columnKind, integerAt, realAt, bytesAt
+
+# A connection. It is closed when nobody has it any more, and all shares are the same one.
+export def type Database without copy = {private connection: Connection}
+
+# `code` is one of https://sqlite.org/rescode.html, or 0 if the mistake was found before SQLite saw it.
+export def type SqlError = {code: i32, message: String}
+
+export def type Value without copy = | Null | Integer(i64) | Real(f64) | Text(String) | Bytes(Vec[u8])
+def Equal^Value
+
+export def trait ToValue for T: type = {toValue: (T) -> Value}
+def ToValue^i32.toValue(self: i32) -> Value = Integer(i64(self))
+def ToValue^i64.toValue(self: i64) -> Value = Integer(self)
+def ToValue^bool.toValue(self: bool) -> Value = Integer(if self: 1 else: 0)
+def ToValue^f64.toValue(self: f64) -> Value = Real(self)
+def ToValue^String.toValue(self: String) -> Value = Text(self)
+def ToValue^Vec[u8].toValue(self: Vec[u8]) -> Value = Bytes(self.share)
+def ToValue^Option[T].toValue(self: Option[T]) -> Value for T: ToValue = match self:
+    | Some(value) => value.toValue()
+    | None => Null
+
+def ToString^Value.toString(self: Value) -> String = match self:
+    | Null => "null"
+    | Integer(n) => n.toString()
+    | Real(x) => x.toString()
+    | Text(text) => text
+    | Bytes(bytes) => bytes.len().toString() + " bytes"
+
+# The file is made if it is not there.
+export def Database.open(path: Path) -> Result[Database, SqlError] = connected(path.toString())
+
+# Only for this program, and gone with the last owner.
+export def Database.memory() -> Result[Database, SqlError] = connected(":memory:")
+
+def connected(name: String) -> Result[Database, SqlError] =
+    let opened = connect(name)
+    match opened.connection.give:
+    | Some(connection) => Ok({connection = connection.give})
+    | None => Err({code = opened.code, message = name + ": " + opened.message})
+
+# One statement that changes something. Gives how many rows it changed.
+export def Database.run(self: Database, sql: String, values: Vec[Value]) -> Result[i64, SqlError] =
+    let rows = self.rows(sql, values)?
+    for row in rows.give: row.give?
+    Ok(changes(self.connection))
+
+# Several statements, such as those that make the tables. They cannot have values.
+export def Database.script(self: Database, sql: String) -> Result[(), SqlError] =
+    let done = script(self.connection, sql)
+    if done.code != 0: return Err({**done})
+    Ok(())
+
+# All rows that a statement gives.
+export def Database.query(self: Database, sql: String, values: Vec[Value]) -> Result[Vec[Row], SqlError] =
+    gatherOk(self.rows(sql, values)?)
+
+# The same, but one row after the other, for results that are large.
+export def Database.rows(self: Database, sql: String, values: Vec[Value]) -> Result[Rows, SqlError] =
+    let prepared = prepare(self.connection, sql)
+    if prepared.code != 0: return Err({code = prepared.code, message = prepared.message + ", in `" + sql + "`"})
+    if !prepared.rest.trim().isEmpty(): return Err(mistake("there is more than one statement in `" + sql + "`. Use `script` for that"))
+    let statement = prepared.statement.give.okOr(mistake("there is no statement in `" + sql + "`"))?
+    let needed = parameters(statement)
+    if needed != values.len():
+        let count = needed.toString() + " values, and not " + values.len().toString()
+        return Err(mistake("`" + sql + "` needs " + count))
+    for (i, value) in values.items().enumerate():
+        let at = i + 1
+        let code = match value:
+            | Null => bindNull(statement, at)
+            | Integer(n) => bindInteger(statement, at, n)
+            | Real(x) => bindReal(statement, at, x)
+            | Text(text) => bindText(statement, at, text)
+            | Bytes(bytes) => bindBytes(statement, at, bytes)
+        if code != 0: return Err({code = code, message = "value " + at.toString() + " is too large, in `" + sql + "`"})
+    let names = collect(range(0, columns(statement)).map(fn(at) => columnName(statement, at)))
+    Ok({statement = statement.give, names = names.give, is_done = false})
+
+# The number that the last new row got.
+export def Database.lastRow(self: Database) -> i64 = lastRow(self.connection)
+
+# Everything in there happens, or nothing. If the function fails, all changes are taken back. Other owners of the same connection should
+# not use it in the meantime, since their changes would be a part of this.
+export def Database.transaction(self: Database, work: () -> Result[T, E]) -> Result[T, E | SqlError] for T: type, E: type =
+    self.script("begin immediate")?
+    match work():
+    | Ok(value) =>
+        match self.script("commit"):
+        | Ok(_) => Ok(value.share)
+        | Err(error) =>
+            self.script("rollback").ok()
+            Err(error)
+    | Err(error) =>
+        # If this fails too, SQLite has done it already.
+        self.script("rollback").ok()
+        Err(error.share)
+
+def mistake(message: String) -> SqlError = {code = 0, message = message}
+
+# Reads one row with each step. The connection stays open as long as there is one of these.
+export def type Rows without copy = {private statement: Statement, private names: Vec[String], private is_done: bool}
+
+def Iterate[Result[Row, SqlError]]^Rows.next(self: mut Rows) -> Option[Result[Row, SqlError]] =
+    if self.is_done: return None
+    let found = step(self.statement)
+    if found.code == ROW:
+        let values = collect(range(0, self.names.len()).map(fn(at) => valueAt(self.statement, at)))
+        return Some(gatherOk(values.give.taken()).map(fn(values) => Row(names = self.names.share, values = values.share)))
+    self.is_done = true
+    if found.code == DONE: None
+    else: Some(Err({**found}))
+
+def valueAt(statement: Statement, at: i32) -> Result[Value, SqlError] = match columnKind(statement, at):
+    | 1 => Ok(Integer(integerAt(statement, at)))
+    | 2 => Ok(Real(realAt(statement, at)))
+    | 3 =>
+        # SQLite does not check what others have written into a file.
+        let text = fromUtf8(bytesAt(statement, at))
+        text.map(fn(text) => Text(text)).mapErr(fn(_) => mistake("column `" + columnName(statement, at) + "` has a text that is not valid UTF-8"))
+    | 4 => Ok(Bytes(bytesAt(statement, at)))
+    | _ => Ok(Null)
+
+export def type Row without copy = {private names: Vec[String], private values: Vec[Value]}
+
+# In the order of the statement
+export def Row.names(self: Row) -> ref[self] Vec[String] = self.names
+export def Row.values(self: Row) -> ref[self] Vec[Value] = self.values
+
+export def Row.value(self: Row, name: String) -> ref[self] Value =
+    let at = self.names.find(name)
+    if at.isNone(): panic("there is no column `" + name + "`, only `" + join(self.names, "`, `") + "`")
+    self.values[at.or(0)]
+
+export def Row.isNull(self: Row, name: String) -> bool = self.value(name) == Null
+
+export def Row.integer(self: Row, name: String) -> Result[i64, SqlError] = match self.value(name):
+    | Integer(n) => Ok(n)
+    | other => Err(isNot(name, other, "an integer"))
+
+# Also for integers, since SQLite can store 2.0 as 2.
+export def Row.number(self: Row, name: String) -> Result[f64, SqlError] = match self.value(name):
+    | Real(x) => Ok(x)
+    | Integer(n) => Ok(f64(n))
+    | other => Err(isNot(name, other, "a number"))
+
+export def Row.text(self: Row, name: String) -> Result[String, SqlError] = match self.value(name):
+    | Text(text) => Ok(text)
+    | other => Err(isNot(name, other, "a text"))
+
+export def Row.bytes(self: Row, name: String) -> Result[Vec[u8], SqlError] = match self.value(name):
+    | Bytes(bytes) => Ok(bytes.share)
+    | other => Err(isNot(name, other, "a list of bytes"))
+
+def isNot(name: String, value: Value, wanted: String) -> SqlError =
+    let found = match value:
+        | Null => "null"
+        | Integer(n) => "the integer " + n.toString()
+        | Real(x) => "the number " + x.toString()
+        | Text(text) => "the text `" + text + "`"
+        | Bytes(bytes) => value.toString()
+    mistake("column `" + name + "` is " + found + ", and not " + wanted)

@@ -1,0 +1,38 @@
+# What SQLite can do, as close to C as it gets. Use `mod.end` instead.
+export def type Connection without copy = c
+export def type Statement without copy = c
+
+export def connect(path: String) -> {connection: Option[Connection], code: i32, message: String} = c
+# Several statements, without results
+export def script(database: Connection, sql: String) -> {code: i32, message: String} = c
+# `rest` is what comes after the first statement.
+export def prepare(database: Connection, sql: String) -> {
+    statement: Option[Statement],
+    code: i32,
+    message: String,
+    rest: String,
+} = c
+export def changes(database: Connection) -> i64 = c
+export def lastRow(database: Connection) -> i64 = c
+
+# The first value is number 1.
+export def parameters(statement: Statement) -> i32 = c
+export def bindNull(statement: Statement, at: i32) -> i32 = c
+export def bindInteger(statement: Statement, at: i32, value: i64) -> i32 = c
+export def bindReal(statement: Statement, at: i32, value: f64) -> i32 = c
+export def bindText(statement: Statement, at: i32, value: String) -> i32 = c
+export def bindBytes(statement: Statement, at: i32, value: Vec[u8]) -> i32 = c
+
+# The code is `ROW` or `DONE`, if nothing went wrong.
+export def step(statement: Statement) -> {code: i32, message: String} = c
+
+# The first column is number 0.
+export def columns(statement: Statement) -> i32 = c
+export def columnName(statement: Statement, at: i32) -> String = c
+export def columnKind(statement: Statement, at: i32) -> i32 = c
+export def integerAt(statement: Statement, at: i32) -> i64 = c
+export def realAt(statement: Statement, at: i32) -> f64 = c
+export def bytesAt(statement: Statement, at: i32) -> Vec[u8] = c
+
+export def ROW: i32 = 100
+export def DONE: i32 = 101

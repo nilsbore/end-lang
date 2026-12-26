@@ -383,7 +383,7 @@ fn dependencies_can_be_added() {
 fn the_examples_are_packages() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let world = World::new();
-    for name in ["gui", "todo", "settings", "runner"] {
+    for name in ["gui", "todo", "settings", "runner", "sqlite"] {
         let path = examples.join(name);
         assert_eq!(world.compiler(".", &["check", path.to_str().unwrap()]), (0, String::new()));
     }
@@ -462,5 +462,176 @@ fn the_examples_are_formatted() {
         if !path.ends_with("simplified.end") {
             assert_eq!(world.compiler(".", &["format", "--check", path.to_str().unwrap()]), (0, String::new()), "{}", path.display());
         }
+    }
+}
+
+/// What a module with C code needs, whose function gives this.
+fn in_c(name: &str, manifest: &str, value: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("dacapo.toml", format!("name = \"{}\"\n{}", name, manifest)),
+        ("mod.end", format!("from raw import get\nexport def {}() -> i32 = get()\n", name)),
+        ("raw.end", "export def get() -> i32 = c\n".to_string()),
+        ("raw.c", format!("#include \"raw.end.h\"\n{}\nint32_t raw_get(void) {{ return VALUE; }}\n", value)),
+    ]
+}
+
+#[test]
+fn packages_can_have_c_code() {
+    let world = World::new();
+    world.write("one", &parts(&in_c("one", "[c]", "#define VALUE 1")));
+    world.write("two", &parts(&in_c("two", "[c]", "#define VALUE 2")));
+    world.write("app", &[
+        ("dacapo.toml", &app("one = { path = \"../one\" }\ntwo = { path = \"../two\" }")),
+        ("main.end", "from one import one\nfrom two import two\ndef main() -> () = print((one(), two()))"),
+    ]);
+    // Both have a module `raw`.
+    world.prints("app", "(1, 2)\n");
+
+    // More files, and all that is known about them. Each change is seen.
+    let manifest = "[c]\nsources = [\"c/more.c\"]\ninclude = [\"c\"]\ndefine = { TIMES = \"10\" }\n";
+    let system = "[c.linux]\ndefine = { EXTRA = \"1\" }\nlink = [\"m\"]\n[c.macos]\ndefine = { EXTRA = \"1\" }\n[c.windows]\ndefine = { EXTRA = \"2\" }\n";
+    let value = "#include \"more.h\"\n#define VALUE more(TIMES) + EXTRA";
+    world.write("one", &parts(&in_c("one", &format!("{}{}", manifest, system), value)));
+    world.write("one", &[
+        ("c/more.h", "#define BASE 7\nint more(int times);\n"),
+        ("c/more.c", "#include \"more.h\"\nint more(int times) { return BASE * times; }\n"),
+    ]);
+    world.prints("app", "(71, 2)\n");
+    world.write("one", &[("c/more.h", "#define BASE 8\nint more(int times);\n")]);
+    world.prints("app", "(81, 2)\n");
+    world.write("one", &[("c/more.c", "#include \"more.h\"\nint more(int times) { return -BASE * times; }\n")]);
+    world.prints("app", "(-79, 2)\n");
+    world.write("one", &parts(&in_c("one", &format!("{}{}", manifest.replace("10", "100"), system), value)));
+    world.prints("app", "(-799, 2)\n");
+    assert_eq!(world.compiler("app", &["run", "--no-cache"]), (0, "(-799, 2)\n".to_string()));
+
+    let (code, printed) = world.compiler("app", &["add", "../two"]);
+    assert!(code == 0 && printed.contains("It contains C code"), "{}", printed);
+}
+
+#[test]
+fn mistakes_in_c_code_are_found() {
+    let world = World::new();
+    let build = |text: &str| {
+        world.write("one", &[("main.end", "def length(text: String) -> i32 = c\ndef main() -> () = print(length(\"abc\"))"), ("main.c", text)]);
+        world.compiler("one", &["run", "--error-format=short", "."])
+    };
+    let start = "#include \"main.end.h\"\n#include <string.h>\n";
+    let (code, printed) = build(&format!("{}int32_t main_length(const end_text *text) {{ return (int32_t)strlen(end_c_text(text)); }}\n", start));
+    assert_eq!((code, &printed[..]), (0, "3\n"));
+    for (function, message) in [
+        ("int32_t main_length(const end_text *text) { return strlen(end_c_text(text)); }", "main.c:3:52: error: implicit conversion loses integer precision"),
+        ("int32_t main_length(const end_text *text) { return (int32_t)strlen(text); }", "main.c:3:68: error: incompatible pointer types"),
+        ("int64_t main_length(const end_text *text) { return 1; }", "error: conflicting types for 'main_length'"),
+        ("int32_t main_length(const end_text *text) { }", "does not return a value"),
+        ("", "main.c does not have the function `int32_t main_length(const end_text *text)`, which is `= c` in main.end"),
+    ] {
+        let (code, printed) = build(&format!("{}{}\n", start, function));
+        assert!(code == 1 && printed.contains(message), "expected: {}\nfound: {}", message, printed);
+    }
+
+    // C code has to be mentioned by a package.
+    world.write("two", &parts(&in_c("two", "", "#define VALUE 1")));
+    world.fails("two", "A package also needs a `[c]` in its `dacapo.toml`");
+    for (line, message) in [
+        ("sources = [\"../x.c\"]", "dacapo.toml:3:12: error: `../x.c` is not inside of the package"),
+        ("sources = [\"/etc/passwd\"]", "is not inside of the package"),
+        ("sources = [\"y.c\"]", "there is no file `y.c`"),
+        ("sources = [\"raw.end\"]", "is not a C file"),
+        ("sources = \"raw.c\"", "`sources` should be a list of texts"),
+        ("include = [\"raw.c\"]", "there is no directory `raw.c`"),
+        ("link = [\"-Wl,x\"]", "is not the name of a library"),
+        ("flags = [\"-O3\"]", "unknown key `flags`. There are `sources`"),
+        ("[c.linus]", "unknown key `linus`. Did you mean `linux`?"),
+        ("define = { A = 1 }", "`define` should be a table with texts"),
+        ("define = { \"A B\" = \"1\" }", "`A B` cannot be a name in C"),
+    ] {
+        world.write("two", &[("dacapo.toml", &format!("name = \"two\"\n[c]\n{}", line))]);
+        world.fails("two", message);
+    }
+}
+
+/// Run something in a directory of the world, such as `tar`.
+fn tool(directory: &Path, program: &str, arguments: &[&str]) -> bool {
+    let output = Command::new(program).args(arguments).current_dir(directory).output();
+    output.map_or(false, |output| output.status.success())
+}
+
+#[test]
+fn c_code_can_be_downloaded() {
+    let world = World::new();
+    world.write("more", &[
+        ("more-1.0/more.c", "#include \"more.h\"\nint more(void) { return MORE; }\n"),
+        ("more-1.0/more.h", "#define MORE 5\nint more(void);\n"),
+        ("more-1.0/inner/inner.h", "#define INNER 2\n"),
+    ]);
+    assert!(tool(&world.path("more"), "tar", &["-czf", "more.tar.gz", "more-1.0"]));
+    let url = |file: &str| format!("file://{}", world.path("more").join(file).display());
+    let write = |url: &str, sum: &str| {
+        let sum = if sum.is_empty() { String::new() } else { format!("sha256 = \"{}\"\n", sum) };
+        let manifest = format!("[c]\nsources = [\"more.c\"]\ninclude = [\"inner\"]\n[c.download]\nurl = {}\n{}", url, sum);
+        let value = "#include \"more.h\"\n#include \"inner.h\"\n#define VALUE more() * INNER";
+        world.write("one", &parts(&in_c("one", &manifest, value)));
+        world.write("one", &[("main.end", "from mod import one\ndef main() -> () = print(one())")]);
+    };
+    let sum_in = |text: &str| text.split("sha256 = \"").nth(1).unwrap()[..64].to_string();
+
+    // The error says what to write.
+    write(&format!("\"{}\"", url("more.tar.gz")), "");
+    let (code, printed) = world.compiler("one", &["run"]);
+    assert!(code == 1 && printed.contains("needs a checksum"), "{}", printed);
+    let sum = sum_in(&printed);
+    write(&format!("\"{}\"", url("more.tar.gz")), &sum);
+    // Not needed for this
+    assert_eq!(world.compiler("one", &["check"]), (0, String::new()));
+    assert_eq!(world.compiler("one", &["run"]), (0, format!("10\ndownloading {}\n", url("more.tar.gz"))));
+    // Only once, so it does not matter if it is gone.
+    fs::rename(world.path("more/more.tar.gz"), world.path("more/other.tar.gz")).unwrap();
+    world.prints("one", "10\n");
+
+    // Another cache, and an address that does not work any more
+    let again = |url: &str, sum: &str| {
+        write(url, sum);
+        fs::remove_dir_all(world.path("cache")).unwrap();
+        world.compiler("one", &["run"])
+    };
+    let both = format!("[\"{}\", \"{}\"]", url("more.tar.gz"), url("other.tar.gz"));
+    let (code, printed) = again(&both, &sum);
+    assert!(code == 0 && printed.contains("10\n"), "{}", printed);
+    let (code, printed) = again(&format!("\"{}\"", url("more.tar.gz")), &sum);
+    assert!(code == 1 && printed.contains("cannot download"), "{}", printed);
+
+    // Somebody changed it.
+    world.write("more", &[("more-1.0/more.h", "#define MORE 6\nint more(void);\n")]);
+    assert!(tool(&world.path("more"), "tar", &["-czf", "more.tar.gz", "more-1.0"]));
+    let (code, printed) = again(&format!("\"{}\"", url("more.tar.gz")), &sum);
+    assert!(code == 1 && printed.contains("is not what it was"), "{}", printed);
+
+    // The package comes first, and nothing else may be missing.
+    world.write("one", &[("more.c", "int more(void) { return 100; }\n")]);
+    let (code, printed) = again(&format!("\"{}\"", url("other.tar.gz")), &sum);
+    assert!(code == 0 && printed.contains("200\n"), "{}", printed);
+    fs::remove_file(world.path("one/more.c")).unwrap();
+    world.write("more", &[("empty/readme", "nothing")]);
+    assert!(tool(&world.path("more"), "tar", &["-czf", "empty.tar.gz", "empty"]));
+    let empty = format!("\"{}\"", url("empty.tar.gz"));
+    let sum = sum_in(&again(&empty, "").1);
+    let (code, printed) = again(&empty, &sum);
+    assert!(code == 1 && printed.contains("there is no `more.c` in"), "{}", printed);
+
+    if tool(&world.path("more"), "zip", &["-qr", "more.zip", "more-1.0"]) {
+        let zip = format!("\"{}\"", url("more.zip"));
+        let sum = sum_in(&again(&zip, "").1);
+        let (code, printed) = again(&zip, &sum);
+        assert!(code == 0 && printed.contains("12\n"), "{}", printed);
+    }
+
+    for (url, sum, message) in [
+        ("\"http://example.org/a.zip\"", &sum[..], "`http://example.org/a.zip` should start with `https://`"),
+        ("5", &sum, "`url` should be a text"),
+        ("\"https://example.org/a.zip\"", "abc", "a `sha256` is a text with 64 digits"),
+    ] {
+        write(url, sum);
+        world.fails("one", message);
     }
 }

@@ -63,6 +63,7 @@ This is **end-lang**, an experimental programming language that combines structu
 
    - `src/library.rs` adds the modules of the library that are imported, such as `std.random`. They are in `src/library`, and part of the
      compiler. In there they are called `std/random`, like a module of a package
+   - `src/native.rs` reads `[c]` of `dacapo.toml`, and says which C files are compiled and how
    - `src/packages.rs` reads `dacapo.toml`, chooses versions, runs `git` and writes `dacapo.lock`. Modules of a dependency are called
      `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
 
@@ -532,6 +533,57 @@ export from parse import parseToml
   the cache, and a tag that was moved is an error. `dacapo add URL` gets the newest version
 - A dependency cannot run anything while it is compiled. There is no registry, and there are no features or build scripts
 
+### C Code
+
+```python
+# counter.end, with counter.c next to it
+def type Handle without copy = c                       # something that only C can use and release
+def make(name: String) -> Handle = c
+def find(name: String) -> Option[Handle] = c           # NULL is `None`
+def next(counter: Handle) -> i32 = c
+def divide(a: i32, b: i32) -> {quotient: i32, rest: i32} = c
+```
+
+```c
+#include "counter.end.h"    // made by the compiler, with `src/codegen/foreign.h` in front
+#include "some_library.h"
+counter_Handle *counter_make(const end_text *name) { return end_make_handle(some_new(end_c_text(name)), some_free); }
+int32_t counter_next(counter_Handle *counter) { return some_next(end_pointer(counter)); }
+void counter_divide(int32_t a, int32_t b, counter_divide_result *result) { ... }
+```
+
+- There is no `unsafe`, and there are no pointers. Everything that can go wrong with memory is in `.c` files. `clang` checks them against the
+  header, and some warnings are errors there. `= c` is only for functions without a type, which are usually private. Without a C file, or with
+  something called `c`, it is an ordinary name
+- Numbers, `bool`, `char`, `String`, a `Vec` of numbers and handles can cross, and results can be a record of these. Arguments are only
+  borrowed. Texts for C end with a zero, and `end_c_text` stops the program if there is another one inside
+- A handle is released when nobody has it any more. A variable keeps it until the end of its block. `end_make_handle_in(whole, ...)` is for
+  a part of something, which keeps that alive. While C runs with a handle, no other thread is in a function with the same one
+- A package says that it has C code. It has the source, or says where it is. That is compiled for each system, always with `-O2`, and only again
+  after changes:
+
+```toml
+[c]
+sources = ["sqlite3.c"]             # besides those next to modules. From the package, or else from the download
+include = ["include"]
+define = { SQLITE_DQS = "0" }
+
+[c.download]
+url = "https://sqlite.org/2024/sqlite-amalgamation-3460000.zip"    # or a list, with others for when it cannot be reached
+sha256 = "712a7d09..."              # without it, the error says what it is
+
+[c.linux]                           # also macos and windows
+link = ["ssl"]                      # `libssl.so` of the computer. On macOS, there are `frameworks`
+```
+
+- A download is a `zip` or `tar` archive, and stays in the cache. `check` does not need it. The directory in it is also where headers are looked for.
+  It is for released archives with finished C files, since nothing in there runs
+- There are no other options for `clang`, and no build scripts. So a dependency still cannot run anything while it is compiled. Libraries that
+  need `configure` have to bring what it makes
+- `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed
+- C cannot call functions of the program, and there is no C++
+- `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
+
 ### Export/Import Syntax
 
 **Export-at-definition syntax**:
@@ -602,6 +654,7 @@ cargo run -- lsp               # The language server. `editors/vscode/README.md`
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
+cargo run -- build --target=NAME <path>    # For another system, such as aarch64-linux-gnu
 cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
 cargo run --bin endc -- <path>             # Only the compiler
@@ -663,6 +716,8 @@ The `examples/` directory contains various language examples:
   threads, a history in JSON, dates and statistics
 - `shop.end` - The books of a shop. The best example of structural types: functions that only ask for the fields they need, for orders,
   refunds and purchases, and records that get more fields on their way
+- `sqlite/` - A package for databases, which downloads the source of SQLite. `raw.end` and `raw.c` are the border to C, and `mod.end` makes it hard to use
+  wrongly
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse
@@ -721,6 +776,8 @@ Rules that are easy to miss:
 - If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
+- `src/checker/foreign.rs` has all about `= c`: what can cross, and the header for C. `FunctionWriter::foreign` in `emit.rs` calls such a
+  function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -854,6 +911,9 @@ Rules that are easy to miss:
 - A recursion that is too deep ends with a message and code 101. `on_signal` in the runtime does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants are computed when first used
+- After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
+- A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order
+- `c_object` in `link.rs` remembers which files a C file includes, and compiles it again if one of them has changed
 - Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
 

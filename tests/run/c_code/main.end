@@ -1,0 +1,55 @@
+# Functions that are written in C, in the files next to the modules.
+from counter import Counter, Part
+
+def add(a: i32, b: i64) -> i64 = c
+def small(a: i8, b: u8, c_: i16, d: u16, up: bool, letter: char) -> i32 = c
+def half(x: f64, y: f32) -> f64 = c
+def isEven(n: i32) -> bool = c
+def negative(n: i8) -> i8 = c
+def shout(text: String) -> String = c
+def count(text: String, byte: u8) -> i64 = c
+def sum(numbers: Vec[i32]) -> i64 = c
+def doubled(numbers: Vec[f64]) -> Vec[f64] = c
+def divide(a: i32, b: i32) -> {quotient: i32, rest: i32, exact: bool, long: String} = c
+def nothing() -> () = c
+# With a parameter of this name, it is an ordinary function
+def same(c: i32) -> i32 = c
+
+def main() -> () =
+    print(add(-2, 5000000000))
+    print(small(-100, 200, -30000, 60000, true, 'ß'))
+    print(half(3.0, 1.5))
+    print((isEven(4), isEven(7), negative(5)))
+    print(shout("Grüße " + 5.toString()))
+    print(shout(""))
+    print((count("a\0b\0", 0), count("banana", 97)))
+    print((sum([1, 2, 3]), sum([])))
+    print(doubled([1.5, 2.0]))
+    print(doubled([]))
+    let result = divide(17, 5)
+    print((result.quotient, result.rest, result.exact, result.long))
+    nothing()
+    print(same(3))
+
+    let counter = Counter.new("first".repeat(1))
+    print(counter.next())
+    let again = counter.share
+    print((again.next(), counter.next()))
+    let part = counter.part(10)
+    let missing = Counter.find("nowhere")
+    print(missing.isNone())
+    let found = Counter.find("somewhere").or(Counter.new("other"))
+    print(found.next())
+    print(both(fn() => many(counter), fn() => many(again)))
+    print(counter.next())
+    let kept: Vec[Part] = [part.give]
+    if true:
+        # The counter stays as long as there is a part of it
+        let short = Counter.new("short")
+        kept.mut.push(short.part(20))
+    print("before the end")
+    for part in kept.give: print(part.number())
+
+def many(counter: Counter) -> bool =
+    for _ in range(0, 1000): counter.next()
+    true

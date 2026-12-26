@@ -70,6 +70,7 @@ fn source(name: &str, text: &str) -> SourceFile {
         shown: path,
         text: text.to_string(),
         imports: Arc::new(imports),
+        c: None,
     }
 }
 
