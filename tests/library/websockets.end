@@ -117,10 +117,13 @@ def said(bytes: Vec[u8], size: i32) -> (String, String) =
             bytes.slice(start, at))),
         write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
     }
-    let found = shownAll(newWebSocket(wire.give, false).atMost(1000))
+    let socket = newWebSocket(wire.give, false).atMost(1000)
+    let found = shownAll(socket.share)
     # A pong comes from another task. The pings that get one have a `p` in them.
     let begin = Instant.now()
     while bytes.contains(112) && !answers.get().contains(138) && begin.elapsed() < seconds(10): sleep(milliseconds(1))
+    # It says goodbye if nothing else did.
+    let _ = socket.give
     let (all, at, frames) = (answers.get(), 0, "")
     while at < all.len():
         let (kind, count) = (i32(all[at]) - 128, i32(all[at + 1]))
@@ -160,7 +163,7 @@ def test "frames" =
     let masked: Vec[u8] = [129, 130, 1, 2, 3, 4, 96, 96]
     assertEqual(check([masked.give, end.give]), ("ab|end", "8:1000"))
     let (found, frames) = said(joined([frame(1, "a".bytes()), frame(137, "p".bytes()), frame(128, "b".bytes())]), 100)
-    assert(found.startsWith("ab|") && frames.contains("10"))
+    assert(found.startsWith("ab|") && frames.split(" ").contains("10"))
     assertEqual(check([frame(136, [15, 160, 97]), frame(129, "x".bytes())]), ("the other side ended this with code 4000: a|end", "8:4000"))
     let (found, _) = check([frame(129, "a".bytes())])
     assertEqual(found, "a|the connection ended without a goodbye|end")
