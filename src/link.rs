@@ -197,7 +197,7 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
         .filter(|file| !Path::new(file).starts_with(made))
         .map(|file| file + "\n")
         .collect();
-    let place = key(&files).ok_or_else(|| format!("{} changed while it was compiled", path))?;
+    let place = key(&files).ok_or_else(|| format!("{} changed while it was compiled", crate::module_system::shown(&unit.path)))?;
     fs::rename(&object, &place).map_err(error)?;
     fs::write(&included, &files).map_err(error)?;
     fs::rename(&included, &list).map_err(error)?;
@@ -206,7 +206,7 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
 
 /// From the format of `make`: `code.o: a.c \` and more lines, with `\ ` for spaces.
 fn included_files(list: &str) -> Vec<String> {
-    let list = list.replace("\\\n", " ");
+    let list = list.replace('\r', "").replace("\\\n", " ");
     let mut files = vec![String::new()];
     let mut characters = list.split_once(": ").map_or("", |(_, files)| files).chars().peekable();
     while let Some(c) = characters.next() {
@@ -323,5 +323,17 @@ fn run(mut command: Command) -> Result<String, String> {
             let message = String::from_utf8_lossy(&output.stderr).into_owned();
             Err(format!("`{}` failed:\n{}", program, message.trim_end()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::included_files;
+
+    #[test]
+    fn files_in_the_lists_of_clang() {
+        assert_eq!(included_files("code.o: a.c \\\n  b\\ c.h /d/$$e.h\n"), ["a.c", "b c.h", "/d/$e.h"]);
+        // On Windows
+        assert_eq!(included_files("C:\\x\\code.o: C:\\work\\a.c \\\r\n  C:\\my\\ files\\b.h\r\n"), [r"C:\work\a.c", r"C:\my files\b.h"]);
     }
 }

@@ -221,6 +221,8 @@ fn uri_of(path: &Path) -> String {
     let mut path = path.to_string_lossy().into_owned();
     if cfg!(windows) {
         path = format!("/{}", path.replace('\\', "/"));
+        // As Visual Studio Code writes it
+        path[1..2].make_ascii_lowercase();
     }
     for byte in path.bytes() {
         match byte {

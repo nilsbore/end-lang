@@ -293,6 +293,8 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     let units = units(files, native, &checked, options.target.as_deref())?;
     if options.action == Action::Build {
         let output = match &options.output {
+            // The linker would add it, and nobody would know.
+            Some(output) if output.extension().is_none() => with_ending(output.clone(), options),
             Some(output) => output.clone(),
             None => with_ending(default_output(options, package)?, options),
         };

@@ -18,6 +18,23 @@ struct Editor {
     problems: BTreeMap<String, Vec<Value>>,
 }
 
+/// On Windows, Visual Studio Code writes `C:\work` like this: `file:///c%3A/work`.
+fn uri_of(path: &Path) -> String {
+    let path = path.display().to_string();
+    match path.split_once(':') {
+        Some((disk, rest)) if cfg!(windows) => {
+            let disk = disk.trim_start_matches(r"\\?\").to_lowercase();
+            format!("file:///{}%3A{}", disk, rest.replace('\\', "/"))
+        }
+        _ => format!("file://{}", path),
+    }
+}
+
+fn path_of(uri: &Value) -> String {
+    let path = uri.as_str().unwrap().strip_prefix("file://").unwrap();
+    if cfg!(windows) { path[1..].replacen("%3A", ":", 1).replace("%7E", "~") } else { path.to_string() }
+}
+
 impl Editor {
     fn new(root: &Path) -> Editor {
         let root = root.canonicalize().unwrap();
@@ -30,7 +47,7 @@ impl Editor {
             .unwrap();
         let (input, output) = (server.stdin.take().unwrap(), BufReader::new(server.stdout.take().unwrap()));
         let mut editor = Editor { server, input, output, root, next: 0, problems: BTreeMap::new() };
-        let root = format!("file://{}", editor.root.display());
+        let root = uri_of(&editor.root);
         let answer = editor.request("initialize", json!({"rootUri": root, "capabilities": {}}));
         assert_eq!(answer["result"]["capabilities"]["hoverProvider"], true);
         editor.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
@@ -76,12 +93,12 @@ impl Editor {
     }
 
     fn uri(&self, file: &str) -> String {
-        format!("file://{}", self.root.join(file).display())
+        uri_of(&file.split('/').fold(self.root.clone(), |path, part| path.join(part)))
     }
 
     fn name(&self, uri: &Value) -> String {
-        let path = uri.as_str().unwrap().strip_prefix("file://").unwrap();
-        Path::new(path).strip_prefix(&self.root).map_or(path.to_string(), |path| path.display().to_string())
+        let (path, root) = (path_of(uri), path_of(&json!(uri_of(&self.root))));
+        path.strip_prefix(&format!("{}/", root)).unwrap_or(&path).to_string()
     }
 
     fn open(&mut self, file: &str, text: &str) {
@@ -222,7 +239,7 @@ fn modules_of_the_library_are_known() {
     let hover = editor.at("hover", "app/main.end", &marked, json!({}));
     assert!(hover["result"]["contents"]["value"].as_str().unwrap().contains("does not include its end"), "{}", hover);
     let place = editor.at("definition", "app/main.end", &marked, json!({}));
-    let path = place["result"]["uri"].as_str().unwrap().strip_prefix("file://").unwrap().to_string();
+    let path = path_of(&place["result"]["uri"]);
     assert!(path.ends_with("std/random.end"), "{}", place);
     assert!(fs::read_to_string(path).unwrap().contains("export def Random.within"));
     let answer = editor.at("rename", "app/main.end", &marked, json!({"newName": "between"}));

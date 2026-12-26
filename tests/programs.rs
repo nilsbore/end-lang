@@ -154,7 +154,7 @@ fn fails(path: &Path, extra: &[&str]) -> Result<(), String> {
     }
     for error in &expected {
         let (line, text) = error.split_once(": ").expect("`# error: line: text`");
-        let place = format!("{}:{}:", if path.is_dir() { path.join("main.end") } else { path.to_path_buf() }.display(), line);
+        let place = format!("{}:{}:", if path.is_dir() { path.join("main.end") } else { path.to_path_buf() }.display(), line).replace('\\', "/");
         let found = outcome.stderr.lines().any(|line| {
             line.strip_prefix(&place).map_or(false, |rest| rest.contains(text))
         });
@@ -293,9 +293,10 @@ def main() -> () =
 
 #[test]
 fn the_module_example_runs() {
-    // Its result is 22100 + 75, of which the system keeps 8 bits.
+    // Its result is 22100 + 75, of which most systems keep 8 bits.
+    let code = if cfg!(windows) { 22175 } else { 159 };
     let outcome = compile(Path::new("examples/module_system"), &["run"]);
-    assert_eq!((outcome.code, outcome.stderr.as_str()), (Some(159), ""));
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (Some(code), ""));
 }
 
 #[test]
@@ -436,7 +437,7 @@ def main() -> () =
 "#;
     fs::write(&source, program).unwrap();
     let output = compiler().arg("run").arg(&source).arg("--").arg(directory.path()).output().unwrap();
-    let printed = String::from_utf8_lossy(&output.stdout).replace(directory.path().to_str().unwrap(), "D");
+    let printed = String::from_utf8_lossy(&output.stdout).replace(&directory.path().to_str().unwrap().replace('\\', "/"), "D");
     assert_eq!(
         printed,
         "()\n()\n()\n()\n()\n[D/a/.h, D/a/b, D/a/x, D/a/z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
@@ -854,6 +855,10 @@ fn examples_in_the_summary_are_programs() {
 
 #[test]
 fn clocks_change_in_summer() {
+    if cfg!(windows) {
+        println!("skipped, because the time zone cannot be chosen for one program");
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("zones.end");
     let program = r#"
@@ -1029,7 +1034,7 @@ fn the_compiler_works_alone() {
     let output = Command::new(directory.path().join("fine")).output().unwrap();
     assert_eq!(output.stdout, b"hello\n");
     assert_eq!(run(&["--release", "fine.end", "-o", "other"]), (0, String::new()));
-    assert!(directory.path().join("other").is_file());
+    assert!(directory.path().join(if cfg!(windows) { "other.exe" } else { "other" }).is_file());
     let (code, printed) = run(&["--check", "--error-format=short", "hello.end"]);
     assert!(code == 1 && printed.starts_with("hello.end:2:16: error: "), "{}", printed);
     // Packages are for the other one.
