@@ -336,6 +336,9 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
 /// Everything that is written in C: the files next to modules, if something in there is `= c`, and those that packages have.
 fn units(files: &[SourceFile], native: &[Arc<Native>], checked: &Checked, target: Option<&str>) -> Result<Units, String> {
     let system = native::system(target);
+    // Those of the library are not in a `dacapo.toml`.
+    let library = files.iter().filter(|file| file.module.starts_with(library::PREFIX)).filter_map(|file| Some(file.c.as_ref()?.1.clone()));
+    let native: Vec<Arc<Native>> = native.iter().cloned().chain(library).collect();
     native.iter().try_for_each(|native| native.fetch(system))?;
     let mut units = Units::default();
     for (index, file) in files.iter().enumerate() {

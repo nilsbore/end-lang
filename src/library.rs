@@ -3,9 +3,10 @@
 
 use crate::link;
 use crate::module_system::SourceFile;
+use crate::native::Native;
 use crate::packages::Imports;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How the names of these modules start in an import. No other module or package can be called this.
@@ -14,19 +15,44 @@ pub const NAME: &str = "std";
 /// In front of their names in the compiler, like that of a package.
 pub const PREFIX: &str = "std/";
 
-const MODULES: &[(&str, &str)] = &[
-    ("cli", include_str!("library/cli.end")),
-    ("date", include_str!("library/date.end")),
-    ("json", include_str!("library/json.end")),
-    ("math", include_str!("library/math.end")),
-    ("process", include_str!("library/process.end")),
-    ("random", include_str!("library/random.end")),
-    ("toml", include_str!("library/toml.end")),
+struct Module {
+    name: &'static str,
+    text: &'static str,
+    /// For what is `= c`. Such a module has nothing that is `builtin`.
+    c: Option<&'static str>,
+    /// What a package would have as `[c]` in its `dacapo.toml`. Large libraries are not a part of the compiler, but downloaded when needed.
+    native: &'static str,
+}
+
+macro_rules! module {
+    ($name:literal) => {
+        Module { name: $name, text: include_str!(concat!("library/", $name, ".end")), c: None, native: "" }
+    };
+    ($name:literal, c) => {
+        Module { c: Some(include_str!(concat!("library/", $name, ".c"))), ..module!($name) }
+    };
+    ($name:literal, c, $native:expr) => {
+        Module { native: $native, ..module!($name, c) }
+    };
+}
+
+const MODULES: &[Module] = &[
+    module!("cli"),
+    module!("csv"),
+    module!("date"),
+    module!("encoding"),
+    module!("files", c),
+    module!("hash", c),
+    module!("json"),
+    module!("math"),
+    module!("process"),
+    module!("random"),
+    module!("toml"),
 ];
 
 /// `std.random` and so on.
 pub fn modules() -> impl Iterator<Item = String> {
-    MODULES.iter().map(|(name, _)| format!("{}.{}", NAME, name))
+    MODULES.iter().map(|module| format!("{}.{}", NAME, module.name))
 }
 
 /// `std/random` for `std.random`.
@@ -40,9 +66,9 @@ pub fn add(files: &mut Vec<SourceFile>) {
     let mut next = 0;
     while next < files.len() {
         for name in imported(&files[next].text) {
-            if let Some((name, text)) = MODULES.iter().find(|(other, _)| *other == name) {
-                if known.insert(name) {
-                    files.push(source(name, text));
+            if let Some(module) = MODULES.iter().find(|module| module.name == name) {
+                if known.insert(module.name) {
+                    files.push(source(module));
                 }
             }
         }
@@ -61,7 +87,17 @@ fn imported(text: &str) -> Vec<String> {
     text.lines().filter_map(name).collect()
 }
 
-fn source(name: &str, text: &str) -> SourceFile {
+fn source(module: &Module) -> SourceFile {
+    let Module { name, text, c, native } = module;
+    let c = c.map(|c| {
+        let file = format!("{}.c", name);
+        // Without a cache, this is not a file, and `clang` says so.
+        let path = written(&file, c).unwrap_or_else(|| PathBuf::from(&file));
+        let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let settings: toml_edit::DocumentMut = native.parse().expect("the library has valid settings");
+        let native = Native::read(&directory, settings.as_item()).map_err(|(message, _)| message);
+        (path, Arc::new(native.expect("the library has valid settings")))
+    });
     let imports = Imports { prefix: PREFIX.to_string(), ..Imports::default() };
     let path = format!("{}{}.end", PREFIX, name);
     SourceFile {
@@ -70,7 +106,7 @@ fn source(name: &str, text: &str) -> SourceFile {
         shown: path,
         text: text.to_string(),
         imports: Arc::new(imports),
-        c: None,
+        c,
     }
 }
 
@@ -80,7 +116,10 @@ pub fn written(name: &str, text: &str) -> Option<PathBuf> {
     let path = directory.join(link::hash_of(&[text])).join(name);
     if !path.is_file() {
         std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, text).ok()?;
+        // Others can do the same right now, and must not see half of it.
+        let part = path.with_extension(format!("{}.part", std::process::id()));
+        std::fs::write(&part, text).ok()?;
+        std::fs::rename(&part, &path).ok()?;
     }
     Some(path)
 }
@@ -97,7 +136,7 @@ mod tests {
 
     #[test]
     fn modules_are_added_once() {
-        let file = |text| SourceFile { module: String::new(), ..source("x", text) };
+        let file = |text: &'static str| SourceFile { module: String::new(), ..source(&Module { name: "x", text, c: None, native: "" }) };
         let mut files = vec![file("from std.random import Random"), file("from std.random import Random\nfrom std.nothing import a")];
         add(&mut files);
         assert_eq!(files.iter().map(|file| &file.module[..]).collect::<Vec<_>>(), ["", "", "std/random"]);

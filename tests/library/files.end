@@ -1,0 +1,106 @@
+from std.files import copyFile, copyOver, moveFile, moveOver, replaceFile, fileInfo, walk, temporaryDirectory, currentDirectory, absolutePath, makeLink, FileKind, Exists
+from std.date import Moment
+from std.process import command
+
+def test "copies" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let (a, b) = (work.path / "a", work.path / "b")
+    writeFile(a, "x".repeat(300000))?
+    copyFile(a, b)?
+    assertEqual(readFile(b)?, "x".repeat(300000))
+    writeFile(a, "new")?
+    assert(match copyFile(a, b):
+        | Err(Exists(e)) => e.path == b
+        | _ => false)
+    assertEqual(readFile(b)?.len(), 300000)
+    copyOver(a, b)?
+    assertEqual(readFile(b)?, "new")
+    assert(match copyFile(work.path / "no", work.path / "c"):
+        | Err(NotFound(e)) => e.path == work.path / "no"
+        | _ => false)
+    assert(match copyFile(a, work.path / "no" / "c"):
+        | Err(NotFound(e)) => e.path == work.path / "no" / "c"
+        | _ => false)
+    assert(copyFile(work.path, work.path / "c").isErr())
+    # Nothing is left over
+    assertEqual(listDirectory(work.path)?, [a, b])
+    # It can still be run
+    command("chmod", ["750"]).file(a).run()?
+    copyFile(a, work.path / "c")?
+    assert(command("test", ["-x"]).file(work.path / "c").status()? == 0)
+    Ok(())
+
+def test "other names" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let (a, b) = (work.path / "a", work.path / "b")
+    writeFile(a, "a")?
+    writeFile(b, "b")?
+    assert(match moveFile(a, b):
+        | Err(Exists(_)) => true
+        | _ => false)
+    assertEqual((readFile(a)?, readFile(b)?), ("a", "b"))
+    moveOver(a, b)?
+    assertEqual((a.exists(), readFile(b)?), (false, "a"))
+    makeDirectory(work.path / "d" / "e")?
+    moveFile(work.path / "d", work.path / "f")?
+    assertEqual(listDirectory(work.path / "f")?, [work.path / "f" / "e"])
+    assert(match moveFile(a, work.path / "g"):
+        | Err(NotFound(e)) => e.path == a
+        | _ => false)
+    Ok(())
+
+def test "a file is replaced at once" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let file = work.path / "a"
+    replaceFile(file, "one")?
+    makeLink(work.path / "link", path("a"))?
+    replaceFile(work.path / "link", "two")?
+    assertEqual((readFile(file)?, fileInfo(work.path / "link")?.isLink), ("two", true))
+    assert(replaceFile(work.path, "three").isErr() && replaceFile(work.path / "no" / "a", "").isErr())
+    # Whoever reads it meanwhile sees all of one of them
+    let texts = ["a".repeat(100000), "b".repeat(100000)]
+    replaceFile(file, texts[0])?
+    let task = spawn(fn() =>
+        for i in range(0, 50): assert(replaceFile(file, texts[i % 2]).isOk()))
+    for _ in range(0, 200): assert(texts.contains(readFile(file)?))
+    task.wait()
+    assertEqual(listDirectory(work.path)?.len(), 2)
+    Ok(())
+
+def test "what a file is" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let start = Moment.now()
+    writeFile(work.path / "a", "Grüße")?
+    let info = fileInfo(work.path / "a")?
+    assertEqual((info.kind, info.size, info.isLink), (RegularFile, i64(7), false))
+    let age = max(info.modified.toUnix() - start.toUnix(), start.toUnix() - info.modified.toUnix())
+    assert(age < 5)
+    assertEqual(fileInfo(work.path)?.kind, Directory)
+    assert(match fileInfo(work.path / "b"):
+        | Err(NotFound(_)) => true
+        | _ => false)
+    Ok(())
+
+def test "everything in a directory" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let inside = fn(name: String) => work.path / name
+    for name in ["b/c", "b/a/x", "d"]: makeDirectory(inside(name))?
+    for name in ["a", "b/b", "b/a/x/1", "b/a/x/2"]: writeFile(inside(name), "")?
+    makeLink(inside("d/back"), work.path)?
+    let found: Vec[Path] = gatherOk(walk(work.path)?.give)?
+    assertEqual(found, ["a", "b", "b/a", "b/a/x", "b/a/x/1", "b/a/x/2", "b/b", "b/c", "d", "d/back"].map(fn(name) => work.path / name))
+    assert(walk(inside("no")).isErr())
+    Ok(())
+
+def test "a temporary directory is gone afterwards" -> Result[(), {message: String}] =
+    let place = path("")
+    if true:
+        let work = temporaryDirectory()?
+        place = work.path
+        makeDirectory(work.path / "a" / "b")?
+        writeFile(work.path / "a" / "b" / "c", "")?
+        assert(place.isDirectory())
+        assertEqual(absolutePath(work.path / "a" / ".." / "a" / "b")?, absolutePath(work.path)? / "a/b")
+    assert(!place.exists())
+    assert(currentDirectory().isAbsolute() && absolutePath(path("no such file")).isErr())
+    Ok(())

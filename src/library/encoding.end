@@ -1,0 +1,156 @@
+# Bytes and texts in the alphabets of others.
+#
+#     from std.encoding import toBase64, fromBase64, toHex, fromHex, urlPart
+#
+#     toBase64("Grüße".bytes())                          # "R3LDvMOfZQ=="
+#     fromHex("ff00")?                                   # [255, 0]
+#     "https://example.org/?q=" + urlPart("a & b")       # "...?q=a%20%26%20b"
+#
+# None of this hides anything: everybody can read it.
+
+# A text that is not what it should be. `position` is that of the first mistake, in bytes.
+export def type BadEncoding = {position: i32, message: String}
+def ToString^BadEncoding.toString(self: BadEncoding) -> String = self.message
+
+def bad(position: i32, what: String) -> BadEncoding = {position, message = what + " at position " + position.toString()}
+
+# Only for bytes that are ASCII.
+def ascii(bytes: Vec[u8]) -> String = fromUtf8Lossy(bytes)
+
+def digits: String = "0123456789abcdef"
+
+# Two characters for each byte.
+export def toHex(bytes: Vec[u8]) -> String =
+    let all = digits.bytes()
+    let found: Vec[u8] = []
+    for byte in bytes:
+        found.mut.push(all[i32(byte / 16)])
+        found.mut.push(all[i32(byte % 16)])
+    ascii(found)
+
+# Large letters are fine too.
+export def fromHex(text: String) -> Result[Vec[u8], BadEncoding] =
+    let bytes = text.bytes()
+    let found: Vec[u8] = []
+    for i in range(0, bytes.len() / 2):
+        let (high, low) = (hexDigit(bytes[2 * i]), hexDigit(bytes[2 * i + 1]))
+        if high == 255 || low == 255: return Err(bad(2 * i + (if high == 255: 0 else: 1), "this is not a hexadecimal digit"))
+        found.mut.push(high * 16 + low)
+    if bytes.len() % 2 == 1: Err(bad(bytes.len() - 1, "a digit is missing"))
+    else: Ok(found)
+
+# 255 if it is none.
+def hexDigit(byte: u8) -> u8 =
+    if byte >= 48 && byte <= 57: byte - 48
+    elif byte >= 97 && byte <= 102: byte - 87
+    elif byte >= 65 && byte <= 70: byte - 55
+    else: 255
+
+def alphabet: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+# Four characters for three bytes, and `=` at the end if some are missing.
+export def toBase64(bytes: Vec[u8]) -> String = base64(bytes, alphabet + "+/", true)
+
+# The same without characters that mean something in a URL or a path: `-` and `_` for `+` and `/`, and no `=`.
+export def toBase64Url(bytes: Vec[u8]) -> String = base64(bytes, alphabet + "-_", false)
+
+def base64(bytes: Vec[u8], alphabet: String, is_filled: bool) -> String =
+    let letters = alphabet.bytes()
+    let found: Vec[u8] = []
+    let at = 0
+    while at < bytes.len():
+        let left = bytes.len() - at
+        let group = u32(bytes[at]) * 65536
+        if left > 1: group = group + u32(bytes[at + 1]) * 256
+        if left > 2: group = group + u32(bytes[at + 2])
+        found.mut.push(letters[i32(group / 262144)])
+        found.mut.push(letters[i32(group / 4096 % 64)])
+        if left > 1: found.mut.push(letters[i32(group / 64 % 64)])
+        elif is_filled: found.mut.push(61)
+        if left > 2: found.mut.push(letters[i32(group % 64)])
+        elif is_filled: found.mut.push(61)
+        at = at + 3
+    ascii(found)
+
+# Only what `toBase64` can give: without line breaks, and with every `=`. So two texts never mean the same bytes.
+export def fromBase64(text: String) -> Result[Vec[u8], BadEncoding] =
+    if text.len() % 4 != 0: return Err(bad(text.len(), "the end is missing"))
+    let rest = text.stripSuffix("==").or(text.stripSuffix("=").or(text))
+    unbase64(rest, 43, 47)
+
+# With or without `=` at the end.
+export def fromBase64Url(text: String) -> Result[Vec[u8], BadEncoding] =
+    let rest = text.stripSuffix("==").or(text.stripSuffix("=").or(text))
+    unbase64(rest, 45, 95)
+
+def unbase64(text: String, second_last: u8, last: u8) -> Result[Vec[u8], BadEncoding] =
+    let found: Vec[u8] = []
+    let bytes = text.bytes()
+    # What is left of the characters so far, and how many bits that is
+    let (group, bits) = (u32(0), 0)
+    for (at, byte) in bytes.items().enumerate():
+        let value =
+            if byte >= 65 && byte <= 90: byte - 65
+            elif byte >= 97 && byte <= 122: byte - 71
+            elif byte >= 48 && byte <= 57: byte + 4
+            elif byte == second_last: 62
+            elif byte == last: 63
+            else: 255
+        if value == 255: return Err(bad(at, "this character does not belong into Base64"))
+        group = group * 64 + u32(value)
+        bits = bits + 6
+        if bits >= 8:
+            bits = bits - 8
+            let unit: u32 = if bits == 0: 1 elif bits == 2: 4 else: 16
+            found.mut.push(u8(group / unit))
+            group = group % unit
+    if bits == 6 || group != 0: Err(bad(bytes.len() - 1, "the last character cannot be the end"))
+    else: Ok(found)
+
+# A text as a part of a URL: everything but letters, digits and `-._~` becomes `%` and two digits, also `/`.
+export def urlPart(text: String) -> String = escaped(text, "")
+
+def escaped(text: String, kept: String) -> String =
+    let all = "0123456789ABCDEF".bytes()
+    let others = ("-._~" + kept).bytes()
+    let found: Vec[u8] = []
+    for byte in text.bytes():
+        if byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 48 && byte <= 57 || others.contains(byte): found.mut.push(byte)
+        else:
+            found.mut.push(37)
+            found.mut.push(all[i32(byte / 16)])
+            found.mut.push(all[i32(byte % 16)])
+    ascii(found)
+
+# The path of a URL, which keeps every `/`.
+export def urlPath(text: String) -> String = escaped(text, "/")
+
+# The text that `urlPart` or `urlPath` was called with. A `+` stays one, which is only different in what comes after `?`: see `parseQuery`.
+export def fromUrlPart(text: String) -> Result[String, BadEncoding] =
+    let bytes = text.bytes()
+    let found: Vec[u8] = []
+    let at = 0
+    while at < bytes.len():
+        if bytes[at] == 37:
+            let (high, low) = if at + 2 < bytes.len(): (hexDigit(bytes[at + 1]), hexDigit(bytes[at + 2])) else: (u8(255), u8(255))
+            if high == 255 || low == 255: return Err(bad(at, "after a `%` come two hexadecimal digits"))
+            found.mut.push(high * 16 + low)
+            at = at + 3
+        else:
+            found.mut.push(bytes[at])
+            at = at + 1
+    fromUtf8(found).mapErr(fn(e) => bad(0, "this stands for bytes that are not valid UTF-8"))
+
+# `a=1&b=x%20y`, for the part of a URL after `?`, or what a form sends.
+export def toQuery(values: Vec[(String, String)]) -> String =
+    values.items().map(fn((name, value)) => urlPart(name) + "=" + urlPart(value)).join("&")
+
+# In their order. A name can be there several times, or without a value, which is the empty text then.
+export def parseQuery(text: String) -> Result[Vec[(String, String)], BadEncoding] =
+    let found: Vec[(String, String)] = []
+    for part in text.split("&"):
+        if !part.isEmpty():
+            # Forms write a space like that
+            let (name, value) = part.replace("+", " ").splitOnce("=").or((part.replace("+", " "), ""))
+            found.mut.push((fromUrlPart(name)?, fromUrlPart(value)?))
+    Ok(found)

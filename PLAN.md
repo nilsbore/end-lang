@@ -677,7 +677,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `std.date`: a `Date` and a `Moment` are different, and nothing goes from one to the other without a `Zone`
 - [x] `std.math`: plain functions. Types for angles were decided against (2026-12-24), since they would be in the way more than they help
 - [ ] Named time zones, such as that of another city. They need the data of the system
-- [ ] Regular expressions, compression, and the network, which needs C libraries for encryption
+- [x] `std.files`, `std.encoding`, `std.hash` and `std.csv`. Modules of the library can have C files now. `copyFile` and `moveFile` do not replace anything,
+  since that loses data without a word. `removeTree` refuses an empty path, `/`, `.` and `..`, which are almost always a mistake
+- [ ] Network, HTTP, regular expressions and compression
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser
 

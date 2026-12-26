@@ -77,5 +77,10 @@ typedef struct {
 void end_keep(end_kept *function);
 void end_drop(void *function);
 
+// Around something that waits for the outside, such as the network. Other tasks can use the processor in the meantime. A handle that the
+// function got stays locked, so something that is read and written at the same time needs two.
+void end_start_waiting(void);
+void end_stop_waiting(void);
+
 // Stops the program with a message, for mistakes of whoever calls this.
 _Noreturn void end_stop_with(const char *message);

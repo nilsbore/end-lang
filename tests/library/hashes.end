@@ -1,0 +1,58 @@
+from std.hash import sha256, sha256Text, sha256File, parseDigest, Sha256, signature, hashPassword, checkPassword, BadDigest
+
+def test "checksums" -> Result[(), {message: String}] =
+    # From FIPS 180-4
+    assertEqual(sha256Text("").toString(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assertEqual(sha256Text("abc").toString(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assertEqual(sha256Text("a".repeat(1000000)).toString(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    let digest = parseDigest("BA7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
+    assert(digest == sha256Text("abc") && digest != sha256Text("abd"))
+    assertEqual(digest.bytes().len(), 32)
+    assert(parseDigest("ba78").isErr() && parseDigest("x".repeat(64)).isErr())
+    Ok(())
+
+def test "bit by bit" =
+    # Every length around the end of a block, in parts of every size
+    let data: Vec[u8] = gather(range(0, 200).map(fn(i) => u8(i)))
+    for size in range(1, 130):
+        let hasher = Sha256.new()
+        let at = 0
+        while at < data.len():
+            hasher.mut.add(data.slice(at, min(at + size, data.len())))
+            at = at + size
+            assert(hasher.digest() == sha256(data.slice(0, min(at, data.len()))))
+    # A share goes on by itself
+    let one = Sha256.new()
+    one.mut.add("ab".bytes())
+    let two = one.share
+    one.mut.add("c".bytes())
+    two.mut.add("d".bytes())
+    assert(one.digest() == sha256Text("abc") && two.digest() == sha256Text("abd"))
+
+def test "files" -> Result[(), {message: String}] =
+    # This file is read as a text, too
+    let file = path("hashes.end")
+    if file.exists(): assert(sha256File(file)? == sha256Text(readFile(file)?))
+    assert(match sha256File(path("no such file")):
+        | Err(NotFound(e)) => e.path == path("no such file")
+        | _ => false)
+    assert(match sha256File(path(".")):
+        | Err(IoError(e)) => e.message.contains("directory")
+        | _ => false)
+    Ok(())
+
+def test "signatures" =
+    # From RFC 4231
+    let sign = fn(key: Vec[u8], text: String) => signature(text.bytes(), key).toString()
+    assertEqual(sign("Jefe".bytes(), "what do ya want for nothing?"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+    let long: Vec[u8] = gather(range(0, 131).map(fn(_) => u8(170)))
+    assertEqual(sign(long, "Test Using Larger Than Block-Size Key - Hash Key First"), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+
+def test "passwords" =
+    let stored = hashPassword("Grüße")
+    assert(stored.startsWith("pbkdf2-sha256$600000$") && checkPassword("Grüße", stored))
+    # Made by `hashlib.pbkdf2_hmac` of Python
+    assert(checkPassword("secret", "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$4efb2bbb6d2eb58ea8deaed54417ae2fd87fd50a8a8568709363da60d4560606"))
+    let stored = stored.replace("$600000$", "$2$")
+    for wrong in ["Grüße", "Grüsse", ""]: assert(!checkPassword(wrong, stored))
+    for wrong in ["", "secret", stored + "0", stored.slice(0, stored.len() - 1), "pbkdf2-sha256$0$00$00"]: assert(!checkPassword("Grüße", wrong))

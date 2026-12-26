@@ -512,7 +512,7 @@ impl<'a> ModuleWriter<'a> {
                 let mut writer = FunctionWriter::new(self, id.module, graph, args);
                 writer.definition = Some(ClosureId { definition: Definition::Func(*id), path: Vec::new() });
                 if graph.builtin {
-                    match program.env.is_library(id.module) {
+                    match program.env.is_library(id.module) && !program.env.modules[id.module].has_c {
                         true => writer.builtin(&program.env.func(*id).name, &signature)?,
                         false => writer.foreign(*id, &signature)?,
                     }

@@ -1141,7 +1141,7 @@ static Waiters idle, finish;
 static pthread_t *workers;
 static size_t worker_count, worker_capacity;
 static int limit, running = 1;
-// Those of them that wait for the input. Others can run in the meantime.
+// Those of them that wait for something outside, such as the input. Others can run in the meantime.
 static int reading;
 // Threads that wait for some time to pass at most. They go on by themselves.
 static int sleeping;
@@ -1308,6 +1308,20 @@ void end_tryReadLine(MaybeString *result) {
     if (line->bytes[line->length - 1] == '\n') line->length--;
     if (line->length && line->bytes[line->length - 1] == '\r') line->length--;
     line->bytes[line->length] = 0;
+}
+
+// Something outside of the program makes this thread wait. Others can go on in the meantime.
+void end_start_waiting(void) {
+    pthread_mutex_lock(&lock);
+    reading++;
+    provide();
+    pthread_mutex_unlock(&lock);
+}
+
+void end_stop_waiting(void) {
+    pthread_mutex_lock(&lock);
+    reading--;
+    pthread_mutex_unlock(&lock);
 }
 
 static void unqueue(Task *task) {
@@ -2548,11 +2562,7 @@ void end_runProcess(Ended *result, const Vec *words, const String *directory, co
     int given[] = {files[0], files[2], files[4]};
     close_all(given, 3);
 
-    // Others can go on in the meantime, like while waiting for the input.
-    pthread_mutex_lock(&lock);
-    reading++;
-    provide();
-    pthread_mutex_unlock(&lock);
+    end_start_waiting();
     Collected pipes[2] = {{files[1], NULL, 0, 0}, {files[3], NULL, 0, 0}};
     int status = 0;
     bool is_done = collect(pipes, 2, end) && wait_for(process, &status, end);
@@ -2561,9 +2571,7 @@ void end_runProcess(Ended *result, const Vec *words, const String *directory, co
         wait_for(process, &status, FOREVER);
         close_all((int[]){pipes[0].fd, pipes[1].fd}, 2);
     }
-    pthread_mutex_lock(&lock);
-    reading--;
-    pthread_mutex_unlock(&lock);
+    end_stop_waiting();
     result->problem = is_done ? 0 : 2;
     result->code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     result->output = collected(&pipes[0]);

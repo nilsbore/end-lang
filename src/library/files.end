@@ -1,0 +1,141 @@
+# More about files and directories than reading and writing them, which needs no import.
+#
+#     from std.files import copyFile, moveFile, replaceFile, fileInfo, walk, temporaryDirectory
+#
+#     let work = temporaryDirectory()?                     # is removed when nobody has `work` any more
+#     copyFile(path("a.txt"), work.path / "a.txt")?
+#     replaceFile(path("settings.toml"), text)?            # the old file or the new one, but never half of it
+#     for item in walk(path("photos"))?.give: print(item?)
+#
+# Nothing here overwrites or removes something unless its name says so.
+from std.date import Moment
+
+# There is something with this name already.
+export def type Exists = {path: Path, message: String}
+def ToString^Exists.toString(self: Exists) -> String = self.message
+
+def type AccessError = NotFound | NoPermission | IoError
+
+# The numbers are those of `problem_of` in `files.c`.
+def result(found: {problem: i32, reason: String, is_target: bool}, source: Path, target: Path) -> Result[(), AccessError | Exists] =
+    let {problem, reason, is_target} = found
+    let path = if is_target: target else: source
+    let message = path.toString() + ": " + reason
+    if problem == 0: Ok(())
+    elif problem == 1: Err(NotFound(path = path, message = message))
+    elif problem == 2: Err(NoPermission(path = path, message = message))
+    elif problem == 5: Err(Exists(path = path, message = message))
+    else: Err(IoError(path = path, message = message))
+
+# Without `Exists`, for functions that never give it.
+def simple(found: {problem: i32, reason: String, is_target: bool}, source: Path, target: Path) -> Result[(), AccessError] =
+    match result(found, source, target):
+    | Ok(_) => Ok(())
+    | Err(Exists(e)) => Err(IoError(path = e.path, message = e.message))
+    | Err(rest) => Err(rest)
+
+# The copy can be read, written and run by the same people. Fails if there is a `target` already.
+export def copyFile(source: Path, target: Path) -> Result[(), AccessError | Exists] =
+    result(copy(source.toString(), target.toString(), false), source, target)
+
+# The same, but replaces a file that is there. Until the copy is complete, that is the old one.
+export def copyOver(source: Path, target: Path) -> Result[(), AccessError] =
+    simple(copy(source.toString(), target.toString(), true), source, target)
+
+# Also for directories, but those only on the same disk. `target` is the new name, and not a directory to put it into. Fails if there is
+# something already.
+export def moveFile(source: Path, target: Path) -> Result[(), AccessError | Exists] =
+    result(move(source.toString(), target.toString(), false), source, target)
+
+# The same, but replaces a file that is there.
+export def moveOver(source: Path, target: Path) -> Result[(), AccessError] =
+    simple(move(source.toString(), target.toString(), true), source, target)
+
+# Writes a file so that others, or this program after a power failure, see all of the new text or all of the old one. `writeFile` is
+# faster, but if it stops in the middle, half of the text is there.
+export def replaceFile(path: Path, text: String) -> Result[(), AccessError] = replaceBytes(path, text.bytes())
+export def replaceBytes(path: Path, bytes: Vec[u8]) -> Result[(), AccessError] = simple(replaceWith(path.toString(), bytes), path, path)
+
+export def type FileKind = | RegularFile | Directory | OtherFile
+def Equal^FileKind
+def ToString^FileKind.toString(self: FileKind) -> String = match self:
+    | RegularFile => "file"
+    | Directory => "directory"
+    | OtherFile => "special file"
+
+# What is known about a file. The size is in bytes. For a link, everything but `isLink` is about what it leads to.
+export def type FileInfo = {kind: FileKind, size: i64, modified: Moment, isLink: bool}
+
+export def fileInfo(path: Path) -> Result[FileInfo, AccessError] =
+    let found = info(path.toString())
+    simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
+    let kind = if found.kind == 1: RegularFile elif found.kind == 2: Directory else: OtherFile
+    Ok({kind, size = found.size, modified = Moment.ofUnix(found.seconds) + microseconds(f64(found.nanoseconds) / 1000.0), isLink = found.is_link})
+
+# Goes through everything in a directory, and what is in the directories in there. Gives the directories before what is in them, and
+# otherwise the order of the alphabet. Links are given, but it does not go on behind them.
+#
+# A directory can be one that nobody may read. That is an item with an error, and it goes on after that.
+export def walk(directory: Path) -> Result[Walk, AccessError] =
+    let left = listDirectory(directory)?
+    left.mut.reverse()
+    Ok({left.give})
+
+export def type Walk without copy = {private left: Vec[Path]}
+
+def Iterate[Result[Path, AccessError]]^Walk.next(self: mut Walk) -> Option[Result[Path, AccessError]] =
+    let path = self.left.mut.pop()?
+    if path.isDirectory() && !info(path.toString()).is_link:
+        match listDirectory(path):
+        | Ok(inside) =>
+            for at in range(0, inside.len()): self.left.mut.push(inside[inside.len() - 1 - at])
+        | Err(e) => return Some(Err(e))
+    Some(Ok(path))
+
+# A new directory that only this user can look into. It is removed with everything in it, once nobody has this any more. So keep it in a
+# variable, and not only its path.
+export def type TemporaryDirectory without copy = {path: Path, private cleanup: Cleanup}
+def MustUse^TemporaryDirectory
+
+export def temporaryDirectory() -> Result[TemporaryDirectory, AccessError] =
+    let found = makeTemporary()
+    let path = path(found.path)
+    simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
+    let cleanup = onRelease(fn() => match removeTree(path):
+        | Ok(_) => ()
+        | Err(NotFound) => ()
+        | Err(e) => printError("a temporary directory is still there: " + e.message))
+    Ok({path, cleanup.give})
+
+# Removes a directory with everything in it, or a file. There is no way back. What links in there lead to stays.
+export def removeTree(path: Path) -> Result[(), AccessError] =
+    let {problem, reason, place} = removeAll(path.toString())
+    let place = inside(path, place)
+    simple({problem, reason, is_target = false}, place, place)
+
+# Where the first problem was, if that is known.
+def inside(tree: Path, place: String) -> Path = if place.isEmpty(): tree
+else: path(place)
+
+# Where relative paths start.
+export def currentDirectory() -> Path = path(workingDirectory())
+
+# The same file with a path that starts with `/`, and without `..` and links. There has to be such a file.
+export def absolutePath(path: Path) -> Result[Path, AccessError] =
+    let found = realPath(path.toString())
+    simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
+    Ok(inside(path, found.path))
+
+# Lets `link` lead to `target`. A relative `target` starts at the directory of the link.
+export def makeLink(link: Path, target: Path) -> Result[(), AccessError | Exists] =
+    result(linkTo(link.toString(), target.toString()), link, link)
+
+def copy(source: String, target: String, replaces: bool) -> {problem: i32, reason: String, is_target: bool} = c
+def move(source: String, target: String, replaces: bool) -> {problem: i32, reason: String, is_target: bool} = c
+def replaceWith(path: String, bytes: Vec[u8]) -> {problem: i32, reason: String, is_target: bool} = c
+def info(path: String) -> {problem: i32, reason: String, kind: i32, size: i64, seconds: i64, nanoseconds: i32, is_link: bool} = c
+def makeTemporary() -> {problem: i32, reason: String, path: String} = c
+def removeAll(path: String) -> {problem: i32, reason: String, place: String} = c
+def workingDirectory() -> String = c
+def realPath(path: String) -> {problem: i32, reason: String, path: String} = c
+def linkTo(link: String, target: String) -> {problem: i32, reason: String, is_target: bool} = c

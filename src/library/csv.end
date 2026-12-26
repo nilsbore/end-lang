@@ -1,0 +1,165 @@
+# Tables as text, with `,` or `;` between the values.
+#
+#     from std.csv import parseCsv, toCsv
+#
+#     let table = parseCsv(readFile(path("sales.csv"))?)?
+#     for row in table.rows:
+#         total = total + row.integer("count")? * row.number("price")?
+#
+#     writeFile(path("out.csv"), toCsv(["name", "count"], [["pen", "3"]]))?
+#
+# The first line has the names of the columns, and every other line as many values. A value in `"` can have commas, line breaks and `""`,
+# which is one `"`. Nothing is changed in any value, also no spaces.
+#
+# For files that are too large for the memory, there is `csvRows(File.open(path)?)`.
+
+# A mistake in a file. The line is where the row starts, and the first one is 1.
+export def type CsvError = {line: i32, message: String}
+def ToString^CsvError.toString(self: CsvError) -> String = self.message
+
+def mistake(line: i32, what: String) -> CsvError = {line, message = "line " + line.toString() + ": " + what}
+
+export def type Table without copy = {columns: Vec[String], rows: Vec[Row]}
+
+export def parseCsv(text: String) -> Result[Table, CsvError] = parseSeparated(text, ',')
+
+# With something else between the values, such as `;` or a tab.
+export def parseSeparated(text: String, separator: char) -> Result[Table, CsvError] =
+    let rows = csvRowsWith(text.lines().items(), separator)?
+    let columns = rows.columns.share
+    let all = gatherOk(rows.give)?
+    Ok({columns.share, rows = all.give})
+
+# One line of a table, whose values are found by the name of their column.
+export def type Row without copy = {line: i32, private columns: Vec[String], private values: Vec[String]}
+
+# In the order of the columns.
+export def Row.values(self: Row) -> Vec[String] = self.values.share
+
+# An error if there is no such column, so that a misspelled name is not taken for an empty value.
+export def Row.text(self: Row, column: String) -> Result[String, CsvError] = match self.columns.find(column):
+    | Some(at) => Ok(self.values[at])
+    | None => Err(mistake(self.line, "there is no column `" + column + "`, only `" + self.columns.items().join("`, `") + "`"))
+
+# `None` if there is nothing in it.
+export def Row.optional(self: Row, column: String) -> Result[Option[String], CsvError] =
+    let text = self.text(column)?
+    Ok(if text.isEmpty(): None else: Some(text))
+
+export def Row.integer(self: Row, column: String) -> Result[i64, CsvError] =
+    self.parsed(column, "an integer", fn(text) => text.toInt())
+export def Row.number(self: Row, column: String) -> Result[f64, CsvError] =
+    self.parsed(column, "a number", fn(text) => text.toFloat())
+
+# What `parse` makes of the text. `what` is for the error: `row.parsed("day", "a date", fn(text) => parseDate(text).ok())?`
+export def Row.parsed(self: Row, column: String, what: String, parse: (String) -> Option[T]) -> Result[T, CsvError] for T: type =
+    let text = self.text(column)?
+    parse(text).okOr(mistake(self.line, "`" + text + "` in the column `" + column + "` is not " + what))
+
+# Goes through the rows without keeping them. Each item can be an error, after which there are no more.
+export def csvRows(lines: given I) -> Result[CsvRows[I], CsvError] for I: Iterate[String] = csvRowsWith(lines.give, ',')
+
+export def csvRowsWith(lines: given I, separator: char) -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
+    if separator == '"' || separator == '\n' || separator == '\r': panic("this cannot be between values")
+    let rows = CsvRows(lines = lines.give, separator = separator.toString(), line = 0, columns = [])
+    let columns = match rows.mut.values()?:
+        | Some(values) => values
+        | None => return Err(mistake(1, "there is no line with the names of the columns"))
+    # Programs of Microsoft write this in front of a text.
+    columns[0] = columns[0].stripPrefix("\u{feff}").or(columns[0])
+    for (at, name) in columns.items().enumerate():
+        if columns.find(name) != Some(at): return Err(mistake(1, "there are two columns `" + name + "`"))
+    rows.columns = columns.give
+    Ok(rows)
+
+export def type CsvRows for I: Iterate[String] without copy = {
+    private lines: I,
+    private separator: String,
+    # How many were read
+    private line: i32,
+    private columns: Vec[String],
+}
+
+export def CsvRows[I].columns(self: CsvRows[I]) -> Vec[String] for I: Iterate[String] = self.columns.share
+
+def Iterate[Result[Row, CsvError]]^CsvRows[I].next(self: mut CsvRows[I]) -> Option[Result[Row, CsvError]] for I: Iterate[String] =
+    let line = self.line + 1
+    match self.mut.values():
+    | Err(e) => Some(Err(e))
+    | Ok(None) => None
+    | Ok(Some(values)) =>
+        let (expected, found) = (self.columns.len(), values.len())
+        if found == expected: Some(Ok({line, columns = self.columns.share, values.give}))
+        else: Some(Err(mistake(line, "there are " + found.toString() + " values for " + expected.toString() + " columns")))
+
+# Those of the next row, which can go over several lines. Empty lines are left out.
+def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvError] for I: Iterate[String] =
+    let line = self.mut.nextLine()
+    while line == Some(""): line = self.mut.nextLine()
+    let rest = match line:
+        | Some(line) => line
+        | None => return Ok(None)
+    let first = self.line
+    if !rest.contains("\""): return Ok(Some(rest.split(self.separator)))
+    let values: Vec[String] = []
+    while true:
+        if rest.startsWith("\""):
+            rest = rest.slice(1, rest.len())
+            let parts: Vec[String] = []
+            let is_open = true
+            while is_open:
+                match rest.find("\""):
+                | None =>
+                    # The line break belongs to the value.
+                    parts.mut.push(rest + "\n")
+                    match self.mut.nextLine():
+                    | Some(next) => rest = next
+                    | None => return Err(mistake(first, "a `\"` is never closed"))
+                | Some(at) =>
+                    parts.mut.push(rest.slice(0, at))
+                    rest = rest.slice(at + 1, rest.len())
+                    if rest.startsWith("\""):
+                        parts.mut.push("\"")
+                        rest = rest.slice(1, rest.len())
+                    else: is_open = false
+            values.mut.push(parts.items().join(""))
+            if rest.isEmpty(): return Ok(Some(values))
+            match rest.stripPrefix(self.separator):
+            | Some(after) => rest = after
+            | None => return Err(mistake(self.line, "after a closing `\"` comes `" + self.separator + "` or the end of the line"))
+        else:
+            let (value, after) = match rest.splitOnce(self.separator):
+                | Some((value, after)) => (value, Some(after))
+                | None => (rest, None)
+            if value.contains("\""): return Err(mistake(self.line, "a value with a `\"` inside has to start with one"))
+            values.mut.push(value)
+            match after:
+            | Some(after) => rest = after
+            | None => return Ok(Some(values))
+
+def CsvRows[I].nextLine(self: mut CsvRows[I]) -> Option[String] for I: Iterate[String] =
+    let line = self.lines.mut.next()?
+    self.line = self.line + 1
+    Some(line.stripSuffix("\r").or(line))
+
+# The whole text of a table. Every row needs a value for each column.
+export def toCsv(columns: Vec[String], rows: Vec[Vec[String]]) -> String =
+    let lines = [csvLine(columns)]
+    for row in rows:
+        if row.len() != columns.len():
+            panic("a row has " + row.len().toString() + " values for " + columns.len().toString() + " columns")
+        lines.mut.push(csvLine(row))
+    lines.items().join("")
+
+# One line with its line break, to write a file bit by bit: `out.write(csvLine([name, count.toString()]))`. Values are put into `"` if
+# they need it.
+export def csvLine(values: Vec[String]) -> String = csvLineWith(values, ',')
+
+export def csvLineWith(values: Vec[String], separator: char) -> String =
+    let separator = separator.toString()
+    # A line with one empty value would look like no row at all.
+    if values.len() == 1 && values[0].isEmpty(): return "\"\"\n"
+    let quoted = fn(value: String) =>
+        let has_special = value.contains(separator) || value.contains("\"") || value.contains("\n") || value.contains("\r")
+        if has_special: "\"" + value.replace("\"", "\"\"") + "\"" else: value
+    values.items().map(quoted).join(separator) + "\n"

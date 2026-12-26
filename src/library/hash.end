@@ -1,0 +1,74 @@
+# Checksums, signatures and passwords.
+#
+#     from std.hash import sha256, sha256File, parseDigest, signature, hashPassword, checkPassword
+#
+#     assert(sha256File(path("release.zip"))? == parseDigest("712a7d09...")?)
+#     let stored = hashPassword(password)          # keep this, and never the password
+#     if !checkPassword(attempt, stored): ...
+
+# 32 bytes that belong to some data. Nobody can find other data that has the same ones.
+export def type Digest without copy = {private bytes: Vec[u8]}
+
+# With 64 characters of `0` to `9` and `a` to `f`, as other programs show it.
+def ToString^Digest.toString(self: Digest) -> String =
+    let digits = "0123456789abcdef"
+    self.bytes.items().map(fn(byte) => digits.slice(i32(byte / 16), i32(byte / 16) + 1) + digits.slice(i32(byte % 16), i32(byte % 16) + 1)).join("")
+
+export def Digest.bytes(self: Digest) -> Vec[u8] = self.bytes.share
+
+# Always takes the same time, so that nobody can find out how much was right.
+def Equal^Digest.equals(a: Digest, b: Digest) -> bool = sameBytes(a.bytes, b.bytes)
+def Hash^Digest.hash(digest: Digest) -> u64 = digest.toString().hash()
+
+export def type BadDigest = {message: String}
+def ToString^BadDigest.toString(self: BadDigest) -> String = self.message
+
+export def parseDigest(text: String) -> Result[Digest, BadDigest] =
+    let bytes = parseHex(text)
+    if bytes.len() == 32: Ok({bytes.give})
+    else: Err(BadDigest(message = "`" + text + "` is not a SHA-256 checksum, which has 64 hexadecimal digits"))
+
+export def sha256(data: Vec[u8]) -> Digest = {bytes = hashOf(data)}
+
+# Of the bytes of the text in UTF-8.
+export def sha256Text(text: String) -> Digest = sha256(text.bytes())
+
+# Of a file of any size.
+export def sha256File(path: Path) -> Result[Digest, NotFound | NoPermission | IoError] =
+    let {problem, reason, bytes} = hashFile(path.toString()).give
+    let message = path.toString() + ": " + reason
+    if problem == 0: Ok({bytes.give})
+    elif problem == 1: Err(NotFound(path = path, message = message))
+    elif problem == 2: Err(NoPermission(path = path, message = message))
+    else: Err(IoError(path = path, message = message))
+
+# For data that comes bit by bit: `hasher.mut.add(bytes)`, and `hasher.digest()` at the end. A `.share` of it goes on by itself.
+export def type Sha256 without copy = {private state: Vec[u8]}
+export def Sha256.new() -> Sha256 = {state = newState()}
+export def Sha256.add(self: mut Sha256, data: Vec[u8]) -> () = self.state = addTo(self.state, data)
+
+# Of everything so far.
+export def Sha256.digest(self: Sha256) -> Digest = {bytes = finished(self.state)}
+
+# Proves that a message comes from somebody who knows the key, and was not changed on its way (HMAC). Whoever gets the message computes it
+# again and compares with `==`.
+export def signature(message: Vec[u8], key: Vec[u8]) -> Digest = {bytes = hmac(message, key)}
+
+# What a program stores to recognize a password. It has another random part each time, and is slow on purpose, so that a thief of many of
+# these cannot simply try all likely passwords. `sha256` is much too fast for that.
+export def hashPassword(password: String) -> String = passwordHash(password, rounds)
+def rounds: i32 = 600000
+
+# Whether the password is the one that `hashPassword` got. Takes about a third of a second.
+export def checkPassword(password: String, stored: String) -> bool = isPassword(password, stored)
+
+def parseHex(text: String) -> Vec[u8] = c
+def sameBytes(a: Vec[u8], b: Vec[u8]) -> bool = c
+def hashOf(data: Vec[u8]) -> Vec[u8] = c
+def hashFile(path: String) -> {problem: i32, reason: String, bytes: Vec[u8]} = c
+def newState() -> Vec[u8] = c
+def addTo(state: Vec[u8], data: Vec[u8]) -> Vec[u8] = c
+def finished(state: Vec[u8]) -> Vec[u8] = c
+def hmac(message: Vec[u8], key: Vec[u8]) -> Vec[u8] = c
+def passwordHash(password: String, rounds: i32) -> String = c
+def isPassword(password: String, stored: String) -> bool = c

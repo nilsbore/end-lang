@@ -452,8 +452,18 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.math import pi, round`: also `radians`, `degrees`, `clamp`, `modulo`, `gcd`, `power`, ..., and with it `x.abs()`, `[1, 2].sum()` and `mean()`.
   They take ordinary numbers. Too many types would be in the way there
 
-They can have `builtin` functions, like the prelude. New modules go into `MODULES` in `src/library.rs`. No other module or package can be
-called `std`.
+- `from std.files import copyFile, moveFile, replaceFile, walk`: `copyFile(a, b)?` and `moveFile(a, b)?` fail with `Exists` if there is something, unlike
+  `copyOver` and `moveOver`. `replaceFile(path, text)?` never leaves half a file. `fileInfo(path)?` has the `size` and when it was `modified`.
+  `for item in walk(directory)?.give` goes through a tree, and `temporaryDirectory()?` is one that is removed when nobody has it any more
+- `from std.encoding import toBase64, fromBase64, toHex, fromHex, urlPart, toQuery, parseQuery`: `fromBase64(text)?` gives bytes
+- `from std.hash import sha256, sha256File, signature, hashPassword, checkPassword`: a `Digest` prints as hexadecimal digits, and `parseDigest(text)?` reads them.
+  `Sha256.new()` is for data that comes bit by bit. `signature(message, key)` is an HMAC
+- `from std.csv import parseCsv, toCsv, csvRows`: `for row in parseCsv(text)?.rows`, with `row.text("name")?`, `row.integer("count")?` and errors with the line.
+  `csvRows(File.open(path)?.give)?` does not keep all of it
+
+They can have `builtin` functions, like the prelude, or a C file next to them, which is for more than a few lines of C. New modules go into `MODULES` in
+`src/library.rs`, which also says if they have C code, and what would be the `[c]` of a package. So a large C library is only downloaded for programs
+that import the module. No other module or package can be called `std`.
 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
@@ -614,6 +624,7 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - A function that uses the handle which keeps it is never released, unless the library lets go of it when something is closed. `examples/gtk` does
 - `end_make_handle_here` is for what only works on the thread that made it, such as windows. Using it on another one stops the program. If the last
   owner is on another thread, it is released on its own one, the next time that this calls C or is called
+- A C function that waits for something outside calls `end_start_waiting()` before and `end_stop_waiting()` after that, so that other tasks can run
 - There is no C++. For events, C can also put them into a queue, and End asks for the next one
 - `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
 
