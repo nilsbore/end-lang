@@ -1,4 +1,5 @@
 from std.random import secretText
+from std.process import environment
 
 def test "there is one slash between the parts" =
     let texts = [("a", "b"), ("a/", "b"), ("a", "/b"), ("a//", "//b"), ("", "b"), ("/", "b"), ("a", ""), ("a", "b/c/")]
@@ -19,6 +20,22 @@ def test "parts of a path" =
     assertEqual(parts("a/.."), ("..", Some("a"), None))
     assertEqual(parts("grüße.é"), ("grüße.é", None, Some("é")))
     assert(path("/a").isAbsolute() && !path("a").isAbsolute())
+
+def test "paths of Windows" =
+    if environment("SystemRoot").isNone():
+        # A character like any other
+        assertEqual(path("a\\b").name(), "a\\b")
+        assertEqual((path("C:/a").isAbsolute(), path("C:/").name()), (false, "C:"))
+        return
+    let parts = fn(text: String) => (path(text).toString(), path(text).name(), path(text).parent().map(fn(p) => p.toString()))
+    assertEqual(parts("C:\\a\\b.txt"), ("C:/a/b.txt", "b.txt", Some("C:/a")))
+    assertEqual(parts("C:\\a"), ("C:/a", "a", Some("C:/")))
+    assertEqual(parts("C:\\"), ("C:/", "", None))
+    assertEqual(parts("é/a"), ("é/a", "a", Some("é")))
+    assertEqual((path("a") / "b\\c").toString(), "a/b/c")
+    assertEqual((path("C:/") / "a").toString(), "C:/a")
+    assert(path("c:\\a").isAbsolute() && path("\\\\computer\\files").isAbsolute() && !path("a\\b").isAbsolute())
+    assert(path("C:/").isDirectory() && !path("C:/no such file").exists())
 
 def test "paths can be compared and used as keys" =
     let all = [path("b"), path("a"), path("a/b")]

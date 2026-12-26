@@ -1,6 +1,7 @@
 //! The modules of the library that have to be imported, such as `std.random`. A program that does not use them does not
 //! have to check them. What every program can use without that is `checker/prelude.end`.
 
+use crate::codegen;
 use crate::link;
 use crate::module_system::SourceFile;
 use crate::native::Native;
@@ -22,13 +23,13 @@ struct Module {
     c: Option<&'static str>,
     /// What a package would have as `[c]` in its `dacapo.toml`. Large libraries are not a part of the compiler, but downloaded when needed.
     native: &'static str,
-    /// Another file next to the C file: its path, and the text.
-    more: Option<(&'static str, &'static str)>,
+    /// Other files next to the C file: their paths and texts.
+    more: &'static [(&'static str, &'static str)],
 }
 
 macro_rules! module {
     ($name:literal) => {
-        Module { name: $name, text: include_str!(concat!("library/", $name, ".end")), c: None, native: "", more: None }
+        Module { name: $name, text: include_str!(concat!("library/", $name, ".end")), c: None, native: "", more: &[] }
     };
     ($name:literal, c) => {
         Module { c: Some(include_str!(concat!("library/", $name, ".c"))), ..module!($name) }
@@ -44,19 +45,19 @@ const MODULES: &[Module] = &[
     module!("csv"),
     module!("date"),
     module!("encoding"),
-    module!("files", c),
+    Module { more: &[("files_posix.h", include_str!("library/files_posix.h")), ("files_windows.h", include_str!("library/files_windows.h"))], ..module!("files", c) },
     module!("hash", c),
     module!("headers"),
     module!("http"),
     module!("json"),
     module!("math"),
-    module!("net", c),
+    Module { more: &[("net_posix.h", include_str!("library/net_posix.h")), ("net_windows.h", include_str!("library/net_windows.h"))], ..module!("net", c, native) },
     module!("process"),
     module!("random"),
     module!("regex", c),
     module!("server"),
     module!("url"),
-    Module { more: Some(("config/tls_config.h", include_str!("library/tls.h"))), ..module!("tls", c, native) },
+    Module { more: &[("config/tls_config.h", include_str!("library/tls.h")), ("tls_windows.h", include_str!("library/tls_windows.h"))], ..module!("tls", c, native) },
     module!("toml"),
 ];
 
@@ -101,7 +102,7 @@ fn source(module: &Module) -> SourceFile {
     let Module { name, text, c, native, more } = module;
     let c = c.map(|c| {
         let file = format!("{}.c", name);
-        let files: Vec<(&str, &str)> = [(&file[..], c)].into_iter().chain(*more).collect();
+        let files: Vec<(&str, &str)> = [(&file[..], c), ("system.h", codegen::SYSTEM)].into_iter().chain(more.iter().copied()).collect();
         // Without a cache, these are not files, and `clang` says so.
         let directory = write(&files).unwrap_or_default();
         let path = directory.join(&file);
@@ -155,7 +156,7 @@ mod tests {
 
     #[test]
     fn modules_are_added_once() {
-        let file = |text: &'static str| SourceFile { module: String::new(), ..source(&Module { name: "x", text, c: None, native: "", more: None }) };
+        let file = |text: &'static str| SourceFile { module: String::new(), ..source(&Module { name: "x", text, c: None, native: "", more: &[] }) };
         let mut files = vec![file("from std.random import Random"), file("from std.random import Random\nfrom std.nothing import a")];
         add(&mut files);
         assert_eq!(files.iter().map(|file| &file.module[..]).collect::<Vec<_>>(), ["", "", "std/random"]);

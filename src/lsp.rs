@@ -4,6 +4,7 @@
 //! Nothing is guessed here. Each change checks the whole program again with the ordinary checker, which notes what every
 //! name refers to (`checker::index`).
 
+use crate::module_system;
 use crate::checker::index::{Analysis, Definition, Kind, Suggestion, Target, Use, MARKER};
 use crate::checker::{self, Source};
 use crate::diagnostics::{Diagnostic, Span};
@@ -84,7 +85,7 @@ struct Project {
 }
 
 fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    module_system::full(&path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Check these files. If any of them cannot be parsed, only that is an error, since the rest may come from it.
@@ -209,12 +210,19 @@ fn path_of(uri: &Value) -> Option<PathBuf> {
             byte => byte,
         });
     }
-    Some(real(Path::new(&String::from_utf8(bytes).ok()?)))
+    let path = String::from_utf8(bytes).ok()?;
+    // `/c:/work/main.end`
+    let is_windows = cfg!(windows) && path.as_bytes().get(2) == Some(&b':');
+    Some(real(Path::new(if is_windows { &path[1..] } else { &path })))
 }
 
 fn uri_of(path: &Path) -> String {
     let mut uri = "file://".to_string();
-    for byte in path.to_string_lossy().bytes() {
+    let mut path = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        path = format!("/{}", path.replace('\\', "/"));
+    }
+    for byte in path.bytes() {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(byte as char),
             _ => uri += &format!("%{:02X}", byte),

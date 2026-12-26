@@ -119,7 +119,7 @@ struct Manifest {
 impl Manifest {
     fn read(directory: &Path) -> Load<Manifest> {
         let path = directory.join(MANIFEST);
-        let text = fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
+        let text = fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {}", module_system::shown(&path), error))?;
         let mut manifest = Manifest { path, text, name: String::new(), version: None, dependencies: Vec::new(), native: None };
         let text = manifest.text.clone();
         let document = Document::parse(text.as_str()).map_err(|error| {
@@ -403,7 +403,7 @@ fn download(
         return Ok((directory, tag.commit.clone()));
     }
     eprintln!("downloading {} {}", name, version);
-    fs::create_dir_all(&repository).map_err(|error| format!("cannot write {}: {}", repository.display(), error))?;
+    fs::create_dir_all(&repository).map_err(|error| format!("cannot write {}: {}", module_system::shown(&repository), error))?;
     // Another build may do the same, so only a finished one gets the name.
     let new = tempfile::tempdir_in(&repository).map_err(|error| error.to_string())?;
     let files = new.path().join("files");
@@ -416,14 +416,14 @@ fn download(
     }
     fs::remove_dir_all(files.join(".git")).map_err(|error| error.to_string())?;
     if fs::rename(&files, &directory).is_err() && !directory.is_dir() {
-        return Err(format!("cannot write {}", directory.display()));
+        return Err(format!("cannot write {}", module_system::shown(&directory)));
     }
     Ok((directory, tag.commit.clone()))
 }
 
 fn read_lock(path: &Path) -> Load<Lock> {
     let Ok(text) = fs::read_to_string(path) else { return Ok(Lock::default()) };
-    let wrong = || format!("{} is damaged. It can be removed, and is written again then", path.display());
+    let wrong = || format!("{} is damaged. It can be removed, and is written again then", module_system::shown(&path));
     let document = Document::parse(text.as_str()).map_err(|_| wrong())?;
     let packages = match document.get("package") {
         None => return Ok(Lock::default()),
@@ -476,7 +476,7 @@ fn write_lock(path: &Path, packages: &[Package], asked: Asked, before: &Lock) ->
             quote(&package.name), quote(&package.git), package.version, package.commit
         );
     }
-    fs::write(path, text).map_err(|error| format!("cannot write {}: {}", path.display(), error).into())
+    fs::write(path, text).map_err(|error| format!("cannot write {}: {}", module_system::shown(&path), error).into())
 }
 
 /// Where a dependency on a folder is.
@@ -489,9 +489,9 @@ fn folder(manifest: &Manifest, directory: &Path, is_downloaded: bool, dependency
     }
     let found = directory.join(path);
     if !found.join(MANIFEST).is_file() {
-        return Err(problem(format!("there is no {} in {}", MANIFEST, found.display())));
+        return Err(problem(format!("there is no {} in {}", MANIFEST, module_system::shown(&found))));
     }
-    found.canonicalize().map_err(|error| problem(error.to_string()))
+    module_system::full(&found).map_err(|error| problem(error.to_string()))
 }
 
 /// A version for each line of each repository.
@@ -625,7 +625,7 @@ fn check_names(packages: &[Package]) -> Load<()> {
             let user = packages.iter().find(is_user).expect("something needs every package");
             let what = match &package.chosen {
                 Some((_, version, _)) => format!("version {}", version),
-                None => format!("the one in {}", package.directory.display()),
+                None => format!("the one in {}", module_system::shown(&package.directory)),
             };
             (user, format!("`{}` needs {}", user.manifest.name, what))
         };
@@ -645,7 +645,7 @@ fn check_names(packages: &[Package]) -> Load<()> {
 pub fn new(path: &Path, is_library: bool) -> Result<String, String> {
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     is_name(name)?;
-    let error = |error| format!("cannot make {}: {}", path.display(), error);
+    let error = |error| format!("cannot make {}: {}", module_system::shown(&path), error);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(error)?;
     }
@@ -660,7 +660,7 @@ pub fn new(path: &Path, is_library: bool) -> Result<String, String> {
         true => write("mod.end", format!("export {}{}", greeting, test))?,
         false => write("main.end", format!("def main() -> () = print(greeting(\"world\"))\n\n{}{}", greeting, test))?,
     }
-    Ok(format!("made the package `{}` in {}", name, path.display()))
+    Ok(format!("made the package `{}` in {}", name, module_system::shown(&path)))
 }
 
 /// The package around this directory.
@@ -678,7 +678,7 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
         return Ok(Program { name: None, files, native: Vec::new() });
     }
     let root = Manifest::read(path)?;
-    let directory = path.canonicalize().map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
+    let directory = module_system::full(&path).map_err(|error| format!("cannot read {}: {}", module_system::shown(&path), error))?;
     let lock = path.join(LOCK);
     let mut store = Store {
         directory: link::cache_directory().map(|cache| cache.join("packages")),
@@ -716,7 +716,7 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
         for dependency in &manifest.dependencies {
             let inside = format!("{}.", dependency.name);
             if let Some(file) = own.iter().find(|file| file.module == dependency.name || file.module.starts_with(&inside)) {
-                let message = format!("`{}` is also a module of this package, in {}", dependency.name, file.path.display());
+                let message = format!("`{}` is also a module of this package, in {}", dependency.name, module_system::shown(&file.path));
                 return Err(manifest.problem(message, dependency.span.clone()));
             }
         }
@@ -733,7 +733,7 @@ pub fn load(path: &Path, threads: usize) -> Load<Program> {
             c.iter().for_each(|c| file.find_c(c));
             if index > 0 {
                 let inside = file.path.strip_prefix(&package.directory).unwrap_or(&file.path);
-                file.shown = format!("{}{}", imports.prefix, inside.display());
+                file.shown = format!("{}{}", imports.prefix, module_system::shown(&inside));
             }
         }
         files.append(&mut own);
@@ -781,7 +781,7 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
     let before = table.insert(&name, Item::Value(fields.into()));
     let new = document.to_string();
     let write = |text: &str| {
-        fs::write(&manifest.path, text).map_err(|error| format!("cannot write {}: {}", manifest.path.display(), error))
+        fs::write(&manifest.path, text).map_err(|error| format!("cannot write {}: {}", module_system::shown(&manifest.path), error))
     };
     write(&new)?;
     if let Err(problem) = load(&directory, threads) {

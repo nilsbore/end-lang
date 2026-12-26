@@ -1,11 +1,10 @@
+#include "system.h"
 #include "compress.end.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <zlib.h>
 
 // For `windowBits`: with the header of gzip, or without any
@@ -147,20 +146,15 @@ static Outcome stream_file(FILE *from, FILE *to, z_stream *stream, bool expands)
 }
 
 static Outcome convert(const char *source, const char *target, bool expands) {
-    FILE *from = fopen(source, "rb");
+    FILE *from = end_sys_open(source, "rb");
     if (!from) return failure(errno, false);
-    struct stat about;
-    if (!fstat(fileno(from), &about) && S_ISDIR(about.st_mode)) {
+    if (end_sys_is_directory(from)) {
         fclose(from);
         return failure(EISDIR, false);
     }
     // Until it is complete, it has another name.
-    size_t size = strlen(target) + 32;
-    char *part = resized(NULL, size);
-    const char *slash = strrchr(target, '/');
-    snprintf(part, size, "%.*s.end-part-XXXXXX", slash ? (int)(slash - target) + 1 : 0, target);
-    int file = mkstemp(part);
-    FILE *to = file < 0 ? NULL : fdopen(file, "wb");
+    char *part;
+    FILE *to = end_sys_new_beside(target, &part);
     Outcome outcome = {0, "", false};
     if (!to) {
         outcome = failure(errno, true);
@@ -171,10 +165,10 @@ static Outcome convert(const char *source, const char *target, bool expands) {
         outcome = stream_file(from, to, &stream, expands);
         if (expands) inflateEnd(&stream);
         else deflateEnd(&stream);
-        if (!outcome.problem && fchmod(file, about.st_mode & 0777)) outcome = failure(errno, true);
+        if (!outcome.problem && !end_sys_copy_mode(from, to)) outcome = failure(errno, true);
         if (fclose(to) && !outcome.problem) outcome = failure(errno, true);
-        if (!outcome.problem && rename(part, target)) outcome = failure(errno, true);
-        if (outcome.problem) unlink(part);
+        if (!outcome.problem && !end_sys_replace(part, target)) outcome = failure(errno, true);
+        if (outcome.problem) end_sys_remove_file(part);
     }
     fclose(from);
     free(part);

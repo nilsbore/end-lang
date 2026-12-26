@@ -1,22 +1,14 @@
 // What compiled programs need besides their own code.
 
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
-#include <poll.h>
 #include <pthread.h>
-#include <signal.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 // Everything on the heap starts with the number of its owners. Constants are not on the heap, and
@@ -46,65 +38,23 @@ static bool is_wanted(const char *message);
 static _Noreturn void stop(int code) {
     static char stopping;
     if (__atomic_exchange_n(&stopping, 1, __ATOMIC_ACQ_REL)) {
-        for (;;) pause();
+        end_sys_pause();
     }
     fflush(stdout);
     fflush(stderr);
     save_files();
+    end_sys_finish();
     _exit(code);
 }
 
-// A thread has only so much space for calls. Below that is a page that nothing can use, and functions with more than
-// a page of variables touch every page of them. So a recursion that is too deep always ends with a signal.
-
-static _Thread_local char *stack_end;
-
-static void on_signal(int signal, siginfo_t *info, void *unused) {
-    (void)unused;
-    enum { NEAR = 1 << 20 };
-    ptrdiff_t distance = (char *)info->si_addr - stack_end;
-    if (stack_end && distance > -NEAR && distance < NEAR) {
-        // This thread may be in the middle of anything. If it cannot save what it printed, it ends without that.
-        alarm(2);
-        if (!ftrylockfile(stdout)) {
-            fflush(stdout);
-            funlockfile(stdout);
-        }
-        static const char message[] = "too many calls inside each other, such as a recursion without an end\n";
-        if (is_wanted(message)) stop(0);
-        ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
-        (void)written;
-        stop(101);
-    }
-    // Something else, so let it happen again without this function.
-    struct sigaction normal = {.sa_handler = SIG_DFL};
-    sigaction(signal, &normal, NULL);
-}
-
-enum { SIGNAL_STACK = 1 << 16 };
-
-// Every thread calls this once, with some space that the function above can use instead of the full stack.
-static void watch_stack(void *space) {
-#ifdef __APPLE__
-    stack_end = (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
-#else
-    int pthread_getattr_np(pthread_t, pthread_attr_t *);
-    pthread_attr_t attributes;
-    size_t size;
-    if (pthread_getattr_np(pthread_self(), &attributes)) return;
-    void *end = NULL;
-    pthread_attr_getstack(&attributes, &end, &size);
-    pthread_attr_destroy(&attributes);
-    stack_end = end;
-#endif
-    stack_t stack = {.ss_sp = space, .ss_size = SIGNAL_STACK};
-    sigaltstack(&stack, NULL);
-}
-
-static void unwatch_stack(void *space) {
-    stack_t none = {.ss_flags = SS_DISABLE};
-    sigaltstack(&none, NULL);
-    free(space);
+// This thread may be in the middle of anything.
+void end_stack_overflow(void) {
+    static const char message[] = "too many calls inside each other, such as a recursion without an end\n";
+    if (is_wanted(message)) stop(0);
+    // Without the lock of `stderr`, which could be held by a thread that waits.
+    ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
+    (void)written;
+    stop(101);
 }
 
 // Values of type `String` point to one of these. Strings are never changed. After the bytes comes a zero, for C.
@@ -981,8 +931,7 @@ static FILE *open_file(const String *path, const char *mode) {
         errno = EINVAL;
         return NULL;
     }
-    FILE *file = fopen(name, mode);
-    if (file) fcntl(fileno(file), F_SETFD, FD_CLOEXEC);
+    FILE *file = end_sys_open(name, mode);
     int error = errno;
     free(name);
     errno = error;
@@ -1063,28 +1012,25 @@ void end_printErrorLine(const String *line) {
     funlockfile(stderr);
 }
 
-static int argument_count;
-static char **argument_values;
-
 static void own_this_thread(void);
 
 void end_start(int32_t count, char **values) {
     own_this_thread();
-    argument_count = count;
-    argument_values = values;
-    static char space[SIGNAL_STACK];
-    watch_stack(space);
-    struct sigaction action = {.sa_sigaction = on_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK};
-    sigaction(SIGSEGV, &action, NULL);
-    sigaction(SIGBUS, &action, NULL);
+    end_sys_start(count, values);
+    end_sys_watch_stack();
 }
+
+// The one that it has is not for the program itself.
+static bool has_no_arguments;
 
 const Vec *end_args(void) {
     Vec *args = &no_elements;
-    for (int i = 1; i < argument_count; i++) {
-        size_t length = strlen(argument_values[i]);
-        if (!is_utf8(argument_values[i], length)) end_panic("an argument is not valid UTF-8");
-        push_string(&args, from_bytes(argument_values[i], length));
+    int count;
+    char **values = end_sys_arguments(&count);
+    for (int i = 1; i < count && !has_no_arguments; i++) {
+        size_t length = strlen(values[i]);
+        if (!is_utf8(values[i], length)) end_panic("an argument is not valid UTF-8");
+        push_string(&args, from_bytes(values[i], length));
     }
     return args;
 }
@@ -1154,14 +1100,9 @@ static int64_t kept;
 static _Thread_local bool is_own_thread;
 static _Thread_local int visits;
 
-// Times are in nanoseconds, of a clock that nobody can change.
-#define FOREVER INT64_MAX
+#define FOREVER END_FOREVER
 
-static int64_t now(void) {
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return time.tv_sec * 1000000000ll + time.tv_nsec;
-}
+static int64_t now(void) { return end_sys_now(); }
 
 static int64_t time_after(double seconds) {
     // Also if it is not a number.
@@ -1169,42 +1110,15 @@ static int64_t time_after(double seconds) {
     return seconds > 1e9 ? FOREVER : now() + (int64_t)(seconds * 1e9);
 }
 
-static void init_clock_cond(pthread_cond_t *cond) {
-    pthread_condattr_t attributes;
-    pthread_condattr_init(&attributes);
-#ifndef __APPLE__
-    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
-#endif
-    pthread_cond_init(cond, &attributes);
-    pthread_condattr_destroy(&attributes);
-}
-
-// Until it is signalled, or this time has come. Can also return earlier.
-static void wait_until(pthread_cond_t *cond, int64_t end) {
-    if (end == FOREVER) {
-        pthread_cond_wait(cond, &lock);
-        return;
-    }
-#ifdef __APPLE__
-    int64_t left = end - now();
-    if (left <= 0) return;
-    struct timespec time = {left / 1000000000, left % 1000000000};
-    pthread_cond_timedwait_relative_np(cond, &lock, &time);
-#else
-    struct timespec time = {end / 1000000000, end % 1000000000};
-    pthread_cond_timedwait(cond, &lock, &time);
-#endif
-}
-
 // Whether something woke it up before `end`.
 static bool wait_in(Waiters *waiters, Waiter *waiter, int64_t end) {
-    init_clock_cond(&waiter->awake);
+    end_sys_init_cond(&waiter->awake);
     waiter->woken = false;
     waiter->next = NULL;
     if (!waiters->first) waiters->last = &waiters->first;
     *waiters->last = waiter;
     waiters->last = &waiter->next;
-    while (!waiter->woken && (end == FOREVER || now() < end)) wait_until(&waiter->awake, end);
+    while (!waiter->woken && (end == FOREVER || now() < end)) end_sys_wait(&waiter->awake, &lock, end);
     if (!waiter->woken) {
         // Nobody takes it out of the list, or counts it as running.
         Waiter **at = &waiters->first;
@@ -1298,7 +1212,15 @@ void end_tryReadLine(MaybeString *result) {
     reading++;
     provide();
     pthread_mutex_unlock(&lock);
-    String *line = read_text(stdin, false);
+    char *typed;
+    size_t length;
+    String *line;
+    if (end_sys_typed_line(&typed, &length)) {
+        line = typed ? (String *)from_bytes(typed, length) : NULL;
+        free(typed);
+    } else {
+        line = read_text(stdin, false);
+    }
     pthread_mutex_lock(&lock);
     reading--;
     pthread_mutex_unlock(&lock);
@@ -1363,9 +1285,7 @@ static void run(Task *task) {
 static void *worker(void *unused) {
     own_this_thread();
     (void)unused;
-    void *space = malloc(SIGNAL_STACK);
-    if (!space) end_panic("out of memory");
-    watch_stack(space);
+    end_sys_watch_stack();
     pthread_mutex_lock(&lock);
     while (!leaving) {
         if (first_task && running - reading <= limit) {
@@ -1383,7 +1303,7 @@ static void *worker(void *unused) {
     }
     pthread_mutex_unlock(&lock);
     free(unowned);
-    unwatch_stack(space);
+    end_sys_unwatch_stack();
     return NULL;
 }
 
@@ -1392,7 +1312,7 @@ int32_t end_threadCount(void) {
     int count = __atomic_load_n(&known, __ATOMIC_RELAXED);
     if (!count) {
         const char *wanted = getenv("END_THREADS");
-        count = wanted ? atoi(wanted) : (int)sysconf(_SC_NPROCESSORS_ONLN);
+        count = wanted ? atoi(wanted) : end_sys_processors();
         if (count < 1) count = 1;
         if (count > 1024) count = 1024;
         __atomic_store_n(&known, count, __ATOMIC_RELAXED);
@@ -1462,9 +1382,9 @@ static void *run_clock(void *unused) {
     while (!leaving) {
         Timer *timer = next_timer;
         if (!timer) {
-            wait_until(&clock_changed, FOREVER);
+            end_sys_wait(&clock_changed, &lock, FOREVER);
         } else if (timer->due > now()) {
-            wait_until(&clock_changed, timer->due);
+            end_sys_wait(&clock_changed, &lock, timer->due);
         } else {
             next_timer = timer->next;
             timer->is_waiting = false;
@@ -1517,7 +1437,7 @@ void *end_startTimer(double first, double period, Function *work) {
     limit = end_threadCount();
     if (!has_clock) {
         has_clock = true;
-        init_clock_cond(&clock_changed);
+        end_sys_init_cond(&clock_changed);
         if (pthread_create(&clock_thread, NULL, run_clock, NULL)) end_panic("cannot start another thread");
     }
     add_timer(timer);
@@ -1560,9 +1480,10 @@ Vec *end_taskResult(Task *task) {
 
 // The program for tests runs one of them, whose number is its argument.
 int32_t end_test_number(void) {
-    int number = argument_count > 1 ? atoi(argument_values[1]) : -1;
-    argument_count = 1;
-    return number;
+    int count;
+    char **values = end_sys_arguments(&count);
+    has_no_arguments = true;
+    return count > 1 ? atoi(values[1]) : -1;
 }
 
 int32_t end_test_done(int32_t code) {
@@ -2204,14 +2125,14 @@ static void save_files(void) {
 
 void end_tryRemoveFile(Outcome *result, const String *path) {
     char *name = c_string(path);
-    bool ok = name && !unlink(name);
+    bool ok = name && end_sys_remove_file(name);
     *result = ok ? (Outcome){FINE, &no_text} : system_failure(name ? errno : EINVAL);
     free(name);
 }
 
 void end_tryRemoveDirectory(Outcome *result, const String *path) {
     char *name = c_string(path);
-    bool ok = name && !rmdir(name);
+    bool ok = name && end_sys_remove_directory(name);
     *result = ok ? (Outcome){FINE, &no_text} : system_failure(name ? errno : EINVAL);
     free(name);
 }
@@ -2227,23 +2148,18 @@ typedef struct {
 // In no particular order.
 void end_tryListDirectory(MaybeNames *result, const String *path) {
     char *name = c_string(path);
-    DIR *directory = name ? opendir(name) : NULL;
+    end_sys_Listing *listing = name ? end_sys_list(name) : NULL;
     int error = name ? errno : EINVAL;
     free(name);
     Vec *names = &no_elements;
     bool is_text = true;
-    while (directory) {
-        errno = 0;
-        struct dirent *entry = readdir(directory);
-        if (!entry) {
-            error = errno;
-            closedir(directory);
-            break;
+    if (listing) {
+        const char *found;
+        while ((found = end_sys_next(listing))) {
+            is_text &= is_utf8(found, strlen(found));
+            push_string(&names, from_bytes(found, strlen(found)));
         }
-        const char *found = entry->d_name;
-        if (!strcmp(found, ".") || !strcmp(found, "..")) continue;
-        is_text &= is_utf8(found, strlen(found));
-        push_string(&names, from_bytes(found, strlen(found)));
+        error = errno;
     }
     Outcome outcome = {FINE, &no_text};
     if (error) outcome = system_failure(error);
@@ -2255,15 +2171,15 @@ void end_tryListDirectory(MaybeNames *result, const String *path) {
 void end_tryMakeDirectory(Outcome *result, const String *path) {
     char *name = c_string(path);
     int error = name ? 0 : EINVAL;
-    for (char *at = name; name && !error; at++) {
+    for (char *at = name ? name + end_sys_root(name) : NULL; name && !error; at++) {
         if (*at && (*at != '/' || at == name)) continue;
         char next = *at;
         *at = 0;
-        struct stat found;
-        if (mkdir(name, 0777)) {
+        if (!end_sys_make_directory(name)) {
             error = errno;
+            int kind = end_sys_kind(name);
             // Some systems have other reasons for one that exists.
-            if (!stat(name, &found)) error = S_ISDIR(found.st_mode) ? 0 : error == EEXIST && next ? ENOTDIR : EEXIST;
+            if (kind) error = kind == 2 ? 0 : error == EEXIST && next ? ENOTDIR : EEXIST;
         }
         *at = next;
         if (!next) break;
@@ -2275,13 +2191,20 @@ void end_tryMakeDirectory(Outcome *result, const String *path) {
 // The exit code of a program that ended with this one. Everything was released before.
 int32_t end_code(int32_t code) { return code ? code : __atomic_load_n(&has_lost_problem, __ATOMIC_RELAXED); }
 
-// 0 if nothing is there, 1 for a file, 2 for a directory, and 3 for something else.
+// See `end_sys_kind`.
 int32_t end_pathKind(const String *path) {
     char *name = c_string(path);
-    struct stat found;
-    bool exists = name && !stat(name, &found);
+    int kind = name ? end_sys_kind(name) : 0;
     free(name);
-    return !exists ? 0 : S_ISREG(found.st_mode) ? 1 : S_ISDIR(found.st_mode) ? 2 : 3;
+    return kind;
+}
+
+bool end_isWindows(void) {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
 }
 
 int64_t end_clock(void) { return now(); }
@@ -2294,17 +2217,10 @@ typedef struct {
 } SystemTime;
 
 void end_systemTime(SystemTime *result) {
-    struct timespec time;
-    clock_gettime(CLOCK_REALTIME, &time);
-    *result = (SystemTime){time.tv_sec, (int32_t)time.tv_nsec};
+    end_sys_time(&result->seconds, &result->nanoseconds);
 }
 
-// How many seconds the time zone of this computer is ahead of UTC at a time.
-int32_t end_localOffset(int64_t seconds) {
-    time_t time = seconds;
-    struct tm local;
-    return localtime_r(&time, &local) ? (int32_t)local.tm_gmtoff : 0;
-}
+int32_t end_localOffset(int64_t seconds) { return end_sys_offset(seconds); }
 
 // Mathematics
 
@@ -2349,18 +2265,9 @@ uint64_t end_mixed(uint64_t value) {
     return value ^ value >> 31;
 }
 
-// From the system. Nobody can guess these.
-static void fill_random(void *bytes, size_t count) {
-    FILE *source = fopen("/dev/urandom", "rb");
-    if (!source) end_panic("the system gives no random numbers");
-    setvbuf(source, NULL, _IONBF, 0);
-    if (fread(bytes, 1, count, source) != count) end_panic("the system gives no random numbers");
-    fclose(source);
-}
-
 uint64_t end_systemRandom(void) {
     uint64_t value;
-    fill_random(&value, sizeof value);
+    end_sys_random(&value, sizeof value);
     return value;
 }
 
@@ -2368,7 +2275,7 @@ const String *end_randomText(int32_t count) {
     unsigned char *bytes = malloc(count);
     char *digits = malloc(2 * (size_t)count + 1);
     if (!bytes || !digits) end_panic("out of memory");
-    fill_random(bytes, count);
+    end_sys_random(bytes, count);
     for (int32_t i = 0; i < count; i++) sprintf(digits + 2 * i, "%02x", bytes[i]);
     const String *text = from_bytes(digits, 2 * (size_t)count);
     free(bytes);
@@ -2378,8 +2285,6 @@ const String *end_randomText(int32_t count) {
 
 // Other programs
 
-extern char **environ;
-
 typedef struct {
     // 0 if it ran, 1 if it could not be started, and 2 if it took too long.
     int32_t problem;
@@ -2388,23 +2293,6 @@ typedef struct {
     const Vec *errors;
     const String *reason;
 } Ended;
-
-// What a pipe gave so far.
-typedef struct {
-    int fd;
-    char *bytes;
-    size_t length, capacity;
-} Collected;
-
-// Only one at a time makes pipes, so that no other program gets them by accident.
-static pthread_mutex_t process_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static bool make_pipe(int ends[2]) {
-    if (pipe(ends)) return false;
-    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
-    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
-    return true;
-}
 
 // The strings of the program, and NULL at the end. NULL if one has a zero in it.
 static char **c_strings(const Vec *strings) {
@@ -2425,144 +2313,32 @@ static void free_strings(char **strings) {
     free(strings);
 }
 
-// The environment of this program with these variables, which belong to somebody else.
-static char **with_variables(char **variables) {
-    size_t count = 0, own = 0;
-    while (environ && environ[own]) own++;
-    char **all = variables;
-    while (*all) all++;
-    char **result = calloc(own + (all - variables) + 1, sizeof *result);
-    if (!result) end_panic("out of memory");
-    for (size_t i = 0; i < own; i++) {
-        size_t name = strcspn(environ[i], "=") + 1;
-        bool is_replaced = false;
-        for (char **other = variables; *other; other++) is_replaced |= !strncmp(environ[i], *other, name);
-        if (!is_replaced) result[count++] = environ[i];
-    }
-    for (char **variable = variables; *variable; variable++) {
-        // The last one counts.
-        size_t name = strcspn(*variable, "=") + 1;
-        bool is_replaced = false;
-        for (char **other = variable + 1; *other; other++) is_replaced |= !strncmp(*variable, *other, name);
-        if (!is_replaced) result[count++] = *variable;
-    }
-    return result;
-}
-
-// A file that is gone when it is closed. With a pipe, the program and this one could wait for each other.
-static int input_file(const String *input) {
-    FILE *file = tmpfile();
-    if (!file) return -1;
-    bool is_written = fwrite(input->bytes, 1, input->length, file) == (size_t)input->length && !fflush(file);
-    int fd = is_written ? dup(fileno(file)) : -1;
-    fclose(file);
-    if (fd < 0) return -1;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    lseek(fd, 0, SEEK_SET);
-    return fd;
-}
-
-// Reads until everything is closed. Whether that was in time.
-static bool collect(Collected *pipes, int count, int64_t end) {
-    while (true) {
-        struct pollfd waiting[2];
-        int open = 0;
-        for (int i = 0; i < count; i++) {
-            waiting[i] = (struct pollfd){pipes[i].fd, POLLIN, 0};
-            open += pipes[i].fd >= 0;
-        }
-        if (!open) return true;
-        int64_t left = end == FOREVER ? -1 : (end - now() + 999999) / 1000000;
-        if (end != FOREVER && left <= 0) return false;
-        if (poll(waiting, count, left > INT32_MAX ? INT32_MAX : (int)left) < 0 && errno != EINTR) return true;
-        for (int i = 0; i < count; i++) {
-            if (pipes[i].fd < 0 || !waiting[i].revents) continue;
-            Collected *to = &pipes[i];
-            if (to->capacity - to->length < 65536) {
-                to->capacity = to->capacity * 2 + 65536;
-                to->bytes = realloc(to->bytes, to->capacity);
-                if (!to->bytes) end_panic("out of memory");
-            }
-            ssize_t found = read(to->fd, to->bytes + to->length, to->capacity - to->length);
-            if (found > 0) {
-                to->length += found;
-            } else if (!found || errno != EINTR) {
-                close(to->fd);
-                to->fd = -1;
-            }
-        }
-    }
-}
-
-// Whether it ended in time.
-static bool wait_for(pid_t process, int *status, int64_t end) {
-    int64_t pause = 100000;
-    while (true) {
-        pid_t found = waitpid(process, status, end == FOREVER ? 0 : WNOHANG);
-        if (found == process || (found < 0 && errno != EINTR)) return true;
-        if (found || end == FOREVER) continue;
-        int64_t left = end - now();
-        if (left <= 0) return false;
-        if (left > pause) left = pause;
-        nanosleep(&(struct timespec){left / 1000000000, left % 1000000000}, NULL);
-        // Up to 10 ms
-        if (pause < 10000000) pause *= 2;
-    }
-}
-
-static const Vec *collected(Collected *from) {
-    if (from->length > INT32_MAX) end_panic("a program wrote more than 2147483647 bytes");
-    Vec *vec = end_vec_new(from->length, 1);
-    if (from->length) memcpy(vec->elements, from->bytes, from->length);
-    free(from->bytes);
+static const Vec *collected(char *bytes, size_t length) {
+    if (length > INT32_MAX) end_panic("a program wrote more than 2147483647 bytes");
+    Vec *vec = end_vec_new(length, 1);
+    if (length) memcpy(vec->elements, bytes, length);
+    free(bytes);
     return vec;
-}
-
-// Gives the number of an error.
-static int start_process(pid_t *process, char **words, char *directory, char **environment, int input, int output, int errors) {
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    if (input >= 0) posix_spawn_file_actions_adddup2(&actions, input, 0);
-    if (output >= 0) posix_spawn_file_actions_adddup2(&actions, output, 1);
-    if (errors >= 0) posix_spawn_file_actions_adddup2(&actions, errors, 2);
-    int error = *directory ? posix_spawn_file_actions_addchdir_np(&actions, directory) : 0;
-    if (!error) error = posix_spawnp(process, words[0], &actions, NULL, words, environment);
-    posix_spawn_file_actions_destroy(&actions);
-    return error;
-}
-
-static void close_all(int *files, int count) {
-    for (int i = 0; i < count; i++) {
-        if (files[i] >= 0) close(files[i]);
-    }
 }
 
 void end_runProcess(Ended *result, const Vec *words, const String *directory, const Vec *variables, bool has_input,
                     const String *input, bool keeps_output, double limit) {
     *result = (Ended){1, 0, &no_elements, &no_elements, &no_text};
     char **arguments = c_strings(words), **changes = c_strings(variables), *place = c_string(directory);
-    // Input, and both ends of the pipes for the output and the errors.
-    int files[5] = {-1, -1, -1, -1, -1};
-    int error = arguments && changes && place ? 0 : EINVAL;
-    pid_t process = 0;
-    // What was printed before comes first.
-    fflush(stdout);
-    int64_t end = limit < 0 ? FOREVER : time_after(limit);
-    if (!error) {
-        char **environment = with_variables(changes);
-        pthread_mutex_lock(&process_lock);
-        if (has_input) files[0] = input_file(input);
-        else if (keeps_output) files[0] = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        bool is_ready = !(has_input || keeps_output) || files[0] >= 0;
-        if (keeps_output) is_ready = is_ready && make_pipe(files + 1) && make_pipe(files + 3);
-        error = is_ready ? start_process(&process, arguments, place, environment, files[0], files[2], files[4]) : errno;
-        pthread_mutex_unlock(&process_lock);
-        free(environment);
-        struct stat found;
-        if (error == ENOENT && *place && stat(place, &found)) {
-            result->reason = failure(OTHER, "its directory does not exist").text;
-        } else if (error) {
-            result->reason = system_failure(error).text;
+    if (arguments && changes && place) {
+        // What was printed before comes first.
+        fflush(stdout);
+        int64_t end = limit < 0 ? FOREVER : time_after(limit);
+        end_sys_Ended ended = {0};
+        int error = end_sys_run(arguments, changes, place, has_input ? input->bytes : NULL, input->length, keeps_output, end, &ended);
+        if (error == ENOENT && *place && !end_sys_kind(place)) ended.reason = "its directory does not exist";
+        if (error) {
+            result->reason = ended.reason ? failure(OTHER, ended.reason).text : system_failure(error).text;
+        } else {
+            result->problem = ended.is_done ? 0 : 2;
+            result->code = ended.code;
+            result->output = collected(ended.bytes[0], ended.lengths[0]);
+            result->errors = collected(ended.bytes[1], ended.lengths[1]);
         }
     } else {
         result->reason = failure(OTHER, "an argument has a zero byte in it").text;
@@ -2570,36 +2346,15 @@ void end_runProcess(Ended *result, const Vec *words, const String *directory, co
     free_strings(arguments);
     free_strings(changes);
     free(place);
-    if (error) {
-        close_all(files, 5);
-        return;
-    }
-    // These belong to the other program now.
-    int given[] = {files[0], files[2], files[4]};
-    close_all(given, 3);
-
-    end_start_waiting();
-    Collected pipes[2] = {{files[1], NULL, 0, 0}, {files[3], NULL, 0, 0}};
-    int status = 0;
-    bool is_done = collect(pipes, 2, end) && wait_for(process, &status, end);
-    if (!is_done) {
-        kill(process, SIGKILL);
-        wait_for(process, &status, FOREVER);
-        close_all((int[]){pipes[0].fd, pipes[1].fd}, 2);
-    }
-    end_stop_waiting();
-    result->problem = is_done ? 0 : 2;
-    result->code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-    result->output = collected(&pipes[0]);
-    result->errors = collected(&pipes[1]);
 }
 
 void end_findVariable(MaybeString *result, const String *name) {
     char *copy = c_string(name);
-    const char *value = copy ? getenv(copy) : NULL;
+    char *value = copy ? end_sys_variable(copy) : NULL;
     free(copy);
     *result = (MaybeString){false, &no_text};
     if (!value) return;
     if (!is_utf8(value, strlen(value))) end_panic("a variable of the environment is not valid UTF-8");
     *result = (MaybeString){true, from_bytes(value, strlen(value))};
+    free(value);
 }

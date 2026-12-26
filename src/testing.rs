@@ -3,6 +3,7 @@
 
 use crate::module_system::SourceFile;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,18 @@ pub struct Test {
     pub number: usize,
 }
 
+/// What runs programs for another system, such as `wine64` or `qemu-aarch64`. For tests of the compiler.
+pub fn runner() -> Option<OsString> {
+    std::env::var_os("END_RUNNER").filter(|runner| !runner.is_empty())
+}
+
+pub fn command(program: &Path) -> Command {
+    let Some(runner) = runner() else { return Command::new(program) };
+    let mut command = Command::new(runner);
+    command.arg(program);
+    command
+}
+
 /// Run them at the same time, and print the results in order. Whether all went well.
 pub fn run(program: &Path, tests: &[Test], files: &[SourceFile], directory: &Path, threads: usize) -> Result<bool, String> {
     let start = Instant::now();
@@ -25,7 +38,7 @@ pub fn run(program: &Path, tests: &[Test], files: &[SourceFile], directory: &Pat
     let finished = Mutex::new((BTreeMap::new(), 0, 0));
     let worker = || -> Result<(), String> {
         while let Some((index, test)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, tests.get(i)?))) {
-            let output = Command::new(program)
+            let output = command(program)
                 .arg(test.number.to_string())
                 .current_dir(directory)
                 .stdin(Stdio::null())

@@ -734,17 +734,17 @@ fn only_changed_modules_are_compiled_again() {
     write("a.end", "export def f() -> i32 = 1\n");
     write("b.end", "export def g() -> i32 = 10\n");
     assert_eq!(build(&["--no-cache"], "11\n"), 0);
-    // Three modules, the prelude and the runtime.
-    assert_eq!(build(&[], "11\n"), 5);
-    assert_eq!(build(&[], "11\n"), 5);
+    // Three modules, the prelude and two files of the runtime.
+    assert_eq!(build(&[], "11\n"), 6);
+    assert_eq!(build(&[], "11\n"), 6);
     write("a.end", "export def f() -> i32 = 2\n");
-    assert_eq!(build(&[], "12\n"), 6);
+    assert_eq!(build(&[], "12\n"), 7);
     // A generic function is part of the modules that use it.
     write("a.end", "export def f() -> i32 = 2\nexport def h(x: given T) -> T for T: type = x\n");
-    assert_eq!(build(&[], "12\n"), 6);
+    assert_eq!(build(&[], "12\n"), 7);
     write("b.end", "from a import h\nexport def g() -> i32 = h(20)\n");
-    assert_eq!(build(&[], "22\n"), 7);
-    assert_eq!(build(&["--release"], "22\n"), 12);
+    assert_eq!(build(&[], "22\n"), 8);
+    assert_eq!(build(&["--release"], "22\n"), 14);
 }
 
 #[test]

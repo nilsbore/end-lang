@@ -1,7 +1,7 @@
 //! Turns LLVM IR into an executable, with `clang`.
 
-use crate::codegen::RUNTIME;
-use crate::native::{Unit, Units};
+use crate::codegen::runtime;
+use crate::native::{self, Unit, Units};
 use crate::parallel;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -63,7 +63,7 @@ pub struct Settings<'a> {
 
 enum Input<'a> {
     Module(PathBuf, String),
-    Runtime(PathBuf),
+    Runtime(PathBuf, &'static str),
     /// With a directory for its header, and for what is made of it.
     C(&'a Unit, PathBuf),
 }
@@ -72,14 +72,21 @@ enum Input<'a> {
 pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings: Settings) -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let error = |error: std::io::Error| error.to_string();
-    // Modules cannot be named like this, so it does not replace one.
-    let runtime = directory.path().join("-runtime.c");
-    fs::write(&runtime, RUNTIME).map_err(error)?;
-    let marked = |code: &str| settings.sanitize.map_or(code.to_string(), |sanitizer| sanitizer.mark(code));
+    let is_windows = native::system(settings.target) == "windows";
+    let marked = |code: &str| {
+        let code = settings.sanitize.map_or(code.to_string(), |sanitizer| sanitizer.mark(code));
+        // There, LLVM always does that, and would take this as the name of a function for it.
+        if is_windows { code.replace(" \"probe-stack\"=\"inline-asm\"", "") } else { code }
+    };
     let codes: Vec<(String, String)> = modules.iter().map(|(name, code)| (name.clone(), marked(code))).collect();
     let paths = write_modules(directory.path(), &codes.iter().map(|(name, code)| (name.clone(), &code[..])).collect::<Vec<_>>())?;
     let mut inputs: Vec<Input> = paths.into_iter().zip(codes).map(|(path, (_, code))| Input::Module(path, code)).collect();
-    inputs.push(Input::Runtime(runtime));
+    for (name, code) in runtime(native::system(settings.target)) {
+        // Modules cannot be named like this, so it does not replace one.
+        let path = directory.path().join(format!("-{}.c", name));
+        fs::write(&path, code).map_err(error)?;
+        inputs.push(Input::Runtime(path, code));
+    }
     for (index, unit) in units.files.iter().enumerate() {
         let made = directory.path().join(format!("-c{}", index));
         fs::create_dir(&made).map_err(error)?;
@@ -95,20 +102,22 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     version.arg("--version");
     let version = run(version)?;
     let level = format!("-O{}", settings.optimize);
-    let target = settings.target.map(|target| format!("--target={}", target));
+    // There are several kinds of `clang` for Windows, which compile for something else otherwise.
+    let own = cfg!(windows).then(|| format!("{}-w64-mingw32", std::env::consts::ARCH));
+    let target = settings.target.map(str::to_string).or(own).map(|target| format!("--target={}", target));
     let sanitize = settings.sanitize.map(|sanitizer| format!("-fsanitize={}", sanitizer.name()));
     let shared: Vec<&str> = target.as_deref().into_iter().chain(sanitize.as_deref()).collect();
     let common: Vec<&str> = ["-c", "-ffunction-sections", "-fdata-sections"].into_iter().chain(shared.iter().copied()).collect();
     let objects = parallel::map(settings.threads, &inputs, |input| {
         let (path, kind, code) = match input {
             Input::Module(path, code) => (path, "ll", &code[..]),
-            Input::Runtime(path) => (path, "c", RUNTIME),
+            Input::Runtime(path, code) => (path, "c", *code),
             Input::C(unit, made) => return c_object(unit, made, &version, &common, settings),
         };
         let compile = |object: &Path| {
             let mut command = clang();
             // The code does not say for which machine it is, which means this one.
-            command.arg(&level).args(&common).arg("-Wno-override-module").arg(path).arg("-o").arg(object);
+            command.arg(&level).args(&common).args(["-Wno-override-module", "-Wno-pragma-once-outside-header"]).arg(path).arg("-o").arg(object);
             run(command).map(|_| ())
         };
         let options = format!("{} {}", level, common.join(" "));
@@ -120,10 +129,19 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
             }
         }
     });
-    let mut objects = objects.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut objects = objects.into_iter().collect::<Result<Vec<_>, _>>().map_err(|error| match is_windows && error.contains("file not found") {
+        true if error.contains("'pthread.h'") => format!("this `clang` has no headers for Windows. {}", FOR_WINDOWS),
+        _ => error,
+    })?;
     objects.reverse();
     let mut command = clang();
-    command.args(&shared).args(&objects).args(&units.link).args(["-lm", "-pthread", "-Wl,--gc-sections"]).arg("-o").arg(output);
+    command.args(&shared).args(&objects).args(&units.link).args(["-lm", "-Wl,--gc-sections"]);
+    match is_windows {
+        // Programs should need no other files. The main thread gets as much space for calls as on other systems.
+        true => command.args(["-static-libgcc", "-lbcrypt", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic", "-Wl,--stack,8388608"]),
+        false => command.arg("-pthread"),
+    };
+    command.arg("-o").arg(output);
     run(command).map(|_| ()).map_err(|error| units.files.iter().find_map(|unit| unit.missing(&error)).unwrap_or(error))
 }
 
@@ -220,6 +238,7 @@ pub fn cache_directory() -> Option<PathBuf> {
     let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     variable("END_CACHE")
         .or_else(|| Some(variable("XDG_CACHE_HOME")?.join("end-lang")))
+        .or_else(|| Some(variable("LOCALAPPDATA").filter(|_| cfg!(windows))?.join("end-lang").join("cache")))
         .or_else(|| Some(variable("HOME")?.join(".cache/end-lang")))
 }
 
@@ -282,14 +301,21 @@ fn clang() -> Command {
     Command::new(std::env::var_os("CLANG").unwrap_or_else(|| "clang".into()))
 }
 
+/// Where to get what programs for Windows need. Other kinds of `clang` need Visual Studio, and do not know its headers without it.
+const FOR_WINDOWS: &str = if cfg!(windows) {
+    "Get `llvm-mingw` from https://github.com/mstorsjo/llvm-mingw/releases, and put its directory `bin` first into `PATH`, or name its `clang` with `CLANG`"
+} else {
+    "Install MinGW, such as `gcc-mingw-w64-x86-64-posix` on Debian and Ubuntu"
+};
+
 /// Gives what the command printed.
 fn run(mut command: Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     match command.output() {
-        Err(error) => Err(format!(
-            "cannot run `{}`: {}. Compiling needs clang 15 or later",
-            program, error
-        )),
+        Err(error) => {
+            let advice = if cfg!(windows) { format!(". {}", FOR_WINDOWS) } else { String::new() };
+            Err(format!("cannot run `{}`: {}. Compiling needs clang 15 or later{}", program, error, advice))
+        }
         Ok(output) if output.status.success() => {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         }

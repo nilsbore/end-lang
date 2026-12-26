@@ -1,6 +1,16 @@
 from std.files import copyFile, copyOver, moveFile, moveOver, replaceFile, fileInfo, walk, temporaryDirectory, currentDirectory, absolutePath, makeLink, FileKind, Exists
 from std.date import Moment
-from std.process import command
+from std.process import command, environment
+
+def isWindows() -> bool = environment("SystemRoot").isSome()
+
+# On Windows, only some users can make them, and Wine only says that it did.
+def canLink(directory: Path) -> bool =
+    let link = directory / "try"
+    let is_made = makeLink(link, directory).isOk() && fileInfo(link).map(fn(info) => info.isLink).or(false)
+    let _ = removeFile(link)
+    assert(is_made || isWindows())
+    is_made
 
 def test "copies" -> Result[(), {message: String}] =
     let work = temporaryDirectory()?
@@ -24,6 +34,7 @@ def test "copies" -> Result[(), {message: String}] =
     assert(copyFile(work.path, work.path / "c").isErr())
     # Nothing is left over
     assertEqual(listDirectory(work.path)?, [a, b])
+    if isWindows(): return Ok(())
     # It can still be run
     command("chmod", ["750"]).file(a).run()?
     copyFile(a, work.path / "c")?
@@ -53,9 +64,11 @@ def test "a file is replaced at once" -> Result[(), {message: String}] =
     let work = temporaryDirectory()?
     let file = work.path / "a"
     replaceFile(file, "one")?
-    makeLink(work.path / "link", path("a"))?
-    replaceFile(work.path / "link", "two")?
-    assertEqual((readFile(file)?, fileInfo(work.path / "link")?.isLink), ("two", true))
+    if canLink(work.path):
+        makeLink(work.path / "link", path("a"))?
+        replaceFile(work.path / "link", "two")?
+        assertEqual((readFile(file)?, fileInfo(work.path / "link")?.isLink), ("two", true))
+        removeFile(work.path / "link")?
     assert(replaceFile(work.path, "three").isErr() && replaceFile(work.path / "no" / "a", "").isErr())
     # Whoever reads it meanwhile sees all of one of them
     let texts = ["a".repeat(100000), "b".repeat(100000)]
@@ -64,7 +77,7 @@ def test "a file is replaced at once" -> Result[(), {message: String}] =
         for i in range(0, 50): assert(replaceFile(file, texts[i % 2]).isOk()))
     for _ in range(0, 200): assert(texts.contains(readFile(file)?))
     task.wait()
-    assertEqual(listDirectory(work.path)?.len(), 2)
+    assertEqual(listDirectory(work.path)?.len(), 1)
     Ok(())
 
 def test "what a file is" -> Result[(), {message: String}] =
@@ -86,9 +99,12 @@ def test "everything in a directory" -> Result[(), {message: String}] =
     let inside = fn(name: String) => work.path / name
     for name in ["b/c", "b/a/x", "d"]: makeDirectory(inside(name))?
     for name in ["a", "b/b", "b/a/x/1", "b/a/x/2"]: writeFile(inside(name), "")?
-    makeLink(inside("d/back"), work.path)?
+    let linked = canLink(work.path)
+    if linked: makeLink(inside("d/back"), work.path)?
     let found: Vec[Path] = gatherOk(walk(work.path)?.give)?
-    assertEqual(found, ["a", "b", "b/a", "b/a/x", "b/a/x/1", "b/a/x/2", "b/b", "b/c", "d", "d/back"].map(fn(name) => work.path / name))
+    let names = ["a", "b", "b/a", "b/a/x", "b/a/x/1", "b/a/x/2", "b/b", "b/c", "d"]
+    if linked: names.mut.push("d/back")
+    assertEqual(found, names.map(fn(name) => work.path / name))
     assert(walk(inside("no")).isErr())
     Ok(())
 

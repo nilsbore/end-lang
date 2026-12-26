@@ -18,7 +18,19 @@ use crate::lower::lower;
 use crate::parallel;
 use std::collections::{HashMap, HashSet};
 
-pub const RUNTIME: &str = concat!(include_str!("unicode.c"), include_str!("runtime.c"));
+/// What the C files of the library can include as `system.h`.
+pub const SYSTEM: &str = include_str!("system.h");
+const RUNTIME: &str = concat!(include_str!("system.h"), include_str!("unicode.c"), include_str!("runtime.c"));
+const POSIX: &str = concat!(include_str!("system.h"), include_str!("posix.c"));
+const WINDOWS: &str = concat!(include_str!("system.h"), include_str!("windows.c"));
+
+/// The C files that every program has, for one of `native::SYSTEMS`.
+pub fn runtime(system: &str) -> [(&'static str, &'static str); 2] {
+    match system {
+        "windows" => [("runtime", RUNTIME), ("windows", WINDOWS)],
+        _ => [("runtime", RUNTIME), ("posix", POSIX)],
+    }
+}
 
 /// Finds line numbers, for messages of the compiled program.
 pub struct File {

@@ -1,3 +1,4 @@
+#include "system.h"
 #include "tls.end.h"
 #include <mbedtls/error.h>
 #include <mbedtls/pk.h>
@@ -9,6 +10,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include "tls_windows.h"
+#else
+// Other systems have a list of certificates.
+static const char *ask_system(const mbedtls_x509_crt *chain, const char *host) {
+    (void)chain, (void)host;
+    return "this system cannot check certificates";
+}
+#endif
 
 enum { DONE = 0, NEEDS_MORE = 1, STRANGER = 2, WRONG = 3 };
 
@@ -29,6 +40,9 @@ typedef struct {
     mbedtls_ssl_config config;
     // Own certificates that are trusted, if they are not those of the system
     mbedtls_x509_crt trusted;
+    // The name of the other side, if the system says whether it is trusted, and what it said
+    char *host;
+    const char *problem;
     Keys *keys;
     Buffer in, out;
     bool is_over;
@@ -84,6 +98,7 @@ static void release_session(void *pointer) {
     mbedtls_ssl_config_free(&session->config);
     mbedtls_x509_crt_free(&session->trusted);
     drop_keys(session->keys);
+    free(session->host);
     // These can have secrets in them.
     if (session->in.bytes) mbedtls_platform_zeroize(session->in.bytes, session->in.capacity);
     free(session->in.bytes);
@@ -93,6 +108,27 @@ static void release_session(void *pointer) {
 
 static mbedtls_x509_crt system_certificates;
 static bool has_system_certificates;
+// It has no list, or not all of it, and has to be asked about each connection.
+static bool asks_system;
+
+static void read_system_certificates(const char *name) {
+    FILE *file = end_sys_open(name, "rb");
+    if (!file) return;
+    size_t length = 0, capacity = 1 << 18;
+    unsigned char *text = allocate(capacity);
+    while (true) {
+        length += fread(text + length, 1, capacity - length - 1, file);
+        if (length < capacity - 1) break;
+        capacity *= 2;
+        text = realloc(text, capacity);
+        if (!text) end_stop_with("out of memory");
+    }
+    fclose(file);
+    // With the zero at the end. The result is how many could not be read, for example because they are too old.
+    text[length] = 0;
+    has_system_certificates = mbedtls_x509_crt_parse(&system_certificates, text, length + 1) >= 0 && system_certificates.version;
+    free(text);
+}
 
 static void start_library(void) {
     if (psa_crypto_init() != PSA_SUCCESS) end_stop_with("the system gives no random numbers");
@@ -107,15 +143,18 @@ static void start_library(void) {
         "/opt/homebrew/etc/ca-certificates/cert.pem",
     };
     mbedtls_x509_crt_init(&system_certificates);
-    const char *own = getenv("SSL_CERT_FILE");
-    // The result is how many could not be read, for example because they are too old.
+    char *own = end_sys_variable("SSL_CERT_FILE");
     if (own && *own) {
-        has_system_certificates = mbedtls_x509_crt_parse_file(&system_certificates, own) >= 0 && system_certificates.version;
-        return;
+        read_system_certificates(own);
+    } else {
+#ifdef _WIN32
+        (void)places;
+        asks_system = true;
+#else
+        for (size_t i = 0; i < sizeof places / sizeof *places && !has_system_certificates; i++) read_system_certificates(places[i]);
+#endif
     }
-    for (size_t i = 0; i < sizeof places / sizeof *places && !has_system_certificates; i++) {
-        has_system_certificates = mbedtls_x509_crt_parse_file(&system_certificates, places[i]) >= 0 && system_certificates.version;
-    }
+    free(own);
 }
 
 static void start(void) {
@@ -188,6 +227,17 @@ static void finish_session(Session *session) {
     mbedtls_ssl_set_bio(&session->context, session, on_send, on_receive, NULL);
 }
 
+// Called for every certificate that the other side sent, and for its own one last. Without a list of those that are trusted, there are always
+// problems, and only what the system says counts.
+static int on_verify(void *pointer, mbedtls_x509_crt *certificate, int depth, uint32_t *flags) {
+    Session *session = pointer;
+    *flags = 0;
+    if (depth) return 0;
+    session->problem = ask_system(certificate, session->host);
+    if (session->problem) *flags = MBEDTLS_X509_BADCERT_OTHER;
+    return 0;
+}
+
 void tls_newClient(const end_text *host, const end_text *certificates, tls_newClient_result *result) {
     char reason[200] = "";
     Session *session = new_session(MBEDTLS_SSL_IS_CLIENT);
@@ -195,6 +245,11 @@ void tls_newClient(const end_text *host, const end_text *certificates, tls_newCl
     if (certificates->length) {
         trusted = &session->trusted;
         if (read_certificates(trusted, certificates)) snprintf(reason, sizeof reason, "the certificates cannot be read");
+    } else if (asks_system) {
+        const char *name = end_c_text(host);
+        session->host = allocate(strlen(name) + 1);
+        strcpy(session->host, name);
+        mbedtls_ssl_conf_verify(&session->config, on_verify, session);
     } else if (!has_system_certificates) {
         snprintf(reason, sizeof reason, "this computer has no list of certificates to trust. `SSL_CERT_FILE` can name one");
     }
@@ -230,7 +285,9 @@ void tls_handshake(tls_Session *handle, tls_handshake_result *result) {
     } else if (error) {
         uint32_t flags = mbedtls_ssl_get_verify_result(&session->context);
         state = error == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ? STRANGER : WRONG;
-        if (state == STRANGER && flags && flags != UINT32_MAX) {
+        if (state == STRANGER && session->problem) {
+            snprintf(reason, sizeof reason, "%s", session->problem);
+        } else if (state == STRANGER && flags && flags != UINT32_MAX) {
             char lines[400];
             // Each problem is a line of its own.
             mbedtls_x509_crt_verify_info(lines, sizeof lines, "", flags);

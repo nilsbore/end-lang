@@ -1,9 +1,9 @@
+#include "system.h"
 #include "hash.end.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 // SHA-256, as in FIPS 180-4. It has no memory of its own, so a copy of it goes on by itself.
 typedef struct {
@@ -105,10 +105,9 @@ end_new_u8s *hash_finished(const end_u8s *state) {
 void hash_hashFile(const end_text *path, hash_hashFile_result *result) {
     uint8_t digest[32] = {0}, *buffer = malloc(1 << 16);
     int error = buffer ? 0 : ENOMEM;
-    struct stat about;
-    FILE *file = error ? NULL : fopen(end_c_text(path), "rb");
+    FILE *file = error ? NULL : end_sys_open(end_c_text(path), "rb");
     if (!file && !error) error = errno;
-    if (file && !fstat(fileno(file), &about) && S_ISDIR(about.st_mode)) error = EISDIR;
+    if (file && end_sys_is_directory(file)) error = EISDIR;
     if (file && !error) {
         Hasher hasher = start();
         size_t count;
@@ -206,9 +205,7 @@ static void write_hex(char *to, const uint8_t *bytes, int count) {
 
 end_new_text *hash_passwordHash(const end_text *password, int32_t rounds) {
     uint8_t salt[16], digest[32];
-    FILE *random = fopen("/dev/urandom", "rb");
-    if (!random || fread(salt, 1, 16, random) != 16) end_stop_with("the system gives no random numbers");
-    fclose(random);
+    end_sys_random(salt, sizeof salt);
     stretch(password, salt, rounds, digest);
     char text[160], salt_hex[33], digest_hex[65];
     write_hex(salt_hex, salt, 16);

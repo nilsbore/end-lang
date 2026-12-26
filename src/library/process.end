@@ -6,6 +6,9 @@
 #     command("rm", []).file(path).run()?
 #
 # There is no shell in between. So spaces, quotes, `*` and `;` in an argument have no meaning, wherever they come from.
+#
+# On Windows, `command("npm", [])` also finds `npm.exe`, `npm.bat` and `npm.cmd`. Those that end with `.bat` or `.cmd` are run by a shell after
+# all, and an argument with a `%`, a `"` or a line break could then do anything. So they are not started with one.
 
 # A program that is not started before `run`, `output` or `status`. All of them can be used several times.
 export def type Command without copy = {
@@ -95,9 +98,11 @@ export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
     Ok(code)
 
 def Command.failed(self: Command, code: i32, errors: String) -> Failed =
-    let how = if code > 128: "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
+    let how = if code > 128 && !isWindows(): "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
     let message = "`" + self.words[0] + "` " + how + (if errors.isEmpty(): "" else: ": " + errors)
     {code, errors, message}
+
+def isWindows() -> bool = builtin
 
 def Command.start(self: Command, keeps_output: bool) -> Result[(i32, Vec[u8], String), NotStarted | TimedOut] =
     let limit = self.limit.map(fn(limit) => limit.toSeconds()).or(-1.0)

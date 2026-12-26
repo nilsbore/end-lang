@@ -36,6 +36,12 @@ fn is_layout(token: &Token) -> bool {
 
 /// The program in its final layout, or its syntax errors.
 pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
+    // Whoever has files with the line ends of Windows keeps them.
+    if source.contains("\r\n") {
+        let formatted = format(&source.replace("\r\n", "\n")).map(|text| text.replace('\n', "\r\n"));
+        // Places are those of the file as it is.
+        return formatted.or_else(|errors| Err(parser::parse_program(source).err().unwrap_or(errors)));
+    }
     parser::parse_program(source)?;
     let tokens = lex(source)?;
     let result = Formatter { chars: source.chars().collect(), tokens }.run();
@@ -282,6 +288,14 @@ mod tests {
     fn becomes(source: &str, expected: &str) {
         assert_eq!(format(source).unwrap(), expected);
         assert_eq!(format(expected).unwrap(), expected);
+    }
+
+    #[test]
+    fn line_ends_of_windows_stay() {
+        becomes("def f() -> i32  =\r\n  1 # one\r\n", "def f() -> i32 =\r\n    1  # one\r\n");
+        // The place of a mistake is that in the file.
+        let place = |source: &str| format(source).unwrap_err()[0].span.clone();
+        assert_eq!(place("\r\n\r\ndef 1\r\n"), 8..9);
     }
 
     #[test]

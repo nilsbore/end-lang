@@ -1,0 +1,71 @@
+# Gets its own path, and starts itself with all kinds of arguments. Run by `tests/windows.rs`.
+from std.files import temporaryDirectory
+from std.process import command, Command, NotStarted, Failed
+from std.random import Random
+
+def main() -> Result[(), {message: String}] =
+    let all = args()
+    if all.len() > 0 && all[0] == "--echo":
+        for i in range(1, all.len()): print("[" + all[i] + "]")
+        return Ok(())
+    if all.len() > 0 && all[0] == "--count":
+        let count = 0
+        while readLine().isSome(): count = count + 1
+        print(count)
+        return Ok(())
+    let own = path(all[0])
+    let start = fn(words: Vec[String]) =>
+        let started = command(own.toString(), ["--echo"])
+        for word in words: started = started.give.argument(word)
+        started.give
+    let shown = fn(words: Vec[String]) => join(words.map(fn(word) => "[" + word + "]\n"), "")
+
+    let odd = ["", " ", "a b", "\"", "\\", "\\\\", "a\\", "a b\\", "a\\\"b", "\\\"", "\"\"", "a\" \"b", "$HOME", "%PATH%", "*", "*.end", "^", "&", "|", "a&b", "(", "'", "ü", "日本", "👍", "\t", "-", "/c"]
+    assertSame(start(odd).output()?, shown(odd))
+    for word in odd: assertSame(start([word]).output()?, shown([word]))
+    # Anything that can be made of the characters with a meaning
+    let random = Random.seeded(1)
+    let characters = "ab \"\\\\\\ \t%^&".chars().toVec()
+    let words: Vec[String] = []
+    for _ in range(0, 300):
+        let count = random.mut.within(range(0, 8))
+        words.mut.push(fromChars(collect(range(0, count)).map(fn(_) => characters[0])))
+        let word = ""
+        for _ in range(0, count): word = word + random.mut.pick(characters).or('a').toString()
+        words.mut.push(word)
+    assertSame(start(words).output()?, shown(words))
+
+    # Files that a shell runs
+    let work = temporaryDirectory()?
+    let script = work.path / "a script.cmd"
+    writeFile(script, "@echo off\r\n\"%OWN%\" --echo %*\r\nexit /b 7\r\n")?
+    let run = fn(words: Vec[String]) =>
+        let started = command(script.toString(), []).variable("OWN", own.toString().replace("/", "\\"))
+        for word in words: started = started.give.argument(word)
+        started.give.capture()
+    let safe = ["", " ", "a b", "a\\", "a b\\", "$HOME", "*", "^", "&", "a&b", "a & exit 9", "|", "> x", "(", ")", "'", "!OWN!", "ü", "=", ";", ",", "a=b", "@", "/c"]
+    let found = run(safe)?
+    assertSame(found.output, shown(safe))
+    assertSame(found.code.toString(), "7")
+    for word in safe: assertSame(run([word])?.output, shown([word]))
+    for word in ["%PATH%", "\"", "\" & exit 9 & \"", "a\nb", "100%"]:
+        match run([word]):
+        | Err(NotStarted(e)) => assert(e.message.contains("cannot have a `%`"))
+        | _ => panic("this is not safe: " + word)
+    # Without its ending, by its name in a directory, and from where it runs
+    let inside = command("./a script", ["x"]).inside(work.path).variable("OWN", own.toString()).capture()?
+    assertSame(inside.output, "[x]\n")
+    assertSame(command("cmd", ["/c", "cd"]).inside(work.path).output()?.trim().replace("\\", "/").toLower(), work.path.toString().toLower())
+    # Nobody can put a program there that is run instead of another one.
+    writeFile(work.path / "whoami-not.cmd", "@echo no\r\n")?
+    match command("whoami-not", []).inside(work.path).run():
+    | Err(NotStarted(_)) => ()
+    | _ => panic("it was found in the directory")
+    # Input and output
+    let text = "0123456789abcde\n".repeat(20000)
+    assertSame(command(own.toString(), ["--count"]).input(text).output()?, "20000\n")
+    print("all arguments arrived")
+    Ok(())
+
+def assertSame(found: String, expected: String) -> () =
+    if found != expected: panic("found:\n" + found + "\nexpected:\n" + expected)

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::{env, thread};
 
 mod ast;
@@ -30,7 +30,7 @@ use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};
 use crate::checker::foreign;
 use crate::checker::typed::Checked;
-use crate::module_system::SourceFile;
+use module_system::SourceFile;
 use crate::native::{Native, Units};
 use crate::packages::Problem;
 use crate::testing::Test;
@@ -163,7 +163,9 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--sanitize", Some("address")) => options.sanitize = Some(link::Sanitizer::Address),
             ("--sanitize", Some("thread")) => options.sanitize = Some(link::Sanitizer::Thread),
             ("--sanitize", _) => return Err("`--sanitize` needs `address` or `thread`".to_string()),
-            ("--target", Some(target)) if !target.is_empty() && options.action == Action::Build => options.target = Some(target.to_string()),
+            ("--target", Some(target)) if !target.is_empty() && (options.action == Action::Build || testing::runner().is_some()) => {
+                options.target = Some(target.to_string())
+            }
             ("--target", _) => return Err("`--target` is for building, as in `--target=aarch64-linux-gnu`".to_string()),
             ("--emit-llvm", Some(value)) if !value.is_empty() => {
                 options.emit_llvm = Some(value.into());
@@ -181,7 +183,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
     }
     options.path = match path {
         Some(path) if is_compiler && path.join(packages::MANIFEST).is_file() => {
-            return Err(format!("{} is a package, so use `dacapo build {0}`", path.display()));
+            return Err(format!("{} is a package, so use `dacapo build {0}`", module_system::shown(&path)));
         }
         Some(path) => path,
         None if is_compiler => return Err("expected a file or a directory".to_string()),
@@ -265,7 +267,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     if options.action != Action::Test && !files[0].module.is_empty() {
         return Err(match package {
             Some(name) => format!("`{}` has no main.end, so it can only be checked, or used by other packages", name),
-            None => format!("there is no main.end in {}", options.path.display()),
+            None => format!("there is no main.end in {}", module_system::shown(&options.path)),
         }
         .into());
     }
@@ -292,7 +294,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     if options.action == Action::Build {
         let output = match &options.output {
             Some(output) => output.clone(),
-            None => default_output(options, package)?,
+            None => with_ending(default_output(options, package)?, options),
         };
         link::build(&modules, &units, &output, settings)?;
         if options.tool == Tool::Dacapo {
@@ -301,7 +303,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         return Ok(ExitCode::SUCCESS);
     }
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let program = directory.path().join("program");
+    let program = with_ending(directory.path().join("program"), options);
     if options.action == Action::Test {
         let program = options.output.clone().unwrap_or(program);
         link::build(&modules, &units, &program, settings)?;
@@ -325,9 +327,11 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     link::build(&modules, &units, &program, settings)?;
-    let status = Command::new(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
+    let status = testing::command(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
-        // The system only keeps the last 8 bits.
+        // Windows keeps all of it.
+        Some(code) if cfg!(windows) => std::process::exit(code),
+        // The others only keep the last 8 bits.
         Some(code) => Ok(ExitCode::from(code as u8)),
         None => Err(format!("the program was stopped: {}", status).into()),
     }
@@ -368,19 +372,27 @@ fn all_tests(env: &Env) -> Vec<FuncId> {
     functions.filter(|(_, func)| func.is_test).map(|(id, _)| id).collect()
 }
 
+/// Programs for Windows need one.
+fn with_ending(path: PathBuf, options: &Options) -> PathBuf {
+    match native::system(options.target.as_deref()) {
+        "windows" => PathBuf::from(format!("{}.exe", path.display())),
+        _ => path,
+    }
+}
+
 /// `math.end` and the directory `math` give `./math`. A package has a directory for this.
 fn default_output(options: &Options, package: Option<&str>) -> Result<PathBuf, String> {
     let path = &options.path;
     if let Some(package) = package {
         let directory = path.join("target").join(if options.optimize < 2 { "debug" } else { "release" });
-        std::fs::create_dir_all(&directory).map_err(|error| format!("cannot write {}: {}", directory.display(), error))?;
+        std::fs::create_dir_all(&directory).map_err(|error| format!("cannot write {}: {}", module_system::shown(&directory), error))?;
         return Ok(directory.join(package));
     }
-    let full = path.canonicalize().map_err(|error| error.to_string())?;
+    let full = module_system::full(&path).map_err(|error| error.to_string())?;
     let name = if full.is_dir() { full.file_name() } else { full.file_stem() };
     let output = name.map(PathBuf::from).ok_or("cannot tell how to name the executable, use `-o`")?;
     if output.is_dir() {
-        return Err(format!("`{}` is a directory, use `-o` for another name", output.display()));
+        return Err(format!("`{}` is a directory, use `-o` for another name", module_system::shown(&output)));
     }
     Ok(output)
 }
@@ -476,7 +488,7 @@ fn run(options: &Options) -> ExitCode {
     let mut files: Vec<SourceFile> = files.into_iter().filter(|file| has_tests || !file.is_for_tests()).collect();
     library::add(&mut files);
     if files.is_empty() {
-        eprintln!("error: there are only tests in {}", options.path.display());
+        eprintln!("error: there are only tests in {}", module_system::shown(&options.path));
         return ExitCode::FAILURE;
     }
     match compile(&files, &native, package.as_deref(), options) {

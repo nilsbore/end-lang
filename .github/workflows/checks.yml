@@ -32,7 +32,8 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           sudo apt-get update -q
           # Without valgrind, the tests for released memory would be skipped.
-          sudo apt-get install -qy clang libclang-rt-18-dev valgrind
+          # With MinGW and Wine, `tests/windows.rs` runs programs for Windows here too.
+          sudo apt-get install -qy --no-install-recommends clang libclang-rt-18-dev valgrind gcc-mingw-w64-x86-64-posix wine64
           clang --version
           valgrind --version
       - name: Build
@@ -48,5 +49,31 @@ jobs:
           done
           if [ "$status" != 0 ]; then echo "::error::Run \`dacapo format\` for the files above"; fi
           exit $status
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+  windows:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+      LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
+      SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+          $release = $env:LLVM_MINGW -replace 'llvm-mingw-(\d+)-.*', '$1'
+          curl.exe --fail --silent --show-error --location --retry 3 -o mingw.zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$release/$env:LLVM_MINGW.zip"
+          if ((Get-FileHash mingw.zip).Hash -ne $env:SHA256) { throw "llvm-mingw has another checksum" }
+          & "$env:SystemRoot\System32\tar.exe" -xf mingw.zip -C $env:RUNNER_TEMP
+          echo "CLANG=$env:RUNNER_TEMP\$env:LLVM_MINGW\bin\clang.exe" >> $env:GITHUB_ENV
+          Remove-Item mingw.zip
+      - name: Build
+        run: cargo test --locked --no-run
       - name: Test
         run: cargo test --locked --no-fail-fast

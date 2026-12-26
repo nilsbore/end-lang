@@ -1527,11 +1527,21 @@ def tryReadLine() -> (bool, String) = builtin
 # Where a file or directory is. It is not a text, so that the two cannot be mixed up: `path("reports") / "may.csv"`.
 export def type Path = {private text: String}
 
-export def path(text: String) -> Path = {text}
+# On Windows, a `\` means the same as a `/`, and becomes one. Elsewhere, it is a character like any other.
+export def path(text: String) -> Path = {text = withSlashes(text)}
+
+def withSlashes(text: String) -> String = if isWindows(): text.replace("\\", "/") else: text
+def isWindows() -> bool = builtin
+
+# How much of it is where a path starts: `/`, or `C:/` on Windows.
+def rootLength(text: String) -> i32 =
+    if isWindows() && text.get(1, 3).or("") == ":/": 3
+    elif text.startsWith("/"): 1
+    else: 0
 
 # Something in this directory, also if `name` starts with a `/`. There is always exactly one `/` between them.
 export def Path.divide(self: Path, name: String) -> Path =
-    let rest = name
+    let rest = withSlashes(name)
     while rest.startsWith("/"): rest = rest.slice(1, rest.len())
     if self.text.isEmpty() || rest.isEmpty() || self.text.endsWith("/"): {text = self.text + rest}
     else: {text = self.text + "/" + rest}
@@ -1544,7 +1554,8 @@ def Hash^Path.hash(path: Path) -> u64 = path.text.hash()
 # Without a `/` at the end, which means nothing.
 def Path.trimmed(self: Path) -> String =
     let text = self.text
-    while text.len() > 1 && text.endsWith("/"): text = text.slice(0, text.len() - 1)
+    let root = max(rootLength(text), 1)
+    while text.len() > root && text.endsWith("/"): text = text.slice(0, text.len() - 1)
     text
 
 # The last part, such as `may.csv`.
@@ -1557,11 +1568,12 @@ export def Path.name(self: Path) -> String =
 # The directory around it, if the path says which one that is.
 export def Path.parent(self: Path) -> Option[Path] =
     let text = self.trimmed()
+    let root = rootLength(text)
     match text.findLast("/"):
     | None => None
-    | Some(0) => if text == "/": None
-    else: Some({text = "/"})
-    | Some(at) => Some({text = Path(text = text.slice(0, at)).trimmed()})
+    | Some(at) => if text.len() == root: None
+    elif at < root: Some({text = text.slice(0, root)})
+    else: Some({text = Path(text = text.slice(0, at)).trimmed()})
 
 # What comes after the last `.` of the name, such as `csv`. A name like `.profile` has none.
 export def Path.extension(self: Path) -> Option[String] =
@@ -1571,7 +1583,8 @@ export def Path.extension(self: Path) -> Option[String] =
     else: Some(name.slice(at + 1, name.len()))
     | None => None
 
-export def Path.isAbsolute(self: Path) -> bool = self.text.startsWith("/")
+# Whether it means the same in every directory. On Windows, `/temp` still depends on the disk of the current one.
+export def Path.isAbsolute(self: Path) -> bool = rootLength(self.text) > 0
 
 # What is there now. It can be gone a moment later, so open it and look at the error if you need it.
 export def Path.exists(self: Path) -> bool = pathKind(self.text) != 0

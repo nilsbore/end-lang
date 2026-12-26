@@ -1,7 +1,11 @@
 from std.random import secretText
 from std.process import command, environment, Failed, NotStarted, CommandError
 
+# The programs of these tests are only there on other systems. `tests/windows` has more for Windows.
+def isWindows() -> bool = environment("SystemRoot").isSome()
+
 def test "what a program writes" -> Result[(), CommandError | NotUtf8] =
+    if isWindows(): return Ok(())
     assertEqual(command("echo", ["a", "b"]).output()?, "a b\n")
     # Nothing in an argument has a meaning
     let odd = ["$HOME", "a b", "*", "; exit 3", "\"'", "", "é"]
@@ -12,6 +16,7 @@ def test "what a program writes" -> Result[(), CommandError | NotUtf8] =
     Ok(())
 
 def test "problems have types" =
+    if isWindows(): return
     match command("sh", ["-c", "echo why >&2; exit 3"]).output():
     | Err(Failed(e)) => assertEqual((e.code, e.errors, e.message), (3, "why", "`sh` ended with code 3: why"))
     | _ => panic("it should fail")
@@ -32,17 +37,20 @@ def test "problems have types" =
     | Err(e) => panic(e.message)
 
 def test "everything that a program wrote" =
+    if isWindows(): return
     match command("sh", ["-c", "echo a; echo b >&2; printf '\\377'; exit 3"]).capture():
     | Ok(ended) => assertEqual((ended.code, ended.output, ended.errors), (3, "a\n\u{fffd}", "b\n"))
     | Err(e) => panic(e.message)
 
 def test "codes" -> Result[(), CommandError | NotUtf8] =
+    if isWindows(): return Ok(())
     assertEqual((command("true", []).status()?, command("false", []).status()?), (0, 1))
     command("true", []).run()?
     assert(command("false", []).run().isErr())
     Ok(())
 
 def test "input, place and variables" -> Result[(), CommandError | NotUtf8] =
+    if isWindows(): return Ok(())
     assertEqual(command("cat", []).input("a\nb").output()?, "a\nb")
     # Without one there is nothing to wait for
     assertEqual(command("cat", []).output()?, "")
@@ -53,6 +61,7 @@ def test "input, place and variables" -> Result[(), CommandError | NotUtf8] =
     Ok(())
 
 def test "a lot in both directions" -> Result[(), CommandError | NotUtf8] =
+    if isWindows(): return Ok(())
     let text = "0123456789abcde\n".repeat(200000)
     assertEqual(command("cat", []).input(text).output()? == text, true)
     # Both outputs at once
@@ -65,6 +74,7 @@ def test "a lot in both directions" -> Result[(), CommandError | NotUtf8] =
     Ok(())
 
 def test "limits" =
+    if isWindows(): return
     let start = Instant.now()
     match command("sleep", ["20"]).within(milliseconds(50)).run():
     | Err(TimedOut(e)) => assertEqual(e.message, "`sleep` was stopped, because it took longer than 50 ms")
@@ -74,6 +84,7 @@ def test "limits" =
     assertEqual(command("echo", ["fast"]).within(seconds(20)).output().or(""), "fast\n")
 
 def test "a file is never an option" -> Result[(), FileError | CommandError | NotUtf8] =
+    if isWindows(): return Ok(())
     let directory = path("/tmp") / ("end-" + secretText(16))
     makeDirectory(directory)?
     writeFile(directory / "-n", "text")?
@@ -83,6 +94,7 @@ def test "a file is never an option" -> Result[(), FileError | CommandError | No
     Ok(())
 
 def test "many at the same time" =
+    if isWindows(): return
     let codes = collect(range(0, 40)).parallelMap(fn(i) => command("sh", ["-c", "exit " + i.toString()]).status().or(-1))
     assertEqual(codes, collect(range(0, 40)))
     # Others go on in the meantime
@@ -94,3 +106,26 @@ def test "many at the same time" =
 def test "a name that is none" =
     shouldStop("`A=B` cannot be the name of a variable")
     let _ = command("true", []).variable("A=B", "c")
+
+def test "programs of Windows" -> Result[(), {message: String}] =
+    if !isWindows(): return Ok(())
+    assertEqual(command("cmd", ["/c", "echo a&& echo b>&2&& exit 3"]).capture()?.code, 3)
+    match command("cmd", ["/c", "echo why>&2&& exit 200"]).output():
+    | Err(Failed(e)) => assertEqual((e.code, e.message), (200, "`cmd` ended with code 200: why"))
+    | _ => panic("it should fail")
+    match command("no-such-program", []).run():
+    | Err(NotStarted(e)) => assertEqual(e.message, "`no-such-program` cannot be started: No such file or directory")
+    | _ => panic("there is none")
+    match command("cmd", []).inside(path("/no/such/place")).run():
+    | Err(NotStarted(e)) => assertEqual(e.message, "`cmd` cannot be started: its directory does not exist")
+    | _ => panic("there is none")
+    # The names of variables do not depend on the case.
+    let shown = command("cmd", ["/c", "echo %A% %B%"]).variable("A", "1").variable("b", "x=y").variable("a", "2").output()?
+    assertEqual(shown, "2 x=y\r\n")
+    let start = Instant.now()
+    # Also what it has started itself
+    assert(command("cmd", ["/c", "cmd /c ping -n 20 127.0.0.1"]).within(milliseconds(300)).output().isErr())
+    assert(start.elapsed() < seconds(10))
+    let codes = collect(range(0, 20)).parallelMap(fn(i) => command("cmd", ["/c", "exit " + i.toString()]).status().or(-1))
+    assertEqual(codes, collect(range(0, 20)))
+    Ok(())

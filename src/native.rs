@@ -20,6 +20,7 @@
 //! Packages use the source, so that they work on every system. There are no options for `clang` besides these, and nothing runs while a
 //! program is built. So a dependency still cannot do anything then.
 
+use crate::module_system;
 use crate::hints;
 use crate::link;
 use sha2::{Digest, Sha256};
@@ -87,7 +88,8 @@ impl Unit {
 
     /// What clang says, without directories that are gone afterwards.
     pub fn explain(&self, message: &str, made: &Path) -> String {
-        message.replace(&format!("{}/", made.display()), "")
+        let made = made.display().to_string();
+        message.replace(&format!("{}/", made), "").replace(&format!("{}\\", made), "")
     }
 
     /// The first function that is missing, by what the linker says.
@@ -100,7 +102,7 @@ impl Unit {
         };
         let (declaration, _) = self.declared().find(|(_, symbol)| is_missing(symbol))?;
         let (header, _) = self.header.as_ref()?;
-        let shown = crate::module_system::shown(&self.path);
+        let shown = module_system::shown(&self.path);
         Some(format!("{} does not have the function `{}`, which is `= c` in {}", shown, declaration, header.trim_end_matches(".h")))
     }
 }
@@ -171,7 +173,7 @@ impl Native {
         let part = self.part(system);
         for path in part.sources.iter().chain(&part.include) {
             if !self.directory.join(path).exists() && !archive.join(path).exists() {
-                return Err(format!("there is no `{}` in {}, and not in {}", path, self.directory.display(), download.urls[0]));
+                return Err(format!("there is no `{}` in {}, and not in {}", path, module_system::shown(&self.directory), download.urls[0]));
             }
         }
         let _ = self.archive.set(archive);
@@ -323,7 +325,7 @@ impl Download {
         if let Some(directory) = known {
             return Ok(inside(directory));
         }
-        fs::create_dir_all(&archives).map_err(|error| format!("cannot write {}: {}", archives.display(), error))?;
+        fs::create_dir_all(&archives).map_err(|error| format!("cannot write {}: {}", module_system::shown(&archives), error))?;
         let new = tempfile::tempdir_in(&archives).map_err(|error| error.to_string())?;
         let file = new.path().join("archive");
         let mut problems = Vec::new();
@@ -350,7 +352,7 @@ impl Download {
             unpack(&file, bytes.starts_with(b"PK"), &files).map_err(|problem| format!("cannot unpack {}: {}", url, problem))?;
             let directory = archives.join(expected);
             if fs::rename(&files, &directory).is_err() && !directory.is_dir() {
-                return Err(format!("cannot write {}", directory.display()));
+                return Err(format!("cannot write {}", module_system::shown(&directory)));
             }
             return Ok(inside(directory));
         }
@@ -399,7 +401,10 @@ fn download(url: &str, file: &Path) -> Result<(), String> {
 }
 
 fn unpack(file: &Path, is_zip: bool, directory: &Path) -> Result<(), String> {
-    let mut command = Command::new(if is_zip { "unzip" } else { "tar" });
+    // That of Windows can read both. Others that could be found there take `C:` for the name of a computer.
+    let own = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("tar.exe")).filter(|_| cfg!(windows));
+    let is_zip = is_zip && own.is_none();
+    let mut command = Command::new(own.unwrap_or(if is_zip { "unzip" } else { "tar" }.into()));
     match is_zip {
         true => command.arg("-q").arg(file).arg("-d").arg(directory),
         false => command.arg("-xf").arg(file).arg("-C").arg(directory),

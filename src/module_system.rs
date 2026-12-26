@@ -32,23 +32,23 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
     let mut files = Vec::new();
     load_directory(path, "", &mut files)?;
     if files.is_empty() {
-        return Err(format!("no .end files in {}", path.display()));
+        return Err(format!("no .end files in {}", shown(&path)));
     }
     files.sort_by(|a, b| (&a.module, &a.path).cmp(&(&b.module, &b.path)));
     if let Some(file) = files.iter().find(|file| file.module == "main") {
-        return Err(format!("{} cannot be named `main`, which is main.end", file.path.display()));
+        return Err(format!("{} cannot be named `main`, which is main.end", shown(&file.path)));
     }
     let is_reserved = |file: &&SourceFile| file.module.split('.').next() == Some(library::NAME);
     if let Some(file) = files.iter().find(is_reserved) {
-        return Err(format!("{} cannot be named `{}`, which is the library", file.path.display(), library::NAME));
+        return Err(format!("{} cannot be named `{}`, which is the library", shown(&file.path), library::NAME));
     }
     let mut seen: HashMap<&str, &Path> = HashMap::new();
     for file in &files {
         if let Some(other) = seen.insert(&file.module, &file.path) {
             return Err(format!(
                 "{} and {} are both the module `{}`",
-                other.display(),
-                file.path.display(),
+                shown(&other),
+                shown(&file.path),
                 file.module
             ));
         }
@@ -58,14 +58,23 @@ pub fn load(path: &Path) -> Result<Vec<SourceFile>, String> {
 
 fn read(path: &Path, module: String) -> Result<SourceFile, String> {
     let text = fs::read_to_string(path)
-        .map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
+        .map_err(|error| format!("cannot read {}: {}", shown(&path), error))?;
     let shown = shown(path);
     Ok(SourceFile { module, path: path.to_path_buf(), shown, text, imports: Arc::default(), c: None })
 }
 
-/// Without the `./` of files in the current directory.
+/// Without the `./` of files in the current directory, and with `/` on all systems.
 pub fn shown(path: &Path) -> String {
-    path.strip_prefix(".").unwrap_or(path).display().to_string()
+    let rest = path.strip_prefix(".").unwrap_or(path);
+    let shown = if rest.as_os_str().is_empty() { path } else { rest }.display().to_string();
+    if cfg!(windows) { shown.replace('\\', "/") } else { shown }
+}
+
+/// The whole path without links. Windows starts these with `\\?\`, which `clang` and other programs do not understand.
+pub fn full(path: &Path) -> std::io::Result<PathBuf> {
+    let full = path.canonicalize()?;
+    let short = full.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|rest| rest.as_bytes().get(1) == Some(&b':'));
+    Ok(short.map(PathBuf::from).unwrap_or(full))
 }
 
 impl SourceFile {
@@ -82,7 +91,7 @@ impl SourceFile {
 }
 
 fn load_directory(directory: &Path, module: &str, files: &mut Vec<SourceFile>) -> Result<(), String> {
-    let error = |error| format!("cannot read {}: {}", directory.display(), error);
+    let error = |error| format!("cannot read {}: {}", shown(&directory), error);
     for entry in fs::read_dir(directory).map_err(error)? {
         let path = entry.map_err(error)?.path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
