@@ -74,7 +74,7 @@ enum Event {
     Extend(LocalId, Vec<Source>),
     /// The function in this variable can put these into whatever it changes.
     Keep(LocalId, Vec<Source>),
-    /// An item of a loop, or a part of it, has got another value. That is only good for something if it is used after that.
+    /// An item of a loop, or another copy, or a part of it, has got another value. That is only good for something if it is used after that.
     Assigned(LocalId, Span),
     /// The variable's loans leave the function.
     Escape(LocalId, Leaving, Span),
@@ -503,10 +503,10 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Assign(target, value) => {
                 self.assign(target, value, span);
-                if let Some(Path { root, .. }) = Path::of(target) {
+                if let Some(Path { root, fields }) = Path::of(target) {
                     // What the loop goes through changes with a `mut`, and a `Cleanup` does something when it is released.
                     let local = &self.locals[root];
-                    if local.item.is_some() && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
+                    if (local.item.is_some() || local.copy_of.is_some() && !fields.is_empty()) && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
                         self.add(Event::Assigned(root, target.span.clone()));
                     }
                 }
@@ -1042,8 +1042,8 @@ impl<'a> Solver<'a> {
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
                 Event::Assigned(item, span) if !live[id].contains(item) => {
-                    let Local { name, item, .. } = &self.locals[*item];
-                    let advice = item.as_deref().unwrap_or_default();
+                    let Local { name, item, copy_of, .. } = &self.locals[*item];
+                    let advice = item.as_deref().or(copy_of.as_deref()).unwrap_or_default();
                     Some(Diagnostic::new(format!("this has no effect, because nothing uses `{}` after it{}", name, advice), span.clone()))
                 }
                 _ => None,

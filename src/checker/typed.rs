@@ -48,8 +48,11 @@ pub struct Local {
     pub is_param: bool,
     /// It is a variable of the function around this one.
     pub is_captured: bool,
-    /// For an item of a loop: how to write the loop so that it changes the items, or nothing if that is not possible.
+    /// For an item of a loop, or a part of what a `match` takes apart: how to change the original, or nothing if that is not possible.
     pub item: Option<String>,
+    /// The same for a `let` whose value is another variable, or a part of one. Such a variable can get another value for its own use, so
+    /// this is only about changes of its fields.
+    pub copy_of: Option<String>,
     pub holding: Holding,
 }
 

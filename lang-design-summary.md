@@ -257,7 +257,7 @@ Values have an owner, and a value like a list is not copied without a word. The 
 | `for x in c.share` | goes through a second owner of the same value | goes through the items, and `it` stays where it is |
 
 Without `.mut`, `x` is a variable of its own, as in `line = line.trim()`. If nothing uses it after it was changed, that is an error, because
-it would have no effect.
+it would have no effect. The same goes for the variables of a `match`, and for the fields of a copy, as in `let p = people[0]`.
 
 Iterators that do not change themselves need no word. A file is one, since the system knows how far it was read: `for line in file`.
 

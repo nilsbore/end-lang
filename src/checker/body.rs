@@ -135,6 +135,7 @@ pub fn check_func(
             is_captured: false,
             holding: Holding::Own,
             item: None,
+            copy_of: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -531,6 +532,7 @@ impl<'a> BodyChecker<'a> {
             is_captured: false,
             holding: Holding::Own,
             item: None,
+            copy_of: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -678,6 +680,7 @@ impl<'a> BodyChecker<'a> {
             is_captured: true,
             permission: None,
             item: None,
+            copy_of: None,
             ..self.outer[level - 1].locals[outer].clone()
         };
         let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
@@ -1640,7 +1643,11 @@ impl<'a> BodyChecker<'a> {
     fn shown_place(&self, place: &Expr) -> String {
         match &place.kind {
             ExprKind::Field(object, name) => format!("{}.{}", self.shown_place(object), name),
-            ExprKind::Index(object, _) => format!("{}[...]", self.shown_place(object)),
+            // `map[key]` is an element of this private field.
+            ExprKind::Index(object, _) => match &object.kind {
+                ExprKind::Field(map, name) if name == "allValues" => format!("{}[...]", self.shown_place(map)),
+                _ => format!("{}[...]", self.shown_place(object)),
+            },
             ExprKind::Access(_, inner) => self.shown_place(inner),
             ExprKind::Local(id) if !self.frame.locals[*id].name.is_empty() => self.frame.locals[*id].name.clone(),
             _ => "value".to_string(),
@@ -3083,12 +3090,17 @@ impl<'a> BodyChecker<'a> {
                         (value.ty.clone(), None, value)
                     }
                 };
+                let copy_of = self.original(&value);
                 let ast::Pattern::Name((name, name_span), None) = &let_.pattern else {
-                    return self.destructure(&let_.pattern, value, span);
+                    let first = self.frame.locals.len();
+                    let value = self.destructure(&let_.pattern, value, span);
+                    self.frame.locals[first..].iter_mut().for_each(|local| local.copy_of = copy_of.clone());
+                    return value;
                 };
                 let id = self.declare(name.clone(), ty);
                 self.declared(id, name_span);
                 self.frame.locals[id].permission = permission;
+                self.frame.locals[id].copy_of = copy_of;
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
             Statement::Assign(assign) => self.assign(assign, span),
@@ -3462,7 +3474,14 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    /// Variables since `first` are items of a loop.
+    /// What to say if somebody changes a copy of this and nothing else happens. `None` if it is not a variable, or a part of one.
+    fn original(&self, value: &Expr) -> Option<String> {
+        let value = permissions::unconverted(value);
+        permissions::Path::of(value)?;
+        Some(format!(". This is a copy of `{}`. Write `.mut` after that to change the original", self.shown_place(value)))
+    }
+
+    /// Variables since `first` are items of a loop, or parts of what a `match` takes apart.
     fn mark_items(&mut self, first: LocalId, item: &str) {
         self.frame.locals[first..].iter_mut().filter(|local| !local.name.is_empty()).for_each(|local| local.item = Some(item.to_string()));
     }
@@ -3734,6 +3753,8 @@ impl<'a> BodyChecker<'a> {
 
     fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
         let value = self.expr(&match_.expr, None);
+        let place = permissions::Path::of(permissions::unconverted(&value)).map(|_| self.shown_place(permissions::unconverted(&value)));
+        let item = place.map_or(String::new(), |place| format!(". To change what is in `{0}`, write `match {0}.mut`", place));
         let value = self.matched(value);
         let mut branches = Branches::new(want);
         let mut covered: Vec<Pattern> = Vec::new();
@@ -3744,7 +3765,9 @@ impl<'a> BodyChecker<'a> {
             let mut is_valid = true;
             let arm = self.scoped(|checker| {
                 let outside = std::mem::take(&mut checker.unions);
+                let first = checker.frame.locals.len();
                 let mut pattern = checker.pattern(&branch.pattern, &value.ty);
+                checker.mark_items(first, &item);
                 for (id, types) in std::mem::replace(&mut checker.unions, outside) {
                     checker.narrow(&mut pattern, id, &types, &covered);
                 }

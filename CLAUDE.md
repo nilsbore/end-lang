@@ -760,7 +760,8 @@ Rules that are easy to miss:
 - `items()`, `addAll`, `map` and so on are methods of all iterators or collections. Each is in a trait with one implementation for every
   `I` with `Iterate[T]`, so there cannot be a second one. A method of the type, or a trait of the program, is found first
 - Changing an item of a loop, or a field of one, is an error if nothing uses the variable after that (`Event::Assigned` in `borrows.rs`), since
-  only `for x in v.mut` changes what is in `v`. `Local::item` has the advice. Those with a `Cleanup` are left out, as releasing one does something
+  only `for x in v.mut` changes what is in `v`. `Local::item` has the advice. The same goes for the variables of a `match`, and for fields of a
+  copy such as `let p = people[0]` (`Local::copy_of`). Those with a `Cleanup` are left out, as releasing one does something
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
 - `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program

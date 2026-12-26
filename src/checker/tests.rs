@@ -2749,3 +2749,32 @@ fn changing_an_item_of_a_loop_has_an_effect() {
     // Replacing a `Cleanup` calls the one before
     accepts("def f(v: Vec[Cleanup]) -> () = for c in v.share.give: c = onRelease(fn() => print(1))");
 }
+
+#[test]
+fn changing_a_copy_has_an_effect() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{age: i32}}\ndef type Q = {{p: P}}\ndef type E = | A(P) | B(i32)\n\
+             def f(ps: mut Vec[P], q: Q, m: Map[String, P], o: Option[i32], e: E, pair: mut (P, i32)) -> () =\n    {}",
+            code
+        )
+    };
+    let copy = |name: &str, of: &str| {
+        format!("nothing uses `{}` after it. This is a copy of `{}`. Write `.mut` after that to change the original", name, of)
+    };
+    rejects(&with("let p = ps[0]\n    p.age = 5"), &copy("p", "ps[...]"));
+    rejects(&with("let p = q.p\n    p.age = 5"), &copy("p", "q.p"));
+    rejects(&with("let p = m[\"a\"]\n    p.age = 5"), &copy("p", "m[...]"));
+    rejects(&with("let (p, _) = pair\n    p.age = 5"), &copy("p", "pair"));
+    accepts(&with("let p = ps[0]\n    p.age = 5\n    print(p.age)"));
+    accepts(&with("let p = ps[0].mut\n    p.age = 5\n    let (r, _) = pair.mut\n    r.age = 5"));
+    // Nobody expects these to change something else
+    accepts(&with("let n = o\n    n = None\n    let p = P(age = 1)\n    p.age = 5"));
+
+    let part = |name: &str, of: &str| format!("nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of);
+    rejects(&with("match o:\n    | Some(x) => x = 2\n    | None => ()"), &part("x", "o"));
+    rejects(&with("match e:\n    | A(p) => p.age = 2\n    | B(_) => ()"), &part("p", "e"));
+    rejects(&with("match (o, 1):\n    | (Some(x), _) => x = 2\n    | _ => ()"), "nothing uses `x` after it");
+    accepts(&with("match o:\n    | Some(x) =>\n        x = x + 1\n        print(x)\n    | None => ()"));
+    accepts("def f(o: mut Option[i32]) -> () = match o.mut:\n    | Some(x) => x = 2\n    | None => ()");
+}
