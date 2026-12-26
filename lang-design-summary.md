@@ -329,7 +329,8 @@ def main() -> () =
 `Vec`, `Array`, `Map` and `Set` implement these traits as well. Exceptions:
 
 - The items of a `Set` cannot be changed, since their value decides where they are
-- `for (key, value) in map.mut` changes the values of a `Map`, but generic code cannot. A pair with a part that can be changed is not a type
+- `for (key, value) in map.mut` changes the values of a `Map`. A pair with a part that can be changed is not a type, so generic code gets
+  `map.mut.valuesMut()`, whose items are the values
 - An `Array` has a fixed size, so nothing can be added to it
 
 ### Iterators

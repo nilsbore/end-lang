@@ -573,7 +573,9 @@ Not chosen:
 
 Gaps:
 
-- [ ] Generic code cannot change the values of a `Map`, since a pair of a key and a `mut` value is not a type
+- [x] Generic code could not change the values of a `Map`, since a pair of a key and a `mut` value is not a type. Now `map.mut.valuesMut()` lends
+  them. A trait of its own for places was considered, so that a `Map` could be read as pairs and changed as values. But that decides
+  silently what changing a map means, and everybody who writes a collection would need one more trait
 - [ ] Going through a tree with paths takes several times as long as a function that calls itself
 
 #### Destructors

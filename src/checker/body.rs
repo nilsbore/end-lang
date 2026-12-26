@@ -381,8 +381,17 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        // A type that does not implement a trait cannot tell its arguments either. That is reported below.
+        let mut is_refused = false;
+        for index in 0..self.obligations.len() {
+            let Obligation { ty, bound, .. } = &self.obligations[index];
+            let (ty, traits) = (ty.clone(), bound.traits.clone());
+            is_refused |= self.infer.open_kind(&ty).is_none()
+                && !ty.has_error()
+                && traits.iter().any(|trait_| matches!(self.infer.implementation(&ty, trait_), Err(ways) if ways.is_empty()));
+        }
         for (ty, what, span) in std::mem::take(&mut self.unknowns) {
-            if self.errors.is_empty() && !self.has_hidden_error && self.infer.open_kind(&ty).is_some() {
+            if !is_refused && self.errors.is_empty() && !self.has_hidden_error && self.infer.open_kind(&ty).is_some() {
                 let example = match &what[..] {
                     "the type of the elements" => ", such as `let v: Vec[i32] = ...`".to_string(),
                     what => match what.strip_prefix("the type of `").and_then(|rest| rest.strip_suffix('`')) {
@@ -1248,6 +1257,7 @@ impl<'a> BodyChecker<'a> {
         if is_set && is_mut {
             return self.failed("what is in a `Set` cannot be changed", &values.span);
         }
+        let is_mut = is_mut || !is_set && self.gives_mut(&values);
         let start = values.span.clone();
         self.scoped(|checker| {
             let ty = values.ty.clone();
@@ -3524,7 +3534,8 @@ impl<'a> BodyChecker<'a> {
             );
             return self.failed(message, &start);
         }
-        let changing = if is_mut { self.loops_with("CollectionMut", &ty) } else { None };
+        // Also `for x in map.mut.valuesMut()`, whose result can be changed
+        let changing = if is_mut || self.gives_mut(&values) { self.loops_with("CollectionMut", &ty) } else { None };
         if is_mut && changing.is_none() {
             let message = format!(
                 "a loop cannot change what is in a `{}`, because it does not implement `CollectionMut`",
@@ -3637,7 +3648,7 @@ impl<'a> BodyChecker<'a> {
                 }),
                 _ => false,
             };
-            let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+            let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) || checker.gives_mut(&values);
             if only_reads && is_mut {
                 let message = format!("this loop does not change the `{}`. Write it without `.mut`", checker.show(&ty));
                 return checker.failed(message, &start);

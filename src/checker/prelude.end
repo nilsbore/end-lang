@@ -932,6 +932,22 @@ export def Map[K, V].keys(self: Map[K, V]) -> ref[self] Vec[K] for K: type, V: t
 
 export def Map[K, V].values(self: Map[K, V]) -> ref[self] Vec[V] for K: type, V: type = self.allValues
 
+# The values, to change them in generic code: `scale(prices.mut.valuesMut().mut, 1.1)`. Nothing can be added or taken out, since each
+# belongs to a key. For both, there is `for (key, value) in map.mut`.
+export def Map[K, V].valuesMut(self: mut Map[K, V]) -> mut[self] Values[V] for K: type, V: type = asValues(self.allValues.mut)
+
+export def type Values for V: type without copy = {private all: Vec[V]}
+
+# The same place, since a type with one field looks like that field.
+def asValues(all: mut Vec[V]) -> mut[all] Values[V] for V: type = builtin
+
+open Collection[V, i32]^Values[V] for V: type
+def nextPlace(self: Values[V], place: given Option[i32]) -> Option[i32] = self.all.nextPlace(place.give)
+def itemAt(self: Values[V], place: i32) -> ref[self] V = self.all[place]
+close Collection[V, i32]^Values[V]
+
+def CollectionMut[V, i32]^Values[V].changeAt(self: mut Values[V], place: i32) -> mut[self] V for V: type = self.all[place].mut
+
 # Take out the value of a key.
 export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
@@ -950,8 +966,7 @@ export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Has
     self.allKeys.mut.pop()
     self.allValues.mut.pop()
 
-# Pairs, in the order of `keys()`. `for (key, value) in map.mut` can change the values, but generic code cannot, since a pair with a
-# part that can be changed is not a type.
+# Pairs, in the order of `keys()`. A pair with a part that can be changed is not a type, so generic code changes `valuesMut()`.
 open Collection[(ref K, ref V), i32]^Map[K, V] for K: type, V: type
 def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.allKeys.nextPlace(place.give)
 def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.allValues[place].ref)

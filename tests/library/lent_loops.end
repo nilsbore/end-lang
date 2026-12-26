@@ -1,0 +1,35 @@
+# Loops over what a function lends to be changed. They change that, and not a copy.
+def lent(x: mut T) -> mut[x] T for T: type = x.mut
+
+def type Bag without copy = {things: Vec[Vec[String]]}
+open Collection[Vec[String], i32]^Bag
+def nextPlace(self: Bag, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
+def itemAt(self: Bag, place: i32) -> ref[self] Vec[String] = self.things[place]
+close Collection[Vec[String], i32]^Bag
+def CollectionMut[Vec[String], i32]^Bag.changeAt(self: mut Bag, place: i32) -> mut[self] Vec[String] = self.things[place].mut
+
+def test "of a list" =
+    let numbers = [1, 2]
+    for n in lent(numbers.mut): n = n * 2
+    assertEqual(numbers, [2, 4])
+
+def test "of an own collection" =
+    let bag = Bag(things = [["a"], ["b"]])
+    for thing in lent(bag.mut): thing = ["new"]
+    for thing in lent(bag.mut).mut: thing.mut.push("more")
+    assertEqual(bag.things, [["new", "more"], ["new", "more"]])
+
+def test "of a map" =
+    let ages = toMap([("Ada", 36), ("Bo", 7)])
+    for (_, age) in lent(ages.mut): age = age + 1
+    assertEqual(ages, toMap([("Ada", 37), ("Bo", 8)]))
+    for age in ages.mut.valuesMut(): age = age * 2
+    assertEqual(ages, toMap([("Ada", 74), ("Bo", 16)]))
+
+def test "of an iterator, which moves forward" =
+    let numbers = [1, 2, 3].taken()
+    let seen: Vec[i32] = []
+    numbers.mut.next()
+    for n in lent(numbers.mut): seen.mut.push(n)
+    assertEqual(seen, [2, 3])
+    assertEqual(numbers.mut.next(), None)

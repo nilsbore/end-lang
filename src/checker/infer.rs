@@ -990,6 +990,10 @@ impl<'a> Infer<'a> {
                     if self.has_items(ty, trait_) {
                         message += ". Its `.items()` does";
                     }
+                    let is_map = matches!(self.resolve(ty).unheld(), Ty::Named(id, _) if self.env.prelude_type("Map") == Some(*id));
+                    if is_map && self.env.prelude_trait("CollectionMut") == Some(trait_.id) {
+                        message += ". The keys of a `Map` cannot change, but its values can. Pass `map.mut.valuesMut()`";
+                    }
                     if self.only_borrows(ty, trait_) {
                         message += ". The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them";
                     }

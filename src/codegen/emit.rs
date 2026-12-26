@@ -2184,6 +2184,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.line(format!("ret i32 {}", slot));
                 return Ok(());
             }
+            ("asValues", _) => {
+                self.line("ret ptr %p0".to_string());
+                return Ok(());
+            }
             ("startTask" | "newReceiver", _) => {
                 // The runtime does not know the type of the values, only how to release them.
                 let types = signature.result.clone();

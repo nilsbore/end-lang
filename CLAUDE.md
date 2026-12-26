@@ -403,7 +403,8 @@ def main() -> () =
   belongs to the caller, who can go on with it if the function returns early. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
 - `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
-  those with `.give`. Nobody can see that, except that `for (key, value) in map.mut` can change values and generic code cannot
+  those with `.give`. Nobody can see that, except for `for (key, value) in map.mut`, which can change values. In generic code, a pair with a
+  part that can be changed is not a type, so a `Map` is not a `CollectionMut`. Pass `map.mut.valuesMut()`, which is one, and nothing else
 
 A definition of the program with the same name hides the one of the library.
 
@@ -758,6 +759,9 @@ Rules that are easy to miss:
   for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
 - `items()`, `addAll`, `map` and so on are methods of all iterators or collections. Each is in a trait with one implementation for every
   `I` with `Iterate[T]`, so there cannot be a second one. A method of the type, or a trait of the program, is found first
+- A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
+- `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
+  another map. If there are too few then, using a key without a value stops the program
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners

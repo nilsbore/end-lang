@@ -2696,3 +2696,23 @@ fn errors_know_what_they_should_become() {
     let unknown = "def f() -> Result[(), {message: String}] =\n    let all = gatherOk(range(0, 3).map(fn(n) => one(n)))?\n    for x in all: print(x)\n    Ok(())";
     rejects(&with(unknown), "the type must be known before a loop. Add a type annotation");
 }
+
+#[test]
+fn values_of_a_map_can_be_lent() {
+    let with = |code: &str| {
+        format!(
+            "def scale(all: mut C, by: i32) -> () for C: CollectionMut[i32, P], P: type =\n    for x in all.mut: x = x * by\n\
+             def f(m: mut Map[String, i32]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("scale(m.mut.valuesMut(), 2)"));
+    accepts(&with("scale(m.mut.valuesMut().mut, 2)"));
+    accepts(&with("for x in m.mut.valuesMut(): x = x + 1"));
+    rejects(&with("scale(m.mut, 2)"), "The keys of a `Map` cannot change, but its values can. Pass `map.mut.valuesMut()`");
+    rejects(&with("m.mut.valuesMut().push(1)"), "`Values[i32]` has no method `push`");
+    rejects(&with("for x in m.valuesMut(): x = 1"), "must be passed as `m.mut`");
+    rejects(&with("for x in m.mut.valuesMut(): m[\"a\"] = x"), "`m` cannot be changed while it is borrowed");
+    rejects(&with("for x in m.mut.valuesMut(): print(m.len() + x)"), "`m` cannot be used while something else can change it");
+    rejects(&with("m.mut.valuesMut().all.mut.clear()"), "private");
+}

@@ -1,0 +1,57 @@
+# `valuesMut()` lends the values of a `Map` to generic code, which can change them, but not add any.
+def type Tree without copy = {name: String, kids: Map[String, Tree]}
+
+def every(c: mut C, f: mut (mut T) -> ()) -> () for C: CollectionMut[T, P], T: type, P: type =
+    for x in c.mut: f(x.mut)
+def scale(all: mut C, by: f64) -> () for C: CollectionMut[f64, P], P: type =
+    for x in all.mut: x = x * by
+def longest(c: C) -> i32 for C: Collection[Vec[String], P], P: type =
+    let found = 0
+    for x in c: found = max(found, x.len())
+    found
+
+def rename(tree: mut Tree) -> () =
+    tree.name = tree.name + "!"
+    every(tree.kids.mut.valuesMut(), fn(kid) => rename(kid.mut))
+def names(tree: Tree) -> String =
+    let all = tree.name
+    for (_, kid) in tree.kids: all = all + " " + names(kid)
+    all
+
+def main() -> () =
+    let numbers = [1.0, 2.0]
+    let prices = toMap([("pen", 1.5), ("ink", 2.0)])
+    let before = prices.share
+    scale(numbers.mut, 2.0)
+    scale(prices.mut.valuesMut(), 2.0)
+    for price in prices.mut.valuesMut(): price = price + 1.0
+    print(numbers)
+    print(prices)
+    # A share stays as it was
+    print(before)
+    prices["cap"] = 9.0
+    print((prices["pen"], prices["cap"], prices.len()))
+
+    # Values that move, with the key of others around them
+    let groups: Map[String, Vec[String]] = Map.new()
+    for word in ["ant", "bee", "ape"]: groups.mut.at(word.slice(0, 1), []).push(word.repeat(1))
+    let kept = groups.share
+    every(groups.mut.valuesMut(), fn(group) => group.mut.push("more".repeat(1)))
+    for group in groups.mut.valuesMut(): if group.len() > 2: group = ["new".repeat(1)]
+    print(groups)
+    print(kept)
+    print(longest(groups.mut.valuesMut()))
+    print(groups.mut.remove("a"))
+    print(groups)
+
+    # Types that contain themselves
+    let leaf = fn(name: String) => Tree(name = name.repeat(1), kids = Map.new())
+    let tree = Tree(name = "root".repeat(1), kids = toMap([("a", leaf("a")), ("b", leaf("b"))]))
+    let old = tree.share
+    rename(tree.mut)
+    print(names(tree))
+    print(names(old))
+
+    let nothing: Map[i32, f64] = Map.new()
+    scale(nothing.mut.valuesMut(), 2.0)
+    print(nothing.len())
