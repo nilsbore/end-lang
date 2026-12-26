@@ -909,7 +909,7 @@ fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>)
         };
     }
     let missing = || format!("module `{{module}}` does not define `{}`", item);
-    let Some(import) = source.imports.iter().find(|import| import.items.contains(&item)) else {
+    let Some(import) = source.imports.iter().filter(|import| import.items.contains(&item)).max_by_key(|import| import.exported) else {
         return Err(missing());
     };
     if !import.exported {
@@ -1269,28 +1269,33 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
     cycles(&edges).into_iter().collect()
 }
 
-/// Types with a `ref` in them, or with another such type.
+/// Types with something borrowed in them, or with another such type.
 fn find_borrowing_types(env: &mut Env) {
+    env.borrowing = types_with(env, |env, ty| env.is_borrowing(ty), |env, found| env.borrowing = found);
+    env.referring = types_with(env, |env, ty| env.is_referring(ty), |env, found| env.referring = found);
+}
+
+fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTreeSet<TypeId>)) -> BTreeSet<TypeId> {
+    let mut before = BTreeSet::new();
     loop {
-        let mut found = env.borrowing.clone();
+        let mut found = BTreeSet::new();
         for (module, interface) in env.modules.iter().enumerate() {
             for (index, def) in interface.types.iter().enumerate() {
-                let borrows = match &def.body {
+                let has = match &def.body {
                     TypeBody::Opaque => false,
-                    TypeBody::Is(ty) => env.is_borrowing(ty),
-                    TypeBody::Enum(variants) => {
-                        variants.iter().flat_map(|variant| &variant.values).any(|ty| env.is_borrowing(ty))
-                    }
+                    TypeBody::Is(ty) => test(env, ty),
+                    TypeBody::Enum(variants) => variants.iter().flat_map(|variant| &variant.values).any(|ty| test(env, ty)),
                 };
-                if borrows {
+                if has {
                     found.insert(TypeId { module, index });
                 }
             }
         }
-        if found.len() == env.borrowing.len() {
-            return;
+        if found == before {
+            return found;
         }
-        env.borrowing = found;
+        before = found.clone();
+        set(env, found);
     }
 }
 

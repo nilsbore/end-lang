@@ -549,6 +549,8 @@ pub struct Env {
     pub recursive: BTreeSet<TypeId>,
     /// Types with a `ref` or function somewhere in their definition.
     pub borrowing: BTreeSet<TypeId>,
+    /// Those of them that have a `ref` in them.
+    pub referring: BTreeSet<TypeId>,
     /// Methods that do not belong to a trait.
     pub methods: BTreeMap<(Head, String), FuncId>,
     /// `Vec` of the prelude, which the compiler knows about.
@@ -581,6 +583,16 @@ impl Env {
             Ty::Held(Hold::Ref, _) | Ty::Func(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
+            _ => false,
+        })
+    }
+
+    /// Whether they say so with a `ref`, and not only have functions that can borrow something.
+    pub fn is_referring(&self, ty: &Ty) -> bool {
+        ty.any(&mut |ty| match ty {
+            Ty::Held(Hold::Ref, _) => true,
+            Ty::Named(id, _) => self.referring.contains(id),
+            Ty::Meet(meet) => meet.named.keys().any(|id| self.referring.contains(id)),
             _ => false,
         })
     }

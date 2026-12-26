@@ -2591,6 +2591,43 @@ def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
 }
 
 #[test]
+fn what_is_taken_out_is_not_borrowed() {
+    let job = "def type Job = {run: () -> i32}\n";
+    accepts(&format!(
+        "{}def f(all: mut Vec[Job]) -> Option[Job] =\n    let a = all.mut.pop()\n    all.mut.pop()\n    a",
+        job
+    ));
+    // The rule for that is checked where the function is written.
+    rejects(
+        "def f(x: mut Vec[i32]) -> () -> i32 = fn() => x.len()",
+        "`f` cannot give a function that borrows from `x`, which it can change",
+    );
+    accepts("def f(x: mut Vec[i32]) -> () -> i32 =\n    let own = x.share\n    fn() => own.len()");
+    // What a function in the list uses is still borrowed.
+    rejects(
+        &format!(
+            "{}def f() -> i32 =\n    let v = [1]\n    let all: Vec[Job] = [{{run = fn() => v.len()}}]\n    let a = all.mut.pop()\n    v.mut.push(2)\n    \
+             match a:\n    | Some(job) => job.run()\n    | None => 0",
+            job
+        ),
+        "`v` cannot be changed while it is borrowed",
+    );
+    rejects(
+        "def add(all: mut Vec[() -> i32], v: Vec[i32]) -> Option[() -> i32] =\n    all.mut.push(fn() => v.len())\n    all.mut.pop()\n\
+         def f(all: mut Vec[() -> i32]) -> i32 =\n    let v = [1]\n    let a = add(all.mut, v)\n    v.mut.push(2)\n    \
+         match a:\n    | Some(f) => f()\n    | None => 0",
+        "`v` cannot be changed while it is borrowed",
+    );
+}
+
+#[test]
+fn a_name_can_be_used_and_passed_on() {
+    let lib = ("lib", "export def one() -> i32 = 1");
+    let between = ("between", "from lib import one\nexport from lib import one\ndef two() -> i32 = one() + one()");
+    accepts_modules(&[lib, between, ("", "from between import one\ndef f() -> i32 = one()")]);
+}
+
+#[test]
 fn private_names_stay_private() {
     let lib = ("lib", "def secret() -> i32 = 1\nexport def type A = {x: i32}\ndef A.hidden(self: A) -> i32 = 1");
     rejects_modules(&[lib, ("", "from lib import secret")], "`secret` is private to module `lib`");

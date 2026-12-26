@@ -96,7 +96,7 @@ enum Leaving {
 struct Inside {
     params: Vec<usize>,
     /// For errors.
-    trait_: String,
+    trait_: Option<String>,
     member: String,
 }
 
@@ -107,10 +107,33 @@ impl Inside {
         }
         let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
         let params = member.params.iter().enumerate().filter(|(_, param)| !is_ref(param)).map(|(index, _)| index).collect();
-        Some(Inside { params, trait_: env.trait_(trait_).name.clone(), member: member.name.clone() })
+        Some(Inside { params, trait_: Some(env.trait_(trait_).name.clone()), member: member.name.clone() })
     }
 
     fn of_func(env: &Env, func: &FuncDef) -> Option<Inside> {
+        Inside::of_implementation(env, func).or_else(|| Inside::of_changed(env, func))
+    }
+
+    /// The same for what a function changes. With `pop: (mut Vec[T]) -> Option[T]`, what it gives was in the `Vec`, and is not borrowed from
+    /// it. That only matters for types with functions in them, since those can borrow without saying so. A type that says `ref` can mean both.
+    fn of_changed(env: &Env, func: &FuncDef) -> Option<Inside> {
+        if borrows(&func.result_permission) || env.is_referring(&func.result) {
+            return None;
+        }
+        // With `apply: (mut A, (A) -> T) -> T`, the `T` can be a `ref A`, which the body does not know.
+        let is_open = func.result.any(&mut |ty| matches!(ty, Ty::Param(..)));
+        if is_open && func.params.iter().any(|param| env.is_borrowing(&param.ty)) {
+            return None;
+        }
+        let is_changed = |param: &ParamDef| {
+            let is_mut = param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Mut);
+            is_mut && !matches!(param.ty.unheld(), Ty::Func(..))
+        };
+        let params: Vec<_> = func.params.iter().enumerate().filter(|(_, param)| is_changed(param)).map(|(index, _)| index).collect();
+        (!params.is_empty()).then(|| Inside { params, trait_: None, member: func.name.clone() })
+    }
+
+    fn of_implementation(env: &Env, func: &FuncDef) -> Option<Inside> {
         let Owner::Impl(id) = func.owner else { return None };
         // It gives a `ref` where the trait has a value, which counts as one for generic code.
         if borrows(&func.result_permission) {
@@ -1390,10 +1413,16 @@ impl<'a> Solver<'a> {
         let belongs_to_caller = self.may_leave(loan, &Leaving::Store);
         let message = match leaving {
             Leaving::Variable(allowed) => self.other_origin(&path, allowed),
-            Leaving::Result(_, Some(inside)) if belongs_to_caller && !loan.is_outside && inside.params.contains(&loan.path.root) => format!(
-                "`{}` cannot give something that is borrowed from `{}`, since the trait `{}` does not say so. Use `.share` for another owner",
-                inside.member, path, inside.trait_
-            ),
+            Leaving::Result(_, Some(inside)) if belongs_to_caller && !loan.is_outside && inside.params.contains(&loan.path.root) => match &inside.trait_ {
+                Some(trait_) => format!(
+                    "`{}` cannot give something that is borrowed from `{}`, since the trait `{}` does not say so. Use `.share` for another owner",
+                    inside.member, path, trait_
+                ),
+                None => format!(
+                    "`{}` cannot give a function that borrows from `{}`, which it can change. Let the function use a `.share` of it",
+                    inside.member, path
+                ),
+            },
             Leaving::Result(Some(allowed), _) if belongs_to_caller => self.other_origin(&path, allowed),
             Leaving::Result(..)
                 if self.is_closure && self.locals.get(loan.path.root).map_or(false, |local| !local.is_captured) =>

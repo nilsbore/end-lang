@@ -1,0 +1,43 @@
+# What is taken out of a list is not borrowed from it, also if there are functions in it.
+def type Job = {name: String, run: () -> i32}
+
+def next(jobs: mut Vec[Job]) -> Option[Job] = if jobs.isEmpty(): None
+else: Some(jobs.mut.remove(0))
+
+def total(jobs: mut Vec[Job]) -> i32 =
+    let sum = 0
+    while !jobs.isEmpty():
+        let first = next(jobs.mut)
+        let last = jobs.mut.pop()
+        jobs.mut.push({name = "0", run = fn() => 0})
+        jobs.mut.pop()
+        match first:
+        | Some(job) => sum = sum + job.run()
+        | None => ()
+        match last:
+        | Some(job) => sum = sum + job.run()
+        | None => ()
+    sum
+
+def exchange(all: mut Map[String, Job], other: Job) -> Option[Job] =
+    let old = replace(all.mut, Map.new())
+    all["new"] = other
+    old.mut.remove("old")
+
+def main() -> () =
+    let data: Vec[i32] = [1, 2, 3]
+    let jobs: Vec[Job] = []
+    for i in range(0, 5): jobs.mut.push({name = i.toString(), run = fn() => i * 10 + data.len()})
+    let one = next(jobs.mut)
+    let rest = total(jobs.mut)
+    print(rest)
+    match one:
+    | Some(job) => print(job.name + " " + job.run().toString())
+    | None => ()
+    let all: Map[String, Job] = Map.new()
+    all["old"] = {name = "old", run = fn() => data.fold(0, fn(a, b) => a + b)}
+    let old = exchange(all.mut, {name = "new", run = fn() => 1})
+    all.mut.remove("new")
+    match old:
+    | Some(job) => print(job.name + " " + job.run().toString())
+    | None => ()
