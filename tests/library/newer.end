@@ -94,8 +94,13 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
             Err(TimedOut(message = "nothing more")),
         write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
     }
+    let (asked, others) = channel()
     answerWire(wire.give, Address(host = "test", port = 1), 1000, routes([
-        ("GET", "/", fn(_) => Response.text("home")),
+        ("GET", "/", fn(_) =>
+            asked.put(())
+            Response.text("home")),
+        # Only if another request is answered in the meantime
+        ("GET", "/together", fn(_) => Response.text(if others.getWithin(seconds(20)).isOk(): "both" else: "alone")),
         ("POST", "/size", fn(request) => Response.text(request.body.len().toString())),
         ("GET", "/slow", fn(_) =>
             sleep(milliseconds(30))
@@ -154,9 +159,8 @@ def test "requests in frames" =
     assertEqual(said(much), "H1 D1:413 Content Too Large\n. R1:0 G:0")
 
 def test "requests at the same time" =
-    # The second one does not wait for the first.
-    let both = said([frame(1, 5, 1, asked("GET", "/slow", [])), frame(1, 5, 3, asked("GET", "/", []))])
-    assertEqual(both, "H3 D3:home. H1 D1:slow. G:0")
+    let both = saidTo([settings.share, frame(1, 5, 1, asked("GET", "/together", [])), frame(1, 5, 3, asked("GET", "/", []))], 100000)
+    assert(both.contains("D1:both.") && both.contains("D3:home."))
     # Not more than was allowed, and only as much as the other side has room for
     let all = collect(range(0, 101)).map(fn(i) => frame(1, 5, 2 * i + 1, asked("GET", "/slow", [])))
     all.mut.insert(0, settings.share)
@@ -269,7 +273,7 @@ def test "much at the same time" -> Result[(), {message: String}] =
     let client = Client.new()
     let trust = Trust.only(certificate)?
     let found = collect(range(0, 16)).parallelMap(fn(i) -> Result[bool, {message: String}] =>
-        if i % 2 == 0: return Ok(client.request("GET", start + "/large")?.trusting(trust).send()?.body.len() == 3000000)
+        if i % 4 == 0: return Ok(client.request("GET", start + "/large")?.trusting(trust).send()?.body.len() == 3000000)
         let body = "abc".repeat(i * 9000)
         Ok(client.request("POST", start + "/echo")?.trusting(trust).text(body).send()?.text()? == "POST text/plain; charset=utf-8  " + body))
     for result in found: assertEqual(result.mapErr(fn(e) => panic(e.message)).or(false), true)

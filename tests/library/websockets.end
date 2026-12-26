@@ -119,7 +119,8 @@ def said(bytes: Vec[u8], size: i32) -> (String, String) =
     }
     let found = shownAll(newWebSocket(wire.give, false).atMost(1000))
     # A pong comes from another task.
-    sleep(milliseconds(5))
+    let begin = Instant.now()
+    while bytes.contains(137) && !answers.get().contains(138) && begin.elapsed() < seconds(10): sleep(milliseconds(1))
     let (all, at, frames) = (answers.get(), 0, "")
     while at < all.len():
         let (kind, count) = (i32(all[at]) - 128, i32(all[at + 1]))
