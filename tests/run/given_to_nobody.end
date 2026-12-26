@@ -1,0 +1,55 @@
+# `let _ = x.give` releases right there, and not where `x` was used before.
+def a() -> (i32, Cleanup) = (1, onRelease(fn() => print("left a")))
+def b() -> (Receiver[i32], Cleanup) =
+    let (_, heard) = channel()
+    let leave = onRelease(fn() => print("left b"))
+    (heard, leave.give)
+def c() -> (i32, Cleanup) =
+    let leave = onRelease(fn() => print("left c"))
+    (1, leave.give)
+def d(m: Mutex[i32]) -> (i32, Cleanup) =
+    let leave = onRelease(fn() => m.change(fn(x) => x = x + 1))
+    (1, leave.give)
+def main() -> () =
+    if true:
+        let (x, leave) = a().give
+        print("in a")
+        let _ = leave.give
+    if true:
+        let (x, leave) = b().give
+        print("in b")
+        let _ = leave.give
+    if true:
+        let (x, leave) = c().give
+        print("in c")
+        let _ = leave.give
+    if true:
+        let (x, leave) = c().give
+        print("in c2")
+    if true:
+        let (x, leave) = c()
+        print("in c3")
+    if true:
+        let pair = c()
+        print("in c4")
+    if true:
+        let leave = onRelease(fn() => print("left e"))
+        print("in e")
+        let _ = leave.give
+    if true:
+        let (x, leave) = c().give
+        if args().isEmpty():
+            print("in f")
+            let _ = leave.give
+            print("after f")
+        print("end f")
+    if true:
+        let pair = {n = 1, leave = onRelease(fn() => print("left g"))}
+        print("in g")
+        let _ = pair.leave.give
+        print("after g")
+    if true:
+        let v = [onRelease(fn() => print("left h"))]
+        print("in h")
+        let _ = v.give
+        print("after h")

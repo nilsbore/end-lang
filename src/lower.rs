@@ -575,6 +575,12 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Destructure(pattern, value) => {
                 let exact = unconverted_place(value).map_or(false, can_be_borrowed);
+                // In `let _ = x.give`, nothing else would use the value, and `x` would release it after its last use before that.
+                if matches!((pattern, &value.kind), (Pattern::Any, ExprKind::Access(AccessOp::Give, _))) {
+                    let nobody = self.temporary(&value.ty);
+                    self.store(value, nobody);
+                    return;
+                }
                 let value = self.place(unconverted(value));
                 self.bind(pattern, &value, span, exact);
             }

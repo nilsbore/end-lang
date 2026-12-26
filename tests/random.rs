@@ -425,7 +425,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(46) {
+        Some(match self.random.below(48) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -755,6 +755,11 @@ impl Maker {
                 })
             }
             // Patterns for fields
+            // Nobody gets it, so it is released there.
+            46..=47 => {
+                let place = self.place(&KINDS)?;
+                plain(format!("let _ = {}.give", place.text), |_| {})
+            }
             43..=45 => {
                 let whole = self.place(&[T, B])?;
                 let (first, second) = (self.name("p"), self.name("p"));
@@ -963,7 +968,7 @@ fn random_programs_do_what_they_should() {
             }
             let path = directory.path().join(format!("random{}.end", seed));
             let result = make(seed, &path).and_then(|program| {
-                println!("seed {}: {} lines", seed, program.size);
+                println!("seed {}: {} lines, {} given to nobody", seed, program.size, program.source.matches("let _ = ").count());
                 let kinds: Vec<_> = if sanitizers.is_empty() { vec![None] } else { sanitizers.iter().copied().map(Some).collect() };
                 kinds.into_iter().try_for_each(|kind| check(&program, &path, kind)).map_err(|error| {
                     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("random{}.end", seed));
