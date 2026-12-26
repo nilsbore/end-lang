@@ -35,6 +35,16 @@ use crate::native::{Native, Units};
 use crate::packages::Problem;
 use crate::testing::Test;
 
+/// `dacapo 0.1.0`
+fn print_version(program: &str) -> ExitCode {
+    println!("{} {}", program, env!("CARGO_PKG_VERSION"));
+    ExitCode::SUCCESS
+}
+
+fn is_version(arguments: &[String]) -> bool {
+    matches!(arguments.first().map(String::as_str), Some("--version" | "-V"))
+}
+
 const COMPILER_USAGE: &str = "\
 usage: endc [options] <file.end | directory>
 
@@ -54,7 +64,8 @@ options:
   --error-format=short    print errors as path:line:column: error: message
   --threads=N             use at most N threads
   --parse-only            stop after parsing
-  --trace                 print the result of each step";
+  --trace                 print the result of each step
+  --version               only say which version this is";
 
 const USAGE: &str = "\
 usage: dacapo <command> [options] [file.end | directory] [-- arguments]
@@ -84,7 +95,8 @@ options:
                           the C headers and libraries for that one
   --no-cache              compile all modules again, also those that did not change
   --error-format=short    print errors as path:line:column: error: message
-  --threads=N             use at most N threads";
+  --threads=N             use at most N threads
+  --version               only say which version this is";
 
 /// Which of the two programs this is.
 #[derive(Clone, Copy, PartialEq)]
@@ -535,6 +547,9 @@ pub fn endc(arguments: Vec<String>) -> ExitCode {
         println!("{}", COMPILER_USAGE);
         return ExitCode::SUCCESS;
     }
+    if is_version(&arguments) {
+        return print_version("endc");
+    }
     match parse_arguments(Tool::Endc, Action::Build, &arguments) {
         Ok(options) => with_large_stack(move || run(&options)),
         Err(error) => wrong(&error, COMPILER_USAGE),
@@ -546,6 +561,9 @@ pub fn dacapo(arguments: Vec<String>) -> ExitCode {
     if is_help(&arguments) {
         println!("{}", USAGE);
         return ExitCode::SUCCESS;
+    }
+    if is_version(&arguments) {
+        return print_version("dacapo");
     }
     let (command, rest) = (&arguments[0], &arguments[1..]);
     let action = match command.as_str() {

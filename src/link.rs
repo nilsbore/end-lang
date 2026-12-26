@@ -135,11 +135,12 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     })?;
     objects.reverse();
     let mut command = clang();
-    command.args(&shared).args(&objects).args(&units.link).args(["-lm", "-Wl,--gc-sections"]);
-    match is_windows {
+    command.args(&shared).args(&objects).args(&units.link).arg("-lm");
+    match native::system(settings.target) {
         // Programs should need no other files. The main thread gets as much space for calls as on other systems.
-        true => command.args(["-static-libgcc", "-lbcrypt", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic", "-Wl,--stack,8388608"]),
-        false => command.arg("-pthread"),
+        "windows" => command.args(["-static-libgcc", "-lbcrypt", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic", "-Wl,--stack,8388608", "-Wl,--gc-sections"]),
+        "macos" => command.args(["-pthread", "-Wl,-dead_strip"]),
+        _ => command.args(["-pthread", "-Wl,--gc-sections"]),
     };
     command.arg("-o").arg(output);
     run(command).map(|_| ()).map_err(|error| units.files.iter().find_map(|unit| unit.missing(&error)).unwrap_or(error))
@@ -319,8 +320,12 @@ fn run(mut command: Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     match command.output() {
         Err(error) => {
-            let advice = if cfg!(windows) { format!(". {}", FOR_WINDOWS) } else { String::new() };
-            Err(format!("cannot run `{}`: {}. Compiling needs clang 15 or later{}", program, error, advice))
+            let advice = match std::env::consts::OS {
+                "windows" => FOR_WINDOWS,
+                "macos" => "`xcode-select --install` gets it",
+                _ => "It is a package of most systems, as in `sudo apt install clang`. `CLANG` can name one that has another name",
+            };
+            Err(format!("cannot run `{}`: {}. Compiling needs clang 15 or later. {}", program, error, advice))
         }
         Ok(output) if output.status.success() => {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())

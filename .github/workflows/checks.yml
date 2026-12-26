@@ -52,6 +52,34 @@ jobs:
       - name: Test
         run: cargo test --locked --no-fail-fast
 
+  macos:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          # That of Apple, which everybody has
+          clang --version
+      - name: Build
+        run: cargo test --locked --no-run
+      - name: Test the compiler
+        timeout-minutes: 5
+        run: cargo test --locked --lib --bins
+      - name: Test programs
+        if: "!cancelled()"
+        timeout-minutes: 12
+        run: cargo test --locked --test programs
+      - name: Test packages and the language server
+        if: "!cancelled()"
+        timeout-minutes: 8
+        run: cargo test --locked --no-fail-fast --test packages --test lsp --test unicode --test random
+
   windows:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2025
