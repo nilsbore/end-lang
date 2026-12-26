@@ -678,6 +678,17 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - What stays different: a file that another program uses can be `NoPermission`, and links need rights that most users do not have. `sleep` can take up to 16 ms more
 - Windows is asked for each connection if it trusts the certificate, because its list only has those that were needed before
 
+### macOS
+
+- It works with the `clang` of Apple. GitHub runs all tests on it, since there is no way to try it on Linux
+- `posix.c` is for both systems. `shutdown` does nothing to a socket that listens there, and `sigaltstack` remembers what was disabled
+
+### Downloads
+
+- `.github/workflows/release.yml` makes them for Linux, macOS and Windows, and tries each on other machines, as somebody who has just downloaded it
+- A tag such as `v0.1.0` publishes them. `version` in `Cargo.toml` has to be the same. Changes to that file or to `.github/release` only try it out
+- The programs for Linux are built with a glibc of 2018. With musl, checking a program took ten times as long, because of how it allocates memory
+
 ### Export/Import Syntax
 
 **Export-at-definition syntax**:

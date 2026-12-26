@@ -43,9 +43,18 @@ static void prepare(int fd) {
 #endif
 }
 
+#ifdef __linux__
 // Those that wait already are refused as well.
 static void refuse_others(int fd) { shutdown(fd, SHUT_RDWR); }
 static void stop_listening(const int *fd) { (void)fd; }
+#else
+// Elsewhere, `shutdown` does nothing to a socket that listens. So whoever waits for connections closes it, as on Windows.
+static void refuse_others(int fd) { (void)fd; }
+static void stop_listening(int *fd) {
+    if (*fd >= 0) close(*fd);
+    *fd = -1;
+}
+#endif
 
 // `shutdown` wakes up those that wait.
 enum { NOTICES_CUTS_AFTER = 0 };

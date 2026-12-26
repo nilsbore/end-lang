@@ -129,6 +129,8 @@ void end_sys_wait(pthread_cond_t *cond, pthread_mutex_t *lock, int64_t end) {
 static _Thread_local char *stack_end;
 // Something that the function below can use instead of the full stack.
 static _Thread_local void *signal_space;
+// What was there before, such as that of a sanitizer, which releases it when the thread ends.
+static _Thread_local stack_t previous_space;
 
 enum { SIGNAL_STACK = 1 << 16 };
 
@@ -165,12 +167,11 @@ void end_sys_watch_stack(void) {
     signal_space = malloc(SIGNAL_STACK);
     if (!signal_space) end_panic("out of memory");
     stack_t stack = {.ss_sp = signal_space, .ss_size = SIGNAL_STACK};
-    sigaltstack(&stack, NULL);
+    sigaltstack(&stack, &previous_space);
 }
 
 void end_sys_unwatch_stack(void) {
-    stack_t none = {.ss_flags = SS_DISABLE};
-    sigaltstack(&none, NULL);
+    sigaltstack(&previous_space, NULL);
     free(signal_space);
 }
 
