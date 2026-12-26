@@ -26,8 +26,9 @@ struct Line {
 enum Around {
     /// An indented block, with this indentation.
     Block(usize),
-    /// Between brackets, which were opened in a line with this indentation.
-    Brackets(usize),
+    /// Between brackets, which were opened in a line with this indentation. Then the old and new ones of the lines in there that can have
+    /// others below them, since an arm or `else` belongs to what is in its column.
+    Brackets(usize, Vec<(usize, usize)>),
 }
 
 fn is_layout(token: &Token) -> bool {
@@ -50,9 +51,23 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
         lex(source).map_or(false, |tokens| plain(&tokens) == plain(other))
     };
     match lex(&result) {
-        Ok(other) if is_same(&other) && comments(source, &lex(source)?) == comments(&result, &other) => Ok(result),
+        Ok(other) if is_same(&other) && shape(source) == shape(&result) && comments(source, &lex(source)?) == comments(&result, &other) => Ok(result),
         _ => Err(vec![Diagnostic::new("the formatter would change what this means, which is a bug in it. Nothing was changed", 0..0)]),
     }
+}
+
+/// The program without its places. Inside of brackets, columns can have a meaning that tokens do not show.
+fn shape(source: &str) -> String {
+    let shown = parser::parse_program(source).map_or(String::new(), |program| format!("{:?}", program));
+    let mut result = String::with_capacity(shown.len() / 2);
+    let mut rest = &shown[..];
+    while let Some(at) = rest.find("..") {
+        let is_digit = |c: char| c.is_ascii_digit();
+        let start = rest[..at].trim_end_matches(is_digit);
+        result += start;
+        rest = rest[at + 2..].trim_start_matches(is_digit);
+    }
+    result + rest
 }
 
 /// Without the spaces at their ends.
@@ -136,11 +151,22 @@ impl Formatter {
             }
             let token = &self.tokens[start].0;
             let is_closing = matches!(token, Token::RParen | Token::RBracket | Token::RBrace);
-            let indent = match around.last().expect("the program is around everything") {
+            let indent = match around.last_mut().expect("the program is around everything") {
                 Around::Block(indent) if is_new => *indent,
                 Around::Block(_) => first + STEP,
-                Around::Brackets(outside) if is_closing => *outside,
-                Around::Brackets(outside) => outside + STEP,
+                Around::Brackets(outside, _) if is_closing => *outside,
+                Around::Brackets(outside, levels) => {
+                    let is_part = matches!(token, Token::Pipe | Token::If | Token::Elif | Token::Else | Token::Match);
+                    let is_inside = start > 0 && self.tokens[start - 1].0 == Token::Colon;
+                    levels.retain(|(old, _)| *old <= line.indent);
+                    let new = match levels.last() {
+                        None => *outside + STEP,
+                        Some((old, new)) if *old == line.indent || !(is_part || is_inside) => *new,
+                        Some((_, new)) => new + STEP,
+                    };
+                    levels.push((line.indent, new));
+                    new
+                }
             };
             if is_new && matches!(around.last(), Some(Around::Block(_))) {
                 first = indent;
@@ -173,7 +199,7 @@ impl Formatter {
                 let (token, span) = &self.tokens[*at];
                 text.extend(&self.chars[span.clone()]);
                 match token {
-                    Token::LParen | Token::LBracket | Token::LBrace => around.push(Around::Brackets(current)),
+                    Token::LParen | Token::LBracket | Token::LBrace => around.push(Around::Brackets(current, Vec::new())),
                     Token::RParen | Token::RBracket | Token::RBrace => drop(around.pop()),
                     _ => {}
                 }
@@ -193,7 +219,7 @@ impl Formatter {
     fn layout(&self, at: usize, around: &mut Vec<Around>, first: usize, current: usize) {
         match self.tokens[at].0 {
             Token::Indent => around.push(match around.last() {
-                Some(Around::Brackets(_)) => Around::Block(current + STEP),
+                Some(Around::Brackets(..)) => Around::Block(current + STEP),
                 _ => Around::Block(first + STEP),
             }),
             Token::Dedent => drop(around.pop()),
@@ -341,6 +367,11 @@ mod tests {
         becomes(
             "def f() -> () =\n  a(1, b([c, fn(x) =>\n     let y = x\n     y, match x:\n       | 1 =>\n         2\n       | _ => 3,\n     d\n   ]))\n  e()\n",
             "def f() -> () =\n    a(1, b([c, fn(x) =>\n        let y = x\n        y, match x:\n        | 1 =>\n            2\n        | _ => 3,\n        d\n    ]))\n    e()\n",
+        );
+        // In brackets, an arm or `else` belongs to what is in its column.
+        becomes(
+            "def f() -> () = g(match a:\n  | A => match b:\n      | B => 1\n      | C => 2\n  | D => h(\n     if x:\n       if y: 1\n     else: 2))\n",
+            "def f() -> () = g(match a:\n    | A => match b:\n        | B => 1\n        | C => 2\n    | D => h(\n        if x:\n            if y: 1\n        else: 2))\n",
         );
         // Lines that go on
         becomes(

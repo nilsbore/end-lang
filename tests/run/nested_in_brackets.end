@@ -1,0 +1,28 @@
+# Inside of brackets, the columns say what an arm or `else` belongs to.
+def type Shape = | Circle(i32) | Box(i32, i32) | Nothing
+
+def describe(shape: Shape, exact: bool) -> String = join([match shape:
+    | Circle(r) => match r:
+        | 0 => "a point"
+        | _ => "a circle"
+    | Box(a, b) => if a == b: "a square"
+    else: "a box"
+    | Nothing => "nothing"], "")
+
+def sign(n: i32, m: i32) -> i32 =
+    let found = 0
+    [1].each(fn(_) =>
+        found = (if n > 0:
+            if m > 0: 1
+            else: 2
+        elif n < 0: 3
+        else: 4))
+    found
+
+def main() -> () =
+    for shape in [Circle(0), Circle(1), Box(1, 1), Box(1, 2), Nothing]: print(describe(shape, true))
+    print([sign(1, 1), sign(1, -1), sign(-1, 1), sign(0, 0)])
+    [1, -1].each(fn(n) => [1, -1].each(fn(m) => (
+        if n > 0:
+            if m > 0: print("both")
+        else: print("not n"))))

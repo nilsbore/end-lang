@@ -25,6 +25,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         Err(errors) => return (Program { defs: Vec::new() }, errors),
     };
     let mut parser = Parser {
+        columns: columns(source, &tokens),
         tokens,
         pos: 0,
         nesting: 0,
@@ -43,11 +44,34 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
     (Program { defs }, errors)
 }
 
+/// How much the line of each token is indented, and whether it is the first one there.
+fn columns(source: &str, tokens: &[Spanned<Token>]) -> Vec<(usize, bool)> {
+    let mut chars = source.chars().enumerate().peekable();
+    let (mut line, mut indentation, mut is_first) = (0, 0, true);
+    let columns = tokens.iter().map(|(token, span)| {
+        while let Some((at, c)) = chars.next_if(|(at, _)| *at < span.start) {
+            if c == '\n' {
+                (line, is_first) = (at + 1, true);
+            }
+        }
+        if matches!(token, Token::Newline | Token::Indent | Token::Dedent | Token::Eof) {
+            return (indentation, false);
+        }
+        if is_first {
+            indentation = span.start - line;
+        }
+        (indentation, std::mem::replace(&mut is_first, false))
+    });
+    columns.collect()
+}
+
 type Parse<T> = Result<T, Diagnostic>;
 
 struct Parser {
     /// Always ends with `Eof`.
     tokens: Vec<Spanned<Token>>,
+    /// See `columns`.
+    columns: Vec<(usize, bool)>,
     pos: usize,
     nesting: usize,
 }
@@ -1008,7 +1032,7 @@ impl Parser {
                 }),
             },
             (Statement::Let(_), span) => {
-                return Err(Diagnostic::new("this variable could never be used", span));
+                return Err(Diagnostic::new("this variable could never be used. A block with more lines starts after a `:` at the end of a line, and inside of brackets after a `=>`", span));
             }
             statement => ControlExpr::Block(Block {
                 body: vec![statement],
@@ -1017,15 +1041,16 @@ impl Parser {
     }
 
     fn if_(&mut self) -> Parse<IfExpr> {
+        let column = self.columns[self.pos].0;
         self.advance();
         let main_expr = Box::new(self.expression()?);
         let main_body = Box::new(self.body()?);
         let mut elif_expr_body = Vec::new();
-        while self.eat_continuation(&Token::Elif) {
+        while !self.is_outside(column) && self.eat_continuation(&Token::Elif) {
             let condition = self.expression()?;
             elif_expr_body.push((condition, self.body()?));
         }
-        let else_body = Box::new(if self.eat_continuation(&Token::Else) {
+        let else_body = Box::new(if !self.is_outside(column) && self.eat_continuation(&Token::Else) {
             Some(self.body()?)
         } else {
             None
@@ -1036,6 +1061,11 @@ impl Parser {
             elif_expr_body,
             else_body,
         })
+    }
+
+    /// Inside of brackets, there are no blocks. So a line that is indented less than `column` belongs to something around this.
+    fn is_outside(&self, column: usize) -> bool {
+        matches!(self.columns[self.pos], (indentation, true) if indentation < column)
     }
 
     /// Consume `token` here or at the start of the next line.
@@ -1052,8 +1082,12 @@ impl Parser {
         let expr = Box::new(self.expression()?);
         self.expect(Token::Colon)?;
         let indented = self.eat_block_start();
+        let column = match self.columns[self.pos] {
+            (indentation, true) => indentation,
+            _ => 0,
+        };
         let mut branches = Vec::new();
-        while self.eat_continuation(&Token::Pipe) {
+        while !self.is_outside(column) && self.eat_continuation(&Token::Pipe) {
             let pattern = self.pattern()?;
             self.expect(Token::FatArrow)?;
             let body = Box::new(self.control_body()?);
