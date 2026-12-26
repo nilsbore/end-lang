@@ -2599,7 +2599,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             self.line(format!("ret ptr {}", vec));
             return Ok(());
         }
-        if let (Some(element), "len" | "push" | "takeLast" | "swap") = (vec, name) {
+        if let (Some(element), "len" | "push" | "takeLast" | "swap" | "addRange") = (vec, name) {
             return self.vec_builtin(name, &element);
         }
         // The others are functions of the runtime with the same parameters.
@@ -2694,6 +2694,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     }
                     self.line("ret void");
                 }
+            }
+            "addRange" => {
+                self.module.runtime("void @end_vec_add_range(ptr, i64, ptr, ptr, ptr, i32, i32)");
+                self.line(format!("call void @end_vec_add_range(ptr %p0, i64 {}, {}, ptr %p1, i32 %p2, i32 %p3)", size, retain));
+                self.line("ret void");
             }
             _ => {
                 self.module.runtime("void @end_vec_swap(ptr, i64, ptr, ptr, i32, i32)");

@@ -620,6 +620,9 @@ export def Vec[T].swap(self: mut Vec[T], i: i32, j: i32) -> () for T: type = bui
 # An empty `Vec` that does not have to grow for this many elements.
 def roomFor(count: i32) -> Vec[T] for T: type = builtin
 
+# The elements of another one from `start` up to, but not including, `end`. It has to have these.
+def Vec[T].addRange(self: mut Vec[T], other: Vec[T], start: i32, end: i32) -> () for T: type = builtin
+
 # There must be one.
 def Vec[T].takeLast(self: mut Vec[T]) -> T for T: type = builtin
 
@@ -657,7 +660,7 @@ export def Vec[T].clear(self: mut Vec[T]) -> () for T: type =
     self = []
 
 export def Vec[T].extend(self: mut Vec[T], other: Vec[T]) -> () for T: type =
-    for item in other: self.mut.push(item.share)
+    self.mut.addRange(other, 0, other.len())
 
 # Like `extend`, but moves the elements.
 export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: type =
@@ -667,7 +670,12 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
 # The elements from `start` up to, but not including, `end`.
 export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T]^MustUse for T: type =
     let result: Vec[T] = []
-    for i in range(start, end): result.mut.push(self[i].share)
+    if start >= end: return result
+    # The first one that is not there stops the program.
+    if start < 0 || start >= self.len() || end > self.len():
+        let missing = if start < 0 || start >= self.len(): start else: self.len()
+        panic("index " + missing.toString() + " is outside of the " + self.len().toString() + " elements")
+    result.mut.addRange(self, start, end)
     result
 
 export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =

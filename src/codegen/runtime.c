@@ -330,6 +330,26 @@ void *end_vec_push(Vec **variable, int64_t size, Retain *retain, Release *releas
     return vec->elements + vec->length++ * size;
 }
 
+// Copies the elements from `start` up to `end` of another one, which has them.
+void end_vec_add_range(Vec **variable, int64_t size, Retain *retain, Release *release, const Vec *other, int32_t start, int32_t end) {
+    if (start < 0 || end > other->length) end_bad_index("end", end, other->length);
+    if (start >= end) return;
+    Vec *vec = *variable;
+    int64_t count = end - start, length = vec->length + count;
+    if (length > INT32_MAX) end_panic("a Vec cannot have more than 2147483647 elements");
+    if (owners(&vec->count) != 1 || length > vec->capacity) {
+        int64_t capacity = vec->length ? vec->length * 2 : 0;
+        if (capacity > INT32_MAX) capacity = INT32_MAX;
+        vec = move_vec(variable, size, retain, release, length > capacity ? length : capacity);
+    }
+    char *place = vec->elements + vec->length * size;
+    memcpy(place, other->elements + start * size, count * size);
+    if (retain) {
+        for (int64_t i = 0; i < count; i++) retain(place + i * size);
+    }
+    vec->length = length;
+}
+
 // The element, which the caller moves out. There must be one.
 void *end_vec_take_last(Vec **variable, int64_t size, Retain *retain, Release *release) {
     end_vec_own(variable, size, retain, release);
