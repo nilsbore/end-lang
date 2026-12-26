@@ -79,7 +79,7 @@ jobs:
       matrix:
         include:
           - { name: linux-x86_64, runner: ubuntu-24.04 }
-          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", install: "apt-get update -q && apt-get install -qy clang" }
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", install: "apt-get update -q && apt-get install -qy clang-16", clang: clang-16 }
           - { name: linux-x86_64, runner: ubuntu-24.04, container: "fedora:latest", install: "dnf install -qy clang tar gzip" }
           - { name: linux-aarch64, runner: ubuntu-24.04-arm }
           - { name: macos-aarch64, runner: macos-15 }
@@ -105,6 +105,8 @@ jobs:
           echo "$env:RUNNER_TEMP\llvm-mingw-20261215-ucrt-x86_64\bin" >> $env:GITHUB_PATH
       - name: Try it
         shell: bash
+        env:
+          CLANG: ${{ matrix.clang || 'clang' }}
         run: |
           set -eu
           if [ "${{ runner.os }}" = Windows ]; then 7z x -bd "end-lang-${{ matrix.name }}.zip" > /dev/null; else tar -xzf "end-lang-${{ matrix.name }}.tar.gz"; fi

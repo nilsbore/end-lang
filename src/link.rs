@@ -101,6 +101,9 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     let mut version = clang();
     version.arg("--version");
     let version = run(version)?;
+    if let Some(old @ ..=14) = major_version(&version) {
+        return Err(too_old(old));
+    }
     let level = format!("-O{}", settings.optimize);
     // There are several kinds of `clang` for Windows, which compile for something else otherwise.
     let own = cfg!(windows).then(|| format!("{}-w64-mingw32", std::env::consts::ARCH));
@@ -315,6 +318,20 @@ const FOR_WINDOWS: &str = if cfg!(windows) {
     "Install MinGW, such as `gcc-mingw-w64-x86-64-posix` on Debian and Ubuntu"
 };
 
+/// The 18 of `Ubuntu clang version 18.1.3 (1ubuntu1)`. The `clang` of Apple counts in another way, but 15 is also the first that works.
+fn major_version(printed: &str) -> Option<u32> {
+    printed.split_once("clang version ")?.1.split('.').next()?.parse().ok()
+}
+
+fn too_old(version: u32) -> String {
+    let advice = match std::env::consts::OS {
+        "windows" => FOR_WINDOWS,
+        "macos" => "A newer Xcode has one",
+        _ => "Many systems also have newer ones, as in `sudo apt install clang-16`. Then `export CLANG=clang-16` uses that",
+    };
+    format!("this `clang` is version {}, but compiling needs 15 or later. {}", version, advice)
+}
+
 /// Gives what the command printed.
 fn run(mut command: Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
@@ -339,7 +356,16 @@ fn run(mut command: Command) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::included_files;
+    use super::{included_files, major_version};
+
+    #[test]
+    fn versions_of_clang() {
+        assert_eq!(major_version("Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x"), Some(18));
+        assert_eq!(major_version("Debian clang version 14.0.6\n"), Some(14));
+        assert_eq!(major_version("Apple clang version 17.0.0 (clang-1700.0.13.5)"), Some(17));
+        assert_eq!(major_version("clang version 23.0.0git (https://example.org)"), Some(23));
+        assert_eq!(major_version("gcc 13"), None);
+    }
 
     #[test]
     fn files_in_the_lists_of_clang() {

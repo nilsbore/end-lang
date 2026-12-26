@@ -4,7 +4,8 @@
 
 1. Put this directory somewhere it can stay, and add it to your `PATH`.
 2. Both need `clang` 15 or later:
-   - Linux: `sudo apt install clang`, or `sudo dnf install clang`
+   - Linux: `sudo apt install clang`, or `sudo dnf install clang`. That of Debian 12 and Ubuntu 22.04 is too old. There, it is
+     `sudo apt install clang-16` or `clang-15`, and `export CLANG=clang-16` or `clang-15` uses it
    - macOS: `xcode-select --install`
    - Windows: `llvm-mingw` from https://github.com/mstorsjo/llvm-mingw/releases, with its directory `bin` first in `PATH`
 3. Try it:
