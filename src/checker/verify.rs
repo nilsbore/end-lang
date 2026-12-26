@@ -355,6 +355,13 @@ impl<'a> Verifier<'a> {
                     self.pattern(value, ty);
                 }
             }
+            Pattern::Fields { of, fields, .. } => {
+                self.equal(of, ty);
+                for ty in ty.members() {
+                    let known = self.infer.facts(ty).fields;
+                    fields.iter().for_each(|(name, value)| self.pattern(value, &known[name]));
+                }
+            }
             Pattern::Is(value) => {
                 self.expr(value);
                 assert_eq!(self.infer.facts(ty).base.as_ref(), Some(&value.ty), "{:?} for {:?}", pattern, ty);

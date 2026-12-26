@@ -46,14 +46,14 @@ export def sale(line: String, shop: Shop, catalog: Map[String, Product]) -> Resu
         order = required(columns[0], "order")?,
         date = date_of(columns[1])?,
         shop = shop.name,
-        product = product,
+        product,
         customer = customer_of(columns[3]),
-        quantity = quantity,
+        quantity,
         cents = cents * i64(quantity) * shop.rate / 10000,
     })
 
 def required(text: String, column: String) -> Result[String, Missing] =
-    if is_empty(text): Err({column = column})
+    if is_empty(text): Err({column})
     else: Ok(text)
 
 # Different systems have different ways to say nothing
@@ -93,7 +93,7 @@ export def date_of(text: String) -> Result[Date, Missing | Invalid] =
     elif given_as.contains("."): order_of(given_as.split("."), 2, 1, 0).okOr(invalid)?
     else: order_of(given_as.split("/"), 2, 0, 1).okOr(invalid)?
     if year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > days_in(year, month): return Err(invalid)
-    Ok({year = year, month = month, day = day})
+    Ok({year, month, day})
 
 def order_of(parts: Vec[String], year: i32, month: i32, day: i32) -> Option[(i32, i32, i32)] =
     if parts.len() != 3: return None

@@ -53,7 +53,7 @@ def ToString^Work.toString(self: Work) -> String =
 export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private changes: Vec[Change], private work: Work}
 
 export def Screen.new(ui: Ui, view: View) -> Screen =
-    let screen: Screen = {ui = ui, nodes = Map.new(), root = 0, changes = [], work = no_work}
+    let screen: Screen = {ui, nodes = Map.new(), root = 0, changes = [], work = no_work}
     screen.root = screen.mut.mount(view)
     screen
 
@@ -105,7 +105,7 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
     self.changes.mut.push(Make(id, look, use))
     self.work.made = self.work.made + 1
     if !children.isEmpty(): self.changes.mut.push(Arrange(id, children.share))
-    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], use = use, kept = kept.give}
+    self.nodes[id] = {look, live, reads = Set.new(), children.give, keys = [], use, kept.give}
     self.mut.compute(id)
     id
 

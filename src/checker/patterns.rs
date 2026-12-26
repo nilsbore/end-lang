@@ -31,12 +31,22 @@ pub fn reachable(env: &Env, before: &[Pattern], pattern: &Pattern) -> bool {
 const ANY: Pattern = Pattern::Any;
 
 /// The rows that apply to one variant, with its values in place of the first pattern.
-fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<Vec<&'p Pattern>> {
+fn select<'p>(rows: &[Vec<&'p Pattern>], kind: &Kind, variant: usize, values: usize) -> Vec<Vec<&'p Pattern>> {
     let select = |row: &Vec<&'p Pattern>| {
         let mut selected: Vec<&'p Pattern> = match plain(row[0]) {
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
             Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Fields { fields, .. } => match kind {
+                Kind::Fields(names) => {
+                    let of = |name: &String| fields.iter().find(|(other, _)| other == name).map_or(&ANY, |(_, value)| value);
+                    names.iter().map(of).collect()
+                }
+                // All types of an `A | B` have these fields.
+                Kind::Cases(Cases::Union(_)) => vec![row[0]],
+                _ if fits_all(row[0]) => vec![&ANY; values],
+                _ => return None,
+            },
             Pattern::Is(_) => unreachable!("a literal is not one of several variants"),
         };
         selected.extend(&row[1..]);
@@ -47,8 +57,18 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], variant: usize, values: usize) -> Vec<V
 
 /// The rows that apply to one literal, or to all values that are not mentioned.
 fn select_value<'p>(rows: &[Vec<&'p Pattern>], value: Option<&str>) -> Vec<Vec<&'p Pattern>> {
-    let fits = |row: &&Vec<&Pattern>| literal(row[0]).map_or(true, |other| Some(other.as_str()) == value);
+    let fits = |row: &&Vec<&Pattern>| literal(row[0]).map_or(fits_all(row[0]), |other| Some(other.as_str()) == value);
     rows.iter().filter(fits).map(|row| row[1..].to_vec()).collect()
+}
+
+/// Whether it matches every value, without looking at the type. For fields, which can be next to other patterns.
+fn fits_all(pattern: &Pattern) -> bool {
+    match plain(pattern) {
+        Pattern::Fields { fields, .. } => fields.iter().all(|(_, value)| fits_all(value)),
+        Pattern::Tuple(values) => values.iter().all(fits_all),
+        Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) => true,
+        _ => false,
+    }
 }
 
 /// As it is written in the program.
@@ -88,6 +108,8 @@ enum Kind {
     Cases(Cases),
     /// Like an enum with a single variant.
     Tuple(usize),
+    /// All fields that some pattern has, also like a single variant.
+    Fields(Vec<String>),
     /// Compared with literals.
     Literals,
 }
@@ -97,13 +119,22 @@ impl Kind {
         match plain(pattern) {
             Pattern::Variant { of, .. } => Some(Kind::Cases(of.clone())),
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
+            Pattern::Fields { fields, .. } => Some(Kind::Fields(fields.iter().map(|(name, _)| name.clone()).collect())),
             Pattern::Is(_) => Some(Kind::Literals),
             Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => None,
         }
     }
 
-    fn of_column(rows: &[Vec<&Pattern>]) -> Option<Kind> {
-        rows.iter().find_map(|row| Kind::of(row[0]))
+    /// Fields can be next to the types of an `A | B`, which come first then.
+    fn of_column<'p>(patterns: impl Iterator<Item = &'p Pattern>) -> Option<Kind> {
+        let mut all: Vec<String> = Vec::new();
+        for kind in patterns.filter_map(Kind::of) {
+            let Kind::Fields(names) = kind else { return Some(kind) };
+            all.extend(names);
+        }
+        all.sort();
+        all.dedup();
+        (!all.is_empty()).then_some(Kind::Fields(all))
     }
 
     /// The name and number of values of each variant.
@@ -111,6 +142,7 @@ impl Kind {
         match self {
             Kind::Cases(cases) => env.cases(cases),
             Kind::Tuple(values) => vec![(String::new(), *values)],
+            Kind::Fields(names) => vec![(String::new(), names.len())],
             Kind::Literals => unreachable!("literals are not variants"),
         }
     }
@@ -120,7 +152,7 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
     if width == 0 {
         return if rows.is_empty() { vec![Vec::new()] } else { Vec::new() };
     }
-    let Some(kind) = Kind::of_column(&rows) else {
+    let Some(kind) = Kind::of_column(rows.iter().map(|row| row[0])) else {
         let rest = rows.iter().map(|row| row[1..].to_vec()).collect();
         let mut found = uncovered(env, rest, width - 1);
         found.iter_mut().for_each(|row| row.insert(0, "_".to_string()));
@@ -142,10 +174,15 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
         return found;
     }
     for (index, (name, values)) in kind.variants(env).into_iter().enumerate() {
-        for mut row in uncovered(env, select(&rows, index, values), values + width - 1) {
+        for mut row in uncovered(env, select(&rows, &kind, index, values), values + width - 1) {
             let rest = row.split_off(values);
             let first = match (&kind, values) {
                 (Kind::Cases(_), 0) => name.to_string(),
+                (Kind::Fields(names), _) => {
+                    let fields = names.iter().zip(&row).filter(|(_, value)| *value != "_");
+                    let fields: Vec<_> = fields.map(|(name, value)| format!("{} = {}", name, value)).collect();
+                    if fields.is_empty() { "_".to_string() } else { format!("{{{}}}", fields.join(", ")) }
+                }
                 _ => format!("{}({})", name, row.join(", ")),
             };
             found.push([vec![first], rest].concat());
@@ -156,11 +193,11 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
 
 fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
     let Some(first) = pattern.first() else { return rows.is_empty() };
-    let of_variant = |index: usize, values: usize| {
-        let selected = select(&[pattern.clone()], index, values).remove(0);
-        useful(env, select(&rows, index, values), selected)
+    let kind = Kind::of_column([*first].into_iter().chain(rows.iter().map(|row| row[0])));
+    let of_variant = |kind: &Kind, index: usize, values: usize| {
+        let selected = select(&[pattern.clone()], kind, index, values).pop();
+        selected.map_or(true, |selected| useful(env, select(&rows, kind, index, values), selected))
     };
-    let kind = Kind::of(first).or_else(|| Kind::of_column(&rows));
     if let Some(Kind::Literals) = kind {
         let still = |value: Option<&str>| useful(env, select_value(&rows, value), pattern[1..].to_vec());
         if let Some(value) = literal(first) {
@@ -170,10 +207,10 @@ fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
         return values.iter().any(|value| still(Some(value))) || has_others && still(None);
     }
     match (plain(first), kind) {
-        (Pattern::Variant { index, values, .. }, _) => of_variant(*index, values.len()),
+        (Pattern::Variant { index, values, .. }, Some(kind)) => of_variant(&kind, *index, values.len()),
         (_, Some(kind)) => {
             let variants = kind.variants(env).into_iter().enumerate();
-            variants.into_iter().any(|(index, (_, values))| of_variant(index, values))
+            variants.into_iter().any(|(index, (_, values))| of_variant(&kind, index, values))
         }
         (_, None) => {
             let rest = rows.iter().map(|row| row[1..].to_vec()).collect();

@@ -304,6 +304,11 @@ mod tests {
         );
         becomes("def a: i32 = f(fn ( x )=>x , fn y=>y , [ [1],[] ])", "def a: i32 = f(fn(x) => x, fn y => y, [[1], []])\n");
         becomes("def f() -> P = g( * * a,x = b*c , ** d . give)", "def f() -> P = g(**a, x = b * c, **d.give)\n");
+        becomes("def f() -> P = { a ,b . give,c={ d } }", "def f() -> P = {a, b.give, c = {d}}\n");
+        becomes(
+            "def f() -> i32 = match a:\n    |{ b,c=1 }=>b\n    | D( {b} )=>fn( {b} )=>b",
+            "def f() -> i32 = match a:\n    | {b, c = 1} => b\n    | D({b}) => fn({b}) => b\n",
+        );
         becomes("def f() -> P = { ** a,x=1 }", "def f() -> P = {**a, x = 1}\n");
         becomes("def f() -> i32 =\n    a()\n    -1\n", "def f() -> i32 =\n    a()\n    -1\n");
         becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");

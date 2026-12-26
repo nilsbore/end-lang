@@ -53,7 +53,7 @@ def type Vec3 for T: type = {
 
 # Other modules do not see this field, and cannot make such a value
 export def type Account = {owner: String, private balance: i64}
-export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
+export def Account.new(owner: String) -> Account = {owner, balance = 0}
 ```
 
 `def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
@@ -66,13 +66,35 @@ nothing is overwritten: a field that is there twice is an error.
 def type Order = {id: i32, item: String, count: i32}
 def type Priced = Order^{price: i64}
 
-def withPrice(order: Order, price: i64) -> Priced = {**order, price = price}
+def withPrice(order: Order, price: i64) -> Priced = {**order, price}
 def worth(price: i64, count: i32) -> i64 = price * i64(count)
 
 def main() -> () =
     let order = Order(id = 1, item = "pen", count = 3)
     print(worth(**withPrice(order, 150)))
 ```
+
+### Fields by Their Names
+In braces, `{name}` is short for `{name = name}`, and `{tags.give}` for `{tags = tags.give}`. In a pattern, the same braces take a value apart. A
+pattern only asks for the fields that it lists, so it works for all types that have them, and for what all types in an `A | B` have.
+
+```python
+def type Address = {city: String, code: i32}
+def type Person = {name: String, age: i32, address: Address}
+
+def make(name: String, age: i32) -> Person = {name, age, address = {city = "Kiel", code = 24103}}
+
+def about(person: Person) -> String = match person:
+    | {age = 0, name} => name + " is a baby"
+    | {name, address = {city}} => name + " lives in " + city
+
+def main() -> () =
+    let {name = who, age} = make("Ada", 36)
+    print(who + age.toString())
+    for {name} in [make("Bo", 0), make("Cy", 7)]: print(about(make(name, 0)))
+```
+
+If a new or moved value has a `Cleanup` that the pattern does not mention, it would be released at once. So that has to be written, as `cleanup = _`.
 
 ### Sum Types (Algebraic Data Types)
 ```python

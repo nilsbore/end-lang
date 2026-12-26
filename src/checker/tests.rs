@@ -2591,6 +2591,48 @@ def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
 }
 
 #[test]
+fn patterns_for_fields_ask_for_what_they_list() {
+    let types = "def type A = {x: i32, s: String}\ndef type B = {y: i32, s: String}\n";
+    // Every type with these fields, type parameters, and what all of an `A | B` have
+    accepts(&format!("{}def f(e: A | B, t: T) -> String for T: {{s: String}} =\n    let {{s}} = e\n    let {{s = other}} = t\n    s + other", types));
+    rejects(&format!("{}def f(t: T) -> i32 for T: {{s: String}} =\n    let {{x}} = t\n    x", types), "has no field `x`");
+    rejects(&format!("{}def f(e: A | B) -> i32 =\n    let {{x}} = e\n    x", types), "`B` has no field `x`");
+    rejects(&format!("{}def f(a: A) -> i32 = match a:\n    | {{x = 1}} => 1\n    | {{s = \"\"}} => 2", types), "only covers some values");
+    accepts(&format!("{}def f(e: A | B) -> i32 = match e:\n    | A({{x = 1}}) => 1\n    | {{s = \"\"}} => 2\n    | A(_) => 3\n    | B({{y}}) => y", types));
+    rejects(&format!("{}def f(e: A | B) -> i32 = match e:\n    | {{s}} => 1\n    | A(_) => 3", types), "the arms above already cover this");
+    // Fields that others do not see
+    let bank = ("bank", "export def type Account = {owner: String, private balance: i64}\nexport def Account.new() -> Account = {owner = \"\", balance = 0}");
+    let uses = |pattern: &str| format!("from bank import Account\ndef f(a: Account) -> () =\n    let {} = a\n    ()", pattern);
+    accepts_modules(&[bank, ("", &uses("{owner}"))]);
+    rejects_modules(&[bank, ("", &uses("{balance}"))], "field `balance` of `Account` is private");
+}
+
+#[test]
+fn patterns_for_fields_borrow_like_tuples() {
+    let types = "def type P without copy = {a: Vec[i32], b: Vec[i32]}\ndef eat(v: given Vec[i32]) -> () = ()\n";
+    let conflict = "`p` cannot be changed while it is borrowed";
+    rejects(&format!("{}def f(p: mut P) -> () =\n    let {{a}} = p\n    p = {{a = [], b = []}}\n    print(a)", types), conflict);
+    rejects(&format!("{}def f(p: given P) -> () =\n    let {{a}} = p\n    eat(a.give)", types), "`a` is only borrowed here");
+    rejects(&format!("{}def f(p: given P) -> () =\n    let {{a}} = p.give\n    eat(a.give)\n    print(p.b)", types), "`p` was moved");
+    accepts(&format!("{}def f(p: given P) -> () =\n    let {{a, b}} = p.give\n    eat(a.give)\n    eat(b.give)", types));
+    accepts(&format!("{}def f(p: mut P) -> () =\n    let {{a, b}} = p.mut\n    a.mut.push(1)\n    b.mut.push(a.len())", types));
+    rejects(&format!("{}def f(p: mut P) -> () =\n    let {{a}} = p.mut\n    print(p.b)\n    a.mut.push(1)", types), "`p.b` cannot be used while something else can change it");
+}
+
+#[test]
+fn a_cleanup_is_not_left_out_by_accident() {
+    let file = "def type File without copy = {path: String, cleanup: Cleanup}\ndef made() -> File = {path = \"\", cleanup = onRelease(fn() => ())}\n";
+    let message = "this would release `cleanup` right away";
+    rejects(&format!("{}def f() -> String =\n    let {{path}} = made()\n    path", file), message);
+    rejects(&format!("{}def f(all: given Vec[File]) -> () =\n    for {{path}} in all.give: print(path)", file), message);
+    rejects(&format!("{}def f() -> String = match Some(made()):\n    | Some({{path}}) => path\n    | None => \"\"", file), message);
+    accepts(&format!("{}def f() -> String =\n    let {{path, cleanup = _}} = made()\n    path", file));
+    // It stays where it is.
+    accepts(&format!("{}def f(file: File) -> String =\n    let {{path}} = file\n    path", file));
+    accepts(&format!("{}def f() -> String =\n    let file = made()\n    let {{path}} = file\n    path", file));
+}
+
+#[test]
 fn what_is_taken_out_is_not_borrowed() {
     let job = "def type Job = {run: () -> i32}\n";
     accepts(&format!(

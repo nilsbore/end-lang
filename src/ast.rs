@@ -387,12 +387,14 @@ pub enum Pattern {
     /// A number, which can be negative, a text, a character or a `bool`.
     Literal { value: Literal, negative: bool, span: Span },
     Tuple(Vec<Self>, Span),
+    /// `{name, age = 3}`. Of `name`, there is also a pattern for a variable, with the same place.
+    Fields(Vec<(Spanned<String>, Self)>, Span),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Literal { span, .. } => span,
+            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }

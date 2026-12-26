@@ -12,7 +12,7 @@ def number(path: Path, line: i32, text: String) -> Result[i64, BadNumber] = matc
     | Some(n) => Ok(n)
     | None =>
         let message = path.toString() + ":" + line.toString() + ": `" + text + "` is not a number"
-        Err({path = path, line = line, text = text, message = message})
+        Err({path, line, text, message})
 
 # Each `?` returns another type of error, and all of them fit into the result
 def sum(path: Path) -> Result[i64, SumError] =

@@ -17,7 +17,7 @@ def server(part: Part) -> Result[Server, ConfigError] =
     let host = part.get("host")?.text()?
     Ok({
         name = part.optional("name", fn(name) => name.text())?.or(host),
-        host = host,
+        host,
         port = part.optional("port", fn(port) => port.within(range(1, 65536)))?.or(80),
         timeout = part.optional("timeout", fn(timeout) => timeout.number())?.or(30.0),
         tags = part.optional("tags", fn(tags) => tags.listOf(fn(tag) => tag.text()))?.or([]),

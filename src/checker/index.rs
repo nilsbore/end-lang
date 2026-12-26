@@ -173,7 +173,9 @@ pub fn collect(names: &[Names], env: &Env, analysis: &mut Analysis) {
         }
     }
     for uses in &mut analysis.uses {
-        uses.sort_by_key(|used| (used.span.start, used.span.end, !used.is_definition));
+        // In `{name}`, the field comes first, as in `{name = name}`.
+        let is_variable = |used: &Use| !matches!(used.target, Target::Field(..));
+        uses.sort_by_key(|used| (used.span.start, used.span.end, is_variable(used), !used.is_definition));
         // The same place can be checked several times.
         uses.dedup_by(|a, b| a.span == b.span && a.target == b.target);
     }

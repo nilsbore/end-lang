@@ -48,7 +48,7 @@ def Parser.error(self: Parser, at: i32, message: String) -> JsonError =
     let line = before.split("\n").len()
     let start = before.findLast("\n").map(fn(at) => at + 1).or(0)
     let column = before.slice(start, at).chars().count() + 1
-    {line = line, column = column, message = "line " + line.toString() + ", column " + column.toString() + ": " + message}
+    {line, column, message = "line " + line.toString() + ", column " + column.toString() + ": " + message}
 
 def Parser.unexpected(self: Parser, wanted: String) -> JsonError =
     let found = match self.chars.peek():
@@ -208,7 +208,7 @@ export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType
     | Object(entries) =>
         let path = inside(self.path, key)
         match entries.get(key):
-        | Some(value) => Ok({value = value.share, path = path})
+        | Some(value) => Ok({value.share, path})
         | None => Err(Missing(path = path, message = path + " is missing"))
     | _ => Err(self.wrong("an object"))
 
@@ -277,7 +277,7 @@ export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Object(entries) =>
         let parts: Vec[(String, Part)] = []
-        for (key, value) in entries: parts.mut.push((key, {value = value.share, path = inside(self.path, key)}))
+        for (key, value) in entries: parts.mut.push((key, {value.share, path = inside(self.path, key)}))
         Ok(parts)
     | _ => Err(self.wrong("an object"))
 
@@ -295,7 +295,7 @@ export def trait ToJson for T: type = {
     toJson: (T) -> Json,
 }
 
-def digits(text: String) -> Json = Number({text = text})
+def digits(text: String) -> Json = Number({text})
 
 def ToJson^Json.toJson(self: Json) -> Json = self.share
 def ToJson^bool.toJson(self: bool) -> Json = Bool(self)

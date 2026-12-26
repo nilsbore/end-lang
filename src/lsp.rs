@@ -7,10 +7,11 @@
 use crate::checker::index::{Analysis, Definition, Kind, Suggestion, Target, Use, MARKER};
 use crate::checker::{self, Source};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::lexer::Token;
 use crate::module_system::SourceFile;
 use crate::{ast, format, lexer, library, link, packages, parallel, parser};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -505,7 +506,9 @@ impl Project {
     /// What is at a position. The end of a name still counts.
     fn used(&self, file: usize, at: usize) -> Option<&Use> {
         let uses = self.analysis.uses.get(file + 1)?.iter();
-        uses.filter(|used| used.span.start <= at && at <= used.span.end).min_by_key(|used| used.span.len())
+        // In `{name}`, that is the variable, and not the field.
+        let here = uses.filter(|used| used.span.start <= at && at <= used.span.end);
+        here.min_by_key(|used| (used.span.len(), matches!(used.target, Target::Field(..))))
     }
 
     fn text(&self, module: usize) -> &str {
@@ -693,10 +696,30 @@ impl Project {
             edits.entry(file).or_default().push(used.span.clone());
         }
         let mut files = self.files.clone();
-        for (file, spans) in &edits {
+        // `{name}` is a field and a variable, and only one of them gets another name.
+        let mut edits: BTreeMap<usize, Vec<(Span, String)>> = edits
+            .into_iter()
+            .map(|(file, spans)| {
+                let text = &self.files[file].text;
+                let short = short_fields(text);
+                let edit = |span: Span| {
+                    let new = match (short.contains(&span.start), target) {
+                        (false, _) => name.to_string(),
+                        (true, Target::Field(..)) => format!("{} = {}", name, slice(text, &span)),
+                        (true, _) => format!("{} = {}", slice(text, &span), name),
+                    };
+                    (span, new)
+                };
+                (file, spans.into_iter().map(edit).collect())
+            })
+            .collect();
+        for (file, spans) in &mut edits {
+            spans.sort_by_key(|(span, _)| span.start);
+            // An `A | B` has the same place for the fields of both.
+            spans.dedup();
             let mut text: Vec<char> = files[*file].text.chars().collect();
-            for span in spans.iter().rev() {
-                text.splice(span.clone(), name.chars());
+            for (span, new) in spans.iter().rev() {
+                text.splice(span.clone(), new.chars());
             }
             files[*file].text = text.into_iter().collect();
         }
@@ -711,7 +734,7 @@ impl Project {
             return Err(Refused(format!("something else is called `{}` already, and would be used instead", name)));
         }
         let changes = edits.iter().map(|(file, spans)| {
-            let edits = spans.iter().map(|span| json!({"range": self.texts[*file].range(span), "newText": name}));
+            let edits = spans.iter().map(|(span, new)| json!({"range": self.texts[*file].range(span), "newText": new}));
             (uri_of(&self.paths[*file]), edits.collect())
         });
         Ok(changes.collect())
@@ -807,6 +830,27 @@ fn is_same(a: &Analysis, b: &Analysis) -> bool {
                 **first == b.target && **second == a.target && a.is_definition == b.is_definition
             })
     })
+}
+
+/// Where fields are written without a value, as in `{name, children.give}`, also in patterns.
+fn short_fields(text: &str) -> HashSet<usize> {
+    let tokens = lexer::lex(text).unwrap_or_default();
+    let mut brackets = Vec::new();
+    let mut found = HashSet::new();
+    for (index, (token, span)) in tokens.iter().enumerate() {
+        let is_first = index > 0 && matches!(tokens[index - 1].0, Token::LBrace | Token::Comma);
+        match token {
+            Token::LBrace | Token::LParen | Token::LBracket => brackets.push(token),
+            Token::RBrace | Token::RParen | Token::RBracket => drop(brackets.pop()),
+            Token::Ident(_) if is_first && brackets.last() == Some(&&Token::LBrace) => {
+                if tokens.get(index + 1).map_or(false, |(next, _)| matches!(next, Token::Comma | Token::RBrace | Token::Dot)) {
+                    found.insert(span.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// How a definition starts, and the comment before it.

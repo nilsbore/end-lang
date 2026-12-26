@@ -425,7 +425,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(43) {
+        Some(match self.random.below(46) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -751,6 +751,28 @@ impl Maker {
                     match way {
                         0 => world.print(items.parts.iter().fold(1, |a, b| cap(a * 3 + b.n))),
                         _ => world.set(&other, items),
+                    }
+                })
+            }
+            // Patterns for fields
+            43..=45 => {
+                let whole = self.place(&[T, B])?;
+                let (first, second) = (self.name("p"), self.name("p"));
+                let (fields, kinds) = if whole.kind == T { (["v", "kids"], [V, K]) } else { (["a", "b"], [V, T]) };
+                self.names.values.push((first.clone(), kinds[0]));
+                self.names.values.push((second.clone(), kinds[1]));
+                let way = self.random.pick(&["", ".mut", ".give", ".share"]);
+                let line = format!("let {{{} = {}, {} = {}}} = {}{}", fields[0], first, fields[1], second, whole.text, way);
+                plain(line, move |world| {
+                    for (index, name) in [&first, &second].into_iter().enumerate() {
+                        if way == ".mut" {
+                            let mut target = world.resolve(&whole);
+                            target.path.push(index);
+                            world.slots.insert(name.clone(), Slot::Pointer(target));
+                        } else {
+                            let value = world.get(&whole).parts[index].clone();
+                            world.set(name, value)
+                        }
                     }
                 })
             }

@@ -704,6 +704,11 @@ impl<'a> Lowering<'a> {
                 self.test(pattern, &value.clone().then(Step::Item(position)), otherwise);
             }
         }
+        if let Pattern::Fields { fields, .. } = pattern {
+            for (name, pattern) in fields {
+                self.test(pattern, &value.clone().then(Step::Field(name.clone())), otherwise);
+            }
+        }
         if let Pattern::Variant { of: Cases::Union(types), index, values } = pattern {
             let matched = self.new_block();
             let ty = &types[*index];
@@ -744,6 +749,11 @@ impl<'a> Lowering<'a> {
             Pattern::Tuple(values) => {
                 for (position, pattern) in values.iter().enumerate() {
                     self.bind(pattern, &value.clone().then(Step::Item(position)), span, exact);
+                }
+            }
+            Pattern::Fields { fields, .. } => {
+                for (name, pattern) in fields {
+                    self.bind(pattern, &value.clone().then(Step::Field(name.clone())), span, exact);
                 }
             }
             Pattern::Variant { of: Cases::Union(types), index, values } => {

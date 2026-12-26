@@ -20,7 +20,7 @@ export def Random.seeded(seed: u64) -> Random =
     let a = mixed(seed)
     let b = mixed(a)
     let c = mixed(b)
-    {a = a, b = b, c = c, d = mixed(c)}
+    {a, b, c, d = mixed(c)}
 
 # One with other numbers, for example for another task. What it gives only depends on this one, and not on the order in which tasks run.
 export def Random.split(self: mut Random) -> Random = Random.seeded(self.mut.next())

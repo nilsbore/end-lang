@@ -50,6 +50,6 @@ export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Bindi
                 let change = fn(f: (mut T) -> ()) => items.change(fn(items) =>
                     for item in items.mut:
                         if key(item) == name: f(item.mut))
-                Row(key = name, make = fn() => show({get = fn() => state.get(), change = change})))
+                Row(key = name, make = fn() => show({get = fn() => state.get(), change})))
             known = kept.give
             rows))

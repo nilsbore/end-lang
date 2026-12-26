@@ -905,7 +905,9 @@ fn windows_work() {
     }
     for package in ["examples/gtk", "examples/gui_gtk"] {
         let mut command = with_cache("xvfb-run");
-        command.args(["-a", env!("CARGO_BIN_EXE_dacapo"), "test", package]);
+        // Otherwise it starts again when the last program disconnects, and refuses others in the meantime.
+        command.args(["-a", "-s", "-screen 0 1280x1024x24 -noreset"]);
+        command.args([env!("CARGO_BIN_EXE_dacapo"), "test", package]);
         let output = command.env("GSK_RENDERER", "cairo").current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
         let printed = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{}{}", printed, String::from_utf8_lossy(&output.stderr));

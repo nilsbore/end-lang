@@ -21,7 +21,7 @@ def MustUse^Command
 export def command(program: String, args: Vec[String]) -> Command =
     let words = [program]
     words.mut.extend(args)
-    {words = words, directory = path(""), variables = [], input = None, limit = None}
+    {words, directory = path(""), variables = [], input = None, limit = None}
 
 export def Command.argument(self: given Command, text: String) -> Command =
     self.words.mut.push(text)
@@ -87,7 +87,7 @@ export def type Finished = {code: i32, output: String, errors: String}
 # Everything about it, whatever its code is, and without showing any of it. What is not valid UTF-8 becomes `\u{fffd}`.
 export def Command.capture(self: Command) -> Result[Finished, NotStarted | TimedOut] =
     let (code, bytes, errors) = self.start(true)?
-    Ok({code = code, output = fromUtf8Lossy(bytes), errors = errors})
+    Ok({code, output = fromUtf8Lossy(bytes), errors})
 
 # Only the code, for programs where one that is not 0 is no mistake. If a signal ended it, that is 128 and the number of the signal.
 export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
@@ -97,7 +97,7 @@ export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
 def Command.failed(self: Command, code: i32, errors: String) -> Failed =
     let how = if code > 128: "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
     let message = "`" + self.words[0] + "` " + how + (if errors.isEmpty(): "" else: ": " + errors)
-    {code = code, errors = errors, message = message}
+    {code, errors, message}
 
 def Command.start(self: Command, keeps_output: bool) -> Result[(i32, Vec[u8], String), NotStarted | TimedOut] =
     let limit = self.limit.map(fn(limit) => limit.toSeconds()).or(-1.0)

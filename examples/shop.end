@@ -52,7 +52,7 @@ def parseOrder(line: String) -> Result[Order, {message: String}] =
 
 def withPrice(order: Order, prices: Map[String, i64]) -> Result[Priced, Unknown] =
     let price = prices.get(order.item).okOr({message = "no price for " + order.item, id = order.id})?
-    Ok({**order, price = price})
+    Ok({**order, price})
 
 def pack(order: Priced) -> Packed = {**order, parcels = (order.count + 9) / 10}
 

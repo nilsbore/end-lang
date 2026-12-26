@@ -2,7 +2,7 @@ from std.random import secretText
 
 def type Log without copy = {name: String, put: Sender[String], cleanup: Cleanup}
 def Log.new(name: String, put: Sender[String]) -> Log =
-    {name = name, put = put, cleanup = onRelease(fn() => put.put("released " + name))}
+    {name, put, cleanup = onRelease(fn() => put.put("released " + name))}
 def Log.close(self: given Log) -> () = self.put.put("closed " + self.name)
 
 def test "a task can change a value that was given to it" =

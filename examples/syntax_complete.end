@@ -272,6 +272,22 @@ def arithmetic_examples() -> i32 =
     return sum
 
 # ============================================================================
+# FIELDS BY THEIR NAMES
+# ============================================================================
+
+# `{city, code}` is short for `{city = city, code = code}`
+def makeAddress(city: String, code: i32) -> {city: String, code: i32} = {city, code}
+
+# In a pattern, it takes a value apart. Other fields do not matter
+def describeAddress(address: {city: String, code: i32}) -> String = match address:
+    | {code = 0} => "nowhere"
+    | {city = name, code} => name + " " + code.toString()
+
+def cityOf(address: T) -> String for T: {city: String} =
+    let {city} = address
+    city
+
+# ============================================================================
 # DEMONSTRATING TYPE SAFETY WITH INTERSECTION TYPES
 # ============================================================================
 

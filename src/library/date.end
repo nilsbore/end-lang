@@ -162,13 +162,13 @@ export def type Moment = {private seconds: i64, private nanoseconds: i32}
 
 export def Moment.now() -> Moment =
     let (seconds, nanoseconds) = systemTime()
-    {seconds = seconds, nanoseconds = nanoseconds}
+    {seconds, nanoseconds}
 def systemTime() -> (i64, i32) = builtin
 
 # Seconds since the start of 1970 in UTC, which many other programs count.
 export def Moment.ofUnix(seconds: i64) -> Moment =
     if seconds < i64(firstDay) * 86400 || seconds >= i64(lastDay + 1) * 86400: panic("only times from the year 1 to 9999 can be used")
-    {seconds = seconds, nanoseconds = 0}
+    {seconds, nanoseconds = 0}
 export def Moment.toUnix(self: Moment) -> i64 = self.seconds
 
 export def Moment.add(self: Moment, time: Duration) -> Moment =
@@ -200,7 +200,7 @@ def localOffset(seconds: i64) -> i32 = builtin
 export def Moment.dateTime(self: Moment, zone: Zone) -> DateTime =
     let seconds = self.seconds + i64(zone.ahead(self.seconds)) - i64(firstDay) * 86400
     let date = inCalendar(i64(firstDay) + (if seconds < 0: i64(-1) else: seconds / 86400))
-    {date = date, second_of_day = i32(seconds % 86400)}
+    {date, second_of_day = i32(seconds % 86400)}
 
 # When a clock there shows this. `None` if it never does, since summer time starts and it skips an hour. If it does so twice, since
 # summer time ends, it is the first one.
@@ -210,7 +210,7 @@ export def DateTime.moment(self: DateTime, zone: Zone) -> Option[Moment] =
     let (before, after) = (zone.ahead(shown - 86400), zone.ahead(shown + 86400))
     for ahead in [max(before, after), min(before, after)]:
         let seconds = shown - i64(ahead)
-        if zone.ahead(seconds) == ahead: return Some({seconds = seconds, nanoseconds = 0})
+        if zone.ahead(seconds) == ahead: return Some({seconds, nanoseconds = 0})
     None
 
 export def today(zone: Zone) -> Date = Moment.now().dateTime(zone).date

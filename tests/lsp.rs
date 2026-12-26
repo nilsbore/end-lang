@@ -309,6 +309,7 @@ fn what_fits_is_suggested_in_unfinished_code() {
         ("text.|", "split len chars toString", "width"),
         ("list[0].|", "toString", "width"),
         ("let f = fn(y: Box) => y.|", "width", "secret"),
+        ("let {wi|} = b", "width", "secret text"),
     ];
     for (code, fitting, others) in cases {
         let marked = format!("{}    {}\n\ndef after() -> () = ()\n", MAIN, code);
@@ -383,6 +384,34 @@ fn renaming_keeps_the_meaning() {
     assert_eq!(answer["error"]["message"], "something else is called `b` already, and would be used instead");
     let answer = editor.at("rename", "single.end", marked, json!({"newName": "a"}));
     assert!(answer["error"].is_null(), "{}", answer);
+    // `{name}` is a field and a variable at once.
+    let source = "def type P = {name: String, n: i32}\ndef make(name: String, n: i32) -> P = {name, n = n}\ndef f(p: P) -> P =\n    let {name, n} = p\n    {name, n}\n";
+    fs::write(directory.path().join("short.end"), "").unwrap();
+    editor.open("short.end", source);
+    let mut becomes = |marked: &str, name: &str| {
+        let marked = source.replacen(&marked.replace('|', ""), marked, 1);
+        let answer = editor.at("rename", "short.end", &marked, json!({"newName": name}));
+        let edits = answer["result"]["changes"][editor.uri("short.end")].as_array().unwrap_or_else(|| panic!("{}", answer)).clone();
+        let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+        for edit in edits.iter().rev() {
+            let (start, end) = (&edit["range"]["start"], &edit["range"]["end"]);
+            let at = |place: &Value| place["character"].as_u64().unwrap() as usize;
+            lines[start["line"].as_u64().unwrap() as usize].replace_range(at(start)..at(end), edit["newText"].as_str().unwrap());
+        }
+        lines.join("\n") + "\n"
+    };
+    assert_eq!(
+        becomes("P = {na|me: S", "title"),
+        "def type P = {title: String, n: i32}\ndef make(name: String, n: i32) -> P = {title = name, n = n}\ndef f(p: P) -> P =\n    let {title = name, n} = p\n    {title = name, n}\n"
+    );
+    assert_eq!(
+        becomes("let {na|me, n}", "title"),
+        "def type P = {name: String, n: i32}\ndef make(name: String, n: i32) -> P = {name, n = n}\ndef f(p: P) -> P =\n    let {name = title, n} = p\n    {name = title, n}\n"
+    );
+    assert_eq!(
+        becomes("make(na|me: S", "title"),
+        "def type P = {name: String, n: i32}\ndef make(title: String, n: i32) -> P = {name = title, n = n}\ndef f(p: P) -> P =\n    let {name, n} = p\n    {name, n}\n"
+    );
 }
 
 /// Every reference has to be known for that. The server checks the changed program itself.

@@ -87,7 +87,7 @@ def read_shops(dir: Path) -> Result[Vec[Shop], FileError | BadTable] =
     let shops: Vec[Shop] = []
     for values in read_table(dir / "shops.csv", 3)?:
         let rate = values[2].toInt().okOr(BadTable(message = "the rate of " + values[0] + " is not a number"))?
-        shops.mut.push({name = values[0], file = values[1], rate = rate})
+        shops.mut.push({name = values[0], file = values[1], rate})
     Ok(shops)
 
 def read_catalog(dir: Path) -> Result[Map[String, Product], FileError | BadTable] =
@@ -107,9 +107,9 @@ def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[
         lines.mut.push(line)
         count = count + 1
         if lines.len() == batch_size:
-            put.put({shop = index, part = part, first = count - lines.len(), lines = replace(lines.mut, [])})
+            put.put({shop = index, part, first = count - lines.len(), lines = replace(lines.mut, [])})
             part = part + 1
-    put.put({shop = index, part = part, first = count - lines.len(), lines = lines.give})
+    put.put({shop = index, part, first = count - lines.len(), lines.give})
     file.give.close()?
     Ok(count)
 
@@ -123,13 +123,13 @@ def clean_all(work: Receiver[Lines], shops: Vec[Shop], catalog: Map[String, Prod
         for (i, line) in part.lines.items().enumerate():
             match sale(line, shop, catalog):
             | Ok(sale) => sales.mut.push(sale)
-            | Err(reason) => rejected.mut.push({file = shop.file, line = part.first + i + 2, reason = reason})
-        put.put({shop = part.shop, part = part.part, sales = sales.give, rejected = rejected.give})
+            | Err(reason) => rejected.mut.push({file = shop.file, line = part.first + i + 2, reason})
+        put.put({shop = part.shop, part = part.part, sales.give, rejected.give})
 
 # Batches arrive in any order, and the result should not depend on that.
 def in_order(batches: Receiver[Batch]) -> Vec[Batch] =
     let all = collect(batches)
-    all.mut.sortBy(fn(batch) => (batch.shop, batch.part))
+    all.mut.sortBy(fn({shop, part}) => (shop, part))
     all
 
 def by_shop(batches: Vec[Batch], shops: i32) -> Vec[Vec[Batch]] =
@@ -152,13 +152,13 @@ def finish(batches: Vec[Batch]) -> Part =
                 report.mut.count(sale)
                 clean.mut.push(clean_row(sale))
             else: doubles = doubles + 1
-        for r in batch.rejected: rejected.mut.push(row([r.file, r.line.toString(), r.reason.toString()]) + "\n")
+        for {file, line, reason} in batch.rejected: rejected.mut.push(row([file, line.toString(), reason.toString()]) + "\n")
     {
-        report = report,
+        report,
         clean = join(clean, ""),
         rejected = join(rejected, ""),
         sales = clean.len(),
-        doubles = doubles,
+        doubles,
         wrong = rejected.len(),
     }
 

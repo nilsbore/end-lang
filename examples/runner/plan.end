@@ -29,7 +29,7 @@ def add(name: String, known: Map[String, Job], around: Vec[String], done: mut Se
         Ok(())
 
 def job(name: String, needs: Vec[String]) -> Job =
-    {name = name, words = ["true"], needs = needs.share, inputs = [], limit = None, retries = 0}
+    {name, words = ["true"], needs.share, inputs = [], limit = None, retries = 0}
 
 def names(jobs: Vec[Job], wanted: Vec[String]) -> String = match plan(jobs, wanted):
     | Ok(found) => join(found.map(fn(job) => job.name), " ")

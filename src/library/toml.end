@@ -38,7 +38,7 @@ export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType
     match self.value:
     | Table(entries) =>
         match entries.get(key):
-        | Some(value) => Ok({value = value.share, path = path})
+        | Some(value) => Ok({value.share, path})
         | None => Err(Missing(path = path, message = path + " is missing"))
     | _ => Err(self.wrong("a table"))
 
@@ -114,7 +114,7 @@ export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Table(entries) =>
         let parts: Vec[(String, Part)] = []
-        for (key, value) in entries: parts.mut.push((key, {value = value.share, path = self.inside(key)}))
+        for (key, value) in entries: parts.mut.push((key, {value.share, path = self.inside(key)}))
         Ok(parts)
     | _ => Err(self.wrong("a table"))
 
@@ -185,7 +185,7 @@ def type Node without copy =
     # `[[a]]`
     | Group(Vec[Branch])
 
-def branch(origin: Origin) -> Branch = {entries = Map.new(), origin = origin}
+def branch(origin: Origin) -> Branch = {entries = Map.new(), origin}
 
 export def parseToml(text: String) -> Result[Value, TomlError] =
     let parser = Parser(text = text, chars = text.chars(), depth = 0)
@@ -296,7 +296,7 @@ def Parser.error(self: Parser, message: String) -> TomlError = self.error_at(sel
 
 def Parser.error_at(self: Parser, at: i32, message: String) -> TomlError =
     let before = self.text.slice(0, at).split("\n")
-    {line = before.len(), column = before[before.len() - 1].graphemes().count() + 1, message = message}
+    {line = before.len(), column = before[before.len() - 1].graphemes().count() + 1, message}
 
 # What comes next, for messages.
 def Parser.next_shown(self: Parser) -> String = match self.chars.peek():
@@ -681,7 +681,7 @@ def time(text: String) -> Result[Time, String] =
     let hour = two_digits(text, 0, 23).okOr(invalid)?
     let minute = two_digits(text, 3, 59).okOr(invalid)?
     if text.get(2, 3) != Some(":"): return Err(invalid)
-    if text.len() == 5: return Ok({hour = hour, minute = minute, second = 0, nanosecond = 0})
+    if text.len() == 5: return Ok({hour, minute, second = 0, nanosecond = 0})
     # 60 is for leap seconds
     let second = two_digits(text, 6, 60).okOr(invalid)?
     if text.get(5, 6) != Some(":"): return Err(invalid)
@@ -692,7 +692,7 @@ def time(text: String) -> Result[Time, String] =
         # More digits are left out
         let nine = (fraction + "00000000").slice(0, 9)
         nanosecond = i32(nine.toInt().okOr(invalid)?)
-    Ok({hour = hour, minute = minute, second = second, nanosecond = nanosecond})
+    Ok({hour, minute, second, nanosecond})
 
 def two_digits(text: String, at: i32, most: i32) -> Option[i32] =
     let digits = text.get(at, at + 2)?

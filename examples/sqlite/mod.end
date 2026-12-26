@@ -47,7 +47,7 @@ export def Database.memory() -> Result[Database, SqlError] = connected(":memory:
 def connected(name: String) -> Result[Database, SqlError] =
     let opened = connect(name)
     match opened.connection.give:
-    | Some(connection) => Ok({connection = connection.give})
+    | Some(connection) => Ok({connection.give})
     | None => Err({code = opened.code, message = name + ": " + opened.message})
 
 # One statement that changes something. Gives how many rows it changed.
@@ -84,9 +84,9 @@ export def Database.rows(self: Database, sql: String, values: Vec[Value]) -> Res
             | Real(x) => bindReal(statement, at, x)
             | Text(text) => bindText(statement, at, text)
             | Bytes(bytes) => bindBytes(statement, at, bytes)
-        if code != 0: return Err({code = code, message = "value " + at.toString() + " is too large, in `" + sql + "`"})
+        if code != 0: return Err({code, message = "value " + at.toString() + " is too large, in `" + sql + "`"})
     let names = collect(range(0, columns(statement)).map(fn(at) => columnName(statement, at)))
-    Ok({statement = statement.give, names = names.give, is_done = false})
+    Ok({statement.give, names.give, is_done = false})
 
 # The number that the last new row got.
 export def Database.lastRow(self: Database) -> i64 = lastRow(self.connection)
@@ -107,7 +107,7 @@ export def Database.transaction(self: Database, work: () -> Result[T, E]) -> Res
         self.script("rollback").ok()
         Err(error.share)
 
-def mistake(message: String) -> SqlError = {code = 0, message = message}
+def mistake(message: String) -> SqlError = {code = 0, message}
 
 # Reads one row with each step. The connection stays open as long as there is one of these.
 export def type Rows without copy = {private statement: Statement, private names: Vec[String], private is_done: bool}

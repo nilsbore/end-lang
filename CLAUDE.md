@@ -233,7 +233,7 @@ def MustUse^Change                               # there is nothing to write
 def type Order = {id: i32, item: String, count: i32}
 def type Priced = Order^{price: i64}
 
-def withPrice(order: Order, price: i64) -> Priced = {**order, price = price}
+def withPrice(order: Order, price: i64) -> Priced = {**order, price}
 def worth(price: i64, count: i32) -> i64 = price * i64(count)
 def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))
 ```
@@ -246,12 +246,34 @@ def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(s
 - There is no `*` for tuples, and there are no functions with any number of arguments. The arguments of a function value and the values of a variant have
   no names, so `**` is not for them
 
+### Fields by Their Names
+
+```python
+def withPrice(order: Order, price: i64) -> Priced = {**order, price}      # price = price
+let {name, age} = person
+let {name = who, address = {city}} = person     # another variable, and nested
+
+match event:
+    | NotFound({path}) => ...
+    | Moved({from_x = 0, to_x}) => ...          # a field with a certain value
+
+for {shop, part} in batches: ...
+people.map(fn({name, age}) => name + age.toString())
+```
+
+- `{name}` stands for `{name = name}`, and `{tags.give}` for `{tags = tags.give}`, also with `.share` and `.ref`. That is only for variables, and only in braces
+- A pattern works for every value that has these fields: any type, a type parameter with such a bound, or an `A | B` if all types have them.
+  Private fields of other modules are not there
+- It borrows, moves and changes like one for a tuple: `= person`, `= person.give` and `= person.mut`
+- If a value is new or moves, a `Cleanup` in it that the pattern does not list is an error, because it would be released right away. `cleanup = _` says that this is fine
+- Parameters of a `def` have a name and a type, and no patterns
+
 ### Private Fields
 
 ```python
 # bank.end
 export def type Account = {owner: String, private balance: i64}
-export def Account.new(owner: String) -> Account = {owner = owner, balance = 0}
+export def Account.new(owner: String) -> Account = {owner, balance = 0}
 export def Account.balance(self: Account) -> i64 = self.balance
 ```
 
@@ -382,7 +404,7 @@ def main() -> () =
   multiplied and printed. `let start = Instant.now()` and `start.elapsed()` measure time
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
-  `{path = path, cleanup = onRelease(fn() => removeFile(path))}`
+  `{path, cleanup = onRelease(fn() => removeFile(path))}`
 - `Option` and `Result` with `or`, `map`, `ok`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
@@ -795,6 +817,9 @@ Rules that are easy to miss:
   function, and `ModuleWriter::bridge` makes what C calls for an argument that is a function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
+- `Pattern::Fields` has the type that it is for, since `check_left_out` in `permissions.rs` looks for a `Cleanup` that is not listed. In `patterns.rs`, all
+  fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
+- In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

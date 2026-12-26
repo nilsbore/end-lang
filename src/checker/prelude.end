@@ -192,7 +192,7 @@ else: a
 # The numbers from `start` up to, but not including, `end`.
 export def type Range without copy = {start: i32, end: i32}
 
-export def range(start: i32, end: i32) -> Range = {start = start, end = end}
+export def range(start: i32, end: i32) -> Range = {start, end}
 
 # Implement this to loop over a type with `for`. Each call gives the next value, and `None` after the last.
 export def trait Iterate for T: type without copy, Item: type = {
@@ -299,7 +299,7 @@ export def trait Iterator for I: type, T: type = {
 }
 
 open Iterator[T]^I for I: Iterate[T], T: type
-def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep = keep}
+def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep}
 def take(self: given I, count: i32) -> Limited[I] = {inner = self.give, left = count}
 def skip(self: given I, count: i32) -> Skipping[I] = {inner = self.give, left = count}
 def enumerate(self: given I) -> Numbered[I] = {inner = self.give, position = 0}
@@ -353,7 +353,7 @@ export def trait HasMap for I: type, T: type, U: type = {
     map: (given I, (T) -> U) -> Mapped[I, T, U],
 }
 
-def HasMap[T, U]^I.map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change = change}
+def HasMap[T, U]^I.map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
 
 # `items.zip(others)` gives pairs, until one of them ends.
 export def trait HasZip for I: type, J: type = {
@@ -1237,7 +1237,7 @@ export def type Mutex for T: type = {private value: Receiver[T], private back: S
 export def Mutex[T].new(value: given T) -> Mutex[T] for T: type =
     let (back, taken) = boundedChannel(1)
     back.put(value.give)
-    {value = taken, back = back}
+    {value = taken, back}
 
 # Waits until nobody else uses the value, and lets the function change it. What the function gives is the
 # result, which cannot borrow from the value.
@@ -1499,7 +1499,7 @@ def tryReadLine() -> (bool, String) = builtin
 # Where a file or directory is. It is not a text, so that the two cannot be mixed up: `path("reports") / "may.csv"`.
 export def type Path = {private text: String}
 
-export def path(text: String) -> Path = {text = text}
+export def path(text: String) -> Path = {text}
 
 # Something in this directory, also if `name` starts with a `/`. There is always exactly one `/` between them.
 export def Path.divide(self: Path, name: String) -> Path =
@@ -1581,7 +1581,7 @@ def fileError(problem: i32, path: Path, reason: String) -> AccessError =
     elif problem == 2: NoPermission(path = path, message = message)
     else: IoError(path = path, message = message)
 
-def notText(path: Path, reason: String) -> NotText = {path = path, message = path.toString() + ": " + reason}
+def notText(path: Path, reason: String) -> NotText = {path, message = path.toString() + ": " + reason}
 
 def fileResult(problem: i32, path: Path, reason: String) -> Result[(), AccessError] =
     if problem == 0: Ok(())
@@ -1645,7 +1645,7 @@ export def type File = pass
 # To read it.
 export def File.open(path: Path) -> Result[Reader, AccessError] =
     let (number, cleanup) = openFile(path, 0)?.give
-    Ok({path = path, number = number, cleanup = cleanup.give})
+    Ok({path, number, cleanup.give})
 
 # To write it. Replaces the file if there is one.
 export def File.create(path: Path) -> Result[Writer, AccessError] = writer(path, 1)
@@ -1655,7 +1655,7 @@ export def File.append(path: Path) -> Result[Writer, AccessError] = writer(path,
 
 def writer(path: Path, mode: i32) -> Result[Writer, AccessError] =
     let (number, cleanup) = openFile(path, mode)?.give
-    Ok({path = path, number = number, cleanup = cleanup.give})
+    Ok({path, number, cleanup.give})
 
 def openFile(path: Path, mode: i32) -> Result[(i64, Cleanup), AccessError] =
     let (problem, number, reason) = tryOpen(path.text, mode)

@@ -1,0 +1,78 @@
+# error: 27: this would release `cleanup` right away. Keep the whole value in a variable and take that apart, or write `cleanup = _`
+# error: 30: this would release `cleanup` right away. Keep the whole value in a variable and take that apart, or write `cleanup = _`
+# error: 33: this would release `cleanup` right away. Keep the whole value in a variable and take that apart, or write `cleanup = _`
+# error: 35: this would release `cleanup` right away. Keep the whole value in a variable and take that apart, or write `cleanup = _`
+# error: 37: this would release `cleanup` right away. Keep the whole value in a variable and take that apart, or write `cleanup = _`
+# error: 40: `P` has no field `nam`. Did you mean the field `name`?
+# error: 42: this `match` only covers some values. Add an arm such as `| _ => ...` for the others
+# error: 47: the arms above already cover this
+# error: 49: this only fits some values. Use `match` for them, with another arm for the others
+# error: 52: `B` has no field `x`. Its fields are `message`, `y`, and this can be one. Use `match` to find out
+# error: 55: `tags` is only borrowed here, so it cannot be moved. Use `tags.share` for another owner
+# error: 58: `p.tags` cannot be changed while it is borrowed
+# error: 61: field `age` is already used in this pattern
+# error: 62: `name` is already used in this pattern
+# error: 65: `i32` has no field `a`
+# error: 70: expected `i32`, found `(i32) -> ()`
+# error: 70: `{n: i32, tags: Vec[String]}` has no field `m`. Its fields are `n`, `tags`
+# error: 72: `tagz` is not defined. Did you mean `tags`?
+# error: 73: `i32` has no field `x`
+# error: 74: this `match` does not cover `B(_)`
+def type P without copy = {name: String, age: i32, tags: Vec[String]}
+def type File without copy = {path: String, cleanup: Cleanup}
+def type A = {x: i32, message: String}
+def type B = {y: i32, message: String}
+def open_one() -> File = {path = "x", cleanup = onRelease(fn() => ())}
+def a() -> String =
+    let {path} = open_one()
+    path
+def b(f: given File) -> String =
+    let {path} = f.give
+    path
+def c() -> String = match open_one():
+    | {path} => path
+def d(fs: given Vec[File]) -> () =
+    for {path} in fs.give: print(path)
+def e(o: Option[File]) -> String = match Some(open_one()):
+    | Some({path}) => path
+    | None => ""
+def f(p: P) -> () =
+    let {nam, age} = p
+    print(age)
+def g(p: P) -> i32 = match p:
+    | {age = 1} => 1
+    | {name = "x", age = 2} => 2
+def h(p: P) -> i32 = match p:
+    | {age} => age
+    | {name} => 2
+def i(p: P) -> () =
+    let {age = 3} = p
+    ()
+def j(e: A | B) -> i32 = match e:
+    | {x} => x
+def k(p: P) -> Vec[String] =
+    let {tags} = p
+    tags.give
+def l(p: given P) -> () =
+    let {tags} = p
+    p.tags.mut.push("c")
+    print(tags)
+def m(p: P) -> () =
+    let {age, age = other} = p
+    let {name, age = name} = p
+    print(name)
+def n(x: i32) -> () =
+    let {a} = x
+    print(a)
+def o(p: given P) -> P =
+    let {name, age, tags} = p.give
+    {name, age, tags}
+def q(tags: Vec[String]) -> {tags: Vec[String], n: i32} = {tags.share, n, m = 1}
+# A name that is not there
+def q2(tags: Vec[String]) -> {tags: Vec[String]} = {tagz}
+def r(p: P) -> bool = [1].map(fn({x}) => x).len() > 0
+def s(e: A | B) -> i32 = match e:
+    | {message = "a"} => 1
+    | A(_) => 2
+    | B({y = 1}) => 3
+def main() -> () = ()

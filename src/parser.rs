@@ -147,6 +147,12 @@ impl Parser {
             ("`:`", Some(Token::Ident(name)), Token::Comma | Token::RParen) => {
                 format!("Every parameter has a type, as in `{}: i32`", name)
             }
+            ("`=`, `,` or `}` in a pattern", Some(Token::Ident(name)), Token::Colon) => {
+                format!("Write `{} = x` to call the variable `x`. For a type, write `let {{...}}: T = ...`", name)
+            }
+            ("`=`, `,` or `}` in a pattern", _, Token::Dot) => {
+                "What the whole value is followed by counts for all of them, as in `let {a, b} = value.give`".to_string()
+            }
             ("`=`", Some(Token::Ident(name)), Token::Colon) if matches!(before(2), Some(Token::LBrace | Token::Comma)) => {
                 format!("Write `{} = ...` for the field of a value. A `:` is for types", name)
             }
@@ -1047,6 +1053,22 @@ impl Parser {
                 }
                 return Ok(Pattern::Tuple(items, parser.span_from(span.start)));
             }
+            if parser.eat(&Token::LBrace) {
+                let fields = parser.list(Token::RBrace, |parser| {
+                    let name = parser.name("a field name")?;
+                    let pattern = match parser.eat(&Token::Assign) {
+                        true => parser.pattern()?,
+                        false if matches!(parser.peek(), Token::Comma | Token::RBrace) => Pattern::Name(name.clone(), None),
+                        false => return parser.unexpected("`=`, `,` or `}` in a pattern"),
+                    };
+                    Ok((name, pattern))
+                })?;
+                let span = parser.span_from(span.start);
+                if fields.is_empty() {
+                    return Err(Diagnostic::new("this pattern has no fields. Write `_` for any value", span));
+                }
+                return Ok(Pattern::Fields(fields, span));
+            }
             let negative = parser.eat(&Token::Minus);
             let value = match parser.peek().clone() {
                 Token::Int(value) => Some(Literal::Nat(value)),
@@ -1079,10 +1101,10 @@ impl Parser {
         })
     }
 
-    /// What `let` and `for` give a value to: a name, or a pattern in parentheses.
+    /// What `let` and `for` give a value to: a name, or a pattern for a tuple or fields.
     fn variable(&mut self) -> Parse<Pattern> {
         match self.peek() {
-            Token::LParen | Token::Wildcard => self.pattern(),
+            Token::LParen | Token::LBrace | Token::Wildcard => self.pattern(),
             _ => Ok(Pattern::Name(self.name("a variable name")?, None)),
         }
     }
@@ -1261,6 +1283,38 @@ impl Parser {
         Ok((name, self.value()?))
     }
 
+    /// `name = value` in braces, or only `name`, `name.give`, `name.share` or `name.ref` for a variable with this name
+    fn field_value(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
+        if self.at_spread() {
+            return self.spread();
+        }
+        let is_short = matches!(self.peek(), Token::Ident(_)) && matches!(self.peek_at(1), Token::Comma | Token::RBrace | Token::Dot);
+        if !is_short {
+            return Ok((Some(self.field_name()?), self.value()?));
+        }
+        let value = self.value()?;
+        let variable = match &value.0 {
+            Expr::Access(inner, AccessOp::Give | AccessOp::Share | AccessOp::Ref) => inner,
+            _ => &value,
+        };
+        if let Expr::QualifiedIdent(QualifiedType { path, type_args }) = &variable.0 {
+            if let ([name], true) = (&path[..], type_args.is_empty()) {
+                return Ok((Some(name.clone()), value));
+            }
+        }
+        let mut inner = &value.0;
+        while let Expr::Access(object, _) = inner {
+            inner = &object.0;
+        }
+        let name = match inner {
+            Expr::Member(_, (name, _)) => name,
+            Expr::QualifiedIdent(QualifiedType { path, .. }) => path.last().map_or("name", |(name, _)| name),
+            _ => "name",
+        };
+        let message = format!("only a variable can be written without the name of the field. Write `{} = ...`", name);
+        Err(Diagnostic::new(message, value.1.clone()))
+    }
+
     fn at_spread(&self) -> bool {
         self.at(&Token::Star) && *self.peek_at(1) == Token::Star
     }
@@ -1305,12 +1359,7 @@ impl Parser {
             }
             Token::LBrace => {
                 self.advance();
-                Expr::Object(self.list(Token::RBrace, |parser| {
-                    if parser.at_spread() {
-                        return parser.spread();
-                    }
-                    Ok((Some(parser.field_name()?), parser.value()?))
-                })?)
+                Expr::Object(self.list(Token::RBrace, Self::field_value)?)
             }
             Token::LParen => {
                 self.advance();
@@ -1865,6 +1914,32 @@ def localHelper() -> i32 = 42
         assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
         assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
         assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn fields_without_their_value() {
+        let program = parse_program("def f() -> R = {a, b.give, c.share, d.ref, e = e.f, **g}").unwrap();
+        let Def::Func(def) = &program.defs[0] else { panic!("{:?}", program) };
+        let shown = format!("{:?}", def.body);
+        for name in ["a", "b", "c", "d", "e"] {
+            assert!(shown.contains(&format!("(Some((\"{}\"", name)), "{}", shown);
+        }
+        for (value, advice) in [("a.b", "Write `b = ...`"), ("a.b.give", "Write `b = ...`"), ("a.mut", "Write `a = ...`"), ("a.b()", "Write `name = ...`")] {
+            let found = error(&format!("def f() -> R = {{x = 1, {}}}", value));
+            assert!(found.contains("only a variable can be written without") && found.contains(advice), "{}", found);
+        }
+        assert!(error("def f() -> R = {a: 1}").contains("Write `a = ...` for the field"));
+        assert!(error("def f() -> R = {a + 1}").contains("expected `=`"));
+        assert!(error("def f() -> R = {_}").contains("expected a field name"));
+    }
+
+    #[test]
+    fn patterns_for_fields() {
+        assert!(parse_program("def f() -> R =\n    let {a, b = {c}, d = _} = x\n    for {a} in b: c\n    match x:\n    | {a = 1, b = Some((c, _)),} => fn({a}, {b}: T) => c\n    | D({a}) => a").is_ok());
+        assert!(error("def f() -> R =\n    let {} = x").contains("this pattern has no fields"));
+        assert!(error("def f() -> R =\n    let {a: b} = x").contains("Write `a = x` to call the variable `x`"));
+        assert!(error("def f() -> R =\n    let {a.give} = x").contains("as in `let {a, b} = value.give`"));
+        assert!(error("def f({a}: T) -> R = a").contains("expected a parameter name"));
     }
 
     #[test]

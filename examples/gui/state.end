@@ -18,7 +18,7 @@ def type Core without copy = {
 # `wake` is called when something becomes outdated, possibly on another thread. Whoever shows the interface should refresh it soon then.
 export def Ui.new(wake: given () -> ()) -> Ui =
     let core = Core(next = 0, current = 0, reads = None, readers = Map.new(), outdated = Set.new())
-    {core = Mutex.new(core.give), wake = wake.give}
+    {core = Mutex.new(core.give), wake.give}
 
 export def Ui.newId(self: Ui) -> i32 = self.core.change(fn(core) =>
     core.next = core.next + 1

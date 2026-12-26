@@ -33,7 +33,7 @@ def options(cli: mut Cli) -> Options =
             Start(cli.mut.rest("TASK", "all, if there is none"), jobs, is_forced)
         | "list" => List
         | _ => History(cli.mut.parsed("--since", "only runs from this day on, such as 2024-05-01", parseDate))
-    {file = file, action = action}
+    {file, action}
 
 def log: Path = path(".runner") / "history.jsonl"
 

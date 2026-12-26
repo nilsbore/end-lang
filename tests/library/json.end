@@ -45,7 +45,7 @@ def server(part: Part) -> Result[Server, Missing | WrongType] =
     let weight = match part.find("weight")?:
     | Some(weight) => Some(weight.number()?)
     | None => None
-    Ok({name = part.get("name")?.text()?, port = part.get("port")?.within(range(1, 65536))?, tags = texts, weight = weight})
+    Ok({name = part.get("name")?.text()?, port = part.get("port")?.within(range(1, 65536))?, tags = texts, weight})
 
 def problem(text: String) -> String = match parseJson(text):
     | Err(e) => e.message

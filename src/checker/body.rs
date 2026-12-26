@@ -1707,9 +1707,12 @@ impl<'a> BodyChecker<'a> {
                             format!("`{}` has no field `{}`{}", self.show(ty), name, advice)
                         }
                     };
-                    self.error(message, name_span);
-                    self.add_note(place);
-                    self.expr(value, None);
+                    // In `{nmae}`, only the variable is reported, if there is none either.
+                    let is_wrong = self.expr(value, None).ty.has_error();
+                    if !is_wrong || value.1.start != name_span.start {
+                        self.error(message, name_span);
+                        self.add_note(place);
+                    }
                 }
             }
         }
@@ -1921,24 +1924,35 @@ impl<'a> BodyChecker<'a> {
                 let kind = ExprKind::Field(Box::new(object), name.0.clone());
                 Expr { kind, ty, span: span.clone() }
             }
-            None => {
-                let private = self.private_field(&object.ty, &name.0);
-                let message = match (private, self.has_method(&object.ty, &name.0)) {
-                    (Some(message), true) => format!("{}. There is also a method `{}(...)`", message, name.0),
-                    (Some(message), false) => message,
-                    (None, true) => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
-                    (None, false) => self.no_member("field", &object.ty, &name.0),
-                };
-                let place = self.defined(&object.ty, Some(&name.0)).or_else(|| self.defined(&object.ty, None));
-                let value = self.failed(message, &name.1);
-                self.add_note(place);
-                value
-            }
+            None => self.has_no_field(&object.ty, name),
         }
+    }
+
+    fn has_no_field(&mut self, ty: &Ty, name: &Spanned<String>) -> Expr {
+        let private = self.private_field(ty, &name.0);
+        let message = match (private, self.has_method(ty, &name.0)) {
+            (Some(message), true) => format!("{}. There is also a method `{}(...)`", message, name.0),
+            (Some(message), false) => message,
+            (None, true) => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
+            (None, false) => self.no_member("field", ty, &name.0),
+        };
+        let place = self.defined(ty, Some(&name.0)).or_else(|| self.defined(ty, None));
+        let value = self.failed(message, &name.1);
+        self.add_note(place);
+        value
     }
 
     /// A field of an `A | B`, which all of the types have.
     fn common_field(&mut self, object: Expr, types: &[Ty], name: &Spanned<String>, span: &Span) -> Expr {
+        let Some(ty) = self.type_of_common(types, name) else { return error_expr(&name.1) };
+        self.refers_to_field(&object.ty, name, &ty);
+        let fields = [(name.0.clone(), ty.clone())].into();
+        let object = self.fit(object, &Ty::Meet(Meet { named: Default::default(), fields }));
+        Expr { kind: ExprKind::Field(Box::new(object), name.0.clone()), ty, span: span.clone() }
+    }
+
+    /// The type of such a field, or an error.
+    fn type_of_common(&mut self, types: &[Ty], name: &Spanned<String>) -> Option<Ty> {
         let mut common: Option<(Ty, Ty)> = None;
         for ty in types {
             let Some(found) = self.infer.facts(ty).fields.remove(&name.0) else {
@@ -1947,7 +1961,8 @@ impl<'a> BodyChecker<'a> {
                     false => self.private_field(ty, &name.0).unwrap_or_else(|| self.no_member("field", ty, &name.0)),
                 };
                 let message = format!("{}, and this can be one. Use `match` to find out", message);
-                return self.failed(message, &name.1);
+                self.error(message, &name.1);
+                return None;
             };
             match &common {
                 Some((other, first)) if !self.infer.unify(other, &found) => {
@@ -1959,17 +1974,14 @@ impl<'a> BodyChecker<'a> {
                         self.show(&found),
                         self.show(ty)
                     );
-                    return self.failed(message, &name.1);
+                    self.error(message, &name.1);
+                    return None;
                 }
                 Some(_) => {}
                 None => common = Some((found, ty.clone())),
             }
         }
-        let (ty, _) = common.expect("an `A | B` has at least two types");
-        self.refers_to_field(&object.ty, name, &ty);
-        let fields = [(name.0.clone(), ty.clone())].into();
-        let object = self.fit(object, &Ty::Meet(Meet { named: Default::default(), fields }));
-        Expr { kind: ExprKind::Field(Box::new(object), name.0.clone()), ty, span: span.clone() }
+        common.map(|(ty, _)| ty)
     }
 
     /// The error for a field that another module cannot see.
@@ -3151,7 +3163,11 @@ impl<'a> BodyChecker<'a> {
         let names = self.frame.scopes.pop().expect("it was just added");
         self.frame.scopes.last_mut().expect("there is always a scope").extend(names);
         if let Some(missing) = patterns::missing(self.env, std::slice::from_ref(&pattern)).first() {
-            self.error(format!("this does not cover `{}`, use `match` instead", missing), span);
+            let message = match missing.as_str() {
+                "_" => "this only fits some values. Use `match` for them, with another arm for the others".to_string(),
+                _ => format!("this does not cover `{}`, use `match` instead", missing),
+            };
+            self.error(message, span);
         }
         unit_expr(ExprKind::Destructure(pattern, Box::new(value)), span)
     }
@@ -3794,11 +3810,12 @@ impl<'a> BodyChecker<'a> {
         if !missing.is_empty() && !value.ty.has_error() && self.errors.len() == before {
             let shown: Vec<_> = missing.iter().take(3).map(|value| format!("`{}`", value)).collect();
             let more = if missing.len() > 3 { " and more" } else { "" };
-            let message = match missing[0].as_str() {
-                "_" => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
-                _ => format!("this `match` does not cover {}{}", shown.join(", "), more),
+            let is_open = missing.iter().any(|value| value == "_");
+            let message = match is_open {
+                true => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
+                false => format!("this `match` does not cover {}{}", shown.join(", "), more),
             };
-            let place = self.defined(&value.ty, None).filter(|_| missing[0] != "_");
+            let place = self.defined(&value.ty, None).filter(|_| !is_open);
             self.error(message, &match_.expr.1);
             self.add_note(place);
         }
@@ -3918,6 +3935,43 @@ impl<'a> BodyChecker<'a> {
         Pattern::Is(Box::new(Expr { kind: ExprKind::Unary(UnaryOp::Neg, Box::new(value)), ty, span: span.clone() }))
     }
 
+    /// `{name, age = 3}`. It does not matter which other fields there are.
+    fn fields_pattern(&mut self, fields: &[(Spanned<String>, ast::Pattern)], ty: &Ty, span: &Span) -> Pattern {
+        if self.infer.open_kind(ty) == Some(Kind::Any) {
+            self.error("the type of this value is not known here. Add a type annotation", span);
+            fields.iter().for_each(|(_, pattern)| drop(self.pattern(pattern, &Ty::Error)));
+            return Pattern::Any;
+        }
+        let mut found: Vec<(String, Pattern)> = Vec::new();
+        for (name, pattern) in fields {
+            if name.0 == MARKER {
+                self.suggest_members(ty, false);
+            }
+            let part = if ty.has_error() {
+                Ty::Error
+            } else if found.iter().any(|(other, _)| *other == name.0) {
+                self.error(format!("field `{}` is already used in this pattern", name.0), &name.1);
+                Ty::Error
+            } else if let Ty::Union(types) = self.infer.shallow(ty) {
+                self.type_of_common(&types, name).unwrap_or(Ty::Error)
+            } else {
+                match self.infer.facts(ty).fields.remove(&name.0) {
+                    Some(part) => part,
+                    None => {
+                        self.has_no_field(ty, name);
+                        Ty::Error
+                    }
+                }
+            };
+            if !part.has_error() {
+                self.refers_to_field(ty, name, &part);
+            }
+            let pattern = self.pattern(pattern, &part);
+            found.push((name.0.clone(), pattern));
+        }
+        Pattern::Fields { of: ty.clone(), fields: found, span: span.clone() }
+    }
+
     fn tuple_pattern(&mut self, items: &[ast::Pattern], ty: &Ty, span: &Span) -> Pattern {
         let types = match self.infer.facts(ty).base {
             Some(Ty::Tuple(types)) => types,
@@ -3960,6 +4014,7 @@ impl<'a> BodyChecker<'a> {
         let (name, span, members) = match pattern {
             ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
             ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
+            ast::Pattern::Fields(fields, span) => return self.fields_pattern(fields, ty, span),
             ast::Pattern::Literal { value, negative, span } => return self.literal_pattern(value, *negative, ty, span),
         };
         if name == "_" {
@@ -4047,6 +4102,7 @@ fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) 
         Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
             values.iter_mut().for_each(|value| replace_bind(value, id, by))
         }
+        Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| replace_bind(value, id, by)),
     }
 }
 

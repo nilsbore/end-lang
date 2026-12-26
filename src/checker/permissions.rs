@@ -452,6 +452,10 @@ impl<'a> Checker<'a> {
                 let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
                 let mode = self.expr(value, if is_mut { Need::Change } else { Need::Read });
                 self.bind(pattern, mode, &None);
+                // Whoever shares a value still has all of it.
+                if mode == Mode::Owned && !matches!(value.kind, ExprKind::Access(AccessOp::Share, _)) {
+                    self.check_left_out(pattern);
+                }
                 Mode::Owned
             }
             ExprKind::Assign(target, value) => {
@@ -1024,8 +1028,12 @@ impl<'a> Checker<'a> {
                 source.is_none() && mode == Mode::Owned && binds(pattern, path.root)
             });
             let arm = self.expr(body, if is_new { Need::Result } else { need });
+            let is_taken = source.is_none() || takes(pattern, body, &self.moves);
+            if is_taken && mode == Mode::Owned && !matches!(value.kind, ExprKind::Access(AccessOp::Share, _)) {
+                self.check_left_out(pattern);
+            }
             // Variables that are only read stay part of the whole.
-            if source.is_some() && mode == Mode::Owned && !takes(pattern, body, &self.moves) {
+            if source.is_some() && mode == Mode::Owned && !is_taken {
                 let mut variables = Vec::new();
                 bound(pattern, &mut variables);
                 for id in variables {
@@ -1059,6 +1067,29 @@ impl<'a> Checker<'a> {
             Pattern::Part(_, inner) => self.bind(inner, mode, source),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
+            }
+            Pattern::Fields { fields, .. } => fields.iter().for_each(|(_, value)| self.bind(value, mode, source)),
+        }
+    }
+
+    /// What a pattern does not mention is released once the value is taken apart. For a `Cleanup`, that has to be written.
+    fn check_left_out(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Any | Pattern::Is(_) | Pattern::Bind(_) | Pattern::Held(..) => {}
+            Pattern::Part(_, inner) => self.check_left_out(inner),
+            Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().for_each(|value| self.check_left_out(value)),
+            Pattern::Fields { of, fields, span } => {
+                fields.iter().for_each(|(_, value)| self.check_left_out(value));
+                let infer = Infer::new(self.env, &[]);
+                let all = of.members().iter().flat_map(|ty| infer.facts(ty).fields);
+                let mut left = all.filter(|(name, ty)| self.env.is_cleaning(ty) && fields.iter().all(|(other, _)| other != name));
+                if let Some((name, _)) = left.next() {
+                    let message = format!(
+                        "this would release `{0}` right away. Keep the whole value in a variable and take that apart, or write `{0} = _`",
+                        name
+                    );
+                    self.error(Diagnostic::new(message, span.clone()));
+                }
             }
         }
     }
@@ -1145,6 +1176,7 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))
         }
+        Pattern::Fields { fields, .. } => fields.iter().any(|(_, value)| binds(value, id)),
     }
 }
 

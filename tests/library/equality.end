@@ -28,7 +28,7 @@ def test "all fields" =
 
 def tree(name: String, last: Color) -> Tree =
     {name = "root", color = None, kids = [
-        {name = name, kids = [], color = Some(Red)},
+        {name, kids = [], color = Some(Red)},
         {name = "b", kids = [{name = "c", kids = [], color = Some(last)}], color = None},
     ]}
 

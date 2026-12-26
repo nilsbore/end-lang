@@ -166,6 +166,8 @@ pub enum Pattern {
     /// Exactly this literal, whose type is the built-in one that the value has or is based on.
     Is(Box<Expr>),
     Tuple(Vec<Pattern>),
+    /// Some fields of a value of this type, which can be an `A | B`.
+    Fields { of: Ty, fields: Vec<(String, Pattern)>, span: Span },
     /// The value is behind a `ref`.
     Held(Hold, Box<Pattern>),
     /// For an `A | B`, the only value is the one of that type.
@@ -343,6 +345,10 @@ impl Pattern {
                 inner.types(on_type);
             }
             Pattern::Tuple(values) => values.iter_mut().for_each(|value| value.types(on_type)),
+            Pattern::Fields { of, fields, .. } => {
+                on_type(of);
+                fields.iter_mut().for_each(|(_, value)| value.types(on_type));
+            }
             Pattern::Variant { of, values, .. } => {
                 if let Cases::Union(types) = of {
                     types.iter_mut().for_each(|ty| on_type(ty));

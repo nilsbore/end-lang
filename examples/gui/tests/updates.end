@@ -10,7 +10,7 @@ def type Part without copy = {look: Look, children: Vec[i32], parent: Option[i32
 def Window.do(self: mut Window, change: Change) -> () = match change:
     | Make(id, look, _) =>
         assert(!self.parts.contains(id))
-        self.parts[id] = {look = look, children = [], parent = None}
+        self.parts[id] = {look, children = [], parent = None}
     | Show(id, look) => self.parts[id].look = look
     | Arrange(id, children) =>
         for child in children:

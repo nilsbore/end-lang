@@ -40,7 +40,7 @@ export def todoApp(ui: Ui) -> View =
         let id = last.change(fn(last) =>
             last = last + 1
             last)
-        todos.change(fn(todos) => todos.mut.push({id = id, title = title, done = false}))
+        todos.change(fn(todos) => todos.mut.push({id, title, done = false}))
     let add = fn() =>
         let title = draft.get().trim()
         if !title.isEmpty():

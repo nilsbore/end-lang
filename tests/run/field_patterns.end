@@ -1,0 +1,102 @@
+# `{name, age}` takes a value apart, and makes one.
+def type Address = {city: String, code: i32}
+def type Person without copy = {name: String, age: i32, address: Address, tags: Vec[String]}
+def type NotFound = {path: String, message: String}
+def type Bad = {line: i32, message: String}
+def type Shape = | Circle({x: i32, r: i32}) | Dot
+def type Tree without copy = {n: i32, v: Vec[i32], kids: Vec[Tree]}
+def type File without copy = {path: String, cleanup: Cleanup}
+
+def person(name: String, age: i32) -> Person =
+    let address: Address = {city = "Kiel", code = 24}
+    let tags = ["a", "b"]
+    {name, age, address, tags.give}
+
+def about(p: Person) -> String = match p:
+    | {name = "Ada"} => "her"
+    | {age = 0, address = {city}} => "a baby in " + city
+    | {name, age, tags} => name + " " + age.toString() + tags.toString()
+
+def message(e: NotFound | Bad) -> String = match e:
+    | Bad({line = 1, message}) => "first line: " + message
+    | {message = "gone"} => "gone!"
+    | NotFound({path}) => path
+    | {message} => message
+
+def same(e: NotFound | Bad) -> String =
+    let {message} = e
+    message
+
+def area(s: Shape) -> i32 = match s:
+    | Circle({x = 0, r}) => r
+    | Circle({x, r}) => x * r
+    | Dot => 0
+
+def total(all: Vec[T]) -> i32 for T: {n: i32} =
+    let sum = 0
+    for {n} in all: sum = sum + n
+    sum
+
+def changes(t: mut Tree) -> () =
+    let {n, v, kids} = t.mut
+    n = n + 1
+    v.mut.push(n)
+    kids.mut.push({n = 0, v = [], kids = []})
+
+def taken(p: given Person) -> (Vec[String], String) =
+    let {tags, name = who} = p.give
+    (tags, who)
+
+def open_one() -> File =
+    let path = "x"
+    {path, cleanup = onRelease(fn() => print("closed"))}
+
+# Moves one field out, and what else is there is released at the end of the arm
+def kept(f: given File) -> () = match f:
+    | {path = "x", cleanup} =>
+        print("has it")
+        look(cleanup)
+    | {cleanup = _} => ()
+def look(c: Cleanup) -> () = print("still open")
+
+# An `A | B` in a variable that can be changed
+def moved(e: given NotFound | Bad) -> String =
+    let {message} = e.give
+    message
+def louder(e: mut (NotFound | Bad)) -> () =
+    let {message} = e.mut
+    message = message + "!"
+
+def main() -> () =
+    kept(open_one())
+    let gone: NotFound | Bad = Bad(line = 1, message = "a")
+    louder(gone.mut)
+    print(moved(gone))
+    for p in [person("Ada", 3), person("Bo", 0), person("Cy", 7)]: print(about(p))
+    let errors: Vec[NotFound | Bad] = [Bad(line = 1, message = "m"), Bad(line = 2, message = "gone"), NotFound(path = "p", message = "q"), Bad(line = 3, message = "z")]
+    for e in errors:
+        print(message(e) + " " + same(e))
+    print((area(Circle({x = 0, r = 4})), area(Circle({x = 2, r = 4})), area(Dot)))
+    let tree: Tree = {n = 1, v = [], kids = []}
+    let old = tree.share
+    changes(tree.mut)
+    print((tree.n, tree.v.ref, tree.kids.len(), old.n, old.v.ref, old.kids.len()))
+    print(total([tree.share, tree.share]))
+    print(taken(person("Di", 1)))
+    print([person("Ed", 5), person("Fi", 6)].map(fn({name, age}) => name + age.toString()))
+    print([{a = 1, b = 2}].fold(0, fn(sum, {a, b}) => sum + a + b))
+    let file = open_one()
+    let {path} = file
+    print("using " + path)
+    let {path = other, cleanup = _} = open_one()
+    print("after " + other)
+    match open_one():
+    | {path, cleanup} => print("in the arm " + path)
+    let wide = {a = {w = 9, x = 3, y = 4}, b = 1}
+    let {a}: {a: {x: i32}} = wide
+    print(a.x)
+    let m: Map[String, {n: i32}] = Map.new()
+    m["k"] = {n = 5}
+    for (key, {n}) in m: print(key + n.toString())
+    for (_, {n}) in m.mut: n = 6
+    print(m["k"].n)

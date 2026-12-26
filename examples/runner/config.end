@@ -27,8 +27,8 @@ def job(name: String, part: Part) -> Result[Job, Missing | WrongType] =
     let words = texts(part.get("run")?)?
     if words.isEmpty(): return Err(WrongType(path = part.path + ".run", message = part.path + ".run needs a program"))
     Ok({
-        name = name,
-        words = words,
+        name,
+        words,
         needs = part.optional("needs", texts)?.or([]),
         inputs = part.optional("inputs", texts)?.or([]).map(path),
         limit = part.optional("limit", fn(limit) => limit.number())?.map(seconds),

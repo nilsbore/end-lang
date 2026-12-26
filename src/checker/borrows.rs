@@ -1112,6 +1112,7 @@ pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().for_each(|value| bound(value, found))
         }
+        Pattern::Fields { fields, .. } => fields.iter().for_each(|(_, value)| bound(value, found)),
     }
 }
 
