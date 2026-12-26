@@ -49,6 +49,9 @@ const MODULES: &[Module] = &[
     module!("hash", c),
     module!("headers"),
     module!("http"),
+    module!("hpack"),
+    module!("http2"),
+    module!("https"),
     module!("json"),
     module!("math"),
     Module { more: &[("net_posix.h", include_str!("library/net_posix.h")), ("net_windows.h", include_str!("library/net_windows.h"))], ..module!("net", c, native) },
@@ -57,6 +60,7 @@ const MODULES: &[Module] = &[
     module!("regex", c),
     module!("server"),
     module!("url"),
+    module!("websocket", c),
     Module { more: &[("config/tls_config.h", include_str!("library/tls.h")), ("tls_windows.h", include_str!("library/tls_windows.h"))], ..module!("tls", c, native) },
     module!("toml"),
 ];

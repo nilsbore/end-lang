@@ -687,7 +687,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `std.compress` with zlib, and zip archives in End
 - [x] Connections are used again with a `Client`. It looks if one is still there before it is used, and only asks again for what can be done twice.
   Nothing hidden: `get` alone has a connection of its own. Answers can be sent and read bit by bit
-- [ ] Not there yet: HTTP/2, WebSockets, only a part of a file, requests to a server bit by bit, and names with other letters in URLs
+- [x] HTTP/2 for `Client` and `std.https`, and WebSockets on both sides (2026-12-26). The rules are written in End and not in C, because they read what strangers send. Compared with
+  the implementations of Python, Node, curl and Chrome. The headers that are sent are not remembered by the other side, since their size could tell secrets
+- [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser

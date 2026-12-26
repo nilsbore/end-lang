@@ -2,9 +2,32 @@
 from std.server import startServer, routes, Server, Request, Response, answerWire, Unreachable
 from std.net import listen, Address
 from std.tls import answerTls, Identity
+from std.https import startSecureServer
 from std.headers import Wire
 
-def app() -> (Request) -> Response = routes([
+# Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
+export def certificate: String = join([
+    "-----BEGIN CERTIFICATE-----",
+    "MIIBmzCCAUGgAwIBAgIUKRUuFMiYqQzqSj/hNZn5/QdX0NkwCgYIKoZIzj0EAwIw",
+    "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjExMzgwNVoYDzIxMjYxMjAy",
+    "MTEzODA1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
+    "PQMBBwNCAARbcN080e1odJcp4dKaZqkjhQVmlBS7oCQaoWWUdBn8cQUQ2i2Oydhl",
+    "CPRx/PgJsyliE9wwaOD4g53pCUkQhhyco28wbTAdBgNVHQ4EFgQUalE+w9fuoaOd",
+    "RL0wf5FZczkGdkIwHwYDVR0jBBgwFoAUalE+w9fuoaOdRL0wf5FZczkGdkIwDwYD",
+    "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI",
+    "zj0EAwIDSAAwRQIhAPltmM144J+EqaR16c9ccKrLRZCt58MNNCfT/uigTXonAiAQ",
+    "dFjslclgK8hYLlQTMId/a1PLzBEod2BtbUScZ/czzQ==",
+    "-----END CERTIFICATE-----",
+], "\n") + "\n"
+export def key: String = join([
+    "-----BEGIN PRIVATE KEY-----",
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgI17loYBhlhWX5Ake",
+    "i6WBTp+4/xeozgQ3WrpSt7jT/X+hRANCAARbcN080e1odJcp4dKaZqkjhQVmlBS7",
+    "oCQaoWWUdBn8cQUQ2i2OydhlCPRx/PgJsyliE9wwaOD4g53pCUkQhhyc",
+    "-----END PRIVATE KEY-----",
+], "\n") + "\n"
+
+export def app() -> (Request) -> Response = routes([
     ("GET", "/", fn(_) => Response.text("home")),
     ("GET", "/users/{name}", fn(request) => Response.text(
         request.method + " " + request.part("name") + " " + request.query.toString() + " " + request.headers.get("authorization").or(""))),
@@ -70,7 +93,7 @@ export def startRude(count: i32, extra: String) -> (Address, Task[()]) =
         (listener.address, task)
 
 # Answers so many connections with TLS.
-export def answerSecurely(certificate: String, key: String, count: i32) -> (u16, Task[()]) =
+export def answerSecurely(count: i32) -> (u16, Task[()]) =
     match listen("127.0.0.1", 0):
     | Err(e) => panic(e.message)
     | Ok(listener) =>
@@ -85,3 +108,10 @@ export def answerSecurely(certificate: String, key: String, count: i32) -> (u16,
                     | Err(_) => ()
                 | _ => panic("this does not work"))
         (listener.address.port, task)
+
+# With HTTP/2 for those who know it
+export def startSecurely() -> Server = match Identity.of(certificate, key):
+    | Err(e) => panic(e.message)
+    | Ok(identity) => match startSecureServer("127.0.0.1", 0, identity, app()):
+        | Ok(server) => server
+        | Err(e) => panic(e.message)

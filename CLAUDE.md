@@ -481,13 +481,23 @@ Other parts have to be imported, so that programs without them do not need to ch
   `answerTls` for servers
 - `from std.http import get, request`: `get(url)?.text()?`, or `request("POST", url)?.header(name, value).json(text).within(seconds(5)).send()?`. An answer such as 404
   is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file, `receive(fn(bytes) => ...)?` and `receiveLines` give it bit by bit, and
-  `upload(kind, path)` sends a file. `Client.new()` keeps connections for its next requests, also for several tasks
+  `upload(kind, path)` sends a file. `Client.new()` keeps connections for its next requests, also for several tasks, and uses HTTP/2 if the server knows it. Then
+  all requests at the same time go through one connection. `connectWebSocket("wss://...")?` is the client for WebSockets
 - `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
   answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
-  `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory
+  `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory.
+  `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless `webSocketFrom` names them
+- `from std.https import startSecureServer, Identity`: the same, encrypted and with HTTP/2. It is a module of its own, so that others do not need the library for TLS
+- `from std.websocket import Message`: `for message in socket.messages()` gives a `Text(text)` or `Binary(bytes)`, and `socket.receive()?` also says what went wrong.
+  `send(text)?`, `sendBytes(bytes)?`, `close()`. One task can receive while others send a `.share`. The other side is asked now and then if it is still there
 - `from std.url import parseUrl`: `url.host`, `url.with("q", text)`, `url / "part"` and `url.resolve(link)?`. The parts stay as they are written
 - `from std.compress import gzip, gunzip, gunzipFile, readZip, makeZip`: always with a limit for how large something can get.
   `readZip(bytes.give)?.extract(directory)?` never writes outside of the directory
+
+`std.http2`, `std.hpack` and `std.headers` are only for the others. `Protocol` in `std.http2` has the rules without waiting for anything, so tests can give it any bytes. `Http2`
+reads and writes: whoever waits for something reads for all, so a `Client` has no task that would keep the program from ending. Whoever reads never waits until something
+is sent, since the other side can be waiting for this one to read (`flushLater`). The same goes for `std.tls` and the pings of `std.websocket`. What strangers send must never
+lead to a `panic`, and everything that costs them nothing is counted (`annoy`).
 
 They can have `builtin` functions, like the prelude, or a C file next to them, which is for more than a few lines of C. New modules go into `MODULES` in
 `src/library.rs`, which also says if they have C code, and what would be the `[c]` of a package. So a large C library is only downloaded for programs
@@ -809,6 +819,7 @@ The `examples/` directory contains various language examples:
   wrongly
 - `gtk/` - A package for windows with the GTK 4 of the computer, and a small program. Its tests need a display
 - `links.end` - Finds links of a page that lead nowhere, with `std.http` and `std.regex`
+- `chat.end` - A chat in the browser with WebSockets, where a slow guest does not keep the others waiting
 - `notes.end` - A small website with a form and JSON, with `std.server`
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
@@ -1005,6 +1016,7 @@ Rules that are easy to miss:
   runtime otherwise. Functions that get a function have an `inlinehint`, since `map` is slow if it calls one for each element
 - Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
   variable that was changed
+- `let _ = x.give` moves `x` into a variable that nobody uses, so it is released right there
 - Variables release what they hold after their last use, not at the end of their block. Those with a `Cleanup` somewhere
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a

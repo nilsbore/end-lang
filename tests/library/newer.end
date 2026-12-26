@@ -1,0 +1,296 @@
+# HTTP/2
+from std.hpack import Decoder, packed, BadHeaders
+from std.encoding import fromHex, toHex
+from std.http import Client, get, request, HttpError, BadStatus
+from std.server import answerWire, Limits, Response, routes
+from std.https import startSecureServer, Identity
+from std.headers import Wire
+from std.net import Address, ConnectionLost
+from std.tls import Trust, BadCertificate
+from std.files import temporaryDirectory
+from answers import app, startSecurely, certificate, key
+
+def bytes(hex: String) -> Vec[u8] = match fromHex(hex.replace(" ", "")):
+    | Ok(bytes) => bytes
+    | Err(_) => panic("`" + hex + "` is wrong")
+
+def decoded(hex: String) -> Result[Vec[(String, String)], BadHeaders] =
+    let decoder = Decoder.new()
+    decoder.mut.headers(bytes(hex), 1000)
+
+def test "headers of the standard" =
+    let decoder = Decoder.new()
+    let first = [(":method", "GET"), (":scheme", "http"), (":path", "/"), (":authority", "www.example.com")]
+    # With and without the short codes, and each one with what was remembered before
+    for parts in [
+        ["8286 8441 0f77 7777 2e65 7861 6d70 6c65 2e63 6f6d", "8286 84be 5808 6e6f 2d63 6163 6865", "8287 85bf 400a 6375 7374 6f6d 2d6b 6579 0c63 7573 746f 6d2d 7661 6c75 65"],
+        ["8286 8441 8cf1 e3c2 e5f2 3a6b a0ab 90f4 ff", "8286 84be 5886 a8eb 1064 9cbf", "8287 85bf 4088 25a8 49e9 5ba9 7d7f 8925 a849 e95b b8e8 b4bf"],
+    ]:
+        let decoder = Decoder.new()
+        assertEqual(decoder.mut.headers(bytes(parts[0]), 1000).or([]), first)
+        let second = first.share
+        second.mut.push(("cache-control", "no-cache"))
+        assertEqual(decoder.mut.headers(bytes(parts[1]), 1000).or([]), second)
+        let third = [(":method", "GET"), (":scheme", "https"), (":path", "/index.html"), (":authority", "www.example.com"), ("custom-key", "custom-value")]
+        assertEqual(decoder.mut.headers(bytes(parts[2]), 1000).or([]), third)
+    # Only what fits is remembered.
+    assertEqual(decoder.mut.headers(bytes("3f 02 40 01 61 01 62 be"), 1000).or([]), [])
+    assertEqual(decoded("3f 03 40 01 61 01 62 be").or([]), [("a", "b"), ("a", "b")])
+
+def test "headers there and back" =
+    let long = "0123456789ü".repeat(500)
+    let headers = [(":method", "GET"), (":path", "/ü?a=b"), ("cookie", long), ("x-own", ""), ("content-type", "text/plain")]
+    let decoder = Decoder.new()
+    for _ in range(0, 3): assertEqual(decoder.mut.headers(packed(headers, true), 100000).or([]), headers)
+
+def test "headers that are wrong" =
+    let says = fn(hex: String) => match decoded(hex):
+        | Ok(found) => found.toString()
+        | Err(e) => e.message
+    assertEqual(says("80"), "a header has a number that does not exist")
+    assertEqual(says("be"), "a header has a number that does not exist")
+    assertEqual(says("ff ffff ffff ffff"), "a number is too large")
+    assertEqual(says("ff"), "the headers end too early")
+    assertEqual(says("00 05 6162"), "the headers end too early")
+    assertEqual(says("3f e2 1f"), "the table is larger than allowed")
+    assertEqual(says("82 20"), "the size of the table changes between headers")
+    # The rest of the last byte has to be ones, and less than a byte.
+    assertEqual(says("00 01 61 81 18"), "a text does not end where it should")
+    assertEqual(says("00 01 61 82 1fff"), "a text does not end where it should")
+    assertEqual(says("00 01 61 84 ffff ffff"), "a text has a wrong character")
+    # A few bytes that stand for many
+    let bomb = "40 01 61 7f 9d02" + "62".repeat(412) + "be".repeat(100)
+    assertEqual(says(bomb), "there are too many headers")
+
+# Raw frames
+
+def frame(kind: i32, flags: i32, stream: i32, body: Vec[u8]) -> Vec[u8] =
+    let size = body.len()
+    let all = [u8(size / 65536), u8(size / 256 % 256), u8(size % 256), u8(kind), u8(flags), 0, 0, u8(stream / 256), u8(stream % 256)]
+    all.mut.extend(body)
+    all
+
+def asked(method: String, target: String, more: Vec[(String, String)]) -> Vec[u8] =
+    let headers = [(":method", method), (":scheme", "https"), (":authority", "h"), (":path", target)]
+    headers.mut.extend(more)
+    packed(headers, false)
+
+# What the server says to these frames: `H1` for headers, `D1:text` for data, `R1:7` for a reset with this error and `G:1` for the end. A `.` is the end
+# of an answer.
+def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
+    let all = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes()
+    for frame in frames: all.mut.extend(frame)
+    let position = Mutex.new(0)
+    let answers: Mutex[Vec[u8]] = Mutex.new([])
+    let wire: Wire = {
+        read = fn() -> Result[Vec[u8], ConnectionLost | TimedOut] =>
+            let part = position.change(fn(at) =>
+                let start = at
+                at = min(at + size, all.len())
+                all.slice(start, at))
+            if !part.isEmpty(): return Ok(part)
+            # As if the client waits for the answers
+            sleep(milliseconds(10))
+            Err(TimedOut(message = "nothing more")),
+        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+    }
+    answerWire(wire.give, Address(host = "test", port = 1), 1000, routes([
+        ("GET", "/", fn(_) => Response.text("home")),
+        ("POST", "/size", fn(request) => Response.text(request.body.len().toString())),
+        ("GET", "/slow", fn(_) =>
+            sleep(milliseconds(30))
+            Response.text("slow")),
+        ("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
+            out.write("half")?
+            Err({message = "this went wrong"}))),
+    ]))
+    let found = answers.get()
+    let shown: Vec[String] = []
+    let at = 0
+    while at < found.len():
+        let size = i32(found[at + 1]) * 256 + i32(found[at + 2])
+        let (kind, flags) = (i32(found[at + 3]), i32(found[at + 4]))
+        let stream = (i32(found[at + 7]) * 256 + i32(found[at + 8])).toString()
+        let body = found.slice(at + 9, at + 9 + size)
+        let end = if kind < 2 && flags % 2 == 1: "." else: ""
+        let last = fn() => i32(body[body.len() - 1]).toString()
+        if kind == 0: shown.mut.push("D" + stream + ":" + fromUtf8Lossy(body) + end)
+        elif kind == 1: shown.mut.push("H" + stream + end)
+        elif kind == 3: shown.mut.push("R" + stream + ":" + last())
+        elif kind == 6: shown.mut.push("P")
+        elif kind == 7: shown.mut.push("G:" + last())
+        at = at + 9 + size
+    shown.items().join(" ")
+
+def settings: Vec[u8] = frame(4, 0, 0, [])
+
+# After the settings, which have to come first
+def said(frames: Vec[Vec[u8]]) -> String =
+    let all = [settings.share]
+    all.mut.extend(frames)
+    let whole = saidTo(all, 100000)
+    assertEqual(saidTo(all, 7), whole)
+    whole
+
+def test "requests in frames" =
+    let ask = asked("GET", "/", [])
+    assertEqual(said([frame(1, 5, 1, ask)]), "H1 D1:home. G:0")
+    # In parts, with how important it is, with something to hide its length, and with more headers at the end
+    assertEqual(said([frame(1, 1, 1, ask.slice(0, 2)), frame(9, 0, 1, ask.slice(2, 4)), frame(9, 4, 1, ask.slice(4, ask.len()))]), "H1 D1:home. G:0")
+    let padded: Vec[u8] = [2, 0, 0, 0, 0, 9]
+    padded.mut.extend(ask)
+    padded.mut.extend([0, 0])
+    assertEqual(said([frame(1, 45, 1, padded)]), "H1 D1:home. G:0")
+    let post = asked("POST", "/size", [("content-length", "3")])
+    assertEqual(said([frame(1, 4, 1, post), frame(0, 0, 1, [1, 2]), frame(0, 9, 1, [2, 3, 0, 0])]), "H1 D1:3. G:0")
+    assertEqual(said([frame(1, 4, 1, post), frame(0, 0, 1, [1, 2, 3]), frame(1, 5, 1, packed([("a", "b")], false))]), "H1 D1:3. G:0")
+    assertEqual(said([frame(1, 5, 1, asked("HEAD", "/", []))]), "H1. G:0")
+    assertEqual(said([frame(1, 5, 1, asked("GET", "/no", []))]), "H1 D1:404 Not Found\n. G:0")
+    assertEqual(said([frame(1, 5, 1, asked("GET", "/cut", []))]), "H1 D1:half R1:2 G:0")
+    assertEqual(said([frame(6, 0, 0, [1, 2, 3, 4, 5, 6, 7, 8]), frame(99, 1, 7, [1])]), "P G:0")
+    # Too much is an answer for this request, and the others go on.
+    let much = [frame(1, 4, 1, asked("POST", "/size", []))]
+    much.mut.push(frame(0, 0, 1, "x".repeat(2000).bytes()))
+    assertEqual(said(much), "H1 D1:413 Content Too Large\n. R1:0 G:0")
+
+def test "requests at the same time" =
+    # The second one does not wait for the first.
+    let both = said([frame(1, 5, 1, asked("GET", "/slow", [])), frame(1, 5, 3, asked("GET", "/", []))])
+    assertEqual(both, "H3 D3:home. H1 D1:slow. G:0")
+    # Not more than was allowed, and only as much as the other side has room for
+    let all = collect(range(0, 101)).map(fn(i) => frame(1, 5, 2 * i + 1, asked("GET", "/slow", [])))
+    all.mut.insert(0, settings.share)
+    let many = saidTo(all, 100000)
+    assert(many.contains("R201:7") && many.contains("D199:slow."))
+    # The first byte can come alone.
+    let small = frame(4, 0, 0, [0, 4, 0, 0, 0, 1])
+    let found = saidTo([settings.share, small.give, frame(1, 5, 1, asked("GET", "/", [])), frame(8, 0, 1, [0, 0, 0, 3])], 100000)
+    assertEqual(found.replace(" D1:", " "), if found.contains("D1:h "): "H1 h ome. G:0" else: "H1 home. G:0")
+
+def test "requests that break the rules" =
+    let ask = asked("GET", "/", [])
+    let post = asked("POST", "/size", [("content-length", "3")])
+    let ends = fn(frames: Vec[Vec[u8]]) => said(frames).split(" ").items().first().or("")
+    # Only this one is over.
+    for more in [("A", "b"), ("connection", "close"), ("te", "gzip"), ("a", "b\r\nc: d"), (":path", "/"), ("content-length", "1"), ("a b", "c")]:
+        assertEqual(ends([frame(1, 5, 1, asked("GET", "/", [more]))]), "R1:1")
+    assertEqual(ends([frame(1, 5, 1, packed([(":method", "GET"), (":scheme", "https")], false))]), "R1:1")
+    assertEqual(ends([frame(1, 5, 1, packed([(":method", "GET"), ("a", "b"), (":scheme", "https"), (":path", "/")], false))]), "R1:1")
+    assertEqual(ends([frame(1, 4, 1, post), frame(0, 1, 1, [1, 2])]), "R1:1")
+    assertEqual(ends([frame(1, 4, 1, post), frame(0, 1, 1, [1, 2, 3, 4])]), "R1:1")
+    # All of it is over.
+    assertEqual(saidTo([frame(1, 5, 1, ask)], 1000), "G:1")
+    let wrong = [
+        (1, [frame(1, 5, 2, ask)]),
+        (1, [frame(1, 5, 0, ask)]),
+        (1, [frame(0, 1, 1, [1])]),
+        (1, [frame(1, 1, 1, ask), frame(6, 0, 0, [1, 2, 3, 4, 5, 6, 7, 8])]),
+        (1, [frame(1, 1, 1, ask), frame(9, 4, 3, [])]),
+        (1, [frame(9, 4, 1, ask)]),
+        (1, [frame(1, 4, 1, post), frame(0, 9, 1, [9, 1])]),
+        (1, [frame(5, 4, 1, ask)]),
+        (1, [frame(3, 0, 9, [0, 0, 0, 0])]),
+        (1, [frame(4, 0, 0, [0, 2, 0, 0, 0, 2])]),
+        (3, [frame(4, 0, 0, [0, 4, 255, 0, 0, 0])]),
+        (3, [frame(8, 0, 0, [127, 255, 255, 255])]),
+        (3, [frame(8, 0, 0, [0, 0, 0, 0])]),
+        (6, [frame(6, 0, 0, [1])]),
+        (6, [frame(4, 0, 0, [1])]),
+        (6, [frame(0, 0, 1, "x".repeat(16385).bytes())]),
+        (9, [frame(1, 5, 1, [255, 255, 3])]),
+    ]
+    for (code, frames) in wrong: assertEqual(said(frames), "G:" + code.toString())
+
+def test "work for nothing" =
+    let rest = fn(text: String) => text.slice(max(text.len() - 4, 0), text.len())
+    let many = fn(frame: Vec[u8], count: i32) =>
+        let all: Vec[u8] = []
+        for _ in range(0, count): all.mut.extend(frame)
+        all
+    assertEqual(rest(saidTo([settings.share, many(frame(6, 0, 0, [1, 2, 3, 4, 5, 6, 7, 8]), 3000)], 100000)), "G:11")
+    assertEqual(rest(saidTo([many(settings, 3000)], 100000)), "G:11")
+    assertEqual(rest(saidTo([settings.share, frame(1, 1, 1, asked("GET", "/", [])), many(frame(9, 0, 1, []), 3000)], 100000)), "G:11")
+    # Requests that are given up at once
+    let all = [settings.share]
+    for i in range(0, 1000):
+        all.mut.push(frame(1, 5, 2 * i + 1, asked("GET", "/slow", [])))
+        all.mut.push(frame(3, 0, 2 * i + 1, [0, 0, 0, 8]))
+    assertEqual(rest(saidTo(all, 100000)), "G:11")
+
+# Both sides together
+
+def ask(client: Client, url: String) -> Result[String, HttpError | NotUtf8 | BadCertificate] =
+    Ok(client.request("GET", url)?.trusting(Trust.only(certificate)?).send()?.text()?)
+
+def test "one connection for all" -> Result[(), {message: String}] =
+    let server = startSecurely()
+    let start = "https://localhost:" + server.address.port.toString()
+    let client = Client.new()
+    let trust = Trust.only(certificate)?
+    # Also if they start at the same time, and nobody knows the server yet
+    let found = collect(range(0, 40)).parallelMap(fn(_) => ask(client, start + "/peer").ok().or("?"))
+    assert(found[0] != "?" && found.all(fn(port) => port == found[0]))
+    let post = fn(path: String) => client.request("POST", start + path)
+    let body = "Grüße".repeat(100000)
+    assertEqual(post("/peer")?.trusting(trust).text(body).send()?.text()?, found[0] + " 700000")
+    let echo = client.request("POST", start + "/echo")?.trusting(trust).header("X-Test", "a").text(body).send()?
+    assertEqual(echo.text()?, "POST text/plain; charset=utf-8 a " + body)
+    assertEqual((echo.status, echo.headers.get("Content-Type")), (200, Some("text/plain; charset=utf-8")))
+    assertEqual(post("/form")?.trusting(trust).form([("a", "1&2")]).send()?.text()?, "[(a, 1&2)]")
+    assertEqual(ask(client, start + "/users/Gr%C3%BC%C3%9Fe?q=1")?, "GET Grüße [(q, 1)] ")
+    assertEqual(ask(client, start + "/peer/moved")?, found[0])
+    assertEqual(ask(client, start + "/parts")?, "part 0\npart 1\npart 2\npart 3\npart 4\n")
+    match client.request("GET", start + "/nothing")?.trusting(trust).send():
+    | Err(BadStatus(e)) => assertEqual((e.status, e.details), (404, "404 Not Found"))
+    | _ => panic("there is nothing")
+    assertEqual(client.request("HEAD", start + "/large")?.trusting(trust).send()?.headers.get("content-length"), Some("3000000"))
+    # What broke off is an error, and never looks complete.
+    assert(ask(client, start + "/cut").isErr())
+    # Others are not in the way, and one that nobody needs any more does not end the connection.
+    let count = 0
+    client.request("GET", start + "/events")?.trusting(trust).receive(fn(bytes) =>
+        count = count + bytes.len()
+        count < 100)?
+    let work = temporaryDirectory()?
+    client.request("GET", start + "/large")?.trusting(trust).download(work.path / "a")?
+    assertEqual(post("/peer")?.trusting(trust).upload("text/plain", work.path / "a").send()?.text()?, found[0] + " 3000000")
+    assert(client.request("GET", start + "/large")?.trusting(trust).atMost(10).send().isErr())
+    assertEqual(ask(client, start + "/peer")?, found[0])
+    # Without a `Client`, there is no use for it.
+    assertEqual(request("GET", start + "/users/a")?.trusting(trust).send()?.text()?, "GET a [] ")
+    server.give.stop()
+    # It is gone, and nobody tries for long.
+    assert(ask(client, start + "/peer").isErr())
+    Ok(())
+
+def test "much at the same time" -> Result[(), {message: String}] =
+    let server = startSecurely()
+    let start = "https://localhost:" + server.address.port.toString()
+    let client = Client.new()
+    let trust = Trust.only(certificate)?
+    let found = collect(range(0, 16)).parallelMap(fn(i) -> Result[bool, {message: String}] =>
+        if i % 2 == 0: return Ok(client.request("GET", start + "/large")?.trusting(trust).send()?.body.len() == 3000000)
+        let body = "abc".repeat(i * 9000)
+        Ok(client.request("POST", start + "/echo")?.trusting(trust).text(body).send()?.text()? == "POST text/plain; charset=utf-8  " + body))
+    for result in found: assertEqual(result.mapErr(fn(e) => panic(e.message)).or(false), true)
+    Ok(())
+
+def test "a server that is too slow" -> Result[(), {message: String}] =
+    let identity = Identity.of(certificate, key)?
+    let server = startSecureServer("127.0.0.1", 0, identity, fn(request) =>
+        if request.path == "/slow": sleep(seconds(3))
+        Response.text("a"))?
+    let start = "https://localhost:" + server.address.port.toString()
+    let client = Client.new()
+    let trust = Trust.only(certificate)?
+    # So that the connection is there already
+    assertEqual(ask(client, start + "/")?, "a")
+    let slow = client.request("GET", start + "/slow")?.trusting(trust).within(milliseconds(300))
+    let begin = Instant.now()
+    assert(match slow.send():
+        | Err(TimedOut(e)) => e.message == start + "/slow: nothing arrived in time"
+        | _ => false)
+    assert(begin.elapsed() < seconds(2.5))
+    # Others still go through the same one.
+    assertEqual(ask(client, start + "/")?, "a")
+    Ok(())

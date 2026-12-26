@@ -3,29 +3,7 @@ from std.net import listen, connect, Connection, ConnectionLost
 from std.tls import answerTls, Identity, Trust, NotTrusted
 from std.files import temporaryDirectory
 from std.headers import Wire
-from answers import startApp, startOne, startRude, answerSecurely
-
-# Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
-def certificate: String = join([
-    "-----BEGIN CERTIFICATE-----",
-    "MIIBmzCCAUGgAwIBAgIUKRUuFMiYqQzqSj/hNZn5/QdX0NkwCgYIKoZIzj0EAwIw",
-    "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjExMzgwNVoYDzIxMjYxMjAy",
-    "MTEzODA1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
-    "PQMBBwNCAARbcN080e1odJcp4dKaZqkjhQVmlBS7oCQaoWWUdBn8cQUQ2i2Oydhl",
-    "CPRx/PgJsyliE9wwaOD4g53pCUkQhhyco28wbTAdBgNVHQ4EFgQUalE+w9fuoaOd",
-    "RL0wf5FZczkGdkIwHwYDVR0jBBgwFoAUalE+w9fuoaOdRL0wf5FZczkGdkIwDwYD",
-    "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI",
-    "zj0EAwIDSAAwRQIhAPltmM144J+EqaR16c9ccKrLRZCt58MNNCfT/uigTXonAiAQ",
-    "dFjslclgK8hYLlQTMId/a1PLzBEod2BtbUScZ/czzQ==",
-    "-----END CERTIFICATE-----",
-], "\n") + "\n"
-def key: String = join([
-    "-----BEGIN PRIVATE KEY-----",
-    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgI17loYBhlhWX5Ake",
-    "i6WBTp+4/xeozgQ3WrpSt7jT/X+hRANCAARbcN080e1odJcp4dKaZqkjhQVmlBS7",
-    "oCQaoWWUdBn8cQUQ2i2OydhlCPRx/PgJsyliE9wwaOD4g53pCUkQhhyc",
-    "-----END PRIVATE KEY-----",
-], "\n") + "\n"
+from answers import startApp, startOne, startRude, answerSecurely, certificate, key
 
 def test "questions and answers" -> Result[(), {message: String}] =
     let server = startApp()?
@@ -115,7 +93,7 @@ def test "answers of other servers" -> Result[(), {message: String}] =
     Ok(())
 
 def test "encrypted" -> Result[(), {message: String}] =
-    let (port, task) = answerSecurely(certificate, key, 2)
+    let (port, task) = answerSecurely(2)
     let url = "https://localhost:" + port.toString() + "/users/a"
     let page = request("GET", url)?.trusting(Trust.only(certificate)?).send()?
     assertEqual(page.text()?, "GET a [] ")
@@ -185,7 +163,7 @@ def test "several tasks with one client" -> Result[(), {message: String}] =
 
 def test "encrypted connections are used again" -> Result[(), {message: String}] =
     # The server only takes one.
-    let (port, task) = answerSecurely(certificate, key, 1)
+    let (port, task) = answerSecurely(1)
     let client = Client.new()
     let trust = Trust.only(certificate)?
     for name in ["a", "b", "c"]:

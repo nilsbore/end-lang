@@ -1,0 +1,192 @@
+# How HTTP/2 writes headers (RFC 7541). Only `std.http2` needs this.
+
+def type Header = {name: String, value: String}
+
+# What is wrong with it. After that, nobody knows what the next headers mean, so the connection is over.
+export def type BadHeaders = {message: String}
+
+def bad(what: String) -> BadHeaders = {message = what}
+
+# Remembers headers that were there before. Those of all requests have to go through it, in the order in which they arrive.
+export def type Decoder without copy = {
+    # The last one comes first, and is the number 62.
+    private known: Vec[Header],
+    private size: i32,
+    private limit: i32,
+}
+export def Decoder.new() -> Decoder = {known = [], size = 0, limit = largest}
+
+# How much the other side may let this remember. That is what everybody starts with, and so nothing has to be said about it.
+def largest: i32 = 4096
+
+# As the standard counts them
+def Header.size(self: Header) -> i32 = self.name.len() + self.value.len() + 32
+
+def Decoder.shrink(self: mut Decoder, limit: i32) -> () =
+    while self.size > limit:
+        match self.known.mut.pop():
+        | Some(last) => self.size = self.size - last.size()
+        | None => self.size = 0
+
+def Decoder.remember(self: mut Decoder, header: Header) -> () =
+    self.mut.shrink(max(self.limit - header.size(), 0))
+    # One that is too large only removes all others.
+    if header.size() > self.limit: return
+    self.known.mut.insert(0, header)
+    self.size = self.size + header.size()
+
+def Decoder.find(self: Decoder, number: i32) -> Result[Header, BadHeaders] =
+    let found = if number <= common.len(): common.get(number - 1) else: self.known.get(number - common.len() - 1)
+    found.okOr(bad("a header has a number that does not exist"))
+
+# All headers in `bytes`. Those of a single request can have `most` bytes, since a few bytes can stand for many.
+export def Decoder.headers(self: mut Decoder, bytes: Vec[u8], most: i32) -> Result[Vec[(String, String)], BadHeaders] =
+    let found: Vec[(String, String)] = []
+    let left = most
+    let cursor = Cursor(bytes = bytes.share, at = 0)
+    while cursor.at < cursor.bytes.len():
+        let first = i32(cursor.bytes[cursor.at])
+        if first >= 32 && first < 64:
+            let limit = cursor.mut.number(32)?
+            if !found.isEmpty(): return Err(bad("the size of the table changes between headers"))
+            if limit > largest: return Err(bad("the table is larger than allowed"))
+            self.limit = limit
+            self.mut.shrink(limit)
+        else:
+            let header = self.mut.header(cursor.mut, first)?
+            left = left - header.size()
+            if left < 0: return Err(bad("there are too many headers"))
+            found.mut.push((header.name, header.value))
+    Ok(found)
+
+def Decoder.header(self: mut Decoder, cursor: mut Cursor, first: i32) -> Result[Header, BadHeaders] =
+    # One that is known, one to remember, and two kinds that nobody has to remember
+    if first >= 128: return self.find(cursor.mut.number(128)?)
+    let size = if first >= 64: 64 else: 16
+    let number = cursor.mut.number(size)?
+    let name = if number == 0: cursor.mut.text()? else: self.find(number)?.name
+    let header: Header = {name, value = cursor.mut.text()?}
+    if first >= 64: self.mut.remember(header)
+    Ok(header)
+
+def type Cursor without copy = {bytes: Vec[u8], at: i32}
+
+def Cursor.next(self: mut Cursor) -> Result[i32, BadHeaders] =
+    if self.at >= self.bytes.len(): return Err(bad("the headers end too early"))
+    self.at = self.at + 1
+    Ok(i32(self.bytes[self.at - 1]))
+
+# A number in the part of a byte that is less than `size`, or in more bytes if it does not fit.
+def Cursor.number(self: mut Cursor, size: i32) -> Result[i32, BadHeaders] =
+    let number = i64(self.mut.next()? % size)
+    if number < i64(size - 1): return Ok(i32(number))
+    let factor = i64(1)
+    while true:
+        let byte = self.mut.next()?
+        number = number + i64(byte % 128) * factor
+        if number > 1000000 || factor > 1000000: return Err(bad("a number is too large"))
+        if byte < 128: return Ok(i32(number))
+        factor = factor * 128
+
+def Cursor.text(self: mut Cursor) -> Result[String, BadHeaders] =
+    let is_short = i32(self.bytes.get(self.at).or(0)) >= 128
+    let length = self.mut.number(128)?
+    if length > self.bytes.len() - self.at: return Err(bad("the headers end too early"))
+    let bytes = self.bytes.slice(self.at, self.at + length)
+    self.at = self.at + length
+    Ok(fromUtf8Lossy(if is_short: unpacked(bytes)? else: bytes))
+
+# Frequent characters are shorter than others. Each letter is the length of the code for one byte: `5` is 5, and `N` is 30. The last one is for the end,
+# which is never sent. Codes of the same length follow each other in the order of the bytes, and are smaller than the starts of all longer ones.
+def lengths: String =
+    "=GLLLLLLLHNLLNLLLLLLLLNLLLLLLLLL6::<=68;::8;8666555666666678?6<:=67777777777777777777777878=C=>6?56565666577666567655677777?;>=L" +
+        "DFDDFFFGFGGGGGHGHHFGHGGGGEFGFGGHFEDFFGGEGFFHEFGGEEFEGFGGDFFFGFFGJJDCFGFIJJJKKJHICEJKKJKHEEJJLKKKDHDEFEEGFFIIHHJGJKJJKKKKKLKKKKKJN"
+
+# For each length: how many codes there are, and the bytes that they stand for
+def codes: Vec[Vec[u8]] = codesOf(lengths)
+def codesOf(lengths: String) -> Vec[Vec[u8]] =
+    let found = collect(range(0, 31)).map(fn(_) -> Vec[u8] => [])
+    for (byte, letter) in lengths.bytes().items().enumerate():
+        if byte < 256: found[i32(letter) - 48].mut.push(u8(byte))
+    found
+
+def unpacked(bytes: Vec[u8]) -> Result[Vec[u8], BadHeaders] =
+    let found: Vec[u8] = []
+    # The bits since the last character, how many there are, and the first code of that length
+    let (code, length, first) = (0, 0, 0)
+    for byte in bytes:
+        let left = i32(byte)
+        let bit = 128
+        while bit > 0:
+            code = code * 2 + left / bit
+            left = left % bit
+            bit = bit / 2
+            length = length + 1
+            first = first * 2
+            # There are no longer ones, so this is the end, which must not be there.
+            if length > 30: return Err(bad("a text has a wrong character"))
+            let here = codes[length].ref
+            if code - first < here.len():
+                found.mut.push(here[code - first])
+                code = 0
+                length = 0
+                first = 0
+            else: first = first + here.len()
+    # At the end, there are only ones until the byte is full.
+    if length > 7 || code != ones(length): return Err(bad("a text does not end where it should"))
+    Ok(found)
+
+def ones(count: i32) -> i32 =
+    let number = 0
+    for _ in range(0, count): number = number * 2 + 1
+    number
+
+# Nothing is remembered on the other side, since somebody who sees how long requests are could find out secrets from that. The first headers
+# of a connection say so with `is_first`. Names have to be in small letters.
+export def packed(headers: Vec[(String, String)], is_first: bool) -> Vec[u8] =
+    let bytes: Vec[u8] = []
+    if is_first: bytes.mut.push(32)
+    for (name, value) in headers:
+        # The first one with this name, and the one with this value too
+        let (named, same) = (0, 0)
+        for (at, known) in common.items().enumerate():
+            if known.name == name:
+                if named == 0: named = at + 1
+                if known.value == value: same = at + 1
+        if same > 0: putNumber(bytes.mut, 128, 128, same)
+        else:
+            # Nobody in between may remember it either.
+            putNumber(bytes.mut, 16, 16, named)
+            if named == 0: putText(bytes.mut, name)
+            putText(bytes.mut, value)
+    bytes
+
+def putText(bytes: mut Vec[u8], text: String) -> () =
+    putNumber(bytes.mut, 0, 128, text.len())
+    bytes.mut.extend(text.bytes())
+
+# In the part of a byte that is less than `size`, after `start`.
+def putNumber(bytes: mut Vec[u8], start: i32, size: i32, number: i32) -> () =
+    if number < size - 1:
+        bytes.mut.push(u8(start + number))
+        return
+    bytes.mut.push(u8(start + size - 1))
+    let left = number - (size - 1)
+    while left >= 128:
+        bytes.mut.push(u8(128 + left % 128))
+        left = left / 128
+    bytes.mut.push(u8(left))
+
+# Those that everybody knows, from 1 to 61
+def common: Vec[Header] = [
+    (":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"), (":scheme", "http"),
+    (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"), (":status", "304"), (":status", "400"), (":status", "404"),
+    (":status", "500"), ("accept-charset", ""), ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""),
+    ("accept", ""), ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""),
+    ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""), ("content-location", ""),
+    ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""), ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""),
+    ("host", ""), ("if-match", ""), ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""),
+    ("last-modified", ""), ("link", ""), ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""),
+    ("range", ""), ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""), ("strict-transport-security", ""),
+    ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""), ("via", ""), ("www-authenticate", ""),
+].map(fn((name, value)) => Header(name = name, value = value))

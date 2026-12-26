@@ -43,6 +43,9 @@ typedef struct {
     // The name of the other side, if the system says whether it is trusted, and what it said
     char *host;
     const char *problem;
+    // Protocols that can follow, and the text that these are parts of
+    const char *protocols[8];
+    char *protocol_names;
     Keys *keys;
     Buffer in, out;
     bool is_over;
@@ -99,6 +102,7 @@ static void release_session(void *pointer) {
     mbedtls_x509_crt_free(&session->trusted);
     drop_keys(session->keys);
     free(session->host);
+    free(session->protocol_names);
     // These can have secrets in them.
     if (session->in.bytes) mbedtls_platform_zeroize(session->in.bytes, session->in.capacity);
     free(session->in.bytes);
@@ -222,7 +226,20 @@ static Session *new_session(int endpoint) {
     return session;
 }
 
-static void finish_session(Session *session) {
+// `names` are separated by line breaks, the best one first.
+static void finish_session(Session *session, const end_text *names) {
+    if (names->length) {
+        const char *text = end_c_text(names);
+        session->protocol_names = allocate(strlen(text) + 1);
+        strcpy(session->protocol_names, text);
+        int count = 0;
+        for (char *at = session->protocol_names; at && count < 7; count++) {
+            session->protocols[count] = at;
+            at = strchr(at, '\n');
+            if (at) *at++ = 0;
+        }
+        if (mbedtls_ssl_conf_alpn_protocols(&session->config, session->protocols)) end_stop_with("this cannot be the name of a protocol");
+    }
     if (mbedtls_ssl_setup(&session->context, &session->config)) end_stop_with("out of memory");
     mbedtls_ssl_set_bio(&session->context, session, on_send, on_receive, NULL);
 }
@@ -238,7 +255,7 @@ static int on_verify(void *pointer, mbedtls_x509_crt *certificate, int depth, ui
     return 0;
 }
 
-void tls_newClient(const end_text *host, const end_text *certificates, tls_newClient_result *result) {
+void tls_newClient(const end_text *host, const end_text *certificates, const end_text *protocols, tls_newClient_result *result) {
     char reason[200] = "";
     Session *session = new_session(MBEDTLS_SSL_IS_CLIENT);
     mbedtls_x509_crt *trusted = &system_certificates;
@@ -255,7 +272,7 @@ void tls_newClient(const end_text *host, const end_text *certificates, tls_newCl
     }
     mbedtls_ssl_conf_ca_chain(&session->config, trusted, NULL);
     mbedtls_ssl_conf_authmode(&session->config, MBEDTLS_SSL_VERIFY_REQUIRED);
-    finish_session(session);
+    finish_session(session, protocols);
     if (!*reason && mbedtls_ssl_set_hostname(&session->context, end_c_text(host))) snprintf(reason, sizeof reason, "this is not the name of a computer");
     if (*reason) {
         release_session(session);
@@ -265,13 +282,13 @@ void tls_newClient(const end_text *host, const end_text *certificates, tls_newCl
     result->session = end_make_handle(session, release_session);
 }
 
-tls_Session *tls_newServer(tls_Keys *handle) {
+tls_Session *tls_newServer(tls_Keys *handle, const end_text *protocols) {
     Keys *keys = end_pointer(handle);
     Session *session = new_session(MBEDTLS_SSL_IS_SERVER);
     __atomic_add_fetch(&keys->owners, 1, __ATOMIC_RELAXED);
     session->keys = keys;
     if (mbedtls_ssl_conf_own_cert(&session->config, &keys->chain, &keys->key)) end_stop_with("out of memory");
-    finish_session(session);
+    finish_session(session, protocols);
     return end_make_handle(session, release_session);
 }
 
@@ -299,6 +316,11 @@ void tls_handshake(tls_Session *handle, tls_handshake_result *result) {
     }
     result->state = state;
     result->reason = end_make_text_lossy(reason, -1);
+}
+
+end_new_text *tls_agreedProtocol(tls_Session *handle) {
+    const char *name = mbedtls_ssl_get_alpn_protocol(&((Session *)end_pointer(handle))->context);
+    return end_make_text_lossy(name ? name : "", -1);
 }
 
 void tls_incoming(tls_Session *handle, const end_u8s *bytes) { put(&((Session *)end_pointer(handle))->in, bytes->items, bytes->count); }

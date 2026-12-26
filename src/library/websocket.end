@@ -1,0 +1,256 @@
+# Messages in both directions for as long as both sides want, which pages in a browser can use too.
+#
+#     from std.server import webSocket
+#     from std.http import connectWebSocket
+#     from std.websocket import Message
+#
+#     # In a server. The function has a task for each page that connects, and the connection ends with it.
+#     ("GET", "/live", fn(request) => webSocket(request, fn(socket) =>
+#         for message in socket.messages():
+#             match message:
+#             | Text(text) => socket.send("you said " + text).or(())
+#             | _ => ()))
+#
+#     # A client
+#     let socket = connectWebSocket("wss://example.org/live")?
+#     socket.send("hello")?
+#     match socket.receive()?: ...
+#
+# A `.share` means the same one, so one task can receive while others send. Messages arrive whole and in order.
+#
+# If nothing arrives for half a minute, the other side is asked if it is still there, and has the same time again to answer. That only happens while somebody
+# receives, so there always should be a task that does.
+from std.headers import Wire, BadMessage
+from std.net import ConnectionLost
+from std.encoding import toBase64
+from std.random import Random
+export from std.headers import BadMessage
+
+export def type Message without copy = | Text(String) | Binary(Vec[u8])
+
+# The other side has ended it with a code that is not for a normal end. Those from 4000 on are for the program itself.
+export def type EndedWith = {code: i32, reason: String, message: String}
+def ToString^EndedWith.toString(self: EndedWith) -> String = self.message
+
+def type Lost = ConnectionLost | TimedOut
+
+export def type SocketError = ConnectionLost | TimedOut | BadMessage | EndedWith
+
+export def type WebSocket without copy = {
+    private wire: Wire,
+    # What a client sends is masked, and what a server sends is not.
+    private is_client: bool,
+    private most: i32,
+    private incoming: Mutex[Incoming],
+    private outgoing: Mutex[Outgoing],
+    # What the last ping had in it, until it is answered
+    private asked: Mutex[Option[Vec[u8]]],
+    private receiving: Mutex[i32],
+    private cleanup: Cleanup,
+}
+def MustUse^WebSocket
+
+def type Incoming without copy = {
+    bytes: Vec[u8],
+    at: i32,
+    # The parts of a message until the last one is there. The kind is 0 if none has started.
+    parts: Vec[u8],
+    kind: i32,
+    is_over: bool,
+    # A ping is on its way.
+    is_checking: bool,
+}
+
+def type Outgoing without copy = {random: Random, is_over: bool}
+
+# For messages up to 10 MB
+export def newWebSocket(wire: given Wire, is_client: bool) -> WebSocket =
+    let outgoing = Mutex.new(Outgoing(random = Random.new(), is_over = false))
+    let write = wire.write
+    # Without this, the other side would think that something went wrong.
+    let cleanup = onRelease(fn() => sendGoodbye(write, outgoing, is_client, 1000, "").or(()))
+    let incoming: Incoming = {bytes = [], at = 0, parts = [], kind = 0, is_over = false, is_checking = false}
+    {wire.give, is_client, most = 10000000, incoming = Mutex.new(incoming.give), outgoing, asked = Mutex.new(None), receiving = Mutex.new(0), cleanup.give}
+
+# A message with more bytes is an error, so that nobody can fill the memory. It is 10 MB otherwise.
+export def WebSocket.atMost(self: given WebSocket, bytes: i32) -> WebSocket =
+    self.most = bytes
+    self
+
+# The kinds of frames
+def text: i32 = 1
+def binary: i32 = 2
+def goodbye: i32 = 8
+def ping: i32 = 9
+def pong: i32 = 10
+
+def frame(outgoing: mut Outgoing, is_client: bool, kind: i32, bytes: Vec[u8]) -> Vec[u8] =
+    let count = bytes.len()
+    let mask = if is_client: 128 else: 0
+    let frame = [u8(128 + kind)]
+    if count < 126: frame.mut.push(u8(mask + count))
+    elif count < 65536: frame.mut.extend([u8(mask + 126), u8(count / 256), u8(count % 256)])
+    else:
+        frame.mut.push(u8(mask + 127))
+        let factor = i64(72057594037927936)
+        while factor > 0:
+            frame.mut.push(u8(i64(count) / factor % 256))
+            factor = factor / 256
+    if !is_client:
+        frame.mut.extend(bytes)
+        return frame
+    let key = outgoing.random.mut.next() / 4294967296
+    for factor in [u64(16777216), 65536, 256, 1]: frame.mut.push(u8(key / factor % 256))
+    frame.mut.extend(masked(bytes, u32(key)))
+    frame
+
+def WebSocket.put(self: WebSocket, kind: i32, bytes: Vec[u8]) -> Result[(), Lost] = self.outgoing.change(fn(outgoing) -> Result[(), Lost] =>
+    if outgoing.is_over: return Err(ConnectionLost(message = "this WebSocket is closed"))
+    self.wire.write(frame(outgoing.mut, self.is_client, kind, bytes)))
+
+def sendGoodbye(write: (Vec[u8]) -> Result[(), Lost], outgoing: Mutex[Outgoing], is_client: bool, code: i32, reason: String) -> Result[(), Lost] =
+    outgoing.change(fn(outgoing) =>
+        # Nothing may come after it.
+        if outgoing.is_over: return Ok(())
+        let bytes = if code == 0: [] else: [u8(code / 256), u8(code % 256)]
+        bytes.mut.extend(reason.bytes())
+        let all = frame(outgoing.mut, is_client, goodbye, bytes)
+        outgoing.is_over = true
+        write(all))
+
+# That it worked does not mean that the other side has got it.
+export def WebSocket.send(self: WebSocket, message: String) -> Result[(), ConnectionLost | TimedOut] = self.put(text, message.bytes())
+export def WebSocket.sendBytes(self: WebSocket, message: Vec[u8]) -> Result[(), ConnectionLost | TimedOut] = self.put(binary, message)
+
+# The next message, or `None` once the other side has ended it.
+export def WebSocket.receive(self: WebSocket) -> Result[Option[Message], SocketError] =
+    self.receiving.change(fn(count) => count = count + 1)
+    let found = self.incoming.change(fn(incoming) => self.next(incoming.mut))
+    self.receiving.change(fn(count) => count = count - 1)
+    found
+
+# All messages until the end, or until something goes wrong. If that matters, call `receive` in a loop.
+export def WebSocket.messages(self: WebSocket) -> Messages = {socket = self.share}
+export def type Messages without copy = {private socket: WebSocket}
+def Iterate[Message]^Messages.next(self: mut Messages) -> Option[Message] = self.socket.receive().ok()?
+
+# Ends it. What was sent before still arrives.
+export def WebSocket.close(self: given WebSocket) -> () = self.give.closeWith(1000, "")
+
+# With a code from 4000 to 4999, whose meaning is up to the program, or one of those that everybody knows, such as 1001 for a server that stops.
+export def WebSocket.closeWith(self: given WebSocket, code: i32, reason: String) -> () =
+    if !isCode(code): panic(code.toString() + " cannot be sent as a code")
+    if reason.len() > 123: panic("the reason can have at most 123 bytes")
+    if sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, reason).isErr(): return
+    # The other side says goodbye too. If the connection was closed before, it could miss the last messages. Another task that receives finds out itself.
+    if self.receiving.get() == 0: self.incoming.change(fn(incoming) =>
+        while !incoming.is_over:
+            match self.next(incoming.mut):
+            | Ok(_) => ()
+            | Err(_) => incoming.is_over = true)
+
+def isCode(code: i32) -> bool = code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006 || code >= 3000 && code <= 4999
+
+# The other side breaks the rules, or sends too much.
+def WebSocket.fail(self: WebSocket, incoming: mut Incoming, code: i32, what: String) -> BadMessage =
+    incoming.is_over = true
+    sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, what).or(())
+    BadMessage(status = 400, message = "the other side sent something wrong: " + what)
+
+# So many bytes, or what went wrong before they were there
+def WebSocket.take(self: WebSocket, incoming: mut Incoming, count: i32) -> Result[Vec[u8], SocketError] =
+    while incoming.bytes.len() - incoming.at < count:
+        match self.wire.read():
+        | Ok(bytes) =>
+            if bytes.isEmpty():
+                incoming.is_over = true
+                return Err(ConnectionLost(message = "the connection ended without a goodbye"))
+            incoming.is_checking = false
+            if incoming.at > 0:
+                incoming.bytes = incoming.bytes.slice(incoming.at, incoming.bytes.len())
+                incoming.at = 0
+            incoming.bytes.mut.extend(bytes)
+        | Err(TimedOut) =>
+            if incoming.is_checking || self.outgoing.change(fn(outgoing) => outgoing.is_over):
+                incoming.is_over = true
+                return Err(TimedOut(message = "the other side does not answer any more"))
+            incoming.is_checking = true
+            self.put(ping, [])?
+        | Err(e) =>
+            incoming.is_over = true
+            return Err(e)
+    let start = incoming.at
+    incoming.at = start + count
+    Ok(incoming.bytes.slice(start, start + count))
+
+def WebSocket.next(self: WebSocket, incoming: mut Incoming) -> Result[Option[Message], SocketError] =
+    while true:
+        if incoming.is_over: return Ok(None)
+        let start = self.take(incoming.mut, 2)?
+        let (first, second) = (i32(start[0]), i32(start[1]))
+        let (is_last, kind, is_masked) = (first >= 128, first % 16, second >= 128)
+        if first / 16 % 8 != 0: return Err(self.fail(incoming.mut, 1002, "a bit without a meaning"))
+        if is_masked == self.is_client: return Err(self.fail(incoming.mut, 1002, "a frame with a wrong mask"))
+        let size = i64(second % 128)
+        if kind >= 8 && (!is_last || size > 125): return Err(self.fail(incoming.mut, 1002, "a large frame of the protocol itself"))
+        if size > 125:
+            size = 0
+            for byte in self.take(incoming.mut, if second % 128 == 126: 2 else: 8)?:
+                # Larger than anything that is allowed
+                if size > 1000000000000: return Err(self.fail(incoming.mut, 1009, "a message is too large"))
+                size = size * 256 + i64(byte)
+        if size + i64(incoming.parts.len()) > i64(self.most) && kind < 8: return Err(self.fail(incoming.mut, 1009, "a message is too large"))
+        let key = u32(0)
+        if is_masked:
+            for byte in self.take(incoming.mut, 4)?: key = key * 256 + u32(byte)
+        let bytes = self.take(incoming.mut, i32(size))?.give
+        if is_masked: bytes = masked(bytes, key)
+        if kind == goodbye: return self.ended(incoming.mut, bytes)
+        elif kind == ping: self.answer(bytes.give)
+        elif kind == pong: ()
+        elif kind > 2: return Err(self.fail(incoming.mut, 1002, "a frame of an unknown kind"))
+        else:
+            if (kind == 0) == (incoming.kind == 0): return Err(self.fail(incoming.mut, 1002, "parts that do not belong together"))
+            if kind != 0: incoming.kind = kind
+            if incoming.parts.isEmpty(): incoming.parts = bytes.give
+            else: incoming.parts.mut.extend(bytes)
+            if is_last:
+                let whole = replace(incoming.parts.mut, [])
+                let is_text = incoming.kind == text
+                incoming.kind = 0
+                if !is_text: return Ok(Some(Binary(whole.give)))
+                match fromUtf8(whole):
+                | Ok(text) => return Ok(Some(Text(text)))
+                | Err(_) => return Err(self.fail(incoming.mut, 1007, "a text that is not valid UTF-8"))
+
+def WebSocket.ended(self: WebSocket, incoming: mut Incoming, bytes: Vec[u8]) -> Result[Option[Message], SocketError] =
+    let code = if bytes.len() < 2: 0 else: i32(bytes[0]) * 256 + i32(bytes[1])
+    if bytes.len() == 1 || code != 0 && !isCode(code): return Err(self.fail(incoming.mut, 1002, "a goodbye with a wrong code"))
+    let reason = match fromUtf8(bytes.slice(min(bytes.len(), 2), bytes.len())):
+        | Ok(reason) => reason
+        | Err(_) => return Err(self.fail(incoming.mut, 1007, "a reason that is not valid UTF-8"))
+    incoming.is_over = true
+    sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, "").or(())
+    if code == 0 || code == 1000 || code == 1001: return Ok(None)
+    let shown = if reason.isEmpty(): "" else: ": " + reason
+    Err(EndedWith(code = code, reason = reason, message = "the other side ended this with code " + code.toString() + shown))
+
+# Another task can be sending something large now, and wait until the other side reads. That can be waiting for this one to read in turn, so this does
+# not wait. If more pings arrive in the meantime, only the last one needs an answer.
+def WebSocket.answer(self: WebSocket, bytes: given Vec[u8]) -> () =
+    let is_first = self.asked.change(fn(asked) =>
+        let is_first = asked.isNone()
+        asked = Some(bytes.share)
+        is_first)
+    if is_first:
+        let {asked, outgoing, wire, is_client} = self
+        let write = wire.write
+        let _ = spawn(fn() => outgoing.change(fn(outgoing) =>
+            let bytes = asked.change(fn(asked) => replace(asked.mut, None)).or([])
+            if !outgoing.is_over: write(frame(outgoing.mut, is_client, pong, bytes)).or(())))
+
+# What a server answers to the key of a client, to prove that it knows the protocol.
+export def acceptedKey(key: String) -> String = toBase64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+
+def masked(bytes: Vec[u8], key: u32) -> Vec[u8] = c
+def sha1(text: String) -> Vec[u8] = c

@@ -54,7 +54,17 @@ export def connectTlsWith(host: String, port: u16, trust: Trust, limit: Duration
 
 # Goes on with a connection that is there already, as some protocols do. `host` is who the other side has to be.
 export def startTls(connection: given Connection, host: String, trust: Trust, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
-    let {reason, session} = newClient(host, trust.certificates).give
+    startTlsFor(connection.give, host, trust, limit, [])
+
+# Offers these protocols, such as `h2` and `http/1.1`, the best one first. `protocol` says which of them the server has chosen.
+export def startTlsFor(
+    connection: given Connection,
+    host: String,
+    trust: Trust,
+    limit: Duration,
+    protocols: Vec[String],
+) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
+    let {reason, session} = newClient(host, trust.certificates, protocols.items().join("\n")).give
     match session.give:
     | None => Err(NotTrusted(message = host + ": " + reason))
     | Some(session) => shakeHands(session.give, connection.give, limit)
@@ -71,7 +81,25 @@ export def Identity.of(certificates: String, key: String) -> Result[Identity, Ba
 
 # The side of the server, for a connection from `Listener.accept`.
 export def answerTls(connection: given Connection, identity: Identity, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
-    shakeHands(newServer(identity.keys), connection.give, limit)
+    answerTlsFor(connection.give, identity, limit, [])
+
+# Chooses one of these protocols, if the client knows one of them.
+export def answerTlsFor(
+    connection: given Connection,
+    identity: Identity,
+    limit: Duration,
+    protocols: Vec[String],
+) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
+    shakeHands(newServer(identity.keys, protocols.items().join("\n")), connection.give, limit)
+
+# The one that both sides know, if some were offered.
+export def TlsConnection.protocol(self: TlsConnection) -> Option[String] =
+    let name = agreedProtocol(self.session)
+    if name.isEmpty(): None
+    else: Some(name)
+
+# Ends it in both directions right now, as with `Connection`.
+export def TlsConnection.abort(self: TlsConnection) -> () = self.connection.abort()
 
 def shakeHands(session: given Session, connection: given Connection, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
     let connection = connection.give.within(limit)
@@ -173,10 +201,11 @@ def type Keys without copy = c
 
 def checkCertificates(text: String) -> String = c
 def readIdentity(certificates: String, key: String) -> {reason: String, keys: Option[Keys]} = c
-def newClient(host: String, certificates: String) -> {reason: String, session: Option[Session]} = c
-def newServer(keys: Keys) -> Session = c
+def newClient(host: String, certificates: String, protocols: String) -> {reason: String, session: Option[Session]} = c
+def newServer(keys: Keys, protocols: String) -> Session = c
 # 0 if it is done, 1 if it needs more, 2 if the other side is somebody else, and 3 if something else is wrong
 def handshake(session: Session) -> {state: i32, reason: String} = c
+def agreedProtocol(session: Session) -> String = c
 def incoming(session: Session, bytes: Vec[u8]) -> () = c
 def outgoing(session: Session) -> Vec[u8] = c
 def hasOutgoing(session: Session) -> bool = c

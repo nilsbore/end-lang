@@ -1,0 +1,188 @@
+from std.server import startServer, routes, Server, webSocket, webSocketFrom
+from std.http import connectWebSocket, request, BadStatus
+from std.websocket import WebSocket, Message, SocketError, newWebSocket, acceptedKey, EndedWith
+from std.https import startSecureServer, Identity
+from std.headers import Wire
+from std.net import ConnectionLost
+from std.tls import Trust
+from answers import certificate, key
+
+def talk() -> (WebSocket) -> () = fn(socket) =>
+    for message in socket.messages():
+        match message:
+        | Text(text) => socket.send("you said " + text).or(())
+        | Binary(bytes) => socket.sendBytes(bytes).or(())
+
+def start() -> Server = match startServer("127.0.0.1", 0, routes([
+    ("GET", "/talk", fn(request) => webSocket(request, talk())),
+    ("GET", "/others", fn(request) => webSocketFrom(request, ["https://example.org"], talk())),
+    ("GET", "/count", fn(request) => webSocket(request, fn(socket) =>
+        for i in range(0, 100): socket.send(i.toString()).or(()))),
+    ("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.closeWith(4001, "Grüße"))),
+    ("GET", "/who", fn(request) =>
+        let who = request.headers.get("Authorization").or("nobody")
+        webSocket(request, fn(socket) => socket.send(who).or(()))),
+])):
+            | Ok(server) => server
+            | Err(e) => panic(e.message)
+
+def shown(found: Result[Option[Message], SocketError]) -> String = match found:
+    | Ok(Some(Text(text))) => text
+    | Ok(Some(Binary(bytes))) => bytes.len().toString() + " bytes"
+    | Ok(None) => "end"
+    | Err(e) => e.message
+
+def test "messages in both directions" -> Result[(), {message: String}] =
+    let server = start()
+    let url = "ws://" + server.address.toString()
+    let socket = connectWebSocket(url + "/talk")?
+    socket.send("Grüße")?
+    assertEqual(shown(socket.receive()), "you said Grüße")
+    for size in [0, 1, 125, 126, 127, 65535, 65536, 1000000]:
+        let bytes: Vec[u8] = gather(range(0, size).map(fn(i) => u8(i % 251)))
+        socket.sendBytes(bytes)?
+        assert(match socket.receive()?:
+            | Some(Binary(found)) => found == bytes
+            | _ => false)
+    # One task sends while another one receives.
+    let own = socket.share
+    let task = spawn(fn() => for i in range(0, 1000): own.send(i.toString() + "x".repeat(2000)).or(()))
+    for i in range(0, 1000): assert(shown(socket.receive()).startsWith("you said " + i.toString() + "x"))
+    task.wait()
+    socket.share.close()
+    assertEqual(shown(socket.receive()), "end")
+    assert(match socket.send("a"):
+        | Err(ConnectionLost(e)) => e.message == "this WebSocket is closed"
+        | _ => false)
+    server.give.stop()
+    Ok(())
+
+def test "the end of a WebSocket" -> Result[(), {message: String}] =
+    let server = start()
+    let url = "ws://" + server.address.toString()
+    # Everything arrives before the end.
+    let found = collect(connectWebSocket(url + "/count")?.messages())
+    assertEqual((found.len(), shown(Ok(found.last().map(fn(message) => message.share)))), (100, "99"))
+    let ended = connectWebSocket(url + "/code")?
+    assert(match ended.receive():
+        | Err(EndedWith(e)) => (e.code, e.reason) == (4001, "Grüße")
+        | _ => false)
+    assertEqual(shown(ended.receive()), "end")
+    # The server does not wait for those that only listen.
+    let quiet = connectWebSocket(url + "/talk")?
+    let begin = Instant.now()
+    server.give.stop()
+    assert(quiet.receive().isErr() && begin.elapsed() < seconds(5))
+    Ok(())
+
+def test "who can connect" -> Result[(), {message: String}] =
+    let server = start()
+    let url = "http://" + server.address.toString()
+    let status = fn(path: String, origin: String) -> Result[i32, {message: String}] =>
+        match request("GET", url + path)?.header("Origin", origin).webSocket():
+        | Ok(socket) =>
+            socket.give.close()
+            Ok(101)
+        | Err(BadStatus(e)) => Ok(e.status)
+        | Err(e) => Err(e)
+    # Pages of other sites cannot, unless the server says so.
+    assertEqual(status("/talk", url)?, 101)
+    for origin in ["http://evil.example", "null", "https://example.org", ""]: assertEqual(status("/talk", origin)?, 403)
+    assertEqual((status("/others", "https://example.org")?, status("/others", "https://example.com")?), (101, 403))
+    let socket = request("GET", url + "/who")?.header("Authorization", "me").webSocket()?
+    assertEqual(shown(socket.receive()), "me")
+    # Somebody who does not know it
+    let answer = request("GET", url + "/talk")?.sendAny()?
+    assertEqual((answer.status, answer.headers.get("Upgrade")), (426, Some("websocket")))
+    assert(connectWebSocket("http://example.org").isErr() && connectWebSocket("ws://" + server.address.toString() + "/no").isErr())
+    assertEqual(acceptedKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    Ok(())
+
+def test "encrypted" -> Result[(), {message: String}] =
+    let server = startSecureServer("127.0.0.1", 0, Identity.of(certificate, key)?, fn(request) => webSocket(request, talk()))?
+    let url = "https://localhost:" + server.address.port.toString() + "/"
+    let socket = request("GET", url)?.trusting(Trust.only(certificate)?).webSocket()?
+    socket.send("a")?
+    assertEqual(shown(socket.receive()), "you said a")
+    Ok(())
+
+# What a server receives from these bytes, and what it answers: the kind of each frame, and the code of a goodbye
+def said(bytes: Vec[u8], size: i32) -> (String, String) =
+    let position = Mutex.new(0)
+    let answers: Mutex[Vec[u8]] = Mutex.new([])
+    let wire: Wire = {
+        read = fn() => Ok(position.change(fn(at) =>
+            let start = at
+            at = min(at + size, bytes.len())
+            bytes.slice(start, at))),
+        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+    }
+    let found = shownAll(newWebSocket(wire.give, false).atMost(1000))
+    # A pong comes from another task.
+    sleep(milliseconds(5))
+    let (all, at, frames) = (answers.get(), 0, "")
+    while at < all.len():
+        let (kind, count) = (i32(all[at]) - 128, i32(all[at + 1]))
+        frames = frames + kind.toString()
+        if kind == 8 && count > 1: frames = frames + ":" + (i32(all[at + 2]) * 256 + i32(all[at + 3])).toString()
+        frames = frames + " "
+        at = at + 2 + count
+    (found, frames.trim())
+
+def shownAll(socket: given WebSocket) -> String =
+    let all: Vec[String] = []
+    while true:
+        let text = shown(socket.receive())
+        all.mut.push(text)
+        if text == "end": return all.items().join("|")
+
+# With a mask that changes nothing
+def frame(first: i32, body: Vec[u8]) -> Vec[u8] =
+    let all = [u8(first), u8(128 + body.len()), 0, 0, 0, 0]
+    all.mut.extend(body)
+    all
+
+def test "frames" =
+    let joined = fn(frames: Vec[Vec[u8]]) =>
+        let all: Vec[u8] = []
+        for frame in frames: all.mut.extend(frame)
+        all
+    let check = fn(frames: Vec[Vec[u8]]) =>
+        let whole = said(joined(frames), 1000)
+        for size in [1, 2, 3, 7]: assertEqual(said(joined(frames), size), whole)
+        whole
+    let end = frame(136, [3, 232])
+    assertEqual(check([frame(129, "ab".bytes()), end.share]), ("ab|end", "8:1000"))
+    assertEqual(check([frame(1, [195]), frame(128, [188]), frame(136, [])]), ("ü|end", "8"))
+    assertEqual(check([frame(2, [1]), frame(0, [2]), frame(128, [3]), end.share]), ("3 bytes|end", "8:1000"))
+    # A mask, a ping in the middle of a message, and a goodbye with a reason
+    let masked: Vec[u8] = [129, 130, 1, 2, 3, 4, 96, 96]
+    assertEqual(check([masked.give, end.give]), ("ab|end", "8:1000"))
+    let (found, frames) = said(joined([frame(1, "a".bytes()), frame(137, "p".bytes()), frame(128, "b".bytes())]), 100)
+    assert(found.startsWith("ab|") && frames.contains("10"))
+    assertEqual(check([frame(136, [15, 160, 97]), frame(129, "x".bytes())]), ("the other side ended this with code 4000: a|end", "8:4000"))
+    let (found, _) = check([frame(129, "a".bytes())])
+    assertEqual(found, "a|the connection ended without a goodbye|end")
+
+def test "frames that break the rules" =
+    let code = fn(bytes: Vec[u8]) =>
+        let (_, frames) = said(bytes, 1000)
+        frames
+    # Without a mask, with bits that mean nothing, of unknown kinds, and those of the protocol that are too large or come in parts
+    for bytes in [[129, 1, 97], frame(193, []), frame(131, []), frame(139, []), [137, 254, 0, 126, 0, 0, 0, 0], frame(9, [])]: assertEqual(code(bytes), "8:1002")
+    # Parts that do not belong together
+    let twice = frame(1, [97])
+    twice.mut.extend(frame(1, [97]))
+    for bytes in [frame(128, [97]), twice.give]: assertEqual(code(bytes), "8:1002")
+    # Goodbyes with half a code, and with codes that nobody may send
+    for bytes in [frame(136, [3]), frame(136, [3, 237]), frame(136, [0, 1]), frame(136, [19, 136])]: assertEqual(code(bytes), "8:1002")
+    assertEqual(code(frame(129, [255])), "8:1007")
+    assertEqual(code(frame(136, [3, 232, 255])), "8:1007")
+    # Too large, also before anything of it is there
+    assertEqual(code([130, 254, 4, 0, 0, 0, 0, 0]), "8:1009")
+    assertEqual(code([130, 255, 127, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0]), "8:1009")
+
+def test "a code that nobody may send" =
+    shouldStop("1005 cannot be sent as a code")
+    let wire: Wire = {read = fn() => Ok([]), write = fn(_) => Ok(())}
+    newWebSocket(wire.give, true).closeWith(1005, "")

@@ -14,15 +14,18 @@
 # Each request is answered in a task of its own. So what a function uses together with others belongs into a `Mutex`. A `panic` in there stops
 # the whole program: for something wrong that others send, give an answer such as `Response.of(400)`.
 #
-# This has no encryption. If others than programs on this computer should use it, put a program such as nginx or Caddy in front, or answer
-# connections of `std.tls` with `answerWire`.
+# This has no encryption. If others than programs on this computer should use it, put a program such as nginx or Caddy in front, or use
+# `startSecureServer` of `std.https`.
 from std.net import listen, Listener, Connection, Address, Unreachable, ConnectionLost
 from std.headers import Headers, Wire, Source, framingOf, Framing, BadMessage
-from std.encoding import fromUrlPart, parseQuery
+from std.encoding import fromUrlPart, parseQuery, fromBase64
 from std.date import Moment, Zone
 from std.files import fileInfo
+from std.websocket import WebSocket, newWebSocket, acceptedKey
+from std.http2 import Http2, Protocol, Problem, first
 export from std.headers import Headers
 export from std.net import Unreachable
+export from std.websocket import WebSocket
 
 export def type Request without copy = {
     # Such as `GET`. For `HEAD`, it is `GET` as well, and only the start of the answer is sent.
@@ -80,6 +83,8 @@ export def type Response without copy = {
     private parts: Option[(Output) -> Result[(), {message: String}]],
     # How long that will be, if it is known
     private length: Option[i64],
+    # Goes on with the connection in another way
+    private takes: Option[(Wire) -> ()],
 }
 
 # Without anything in it, such as 204 or 404. The text of an error is only its name then.
@@ -94,7 +99,7 @@ export def Response.bytes(kind: String, body: given Vec[u8]) -> Response =
     if !body.isEmpty(): headers.mut.set("Content-Type", kind)
     # Browsers would like to guess what it is, and can be tricked with that.
     headers.mut.set("X-Content-Type-Options", "nosniff")
-    {status = 200, headers.give, body.give, parts = None, length = None}
+    {status = 200, headers.give, body.give, parts = None, length = None, takes = None}
 
 export def Response.text(text: String) -> Response = Response.bytes("text/plain; charset=utf-8", text.bytes())
 
@@ -125,6 +130,36 @@ export def Response.stream(kind: String, write: given (Output) -> Result[(), {me
 # `out.event`. Browsers ask again when it ends.
 export def Response.events(write: given (Output) -> Result[(), {message: String}]) -> Response =
     Response.stream("text/event-stream", write.give).header("Cache-Control", "no-cache")
+
+# Goes on with another protocol after this answer, if the client has asked for it with a header `Upgrade`. The function gets the connection, which ends with
+# it. `std.websocket` uses this, and HTTP/2 does not have it.
+export def Response.switch(protocol: String, take: given (Wire) -> ()) -> Response =
+    let response = Response.bytes("text/plain", []).header("Upgrade", protocol)
+    response.status = 101
+    response.takes = Some(take.give)
+    response
+
+# The answer to a page or program that asks for a WebSocket. Pages of other sites are refused: a browser would let them connect as the person who looks at them,
+# with all cookies, and would not say no by itself.
+export def webSocket(request: Request, talk: given (WebSocket) -> ()) -> Response = webSocketFrom(request, [], talk.give)
+
+# Also pages of these sites, such as `https://example.org`.
+export def webSocketFrom(request: Request, origins: Vec[String], talk: given (WebSocket) -> ()) -> Response =
+    let {headers} = request
+    let key = headers.get("Sec-WebSocket-Key").or("")
+    let is_key = fromBase64(key).map(fn(bytes) => bytes.len() == 16).or(false)
+    if !headers.has("Upgrade", "websocket") || headers.get("Sec-WebSocket-Version") != Some("13"):
+        return Response.of(426).header("Upgrade", "websocket").header("Sec-WebSocket-Version", "13")
+    if request.method != "GET" || !headers.has("Connection", "upgrade") || !is_key: return Response.of(400)
+    # Only browsers say where a page is from.
+    let is_own = match headers.get("Origin"):
+        | None => true
+        | Some(origin) => origin.splitOnce("://").map(fn((_, host)) => host.toLower()) == headers.get("Host").map(fn(host) => host.toLower()) || origins.contains(origin)
+    if !is_own: return Response.of(403)
+    Response.switch("websocket", fn(wire) =>
+        let socket = newWebSocket(wire.share, false)
+        talk(socket.share)
+        socket.give.close()).header("Sec-WebSocket-Accept", acceptedKey(key))
 
 # Where a function writes an answer.
 export def type Output = {private send: (Vec[u8]) -> Result[(), Lost], private stops: () -> bool}
@@ -175,6 +210,7 @@ def nameOf(status: i32) -> String = match status:
     | 413 => "Content Too Large"
     | 415 => "Unsupported Media Type"
     | 422 => "Unprocessable Content"
+    | 426 => "Upgrade Required"
     | 429 => "Too Many Requests"
     | 431 => "Request Header Fields Too Large"
     | 500 => "Internal Server Error"
@@ -299,6 +335,19 @@ export def startServer(host: String, port: u16, answer: given (Request) -> Respo
     startServerWith(host, port, Limits.usual(), answer.give)
 
 export def startServerWith(host: String, port: u16, limits: Limits, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
+    startServerThrough(host, port, limits, fn(connection) =>
+        let own = connection.share
+        Some({read = fn() => own.read(), write = fn(bytes) => own.writeBytes(bytes)}), answer.give)
+
+# For something between a connection and HTTP, such as the encryption of `std.https`. `wrap` gets each new connection, whose limits are set. Without a
+# result, it is closed.
+export def startServerThrough(
+    host: String,
+    port: u16,
+    limits: Limits,
+    wrap: given (Connection) -> Option[Wire],
+    answer: given (Request) -> Response,
+) -> Result[Server, Unreachable] =
     let listener = listen(host, port)?
     let own = listener.share
     let open_ones = Mutex.new(Open(next = 0, waiting = Map.new(), is_over = false))
@@ -311,8 +360,10 @@ export def startServerWith(host: String, port: u16, limits: Limits, answer: give
             if is_waiting && !all.is_over: all.waiting[id] = connection.share
             else: all.waiting.mut.remove(id)
             !all.is_over)
-        let wire: Wire = {read = fn() => limited.read(), write = fn(bytes) => limited.writeBytes(bytes)}
-        converse(wire.give, connection.peer, limits.bytes, answer, waits)
+        # Also while the two sides greet each other
+        if waits(true): match wrap(limited).give:
+        | Some(wire) => converse(wire.give, connection.peer, limits, answer, {waits, end = fn() => connection.abort()})
+        | None => ()
         waits(false)
         ()))
     let last = listener.share
@@ -332,22 +383,38 @@ export def Server.wait(self: Server) -> () = self.task.wait()
 
 # Answers all requests that come from one connection, such as one of `std.tls`.
 export def answerWire(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response) -> () =
-    converse(wire.give, peer, most, answer, fn(_) => true)
+    let usual = Limits.usual()
+    converse(wire.give, peer, {connections = 1, bytes = most, time = usual.time}, answer, {waits = fn(_) => true, end = fn() => ()})
 
-# `waits` is told when it waits for a request and when it has one, and says if it should.
-def converse(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response, waits: (bool) -> bool) -> () =
+# What the server knows about a connection. `waits` is told when it waits for a request and when it has one, and says if it should. `end` ends it.
+def type Host = {waits: (bool) -> bool, end: () -> ()}
+
+def converse(wire: given Wire, peer: Address, limits: Limits, answer: (Request) -> Response, host: Host) -> () =
+    let {waits} = host
     let write = wire.write
-    let source = Source.new(wire.give)
+    let source = Source.new(wire.share)
     let goes_on = true
     while goes_on && waits(true):
-        let found = readRequest(source.mut, write, peer, most)
+        let found = readRequest(source.mut, write, peer, limits.bytes)
         waits(false)
         match found.give:
-        | Ok(None) => return
-        | Ok(Some((request, keeps))) =>
+        | Ok(Ended) => return
+        | Ok(NewerVersion) =>
+            converseNewer(source.give.toWire(), peer, limits, answer, host)
+            return
+        | Ok(Asked(request, keeps)) =>
             goes_on = keeps
             let is_head = request.method == "HEAD"
             let response = answer(request.share.asGet())
+            match response.takes:
+            | Some(take) =>
+                let headers = response.headers.share
+                headers.mut.set("Connection", "Upgrade")
+                if write(("HTTP/1.1 101 Switching Protocols\r\n" + headers.text() + "\r\n").bytes()).isErr(): return
+                # `stop` does not wait for it.
+                if waits(true): take(source.give.toWire())
+                return
+            | None => ()
             if send(write, response, is_head, keeps, request.is_old, fn() => !waits(false)).isErr(): return
         | Err(BadMessage(e)) =>
             # Nobody knows where the next request would start.
@@ -357,22 +424,47 @@ def converse(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Re
 
 def type Lost = ConnectionLost | TimedOut
 
+def type Found without copy =
+    | Ended
+    # With whether more can come after it
+    | Asked(Request, bool)
+    # HTTP/2, which goes on in another way
+    | NewerVersion
+
 def readRequest(
     source: mut Source,
     write: (Vec[u8]) -> Result[(), Lost],
     peer: Address,
     most: i64,
-) -> Result[Option[(Request, bool)], Lost | BadMessage] =
+) -> Result[Found, Lost | BadMessage] =
     let (line, headers) = match source.mut.head()?.give:
-        | None => return Ok(None)
+        | None => return Ok(Ended)
         | Some(head) => head.give
     let bad = fn(message: String) => BadMessage(status = 400, message = message)
+    if line == "PRI * HTTP/2.0" && headers.toVec().isEmpty(): return Ok(NewerVersion)
     let words = line.split(" ")
     if words.len() != 3: return Err(bad("the first line is not a request"))
     let (method, target, version) = (words[0], words[1], words[2])
     if version != "HTTP/1.1" && version != "HTTP/1.0": return Err(BadMessage(status = 505, message = "this version is not known"))
     if method.isEmpty() || method.chars().any(fn(c) => c < 'A' || c > 'Z'): return Err(bad("this is not a method"))
     if version == "HTTP/1.1" && headers.all("Host").len() != 1: return Err(bad("there has to be one `Host`"))
+    let framing = framingOf(headers, Nothing)?
+    let request = requestOf(method, target, headers.give, peer)?.give
+    if framing != Nothing && request.headers.get("Expect").or("").toLower() == "100-continue":
+        # It asks if it should send the rest.
+        write("HTTP/1.1 100 Continue\r\n\r\n".bytes())?
+    let body: Vec[u8] = []
+    source.mut.body(framing, most, fn(bytes) -> Result[(), Lost] =>
+        body.mut.extend(bytes)
+        Ok(()))?
+    request.body = body.give
+    request.is_old = version == "HTTP/1.0"
+    let keeps = if request.is_old: request.headers.has("Connection", "keep-alive") else: !request.headers.has("Connection", "close")
+    Ok(Asked(request.give, keeps))
+
+# Without a body
+def requestOf(method: String, target: String, headers: given Headers, peer: Address) -> Result[Request, BadMessage] =
+    let bad = fn(message: String) => BadMessage(status = 400, message = message)
     # A proxy would get a whole URL. Servers have to understand that too.
     let target = match target.splitOnce("://"):
         | Some((_, rest)) => if target.startsWith("/"): target else: rest.slice(rest.find("/").or(rest.len()), rest.len())
@@ -382,16 +474,105 @@ def readRequest(
     let path = segments.items().join("/")
     if !path.startsWith("/"): return Err(bad("the path does not start with `/`"))
     let query = parseQuery(query).ok().okOr(bad("the values are not a text"))?
-    let framing = framingOf(headers, Nothing)?
-    if framing != Nothing && headers.get("Expect").or("").toLower() == "100-continue":
-        # It asks if it should send the rest.
-        write("HTTP/1.1 100 Continue\r\n\r\n".bytes())?
-    let body: Vec[u8] = []
-    source.mut.body(framing, most, fn(bytes) -> Result[(), Lost] =>
-        body.mut.extend(bytes)
-        Ok(()))?
-    let keeps = if version == "HTTP/1.0": headers.has("Connection", "keep-alive") else: !headers.has("Connection", "close")
-    Ok(Some(({method, path, query.give, headers.give, body.give, peer, segments.give, is_old = version == "HTTP/1.0", parts = []}, keeps)))
+    Ok({method, path, query.give, headers.give, body = [], peer, segments.give, is_old = false, parts = []})
+
+# HTTP/2, where each request has a task, and one more reads what arrives.
+def converseNewer(wire: given Wire, peer: Address, limits: Limits, answer: (Request) -> Response, host: Host) -> () =
+    # The rest of the greeting looks like another message.
+    let source = Source.new(wire.give)
+    match source.mut.head():
+    | Ok(Some((line, _))) => if line != "SM": return
+    | _ => return
+    let connection = Http2.new(Protocol.server(limits.bytes), source.give.toWire())
+    let {waits, end} = host
+    let goes_on = true
+    while goes_on:
+        match connection.nextRequest(waits).give:
+        | None => goes_on = false
+        | Some(request) =>
+            let own = connection.share
+            let _ = spawn(fn() =>
+                let next = Some(request.share)
+                let is_idle = false
+                while next.isSome():
+                    match next.share:
+                    | Some((id, headers, body)) =>
+                        let is_fine = answerNewer(own, id, headers, body, peer, limits.time, answer, fn() => !waits(false)).isOk()
+                        is_idle = own.done(id, !is_fine)
+                    | None => ()
+                    next = own.heldRequest()
+                # After `stop`, nobody else would tell the task that reads.
+                if is_idle && !waits(true): end())
+    connection.waitForAnswers()
+
+def answerNewer(
+    connection: Http2,
+    id: i32,
+    headers: Vec[(String, String)],
+    body: Option[Vec[u8]],
+    peer: Address,
+    limit: Duration,
+    answer: (Request) -> Response,
+    stops: () -> bool,
+) -> Result[(), {message: String}] =
+    let method = first(headers, ":method").or("")
+    let response = match (body.ref, requestNewer(method, headers, peer)):
+        | (None, _) => Response.of(413)
+        | (_, Err(e)) => Response.of(e.status)
+        | (Some(body), Ok(request)) =>
+            request.body = body.share
+            answer(request.give.asGet())
+    let response = if response.takes.isSome(): Response.of(501) else: response
+    let is_head = method == "HEAD"
+    let (found, length, has_body) = headersOf(response).give
+    let all = [(":status", response.status.toString())]
+    for (name, value) in found.toVec():
+        let name = name.toLower()
+        if !["connection", "keep-alive", "upgrade", "proxy-connection"].contains(name): all.mut.push((name, value.trim()))
+    let is_empty = !has_body || is_head || length == Some(i64(0))
+    connection.answer(id, all, is_empty)
+    if is_empty: return Ok(())
+    match response.parts:
+    | None => connection.answerPart(id, response.body, true, limit)?
+    | Some(parts) =>
+        # It is an error once nobody listens any more.
+        let gone = ConnectionLost(message = peer.toString() + ": nobody needs the answer any more")
+        parts({send = fn(bytes) -> Result[(), Lost] =>
+            if !connection.isWanted(id): return Err(gone)
+            if bytes.isEmpty(): return Ok(())
+            connection.answerPart(id, bytes, false, limit).mapErr(fn(e) -> Lost => match e:
+                | TimedOut(e) => e
+                | rest => ConnectionLost(message = peer.toString() + ": " + rest.message)), stops})?
+        connection.answerPart(id, [], true, limit)?
+    Ok(())
+
+def requestNewer(method: String, headers: Vec[(String, String)], peer: Address) -> Result[Request, BadMessage] =
+    if method.chars().any(fn(c) => c < 'A' || c > 'Z'): return Err({status = 400, message = "this is not a method"})
+    let found = Headers.new()
+    # They can come in several parts, which mean the same as one.
+    let cookies: Vec[String] = []
+    for (name, value) in headers:
+        if name == "cookie": cookies.mut.push(value)
+        elif !name.startsWith(":"): found.mut.add(name, value)
+    if !cookies.isEmpty(): found.mut.set("Cookie", cookies.items().join("; "))
+    match first(headers, ":authority"):
+    | Some(host) => found.mut.set("Host", host)
+    | None => ()
+    if found.all("Host").len() != 1: return Err({status = 400, message = "there has to be one `Host`"})
+    requestOf(method, first(headers, ":path").or("/"), found.give, peer)
+
+# With the length of the body if that is known, and whether there can be one.
+def headersOf(response: Response) -> (Headers, Option[i64], bool) =
+    let headers = response.headers.share
+    if headers.get("Date").isNone(): headers.mut.set("Date", httpDate(Moment.now()))
+    for name in ["Transfer-Encoding", "Content-Length"]: headers.mut.remove(name)
+    # These never have a body, and a length would confuse the other side.
+    let has_body = response.status != 204 && response.status != 304
+    let length = if response.parts.isSome(): response.length else: Some(i64(response.body.len()))
+    match length:
+    | Some(length) => if has_body: headers.mut.set("Content-Length", length.toString())
+    | None => ()
+    (headers, length, has_body)
 
 def send(
     write: (Vec[u8]) -> Result[(), Lost],
@@ -401,19 +582,11 @@ def send(
     is_old: bool,
     stops: () -> bool,
 ) -> Result[(), {message: String}] =
-    let headers = response.headers.share
     let status = response.status
-    if headers.get("Date").isNone(): headers.mut.set("Date", httpDate(Moment.now()))
-    for name in ["Transfer-Encoding", "Content-Length"]: headers.mut.remove(name)
-    # These never have a body, and a length would confuse the other side.
-    let has_body = status != 204 && status != 304
-    let length = if response.parts.isSome(): response.length else: Some(i64(response.body.len()))
+    let (headers, length, has_body) = headersOf(response).give
     # Old programs only know that it ends with the connection.
     let is_open = has_body && length.isNone() && is_old
-    if has_body:
-        match length:
-        | Some(length) => headers.mut.set("Content-Length", length.toString())
-        | None => if !is_old: headers.mut.set("Transfer-Encoding", "chunked")
+    if has_body && length.isNone() && !is_old: headers.mut.set("Transfer-Encoding", "chunked")
     headers.mut.set("Connection", if keeps && !is_open: "keep-alive" else: "close")
     let all = ("HTTP/1.1 " + status.toString() + " " + nameOf(status) + "\r\n" + headers.text() + "\r\n").bytes()
     if has_body && !is_head: all.mut.extend(response.body)
