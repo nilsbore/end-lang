@@ -112,3 +112,10 @@ def test "a file is closed once" -> Result[(), FileError] =
     file.share.close()?
     shouldStop(nothing() + " was closed already")
     file.give.close()
+
+def test "the way from a directory" =
+    let way = fn(text: String, start: String) => path(text).relativeTo(path(start)).map(fn(found) => found.toString())
+    for start in ["site", "site/"]: assertEqual(way("site/blog/a.md", start), Some("blog/a.md"))
+    assertEqual((way("site2/a", "site"), way("site", "site/blog"), way("site", "site")), (None, None, Some("")))
+    assertEqual((way("a/b", "."), way("./a/b", ""), way("./a/b", "./a")), (Some("a/b"), Some("a/b"), Some("b")))
+    assertEqual((way("/a", "/"), way("/a", "."), way("/a", "")), (Some("a"), None, None))

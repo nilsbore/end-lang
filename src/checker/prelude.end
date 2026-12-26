@@ -267,6 +267,17 @@ export def gatherOk(items: given I) -> Result[C, E] for C: CollectionFrom[T], I:
         | Err(error) => return Err(error.give)
     Ok(result.give)
 
+# Like `gatherOk`, but goes on after an error, and gives all of them. That is for mistakes that somebody wants to see at once.
+export def gatherAll(items: given I) -> Result[C, Vec[E]] for C: CollectionFrom[T], I: Iterate[Result[T, E]], T: type, E: type =
+    let result: C = C.empty()
+    let errors: Vec[E] = []
+    for item in items.give:
+        match item.give:
+        | Ok(value) => result.mut.addItem(value.give)
+        | Err(error) => errors.mut.push(error.give)
+    if errors.isEmpty(): Ok(result.give)
+    else: Err(errors.give)
+
 # `collection.mut.addAll(items)` adds everything that an iterator still gives.
 export def trait HasAddAll for C: type, I: type = {
     addAll: (mut C, given I) -> (),
@@ -447,6 +458,11 @@ export def Option[T].or(self: given Option[T], other: given T) -> T for T: type 
     | None => other
     | Some(value) => value
 
+# The value, for when there always is one. Otherwise, the program stops with this message.
+export def Option[T].orPanic(self: given Option[T], message: String) -> T for T: type = match self:
+    | None => panic(message)
+    | Some(value) => value
+
 export def Option[T].map(self: Option[T], f: mut (T) -> U) -> Option[U] for T: type, U: type = match self:
     | None => None
     | Some(value) => Some(f(value))
@@ -471,6 +487,11 @@ export def Result[T, E].or(self: given Result[T, E], other: given T) -> T for T:
 export def Result[T, E].ok(self: given Result[T, E]) -> Option[T] for T: type, E: type = match self:
     | Ok(value) => Some(value.give)
     | Err(_) => None
+
+# The value, for what can only fail if the program itself is wrong, as in `regex("[a-z]+").orPanic()`. Then it stops with the message of the error.
+export def Result[T, E].orPanic(self: given Result[T, E]) -> T for T: type, E: {message: String} = match self:
+    | Ok(value) => value.give
+    | Err(e) => panic(e.message)
 
 # The error, if there is one.
 export def Result[T, E].err(self: given Result[T, E]) -> Option[E] for T: type, E: type = match self:
@@ -526,6 +547,13 @@ def Equal^Option[T].equals(a: Option[T], b: Option[T]) -> bool for T: Equal = ma
     | (None, None) => true
     | (Some(x), Some(y)) => x == y
     | _ => false
+
+# No value comes before all others.
+def Order^Option[T].compare(a: Option[T], b: Option[T]) -> i32 for T: Order = match (a.ref, b.ref):
+    | (Some(a), Some(b)) => a.compare(b)
+    | (Some(_), None) => 1
+    | (None, Some(_)) => -1
+    | (None, None) => 0
 
 def ToString^Result[T, E].toString(self: Result[T, E]) -> String for T: ToString, E: ToString = match self:
     | Ok(value) => "Ok(" + value.toString() + ")"
@@ -1583,6 +1611,15 @@ export def Path.parent(self: Path) -> Option[Path] =
     elif at < root: Some({text = text.slice(0, root)})
     else: Some({text = Path(text = text.slice(0, at)).trimmed()})
 
+# The way from a directory to something in it: for `site/blog/a.md` and `site`, that is `blog/a.md`. `None` if it is somewhere else. This only goes
+# by the texts, so it does not know about links or a `..`.
+export def Path.relativeTo(self: Path, directory: Path) -> Option[Path] =
+    let start = directory.trimmed()
+    if start.isEmpty() || start == ".": return if self.isAbsolute(): None else: Some({text = self.text.stripPrefix("./").or(self.text)})
+    let rest = self.text.stripPrefix(start)?
+    if rest.isEmpty() || rest.startsWith("/") || start.endsWith("/"): Some(path("") / rest)
+    else: None
+
 # What comes after the last `.` of the name, such as `csv`. A name like `.profile` has none.
 export def Path.extension(self: Path) -> Option[String] =
     let name = self.name()
@@ -1621,7 +1658,7 @@ def ToString^IoError.toString(self: IoError) -> String = self.message
 # All of them. Most functions only have some of these.
 export def type FileError = NotFound | NoPermission | NotText | IoError
 
-def type AccessError = NotFound | NoPermission | IoError
+export def type AccessError = NotFound | NoPermission | IoError
 
 # The numbers are those of `problem` in `runtime.c`. 0 means that it worked, and 3 is `NotText`.
 def fileError(problem: i32, path: Path, reason: String) -> AccessError =

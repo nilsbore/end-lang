@@ -1059,6 +1059,14 @@ const Vec *end_args(void) {
     return args;
 }
 
+// How this program was started, or nothing if that is no text
+const String *end_programPath(void) {
+    int count;
+    char **values = end_sys_arguments(&count);
+    size_t length = count > 0 ? strlen(values[0]) : 0;
+    return is_utf8(length ? values[0] : "", length) ? from_bytes(length ? values[0] : "", length) : from_bytes("", 0);
+}
+
 // Threads
 //
 // `spawn` puts a task in a queue. Up to `limit` threads run code of the program at the same time.

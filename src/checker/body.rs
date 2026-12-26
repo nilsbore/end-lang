@@ -501,6 +501,11 @@ impl<'a> BodyChecker<'a> {
         for local in &mut self.frame.locals {
             local.ty = infer.resolve(&local.ty);
         }
+        // If something else is wrong, that is why nobody knows the type.
+        let is_known = |error: &Diagnostic| !["the type must be known before", "the type of this value is not known here"].iter().any(|start| error.message.starts_with(start));
+        if self.has_hidden_error || self.errors.iter().any(is_known) {
+            self.errors.retain(is_known);
+        }
         (typed::Body { locals: self.frame.locals, value, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
 
@@ -851,8 +856,61 @@ impl<'a> BodyChecker<'a> {
         if let (ast::Expr::Control(control), false) = (&expr.0, self.checked.contains_key(&(expr as *const _))) {
             return self.block_expr(control, &expr.1, Want::Type(expected.clone()));
         }
+        let obligations = (self.obligations.len(), self.deciding.len());
         let value = self.expr(expr, Some(expected));
+        if let ExprKind::Func(id, _) = value.kind {
+            if let Some(value) = self.wrapped_function(id, &value.ty, expr, expected, obligations) {
+                return value;
+            }
+        }
         self.fit(value, expected)
+    }
+
+    /// `rows.map(total)` means `rows.map(fn(row) => total(row))` if a row has more than `total` asks for, or if what it gives has to
+    /// convert. `None` if that is not needed, or does not help.
+    fn wrapped_function(&mut self, id: FuncId, ty: &Ty, expr: &Spanned<ast::Expr>, expected: &Ty, before: (usize, usize)) -> Option<Expr> {
+        let def = self.env.func(id);
+        let needed = self.infer.shallow(expected);
+        let needed = match &needed {
+            Ty::Held(Hold::Mut, inner) => self.infer.shallow(inner),
+            _ => needed,
+        };
+        let Ty::Func(params, _) = needed else { return None };
+        let is_read = def.params.iter().all(|param| matches!(permissions::passing(param), permissions::Passing::Borrow));
+        if !is_read || params.len() != def.params.len() || params.iter().any(|param| matches!(param, Ty::Held(Hold::MutParam, _))) {
+            return None;
+        }
+        if self.infer.attempt(|infer| infer.coerce(ty, expected)) {
+            return None;
+        }
+        // The type arguments of the function are found again.
+        let obligations = self.obligations.split_off(before.0);
+        let deciding = self.deciding.split_off(before.1);
+        let span = &expr.1;
+        // Nobody can write these names.
+        let names: Vec<_> = (0..params.len()).map(|index| (format!("{}", index), span.clone())).collect();
+        let args = names.iter().map(|name| {
+            let name = ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() };
+            (None, (ast::Expr::QualifiedIdent(name), span.clone()))
+        });
+        let body = ast::Expr::Call(Box::new(expr.clone()), args.collect());
+        let closure = ast::Closure {
+            params: names.iter().map(|name| (ast::Pattern::Name(name.clone(), None), None)).collect(),
+            result: None,
+            body: ast::AssignExpr::Expr(Box::new((body, span.clone()))),
+        };
+        let (errors, index) = (self.errors.len(), self.index.take());
+        let value = self.check(&(ast::Expr::Closure(Box::new(closure)), span.clone()), expected);
+        self.index = index;
+        if self.errors.len() == errors {
+            return Some(value);
+        }
+        self.errors.truncate(errors);
+        self.obligations.truncate(before.0);
+        self.deciding.truncate(before.1);
+        self.obligations.extend(obligations);
+        self.deciding.extend(deciding);
+        None
     }
 
     /// Fresh type arguments for a definition, or the ones that were written.
@@ -958,6 +1016,13 @@ impl<'a> BodyChecker<'a> {
     // Expressions
 
     fn expr(&mut self, expr: &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
+        let found = self.expr_of_any_type(expr, hint);
+        // Such as a function whose signature has the mistake
+        self.has_hidden_error |= self.errors.is_empty() && found.ty.has_error();
+        found
+    }
+
+    fn expr_of_any_type(&mut self, expr: &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
         if let Some(value) = self.checked.remove(&(expr as *const _)) {
             return value;
         }
@@ -2173,7 +2238,11 @@ impl<'a> BodyChecker<'a> {
             Constructor::Variant(id, _) => format!("`{}::{}`", self.env.type_(*id).name, name),
         };
         let options: Vec<_> = found.iter().map(describe).collect();
-        self.failed(format!("`{}` can mean {}", name, options.join(" or ")), span)
+        let advice = found.iter().find_map(|constructor| match constructor {
+            Constructor::Variant(id, _) => Some(format!(". Write which one, as in `{}::{}`", self.env.type_(*id).name, name)),
+            _ => None,
+        });
+        self.failed(format!("`{}` can mean {}{}", name, options.join(" or "), advice.unwrap_or_default()), span)
     }
 
     fn name(&mut self, name: &ast::QualifiedType, span: &Span, hint: Option<&Ty>) -> Expr {

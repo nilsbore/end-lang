@@ -182,7 +182,7 @@ fn type_arguments_do_not_convert() {
     );
     rejects_with_common("def f(a: (Person, i32)) -> ({name: String}, i32) = a", "expected `({name: String}, i32)`");
     rejects_with_common(
-        "def g(f: (Person) -> i32) -> i32 = 1\ndef h(x: {age: i32}) -> i32 = x.age\ndef k() -> i32 = g(h)",
+        "def g(f: (Person) -> i32) -> i32 = 1\ndef h(x: {age: i32}) -> i32 = x.age\ndef k(own: ({age: i32}) -> i32) -> i32 = g(own)",
         "expected `(Person) -> i32`, found `({age: i32}) -> i32`",
     );
     // A literal is checked part by part, so its parts do convert.
@@ -1449,8 +1449,8 @@ fn what_tuples_can_do() {
         (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
         (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
-        ("print((1, 2, 3, Some(1)) < (1, 2, 3, Some(1)))".to_string(), "does not have, because value 4 is `Option[i32]`"),
-        ("[(1, Some(1))].mut.sort()".to_string(), "`Order`, because value 2 is `Option[i32]`"),
+        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
+        ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
         ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
     ] {
         rejects(&format!("def main() -> () =\n    {}", code), message);
@@ -2929,4 +2929,31 @@ fn changing_a_copy_has_an_effect() {
     rejects(&with("match (o, 1):\n    | (Some(x), _) => x = 2\n    | _ => ()"), "nothing uses `x` after it");
     accepts(&with("match o:\n    | Some(x) =>\n        x = x + 1\n        print(x)\n    | None => ()"));
     accepts("def f(o: mut Option[i32]) -> () = match o.mut:\n    | Some(x) => x = 2\n    | None => ()");
+}
+
+#[test]
+fn functions_with_a_name_as_values() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{name: String, age: i32}}\ndef label(x: {{name: String}}) -> String = x.name\ndef size(v: Vec[i32]) -> i32 = v.len()\n\
+             def grow(p: mut P) -> () = p.age = 1\ndef keep(p: given Vec[i32]) -> i32 = p.len()\n\
+             def f(ps: Vec[P], vs: Vec[Vec[i32]], ns: Vec[i32]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("print(ps.map(label))"));
+    accepts(&with("print(collect(ps.items().map(label)))"));
+    accepts(&with("print(collect(vs.items().map(size)))"));
+    accepts(&with("let g: (P) -> String = label\n    print(g(ps[0]))"));
+    rejects(&with("print(ns.map(label))"), "expected `mut (i32) -> String`, found `({name: String}) -> String`");
+    rejects(&with("print(ps.map(size))"), "found `(Vec[i32]) -> i32`");
+    rejects(&with("ps.each(grow)"), "expected `mut (P) -> ()`, found `(mut P) -> ()`");
+    rejects(&with("let g: (P, P) -> String = label\n    print(g(ps[0], ps[0]))"), "found `({name: String}) -> String`");
+}
+
+#[test]
+fn an_unknown_type_is_no_second_error() {
+    rejects("def f() -> () =\n    let a = missing(fn(x) => x.name).filter(fn((a, b)) => a.len() > 1)\n    print(a)", "`missing` is not defined");
+    rejects("def g() -> Vec[Missing] = []\ndef f() -> () = print(g().map(fn(x) => (x, 1)).filter(fn((a, b)) => a.len() > 1))", "`Missing` is not defined");
+    rejects("def f() -> () =\n    let g = fn(x) => x.name", "the type must be known before `.name`");
 }

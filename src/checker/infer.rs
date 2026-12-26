@@ -660,8 +660,9 @@ impl<'a> Infer<'a> {
         let (from, to) = (self.shallow(from), self.shallow(to));
         match (&from, &to) {
             // A function that changes nothing can be used in place of one that could.
-            (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.unify(from, to),
+            (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.coerce_functions(from, to),
             (Ty::Held(Hold::Mut, _), _) => matches!(to, Ty::Error | Ty::Never),
+            (Ty::Func(..), Ty::Func(..)) => self.coerce_functions(&from, &to),
             (Ty::Meta(_), Ty::Held(Hold::Mut, to)) => self.unify(&from, to),
             (Ty::Meta(_), Ty::Union(types)) if matches!(self.open_kind(&from), Some(Kind::Int | Kind::Float)) => {
                 match self.number_in(&from, types) {
@@ -720,6 +721,20 @@ impl<'a> Infer<'a> {
             }
             _ => self.unify(&from, &to),
         }
+    }
+
+    /// Parameters are borrowed anyway. So an `(A) -> B` can be called with a `ref A`, which is the same when a program runs.
+    fn coerce_functions(&mut self, from: &Ty, to: &Ty) -> bool {
+        let (from, to) = (self.shallow(from), self.shallow(to));
+        let (Ty::Func(params, result), Ty::Func(needed, given)) = (&from, &to) else {
+            return self.unify(&from, &to);
+        };
+        params.len() == needed.len() && params.iter().zip(needed).all(|(param, needed)| {
+            match (self.shallow(param), self.shallow(needed)) {
+                (param, Ty::Held(Hold::Ref, inner)) if !matches!(param, Ty::Held(..) | Ty::Meta(_)) => self.unify(&param, &inner),
+                (param, needed) => self.unify(&param, &needed),
+            }
+        }) && self.unify(result, given)
     }
 
     /// How a type satisfies a trait. Unknown arguments of the trait are decided, if only one

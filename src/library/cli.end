@@ -39,7 +39,8 @@ def ToString^Help.toString(self: Help) -> String = self.message
 export def readArgs(about: String, read: mut (mut Cli) -> T) -> T for T: type = match parseArgs(args(), about, read):
     | Ok(options) => options
     | Err(Help(help)) =>
-        print(help.message)
+        let name = path(programPath()).name()
+        print(if name.isEmpty(): help.message else: help.message.replace("usage: PROGRAM", "usage: " + name.stripSuffix(".exe").or(name)))
         exit(0)
     | Err(BadArgs(bad)) =>
         printError(bad.message + "\n\n`--help` says what there is")
@@ -64,6 +65,8 @@ export def parseArgs(words: Vec[String], about: String, read: mut (mut Cli) -> T
     cli.mut.finish()
     if !cli.problems.isEmpty(): return Err(BadArgs(message = join(cli.problems, "\n")))
     Ok(options)
+
+def programPath() -> String = builtin
 
 def Cli.help(self: Cli, about: String) -> String =
     let lines = [about, "", "usage: PROGRAM " + (if self.usage.first() == Some("COMMAND"): "" else: "[options] ") + join(self.usage, " ")]

@@ -1,0 +1,25 @@
+def type Order2 = {id: i32, item: String, count: i32}
+def label(x: {item: String}) -> String = x.item
+def big(x: {count: i32}) -> bool = x.count > 1
+def both(a: {count: i32}, b: {count: i32}) -> {count: i32} = {count = a.count + b.count}
+def add(n: i32, x: {count: i32}) -> i32 = n + x.count
+def named(x: T) -> String for T: {item: String, count: i32} = x.item + x.count.toString()
+def key(x: {item: String, tags: Vec[String]}) -> Vec[String] = x.tags.share
+def type Tagged without copy = {item: String, tags: Vec[String], n: i32}
+def orders() -> Vec[Order2] = [Order2(id = 1, item = "pen", count = 2), Order2(id = 2, item = "ink", count = 1)]
+def apply(f: (Order2) -> String) -> () -> String = fn() => f(Order2(id = 0, item = "x", count = 0))
+def main() -> () =
+    let all = orders()
+    print(all.map(label))
+    print(collect(all.items().map(label)))
+    print(all.filter(big).len())
+    print(all.fold(0, add))
+    print(all.map(named))
+    all.mut.sortBy(label)
+    print(all.map(label))
+    print(apply(label)())
+    let f: (Order2) -> String = label
+    print(f(all[0]))
+    let tagged = [Tagged(item = "a", tags = ["x", "y"], n = 1)]
+    print(tagged.map(key).flatten())
+    print([Some(3), None, Some(1)].map(fn(x) => (x, 1)).items().max())
