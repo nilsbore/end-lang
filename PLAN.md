@@ -776,8 +776,9 @@ What got in the way:
 - [x] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
 - [x] No timers, and no way to wait for some time
 - [x] `pop` of a list with functions counted as borrowed from the list, so it could not be changed while the result was used
-- [ ] A copy of what `first()` or `get(key)` gives still does, if there is a function in it. `list[0]` and `map[key]` do not. A loan does not tell if
-      it is the reference itself, or something inside of the value. A copy only keeps the second kind
+- [x] A copy of what `first()` or `get(key)` gives still did, if there is a function in it. Now a loan tells if it is a reference, or can be used by
+      a function in the value. A copy only keeps the second kind
+- [x] A function that changes something with functions in it counted as if it put everything that it uses in there
 
 How windows work: `Screen.refresh()` gives a list of changes, such as `Show(id, look)`, and `examples/gui_gtk` keeps a widget for each part. The first
 idea was a trait for toolkits, but values are simpler: nothing is generic, and a test can apply them without any window. A state can change on any

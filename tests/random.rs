@@ -249,6 +249,8 @@ struct Names {
     refs: Vec<(String, Kind)>,
     iterators: Vec<String>,
     functions: Vec<String>,
+    /// Lists of functions
+    lists: Vec<String>,
     tasks: Vec<String>,
 }
 
@@ -423,7 +425,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(36) {
+        Some(match self.random.below(43) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -706,6 +708,52 @@ impl Maker {
                 What::If(place, self.inner(depth), self.inner(depth))
             }
             35 if depth < 2 => What::Twice(self.inner(depth)),
+            // Functions in lists. A copy of one is independent of the list
+            36..=42 if self.names.lists.is_empty() => {
+                let (place, name) = (self.any(), self.name("l"));
+                self.names.lists.push(name.clone());
+                plain(format!("let {} = [fn() => sum{:?}({})]", name, place.kind, place.text), move |world| {
+                    let sum = world.get(&place).sum();
+                    world.set(&name, Value::new(V, vec![Value::number(sum)]))
+                })
+            }
+            36 | 37 => {
+                let (place, name) = (self.any(), self.random.pick(&self.names.lists));
+                plain(format!("{}.mut.push(fn() => sum{:?}({}))", name, place.kind, place.text), move |world| {
+                    let sum = world.get(&place).sum();
+                    world.named(&name).parts.push(Value::number(sum))
+                })
+            }
+            38..=40 => {
+                let (list, name) = (self.random.pick(&self.names.lists), self.name("f"));
+                self.names.functions.push(name.clone());
+                let is_taken = self.random.chance(50);
+                let how = if is_taken { "mut.pop()" } else { "first()" };
+                plain(format!("let {}: () -> i32 = {}.{}.or(fn() => 0)", name, list, how), move |world| {
+                    let items = &mut world.named(&list).parts;
+                    let found = if is_taken { items.pop() } else { items.first().cloned() };
+                    world.set(&name, found.unwrap_or(Value::number(0)))
+                })
+            }
+            41 | 42 => {
+                let (list, other) = (self.random.pick(&self.names.lists), self.name("l"));
+                let way = self.random.below(3);
+                if way > 0 {
+                    self.names.lists.push(other.clone());
+                }
+                let line = match way {
+                    0 => format!("print({}.fold(1, fn(a, f) => cap(a * 3 + f())))", list),
+                    1 => format!("let {} = {}.map(fn(f) -> () -> i32 => f)", other, list),
+                    _ => format!("let {} = {}.share", other, list),
+                };
+                plain(line, move |world| {
+                    let items = world.named(&list).clone();
+                    match way {
+                        0 => world.print(items.parts.iter().fold(1, |a, b| cap(a * 3 + b.n))),
+                        _ => world.set(&other, items),
+                    }
+                })
+            }
             _ => self.print(),
         })
     }

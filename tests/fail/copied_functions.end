@@ -1,0 +1,153 @@
+# error: 26: `v` cannot be changed while it is borrowed
+# error: 32: `v` cannot be changed while it is borrowed
+# error: 39: `v` cannot be changed while it is borrowed
+# error: 46: `v` cannot be changed while it is borrowed
+# error: 53: `v` cannot be changed while it is borrowed
+# error: 59: `v` cannot be changed while it is borrowed
+# error: 68: `v` cannot be changed while it is borrowed
+# error: 77: `x` cannot be changed while it is borrowed
+# error: 83: `v` cannot be changed while it is borrowed
+# error: 92: `v` cannot be changed while it is borrowed
+# error: 101: `v` cannot be changed while it is borrowed
+# error: 108: `v` cannot be changed while it is borrowed
+# error: 114: `v` cannot be changed while it is borrowed
+# error: 121: `v` cannot be changed while it is borrowed
+# error: 129: `v` cannot be changed while it is borrowed
+# error: 139: `v` cannot be changed while it is borrowed
+# error: 145: `v` cannot be changed while it is borrowed
+# error: 151: `v` cannot be changed while it is borrowed
+# Functions in a value can use what they captured, so copies of the value still borrow that.
+def type Named = {wake: () -> i32}
+def none() -> Named = {wake = fn() => 0}
+def capture() -> () =
+    let v = [1]
+    let f = fn() => v.len()
+    let g = f
+    v.mut.push(1)
+    print(g())
+def inList() -> () =
+    let v = [1]
+    let all: Vec[Named] = [{wake = fn() => v.len()}]
+    let g = all.first().or(none())
+    v.mut.push(1)
+    print(g.wake())
+def pushed() -> () =
+    let v = [1]
+    let all: Vec[Named] = []
+    all.mut.push({wake = fn() => v.len()})
+    let g = all[0]
+    v.mut.push(1)
+    print(g.wake())
+def make(x: Vec[i32]) -> Named = {wake = fn() => x.len()}
+def called() -> () =
+    let v = [1]
+    let g = make(v)
+    let h = g
+    v.mut.push(1)
+    print(h.wake())
+def both(x: Vec[i32]) -> (ref Vec[i32], () -> i32) = (x.ref, fn() => x.len())
+def pair() -> () =
+    let v = [1]
+    let (_, g) = both(v)
+    let h = g
+    v.mut.push(1)
+    print(h())
+def refs() -> () =
+    let v = [[1]]
+    let r = v.first()
+    let s = r
+    v.mut.push([1])
+    match s:
+    | Some(it) => print(it.len())
+    | None => ()
+def throughRef() -> () =
+    let v = [1]
+    let r = Some(v.ref)
+    let f = fn() => r.isSome()
+    let g = f
+    v.mut.push(1)
+    print(g())
+def put(x: Vec[i32], all: mut Vec[Named]) -> Option[ref Named] =
+    all.mut.push({wake = fn() => x.len()})
+    all.first()
+def putted() -> () =
+    let x = [1]
+    let all: Vec[Named] = []
+    let r = put(x, all.mut).or(none())
+    x.mut.push(2)
+    print(r.wake())
+def closure() -> () =
+    let v = [[1]]
+    let get = fn() => v.first()
+    let a = get()
+    v.mut.push([2])
+    match a:
+    | Some(it) => print(it.len())
+    | None => ()
+def closureRef() -> () =
+    let v = [[1]]
+    let r = v.first()
+    let get = fn() => r
+    let a = get()
+    v.mut.push([2])
+    match a:
+    | Some(it) => print(it.len())
+    | None => ()
+def closureInside() -> () =
+    let v = [1]
+    let all: Vec[Named] = [{wake = fn() => v.len()}]
+    let get = fn() => all[0]
+    let a = get()
+    v.mut.push(2)
+    print(a.wake())
+def looped() -> () =
+    let v = [1]
+    let all: Vec[Named] = [{wake = fn() => v.len()}]
+    let last = none()
+    for x in all: last = x
+    v.mut.push(2)
+    print(last.wake())
+def shared() -> () =
+    let v = [1]
+    let all: Vec[Named] = [{wake = fn() => v.len()}]
+    let other = all.share
+    v.mut.push(2)
+    print(other[0].wake())
+def storing() -> () =
+    let v = [1]
+    let all: Vec[Named] = []
+    let add = fn() => all.mut.push({wake = fn() => v.len()})
+    add()
+    v.mut.push(1)
+    print(all[0].wake())
+def storingCopies() -> () =
+    let v = [1]
+    let source: Vec[Named] = [{wake = fn() => v.len()}]
+    let all: Vec[Named] = []
+    let add = fn() => all.mut.push(source[0])
+    add()
+    v.mut.push(1)
+    print(all[0].wake())
+def givesStored() -> () =
+    let v = [1]
+    let all: Vec[Named] = [none()]
+    let turn = fn() -> Named =>
+        let old = all[0]
+        all.mut.push({wake = fn() => v.len()})
+        old
+    let x = turn()
+    v.mut.push(1)
+    print(x.wake())
+def nested() -> () =
+    let v = [1]
+    let all: Vec[Named] = []
+    [1, 2].each(fn(_) => [1].each(fn(_) => all.mut.push({wake = fn() => v.len()})))
+    v.mut.push(1)
+    print(all[0].wake())
+def storesRef() -> () =
+    let v = [[1]]
+    let all: Vec[ref Vec[i32]] = []
+    [1].each(fn(_) => all.mut.push(v[0].ref))
+    v.mut.push([1])
+    print(all[0].len())
+def main() -> () = ()

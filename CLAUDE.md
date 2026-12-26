@@ -842,6 +842,9 @@ Rules that are easy to miss:
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
 - The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[() -> i32]`:
   the result is not borrowed from the `Vec` (`Inside::of_changed`)
+- A copy of a value with functions in it only borrows what those functions captured, and not what it was copied from. `HeldLoan::is_captured` marks
+  such loans, and whatever is not clear counts as captured (`Builder::captured`). Without a type, `let f = list.first().or(g)` is a reference, and no copy
+- What a function without a name puts into what it changes, or has in its result, is found out from its body (`Gives` in `borrows.rs`)
 - What a trait gives without a `ref`, as in `next: (mut T) -> Option[Item]`, is not borrowed from the `T` itself, but can be from what that
   refers to. With `(ref T)`, it can be from both. `Inside` in `borrows.rs` checks implementations for that, and calls rely on it. To
   the checker, what a parameter refers to is a loan that `is_outside`

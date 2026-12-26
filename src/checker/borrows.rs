@@ -61,6 +61,8 @@ enum Source {
     ForCalls(LocalId),
     /// What can be in the result of the function in this variable.
     ResultOf(LocalId),
+    /// What a copy still borrows, if there is no `ref` in it. Only the functions in it do that.
+    Copied(LocalId),
 }
 
 #[derive(Debug)]
@@ -70,6 +72,8 @@ enum Event {
     Use(LocalId, Span),
     Access(Path, Access, Span),
     Define(LocalId, Vec<Source>),
+    /// Functions in this value can have captured whatever it holds, so copies hold it too.
+    Capture(LocalId),
     /// The variable holds these too.
     Extend(LocalId, Vec<Source>),
     /// The function in this variable can put these into whatever it changes.
@@ -149,6 +153,28 @@ fn borrows(permission: &Option<Permission>) -> bool {
     permission.as_ref().map_or(false, |permission| matches!(permission.kind, PermissionKind::Ref | PermissionKind::Mut))
 }
 
+impl HeldLoan {
+    fn captured(self) -> HeldLoan {
+        HeldLoan { is_captured: true, ..self }
+    }
+}
+
+/// What a function gives of a variable that it captured.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Given {
+    /// Only what was in it, such as a copy of an element, which can borrow from the same places.
+    Inside,
+    /// Something borrowed from the variable.
+    Itself,
+}
+
+#[derive(Default)]
+struct Gives {
+    result: BTreeMap<LocalId, Given>,
+    /// Put into something that it changes.
+    stored: BTreeMap<LocalId, Given>,
+}
+
 struct Node {
     event: Event,
     next: Vec<NodeId>,
@@ -162,6 +188,8 @@ struct HeldLoan {
     loan: LoanId,
     /// In a function that can be called, but never in what that gives.
     is_for_calls: bool,
+    /// Perhaps used by a function in the value. Otherwise, the value is or has a reference to it, and a copy is independent.
+    is_captured: bool,
 }
 
 /// A function without a name, as if it had one.
@@ -286,8 +314,26 @@ impl<'a> Builder<'a> {
     }
 
     /// Only values of some types can contain loans.
-    fn keep(&self, ty: &Ty, sources: Vec<Source>) -> Vec<Source> {
-        if copyable(self.env, ty) && !self.env.is_borrowing(ty) { Vec::new() } else { sources }
+    fn keep(&mut self, ty: &Ty, sources: Vec<Source>) -> Vec<Source> {
+        if copyable(self.env, ty) { self.copied(ty, sources) } else { sources }
+    }
+
+    /// The same for a new owner.
+    fn copied(&mut self, ty: &Ty, sources: Vec<Source>) -> Vec<Source> {
+        if !self.env.is_borrowing(ty) {
+            Vec::new()
+        } else if self.env.is_referring(ty) {
+            sources
+        } else {
+            self.hold(sources).map(Source::Copied).into_iter().collect()
+        }
+    }
+
+    /// For a value with functions that can use any of these.
+    fn captured(&mut self, sources: Vec<Source>) -> Vec<Source> {
+        let Some(id) = self.hold(sources) else { return Vec::new() };
+        self.add(Event::Capture(id));
+        vec![Source::Held(id)]
     }
 
     /// The function gives a value to its caller.
@@ -364,7 +410,10 @@ impl<'a> Builder<'a> {
             return self.borrow(path, expr, true, span);
         }
         let is_shared = self.modes[path.root] == Mode::Shared;
-        if copyable(self.env, &expr.ty) || is_shared {
+        if copyable(self.env, &expr.ty) {
+            return self.copied(&expr.ty, vec![Source::Held(path.root)]);
+        }
+        if is_shared {
             return if borrows { vec![Source::Held(path.root)] } else { Vec::new() };
         }
         self.borrow(path, expr, false, span)
@@ -410,7 +459,7 @@ impl<'a> Builder<'a> {
                         sources = vec![Source::HeldToRead(path.root)];
                     }
                 }
-                if self.env.is_borrowing(&expr.ty) { sources } else { Vec::new() }
+                self.copied(&expr.ty, sources)
             }
             ExprKind::Coerce(inner) | ExprKind::Name(inner) => {
                 if let (Ty::Held(Hold::Ref, _), false) = (&expr.ty, matches!(inner.ty, Ty::Held(..))) {
@@ -444,38 +493,53 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Closure(closure) => {
                 let mut held = Vec::new();
+                let mut held_inside = Vec::new();
                 for Capture { place, changes, .. } in &closure.captures {
+                    // Without the loan of the variable itself
+                    let mut inner = Vec::new();
                     let sources = if *changes && !place.ty.is_changing() {
                         self.change_place(place, &place.span)
                     } else {
                         let first = self.loans.len();
                         let sources = self.value(place);
+                        inner = sources.iter().filter(|source| !matches!(source, Source::New(_))).cloned().collect();
                         let is_kept = !place.ty.is_changing();
                         self.loans[first..].iter_mut().for_each(|loan| loan.is_kept = is_kept);
                         sources
                     };
                     held.push(self.hold(sources));
+                    held_inside.push(self.hold(inner));
                 }
-                // It can put anything that it captured into something that it changes.
+                let given = self.given(closure, span);
+                let how = |id: LocalId, gives: fn(&Gives) -> &BTreeMap<LocalId, Given>| {
+                    given.as_ref().map_or(Some(Given::Itself), |given| gives(given).get(&id).copied())
+                };
+                // It can put what it captured into something that it changes.
                 for (index, Capture { place, changes, .. }) in closure.captures.iter().enumerate() {
                     if !*changes || place.ty.is_changing() || !self.env.is_borrowing(&place.ty) {
                         continue;
                     }
-                    let others = held.iter().enumerate().filter(|(other, _)| *other != index);
-                    let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::HeldToRead)).collect();
+                    let others = closure.captures.iter().enumerate().filter(|(other, _)| *other != index);
+                    let others = others.filter_map(|(other, capture)| match how(capture.id, |given| &given.stored)? {
+                        Given::Itself => held[other],
+                        Given::Inside => held_inside[other],
+                    });
+                    let others: Vec<_> = others.map(Source::HeldToRead).collect();
                     if let (Some(path), false) = (Path::of(place), others.is_empty()) {
                         self.extend(path.root, others, span);
                     }
                 }
-                let given = self.given(closure, span);
                 let mut sources = Vec::new();
-                for (held, Capture { id, .. }) in held.into_iter().zip(&closure.captures) {
-                    let is_given = given.as_ref().map_or(true, |given| given.contains(id));
+                for ((held, inside), Capture { id, .. }) in held.into_iter().zip(held_inside).zip(&closure.captures) {
                     if let [Source::Held(held)] = self.release(held, span)[..] {
-                        sources.push(if is_given { Source::All(held) } else { Source::ForCalls(held) });
+                        match how(*id, |given| &given.result) {
+                            Some(Given::Itself) => sources.push(Source::All(held)),
+                            Some(Given::Inside) => sources.extend(inside.map(Source::All).into_iter().chain([Source::ForCalls(held)])),
+                            None => sources.push(Source::ForCalls(held)),
+                        }
                     }
                 }
-                sources
+                self.captured(sources)
             }
             ExprKind::Convert(inner) => {
                 self.value(inner);
@@ -761,6 +825,18 @@ impl<'a> Builder<'a> {
             })
             .chain(function.or(changing.map(|path| path.root)).map(Source::ResultOf))
             .collect();
+        // Functions in the result can use all arguments, unless it only has a `ref` to something that was there before. It was not, if the
+        // function could put it there.
+        let declared = match callee {
+            Callee::Func(id, _) => Some(&env.func(*id).result),
+            Callee::TraitMember { trait_, member, .. } => Some(&env.trait_(trait_.id).members[*member].result),
+            Callee::Value(_) => None,
+        };
+        // Without functions as arguments, or a trait that has some, all that a generic function has of a type parameter was there before too.
+        let is_passed_on = is_unknown && !params.iter().any(|param| env.is_borrowing(&param.ty));
+        let is_reference = borrows(permission) || is_passed_on || declared.map_or(false, |ty| only_refers(env, ty));
+        let is_new = !is_reference || is_value || args.iter().any(|(index, arg)| is_mut(*index) && env.is_borrowing(&arg.ty));
+        let from = if is_new && env.is_borrowing(&expr.ty) { self.captured(from) } else { from };
         match gives_borrowed {
             Some(PermissionKind::Mut) => from,
             Some(PermissionKind::Ref) => self.keep(&expr.ty, from),
@@ -771,14 +847,12 @@ impl<'a> Builder<'a> {
 
     /// The captured variables that a function can have borrowed from in its result. `None` if that is not
     /// known, so that it can be all of them.
-    fn given(&self, closure: &Closure, span: &Span) -> Option<BTreeSet<LocalId>> {
-        if !self.env.is_borrowing(&closure.result) {
-            return Some(BTreeSet::new());
-        }
-        // One call can put something there, and a later one can give it.
+    fn given(&self, closure: &Closure, span: &Span) -> Option<Gives> {
         let keeps = |capture: &Capture| capture.changes && self.env.is_borrowing(&capture.place.ty);
-        if closure.captures.iter().any(keeps) {
-            return None;
+        let keeps = closure.captures.iter().any(keeps);
+        let gives = self.env.is_borrowing(&closure.result);
+        if !gives && !keeps {
+            return Some(Gives::default());
         }
         let captured = self.found.captured.get(&(closure as *const _))?;
         let func = signature(closure, span);
@@ -787,9 +861,17 @@ impl<'a> Builder<'a> {
             return None;
         }
         let Some(solver) = solver(self.env, Some(&func), &closure.body, &found) else {
-            return Some(BTreeSet::new());
+            return Some(Gives::default());
         };
-        Some(solver.given())
+        let mut found = solver.given();
+        // One call can put something there, and a later one can give it.
+        if gives && keeps {
+            for (id, how) in &found.stored {
+                let known = found.result.entry(*id).or_insert(*how);
+                *known = (*known).max(*how);
+            }
+        }
+        Some(found)
     }
 
     /// With `(self: Screen, compute: () -> T) -> T`, the function does not know what a `T` is. So everything
@@ -965,6 +1047,17 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Whether functions can only be behind a `ref` in it, as in `Option[ref T]`.
+fn only_refers(env: &Env, ty: &Ty) -> bool {
+    match ty {
+        Ty::Held(Hold::Ref, _) => true,
+        Ty::Named(id, args) => !env.borrowing.contains(id) && args.iter().all(|ty| only_refers(env, ty)),
+        Ty::Tuple(parts) => parts.iter().all(|ty| only_refers(env, ty)),
+        Ty::Prim(_) => true,
+        _ => false,
+    }
+}
+
 /// Collects what the branches of an `if` or `match` give.
 struct Branches {
     result: LocalId,
@@ -1084,13 +1177,21 @@ impl<'a> Solver<'a> {
     }
 
     /// The captured variables that the result can have borrowed from.
-    fn given(&self) -> BTreeSet<LocalId> {
+    fn given(&self) -> Gives {
         let held = self.forward();
-        let mut found = BTreeSet::new();
+        let mut found = Gives::default();
         for (id, node) in self.nodes.iter().enumerate() {
-            if let (Event::Escape(holder, Leaving::Result(..), _), Some(held)) = (&node.event, &held[id]) {
-                let loans = held.get(holder).into_iter().flatten().map(|held| &self.loans[held.loan]);
-                found.extend(loans.map(|loan| loan.path.root));
+            let Some(held) = &held[id] else { continue };
+            let (loans, all) = match &node.event {
+                Event::Escape(holder, Leaving::Result(..), _) => (held.get(holder).cloned().unwrap_or_default(), &mut found.result),
+                // Whatever is put anywhere, since it is not always known what a pointer points at.
+                Event::Extend(_, sources) | Event::Keep(_, sources) => (self.resolve(held, sources), &mut found.stored),
+                _ => continue,
+            };
+            for loan in loans.iter().map(|held| &self.loans[held.loan]) {
+                let how = if loan.is_outside { Given::Inside } else { Given::Itself };
+                let known = all.entry(loan.path.root).or_insert(how);
+                *known = how.max(*known);
             }
         }
         found
@@ -1139,38 +1240,49 @@ impl<'a> Solver<'a> {
         before
     }
 
-    fn apply(&self, event: &Event, mut state: Held) -> Held {
-        let resolve = |state: &Held, sources: &[Source]| {
-            let mut loans = BTreeSet::new();
-            for source in sources {
-                let held = |id: &LocalId| state.get(id).into_iter().flatten().copied();
-                let marked = |is_for_calls: bool| move |held: HeldLoan| HeldLoan { is_for_calls, ..held };
-                let is_to_read = |held: &HeldLoan| !self.loans[held.loan].is_mut;
-                match source {
-                    Source::New(loan) => {
-                        loans.insert(HeldLoan { loan: *loan, is_for_calls: false });
-                    }
-                    Source::Held(id) => loans.extend(held(id)),
-                    Source::All(id) => loans.extend(held(id).map(marked(false))),
-                    Source::ForCalls(id) => loans.extend(held(id).map(marked(true))),
-                    Source::HeldToRead(id) => loans.extend(held(id).filter(is_to_read).map(marked(false))),
-                    Source::ResultOf(id) => {
-                        loans.extend(held(id).filter(is_to_read).filter(|held| !held.is_for_calls));
-                    }
+    /// The loans that these stand for.
+    fn resolve(&self, state: &Held, sources: &[Source]) -> BTreeSet<HeldLoan> {
+        let mut loans = BTreeSet::new();
+        for source in sources {
+            let held = |id: &LocalId| state.get(id).into_iter().flatten().copied();
+            let marked = |is_for_calls: bool| move |held: HeldLoan| HeldLoan { is_for_calls, ..held };
+            let is_to_read = |held: &HeldLoan| !self.loans[held.loan].is_mut;
+            match source {
+                Source::New(loan) => {
+                    // What a parameter refers to can be used by a function in it.
+                    let is_captured = self.loans[*loan].is_outside;
+                    loans.insert(HeldLoan { loan: *loan, is_for_calls: false, is_captured });
                 }
+                Source::Held(id) => loans.extend(held(id)),
+                Source::All(id) => loans.extend(held(id).map(marked(false))),
+                Source::ForCalls(id) => loans.extend(held(id).map(marked(true))),
+                Source::HeldToRead(id) => loans.extend(held(id).filter(is_to_read).map(marked(false))),
+                Source::ResultOf(id) => {
+                    loans.extend(held(id).filter(is_to_read).filter(|held| !held.is_for_calls));
+                }
+                Source::Copied(id) => loans.extend(held(id).filter(|held| held.is_captured)),
             }
-            loans
-        };
+        }
+        loans
+    }
+
+    fn apply(&self, event: &Event, mut state: Held) -> Held {
         match event {
             Event::Define(id, sources) => {
-                let loans = resolve(&state, sources);
+                let loans = self.resolve(&state, sources);
                 if loans.is_empty() && !state.contains_key(id) {
                     return state;
                 }
                 Rc::make_mut(&mut state).insert(*id, loans);
             }
+            Event::Capture(id) => {
+                if state.get(id).map_or(false, |loans| loans.iter().any(|held| !held.is_captured)) {
+                    let loans = state[id].iter().copied().map(HeldLoan::captured).collect();
+                    Rc::make_mut(&mut state).insert(*id, loans);
+                }
+            }
             Event::Extend(id, sources) => {
-                let loans = resolve(&state, sources);
+                let loans: BTreeSet<_> = self.resolve(&state, sources).into_iter().map(HeldLoan::captured).collect();
                 // A pointer passes it on to what it points at.
                 let mut targets = vec![*id];
                 let mut index = 0;
@@ -1188,7 +1300,7 @@ impl<'a> Solver<'a> {
                 }
             }
             Event::Keep(id, sources) => {
-                let loans = resolve(&state, sources);
+                let loans: BTreeSet<_> = self.resolve(&state, sources).into_iter().map(HeldLoan::captured).collect();
                 let mut found = vec![*id];
                 let mut index = 0;
                 while let Some(target) = found.get(index).copied() {
@@ -1223,13 +1335,14 @@ impl<'a> Solver<'a> {
                 | Source::HeldToRead(id)
                 | Source::All(id)
                 | Source::ForCalls(id)
-                | Source::ResultOf(id) => Some((*id, false)),
+                | Source::ResultOf(id)
+                | Source::Copied(id) => Some((*id, false)),
             };
             sources.iter().filter_map(held).collect()
         };
         let mut found = match event {
             Event::Join | Event::Access(..) | Event::Assigned(..) => Vec::new(),
-            Event::Use(id, _) | Event::Escape(id, ..) => vec![(*id, false)],
+            Event::Use(id, _) | Event::Escape(id, ..) | Event::Capture(id) => vec![(*id, false)],
             Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
             Event::Extend(id, from) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),
         };
