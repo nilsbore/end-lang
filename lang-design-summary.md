@@ -571,7 +571,7 @@ number needs a type of its own.
 6. **How is memory managed?** With owners, borrowing and counts. See above
 7. **What about effects?** Only one is a part of the type: whether a function changes something around it
 
-What is still open is in `PLAN.md`: a runtime for Windows, C++ libraries, and `mut` inside of other types, among others.
+What is still open is in `PLAN.md`: C++ libraries, and `mut` inside of other types, among others.
 
 ## Unique Contributions
 

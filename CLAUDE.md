@@ -57,6 +57,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
+   - `src/codegen/system.h` says what differs between systems, `posix.c` and `windows.c` do it
    - `src/link.rs` runs `clang` on all modules in parallel and links them
 
 6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
@@ -640,7 +641,7 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
   It is for released archives with finished C files, since nothing in there runs
 - There are no other options for `clang`, and no build scripts. So a dependency still cannot run anything while it is compiled. Libraries that
   need `configure` have to bring what it makes
-- `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed
+- `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed. For Windows, see below
 - C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut (i32) -> bool) -> () = c`, until its own one is done. For C, that
   is `bool raw_each_f(struct raw_each_f *f, int32_t value1)`. It can pass `f` through a library as the `void *` that comes with a callback.
   Such a function can use the same handles again, and gives a number, `bool`, `char` or nothing
@@ -654,6 +655,18 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - A C function that waits for something outside calls `end_start_waiting()` before and `end_stop_waiting()` after that, so that other tasks can run
 - There is no C++. For events, C can also put them into a queue, and End asks for the next one
 - `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
+
+### Windows
+
+- Programs work on Windows 10 and later, and so do the compiler and `dacapo`. That needs `llvm-mingw` from https://github.com/mstorsjo/llvm-mingw/releases,
+  with its `bin` in `PATH`, or `CLANG` with the path of its `clang`. Other kinds of `clang` need Visual Studio, for which there is nothing here
+- On Linux, `--target=x86_64-w64-mingw32` makes them, with `gcc-mingw-w64-x86-64-posix`. `END_RUNNER` names what runs programs for another system in
+  `dacapo run` and `dacapo test`, such as a script that calls `wine64`. Wine crashes with some variables of the environment, so use `env -i`
+- Everything is the same as on other systems: UTF-8 everywhere, `\n` for line ends, `/` in paths. `path("C:\\a")` is `C:/a`, and `C:/` is a start like `/`
+- `command("npm", [])` finds `npm.cmd` too. A `.bat` or `.cmd` file is run by `cmd`, for which nothing makes a `%`, `"` or line break safe. So such an argument
+  is `NotStarted`. The current directory is not searched
+- What stays different: a file that another program uses can be `NoPermission`, and links need rights that most users do not have. `sleep` can take up to 16 ms more
+- Windows is asked for each connection if it trusts the certificate, because its list only has those that were needed before
 
 ### Export/Import Syntax
 
@@ -765,6 +778,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
   belongs into `Maker::what`
+- `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
+  starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
@@ -971,6 +986,10 @@ Rules that are easy to miss:
   count of one is the only owner. After copying a value to change it, the old one may have no owner left
 - `src/codegen/unicode.c` has tables about characters, which `tests/unicode.rs` makes from Rust and compares with it.
   `UPDATE_UNICODE=1 cargo test --test unicode` writes them again
+- Nothing but `posix.c` and `windows.c` calls the system, apart from what C has everywhere. New functions go into `system.h`, and into both. The C files of the
+  library can include it, and those that need more have a part for each, such as `files_posix.h` and `files_windows.h`. No other file may include
+  `windows.h`, which has names for thousands of things
+- On Windows, a full stack is an exception. `on_exception` has hardly any space left, so it lets the thread go on in `after_overflow`, over calls that never return
 - `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
   wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
 - Timers are in a sorted list. One thread, `run_clock`, waits for the next one and puts a task for it into the queue. `sleeping`
@@ -998,7 +1017,7 @@ Rules that are easy to miss:
   that messages are about the program. Functions without a name in the library do not have it
 - `dacapo test` makes one program with all tests, which runs the one whose number is its argument (`Start::Tests`)
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
-- A recursion that is too deep ends with a message and code 101. `on_signal` in the runtime does that, and `probe-stack` makes
+- A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants are computed when first used
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again

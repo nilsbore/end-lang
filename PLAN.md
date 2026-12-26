@@ -726,7 +726,9 @@ Decided on 2026-12-26, and built:
   which widget had the focus, also after it was closed. So the package takes windows apart when they are closed
 - [x] `examples/gui` shows real windows with that, through `examples/gui_gtk`. The app did not have to change
 - [ ] C++, whose functions have no plain names, and which has exceptions
-- [ ] The runtime itself does not work on Windows
+- [x] Windows, with MinGW (2026-12-26). Its headers have `pthread`, everything needed is one download, and most C libraries can be compiled with it. A separate
+  file has all of Windows, so Visual Studio could be added later
+- [ ] Libraries for Windows that are only there for Visual Studio
 
 #### Messages
 

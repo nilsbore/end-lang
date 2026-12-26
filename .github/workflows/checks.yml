@@ -75,5 +75,19 @@ jobs:
           Remove-Item mingw.zip
       - name: Build
         run: cargo test --locked --no-run
-      - name: Test
-        run: cargo test --locked --no-fail-fast
+      # Each with a limit of its own, so that one that waits for ever does not hide the others.
+      - name: Test the compiler
+        timeout-minutes: 5
+        run: cargo test --locked --lib --bins
+      - name: Test the library
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: cargo test --locked --test windows
+      - name: Test programs
+        if: "!cancelled()"
+        timeout-minutes: 10
+        run: cargo test --locked --test programs
+      - name: Test packages and the language server
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: cargo test --locked --no-fail-fast --test packages --test lsp --test unicode --test random
