@@ -36,6 +36,13 @@ fn accepts_modules(modules: &[(&str, &str)]) {
     }
 }
 
+/// For tests about what can change, where it does not matter if something uses the new value.
+fn accepts_changes(source: &str) {
+    let errors = run(&[("", source)], 2).err().unwrap_or_default();
+    let others: Vec<_> = errors.iter().filter(|error| !error.contains("this has no effect, because nothing uses")).collect();
+    assert!(others.is_empty(), "should be accepted, but:\n{:#?}", others);
+}
+
 fn rejects_modules(modules: &[(&str, &str)], message: &str) {
     match run(modules, 2) {
         Ok(_) => panic!("should be rejected with: {}", message),
@@ -644,7 +651,7 @@ def j(v: Vec[String]) -> Names = Names(v.share)
 fn vecs_are_borrowed_and_changed_like_fields() {
     let with = |lines: &[&str]| format!("{}def g(v: given Vec[Tree], w: Vec[Tree], i: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "));
     accepts(&with(&["v[i].n = 2", "change(v[0].mut)", "v[i] = leaf()", "see(v[i])", "eat(v[i].share)", "v.mut.push(leaf())"]));
-    accepts(&with(&["let t = v[0]", "see(t)", "v[1] = leaf()"]));
+    accepts_changes(&with(&["let t = v[0]", "see(t)", "v[1] = leaf()"]));
     rejects(&with(&["let t = v[0]", "v[1] = leaf()", "see(t)"]), "`v[...]` cannot be changed while it is borrowed");
     rejects(&with(&["let t = v[0]", "v.mut.push(leaf())", "see(t)"]), "`v` cannot be changed while it is borrowed");
     rejects(&with(&["eat(v[0].give)"]), "`v[...]` cannot be moved out, because the other elements stay");
@@ -698,7 +705,7 @@ def f(t: given Tree, v: given Vec[i32], job: Job) -> () =
         )
     };
     // A task sees what was there when it was made, so changes after that do not matter.
-    accepts(&with(&["let a = spawn(fn() => t.kids.len() + v.len())", "t.kids = []", "v.mut.push(1)", "print(a.wait() + a.wait())"]));
+    accepts_changes(&with(&["let a = spawn(fn() => t.kids.len() + v.len())", "t.kids = []", "v.mut.push(1)", "print(a.wait() + a.wait())"]));
     accepts(&with(&["let other = job", "print(other.task.wait() + job.task.wait())"]));
     accepts(&with(&["let (a, b) = both(fn() => v.len(), fn() => \"b\")", "print(b + a.toString())"]));
     accepts(&with(&["print(v.parallelMap(fn(x) => (x, t.n)))"]));
@@ -736,7 +743,7 @@ def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
     accepts(&with(&["on(t.mut, fn(x) => x.n = 2)", "print(on(t.mut, fn(x) => x.share).n)"]));
     accepts(&with(&["let f = fn(a: mut Vec[i32], (b, _): mut (i32, bool)) => a.mut.push(b)", "let p = (1, true)", "f(v.mut, p.mut)"]));
     accepts(&with(&["v.mut.parallelEach(fn(x) => x = x + n)", "m.change(fn(ts) => ts.mut.push(t.share))", "print(m.get().len())"]));
-    accepts(&with(&["through(keep, refs.mut, t)", "print(refs.len())", "t.n = 1"]));
+    accepts_changes(&with(&["through(keep, refs.mut, t)", "print(refs.len())", "t.n = 1"]));
 
     // While it can be changed, nothing else uses it.
     rejects(&with(&["v.mut.parallelEach(fn(x) => x = v.len())"]), "`v` cannot be changed while it is borrowed");
@@ -1100,7 +1107,7 @@ def f(r: given Random, g: given Game, c: given Card, b: given Better, a: given A
         "print(same(r.give).state)",
         "print(look(g.random))\n    let h = g.give",
     ] {
-        accepts(&with(code));
+        accepts_changes(&with(code));
     }
     for (code, message) in [
         ("print(take(r))", "Write `r.give` to move it, or `r.share` to keep it too"),
@@ -1749,7 +1756,7 @@ def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) ->
             lines.join("\n    ")
         )
     };
-    accepts(&with(&["c[\"a\"] = 1", "c[\"a\"] = c[\"a\"] + 1", "m[\"b\"] = []", "m[\"b\"].mut.push(1)", "m[\"b\"][0] = 2"]));
+    accepts_changes(&with(&["c[\"a\"] = 1", "c[\"a\"] = c[\"a\"] + 1", "m[\"b\"] = []", "m[\"b\"].mut.push(1)", "m[\"b\"][0] = 2"]));
     accepts(&with(&["for (k, v) in c: print(k + v.toString())", "for (_, v) in m.mut: v.mut.push(1)", "for x in s: print(x)"]));
     accepts(&with(&["let t: Map[(i32, Q), Map[i32, bool]] = Map.new()", "let q = Q(x = 1)", "t[(1, q)] = Map.new()", "t[(1, q)][2] = true"]));
     accepts(&with(&["let v = m.get(\"a\")", "print(m[\"b\"])", "print(v)", "m[\"c\"] = []"]));
@@ -1844,7 +1851,7 @@ def f(t: given Tree, q: given Queue) -> () =
             lines.join("\n    ")
         )
     };
-    accepts(&with(&["for k in t.items(): print(k.n)", "t.n = 2"]));
+    accepts_changes(&with(&["for k in t.items(): print(k.n)", "t.n = 2"]));
     accepts(&with(&["for x in q.share: print(x)", "for x in q.give: print(x)"]));
     rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
     rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
@@ -1909,8 +1916,8 @@ fn closures_borrow_what_they_capture() {
     rejects(&with(&["let f = fn() => eat(t.give)"]), "`t` is borrowed from the function around this one");
     rejects(&with(&["let f = fn() => eat(t)"]), "`t` is borrowed from the function around this one");
     // Only the fields that they use. Numbers are copied.
-    accepts(&with(&["let f = fn() => t.n", "t.n = 2", "print(f())"]));
-    accepts(&with(&["let f = fn() => t.left.ref", "t.n = 2", "f()"]));
+    accepts_changes(&with(&["let f = fn() => t.n", "t.n = 2", "print(f())"]));
+    accepts_changes(&with(&["let f = fn() => t.left.ref", "t.n = 2", "f()"]));
     rejects(&with(&["let f = fn() => t.left.ref", "t.left = None", "f()"]), "`t.left` cannot be changed while it is borrowed");
     rejects(&with(&["let f = fn(a: Tree) => eat(a.give)"]), "`a` is only borrowed here, so it cannot be moved");
     rejects(&with(&["let f = fn(a: Tree) => change(a.mut)"]), "`a`");
@@ -2045,7 +2052,7 @@ def count(n: mut i32) -> () =
 def P.up(self: mut P) -> () = bump(self.mut)
 ";
     let with = |source: &str| format!("{}{}", bump, source);
-    accepts(&with(
+    accepts_changes(&with(
         "
 def f(a: mut P, b: given P, c: given T, d: mut T) -> () for T: P =
     bump(a.mut)
@@ -2299,7 +2306,7 @@ def put(v: mut View, t: ref Tree) -> () =
 ";
 
 fn borrow_accepts(lines: &[&str]) {
-    accepts(&format!("{}{}", body(lines), BORROWING));
+    accepts_changes(&format!("{}{}", body(lines), BORROWING));
 }
 
 fn borrow_rejects(lines: &[&str], message: &str) {
@@ -2872,6 +2879,27 @@ fn changing_an_item_of_a_loop_has_an_effect() {
     accepts("def f(v: mut Vec[i32], m: mut Map[i32, i32]) -> () =\n    for x in v.mut: x = 1\n    for (_, x) in m.mut: x = 2\n    for x in m.mut.valuesMut(): x = 3");
     // Replacing a `Cleanup` calls the one before
     accepts("def f(v: Vec[Cleanup]) -> () = for c in v.share.give: c = onRelease(fn() => print(1))");
+}
+
+#[test]
+fn replacing_a_parameter_has_an_effect() {
+    let nothing = |name: &str, advice: &str| format!("this has no effect, because nothing uses `{}` after it. {}", name, advice);
+    let caller = |name: &str, ty: &str| nothing(name, &format!("To change the one of the caller, write `{}: mut {}`", name, ty));
+    let own = nothing("x", "It only belongs to this function, and not to the caller");
+    rejects("def f(n: i32) -> () = n = 0", &caller("n", "i32"));
+    rejects("def f(s: ref String) -> () = s = \"a\"", &caller("s", "String"));
+    rejects("def f(v: given Vec[i32]) -> () = v = []", &caller("v", "Vec[i32]"));
+    rejects("def f(v: given Vec[i32]) -> () = v[0] = 1", &caller("v", "Vec[i32]"));
+    rejects("def f(x: given T, y: T) -> () for T: type = x = y.share", &caller("x", "T"));
+    rejects("def f(n: i32) -> i32 =\n    let m = n\n    n = 5\n    m", &caller("n", "i32"));
+    // The trait or the caller decides about these.
+    rejects("def trait Q for T: type = {q: (T, i32) -> ()}\ndef type P = {age: i32}\ndef Q^P.q(self: P, x: i32) -> () = x = 1", &own);
+    rejects("def f(v: Vec[i32]) -> () = v.each(fn(x) => x = x + 1)", &own);
+    accepts("def f(n: i32, s: String) -> i32 =\n    n = n + 1\n    s = s.trim()\n    n + s.len()");
+    accepts("def f(n: i32) -> () = while n > 0: n = n - 1");
+    accepts("def f(n: mut i32, v: mut Vec[i32]) -> () =\n    n = 1\n    v.mut.parallelEach(fn(x) => x = 2)");
+    // Replacing a `Cleanup` calls the one before
+    accepts("def f(c: given Cleanup) -> () = c = onRelease(fn() => print(1))");
 }
 
 #[test]

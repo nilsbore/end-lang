@@ -254,7 +254,7 @@ fn solver<'a>(
     let Builder { nodes, loans, .. } = builder;
     let can_hold = body.locals.iter().map(|local| env.is_borrowing(&local.ty)).collect();
     let is_closure = func.map_or(false, |func| func.name.is_empty());
-    Some(Solver { locals: &body.locals, nodes, loans, can_hold, is_closure })
+    Some(Solver { env, func, locals: &body.locals, nodes, loans, can_hold, is_closure })
 }
 
 struct Builder<'a> {
@@ -593,7 +593,8 @@ impl<'a> Builder<'a> {
                 if let Some(Path { root, fields }) = Path::of(target) {
                     // What the loop goes through changes with a `mut`, and a `Cleanup` does something when it is released.
                     let local = &self.locals[root];
-                    if (local.item.is_some() || local.copy_of.is_some() && !fields.is_empty()) && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
+                    let is_param = local.is_param && !local.is_captured;
+                    if (is_param || local.item.is_some() || local.copy_of.is_some() && !fields.is_empty()) && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
                         self.add(Event::Assigned(root, target.span.clone()));
                     }
                 }
@@ -1142,6 +1143,8 @@ pub fn takes(pattern: &Pattern, body: &Expr, moves: &HashSet<*const Expr>) -> bo
 }
 
 struct Solver<'a> {
+    env: &'a Env,
+    func: Option<&'a FuncDef>,
     locals: &'a [Local],
     nodes: Vec<Node>,
     loans: Vec<Loan>,
@@ -1170,8 +1173,12 @@ impl<'a> Solver<'a> {
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
                 Event::Assigned(item, span) if !live[id].contains(item) => {
-                    let Local { name, item, copy_of, .. } = &self.locals[*item];
-                    let advice = item.as_deref().or(copy_of.as_deref()).unwrap_or_default();
+                    let local = &self.locals[*item];
+                    let Local { name, item, copy_of, .. } = local;
+                    let advice = match item.as_deref().or(copy_of.as_deref()) {
+                        Some(advice) => advice.to_string(),
+                        None => self.advice_for_param(local),
+                    };
                     Some(Diagnostic::new(format!("this has no effect, because nothing uses `{}` after it{}", name, advice), span.clone()))
                 }
                 _ => None,
@@ -1186,6 +1193,17 @@ impl<'a> Solver<'a> {
         let leaving: Vec<Span> = places.cloned().collect();
         errors.retain(|error| error.label.is_none() || !leaving.contains(&error.span));
         errors
+    }
+
+    /// How to change what the caller has.
+    fn advice_for_param(&self, local: &Local) -> String {
+        match self.func.map(|func| &func.owner) {
+            // The trait, or whoever takes the function, decides about the others.
+            Some(Owner::Module | Owner::Type(_)) if !self.is_closure => {
+                format!(". To change the one of the caller, write `{}: mut {}`", local.name, self.env.show(local.ty.unheld()))
+            }
+            _ => ". It only belongs to this function, and not to the caller".to_string(),
+        }
     }
 
     /// The captured variables that the result can have borrowed from.
