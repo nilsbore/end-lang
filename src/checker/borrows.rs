@@ -772,7 +772,18 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let others = held.iter().filter(|(other, _)| other != index);
-            let mut others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::All)).collect();
+            let mut others: Vec<_> = others
+                .filter_map(|(other, held)| {
+                    let (_, arg) = args.iter().find(|(index, _)| index == other)?;
+                    if arg.ty.is_changing() {
+                        // It cannot be stored, but what it gives can.
+                        return held.map(Source::ResultOf);
+                    }
+                    // A function that uses such a value has a copy of it, also if it could change it here.
+                    let is_copied = copyable(env, &arg.ty) && !env.is_borrowing(&arg.ty);
+                    held.filter(|_| !is_copied).map(Source::All)
+                })
+                .collect();
             // Also what a function value captured.
             others.extend(function.map(Source::HeldToRead));
             if let (ExprKind::Access(_, place), false) = (&arg.kind, others.is_empty()) {

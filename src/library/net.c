@@ -345,6 +345,8 @@ void net_send(net_Output *handle, const end_u8s *bytes, int64_t limit, net_send_
 
 void net_shut(net_Output *handle) { shutdown(((Socket *)end_pointer(handle))->fd, SHUT_WR); }
 
+void net_cut(net_Output *handle) { shutdown(((Socket *)end_pointer(handle))->fd, SHUT_RDWR); }
+
 // Finds an address of this computer that works. Gives the socket, or -1.
 static int bind_to(const char *host, int32_t port, int type, int32_t *found, const char **reason) {
     struct addrinfo *all = addresses_of(host, port, AF_UNSPEC, type, AI_PASSIVE, reason);

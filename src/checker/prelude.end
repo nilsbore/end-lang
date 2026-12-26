@@ -1674,6 +1674,13 @@ export def Reader.readLine(self: Reader) -> Option[String] =
     if problem == 0: Some(line)
     else: None
 
+# The next bytes, for a file that is not a text: at most so many, and none at the end. What went wrong is known after `close`.
+export def Reader.readBytes(self: Reader, most: i32) -> Vec[u8] =
+    if most < 1: panic("reading needs room for at least one byte")
+    let (problem, bytes, _) = fileBytes(self.number, most)
+    if problem == 5: closedAlready(self.path)
+    bytes
+
 def Iterate[String]^Reader.next(self: Reader) -> Option[String] = self.readLine()
 
 # Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are printed to the
@@ -1691,6 +1698,9 @@ export def type Writer without copy = {path: Path, private number: i64, private 
 # Whether it worked is only known after `close`.
 export def Writer.write(self: Writer, text: String) -> () =
     if !fileWrite(self.number, text): closedAlready(self.path)
+
+export def Writer.writeBytes(self: Writer, bytes: Vec[u8]) -> () =
+    if !fileWriteBytes(self.number, bytes): closedAlready(self.path)
 
 export def Writer.close(self: given Writer) -> Result[(), IoError] =
     let (problem, reason) = fileClose(self.number)
@@ -1711,6 +1721,8 @@ def closedAlready(path: Path) -> () = panic(path.toString() + " was closed alrea
 def tryOpen(path: String, mode: i32) -> (i32, i64, String) = builtin
 def fileLine(number: i64) -> (i32, String) = builtin
 def fileWrite(number: i64, text: String) -> bool = builtin
+def fileBytes(number: i64, most: i32) -> (i32, Vec[u8], String) = builtin
+def fileWriteBytes(number: i64, bytes: Vec[u8]) -> bool = builtin
 def fileClose(number: i64) -> (i32, String) = builtin
 def fileRelease(number: i64) -> () = builtin
 

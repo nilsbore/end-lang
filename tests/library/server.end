@@ -1,0 +1,129 @@
+from std.server import startServer, startServerWith, routes, Limits, Request, Response, answerWire, escapeHtml, fileResponse, httpDate
+from std.http import get
+from std.net import connect, Address
+from std.headers import Wire
+from std.date import parseMoment
+from std.files import temporaryDirectory
+
+# What a server says to these bytes, which arrive in pieces of this size. Without the headers that are always the same.
+def said(bytes: String, size: i32) -> String =
+    let (all, position) = (bytes.bytes(), Mutex.new(0))
+    let answers: Mutex[Vec[u8]] = Mutex.new([])
+    let wire: Wire = {
+        read = fn() => Ok(position.change(fn(at) =>
+            let start = at
+            at = min(at + size, all.len())
+            all.slice(start, at))),
+        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+    }
+    answerWire(wire.give, Address(host = "test", port = 1), 100, fn(request) =>
+        Response.text(request.method + " " + request.path + " " + request.query.toString() + " " + request.text().or("?")))
+    let lines = fromUtf8Lossy(answers.get()).split("\r\n")
+    let is_known = fn(line: String) => ["Date:", "X-Content", "Content-Type"].any(fn(start) => line.startsWith(start))
+    lines.filter(fn(line) => !is_known(line)).items().join("|")
+
+# It must not matter how the bytes arrive.
+def answers(bytes: String) -> String =
+    let whole = said(bytes, 100000)
+    for size in [1, 2, 3, 7]: assertEqual(said(bytes, size), whole)
+    whole
+
+def test "requests are understood" =
+    assertEqual(answers("GET /a%20b?x=1 HTTP/1.1\r\nHost: h\r\n\r\n"), "HTTP/1.1 200 OK|Content-Length: 18|Connection: keep-alive||GET /a b [(x, 1)] ")
+    # Several, one after the other
+    assertEqual(
+        answers("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /2 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\nGET /3 HTTP/1.1\r\nHost: h\r\n\r\n"),
+        "HTTP/1.1 200 OK|Content-Length: 13|Connection: keep-alive||POST / [] abcHTTP/1.1 200 OK|Content-Length: 10|Connection: close||GET /2 [] ",
+    )
+    assertEqual(answers("\r\nHEAD / HTTP/1.1\nHost: h\n\n"), "HTTP/1.1 200 OK|Content-Length: 9|Connection: keep-alive||")
+    assertEqual(answers("GET http://h/x HTTP/1.0\r\n\r\n"), "HTTP/1.1 200 OK|Content-Length: 10|Connection: close||GET /x [] ")
+    assertEqual(
+        answers("POST / HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n"),
+        "HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-Length: 12|Connection: keep-alive||POST / [] ab",
+    )
+    assertEqual(answers(""), "")
+
+def test "requests that are wrong" =
+    let status = fn(bytes: String) => answers(bytes).slice(9, 12)
+    let start = "POST / HTTP/1.1\r\nHost: h\r\n"
+    assertEqual(status("hello\r\n\r\n"), "400")
+    assertEqual(status("GET / HTTP/2.0\r\nHost: h\r\n\r\n"), "505")
+    assertEqual(status("GET / HTTP/1.1\r\n\r\n"), "400")
+    assertEqual(status("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"), "400")
+    assertEqual(status("GET a HTTP/1.1\r\nHost: h\r\n\r\n"), "400")
+    assertEqual(status("GET /%ff HTTP/1.1\r\nHost: h\r\n\r\n"), "400")
+    # Two servers in a row could see something else in these.
+    assertEqual(status(start + "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "400")
+    assertEqual(status(start + "Content-Length: 1\r\nContent-Length: 2\r\n\r\nab"), "400")
+    assertEqual(status(start + "Content-Length: +1\r\n\r\na"), "400")
+    assertEqual(status(start + "Content-Length : 1\r\n\r\na"), "400")
+    assertEqual(status(start + "Transfer-Encoding: chunked, gzip\r\n\r\n"), "501")
+    assertEqual(status(start + "Transfer-Encoding: chunked\r\n\r\n1\r\nabc\r\n0\r\n\r\n"), "400")
+    assertEqual(status(start + " X: folded\r\n\r\n"), "400")
+    assertEqual(status(start + "X: a\rb\r\n\r\n"), "400")
+    # Too much
+    assertEqual(status(start + "Content-Length: 101\r\n\r\n"), "413")
+    assertEqual(status(start + "Transfer-Encoding: chunked\r\n\r\nfffffffffff\r\n"), "413")
+    assertEqual(status(start + "X: " + "a".repeat(70000) + "\r\n\r\n"), "431")
+
+def test "routes" =
+    let answer = routes([
+        ("GET", "/a/{x}/b", fn(request) => Response.text("1 " + request.part("x"))),
+        ("GET", "/a/{x}/{y}", fn(request) => Response.text("2 " + request.part("x") + request.part("y"))),
+        ("GET", "/files/{all...}", fn(request) => Response.text("3 " + request.part("all"))),
+    ])
+    let asks = fn(path: String) =>
+        let answers = Mutex.new("")
+        let sent = Mutex.new(false)
+        let wire: Wire = {
+            read = fn() => Ok(if sent.change(fn(sent) => replace(sent.mut, true)): [] else: ("GET " + path + " HTTP/1.0\r\n\r\n").bytes()),
+            write = fn(bytes) => Ok(answers.change(fn(all) => all = all + fromUtf8Lossy(bytes))),
+        }
+        answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
+        answers.get().splitOnce("\r\n\r\n").map(fn((_, body)) => body).or("").trim()
+    assertEqual((asks("/a/x/b"), asks("/a/x/c"), asks("/files/a/b")), ("1 x", "2 xc", "3 a/b"))
+    assertEqual((asks("/a//b"), asks("/a/x"), asks("/a/x/b/")), ("404 Not Found", "404 Not Found", "404 Not Found"))
+
+def test "files of a directory" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    makeDirectory(work.path / "files" / "a")?
+    writeFile(work.path / "files" / "a" / "x.html", "<p>")?
+    writeFile(work.path / "files" / ".hidden", "secret")?
+    writeFile(work.path / "secret", "secret")?
+    let status = fn(name: String) => fileResponse(work.path / "files", name).status
+    let page = fileResponse(work.path / "files", "a/x.html")
+    assertEqual((page.status, page.headers.get("Content-Type"), page.body.len()), (200, Some("text/html; charset=utf-8"), 3))
+    for name in ["../secret", "a/../../secret", "/secret", ".hidden", "a", "", "a/", "..", "a//x.html", "a/x.html\0", "..\\secret", work.path.toString() + "/secret"]:
+        assertEqual(status(name), 404)
+    Ok(())
+
+def test "stops without waiting for idle connections" -> Result[(), {message: String}] =
+    let server = startServer("127.0.0.1", 0, fn(request) => Response.text(request.path))?
+    let connection = connect("127.0.0.1", server.address.port)?.give.within(seconds(20))
+    for path in ["/a", "/b"]:
+        connection.write("GET " + path + " HTTP/1.1\r\nHost: h\r\n\r\n")?
+        while !connection.readLine()?.or("").isEmpty(): ()
+        assertEqual(connection.readExactly(2)?, path.bytes())
+    let start = Instant.now()
+    server.give.stop()
+    assert(start.elapsed() < seconds(5))
+    assertEqual(connection.readLine()?, None)
+    Ok(())
+
+def test "many at the same time" -> Result[(), {message: String}] =
+    let count = Mutex.new(0)
+    let limits: Limits = {connections = 4, bytes = 10, time = seconds(10)}
+    let server = startServerWith("127.0.0.1", 0, limits, fn(_) => Response.text(count.change(fn(n) =>
+        n = n + 1
+        n).toString()))?
+    let url = "http://" + server.address.toString()
+    let tasks = collect(range(0, 40)).map(fn(_) => spawn(fn() => get(url).isOk()))
+    for task in tasks: assert(task.wait())
+    assertEqual(count.get(), 40)
+    Ok(())
+
+def test "texts for pages and headers" -> Result[(), {message: String}] =
+    assertEqual(escapeHtml("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;")
+    assertEqual(httpDate(parseMoment("1994-11-06T08:49:37Z")?), "Sun, 06 Nov 1994 08:49:37 GMT")
+    assertEqual(Response.of(404).header("A", "x\r\nSet-Cookie: y").headers.get("a"), Some("x  Set-Cookie: y"))
+    Ok(())

@@ -1,0 +1,55 @@
+# Servers for the tests of HTTP
+from std.server import startServer, routes, Server, Request, Response, answerWire, Unreachable
+from std.net import listen, Address
+from std.tls import answerTls, Identity
+from std.headers import Wire
+
+def app() -> (Request) -> Response = routes([
+    ("GET", "/", fn(_) => Response.text("home")),
+    ("GET", "/users/{name}", fn(request) => Response.text(
+        request.method + " " + request.part("name") + " " + request.query.toString() + " " + request.headers.get("authorization").or(""))),
+    ("POST", "/echo", fn(request) => Response.text(
+        request.method + " " + request.headers.get("Content-Type").or("") + " " + request.headers.get("x-test").or("") + " " + request.text().or("?"))),
+    ("POST", "/form", fn(request) => Response.text(request.form().or([]).toString())),
+    ("GET", "/large", fn(_) => Response.bytes("application/octet-stream", "x".repeat(3000000).bytes())),
+    ("GET", "/old/{name...}", fn(request) => Response.of(301).header("Location", "../users/" + request.part("name"))),
+    ("POST", "/see", fn(_) => Response.redirect("/users/see")),
+    ("POST", "/again", fn(_) => Response.of(307).header("Location", "/echo")),
+    ("GET", "/circle", fn(_) => Response.redirect("/circle")),
+    ("GET", "/other", fn(request) => Response.redirect("http://127.0.0.1:" + request.find("port").or("") + "/users/from")),
+])
+
+export def startApp() -> Result[Server, Unreachable] = startServer("127.0.0.1", 0, app())
+
+# Somebody who says this to the first who asks, whatever the question is.
+export def startOne(answer: String) -> (Address, Task[()]) =
+    let listener = listen("127.0.0.1", 0).ok()
+    match listener:
+    | None => panic("cannot listen")
+    | Some(listener) =>
+        let own = listener.share
+        let task = spawn(fn() => match own.accept():
+            | Some(connection) =>
+                for line in connection.lines():
+                    if line.isEmpty():
+                        connection.write(answer).or(())
+                        connection.finish()
+            | None => ())
+        (listener.address, task)
+
+# Answers so many connections with TLS.
+export def answerSecurely(certificate: String, key: String, count: i32) -> (u16, Task[()]) =
+    match listen("127.0.0.1", 0):
+    | Err(e) => panic(e.message)
+    | Ok(listener) =>
+        let own = listener.share
+        let task = spawn(fn() =>
+            for _ in range(0, count):
+                match (own.accept(), Identity.of(certificate, key)):
+                | (Some(connection), Ok(identity)) => match answerTls(connection.share, identity, seconds(20)):
+                    | Ok(secure) =>
+                        let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+                        answerWire(wire.give, connection.peer, 1000, app())
+                    | Err(_) => ()
+                | _ => panic("this does not work"))
+        (listener.address.port, task)

@@ -2662,6 +2662,13 @@ fn what_is_taken_out_is_not_borrowed() {
         ),
         "`v` cannot be changed while it is borrowed",
     );
+    // Also through a function that changes something, whose result is kept.
+    rejects(
+        "def add(all: mut Vec[() -> i32], make: mut () -> (() -> i32)) -> () = all.mut.push(make())\n\
+         def f() -> () =\n    let (v, n) = ([1], 0)\n    let all: Vec[() -> i32] = []\n    add(all.mut, fn() =>\n        n = n + 1\n        \
+         fn() => v.len())\n    v.mut.push(2)\n    print(all[0]())",
+        "`v` cannot be changed while it is borrowed",
+    );
     rejects(
         "def add(all: mut Vec[() -> i32], v: Vec[i32]) -> Option[() -> i32] =\n    all.mut.push(fn() => v.len())\n    all.mut.pop()\n\
          def f(all: mut Vec[() -> i32]) -> i32 =\n    let v = [1]\n    let a = add(all.mut, v)\n    v.mut.push(2)\n    \

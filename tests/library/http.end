@@ -1,0 +1,126 @@
+from std.http import get, request, Response, HttpError, BadStatus, BadMessage
+from std.net import listen, connect, Connection, ConnectionLost
+from std.tls import answerTls, Identity, Trust, NotTrusted
+from std.files import temporaryDirectory
+from std.headers import Wire
+from answers import startApp, startOne, answerSecurely
+
+# Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
+def certificate: String = join([
+    "-----BEGIN CERTIFICATE-----",
+    "MIIBmzCCAUGgAwIBAgIUKRUuFMiYqQzqSj/hNZn5/QdX0NkwCgYIKoZIzj0EAwIw",
+    "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjExMzgwNVoYDzIxMjYxMjAy",
+    "MTEzODA1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
+    "PQMBBwNCAARbcN080e1odJcp4dKaZqkjhQVmlBS7oCQaoWWUdBn8cQUQ2i2Oydhl",
+    "CPRx/PgJsyliE9wwaOD4g53pCUkQhhyco28wbTAdBgNVHQ4EFgQUalE+w9fuoaOd",
+    "RL0wf5FZczkGdkIwHwYDVR0jBBgwFoAUalE+w9fuoaOdRL0wf5FZczkGdkIwDwYD",
+    "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI",
+    "zj0EAwIDSAAwRQIhAPltmM144J+EqaR16c9ccKrLRZCt58MNNCfT/uigTXonAiAQ",
+    "dFjslclgK8hYLlQTMId/a1PLzBEod2BtbUScZ/czzQ==",
+    "-----END CERTIFICATE-----",
+], "\n") + "\n"
+def key: String = join([
+    "-----BEGIN PRIVATE KEY-----",
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgI17loYBhlhWX5Ake",
+    "i6WBTp+4/xeozgQ3WrpSt7jT/X+hRANCAARbcN080e1odJcp4dKaZqkjhQVmlBS7",
+    "oCQaoWWUdBn8cQUQ2i2OydhlCPRx/PgJsyliE9wwaOD4g53pCUkQhhyc",
+    "-----END PRIVATE KEY-----",
+], "\n") + "\n"
+
+def test "questions and answers" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    assertEqual(get(start)?.text()?, "home")
+    let page = get(start + "/users/Gr%C3%BC%C3%9Fe%2Fx?a=1&b=x+y")?
+    assertEqual(page.text()?, "GET Grüße/x [(a, 1), (b, x y)] ")
+    assertEqual((page.status, page.headers.get("content-TYPE")), (200, Some("text/plain; charset=utf-8")))
+    let answer = request("POST", start + "/echo")?.header("X-Test", "a\r\nb").text("Grüße").send()?
+    assertEqual(answer.text()?, "POST text/plain; charset=utf-8 a  b Grüße")
+    assertEqual(request("POST", start + "/form")?.form([("a", "1&2"), ("b", "ü")]).send()?.text()?, "[(a, 1&2), (b, ü)]")
+    assertEqual(request("GET", start + "/users/x")?.query("q", "&=").send()?.text()?, "GET x [(q, &=)] ")
+    # Only the start of the answer
+    let head = request("HEAD", start)?.send()?
+    assertEqual((head.body.len(), head.headers.get("Content-Length")), (0, Some("4")))
+    server.give.stop()
+    Ok(())
+
+def test "answers that are errors" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    match get(start + "/nothing"):
+    | Err(BadStatus(e)) => assertEqual((e.status, e.message, e.details), (404, start + "/nothing answered with status 404 (there is nothing with this name)", "404 Not Found"))
+    | _ => panic("there is nothing")
+    let other = request("DELETE", start + "/echo")?.sendAny()?
+    assertEqual((other.status, other.headers.get("Allow")), (405, Some("POST")))
+    assert(get("ftp://example.org/").isErr() && get("example.org").isErr())
+    Ok(())
+
+def test "redirects" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    let page = get(start + "/old/a")?
+    assertEqual((page.text()?, page.url.path), ("GET a [] ", "/users/a"))
+    # The second request is `GET`, or the same one again.
+    assertEqual(request("POST", start + "/see")?.text("body").send()?.text()?, "GET see [] ")
+    assertEqual(request("POST", start + "/again")?.text("body").send()?.text()?, "POST text/plain; charset=utf-8  body")
+    match get(start + "/circle"):
+    | Err(BadMessage(e)) => assert(e.message.endsWith("there are too many redirects"))
+    | _ => panic("it never ends")
+    # A password is only for the server that it was meant for.
+    let other = startApp()?
+    let page = request("GET", start + "/other")?.query("port", other.address.port.toString()).header("Authorization", "secret").send()?
+    assertEqual(page.text()?, "GET from [] ")
+    let page = request("GET", start + "/old/x")?.header("Authorization", "secret").send()?
+    assertEqual(page.text()?, "GET x [] secret")
+    Ok(())
+
+def test "downloads" -> Result[(), {message: String}] =
+    let server = startApp()?
+    let start = "http://" + server.address.toString()
+    let work = temporaryDirectory()?
+    let file = work.path / "a"
+    request("GET", start + "/large")?.atMost(10).download(file)?
+    assertEqual(readBytes(file)?.len(), 3000000)
+    assert(match request("GET", start + "/nothing")?.download(file):
+        | Err(BadStatus(e)) => e.details == "404 Not Found"
+        | _ => false)
+    # The old file is still there, and nothing else.
+    assertEqual((readBytes(file)?.len(), listDirectory(work.path)?), (3000000, [file]))
+    match request("GET", start + "/large")?.atMost(1000).send():
+    | Err(BadMessage(e)) => assert(e.message.endsWith("/large: there are more than 1000 bytes"))
+    | _ => panic("this is too much")
+    Ok(())
+
+def test "answers of other servers" -> Result[(), {message: String}] =
+    let ask = fn(answer: String) -> Result[String, HttpError | NotUtf8] =>
+        let (address, task) = startOne(answer)
+        let result = request("GET", "http://" + address.toString() + "/")?.within(seconds(5)).send()
+        task.wait()
+        Ok(result.give?.text()?)
+    assertEqual(ask("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0A;x=y\r\n0123456789\r\n0\r\nX: y\r\n\r\n")?, "abc0123456789")
+    assertEqual(ask("HTTP/1.0 200\r\n\r\nuntil the end")?, "until the end")
+    assertEqual(ask("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\nContent-Length: 2\n\nabc")?, "ab")
+    assertEqual(ask("HTTP/1.1 204 No\r\nContent-Length: 5\r\n\r\n")?, "")
+    let fails = fn(answer: String, end: String) => match ask(answer):
+        | Ok(_) => false
+        | Err(e) => e.message.endsWith(end)
+    assert(fails("", "there was no answer"))
+    assert(fails("SSH-2.0-x\r\n\r\n", "this is not an answer of HTTP: `SSH-2.0-x`"))
+    assert(fails("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc", "the message ends too early"))
+    assert(fails("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc", "the message ends too early"))
+    assert(fails("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffff\r\nabc", "there are more than 100000000 bytes"))
+    assert(fails("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nx\r\n", "the size of a part is no number"))
+    assert(fails("HTTP/1.1 302 Found\r\nLocation: mailto:a\r\n\r\n", "does not lead to another page"))
+    assert(fails("HTTP/1.1 200 OK\r\nA: b", "the message ends too early"))
+    Ok(())
+
+def test "encrypted" -> Result[(), {message: String}] =
+    let (port, task) = answerSecurely(certificate, key, 2)
+    let url = "https://localhost:" + port.toString() + "/users/a"
+    let page = request("GET", url)?.trusting(Trust.only(certificate)?).send()?
+    assertEqual(page.text()?, "GET a [] ")
+    assert(match get(url):
+        | Err(NotTrusted(_)) => true
+        | _ => false)
+    task.wait()
+    Ok(())

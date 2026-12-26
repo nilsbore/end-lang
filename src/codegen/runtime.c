@@ -2121,17 +2121,33 @@ void end_fileLine(Outcome *result, int64_t id) {
     pthread_mutex_unlock(&entry->lock);
 }
 
-// Not if it was closed. Other problems are noted.
-bool end_fileWrite(int64_t id, const String *text) {
+// Up to so many bytes, and none at the end. Problems are the same as for lines.
+void end_fileBytes(MaybeBytes *result, int64_t id, int32_t count) {
+    OpenFile *entry = find_file(id);
+    *result = (MaybeBytes){entry ? OTHER : CLOSED, &no_elements, &no_text};
+    if (!entry) return;
+    errno = 0;
+    if (!entry->problem) {
+        Vec *bytes = vec_with(count, 1);
+        bytes->length = fread(bytes->elements, 1, count, entry->file);
+        if (ferror(entry->file)) note_problem(entry, strerror(errno));
+        *result = (MaybeBytes){FINE, bytes, &no_text};
+    }
+    pthread_mutex_unlock(&entry->lock);
+}
+
+static bool write_to_file(int64_t id, const void *bytes, size_t count) {
     OpenFile *entry = find_file(id);
     if (!entry) return false;
     errno = 0;
-    if (fwrite(text->bytes, 1, text->length, entry->file) != (size_t)text->length) {
-        note_problem(entry, strerror(errno ? errno : EIO));
-    }
+    if (fwrite(bytes, 1, count, entry->file) != count) note_problem(entry, strerror(errno ? errno : EIO));
     pthread_mutex_unlock(&entry->lock);
     return true;
 }
+
+// Not if it was closed. Other problems are noted.
+bool end_fileWrite(int64_t id, const String *text) { return write_to_file(id, text->bytes, text->length); }
+bool end_fileWriteBytes(int64_t id, const Vec *bytes) { return write_to_file(id, bytes->elements, bytes->length); }
 
 // Gives the first problem, which belongs to the caller. Keeps the lock.
 static char *close_entry(OpenFile *entry) {

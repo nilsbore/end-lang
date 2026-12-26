@@ -1,0 +1,285 @@
+# Asks servers of the web.
+#
+#     from std.http import get, request
+#
+#     let page = get("https://example.org/")?.text()?
+#     let answer = request("POST", "https://example.org/api")?.header("Authorization", "Bearer " + token).json(text).send()?
+#     request("GET", url)?.download(path("release.zip"))?
+#
+# An answer that says that something went wrong, such as 404, is an error. `sendAny` gives those as well.
+#
+# The variables `https_proxy`, `http_proxy` and `no_proxy` are used as by other programs, but never for this computer itself.
+from std.url import Url, parseUrl, BadUrl
+from std.headers import Headers, Wire, Source, Framing, framingOf, BadMessage
+from std.net import connectWithin, Connection, Unreachable, ConnectionLost
+from std.tls import startTls, Trust, NotTrusted
+from std.encoding import toQuery, toBase64, fromUrlPart
+from std.process import environment
+from std.files import moveOver
+export from std.headers import Headers, BadMessage
+export from std.url import Url, parseUrl, BadUrl
+
+# The server has answered, but not with what was asked for.
+export def type BadStatus = {
+    status: i32,
+    # What it says about that, or at least the start of it
+    details: String,
+    message: String,
+}
+def ToString^BadStatus.toString(self: BadStatus) -> String = self.message
+
+export def type HttpError = BadUrl | Unreachable | ConnectionLost | TimedOut | NotTrusted | BadMessage | BadStatus
+
+export def type Response without copy = {
+    # Such as 200
+    status: i32,
+    headers: Headers,
+    body: Vec[u8],
+    # Where it came from in the end, after all redirects
+    url: Url,
+}
+
+export def Response.text(self: Response) -> Result[String, NotUtf8] = fromUtf8(self.body)
+
+export def get(url: String) -> Result[Response, HttpError] = request("GET", url)?.send()
+
+# Something to ask for. Nothing is sent before `send`, `sendAny` or `download`, and each of them can be called several times.
+export def type Request without copy = {
+    private method: String,
+    private url: Url,
+    private headers: Headers,
+    private body: Option[Vec[u8]],
+    private limit: Duration,
+    private most: i64,
+    private trust: Trust,
+}
+def MustUse^Request
+
+export def request(method: String, url: String) -> Result[Request, BadUrl] = Ok(requestTo(method, checked(parseUrl(url)?)?))
+
+def checked(url: Url) -> Result[Url, BadUrl] =
+    if url.scheme == "http" || url.scheme == "https": Ok(url)
+    else: Err(BadUrl(message = "`" + url.toString() + "` does not start with `https://` or `http://`"))
+
+def requestTo(method: String, url: Url) -> Request =
+    if method.isEmpty() || method.chars().any(fn(c) => c < 'A' || c > 'Z'): panic("`" + method + "` is not a method, such as `GET`")
+    let headers = Headers.new()
+    headers.mut.set("User-Agent", "end")
+    headers.mut.set("Accept", "*/*")
+    {method, url, headers.give, body = None, limit = seconds(30), most = 100000000, trust = Trust.system()}
+
+# With one more value after the `?` of the URL.
+export def Request.query(self: given Request, name: String, value: String) -> Request =
+    self.url = self.url.with(name, value)
+    self
+
+export def Request.header(self: given Request, name: String, value: String) -> Request =
+    self.headers.mut.set(name, value)
+    self
+
+# Sends these bytes. `kind` is a type such as `image/png`.
+export def Request.bytes(self: given Request, kind: String, body: given Vec[u8]) -> Request =
+    self.headers.mut.set("Content-Type", kind)
+    self.body = Some(body.give)
+    self
+
+export def Request.text(self: given Request, body: String) -> Request = self.give.bytes("text/plain; charset=utf-8", body.bytes())
+
+# For a value of `std.json`, that is `value.toString()`.
+export def Request.json(self: given Request, body: String) -> Request = self.give.bytes("application/json", body.bytes())
+
+# As a form in a page would send them.
+export def Request.form(self: given Request, values: Vec[(String, String)]) -> Request =
+    self.give.bytes("application/x-www-form-urlencoded", toQuery(values).bytes())
+
+# The longest time that the server may let this wait, each time. It is half a minute otherwise.
+export def Request.within(self: given Request, limit: Duration) -> Request =
+    self.limit = limit
+    self
+
+# More bytes than that are an error, so that no server can fill the memory. It is 100 MB otherwise.
+export def Request.atMost(self: given Request, bytes: i64) -> Request =
+    self.most = bytes
+    self
+
+# For a server with a certificate that this computer does not know.
+export def Request.trusting(self: given Request, trust: Trust) -> Request =
+    self.trust = trust
+    self
+
+# An answer with a status from 200 to 299. Every other one is an error.
+export def Request.send(self: Request) -> Result[Response, HttpError] =
+    let response = self.sendAny()?
+    if response.status < 200 || response.status > 299:
+        return Err(badStatus(response.status, response.url, response.body.slice(0, min(response.body.len(), 1000))))
+    Ok(response.give)
+
+def badStatus(status: i32, url: Url, start: Vec[u8]) -> BadStatus =
+    let details = fromUtf8Lossy(start).trim()
+    let meaning = match status:
+        | 400 => " (it did not understand this)"
+        | 401 => " (somebody has to log in first)"
+        | 403 => " (this is not allowed)"
+        | 404 => " (there is nothing with this name)"
+        | 429 => " (these were too many requests)"
+        | 500 => " (it has a problem of its own)"
+        | 503 => " (it has too much to do)"
+        | _ => ""
+    {status, details, message = url.origin() + url.path + " answered with status " + status.toString() + meaning}
+
+# Every answer, whatever its status is.
+export def Request.sendAny(self: Request) -> Result[Response, HttpError] =
+    let body: Vec[u8] = []
+    let (status, headers, url) = self.follow(fn(_) => self.most, fn(_, bytes) =>
+        body.mut.extend(bytes)
+        Ok(()))?.give
+    Ok({status, headers.give, body.give, url})
+
+# Writes the answer to a file, without keeping it in the memory, and also if it is larger than `atMost`. It replaces the file if there is one,
+# but only once everything has arrived.
+export def Request.download(self: Request, target: Path) -> Result[(), HttpError | FileError] =
+    let part = path(target.toString() + ".part")
+    let file = File.create(part)?
+    let problem: Vec[u8] = []
+    let result = self.follow(fn(status) => if status > 299: i64(1000000) else: i64(9000000000000000), fn(status, bytes) =>
+        if status <= 299: file.writeBytes(bytes)
+        elif problem.len() < 1000: problem.mut.extend(bytes)
+        Ok(()))
+    let closed = file.give.close()
+    match result:
+    | Err(e) =>
+        removeFile(part).or(())
+        Err(e)
+    | Ok((status, _, url)) =>
+        if status < 200 || status > 299:
+            removeFile(part).or(())
+            return Err(badStatus(status, url, problem.slice(0, min(problem.len(), 1000))))
+        closed?
+        rename(part, target)
+
+def rename(part: Path, target: Path) -> Result[(), HttpError | FileError] =
+    let done = moveOver(part, target)
+    if done.isErr(): removeFile(part).or(())
+    done?
+    Ok(())
+
+# Goes where redirects lead. Gives the last answer to `take`, whose size is limited by `most`. Both get the status.
+def Request.follow(
+    self: Request,
+    most: mut (i32) -> i64,
+    take: mut (i32, Vec[u8]) -> Result[(), HttpError],
+) -> Result[(i32, Headers, Url), HttpError] =
+    let (method, url, headers, body) = (self.method, self.url, self.headers.share, self.body.share)
+    for _ in range(0, 11):
+        let place = url.origin() + url.path
+        let named = fn(e: BadMessage) => BadMessage(status = e.status, message = place + ": " + e.message)
+        let source = open_(url, self)?
+        source.mut.ask(method, url, headers, body)?
+        let (status, found) = source.mut.answer().mapErr(fn(e) => match e:
+            | BadMessage(e) => named(e)
+            | rest => rest)?.give
+        let is_redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+        let next = if is_redirect: found.get("Location") else: None
+        match next:
+        | Some(link) =>
+            let next = checked(url.resolve(link)?)?
+            if url.scheme == "https" && next.scheme != "https":
+                return Err(named({status = 502, message = "leads to `" + next.toString() + "`, which is not encrypted"}))
+            # Nobody else may see these.
+            if next.origin() != url.origin():
+                for name in ["Authorization", "Cookie", "Proxy-Authorization"]: headers.mut.remove(name)
+            if status == 303 && method != "HEAD" || (status == 301 || status == 302) && method == "POST":
+                method = "GET"
+                body = None
+                headers.mut.remove("Content-Type")
+            url = next
+        | None =>
+            let is_empty = method == "HEAD" || status == 204 || status == 304
+            let framing = if is_empty: Nothing else: framingOf(found, UntilTheEnd).mapErr(fn(e) => named(e))?
+            source.source.mut.body(framing, most(status), fn(bytes) => take(status, bytes)).mapErr(fn(e) => match e:
+                | BadMessage(e) => named(e)
+                | rest => rest)?
+            return Ok((status, found.give, url))
+    Err(BadMessage(status = 502, message = self.url.origin() + self.url.path + ": there are too many redirects"))
+
+# A connection to a server, or to the proxy in between.
+def type Link without copy = {
+    source: Source,
+    write: (Vec[u8]) -> Result[(), ConnectionLost | TimedOut],
+    # For a proxy that needs to know the whole URL
+    is_whole: bool,
+    extra: Headers,
+}
+
+def open_(url: Url, request: Request) -> Result[Link, HttpError] =
+    let port = url.portNumber().or(443)
+    let proxy = proxyFor(url)?
+    let extra = Headers.new()
+    let connection = match proxy:
+        | None => connectWithin(url.host, port, request.limit)?.give
+        | Some(proxy) =>
+            if !proxy.login.isEmpty(): extra.mut.set("Proxy-Authorization", "Basic " + toBase64(proxy.login.bytes()))
+            connectWithin(proxy.url.host, proxy.url.portNumber().or(80), request.limit)?.give
+    let connection = connection.give.within(request.limit)
+    if url.scheme == "http": return Ok(link(plain(connection.give), proxy.isSome(), extra.give))
+    if proxy.isSome():
+        let name = (if url.host.contains(":"): "[" + url.host + "]" else: url.host) + ":" + port.toString()
+        connection.write("CONNECT " + name + " HTTP/1.1\r\nHost: " + name + "\r\n" + extra.text() + "\r\n")?
+        let tunnel = link(plain(connection.share), false, Headers.new())
+        let (status, _) = tunnel.mut.answer()?
+        if status != 200: return Err(Unreachable(message = name + ": the proxy answered with status " + status.toString()))
+    let secure = startTls(connection.give, url.host, request.trust, request.limit)?.give.within(request.limit)
+    let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+    Ok(link(wire.give, false, Headers.new()))
+
+def plain(connection: given Connection) -> Wire = {read = fn() => connection.read(), write = fn(bytes) => connection.writeBytes(bytes)}
+
+def link(wire: given Wire, is_whole: bool, extra: given Headers) -> Link =
+    let write = wire.write
+    {source = Source.new(wire.give), write, is_whole, extra.give}
+
+def Link.ask(self: mut Link, method: String, url: Url, headers: Headers, body: Option[Vec[u8]]) -> Result[(), HttpError] =
+    let target = if self.is_whole: url.origin() + url.target() else: url.target()
+    let length = match body:
+        | Some(body) => "Content-Length: " + body.len().toString() + "\r\n"
+        | None => if method == "POST" || method == "PUT" || method == "PATCH": "Content-Length: 0\r\n" else: ""
+    let host = if headers.get("Host").isSome(): "" else: "Host: " + url.authority() + "\r\n"
+    let head = method + " " + target + " HTTP/1.1\r\n" + host + headers.text() + self.extra.text() + length + "Connection: close\r\n\r\n"
+    let all = head.bytes()
+    match body:
+    | Some(body) => all.mut.extend(body)
+    | None => ()
+    Ok(self.write(all)?)
+
+# The status and the headers of the answer.
+def Link.answer(self: mut Link) -> Result[(i32, Headers), ConnectionLost | TimedOut | BadMessage] =
+    while true:
+        let (line, headers) = self.source.mut.head()?.okOr(BadMessage(status = 502, message = "there was no answer"))?.give
+        let words = line.split(" ")
+        let status = if words.len() > 1 && words[1].len() == 3 && line.startsWith("HTTP/1."): words[1].toInt().or(0) else: i64(0)
+        if status < 100: return Err(BadMessage(status = 502, message = "this is not an answer of HTTP: `" + fromUtf8Lossy(line.bytes().slice(0, min(line.len(), 80))) + "`"))
+        # Such as `100 Continue`, after which comes the real one
+        if status >= 200: return Ok((i32(status), headers.give))
+
+def type Proxy = {url: Url, login: String}
+
+def setting(name: String, other: String) -> String = environment(name).or(environment(other).or(""))
+
+def proxyFor(url: Url) -> Result[Option[Proxy], BadUrl] =
+    # Another computer would look for that on itself.
+    if url.host == "localhost" || url.host == "::1" || url.host.startsWith("127."): return Ok(None)
+    # A server that runs other programs can have `HTTP_PROXY` from somebody else, so only small letters count for that.
+    let text = if url.scheme == "https": setting("https_proxy", "HTTPS_PROXY") else: environment("http_proxy").or("")
+    if text.isEmpty(): return Ok(None)
+    let skipped = setting("no_proxy", "NO_PROXY")
+    for part in skipped.split(","):
+        let name = part.trim().toLower()
+        let name = name.stripPrefix("*").or(name)
+        let name = name.stripPrefix(".").or(name)
+        if part.trim() == "*" || !name.isEmpty() && (url.host == name || url.host.endsWith("." + name)): return Ok(None)
+    let whole = if text.contains("://"): text else: "http://" + text
+    let (scheme, rest) = whole.splitOnce("://").or(("http", whole))
+    let (login, rest) = match rest.findLast("@"):
+        | Some(at) => (fromUrlPart(rest.slice(0, at)).ok().or(""), rest.slice(at + 1, rest.len()))
+        | None => ("", rest)
+    Ok(Some({url = parseUrl(scheme + "://" + rest)?, login}))

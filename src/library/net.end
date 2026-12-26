@@ -126,6 +126,9 @@ export def Connection.writeBytes(self: Connection, bytes: Vec[u8]) -> Result[(),
 # Tells the other side that nothing more comes. It can still send something.
 export def Connection.finish(self: Connection) -> () = shut(self.output)
 
+# Ends it in both directions right now. A task that waits for the other side goes on, as if that had ended.
+export def Connection.abort(self: Connection) -> () = cut(self.output)
+
 # Waits for others to connect.
 export def type Listener without copy = {
     # With the port that was found, if it was 0
@@ -213,6 +216,7 @@ def receive(input: Input, count: i32, limit: i64) -> {problem: i32, reason: Stri
 def receiveLine(input: Input, longest: i32, limit: i64) -> {problem: i32, reason: String, bytes: Vec[u8], is_line: bool} = c
 def send(output: Output, bytes: Vec[u8], limit: i64) -> {problem: i32, reason: String} = c
 def shut(output: Output) -> () = c
+def cut(output: Output) -> () = c
 def bind(host: String, port: i32) -> {reason: String, port: i32, socket: Option[Waiting], stopper: Option[Stopper]} = c
 def acceptOne(socket: Waiting) -> {host: String, port: i32, input: Option[Input], output: Option[Output]} = c
 def stopWaiting(stopper: Stopper) -> () = c

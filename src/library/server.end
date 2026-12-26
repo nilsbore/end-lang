@@ -1,0 +1,354 @@
+# Answers questions of browsers and other programs, with HTTP.
+#
+#     from std.server import startServer, routes, Request, Response
+#
+#     def main() -> Result[(), Unreachable] =
+#         let server = startServer("127.0.0.1", 8000, routes([
+#             ("GET", "/", fn(_) => Response.text("hello")),
+#             ("GET", "/users/{name}", fn(request) => Response.text("this is " + request.part("name"))),
+#         ]))?
+#         print("http://" + server.address.toString())
+#         server.wait()
+#         Ok(())
+#
+# Each request is answered in a task of its own. So what a function uses together with others belongs into a `Mutex`. A `panic` in there stops
+# the whole program: for something wrong that others send, give an answer such as `Response.of(400)`.
+#
+# This has no encryption. If others than programs on this computer should use it, put a program such as nginx or Caddy in front, or answer
+# connections of `std.tls` with `answerWire`.
+from std.net import listen, Listener, Connection, Address, Unreachable, ConnectionLost
+from std.headers import Headers, Wire, Source, framingOf, Framing, BadMessage
+from std.encoding import fromUrlPart, parseQuery
+from std.date import Moment, Zone
+export from std.headers import Headers
+export from std.net import Unreachable
+
+export def type Request without copy = {
+    # Such as `GET`. For `HEAD`, it is `GET` as well, and only the start of the answer is sent.
+    method: String,
+    # As a text that starts with a `/`, without `%20` and so on
+    path: String,
+    # What comes after the `?`
+    query: Vec[(String, String)],
+    headers: Headers,
+    body: Vec[u8],
+    # Who asks. Behind another server, it is always that one.
+    peer: Address,
+    # Those of the path, where a `/` can be inside of one if it was sent as `%2F`
+    private segments: Vec[String],
+    # What `{name}` in a route stands for
+    private parts: Vec[(String, String)],
+}
+
+def Request.withParts(self: given Request, parts: given Vec[(String, String)]) -> Request =
+    self.parts = parts.give
+    self
+
+# The answer to `HEAD` is that of `GET`, without its body.
+def Request.asGet(self: given Request) -> Request =
+    if self.method == "HEAD": self.method = "GET"
+    self
+
+export def Request.text(self: Request) -> Result[String, NotUtf8] = fromUtf8(self.body)
+
+# The first value with this name after the `?`.
+export def Request.find(self: Request, name: String) -> Option[String] = valueOf(self.query, name)
+
+# The values of a form in a page, which are sent as the body.
+export def Request.form(self: Request) -> Option[Vec[(String, String)]] =
+    let kind = self.headers.get("Content-Type").or("").split(";")[0].trim().toLower()
+    if kind != "application/x-www-form-urlencoded": return None
+    parseQuery(fromUtf8(self.body).ok()?).ok()
+
+# What is in the place of `{name}` in the route of this request.
+export def Request.part(self: Request, name: String) -> String = match valueOf(self.parts, name):
+    | Some(value) => value
+    | None => panic("the route of this request has no `{" + name + "}`")
+
+def valueOf(values: Vec[(String, String)], name: String) -> Option[String] =
+    for (other, value) in values:
+        if other == name: return Some(value)
+    None
+
+export def type Response without copy = {status: i32, headers: Headers, body: Vec[u8]}
+
+# Without anything in it, such as 204 or 404. The text of an error is only its name then.
+export def Response.of(status: i32) -> Response =
+    if status < 200 || status > 599: panic(status.toString() + " is not the status of an answer")
+    let body = if status < 400: "" else: status.toString() + " " + nameOf(status) + "\n"
+    Response.bytes("text/plain; charset=utf-8", body.bytes()).withStatus(status)
+
+# `kind` is a type such as `image/png`.
+export def Response.bytes(kind: String, body: given Vec[u8]) -> Response =
+    let headers = Headers.new()
+    if !body.isEmpty(): headers.mut.set("Content-Type", kind)
+    # Browsers would like to guess what it is, and can be tricked with that.
+    headers.mut.set("X-Content-Type-Options", "nosniff")
+    {status = 200, headers.give, body.give}
+
+export def Response.text(text: String) -> Response = Response.bytes("text/plain; charset=utf-8", text.bytes())
+
+# A page. Texts from others only belong in there through `escapeHtml`, or they can take it over.
+export def Response.html(text: String) -> Response = Response.bytes("text/html; charset=utf-8", text.bytes())
+
+# For a value of `std.json`, that is `value.toString()`.
+export def Response.json(text: String) -> Response = Response.bytes("application/json", text.bytes())
+
+# Sends a browser to another page, which it asks for with `GET`.
+export def Response.redirect(url: String) -> Response = Response.of(303).header("Location", url)
+
+export def Response.withStatus(self: given Response, status: i32) -> Response =
+    self.status = status
+    self
+
+export def Response.header(self: given Response, name: String, value: String) -> Response =
+    self.headers.mut.set(name, value)
+    self
+
+# A text for a page, where `<`, `&` and quotes mean only themselves.
+export def escapeHtml(text: String) -> String =
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+def nameOf(status: i32) -> String = match status:
+    | 200 => "OK"
+    | 201 => "Created"
+    | 202 => "Accepted"
+    | 204 => "No Content"
+    | 206 => "Partial Content"
+    | 301 => "Moved Permanently"
+    | 302 => "Found"
+    | 303 => "See Other"
+    | 304 => "Not Modified"
+    | 307 => "Temporary Redirect"
+    | 308 => "Permanent Redirect"
+    | 400 => "Bad Request"
+    | 401 => "Unauthorized"
+    | 403 => "Forbidden"
+    | 404 => "Not Found"
+    | 405 => "Method Not Allowed"
+    | 408 => "Request Timeout"
+    | 409 => "Conflict"
+    | 410 => "Gone"
+    | 413 => "Content Too Large"
+    | 415 => "Unsupported Media Type"
+    | 422 => "Unprocessable Content"
+    | 429 => "Too Many Requests"
+    | 431 => "Request Header Fields Too Large"
+    | 500 => "Internal Server Error"
+    | 501 => "Not Implemented"
+    | 503 => "Service Unavailable"
+    | _ => "Other"
+
+# Answers requests with the first of these that fits. In a path, `{name}` stands for one part, and `{name...}` at the end for all that is left.
+# Without one, the answer is 404, or 405 if there is one for another method.
+export def routes(all: given Vec[(String, String, (Request) -> Response)]) -> (Request) -> Response =
+    for (method, path, _) in all:
+        if !path.startsWith("/"): panic("the route `" + path + "` has to start with a `/`")
+        if method.isEmpty() || method.toUpper() != method: panic("`" + method + "` is not a method, such as `GET`")
+    fn(request) =>
+        let others: Vec[String] = []
+        for (method, path, answer) in all:
+            match fits(path.split("/"), request.segments):
+            | Some(found) =>
+                if method == request.method: return answer(request.share.withParts(found.share))
+                if !others.contains(method): others.mut.push(method)
+            | None => ()
+        if others.isEmpty(): Response.of(404)
+        else: Response.of(405).header("Allow", others.items().join(", "))
+
+def fits(route: Vec[String], path: Vec[String]) -> Option[Vec[(String, String)]] =
+    let found: Vec[(String, String)] = []
+    for (at, part) in route.items().enumerate():
+        let name = part.stripPrefix("{").or("").stripSuffix("}")
+        match name:
+        | Some(name) => match name.stripSuffix("..."):
+            | Some(name) =>
+                if at >= path.len(): return None
+                found.mut.push((name, path.items().skip(at).join("/")))
+                return Some(found)
+            | None =>
+                if at >= path.len() || path[at].isEmpty(): return None
+                found.mut.push((name, path[at]))
+        | None => if at >= path.len() || path[at] != part: return None
+    if route.len() == path.len(): Some(found)
+    else: None
+
+# The files in a directory: `("GET", "/static/{path...}", fn(request) => fileResponse(path("static"), request.part("path")))`. Nothing outside of the
+# directory can be reached, and names that start with a `.` are not there.
+export def fileResponse(directory: Path, name: String) -> Response =
+    let parts = name.split("/")
+    if parts.any(fn(part) => part.isEmpty() || part.startsWith(".") || part.contains("\0") || part.contains("\\")): return Response.of(404)
+    let file = directory
+    for part in parts: file = file / part
+    if !file.isFile(): return Response.of(404)
+    match readBytes(file):
+    | Ok(bytes) => Response.bytes(kindOf(file.extension().or("").toLower()), bytes.give)
+    | Err(NoPermission) => Response.of(403)
+    | Err(_) => Response.of(404)
+
+def kindOf(extension: String) -> String = match extension:
+    | "html" => "text/html; charset=utf-8"
+    | "css" => "text/css; charset=utf-8"
+    | "js" => "text/javascript; charset=utf-8"
+    | "json" => "application/json"
+    | "txt" => "text/plain; charset=utf-8"
+    | "md" => "text/markdown; charset=utf-8"
+    | "csv" => "text/csv; charset=utf-8"
+    | "svg" => "image/svg+xml"
+    | "png" => "image/png"
+    | "jpg" => "image/jpeg"
+    | "jpeg" => "image/jpeg"
+    | "gif" => "image/gif"
+    | "webp" => "image/webp"
+    | "ico" => "image/x-icon"
+    | "pdf" => "application/pdf"
+    | "wasm" => "application/wasm"
+    | "woff2" => "font/woff2"
+    | _ => "application/octet-stream"
+
+# How much others can ask for.
+export def type Limits = {
+    # At the same time. Others wait.
+    connections: i32,
+    # Of what they send
+    bytes: i64,
+    # How long they can take for the next part of it
+    time: Duration,
+}
+
+# 200 connections, 10 MB, and half a minute.
+export def Limits.usual() -> Limits = {connections = 200, bytes = 10000000, time = seconds(30)}
+
+# A server that runs until nobody has it any more, or until `stop`.
+export def type Server without copy = {address: Address, private listener: Listener, private task: Task[()], private open_ones: Mutex[Open], private cleanup: Cleanup}
+def MustUse^Server
+
+# Connections that wait for their next request, so that `stop` does not have to wait for them.
+def type Open without copy = {next: i32, waiting: Map[i32, Connection], is_over: bool}
+
+def endAll(open_ones: Mutex[Open]) -> () = open_ones.change(fn(all) =>
+    all.is_over = true
+    for (_, connection) in all.waiting: connection.abort())
+
+# `127.0.0.1` is only for programs on this computer, and `0.0.0.0` for all others. With port 0, the system chooses one, which is in `address`.
+export def startServer(host: String, port: u16, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
+    startServerWith(host, port, Limits.usual(), answer.give)
+
+export def startServerWith(host: String, port: u16, limits: Limits, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
+    let listener = listen(host, port)?
+    let own = listener.share
+    let open_ones = Mutex.new(Open(next = 0, waiting = Map.new(), is_over = false))
+    let task = spawn(fn() => own.serve(limits.connections, fn(connection) =>
+        let limited = connection.share.within(limits.time)
+        let id = open_ones.change(fn(all) =>
+            all.next = all.next + 1
+            all.next)
+        let waits = fn(is_waiting: bool) => open_ones.change(fn(all) =>
+            if is_waiting && !all.is_over: all.waiting[id] = connection.share
+            else: all.waiting.mut.remove(id)
+            !is_waiting || !all.is_over)
+        let wire: Wire = {read = fn() => limited.read(), write = fn(bytes) => limited.writeBytes(bytes)}
+        converse(wire.give, connection.peer, limits.bytes, answer, waits)
+        waits(false)
+        ()))
+    let last = listener.share
+    let cleanup = onRelease(fn() =>
+        last.stop()
+        endAll(open_ones))
+    Ok({address = listener.address, listener.give, task, open_ones, cleanup.give})
+
+# Takes no new connections any more, and waits until the others have their answers.
+export def Server.stop(self: given Server) -> () =
+    self.listener.stop()
+    endAll(self.open_ones)
+    self.task.wait()
+
+# Until some other task stops it, which is never for most servers.
+export def Server.wait(self: Server) -> () = self.task.wait()
+
+# Answers all requests that come from one connection, such as one of `std.tls`.
+export def answerWire(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response) -> () =
+    converse(wire.give, peer, most, answer, fn(_) => true)
+
+# `waits` is told when it waits for a request and when it has one, and says if it should.
+def converse(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response, waits: (bool) -> bool) -> () =
+    let write = wire.write
+    let source = Source.new(wire.give)
+    let goes_on = true
+    while goes_on && waits(true):
+        let found = readRequest(source.mut, write, peer, most)
+        waits(false)
+        match found.give:
+        | Ok(None) => return
+        | Ok(Some((request, keeps))) =>
+            goes_on = keeps
+            let is_head = request.method == "HEAD"
+            let response = answer(request.share.asGet())
+            if send(write, response, is_head, keeps).isErr(): return
+        | Err(BadMessage(e)) =>
+            # Nobody knows where the next request would start.
+            let _ = send(write, Response.of(e.status), false, false)
+            return
+        | Err(_) => return
+
+def type Lost = ConnectionLost | TimedOut
+
+def readRequest(
+    source: mut Source,
+    write: (Vec[u8]) -> Result[(), Lost],
+    peer: Address,
+    most: i64,
+) -> Result[Option[(Request, bool)], Lost | BadMessage] =
+    let (line, headers) = match source.mut.head()?.give:
+        | None => return Ok(None)
+        | Some(head) => head.give
+    let bad = fn(message: String) => BadMessage(status = 400, message = message)
+    let words = line.split(" ")
+    if words.len() != 3: return Err(bad("the first line is not a request"))
+    let (method, target, version) = (words[0], words[1], words[2])
+    if version != "HTTP/1.1" && version != "HTTP/1.0": return Err(BadMessage(status = 505, message = "this version is not known"))
+    if method.isEmpty() || method.chars().any(fn(c) => c < 'A' || c > 'Z'): return Err(bad("this is not a method"))
+    if version == "HTTP/1.1" && headers.all("Host").len() != 1: return Err(bad("there has to be one `Host`"))
+    # A proxy would get a whole URL. Servers have to understand that too.
+    let target = match target.splitOnce("://"):
+        | Some((_, rest)) => if target.startsWith("/"): target else: rest.slice(rest.find("/").or(rest.len()), rest.len())
+        | None => target
+    let (path, query) = target.splitOnce("?").or((target, ""))
+    let segments: Vec[String] = gatherOk((if path.isEmpty(): "/" else: path).split("/").items().map(fn(part) => fromUrlPart(part).ok().okOr(bad("the path is not a text"))))?
+    let path = segments.items().join("/")
+    if !path.startsWith("/"): return Err(bad("the path does not start with `/`"))
+    let query = parseQuery(query).ok().okOr(bad("the values are not a text"))?
+    let framing = framingOf(headers, Nothing)?
+    if framing != Nothing && headers.get("Expect").or("").toLower() == "100-continue":
+        # It asks if it should send the rest.
+        write("HTTP/1.1 100 Continue\r\n\r\n".bytes())?
+    let body: Vec[u8] = []
+    source.mut.body(framing, most, fn(bytes) -> Result[(), Lost] =>
+        body.mut.extend(bytes)
+        Ok(()))?
+    let keeps = if version == "HTTP/1.0": headers.has("Connection", "keep-alive") else: !headers.has("Connection", "close")
+    Ok(Some(({method, path, query.give, headers.give, body.give, peer, segments.give, parts = []}, keeps)))
+
+def send(write: (Vec[u8]) -> Result[(), Lost], response: Response, is_head: bool, keeps: bool) -> Result[(), Lost] =
+    let headers = response.headers.share
+    let status = response.status
+    if headers.get("Date").isNone(): headers.mut.set("Date", httpDate(Moment.now()))
+    headers.mut.remove("Transfer-Encoding")
+    # These never have a body, and a length would confuse the other side.
+    let has_body = status != 204 && status != 304
+    if has_body: headers.mut.set("Content-Length", response.body.len().toString())
+    else: headers.mut.remove("Content-Length")
+    headers.mut.set("Connection", if keeps: "keep-alive" else: "close")
+    let all = ("HTTP/1.1 " + status.toString() + " " + nameOf(status) + "\r\n" + headers.text() + "\r\n").bytes()
+    if has_body && !is_head: all.mut.extend(response.body)
+    write(all)
+
+# Such as `Sun, 06 Nov 1994 08:49:37 GMT`.
+export def httpDate(moment: Moment) -> String =
+    let time = moment.dateTime(Utc)
+    let (year, month, day) = time.date.parts()
+    let two = fn(n: i32) => if n < 10: "0" + n.toString() else: n.toString()
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let weekday = time.date.weekday().toString().slice(0, 3)
+    let clock = [two(time.hour()), two(time.minute()), two(time.second())].items().join(":")
+    weekday + ", " + two(day) + " " + months[month - 1] + " " + year.toString() + " " + clock + " GMT"
