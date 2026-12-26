@@ -371,7 +371,10 @@ fn inside(directory: PathBuf) -> PathBuf {
 
 fn run(mut command: Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let output = command.stdin(Stdio::null()).output().map_err(|error| format!("cannot run `{}`: {}", program, error))?;
+    let output = command.stdin(Stdio::null()).output().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("this needs `{}`, which is not installed", program),
+        _ => format!("cannot run `{}`: {}", program, error),
+    })?;
     let errors = String::from_utf8_lossy(&output.stderr);
     match output.status.success() {
         true => Ok(()),

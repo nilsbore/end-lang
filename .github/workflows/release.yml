@@ -80,8 +80,8 @@ jobs:
       matrix:
         include:
           - { name: linux-x86_64, runner: ubuntu-24.04 }
-          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", install: "apt-get update -q && apt-get install -qy clang-16", clang: clang-16 }
-          - { name: linux-x86_64, runner: ubuntu-24.04, container: "fedora:latest", install: "dnf install -qy clang tar gzip" }
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", install: "apt-get update -q && apt-get install -qy clang-16 curl ca-certificates bzip2", clang: clang-16 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "fedora:latest", install: "dnf install -qy clang tar gzip bzip2" }
           - { name: linux-aarch64, runner: ubuntu-24.04-arm }
           - { name: macos-aarch64, runner: macos-15 }
           - { name: macos-x86_64, runner: macos-15-intel }
