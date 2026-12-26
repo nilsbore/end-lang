@@ -472,6 +472,11 @@ export def Result[T, E].ok(self: given Result[T, E]) -> Option[T] for T: type, E
     | Ok(value) => Some(value.give)
     | Err(_) => None
 
+# The error, if there is one.
+export def Result[T, E].err(self: given Result[T, E]) -> Option[E] for T: type, E: type = match self:
+    | Ok(_) => None
+    | Err(e) => Some(e)
+
 export def Result[T, E].map(self: given Result[T, E], f: mut (T) -> U) -> Result[U, E] for T: type, E: type, U: type =
     match self:
     | Ok(value) => Ok(f(value))

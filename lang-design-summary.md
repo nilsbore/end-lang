@@ -474,6 +474,28 @@ The language itself has no pointers and no `unsafe`: whatever could go wrong wit
 compiler makes from the End module. Packages use the source of the C library, so that it can be compiled for every system. Their `dacapo.toml`
 says that there is C code, and can have an address and a checksum for it, as in `examples/sqlite`, which is a package with all of SQLite.
 
+## The Library
+What every program can use needs no import: lists, maps, texts, files, tasks and time. Everything else is in modules that are only checked
+and compiled if somebody imports them:
+
+- **Data:** `std.json`, `std.toml`, `std.csv`, `std.encoding`, `std.compress`, `std.hash`, `std.regex`
+- **The network:** `std.net`, `std.tls`, `std.url`, `std.http`, `std.server`
+- **The computer:** `std.files`, `std.process`, `std.cli`
+- **The rest:** `std.date`, `std.math`, `std.random`
+
+```python
+from std.regex import regex, BadRegex
+
+def main() -> Result[(), BadRegex] =
+    let date = regex("(?<year>\\d{4})-(?<month>\\d\\d)")?
+    for found in date.findAll("from 2024-03 to 2025-04").give:
+        print(found.named("month").or("") + "/" + found.named("year").or(""))
+    Ok(())
+```
+
+It tries to make mistakes impossible instead of warning of them. `copyFile` does not replace anything, an answer such as 404 is an error, every
+connection of `std.tls` is checked, what others compressed has a limit, and no pattern can take forever.
+
 ## Control Flow
 
 - `if`/`elif`/`else` and `match` are values, and `while` and `for` are not

@@ -1,0 +1,52 @@
+# A website where everybody can leave a note: `dacapo run examples/notes.end -- notes.json`, and then http://127.0.0.1:8000
+#
+# It keeps the notes in a file, and also gives them to other programs, as JSON at `/api/notes`.
+from std.date import Moment, Zone
+from std.files import replaceFile
+from std.json import parseJson, object, ToJson, Part
+from std.server import startServer, routes, Request, Response, escapeHtml
+
+def type Note = {text: String, at: Moment}
+
+# All tasks use the same ones.
+def type Notes without copy = {all: Mutex[Vec[Note]], file: Path}
+
+def readNote(part: Part) -> Result[Note, {message: String}] = Ok({text = part.get("text")?.text()?, at = Moment.ofUnix(part.get("at")?.integer()?)})
+
+def Notes.load(file: Path) -> Result[Notes, {message: String}] =
+    let all: Vec[Note] = if file.exists(): parseJson(readFile(file)?)?.root().listOf(fn(part) => readNote(part))? else: []
+    Ok({all = Mutex.new(all.give), file})
+
+def Notes.json(self: Notes) -> String =
+    self.all.get().map(fn(note) => object([("text", note.text.toJson()), ("at", note.at.toUnix().toJson())])).toJson().toString()
+
+# Whoever gets an answer can rely on it that the note is in the file.
+def Notes.add(self: Notes, text: String) -> Result[(), String] =
+    let text = text.trim()
+    if text.isEmpty(): return Err("There is nothing in this note")
+    if text.chars().count() > 500: return Err("This note is too long")
+    self.all.change(fn(all) => all.mut.push({text, at = Moment.now()}))
+    replaceFile(self.file, self.json()).mapErr(fn(e) => "The note could not be saved: " + e.message)
+
+def page(notes: Vec[Note], problem: String) -> String =
+    let items = notes.map(fn(note) => "<li>" + escapeHtml(note.text) + " <small>" + note.at.dateTime(Local).date.toString() + "</small></li>")
+    items.mut.reverse()
+    "<!doctype html><meta charset=utf-8><title>Notes</title><h1>Notes</h1><p>" + escapeHtml(problem) + "</p>"
+        + "<form method=post><input name=text autofocus maxlength=500> <button>Add</button></form><ul>" + items.items().join("") + "</ul>"
+
+def main() -> Result[(), {message: String}] =
+    let notes = Notes.load(args().map(path).first().or(path("notes.json")))?
+    let server = startServer("127.0.0.1", 8000, routes([
+        ("GET", "/", fn(_) => Response.html(page(notes.all.get(), ""))),
+        ("POST", "/", fn(request) =>
+            let values = request.form().or([])
+            let text = values.items().filter(fn((name, _)) => name == "text").map(fn((_, text)) => text).first().or("")
+            match notes.add(text):
+            # So that a reload of the page does not add it again
+            | Ok(_) => Response.redirect("/")
+            | Err(problem) => Response.html(page(notes.all.get(), problem)).withStatus(400)),
+        ("GET", "/api/notes", fn(_) => Response.json(notes.json()))
+    ]))?
+    print("http://" + server.address.toString())
+    server.wait()
+    Ok(())

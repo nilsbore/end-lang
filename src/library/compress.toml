@@ -1,0 +1,7 @@
+# zlib for `std.compress`. The prefix keeps it apart from another one that a program can have through other libraries.
+sources = ["adler32.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "zutil.c"]
+define = { Z_PREFIX = "1" }
+
+[download]
+url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz"
+sha256 = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"

@@ -1,0 +1,61 @@
+# Finds links that lead nowhere: `dacapo run examples/links.end -- https://example.org/ --tasks 8`
+#
+# Asks for a page, and then for everything that it links to, several at the same time.
+from std.cli import Cli, readArgs
+from std.http import get, request, Url, HttpError
+from std.regex import regex, Regex, BadRegex
+
+def type Options = {page: String, tasks: i32}
+
+def options(cli: mut Cli) -> Options = {
+    tasks = cli.mut.number("--tasks -t", "how many links are looked at at the same time", range(1, 101)).or(4),
+    page = cli.mut.argument("page", "the address of the page")
+}
+
+# The addresses in the page, each of them once
+def links(html: String, page: Url, link: Regex) -> Set[String] =
+    let found: Set[String] = Set.new()
+    for place in link.findAll(html).give:
+        let text = place.named("url").or("").replace("&amp;", "&")
+        match page.resolve(text):
+        | Ok(url) => if url.scheme == "http" || url.scheme == "https":
+            let url = url
+            # The part after the `#` is only for the browser.
+            url.fragment = None
+            found.mut.add(url.toString())
+        # Such as `mailto:`
+        | Err(_) => ()
+    found
+
+# `None` if it is there
+def problem(url: String) -> Option[String] =
+    let answer = fn(method: String) -> Result[(), HttpError] =>
+        request(method, url)?.within(seconds(15)).atMost(10000000).send()?
+        Ok(())
+    match answer("HEAD"):
+    | Ok(_) => None
+    # Not every server knows `HEAD`.
+    | Err(BadStatus(_)) => answer("GET").mapErr(fn(e) => e.message).err()
+    | Err(e) => Some(e.message)
+
+def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
+    let {page, tasks} = readArgs("Finds links that lead nowhere", options)
+    let link = regex("(?i)<a\\s[^>]*?href\\s*=\\s*[\"'](?<url>[^\"'#]+)")?
+    let answer = get(page)?
+    let all = links(answer.text()?, answer.url, link)
+    let (put, waiting) = channel()
+    for url in all: put.put(url)
+    let _ = put.give
+    let workers = collect(range(0, tasks)).map(fn(_) => spawn(fn() =>
+        let bad = 0
+        for url in waiting:
+            match problem(url):
+            | Some(message) =>
+                bad = bad + 1
+                print(message)
+            | None => ()
+        bad))
+    let bad = workers.fold(0, fn(sum, worker) => sum + worker.wait())
+    print(all.len().toString() + " links, " + bad.toString() + " lead nowhere")
+    if bad > 0: exit(1)
+    Ok(())

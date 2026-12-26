@@ -398,14 +398,14 @@ def main() -> () =
   A variable called `path` hides the function
 - `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it. `removeDirectory(path)` is only for empty ones
 - `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file` reads,
-  `file.write(text)` writes, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
+  `file.write(text)` writes, `readBytes(most)` and `writeBytes` are for what is no text, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
   any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
 - A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `minutes`, `hours`. It is never negative, and can be added, compared,
   multiplied and printed. `let start = Instant.now()` and `start.elapsed()` measure time
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result` with `or`, `map`, `ok`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -460,10 +460,24 @@ Other parts have to be imported, so that programs without them do not need to ch
   `Sha256.new()` is for data that comes bit by bit. `signature(message, key)` is an HMAC
 - `from std.csv import parseCsv, toCsv, csvRows`: `for row in parseCsv(text)?.rows`, with `row.text("name")?`, `row.integer("count")?` and errors with the line.
   `csvRows(File.open(path)?.give)?` does not keep all of it
+- `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
+  has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
+  is a text as a pattern
+- `from std.net import connect, listen, Udp`: a `Connection` has `readLine()?`, `read()?`, `write(text)?`, `lines()` and `within(seconds(10))`, without which it
+  waits forever. `listener.serve(100, fn(connection) => ...)` answers each in a task, until `listener.stop()`
+- `from std.tls import connectTls`: the same, encrypted. The other side always has to prove who it is. `Trust.only(pem)?` is for own certificates, and
+  `answerTls` for servers
+- `from std.http import get, request`: `get(url)?.text()?`, or `request("POST", url)?.header(name, value).json(text).within(seconds(5)).send()?`. An answer such as 404
+  is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file. Each request makes a new connection
+- `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
+  answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page
+- `from std.url import parseUrl`: `url.host`, `url.with("q", text)`, `url / "part"` and `url.resolve(link)?`. The parts stay as they are written
+- `from std.compress import gzip, gunzip, gunzipFile, readZip, makeZip`: always with a limit for how large something can get.
+  `readZip(bytes.give)?.extract(directory)?` never writes outside of the directory
 
 They can have `builtin` functions, like the prelude, or a C file next to them, which is for more than a few lines of C. New modules go into `MODULES` in
 `src/library.rs`, which also says if they have C code, and what would be the `[c]` of a package. So a large C library is only downloaded for programs
-that import the module. No other module or package can be called `std`.
+that import the module, and `tls.toml` and `compress.toml` name their versions. Those fix security problems, so look for newer ones now and then. No other module or package can be called `std`.
 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
@@ -766,6 +780,8 @@ The `examples/` directory contains various language examples:
 - `sqlite/` - A package for databases, which downloads the source of SQLite. `raw.end` and `raw.c` are the border to C, and `mod.end` makes it hard to use
   wrongly
 - `gtk/` - A package for windows with the GTK 4 of the computer, and a small program. Its tests need a display
+- `links.end` - Finds links of a page that lead nowhere, with `std.http` and `std.regex`
+- `notes.end` - A small website with a form and JSON, with `std.server`
 - `matrix.end` - Matrices with sizes that are checked
 - `iterator.end` - A trait with several type parameters, and loops over an own type
 - `simplified.end` - A sketch of an older syntax. Does not parse
@@ -876,6 +892,7 @@ Rules that are easy to miss:
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
+- An argument that is always copied, such as a number, cannot be borrowed by what a function stores, and a `mut` function can only leave what it gives
 - The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[() -> i32]`:
   the result is not borrowed from the `Vec` (`Inside::of_changed`)
 - A copy of a value with functions in it only borrows what those functions captured, and not what it was copied from. `HeldLoan::is_captured` marks

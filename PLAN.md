@@ -679,7 +679,14 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [ ] Named time zones, such as that of another city. They need the data of the system
 - [x] `std.files`, `std.encoding`, `std.hash` and `std.csv`. Modules of the library can have C files now. `copyFile` and `moveFile` do not replace anything,
   since that loses data without a word. `removeTree` refuses an empty path, `/`, `.` and `..`, which are almost always a mistake
-- [ ] Network, HTTP, regular expressions and compression
+- [x] `std.net`, `std.tls`, `std.url`, `std.http` and `std.server`. TLS is Mbed TLS, which is downloaded and becomes a part of the program, as in Go and Rust.
+  The OpenSSL of the system would get its updates, but has to be installed with its headers, and does not work when compiling for another system.
+  An answer such as 404 is an error, because it is easily forgotten to look at the status
+- [x] `std.regex` in the way of Rust: all ways through a pattern go on at the same time. Reading patterns is written in End. The search was too, but
+  is in C now, which is 150 times faster. 160,000 random patterns were compared with the `regex` crate of Rust
+- [x] `std.compress` with zlib, and zip archives in End
+- [ ] Not there yet: using a connection for several requests, HTTP/2, answers that are sent bit by bit, WebSockets, and names with other letters in URLs
+- [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
   in the way of every small parser
 

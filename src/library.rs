@@ -40,6 +40,7 @@ macro_rules! module {
 
 const MODULES: &[Module] = &[
     module!("cli"),
+    module!("compress", c, native),
     module!("csv"),
     module!("date"),
     module!("encoding"),
@@ -52,6 +53,7 @@ const MODULES: &[Module] = &[
     module!("net", c),
     module!("process"),
     module!("random"),
+    module!("regex", c),
     module!("server"),
     module!("url"),
     Module { more: Some(("config/tls_config.h", include_str!("library/tls.h"))), ..module!("tls", c, native) },

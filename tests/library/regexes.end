@@ -1,0 +1,99 @@
+from std.regex import regex, quoted, BadRegex, Regex
+
+def made(pattern: String) -> Regex = match regex(pattern):
+    | Ok(found) => found
+    | Err(e) => panic(e.message)
+
+# All matches, with `|` between them
+def all(pattern: String, text: String) -> String = made(pattern).findAll(text).map(fn(found) => found.text()).join("|")
+
+def test "places in a text" -> Result[(), BadRegex] =
+    let date = regex("(?<year>\\d{4})-(\\d\\d)(-\\d\\d)?")?
+    match date.find("on 2024-03, and 2025-04-01"):
+    | None => panic("it is there")
+    | Some(found) =>
+        assertEqual((found.start, found.end, found.text()), (3, 10, "2024-03"))
+        assertEqual((found.named("year"), found.group(0), found.group(1), found.group(2), found.group(3)), (Some("2024"), Some("2024-03"), Some("2024"), Some("03"), None))
+    assertEqual(date.findAll("2024-03 2025-04-01").count(), 2)
+    assert(date.isIn("x2024-03x") && !date.isIn("2024-3"))
+    # Checking a whole text is something else than finding it somewhere.
+    assert(date.fits("2024-03-31").isSome() && date.fits("2024-03-31x").isNone() && date.fits("x2024-03").isNone())
+    assertEqual(date.replaceAll("2024-03 and 2025-04-01", fn(found) => found.group(2).or("") + "/" + found.named("year").or("")), "03/2024 and 04/2025")
+    assertEqual(regex(",\\s*")?.split("a, b,c,,d"), ["a", "b", "c", "", "d"])
+    assertEqual((regex("x")?.split("abc"), regex("x")?.split("")), (["abc"], [""]))
+    Ok(())
+
+def test "what patterns mean" =
+    assertEqual(all("a.c", "abc a\nc aüc"), "abc|aüc")
+    assertEqual(all("[a-c_]+", "abcd_-a"), "abc|_|a")
+    assertEqual(all("[^a-c]+", "abcdüe"), "düe")
+    assertEqual(all("[\\d.-]+", "1.5-2 x"), "1.5-2")
+    assertEqual(all("[]]".replace("[]", "[\\]"), "a]"), "]")
+    assertEqual(all("\\w+", "Grüße, Привет 東京_1"), "Grüße|Привет|東京_1")
+    assertEqual(all("\\W+", "a, b"), ", ")
+    assertEqual(all("\\s", "a b\u{2003}c").len(), 5)
+    # `٣` is a digit as well, but `toInt` could not read it.
+    assertEqual(all("\\d", "1٣2"), "1|2")
+    assertEqual(all("cat|category", "category"), "cat")
+    assertEqual(all("a{2}", "aaaaa"), "aa|aa")
+    assertEqual((all("a{2,}", "a aa aaa"), all("a{1,2}", "aaa"), all("ab?", "abaab")), ("aa|aaa", "aa|a", "ab|a|ab"))
+    assertEqual((all("<.+>", "<a><b>"), all("<.+?>", "<a><b>")), ("<a><b>", "<a>|<b>"))
+    assertEqual((all("^a", "a\na"), all("(?m)^a$", "a\na")), ("a", "a|a"))
+    assertEqual((all("a$", "a\n"), all("(?s)a.", "a\n")), ("", "a\n"))
+    assertEqual((all("\\bcat\\b", "cat concat cat."), all("\\Bcat", "cat concat")), ("cat|cat", "cat"))
+    assertEqual((all("(?i)grüße [a-c]", "GRÜSSE A GRÜßE B"), all("(?i)[^a]", "aAb")), ("GRÜßE B", "b"))
+    assertEqual(all("\\u{e9}\\t\\.\\\\", "é\t.\\"), "é\t.\\")
+    assertEqual((all("}", "{}"), all("a-b", "a-b")), ("}", "a-b"))
+    assertEqual(made("(?:a|(b))+").find("ab").map(fn(found) => found.group(1)), Some(Some("b")))
+
+def test "matches with nothing in them" =
+    let places = fn(pattern: String, text: String) -> Vec[i32] => gather(made(pattern).findAll(text).map(fn(found) => found.start))
+    assertEqual(places("", "aü"), [0, 1, 3])
+    assertEqual(places("a*", "baac"), [0, 1, 4])
+    assertEqual(made("a*").replaceAll("baac", fn(_) => "-"), "-b-c-")
+    assertEqual((places("$", "ab"), places("(?m)^", "a\n\nb")), ([2], [0, 2, 3]))
+
+def test "texts as patterns" =
+    let text = "a.b*c?(d)[e]{f}^$|\\+-ü"
+    assert(made(quoted(text)).fits(text).isSome() && made(quoted(text)).fits("axb*c?(d)[e]{f}^$|\\+-ü").isNone())
+    assertEqual(quoted("1+1"), "1\\+1")
+
+def test "the time does not depend on the pattern" =
+    let start = Instant.now()
+    let many = "a".repeat(20000)
+    assert(!made("(a*)*b").isIn(many) && !made("(a|a|a?)+$b").isIn(many) && !made("(x+x+)+y").isIn("x".repeat(20000)))
+    assert(made("(a?){500}a{500}").isIn("a".repeat(500)))
+    assertEqual(made("needle").findAll("needle ".repeat(20000)).count(), 20000)
+    assert(start.elapsed() < seconds(20))
+
+def test "patterns that are wrong" =
+    let message = fn(pattern: String) => match regex(pattern):
+        | Ok(_) => "fine"
+        | Err(e) => e.message.splitOnce(", at position ").map(fn((what, at)) => at.split(" ")[0] + ": " + what).or("")
+    for (pattern, expected) in [
+        ("a)", "1: this `)` closes nothing"),
+        ("b(a", "1: this `(` is never closed"),
+        ("[a", "0: this `[` is never closed"),
+        ("[]", "0: there is nothing in these brackets. Write `\\]` for that character"),
+        ("[b-a]", "3: this is not after `b`"),
+        ("[[:alpha:]]", "1: write `\\[` for this character"),
+        ("*a", "0: there is nothing that `*` could repeat. Write `\\*` for the character"),
+        ("a**", "2: this repeats something that repeats already. Put `(?:...)` around that"),
+        ("a{2", "3: a `}` is missing"),
+        ("a{,2}", "2: a number is missing"),
+        ("a{3,2}", "1: this is at most less than at least"),
+        ("a{1001}", "2: nothing can be repeated more than 1000 times"),
+        ("((a{1000}){1000}){1000}", "0: this repeats too much"),
+        ("a(?=b)", "1: looking ahead or back is not possible"),
+        ("(a)\\1", "3: a part cannot be the same as another one, as with `\\1`"),
+        ("\\y", "0: `\\y` has no meaning"),
+        ("a\\", "1: after a `\\` comes another character"),
+        ("(?<a>b)(?<a>c)", "10: there are two groups `a`"),
+        ("a(?i)b", "1: after `(?` comes `:` or `<name>`, and letters such as `i` only at the start of the pattern"),
+        ("(".repeat(300), "200: this is nested too deeply"),
+        ("\\u{110000}", "0: a character is written as `\\u{e9}`"),
+    ]: assertEqual(message(pattern), expected)
+
+def test "a group that is not there" =
+    shouldStop("there is no group `month` in the pattern")
+    print(made("(?<year>a)").find("a").map(fn(found) => found.named("month").or("")).or(""))

@@ -1,0 +1,121 @@
+from std.compress import gzip, gunzip, gunzipAtMost, gzipFile, gunzipFile, readZip, makeZip, BadArchive
+from std.encoding import fromBase64
+from std.files import temporaryDirectory, walk
+from std.random import Random
+
+def message(result: Result[T, BadArchive]) -> String for T: type = match result:
+    | Ok(_) => "fine"
+    | Err(e) => e.message
+
+def noise(count: i32) -> Vec[u8] =
+    let random = Random.seeded(1)
+    let bytes: Vec[u8] = []
+    for _ in range(0, count): bytes.mut.push(u8(random.mut.within(range(0, 256))))
+    bytes
+
+def test "there and back" -> Result[(), BadArchive] =
+    for bytes in [[], [0], "Grüße".bytes(), "a".repeat(300000).bytes(), noise(100000)]: assertEqual(gunzip(gzip(bytes))?, bytes)
+    assert(gzip("a".repeat(300000).bytes()).len() < 1000)
+    # Several in one file count as one, which others make by writing one after the other.
+    let both = gzip("ab".bytes())
+    both.mut.extend(gzip("cd".bytes()))
+    assertEqual(gunzip(both)?, "abcd".bytes())
+    Ok(())
+
+def test "made by others" -> Result[(), {message: String}] =
+    # By `gzip` of Python
+    assertEqual(gunzip(fromBase64("H4sIAAAAAAAC/3MvOrzn8PxUHYWkypLUYgACf2k7DgAAAA==")?).map(fn(bytes) => fromUtf8Lossy(bytes)).or("?"), "Grüße, bytes")
+    Ok(())
+
+def test "damaged data" =
+    let bytes = gzip("hello, hello, hello".bytes())
+    assertEqual(message(gunzip([])), "the end is missing")
+    assertEqual(message(gunzip("hello".bytes())), "this is damaged, or was never compressed")
+    for end in range(1, bytes.len()): assert(gunzip(bytes.slice(0, end)).isErr())
+    # The checksum finds every other byte that is wrong, except for what says when and where it was made.
+    for at in range(10, bytes.len()):
+        let other = bytes.share
+        other[at] = other[at] / 2 + 100
+        if other != bytes: assert(gunzip(other).isErr())
+
+def test "limits" =
+    let bomb = gzip(gzip("a".repeat(5000000).bytes()))
+    assert(bomb.len() < 200)
+    let inner = gunzip(bomb).or([])
+    assertEqual(message(gunzipAtMost(inner, 1000000)), "this has more than 1000000 bytes")
+    assertEqual(message(gunzipAtMost(inner, 4999999)), "this has more than 4999999 bytes")
+    assertEqual(gunzipAtMost(inner, 5000000).or([]).len(), 5000000)
+
+def test "files" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    let (a, b, d) = (work.path / "a", work.path / "b.gz", work.path / "c")
+    writeFile(a, "some lines\n".repeat(50000))?
+    gzipFile(a, b)?
+    gunzipFile(b, d)?
+    assertEqual(readFile(d)?, readFile(a)?)
+    assertEqual(gunzip(readBytes(b)?).or([]), readBytes(a)?)
+    assert(match gunzipFile(a, d):
+        | Err(BadArchive(e)) => e.message == a.toString() + ": this is damaged, or was never compressed"
+        | _ => false)
+    writeBytes(b, readBytes(b)?.slice(0, 100))?
+    assert(match gunzipFile(b, d):
+        | Err(BadArchive(e)) => e.message == b.toString() + ": the end is missing"
+        | _ => false)
+    assert(match gunzipFile(work.path / "no", d):
+        | Err(NotFound(_)) => true
+        | _ => false)
+    # The old file is still there, and nothing else.
+    assertEqual((readFile(d)?, listDirectory(work.path)?), (readFile(a)?, [a, b, d]))
+    Ok(())
+
+def test "archives" -> Result[(), {message: String}] =
+    let files = [("a.txt", "hello, hello, hello".bytes()), ("d/e/ü.bin", noise(1000)), ("d/empty", [])]
+    let zip = readZip(makeZip(files))?
+    assertEqual(zip.entries.map(fn(entry) => (entry.name, entry.size)), [("a.txt", i64(19)), ("d/e/ü.bin", i64(1000)), ("d/empty", i64(0))])
+    for (name, bytes) in files: assertEqual(zip.read(zip.find(name).okOr({message = name})?)?, bytes)
+    assert(zip.find("d").isNone())
+    let work = temporaryDirectory()?
+    zip.extract(work.path / "out")?
+    let found: Vec[Path] = gatherOk(walk(work.path / "out")?.give)?
+    assertEqual(found, ["a.txt", "d", "d/e", "d/e/ü.bin", "d/empty"].map(fn(name) => work.path / "out" / name))
+    assertEqual(readBytes(work.path / "out" / "d/e/ü.bin")?, noise(1000))
+    assert(match zip.extractAtMost(work.path / "other", 1000):
+        | Err(BadArchive(e)) => e.message == "the files have more than 1000 bytes"
+        | _ => false)
+    assert(!(work.path / "other").exists())
+    assertEqual(readZip(makeZip([]))?.entries.len(), 0)
+    Ok(())
+
+# The names are changed in the bytes, since `makeZip` does not take such ones.
+def test "files that want to get out" -> Result[(), {message: String}] =
+    let work = temporaryDirectory()?
+    for name in ["../a", "/abc", "a/..", "a//b", "C:/a", "..\\a"]:
+        let plain = "x".repeat(name.len())
+        let bytes = makeZip([(plain, "evil".bytes())])
+        for at in range(0, bytes.len() - name.len()):
+            if bytes.slice(at, at + name.len()) == plain.bytes():
+                for (i, byte) in name.bytes().items().enumerate(): bytes[at + i] = byte
+        let zip = readZip(bytes.give)?
+        assert(match zip.extract(work.path / "out"):
+            | Err(BadArchive(e)) => e.message.endsWith("would be outside of the directory")
+            | _ => false)
+    assertEqual(listDirectory(work.path)?, [])
+    Ok(())
+
+def test "damaged archives" -> Result[(), {message: String}] =
+    let bytes = makeZip([("a", "hello, hello, hello".bytes()), ("b", noise(100))])
+    for end in range(0, bytes.len()): assert(readZip(bytes.slice(0, end)).isErr())
+    # Nothing that others send may stop the program.
+    for at in range(0, bytes.len()):
+        for value in [u8(0), u8(1), u8(127), u8(255)]:
+            let other = bytes.share
+            other[at] = value
+            match readZip(other.give):
+            | Ok(zip) => for entry in zip.entries: zip.read(entry).ok().or([])
+            | Err(_) => ()
+    assertEqual(message(readZip("hello".repeat(10).bytes())), "this is not a zip archive, or its end is missing")
+    Ok(())
+
+def test "names in an archive" =
+    shouldStop("there are two files `a`")
+    print(makeZip([("a", []), ("a", [])]).len())
