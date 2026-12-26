@@ -108,8 +108,11 @@ export def TlsConnection.read(self: TlsConnection) -> Result[Vec[u8], Lost] = se
 def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool, Lost] =
     while true:
         let {state, reason, bytes} = decrypt(self.session).give
-        # An answer to something that is not data
-        self.flush()?
+        # An answer to something that is not data. Another task can be sending now, and wait for the other side, which only goes on if this one
+        # reads. So nothing here waits for that. If it cannot be sent, the next `write` says so.
+        if hasOutgoing(self.session):
+            let own = self.share
+            let _ = spawn(fn() => own.flush().or(()))
         if !bytes.isEmpty():
             arrived.mut.extend(bytes)
             return Ok(true)
@@ -119,9 +122,7 @@ def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool
         if encrypted.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": the connection was cut off"))
         incoming(self.session, encrypted)
 
-def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] =
-    if !hasOutgoing(self.session): return Ok(())
-    self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
+def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] = self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
 
 # Whether nothing has arrived, and the other side has not ended it as far as this computer knows. Does not wait.
 export def TlsConnection.isQuiet(self: TlsConnection) -> bool = self.arrived.change(fn(arrived) => arrived.isEmpty()) && self.connection.isQuiet()
@@ -155,9 +156,9 @@ export def TlsConnection.writeBytes(self: TlsConnection, bytes: Vec[u8]) -> Resu
     # In parts, so that a large text is not there twice
     while at < bytes.len():
         let end = min(at + 262144, bytes.len())
-        let reason = encrypt(self.session, bytes.slice(at, end))
+        let {reason, encrypted} = encrypt(self.session, bytes.slice(at, end))
         if !reason.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
-        self.connection.writeBytes(outgoing(self.session))?
+        self.connection.writeBytes(encrypted)?
         at = end
     Ok(()))
 
@@ -181,5 +182,6 @@ def outgoing(session: Session) -> Vec[u8] = c
 def hasOutgoing(session: Session) -> bool = c
 # 0 at the end, 1 if it needs more, and 3 if something is wrong
 def decrypt(session: Session) -> {state: i32, reason: String, bytes: Vec[u8]} = c
-def encrypt(session: Session, bytes: Vec[u8]) -> String = c
+# Also gives what was still waiting to be sent, which has to come before.
+def encrypt(session: Session, bytes: Vec[u8]) -> {reason: String, encrypted: Vec[u8]} = c
 def sayGoodbye(session: Session) -> () = c

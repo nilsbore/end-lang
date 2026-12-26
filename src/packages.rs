@@ -768,7 +768,9 @@ pub fn add(from: &str, name: Option<&str>, threads: usize) -> Load<String> {
             false => inside.join(from),
         };
         let mut fields = InlineTable::new();
-        fields.insert("path", path.to_string_lossy().into_owned().into());
+        // The same on all systems
+        let path = path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        fields.insert("path", path.into());
         (Manifest::read(&here.join(from))?, fields)
     };
     fields.fmt();

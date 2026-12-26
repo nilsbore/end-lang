@@ -74,7 +74,11 @@ static bool is_wanted(const char *message) {
     return strstr(message, wanted);
 }
 
-void end_shouldStop(const String *message) { wanted_message = message; }
+void end_shouldStop(const String *message) {
+    // Until the end of the program
+    if (owners(&message->count)) add_owner((int64_t *)&message->count);
+    wanted_message = message;
+}
 
 static _Noreturn void stop_with(const char *message) {
     fflush(stdout);

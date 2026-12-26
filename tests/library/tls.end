@@ -68,7 +68,7 @@ def test "an address in numbers" -> Result[(), {message: String}] = together("12
     Ok(()))
 
 def test "large amounts in both directions" -> Result[(), {message: String}] =
-    let count = 2000000
+    let count = 8000000
     let server = fn(connection: TlsConnection) =>
         while true:
             let bytes = connection.read().or([])

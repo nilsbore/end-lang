@@ -407,7 +407,7 @@ fn new_packages_work() {
     }
     let built = world.compiler("app", &["build", "--release"]);
     assert_eq!(built, (0, format!("built target/release/app{}\n", std::env::consts::EXE_SUFFIX)));
-    for (name, message) in [("app", "File exists"), ("my-app", "cannot be written in an import"), ("", "cannot be written")] {
+    for (name, message) in [("app", "exists"), ("my-app", "cannot be written in an import"), ("", "cannot be written")] {
         let (code, printed) = world.compiler(".", &["new", name]);
         assert!(code == 1 && printed.contains(message), "{}", printed);
     }

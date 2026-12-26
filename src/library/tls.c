@@ -338,20 +338,18 @@ void tls_decrypt(tls_Session *handle, tls_decrypt_result *result) {
     mbedtls_platform_zeroize(bytes, sizeof bytes);
 }
 
-end_new_text *tls_encrypt(tls_Session *handle, const end_u8s *bytes) {
+void tls_encrypt(tls_Session *handle, const end_u8s *bytes, tls_encrypt_result *result) {
     Session *session = end_pointer(handle);
+    char reason[200] = "";
     int64_t at = 0;
-    while (at < bytes->count) {
+    while (at < bytes->count && !*reason) {
         int count = mbedtls_ssl_write(&session->context, bytes->items + at, bytes->count - at);
         // `on_send` always takes everything.
-        if (count < 0) {
-            char reason[200];
-            describe(count, reason, sizeof reason);
-            return end_make_text_lossy(reason, -1);
-        }
-        at += count;
+        if (count < 0) describe(count, reason, sizeof reason);
+        else at += count;
     }
-    return end_make_text("", 0);
+    result->reason = end_make_text_lossy(reason, -1);
+    result->encrypted = tls_outgoing(handle);
 }
 
 void tls_sayGoodbye(tls_Session *handle) { mbedtls_ssl_close_notify(&((Session *)end_pointer(handle))->context); }
