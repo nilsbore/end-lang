@@ -3147,7 +3147,10 @@ impl<'a> BodyChecker<'a> {
         };
         match want {
             Want::Type(ty) if !self.infer.coerce(&Ty::unit(), ty) => {
-                let message = format!("expected a value of type `{}` at the end of this block", self.show(ty));
+                let mut message = format!("expected a value of type `{}` at the end of this block", self.show(ty));
+                if let (Statement::Assign(_), Ty::Prim(Prim::Bool)) = (statement, self.infer.shallow(ty)) {
+                    message += ". To compare, write `==`";
+                }
                 self.failed(message, span)
             }
             _ => value,

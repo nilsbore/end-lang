@@ -690,7 +690,7 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] Options could only be texts and numbers, and nothing suggested a name that looks alike
 - [x] `let copy = list.share` could not be changed. `let copy: given Vec[String] = list.share` could, although both are copies. Now
   `x.share` is owned, like the result of a function. So passing it to several functions that keep it needs `.share` or `.give`. `x.share.give` is the same as `x.share`
-- [ ] `def f(x: mut T) -> () = x.n = 1` has to be on two lines, but `fn(x) => x.n = 1` does not
+- [x] `def f(x: mut T) -> () = x.n = 1` had to be on two lines, but `fn(x) => x.n = 1` did not
 - [x] `examples/shop.end` is about structural types. Asking for fields worked well, but making a record with one more field meant copying every
   field by hand. Now there is `{**order, price}`, also in calls, as in Python. `*` for tuples would only be a shorter `let`, unless functions
   could take any number of arguments, which is a large change

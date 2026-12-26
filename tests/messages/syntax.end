@@ -63,7 +63,7 @@ def h3() -> () =
 def h4() -> () =
     let ref = 1
 
-def h5() -> () = a = 1
+def h5() -> () = a = b = 1
 
 def h6() -> () =
     print(str(1))

@@ -880,6 +880,7 @@ Rules that are easy to miss:
   block lasts until the end of the file
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
+- The body of a function can be a single assignment in the same line, as in `def reset(c: mut Counter) -> () = c.n = 0`. Constants and `let` cannot
 - After a `while true:`, which only a `return` ends, there is no value. There is no `break`
 - A function or branch without a result can end with a call that has one, as in `def f() -> () = set.mut.add(1)`. If nothing
   says so, write `fn() -> () => ...`. After `return`, there must be no value

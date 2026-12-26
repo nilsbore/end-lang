@@ -237,11 +237,11 @@ Error: expected a variable name, but `ref` is a reserved word
 ────╯
 
 Error: expected end of line, found `=`
-    ╭─[ tests/messages/syntax.end:66:20 ]
+    ╭─[ tests/messages/syntax.end:66:24 ]
     │
- 66 │ def h5() -> () = a = 1
-    │                    ┬
-    │                    ╰── this is `=`
+ 66 │ def h5() -> () = a = b = 1
+    │                        ┬
+    │                        ╰── this is `=`
     │
     │ Help: A variable is changed on a line of its own. To compare, write `==`
 ────╯

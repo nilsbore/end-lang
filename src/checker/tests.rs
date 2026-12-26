@@ -2591,6 +2591,14 @@ def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
 }
 
 #[test]
+fn a_function_can_be_one_assignment() {
+    accepts("def type T = {n: i32}\ndef f(x: mut T) -> () = x.n = x.n + 1\ndef g(v: mut Vec[i32]) -> () = v[0] = 1");
+    rejects("def type T = {n: i32}\ndef f(x: T) -> () = x.n = 1", "declare it as `x: mut ...`");
+    rejects("def f(x: mut i32) -> i32 = x = 1", "expected a value of type `i32` at the end of this block");
+    rejects("def f(a: i32, b: i32) -> bool = a = b", "To compare, write `==`");
+}
+
+#[test]
 fn patterns_for_fields_ask_for_what_they_list() {
     let types = "def type A = {x: i32, s: String}\ndef type B = {y: i32, s: String}\n";
     // Every type with these fields, type parameters, and what all of an `A | B` have

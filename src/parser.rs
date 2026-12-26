@@ -589,7 +589,7 @@ impl Parser {
             false => (Type::Tuple(Vec::new()), ident_span.clone()),
         };
         self.expect(Token::Assign)?;
-        let body = Box::new(self.block_or_expression()?);
+        let body = Box::new(self.function_body()?);
         Ok(Func {
             ty: None,
             ident: format!("{:?}", name),
@@ -612,7 +612,7 @@ impl Parser {
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
         self.expect(Token::Assign)?;
-        let body = Box::new(self.block_or_expression()?);
+        let body = Box::new(self.function_body()?);
         Ok(Func {
             ty,
             ident,
@@ -940,6 +940,18 @@ impl Parser {
             }
         };
         Ok((statement, self.span_from(start)))
+    }
+
+    /// The same for a function, which can also be a single assignment, as in `fn(x) => x = 1`.
+    fn function_body(&mut self) -> Parse<AssignExpr> {
+        let start = self.span().start;
+        let body = self.block_or_expression()?;
+        if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign)) {
+            return Ok(body);
+        }
+        let assign = self.assignment(body, start)?;
+        let span = assign.1.clone();
+        Ok(AssignExpr::BlockExpr(Box::new(BlockExpr::Block(Block { body: vec![assign] })), span))
     }
 
     /// What was just parsed is the target if a `=` follows, and otherwise the whole statement.
@@ -1391,14 +1403,7 @@ impl Parser {
                 };
                 let result = if self.eat(&Token::Arrow) { Some(self.type_()?) } else { None };
                 self.expect(Token::FatArrow)?;
-                let start = self.span().start;
-                let mut body = self.block_or_expression()?;
-                if let (AssignExpr::Expr(_), Token::Assign) = (&body, self.peek()) {
-                    // `fn(x) => x = 1`
-                    let assign = self.assignment(body, start)?;
-                    let span = assign.1.clone();
-                    body = AssignExpr::BlockExpr(Box::new(BlockExpr::Block(Block { body: vec![assign] })), span);
-                }
+                let body = self.function_body()?;
                 Expr::Closure(Box::new(Closure { params, result, body }))
             }
             token if binary_operator(&token).is_some() && self.is_line_start() => {
@@ -1914,6 +1919,23 @@ def localHelper() -> i32 = 42
         assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
         assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
         assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn a_function_can_be_one_assignment() {
+        for start in ["def f(x: mut T) -> () =", "def test \"a\" ="] {
+            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
+                let body = |source: &str| match parse_program(source).unwrap().defs.remove(0) {
+                    Def::Func(def) => def.body,
+                    other => panic!("{:?}", other),
+                };
+                let source = format!("{} {}\n", start, assignment);
+                assert!(format!("{:?}", body(&source)).contains("Assign("), "{}", source);
+            }
+        }
+        assert!(error("def f() -> () = a() = 1").contains("only a variable or a field can be assigned to"));
+        assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
+        assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
     }
 
     #[test]
