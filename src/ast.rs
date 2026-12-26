@@ -136,6 +136,8 @@ pub enum Type {
     AnySize,
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
+    /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
+    Arithmetic(Box<Spanned<Self>>, char, Box<Spanned<Self>>),
     /// `pass`: a type that is declared but not defined yet.
     Opaque,
     Tuple(Vec<Spanned<Self>>),
@@ -172,6 +174,13 @@ impl fmt::Display for Type {
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
             Type::Size(size) => write!(f, "{}", size),
+            Type::Arithmetic(left, operator, right) => {
+                let part = |ty: &Type| match ty {
+                    Type::Arithmetic(_, '+' | '-', _) if *operator == '*' => format!("({})", ty),
+                    ty => ty.to_string(),
+                };
+                write!(f, "{} {} {}", part(&left.0), operator, part(&right.0))
+            }
             Type::Opaque => write!(f, "pass"),
             Type::Tuple(items) => {
                 write!(f, "(")?;

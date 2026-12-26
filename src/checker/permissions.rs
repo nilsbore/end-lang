@@ -54,7 +54,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
         Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
-        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) => false,
+        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {

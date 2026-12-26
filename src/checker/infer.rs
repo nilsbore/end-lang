@@ -6,6 +6,7 @@
 
 use super::permissions::{passing, Passing};
 use super::types::*;
+use crate::diagnostics::Span;
 use std::collections::BTreeMap;
 
 /// What an undetermined type may still become.
@@ -43,6 +44,12 @@ pub struct Infer<'a> {
     /// While bounds are checked. Generic code finds fields where the type of its argument has them, so
     /// nothing can become an `A | B` there, or the other way around.
     in_place: bool,
+    /// Sizes that have to be the same, as soon as enough of them is known. With the place that asks for it.
+    waiting: Vec<(Ty, Ty, Span)>,
+    /// Those that are not.
+    pub different: Vec<(Ty, Ty, Span)>,
+    /// What is being checked, for these.
+    pub place: Span,
 }
 
 /// Everything that holds for the values of a type.
@@ -84,7 +91,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false }
+        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
     }
 
     /// For the code of a module, which does not see the private fields of others.
@@ -125,7 +132,7 @@ impl<'a> Infer<'a> {
             }
         }
         // What was found out about its types can make some of them the same.
-        if let Ty::Union(_) = ty {
+        if let Ty::Union(_) | Ty::Sum(..) = ty {
             return self.resolve(ty);
         }
         // A `ref T` is only a `String` once `T` is known to be one, and numbers of all types are copied.
@@ -218,19 +225,61 @@ impl<'a> Infer<'a> {
         };
         if fits {
             self.set(index, Slot::Solved(ty));
+            self.compare_waiting();
         }
         fits
+    }
+
+    /// `N + 1` is 4 if `N` is 3. With several unknown parts, this has to wait.
+    fn unify_sizes(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (Some(left), Some(right)) = (Polynomial::of(a), Polynomial::of(b)) else { return false };
+        let difference = left.plus(&right, -1);
+        if difference.is_zero() {
+            return true;
+        }
+        let unknown = difference.unknown();
+        if unknown.is_empty() || !difference.can_be_zero() {
+            return false;
+        }
+        let mut unknown = unknown.into_iter();
+        let (first, others) = (unknown.next(), unknown.count());
+        let solution = first.and_then(|ty| Some((difference.solved_for(&ty)?, ty)));
+        match (solution, others) {
+            (Some((size, Ty::Meta(index))), 0) => self.solve(index, &size),
+            (None, 0) => false,
+            _ => {
+                self.waiting.push((a.clone(), b.clone(), self.place.clone()));
+                true
+            }
+        }
+    }
+
+    /// Something was found out, which can decide others.
+    fn compare_waiting(&mut self) {
+        for (a, b, place) in std::mem::take(&mut self.waiting) {
+            let now = std::mem::replace(&mut self.place, place.clone());
+            if !self.unify(&a, &b) {
+                self.different.push((a, b, place));
+            }
+            self.place = now;
+        }
     }
 
     /// Make two types the same, or return false.
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
         match (&a, &b) {
+            // Whatever depends on something that is wrong is not reported as well.
+            (Ty::Error, Ty::Meta(index)) | (Ty::Meta(index), Ty::Error) if matches!(self.slots[*index], Slot::Open(Kind::Any)) => {
+                self.set(*index, Slot::Solved(Ty::Error));
+                true
+            }
             (Ty::Error | Ty::Never, _) | (_, Ty::Error | Ty::Never) => true,
             (Ty::Meta(index), _) => self.solve(*index, &b),
             (_, Ty::Meta(index)) => self.solve(*index, &a),
             (Ty::Prim(a), Ty::Prim(b)) => a == b,
             (Ty::Size(a), Ty::Size(b)) => a == b,
+            (Ty::Sum(..), Ty::Size(_) | Ty::Param(_) | Ty::Sum(..)) | (Ty::Size(_) | Ty::Param(_), Ty::Sum(..)) => self.unify_sizes(&a, &b),
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
             (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
@@ -824,9 +873,12 @@ impl<'a> Infer<'a> {
     /// See if something works, without deciding any types.
     pub fn attempt(&mut self, test: impl FnOnce(&mut Self) -> bool) -> bool {
         let (known, before) = (self.slots.len(), self.changed.len());
+        let (waiting, different) = (self.waiting.clone(), self.different.len());
         self.attempts += 1;
-        let result = test(self);
+        let result = test(self) && self.different.len() == different;
         self.attempts -= 1;
+        self.waiting = waiting;
+        self.different.truncate(different);
         for (index, slot) in self.changed.drain(before..).rev() {
             self.slots[index] = slot;
         }
@@ -1131,6 +1183,16 @@ impl<'a> Infer<'a> {
         let (from, to) = (self.resolve(from).unheld().clone(), self.resolve(to).unheld().clone());
         if from.has_error() || to.has_error() || self.open_kind(&to) == Some(Kind::Any) {
             return String::new();
+        }
+        if let (Ty::Named(a, from), Ty::Named(b, to)) = (&from, &to) {
+            // An `Array[T, N]` where `N + 1` is needed
+            let empty = from.iter().zip(to).find_map(|pair| match pair {
+                (Ty::Param(param), Ty::Sum(_, rest)) if a == b && *rest > 0 => Some((param, rest)),
+                _ => None,
+            });
+            if let Some((param, rest)) = empty {
+                return format!(". `{0}` could be 0, so if it never is, write `{0} + {1}` in the signature", param.name, rest);
+            }
         }
         let wrapper = |env: &Env, ty: &Ty| match ty {
             Ty::Named(id, args) if Some(*id) == env.prelude_type("Option") => Some(("Some", args[0].clone())),

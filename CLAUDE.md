@@ -294,7 +294,18 @@ def main() -> () =
 
 - `N: size` is a type parameter that stands for a number. In a function it is an `i32`, as in `range(0, N)`
 - `Array[T, N]` has N elements, which are part of the value. Where one is expected, `[a, b]` is an `Array[T, 2]`
-- Sizes are literals or type parameters. There is no arithmetic such as `N + 1`
+- Sizes can be computed with `+` and `*`:
+
+```python
+def push(a: Array[T, N], x: T) -> Array[T, N + 1] for T: type, N: size = a.with(x)
+def rest(a: Array[T, N + 1]) -> Array[T, N] for T: type, N: size = a.rest()     # never an empty one
+def type Grid for T: type, W: size, H: size = {cells: Array[T, W * H]}
+```
+
+- There is no `-`, since there could be less than nothing. A function that takes something away writes the larger size with a `+`, and then cannot be called
+  with an array that may be too small
+- `N + 1` and `1 + N` are the same. If a call needs `N + 1` elements and gets 4, `N` is 3. For `a.split()`, the expected type says where
+- An `Array` has `with(x)`, `a + b`, `rest()`, `split()`, `flatten()`, and `first()` and `last()`, which are only there if it cannot be empty
 
 ### Functions Without a Name
 
@@ -865,6 +876,8 @@ Rules that are easy to miss:
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
+- `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown
+  part, and others wait in `Infer::waiting` until more is known. A trait cannot be implemented for an `Array[T, N + 1]`
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
   whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
@@ -1024,8 +1037,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-**Not supported yet**, and reported as errors: arithmetic with sizes (`Array[T, N + 1]`),
-returning functions that change what they captured, and `mut` inside other types.
+**Not supported yet**, and reported as errors: returning functions that change what they captured, and `mut` inside other types.
 
 ## Contributor Guidelines
 

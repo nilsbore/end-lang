@@ -276,7 +276,7 @@ impl<'a> Resolver<'a> {
                 parts.failed = true;
             }
             Type::UniverseType => parts.universe = true,
-            Type::Size(_) | Type::AnySize => {
+            Type::Size(_) | Type::Arithmetic(..) | Type::AnySize => {
                 self.error(format!("`{}` is a size, not a type", ty), span);
                 parts.failed = true;
             }
@@ -348,6 +348,26 @@ impl<'a> Resolver<'a> {
 
     /// A type argument, which is a size if the parameter is one.
     pub fn arg(&mut self, ty: &Spanned<Type>, is_size: bool) -> Ty {
+        if let (Type::Arithmetic(left, operator, right), true) = (&ty.0, is_size) {
+            if *operator == '-' {
+                let message = format!(
+                    "sizes cannot be subtracted, since there could be less than nothing. Call the smaller one `{0}`, and write `{0} + {1}` where the larger one is",
+                    left.0, right.0
+                );
+                self.error(message, &ty.1);
+                return Ty::Error;
+            }
+            let (left, right) = (self.arg(left, true), self.arg(right, true));
+            let (Some(left), Some(right)) = (Polynomial::of(&left), Polynomial::of(&right)) else { return Ty::Error };
+            let sum = if *operator == '+' { left.plus(&right, 1) } else { left.times(&right) };
+            return match sum.size() {
+                Some(Ty::Size(size)) if size > LARGEST_SIZE => {
+                    self.error(format!("a size can be at most {}", LARGEST_SIZE), &ty.1);
+                    Ty::Error
+                }
+                size => size.unwrap_or(Ty::Error),
+            };
+        }
         let size = match &ty.0 {
             Type::Size(size) => Some(Ty::Size(*size)),
             Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
@@ -1165,6 +1185,9 @@ fn add_owner(
     if module != trait_.id.module && home != Some(module) {
         return error(resolver, "either the trait or the type must be defined in this module");
     }
+    if target.any(&mut |ty| matches!(ty, Ty::Sum(..))) {
+        return error(resolver, "a trait is implemented for one size, or for all as `N`, since nothing else tells which one to use");
+    }
     let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target);
     let index = existing.unwrap_or_else(|| {
         impls.push(ImplDef {
@@ -1314,7 +1337,7 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
             found.extend(meet.named.keys());
             meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(env, ty, found));
         }
-        Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
+        Ty::Prim(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
     }
 }
 

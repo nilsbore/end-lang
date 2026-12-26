@@ -107,6 +107,9 @@ pub enum Ty {
     Named(TypeId, Vec<Ty>),
     /// Not a type, but what a type parameter like `N: size` stands for.
     Size(u64),
+    /// Such as `N + 2 * M + 1`: how often each product of parameters is there, and the number that is added. Only made by `Polynomial::size`, so
+    /// that sizes which are always the same look the same.
+    Sum(Vec<(Vec<Ty>, u64)>, u64),
     /// What `^` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
     /// `A | B`, one of these types. Only made by `Ty::union`, so that the order in which they were
@@ -144,6 +147,175 @@ pub fn shown_module(path: &str) -> String {
 pub struct Meet {
     pub named: BTreeMap<TypeId, Vec<Ty>>,
     pub fields: BTreeMap<String, Ty>,
+}
+
+/// Arithmetic with sizes: how often each product of parameters is there, where the product of none is 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polynomial(BTreeMap<Vec<Ty>, i128>);
+
+impl Polynomial {
+    pub fn number(number: i128) -> Polynomial {
+        Polynomial::from([(Vec::new(), number)])
+    }
+
+    fn from(terms: impl IntoIterator<Item = (Vec<Ty>, i128)>) -> Polynomial {
+        Polynomial(terms.into_iter().filter(|(_, count)| *count != 0).collect())
+    }
+
+    /// `None` if this is not a size.
+    pub fn of(ty: &Ty) -> Option<Polynomial> {
+        Some(match ty {
+            Ty::Size(size) => Polynomial::number(*size as i128),
+            Ty::Param(_) | Ty::Meta(_) => Polynomial::from([(vec![ty.clone()], 1)]),
+            Ty::Sum(products, rest) => {
+                let products = products.iter().map(|(factors, count)| (factors.clone(), *count as i128));
+                Polynomial::from(products.chain([(Vec::new(), *rest as i128)]))
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn plus(&self, other: &Polynomial, times: i128) -> Polynomial {
+        let mut terms = self.0.clone();
+        for (factors, count) in &other.0 {
+            let sum = terms.entry(factors.clone()).or_default();
+            *sum = sum.saturating_add(count.saturating_mul(times));
+        }
+        Polynomial::from(terms)
+    }
+
+    pub fn times(&self, other: &Polynomial) -> Polynomial {
+        let mut all = Polynomial(BTreeMap::new());
+        for (factors, count) in &self.0 {
+            let product = other.0.iter().map(|(others, other)| {
+                let mut factors: Vec<Ty> = factors.iter().chain(others).cloned().collect();
+                factors.sort();
+                (factors, count.saturating_mul(*other))
+            });
+            all = all.plus(&Polynomial::from(product), 1);
+        }
+        all
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether this can be zero, if every parameter can be any size: not if everything adds up to more or to less.
+    pub fn can_be_zero(&self) -> bool {
+        let sign = self.0.values().next().map_or(0, |count| count.signum());
+        let number = self.0.get(&Vec::new()).copied().unwrap_or(0);
+        number == 0 || self.0.values().any(|count| count.signum() != sign)
+    }
+
+    /// Those that are not known yet.
+    pub fn unknown(&self) -> BTreeSet<Ty> {
+        self.0.keys().flatten().filter(|ty| matches!(ty, Ty::Meta(_))).cloned().collect()
+    }
+
+    /// What `ty` has to be so that this is zero. `None` if there is no such size, or more than one could be.
+    pub fn solved_for(&self, ty: &Ty) -> Option<Ty> {
+        let (with, without): (Vec<_>, Vec<_>) = self.0.iter().partition(|(factors, _)| factors.contains(ty));
+        let mut factor = BTreeMap::new();
+        for (factors, count) in with {
+            let mut others = factors.clone();
+            others.remove(others.iter().position(|other| other == ty)?);
+            if others.contains(ty) {
+                return None;
+            }
+            factor.insert(others, *count);
+        }
+        let factor = Polynomial(factor);
+        let rest = Polynomial(without.into_iter().map(|(factors, count)| (factors.clone(), -count)).collect());
+        let found = rest.divided_by(&factor)?;
+        found.size()
+    }
+
+    /// Only if nothing is left over.
+    fn divided_by(&self, other: &Polynomial) -> Option<Polynomial> {
+        // Longer products come first, so that each step leaves less.
+        let leading = |polynomial: &Polynomial| {
+            let terms = polynomial.0.iter().map(|(factors, count)| (factors.clone(), *count));
+            terms.max_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)))
+        };
+        let (divisor, times) = leading(other)?;
+        let (mut left, mut found) = (self.clone(), Polynomial(BTreeMap::new()));
+        // A size with more parts than this is a mistake.
+        for _ in 0..1000 {
+            let Some((mut factors, count)) = leading(&left) else { return Some(found) };
+            for factor in &divisor {
+                factors.remove(factors.iter().position(|ty| ty == factor)?);
+            }
+            if count % times != 0 {
+                return None;
+            }
+            let part = Polynomial::from([(factors, count / times)]);
+            left = left.plus(&part.times(other), -1);
+            found = found.plus(&part, 1);
+        }
+        None
+    }
+
+    /// `None` if it could be less than nothing.
+    pub fn size(&self) -> Option<Ty> {
+        // More than any size, so that whoever needs one says that it is too large.
+        const MOST: i128 = 1 << 40;
+        if self.0.values().any(|count| *count < 0) {
+            return None;
+        }
+        let count = |count: &i128| (*count).min(MOST) as u64;
+        let rest = self.0.get(&Vec::new()).map_or(0, count);
+        let products: Vec<_> = self.0.iter().filter(|(factors, _)| !factors.is_empty()).map(|(factors, number)| (factors.clone(), count(number))).collect();
+        Some(match &products[..] {
+            [] => Ty::Size(rest),
+            [(factors, 1)] if factors.len() == 1 && rest == 0 => factors[0].clone(),
+            _ => Ty::Sum(products, rest),
+        })
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// Whatever is put in for the unknown part has to be found again.
+    #[test]
+    fn equations_are_solved() {
+        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into() });
+        let unknown = Ty::Meta(0);
+        let of = |ty: &Ty| Polynomial::of(ty).unwrap();
+        let number = |n: i128| Polynomial::number(n);
+        let sizes = [
+            number(0),
+            number(1),
+            number(7),
+            of(&param(0)),
+            of(&param(0)).plus(&number(1), 1),
+            of(&param(0)).times(&of(&param(1))).plus(&of(&param(2)).times(&number(2)), 1).plus(&number(3), 1),
+        ];
+        for solution in &sizes {
+            for factor in &sizes[1..] {
+                for rest in &sizes {
+                    // factor * _ + rest
+                    let value = factor.times(solution).plus(rest, 1);
+                    let equation = factor.times(&of(&unknown)).plus(rest, 1).plus(&value, -1);
+                    assert_eq!(equation.solved_for(&unknown), solution.size(), "{:?}", equation);
+                }
+            }
+        }
+        // 2 * _ = 3, _ + 2 = 1, _ + 1 = N, and _ * _ = 4
+        let double = of(&unknown).times(&number(2));
+        assert_eq!(double.plus(&number(3), -1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).plus(&number(1), 1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).plus(&number(1), 1).plus(&of(&param(0)), -1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).times(&of(&unknown)).plus(&number(4), -1).solved_for(&unknown), None);
+        // N + 1 + 2 * M cannot be nothing, but N + 1 can be 2 * M.
+        let sum = of(&param(0)).plus(&number(1), 1);
+        assert!(!sum.plus(&of(&param(1)), 2).can_be_zero() && sum.plus(&of(&param(1)), -2).can_be_zero());
+        // It does not matter in which order something is written.
+        let (a, b) = (of(&param(0)).plus(&number(1), 1), of(&param(1)).plus(&number(2), 1));
+        assert_eq!(a.times(&b).size(), b.times(&a).size());
+    }
 }
 
 impl Ty {
@@ -262,6 +434,19 @@ impl Ty {
                 Ty::Meet(result)
             }
             Ty::Held(hold, ty) => Ty::held(*hold, ty.map(replace)),
+            Ty::Sum(products, rest) => {
+                let mut sum = Polynomial::number(*rest as i128);
+                for (factors, count) in products {
+                    let mut product = Polynomial::number(*count as i128);
+                    for factor in factors {
+                        // After an error, it can be anything.
+                        let Some(factor) = Polynomial::of(&factor.map(replace)) else { return Ty::Error };
+                        product = product.times(&factor);
+                    }
+                    sum = sum.plus(&product, 1);
+                }
+                sum.size().unwrap_or(Ty::Error)
+            }
             Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
         }
     }
@@ -278,6 +463,7 @@ impl Ty {
                     || meet.fields.values().any(|ty| ty.any(test))
             }
             Ty::Held(_, ty) => ty.any(test),
+            Ty::Sum(products, _) => products.iter().flat_map(|(factors, _)| factors).any(|ty| ty.any(test)),
             Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
         }
     }
@@ -769,6 +955,14 @@ impl Env {
             Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
             Ty::Param(param) => param.name.to_string(),
             Ty::Size(size) => size.to_string(),
+            Ty::Sum(products, rest) => {
+                let product = |(factors, count): &(Vec<Ty>, u64)| {
+                    let count = Some(count.to_string()).filter(|_| *count != 1);
+                    count.into_iter().chain(factors.iter().map(|ty| self.show(ty))).collect::<Vec<_>>().join(" * ")
+                };
+                let rest = Some(rest.to_string()).filter(|_| *rest != 0);
+                products.iter().map(product).chain(rest).collect::<Vec<_>>().join(" + ")
+            }
             Ty::Named(id, args) => named(*id, args),
             Ty::Meet(meet) => {
                 let mut parts: Vec<_> =

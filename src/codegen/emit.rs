@@ -95,6 +95,8 @@ impl ClosureId {
 
 /// A generic function that needs itself for ever larger types cannot be compiled.
 const MAX_TYPE_SIZE: usize = 500;
+/// Of one function, for different sizes. `f(a.with(x))` in an `f` for an `Array[T, N]` would need one for each number.
+const MAX_SIZES: usize = 1000;
 
 /// The variables of a function that passes its parameters on to another one.
 fn passed_on(signature: &Signature) -> Vec<LocalDef> {
@@ -117,6 +119,8 @@ struct ModuleWriter<'a> {
     strings: HashMap<Vec<u8>, String>,
     queue: VecDeque<Instance>,
     queued: HashSet<Instance>,
+    /// How many versions of each function there are for different sizes.
+    sized: HashMap<FuncId, usize>,
     generated: Generated,
 }
 
@@ -130,6 +134,7 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
         strings: HashMap::new(),
         queue: VecDeque::new(),
         queued: HashSet::new(),
+        sized: HashMap::new(),
         generated: Generated {
             text: String::new(),
             errors: Vec::new(),
@@ -378,6 +383,17 @@ impl<'a> ModuleWriter<'a> {
                 _ => "this type contains infinitely many other types".to_string(),
             };
             return Err(what);
+        }
+        if let Instance::Func(id, args) | Instance::Borrowing(id, args) = &instance {
+            let has_size = args.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Size(_))));
+            if has_size && !self.queued.contains(&instance) {
+                let count = self.sized.entry(*id).or_default();
+                *count += 1;
+                if *count > MAX_SIZES {
+                    let name = &env.func(*id).name;
+                    return Err(format!("this needs versions of `{}` for more than {} sizes. It cannot call itself with another size each time", name, MAX_SIZES));
+                }
+            }
         }
         // Every module has its own copy of these, and the linker keeps one.
         let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..));
@@ -1791,6 +1807,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             Value::Size(size) => {
                 let Ty::Size(size) = size.subst(self.args) else { unreachable!("{:?} is not known", size) };
+                if size > i32::MAX as u64 {
+                    return Err(format!("a size can be at most {}", i32::MAX));
+                }
                 self.store(&size.to_string(), &address, &layout);
             }
             Value::Length(operand) => {

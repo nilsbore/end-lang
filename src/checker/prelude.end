@@ -798,6 +798,29 @@ export def Array[T, N].fold(self: Array[T, N], start: given U, f: mut (U, T) -> 
     for item in self: result = f(result, item)
     result
 
+# With one more at the end.
+export def Array[T, N].with(self: Array[T, N], item: T) -> Array[T, N + 1] for T: type, N: size =
+    Array.build(fn(i) => if i < N: self[i].share else: item.share)
+
+# Both, one after the other: `a + b`
+export def Array[T, N].add(self: Array[T, N], other: Array[T, M]) -> Array[T, N + M] for T: type, N: size, M: size =
+    Array.build(fn(i) => if i < N: self[i].share else: other[i - N].share)
+
+# There always is one, since this is only for arrays that have at least one element.
+export def Array[T, N + 1].first(self: Array[T, N + 1]) -> ref[self] T for T: type, N: size = self[0]
+export def Array[T, N + 1].last(self: Array[T, N + 1]) -> ref[self] T for T: type, N: size = self[N]
+
+# All but the first one.
+export def Array[T, N + 1].rest(self: Array[T, N + 1]) -> Array[T, N] for T: type, N: size = Array.build(fn(i) => self[i + 1].share)
+
+# Two parts, whose sizes the types say: `let (a, b): (Array[i32, 2], Array[i32, 3]) = array.split()`
+export def Array[T, N + M].split(self: Array[T, N + M]) -> (Array[T, N], Array[T, M]) for T: type, N: size, M: size =
+    (Array.build(fn(i) => self[i].share), Array.build(fn(i) => self[N + i].share))
+
+# The elements of all arrays in this one.
+export def Array[Array[T, N], M].flatten(self: Array[Array[T, N], M]) -> Array[T, M * N] for T: type, N: size, M: size =
+    Array.build(fn(i) => self[i / N][i % N].share)
+
 export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
     let result: Vec[T] = []
     for item in self: result.mut.push(item.share)

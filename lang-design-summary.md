@@ -130,6 +130,8 @@ def main() -> () = match check("abcdefgh"):
 
 ### Tuples and Sizes
 `(1, "a")` has the type `(i32, String)`. An `Array[T, N]` has a size that is a part of its type, and functions can have sizes as parameters.
+They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-`, since every size
+that a type can say has to exist.
 
 ```python
 def dot(a: Array[f64, N], b: Array[f64, N]) -> f64 for N: size =
@@ -568,7 +570,7 @@ number needs a type of its own.
 6. **How is memory managed?** With owners, borrowing and counts. See above
 7. **What about effects?** Only one is a part of the type: whether a function changes something around it
 
-What is still open is in `PLAN.md`: calling C libraries, arithmetic with sizes, and `mut` inside of other types, among others.
+What is still open is in `PLAN.md`: a runtime for Windows, C++ libraries, and `mut` inside of other types, among others.
 
 ## Unique Contributions
 

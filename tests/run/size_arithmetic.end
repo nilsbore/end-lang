@@ -1,0 +1,38 @@
+# Sizes that are computed from others: `Array[T, N + 1]`
+def type Grid for T: type, W: size, H: size = {cells: Array[T, W * H]}
+def Grid[T, W, H].at(self: Grid[T, W, H], x: i32, y: i32) -> ref[self] T for T: type, W: size, H: size = self.cells[y * W + x]
+def Grid[T, W, H].below(self: Grid[T, W, H], other: Grid[T, W, K]) -> Grid[T, W, H + K] for T: type, W: size, H: size, K: size =
+    {cells = self.cells + other.cells}
+def differences(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1] - a[i])
+def polynomial(a: Array[i32, N + 1], b: Array[i32, M + 1]) -> Array[i32, N + M + 1] for N: size, M: size =
+    let result: Array[i32, N + M + 1] = Array.filled(0)
+    for i in range(0, N + 1):
+        for j in range(0, M + 1): result[i + j] = result[i + j] + a[i] * b[j]
+    result
+def same(a: Array[i32, N], b: Array[i32, N]) -> i32 for N: size = N
+def commutes(a: Array[i32, N], b: Array[i32, M]) -> i32 for N: size, M: size = same(a + b, b + a)
+def twice(a: Array[i32, N]) -> Array[i32, 2 * N] for N: size = a + a
+def spread(a: Array[i32, N], b: Array[i32, N * M + N]) -> i32 for N: size, M: size = M
+def main() -> () =
+    let a: Array[i32, 3] = [1, 4, 9]
+    let b: Array[i32, 2] = [7, 8]
+    print((a.with(16), a + b, a.first(), a.last(), a.rest()))
+    print((differences(a), differences([5, 9])))
+    print(polynomial([1, 1], [1, 2, 1]))
+    print((commutes(a, b), twice(b), (a + b).len()))
+    let (c, d): (Array[i32, 2], Array[i32, 3]) = (a + b).split()
+    print((c, d))
+    let nested: Array[Array[i32, 2], 3] = [[1, 2], [3, 4], [5, 6]]
+    print(nested.flatten())
+    let grid: Grid[i32, 2, 3] = {cells = nested.flatten()}
+    let more: Grid[i32, 2, 1] = {cells = [7, 8]}
+    let both = grid.below(more)
+    print((both.at(1, 2), both.at(0, 3), both.cells.len()))
+    print(spread([1, 2], [1, 2, 3, 4, 5, 6]))
+    let five: Array[i32, 2 + 3] = a + b
+    print(five.rest().rest().rest().rest().first())
+    let none: Array[String, 0] = []
+    print(none.with("x").with("y").rest())
+    let i = 1
+    let v = [10, 20, 30, 40]
+    print((v[i + 1], v[2 * i + 1], v[i * (i + 2)], v[i - 1]))

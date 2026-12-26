@@ -860,8 +860,8 @@ How sizes work, all open to change:
   as in C, but a program that uses many sizes gets larger.
 - `Array[T, N]` was added with it, because only something that has a size makes checking one useful. A literal is a
   `Vec` unless an `Array` is expected.
-- There is no arithmetic with sizes, so joining two arrays cannot say `Array[T, M + N]`. Sizes that are equal would
-  otherwise have to be proven equal. Literals and equal parameters cover matrices.
+- Sizes are computed with `+` and `*`, and compared as sums of products (2026-12-26). There is no `-`: `Array[T, N - 1]` would need a proof that `N` is
+  not 0, or an error that only shows up in the program that calls the function. `rest: Array[T, N + 1] -> Array[T, N]` says the same without that
 - A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body.
 - An `Array` can have at most 1 MB, because variables are on the stack. Assigning and capturing one copies it.
 

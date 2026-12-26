@@ -272,6 +272,16 @@ def arithmetic_examples() -> i32 =
     return sum
 
 # ============================================================================
+# SIZES
+# ============================================================================
+
+# Has one more element than the one that it gets
+def withZero(a: Array[i32, N]) -> Array[i32, N + 1] for N: size = a.with(0)
+
+# Only for arrays that have at least one element
+def changes(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1] - a[i])
+
+# ============================================================================
 # FIELDS BY THEIR NAMES
 # ============================================================================
 

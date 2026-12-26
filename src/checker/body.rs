@@ -388,6 +388,16 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        let mut reported = Vec::new();
+        for (a, b, span) in std::mem::take(&mut self.infer.different) {
+            // Several parts can find out the same.
+            if std::mem::replace(&mut reported, vec![span.clone()]).contains(&span) {
+                continue;
+            }
+            let message = format!("these sizes have to be the same, but one is `{}`, and the other `{}`", self.show(&a), self.show(&b));
+            self.error(message, &span);
+        }
+
         // A type that does not implement a trait cannot tell its arguments either. That is reported below.
         let mut is_refused = false;
         for index in 0..self.obligations.len() {
@@ -953,6 +963,7 @@ impl<'a> BodyChecker<'a> {
         }
         let (expr, span) = expr;
         let span = span.clone();
+        self.infer.place = span.clone();
         let types = match hint.map(|hint| self.infer.shallow(hint)) {
             Some(Ty::Union(types)) => types,
             _ => Vec::new(),
@@ -4119,6 +4130,15 @@ fn type_as_expr((ty, span): &Spanned<ast::Type>) -> Option<Spanned<ast::Expr>> {
     match ty {
         ast::Type::Ident(name) => Some((ast::Expr::QualifiedIdent(name.clone()), span.clone())),
         ast::Type::Size(size) => Some((ast::Expr::Literal(Literal::Nat(*size)), span.clone())),
+        // `v[i + 1]`
+        ast::Type::Arithmetic(left, operator, right) => {
+            let operator = match operator {
+                '+' => BinaryOp::Add,
+                '-' => BinaryOp::Sub,
+                _ => BinaryOp::Mul,
+            };
+            Some((ast::Expr::Binary(Box::new(type_as_expr(left)?), operator, Box::new(type_as_expr(right)?)), span.clone()))
+        }
         ast::Type::Tuple(items) => {
             let items = items.iter().map(type_as_expr).collect::<Option<_>>()?;
             Some((ast::Expr::Tuple(items), span.clone()))

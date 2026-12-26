@@ -2591,6 +2591,36 @@ def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
 }
 
 #[test]
+fn sizes_can_be_computed() {
+    let with = |code: &str| {
+        let rest = "def rest(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1])\n\
+                    def both(a: Array[i32, N], b: Array[i32, M]) -> Array[i32, N + M] for N: size, M: size = a + b\n\
+                    def split(a: Array[i32, N + M]) -> (Array[i32, N], Array[i32, M]) for N: size, M: size = a.split()\n";
+        format!("{}{}", rest, code)
+    };
+    // What is always the same is the same, however it is written.
+    accepts(&with("def f(a: Array[i32, N], b: Array[i32, M + 1]) -> Array[i32, 1 + M + N] for N: size, M: size = both(a, b)"));
+    accepts(&with("def f(a: Array[i32, 2 * (N + M)]) -> Array[i32, M * 2 + N + N] for N: size, M: size = a"));
+    accepts(&with("def f(a: Array[i32, N + 3]) -> Array[i32, N + 1] for N: size = rest(rest(a))"));
+    accepts(&with("def f() -> Array[i32, 5] = both(rest([1, 2, 3]), [1, 2, 3])"));
+    // Only what is found out later says how large the parts are.
+    accepts(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    let d: Array[i32, 2] = b\n    let e: Array[i32, 3] = c\n    d.len() + e.len()"));
+    rejects(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    b.len()"), "cannot tell what `N` of `split` is here");
+    rejects(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    let d: Array[i32, 2] = b\n    let e: Array[i32, 2] = c\n    1"), "expected `Array[i32, 2]`, found `Array[i32, 3]`");
+    rejects(&with("def f(a: Array[i32, N]) -> Array[i32, N] for N: size = rest(a)"), "`N` could be 0, so if it never is, write `N + 1` in the signature");
+    rejects(&with("def f() -> () =\n    let a: Array[i32, 0] = []\n    let b = rest(a)"), "expected `Array[i32, _ + 1]`, found `Array[i32, 0]`");
+    rejects(&with("def f(a: Array[i32, N], b: Array[i32, M]) -> Array[i32, N * M] for N: size, M: size = both(a, b)"), "found `Array[i32, N + M]`");
+    rejects(&with("def f(a: Array[i32, 2 * N]) -> i32 for N: size = N\ndef g() -> i32 = f([1, 2, 3])"), "expected `2 * _` elements, found 3");
+    rejects("def f(a: Array[i32, N - 1]) -> () for N: size = ()", "sizes cannot be subtracted");
+    rejects("def f(a: Vec[N + 1]) -> () for N: size = ()", "`N + 1` is a size, not a type");
+    rejects("def f(a: Array[i32, 2147483647 * 2]) -> () = ()", "a size can be at most 2147483647");
+    rejects(
+        "def trait Q for T: type = {q: (T) -> i32}\ndef Q^Array[i32, N + 1].q(a: Array[i32, N + 1]) -> i32 for N: size = N",
+        "a trait is implemented for one size, or for all as `N`",
+    );
+}
+
+#[test]
 fn a_function_can_be_one_assignment() {
     accepts("def type T = {n: i32}\ndef f(x: mut T) -> () = x.n = x.n + 1\ndef g(v: mut Vec[i32]) -> () = v[0] = 1");
     rejects("def type T = {n: i32}\ndef f(x: T) -> () = x.n = 1", "declare it as `x: mut ...`");

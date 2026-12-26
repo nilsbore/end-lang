@@ -819,7 +819,7 @@ impl Parser {
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::LParen => {
                 self.advance();
-                let mut items = self.list(Token::RParen, Self::type_)?;
+                let mut items = self.list(Token::RParen, Self::type_argument)?;
                 if items.len() == 1 && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
@@ -848,11 +848,31 @@ impl Parser {
     fn qualified_name(&mut self, what: &str) -> Parse<QualifiedType> {
         let path = self.path(what)?;
         let type_args = if self.eat(&Token::LBracket) {
-            self.list(Token::RBracket, Self::type_)?
+            self.list(Token::RBracket, Self::type_argument)?
         } else {
             Vec::new()
         };
         Ok(QualifiedType { path, type_args })
+    }
+
+    /// A type, or a size such as `N * M + 1`.
+    fn type_argument(&mut self) -> Parse<Spanned<Type>> {
+        self.arithmetic(&[(Token::Plus, '+'), (Token::Minus, '-')], |parser| parser.arithmetic(&[(Token::Star, '*')], Self::type_))
+    }
+
+    fn arithmetic(
+        &mut self,
+        operators: &[(Token, char)],
+        operand: impl Fn(&mut Self) -> Parse<Spanned<Type>>,
+    ) -> Parse<Spanned<Type>> {
+        let start = self.span().start;
+        let mut left = operand(self)?;
+        while let Some((_, operator)) = operators.iter().find(|(token, _)| self.at(token)) {
+            self.advance();
+            let right = operand(self)?;
+            left = (Type::Arithmetic(Box::new(left), *operator, Box::new(right)), self.span_from(start));
+        }
+        Ok(left)
     }
 }
 
@@ -1936,6 +1956,16 @@ def localHelper() -> i32 = 42
         assert!(error("def f() -> () = a() = 1").contains("only a variable or a field can be assigned to"));
         assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
+    }
+
+    #[test]
+    fn arithmetic_with_sizes() {
+        let program = parse_program("def type A for N: size = {x: B[T, N + 2 * M * K + 1], y: B[(N + 1) * M, C]}").unwrap();
+        let Def::Type(def) = &program.defs[0] else { panic!("{:?}", program) };
+        assert_eq!(def.ty.0.to_string(), "{x: B[T, N + 2 * M * K + 1], y: B[(N + 1) * M, C]}");
+        // These can be positions in a list as well.
+        assert!(parse_program("def f() -> i32 = v[i + 1] + v[2 * (i + 1) - 1] + v[i % 2] + v[f(i) + 1] + v[a.b - 1]").is_ok());
+        assert!(error("def f(a: N + 1) -> i32 = 1").contains("found `+`"));
     }
 
     #[test]

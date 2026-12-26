@@ -95,7 +95,7 @@ impl<'a> Verifier<'a> {
             ),
             ExprKind::Local(id) => self.equal(&self.locals[*id].ty, ty),
             ExprKind::Size(size) => {
-                assert!(matches!(size, Ty::Size(_) | Ty::Param(_)), "{:?}", size);
+                assert!(matches!(size, Ty::Size(_) | Ty::Param(_) | Ty::Sum(..)), "{:?}", size);
                 self.equal(&Ty::Prim(Prim::Int(32, true)), ty);
             }
             ExprKind::Const(id) => self.equal(&env.const_(*id).ty, ty),

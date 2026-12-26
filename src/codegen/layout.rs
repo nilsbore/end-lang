@@ -251,7 +251,7 @@ impl<'a> Layouts<'a> {
                     None => Err(format!("`{}` is declared, but not defined", self.env.show(ty))),
                 }
             }
-            Ty::Held(..) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
+            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
                 unreachable!("{:?} has no layout", ty)
             }
         }
