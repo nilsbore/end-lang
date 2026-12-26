@@ -1,5 +1,5 @@
-# The tree of what is on the screen. It stays there, and only what changed is touched. A real one would have a
-# window here, and would only draw these parts again.
+# The tree of what is on the screen. It stays there, and only what changed is touched. This has no window of its own: it says what to
+# change, and whoever has a window does that. `examples/gui_gtk` is one.
 from state import Ui
 from view import View, Row
 
@@ -11,13 +11,24 @@ export def type Look =
     | Check(String, bool)
     | Group(bool)
 
+# What to call when somebody uses it: a button or a toggle is pressed, and an input gets a new text.
+export def type Use = {press: () -> (), enter: (String) -> ()}
+
+# What happens to a screen, in this order. Each part has a number, which is never used again.
+export def type Change without copy =
+    | Make(i32, Look, Use)
+    | Show(i32, Look)
+    # These are the parts in a group now. All of them have been made before
+    | Arrange(i32, Vec[i32])
+    # Comes before the group is arranged without it. What is inside of a removed group is removed after that
+    | Remove(i32)
+
 # How to find out again what a node shows
 def type Live =
     | Fixed
     | LiveText(() -> String)
     | LiveInput(String, () -> String)
     | LiveCheck(String, () -> bool)
-    | LiveChoice(() -> bool, () -> View, () -> View)
     | LiveRows(() -> Vec[Row])
 
 def type Node without copy = {
@@ -25,10 +36,9 @@ def type Node without copy = {
     live: Live,
     reads: Set[i32],
     children: Vec[i32],
-    # What a node shows now: the keys of rows, or which one of two views
+    # Which rows a node shows now
     keys: Vec[String],
-    action: () -> (),
-    enter: (String) -> (),
+    use: Use,
     # Released when the node is removed
     kept: Option[Cleanup],
 }
@@ -40,53 +50,62 @@ def ToString^Work.toString(self: Work) -> String =
     "computed " + self.computed.toString() + ", made " + self.made.toString() + ", changed " + self.changed.toString()
         + ", moved " + self.moved.toString() + ", removed " + self.removed.toString()
 
-export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private work: Work}
+export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private changes: Vec[Change], private work: Work}
 
 export def Screen.new(ui: Ui, view: View) -> Screen =
-    let screen: Screen = {ui = ui, nodes = Map.new(), root = 0, work = no_work}
+    let screen: Screen = {ui = ui, nodes = Map.new(), root = 0, changes = [], work = no_work}
     screen.root = screen.mut.mount(view)
     screen
 
 # The work since the last time.
 export def Screen.takeWork(self: mut Screen) -> Work = replace(self.work.mut, no_work)
 
-# Compute what is outdated, until nothing is.
-export def Screen.refresh(self: mut Screen) -> () =
+# The number of the part that contains all others.
+export def Screen.root(self: Screen) -> i32 = self.root
+
+# What a part shows. A window that lets somebody change a text needs this if the program did not take over the change.
+export def Screen.look(self: Screen, id: i32) -> Option[Look] = match self.nodes.get(id):
+    | Some(node) => Some(node.look)
+    | None => None
+
+# Compute what is outdated, until nothing is. Gives everything that has changed since the last time, which is all of it at first.
+export def Screen.refresh(self: mut Screen) -> Vec[Change] =
     let outdated: Vec[i32] = self.ui.takeOutdated()
     while !outdated.isEmpty():
         # Something further out could have removed it in the meantime
         for id in outdated:
             if self.nodes.contains(id): self.mut.compute(id)
         outdated = self.ui.takeOutdated()
+    replace(self.changes.mut, [])
 
 def Screen.mount(self: mut Screen, view: View) -> i32 =
     let id = self.ui.newId()
     let children: Vec[i32] = []
-    let action: () -> () = fn() => ()
-    let enter: (String) -> () = fn(_) => ()
+    let use = Use(press = fn() => (), enter = fn(_) => ())
     let kept: Option[Cleanup] = None
     let (look, live): (Look, Live) = match view:
         | Text(value) => (Label(""), LiveText(value))
         | Button(label, pressed) =>
-            action = pressed
+            use.press = pressed
             (Press(label), Fixed)
         | Field(label, value) =>
-            enter = fn(text) => value.change(fn(old) => old = text)
+            use.enter = fn(text) => value.change(fn(old) => old = text)
             (Input(label, ""), LiveInput(label, value.get))
         | Toggle(label, value) =>
-            action = fn() => value.change(fn(on) => on = !on)
+            use.press = fn() => value.change(fn(on) => on = !on)
             (Check(label, false), LiveCheck(label, value.get))
         | Stack(is_row, views) =>
             for view in views: children.mut.push(self.mut.mount(view))
             (Group(is_row), Fixed)
-        | Choice(test, yes, no) => (Group(false), LiveChoice(test, yes, no))
         | Rows(rows) => (Group(false), LiveRows(rows))
         | Keeping(cleanup, view) =>
             kept = Some(cleanup.share)
             children.mut.push(self.mut.mount(view))
             (Group(false), Fixed)
-    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], action = action, enter = enter, kept = kept.give}
+    self.changes.mut.push(Make(id, look, use))
     self.work.made = self.work.made + 1
+    if !children.isEmpty(): self.changes.mut.push(Arrange(id, children.share))
+    self.nodes[id] = {look = look, live = live, reads = Set.new(), children = children.give, keys = [], use = use, kept = kept.give}
     self.mut.compute(id)
     id
 
@@ -94,18 +113,16 @@ def Screen.unmount(self: mut Screen, id: i32) -> () =
     match self.nodes.mut.remove(id):
     | Some(node) =>
         self.ui.forget(id, node.reads, Set.new())
+        self.changes.mut.push(Remove(id))
         for child in node.children: self.mut.unmount(child)
         self.work.removed = self.work.removed + 1
     | None => ()
 
 def Screen.compute(self: mut Screen, id: i32) -> () = match self.nodes[id].live:
     | Fixed => ()
-    | LiveText(value) => self.mut.look(id, Label(self.mut.watch(id, value)))
-    | LiveInput(label, value) => self.mut.look(id, Input(label, self.mut.watch(id, value)))
-    | LiveCheck(label, value) => self.mut.look(id, Check(label, self.mut.watch(id, value)))
-    | LiveChoice(test, yes, no) =>
-        let answer = self.mut.watch(id, test)
-        self.mut.rows(id, [Row(key = answer.toString(), make = if answer: yes else: no)])
+    | LiveText(value) => self.mut.show(id, Label(self.mut.watch(id, value)))
+    | LiveInput(label, value) => self.mut.show(id, Input(label, self.mut.watch(id, value)))
+    | LiveCheck(label, value) => self.mut.show(id, Check(label, self.mut.watch(id, value)))
     | LiveRows(rows) => self.mut.rows(id, self.mut.watch(id, rows))
 
 # Compute a part of a node, and remember what it depends on.
@@ -115,8 +132,9 @@ def Screen.watch(self: mut Screen, id: i32, compute: () -> T) -> T for T: type =
     self.work.computed = self.work.computed + 1
     value
 
-def Screen.look(self: mut Screen, id: i32, look: Look) -> () =
+def Screen.show(self: mut Screen, id: i32, look: Look) -> () =
     if self.nodes[id].look != look:
+        self.changes.mut.push(Show(id, look))
         self.nodes[id].look = look
         self.work.changed = self.work.changed + 1
 
@@ -124,7 +142,7 @@ def Screen.look(self: mut Screen, id: i32, look: Look) -> () =
 def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
     let before = self.nodes[id].children.share
     let old: Map[String, (i32, i32)] = Map.new()
-    for (at, key) in collect(range(0, before.len())).zip(self.nodes[id].keys): old[key] = (at, before[at])
+    for (at, key) in self.nodes[id].keys.items().enumerate(): old[key] = (at, before[at])
     let children: Vec[i32] = []
     let kept: Vec[i32] = []
     for row in rows:
@@ -135,6 +153,7 @@ def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
             | None => self.mut.mount(row.make()))
     for (_, child) in old.values(): self.mut.unmount(child)
     self.work.moved = self.work.moved + kept.len() - in_order(kept)
+    if children != before: self.changes.mut.push(Arrange(id, children.share))
     self.nodes[id].children = children.give
     self.nodes[id].keys = rows.map(fn(row) => row.key)
 
@@ -156,11 +175,11 @@ def Equal^Look
 
 # What a user does. Everything that can be used has a number, from top to bottom.
 export def Screen.press(self: Screen, number: i32) -> () = match self.usable(number):
-    | Some(node) => node.action()
+    | Some(node) => node.use.press()
     | None => ()
 
 export def Screen.enter(self: Screen, number: i32, text: String) -> () = match self.usable(number):
-    | Some(node) => node.enter(text)
+    | Some(node) => node.use.enter(text)
     | None => ()
 
 def Screen.usable(self: Screen, number: i32) -> Option[ref[self] Node] =

@@ -1,5 +1,40 @@
-from gui import Ui, State, Binding, Screen, View, Work, each, live, column, either, text, toggle, field
-from todo import Todo
+from mod import Ui, State, Binding, Screen, Look, Change, View, each, live, column, either, text, toggle, field
+
+def type Todo = {id: i32, title: String, done: bool}
+def Equal^Todo
+
+# What a window has after it did all changes. It checks that they make sense.
+def type Window without copy = {parts: Map[i32, Part]}
+def type Part without copy = {look: Look, children: Vec[i32], parent: Option[i32]}
+
+def Window.do(self: mut Window, change: Change) -> () = match change:
+    | Make(id, look, _) =>
+        assert(!self.parts.contains(id))
+        self.parts[id] = {look = look, children = [], parent = None}
+    | Show(id, look) => self.parts[id].look = look
+    | Arrange(id, children) =>
+        for child in children:
+            let parent = self.parts[child].parent
+            assert(parent.or(id) == id)
+            self.parts[child].parent = Some(id)
+        # Nothing is lost
+        for child in self.parts[id].children: assert(children.contains(child) || !self.parts.contains(child))
+        self.parts[id].children = children.share
+    | Remove(id) => assert(self.parts.mut.remove(id).isSome())
+
+def Window.lines(self: Window, id: i32) -> Vec[String] = match self.parts[id].look:
+    | Label(text) => [text]
+    | Press(label) => ["(" + label + ")"]
+    | Input(label, text) => [label + ": " + text + "_"]
+    | Check(label, on) => [(if on: "[x] " else: "[ ] ") + label]
+    | Group(_) => self.parts[id].children.map(fn(child) => self.lines(child)).flatten()
+
+# As the screen prints it, without the numbers
+def withoutNumbers(screen: Screen) -> Vec[String] = screen.toString().split("\n").map(fn(line) =>
+    match line.splitOnce("] "):
+    | Some((start, rest)) => if start.stripPrefix("[").or("").toInt().isSome(): rest
+    else: line
+    | None => line)
 
 # After each of many random changes, the screen has to be like one that is made anew.
 def test "updated like made anew, first" = compare(1)
@@ -8,8 +43,7 @@ def test "updated like made anew, third" = compare(3)
 def test "updated like made anew, fourth" = compare(4)
 
 def compare(run: i32) -> () =
-    let (put, _) = channel()
-    let ui = Ui.new(put)
+    let ui = Ui.new(fn() => ())
     let todos: State[Vec[Todo]] = ui.state([])
     let filter = ui.state("")
     let only_open = ui.state(false)
@@ -27,6 +61,8 @@ def compare(run: i32) -> () =
                 either(fn() => todo.get().done, fn() => text("done"), fn() => live(fn() => todo.get().title)),
             ])))])
     let screen = Screen.new(ui, view())
+    let window: Window = {parts = Map.new()}
+    for change in screen.mut.refresh(): window.mut.do(change)
     let seed = u64(run) * 7
     let random = fn(limit: i32) =>
         seed = (seed * 1103515245 + 12345) % 2147483648
@@ -45,17 +81,17 @@ def compare(run: i32) -> () =
                 | 5 => todos.mut.remove(at)
                 | 6 => todos[at].title = word
                 | _ => todos.mut.swap(at, 0))
-        screen.mut.refresh()
+        for change in screen.mut.refresh(): window.mut.do(change)
+        assertEqual(window.lines(screen.root()), withoutNumbers(screen))
         let anew = Screen.new(ui, view())
         if screen.toString() != anew.toString():
             panic("different after " + i.toString() + ":\n" + screen.toString() + "\n--- but anew\n" + anew.toString())
 
 # How much work changes are does not depend on the size of the list
 def test "only what depends on a change is updated" =
-    let (put, _) = channel()
-    let ui = Ui.new(put)
+    let ui = Ui.new(fn() => ())
     let size = 10000
-    let todos = ui.state(collect(range(0, size)).map(fn(i) => Todo(id = i, title = "todo " + i.toString(), done = false)))
+    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = "todo " + i.toString(), done = false))))
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     screen.mut.takeWork()

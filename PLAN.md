@@ -712,7 +712,7 @@ Decided on 2026-12-26, and built:
 - [x] Functions that C keeps, as `f: given (i32) -> ()`. The type already says that such a function changes nothing outside, so C can call it from
   any thread. They were tried with GTK. As feared, a button whose function closes its window was never released: the window remembers
   which widget had the focus, also after it was closed. So the package takes windows apart when they are closed
-- [ ] `examples/gui` could show real windows with that
+- [x] `examples/gui` shows real windows with that, through `examples/gui_gtk`. The app did not have to change
 - [ ] C++, whose functions have no plain names, and which has exceptions
 - [ ] The runtime itself does not work on Windows
 
@@ -775,6 +775,13 @@ What got in the way:
 - [x] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
 - [x] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
 - [x] No timers, and no way to wait for some time
+- [x] `pop` of a list with functions counted as borrowed from the list, so it could not be changed while the result was used
+- [ ] A copy of what `first()` or `get(key)` gives still does, if there is a function in it. `list[0]` and `map[key]` do not. A loan does not tell if
+      it is the reference itself, or something inside of the value. A copy only keeps the second kind
+
+How windows work: `Screen.refresh()` gives a list of changes, such as `Show(id, look)`, and `examples/gui_gtk` keeps a widget for each part. The first
+idea was a trait for toolkits, but values are simpler: nothing is generic, and a test can apply them without any window. A state can change on any
+thread. It then only wakes up the thread of the window, which has the screen as an ordinary variable, so no lock is needed.
 
 How timers work, all open to change:
 

@@ -2,8 +2,10 @@
 export def type Widget without copy = c
 
 export def initialize() -> bool = c
-# Until there are no windows any more
-export def loop() -> () = c
+# Waits until something happens and handles it. Gives if there still are windows
+export def handleEvents() -> bool = c
+# Lets `handleEvents` go on, also from other threads
+export def wakeUp() -> () = c
 # On the thread of the widgets, as soon as it has time. Other threads can call this.
 export def later(f: given () -> ()) -> () = c
 
@@ -15,6 +17,11 @@ export def askToClose(window: Widget) -> () = c
 
 export def box(isRow: bool, spacing: i32) -> Widget = c
 export def append(box: Widget, child: Widget) -> () = c
+# After the one before, or as the first one
+export def place(box: Widget, child: Widget, before: Option[Widget]) -> () = c
+export def remove(child: Widget) -> () = c
+export def setVisible(widget: Widget, on: bool) -> () = c
+export def scrolled(content: Widget) -> Widget = c
 
 export def label(text: String) -> Widget = c
 export def setLabel(label: Widget, text: String) -> () = c
@@ -27,4 +34,17 @@ export def click(button: Widget) -> () = c
 export def entry(text: String) -> Widget = c
 export def entryText(entry: Widget) -> String = c
 export def setEntry(entry: Widget, text: String) -> () = c
+export def setHint(entry: Widget, text: String) -> () = c
+# Only what the user does, and not `setEntry`
 export def onChange(entry: Widget, f: given (String) -> ()) -> () = c
+export def enter(entry: Widget, text: String) -> () = c
+
+export def check(text: String, on: bool) -> Widget = c
+export def isOn(check: Widget) -> bool = c
+export def setOn(check: Widget, on: bool) -> () = c
+export def onToggle(check: Widget, f: given (bool) -> ()) -> () = c
+export def toggle(check: Widget) -> () = c
+
+# Uses what is on this line of `outline`: clicks it, or writes the text into it
+export def use(widget: Widget, line: i32, text: String) -> bool = c
+export def outline(widget: Widget) -> String = c

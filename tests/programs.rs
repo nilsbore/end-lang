@@ -872,7 +872,7 @@ def main() -> Result[(), {message: String}] =
 }
 
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 5] = ["tests/library", "examples/runner", "examples/settings", "examples/sqlite", "examples/todo"];
+const PACKAGES: [&str; 6] = ["tests/library", "examples/runner", "examples/settings", "examples/sqlite", "examples/gui", "examples/todo"];
 
 #[test]
 fn packages_pass_their_tests() {
@@ -903,11 +903,15 @@ fn windows_work() {
         println!("skipped, because GTK 4 or xvfb is not installed");
         return;
     }
-    let mut command = with_cache("xvfb-run");
-    command.args(["-a", env!("CARGO_BIN_EXE_dacapo"), "test", "examples/gtk"]);
-    let output = command.env("GSK_RENDERER", "cairo").current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
-    let printed = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{}{}", printed, String::from_utf8_lossy(&output.stderr));
+    for package in ["examples/gtk", "examples/gui_gtk"] {
+        let mut command = with_cache("xvfb-run");
+        command.args(["-a", env!("CARGO_BIN_EXE_dacapo"), "test", package]);
+        let output = command.env("GSK_RENDERER", "cairo").current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}{}", printed, String::from_utf8_lossy(&output.stderr));
+    }
+    let built = compiler().args(["build", "-o", "/dev/null", "examples/todo_gtk"]).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 }
 
 #[test]

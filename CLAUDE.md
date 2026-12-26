@@ -707,7 +707,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   belongs into `Maker::what`
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
-- `windows_work` runs the tests of `examples/gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
+- `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
 
 ### Example Files
@@ -721,7 +721,9 @@ The `examples/` directory contains various language examples:
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
-  stays and only updates what depends on a changed state. `todo/` is an app that uses it
+  stays and only updates what depends on a changed state. `refresh()` gives the changes as values, so it knows of no window. `todo/` is an app that
+  uses it in the terminal
+- `gui_gtk/` - Shows such views with `gtk/`. `todo_gtk/` is the same app in a window
 - `toml.end` - A tool that checks TOML files and turns them into JSON, with `std.cli`, `std.toml` and `std.json`
 - `settings/` - A package that reads its settings into types with `std.toml`
 - `runner/` - Runs the tasks of a project in parallel, like `make`. The largest use of the library: settings, options, other programs,
@@ -838,6 +840,8 @@ Rules that are easy to miss:
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
+- The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[() -> i32]`:
+  the result is not borrowed from the `Vec` (`Inside::of_changed`)
 - What a trait gives without a `ref`, as in `next: (mut T) -> Option[Item]`, is not borrowed from the `T` itself, but can be from what that
   refers to. With `(ref T)`, it can be from both. `Inside` in `borrows.rs` checks implementations for that, and calls rely on it. To
   the checker, what a parameter refers to is a loan that `is_outside`

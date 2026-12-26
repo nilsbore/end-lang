@@ -5,8 +5,16 @@
 #     dacapo test examples/todo            # also makes random changes, and compares with a screen that is made anew
 #
 # There is no real window. The screen is printed after each command, with the work that it took.
-from gui import Ui, Message, Screen, each, live
+# `examples/todo_gtk` shows the same app in one.
+from gui import Ui, Screen, each, live
 from todo import todoApp, Todo
+
+# What the loop of this program waits for
+def type Message =
+    | Changed
+    | Press(i32)
+    | Enter(i32, String)
+    | Quit
 
 def main() -> () =
     if args().contains("bench"): bench()
@@ -14,7 +22,7 @@ def main() -> () =
 
 def interactive() -> () =
     let (put, inbox) = channel()
-    let ui = Ui.new(put)
+    let ui = Ui.new(fn() => put.put(Changed))
     let screen = Screen.new(ui, todoApp(ui))
     show(screen.mut)
     # The keyboard is one of several things that send messages
@@ -37,7 +45,7 @@ def read_commands(put: Sender[Message]) -> () =
             match words[0].toInt():
             | Some(at) =>
                 if words.len() == 1: put.put(Press(i32(at)))
-                else: put.put(Enter(i32(at), join(words.slice(1, words.len()), " ")))
+                else: put.put(Enter(i32(at), words.items().skip(1).join(" ")))
             | None => if words[0] == "quit": going = false
             else: print("type a number, a number and a text, or quit")
     put.put(Quit)
@@ -51,10 +59,9 @@ def show(screen: mut Screen) -> () =
         print("    " + work.toString())
 
 def bench() -> () =
-    let (put, _) = channel()
-    let ui = Ui.new(put)
+    let ui = Ui.new(fn() => ())
     let size = 10000
-    let todos = ui.state(collect(range(0, size)).map(fn(i) => Todo(id = i, title = "todo " + i.toString(), done = false)))
+    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = "todo " + i.toString(), done = false))))
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     print("make " + size.toString() + " rows: " + screen.mut.takeWork().toString())

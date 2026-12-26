@@ -7,13 +7,12 @@ export def type View without copy =
     | Field(String, Binding[String])
     | Toggle(String, Binding[bool])
     | Stack(bool, Vec[View])
-    # One of two views, which is made when it is needed
-    | Choice(() -> bool, () -> View, () -> View)
+    # Views that come and go, and are made when they are needed
     | Rows(() -> Vec[Row])
     # A view with something that is only needed as long as the view is there
     | Keeping(Cleanup, View)
 
-# A row of a list. The key says which one it is, wherever it moves to.
+# One of the views in `Rows`. The key says which one it is, wherever it moves to.
 export def type Row = {key: String, make: () -> View}
 
 export def text(value: String) -> View = Text(fn() => value)
@@ -23,9 +22,11 @@ export def field(label: String, value: Binding[String]) -> View = Field(label, v
 export def toggle(label: String, value: Binding[bool]) -> View = Toggle(label, value)
 export def column(views: given Vec[View]) -> View = Stack(false, views.give)
 export def row(views: given Vec[View]) -> View = Stack(true, views.give)
-export def nothing() -> View = Stack(true, [])
-export def when(test: () -> bool, then: () -> View) -> View = Choice(test, then, fn() => nothing())
-export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View = Choice(test, then, otherwise)
+export def when(test: () -> bool, then: () -> View) -> View = Rows(fn() => if test(): [Row(key = "then", make = then)]
+    else: [])
+export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View =
+    Rows(fn() => [if test(): Row(key = "then", make = then)
+        else: Row(key = "otherwise", make = otherwise)])
 
 # For example, a timer that stops when the view is gone: `keep(every(seconds(1), fn() => ...), view)`
 export def keep(cleanup: given Cleanup, view: given View) -> View = Keeping(cleanup.give, view.give)
@@ -38,17 +39,17 @@ export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Bindi
         let now = items.get()
         known.change(fn(known) =>
             let kept: Map[String, State[T]] = Map.new()
-            let rows = now.map(fn(item) =>
+            let rows: Vec[Row] = []
+            for item in now:
                 let name = key(item)
                 if kept.contains(name): panic("two rows of a list have the key " + name)
-                let state = match known.get(name):
-                    | Some(state) => state
-                    | None => ui.state(item.share)
+                let state = if known.contains(name): known[name]
+                else: ui.state(item.share)
                 state.set(item.share)
                 kept[name] = state
                 let change = fn(f: (mut T) -> ()) => items.change(fn(items) =>
                     for item in items.mut:
                         if key(item) == name: f(item.mut))
-                Row(key = name, make = fn() => show({get = fn() => state.get(), change = change})))
+                rows.mut.push({key = name, make = fn() => show({get = fn() => state.get(), change = change})})
             known = kept.give
             rows))

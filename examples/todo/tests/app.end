@@ -1,0 +1,44 @@
+from gui import Ui, Screen
+from todo import todoApp
+
+def shows(screen: mut Screen, text: String) -> bool =
+    screen.mut.refresh()
+    screen.toString().contains(text)
+
+# Numbers are those that the screen prints: 1 is the text, 2 adds it, 4 only shows open ones
+def test "todos are added, done and removed" =
+    let ui = Ui.new(fn() => ())
+    let screen = Screen.new(ui, todoApp(ui))
+    assert(shows(screen.mut, "Nothing to do"))
+    for title in ["write", " ", "test"]:
+        screen.enter(1, title)
+        screen.press(2)
+    assert(shows(screen.mut, "Todos (2 open)"))
+    assert(shows(screen.mut, "[5] [ ] done  write  [6] (remove)"))
+    screen.press(5)
+    assert(shows(screen.mut, "write (done)"))
+    screen.press(4)
+    assert(!shows(screen.mut, "write") && shows(screen.mut, "Todos (1 open)"))
+    screen.press(6)
+    assert(!shows(screen.mut, "(remove)") && shows(screen.mut, "Todos (0 open)"))
+    screen.press(4)
+    assert(shows(screen.mut, "write (done)"))
+
+def test "loading goes on in another thread" =
+    let (put, changed) = channel()
+    let ui = Ui.new(fn() => put.put(()))
+    let screen = Screen.new(ui, todoApp(ui))
+    screen.press(3)
+    while !shows(screen.mut, "loaded 3\n"):
+        match changed.getWithin(seconds(10)):
+        | Ok(_) => ()
+        | Err(_) => panic("nothing says that the screen is outdated")
+    assert(shows(screen.mut, "Todos (3 open)") && shows(screen.mut, "loaded 1"))
+
+def test "a view appears when it is needed" =
+    let ui = Ui.new(fn() => ())
+    let screen = Screen.new(ui, todoApp(ui))
+    for _ in range(0, 2): screen.press(5)
+    assert(shows(screen.mut, "Clicks: 2") && !shows(screen.mut, "that is a lot"))
+    screen.press(5)
+    assert(shows(screen.mut, "that is a lot"))

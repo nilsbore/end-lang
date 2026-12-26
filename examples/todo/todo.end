@@ -51,7 +51,7 @@ export def todoApp(ui: Ui) -> View =
     let load = fn() -> () =>
         status.set("loading")
         spawn(fn() =>
-            let found = collect(range(1, 4)).map(fn(i) => "loaded " + i.toString())
+            let found = collect(range(1, 4).map(fn(i) => "loaded " + i.toString()))
             for title in found: append(title)
             status.set("loaded " + found.len().toString()))
     let shown = Binding(

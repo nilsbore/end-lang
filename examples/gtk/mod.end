@@ -15,9 +15,10 @@
 # Widgets only work on the thread that called `startGtk`. Tasks use `later(fn() => label.set("done"))`.
 #
 # A function keeps what it uses. One for a button of a window can use that window, since closing it lets go of all functions.
-from raw import Widget, initialize, loop, window, setContent, show, destroy, askToClose, box, append
-from raw import label, setLabel, labelText, button, onClick, click, entry, entryText, setEntry, onChange
-export from raw import later, Widget
+from raw import Widget, initialize, handleEvents, window, setContent, show, destroy, askToClose, box, append, place, remove, setVisible
+from raw import label, setLabel, labelText, button, onClick, click, entry, entryText, setEntry, setHint, onChange, enter
+from raw import scrolled, check, isOn, setOn, onToggle, toggle, outline, use
+export from raw import later, handleEvents, wakeUp, Widget
 
 export def type NoDisplay = {message: String}
 
@@ -26,10 +27,22 @@ export def startGtk() -> Result[(), NoDisplay] = if initialize(): Ok(())
 else: Err({message = "GTK found no display to show windows on"})
 
 # Handles everything that happens, until all windows are closed.
-export def untilClosed() -> () = loop()
+export def untilClosed() -> () = while handleEvents(): ()
 
 # Whatever can be in a window
 export def type Shown without copy = {widget: Widget}
+
+# What is visible in it, with a line for each part. For tests
+export def Shown.outline(self: Shown) -> String = outline(self.widget)
+
+# As if somebody uses the first part whose line starts with this: clicks it, or writes `text` into it
+export def Shown.use(self: Shown, start: String, text: String) -> () =
+    match self.outline().lines().items().enumerate().filter(fn((_, line)) => line.startsWith(start)).first():
+    | Some((at, _)) => if !use(self.widget, at, text): panic("nobody can use `" + start + "`")
+    | None => panic("there is no `" + start + "`")
+
+# `content` with bars to move it, if it is larger than the window
+export def scroll(content: Shown) -> Shown = {widget = scrolled(content.widget)}
 
 export def type Window without copy = {private widget: Widget}
 export def Window.new(title: String, width: i32, height: i32) -> Window = {widget = window(title, width, height)}
@@ -54,8 +67,37 @@ export def type Entry without copy = Shown
 export def Entry.new(text: String) -> Entry = {widget = entry(text)}
 export def Entry.text(self: Entry) -> String = entryText(self.widget)
 export def Entry.set(self: Entry, text: String) -> () = setEntry(self.widget, text)
-# Gets the new text after each change.
+# Is shown while there is no text.
+export def Entry.setHint(self: Entry, text: String) -> () = setHint(self.widget, text)
+# As if somebody wrote it, for tests
+export def Entry.enter(self: Entry, text: String) -> () = enter(self.widget, text)
+# Gets the new text after each change by the user. `set` does not call it.
 export def Entry.onChange(self: Entry, f: given (String) -> ()) -> () = onChange(self.widget, f.give)
+
+export def type Check without copy = Shown
+export def Check.new(text: String, on: bool) -> Check = {widget = check(text, on)}
+export def Check.isOn(self: Check) -> bool = isOn(self.widget)
+export def Check.set(self: Check, on: bool) -> () = setOn(self.widget, on)
+# Gets the new value after each change by the user. `set` does not call it.
+export def Check.onToggle(self: Check, f: given (bool) -> ()) -> () = onToggle(self.widget, f.give)
+# As if somebody clicked it, for tests
+export def Check.toggle(self: Check) -> () = toggle(self.widget)
+
+# Has no place on the screen while it is empty, so that nothing is next to a gap.
+export def type Box without copy = Shown
+export def Box.new(isRow: bool) -> Box =
+    let new: Box = {widget = box(isRow, 12)}
+    setVisible(new.widget, false)
+    new
+# These are all children from now on, in this order. It only moves those that are at another place.
+export def Box.arrange(self: Box, children: Vec[Shown]) -> () =
+    let before: Option[Widget] = None
+    for child in children:
+        place(self.widget, child.widget, before)
+        before = Some(child.widget.share)
+    setVisible(self.widget, !children.isEmpty())
+# Takes it out of the box that it is in
+export def Shown.remove(self: Shown) -> () = remove(self.widget)
 
 # One below the other
 export def column(children: Vec[Shown]) -> Shown = with(box(false, 12), children)

@@ -1,15 +1,8 @@
 # State that an interface depends on. Reading it while a part of a view is computed is remembered, so that only
 # this part is computed again when the state changes.
 
-# What the loop of a program waits for.
-export def type Message =
-    | Changed
-    | Press(i32)
-    | Enter(i32, String)
-    | Quit
-
 # Knows who reads what. All copies mean the same one.
-export def type Ui = {private core: Mutex[Core]}
+export def type Ui = {private core: Mutex[Core], private wake: () -> ()}
 
 def type Core without copy = {
     next: i32,
@@ -20,12 +13,12 @@ def type Core without copy = {
     readers: Map[i32, Set[i32]],
     # The parts that have to be computed again
     outdated: Set[i32],
-    # Gets a message when something becomes outdated, possibly from another thread
-    inbox: Sender[Message],
 }
 
-export def Ui.new(inbox: Sender[Message]) -> Ui =
-    {core = Mutex.new(Core(next = 0, current = 0, reads = None, readers = Map.new(), outdated = Set.new(), inbox = inbox))}
+# `wake` is called when something becomes outdated, possibly on another thread. Whoever shows the interface should refresh it soon then.
+export def Ui.new(wake: given () -> ()) -> Ui =
+    let core = Core(next = 0, current = 0, reads = None, readers = Map.new(), outdated = Set.new())
+    {core = Mutex.new(core.give), wake = wake.give}
 
 export def Ui.newId(self: Ui) -> i32 = self.core.change(fn(core) =>
     core.next = core.next + 1
@@ -59,8 +52,7 @@ export def Ui.forget(self: Ui, reader: i32, before: Set[i32], kept: Set[i32]) ->
 # What has to be computed again, oldest first. An outer part comes before those in it.
 export def Ui.takeOutdated(self: Ui) -> Vec[i32] =
     let outdated = self.core.change(fn(core) => replace(core.outdated.mut, Set.new()))
-    let sorted: Vec[i32] = []
-    for id in outdated: sorted.mut.push(id)
+    let sorted: Vec[i32] = gather(outdated.items())
     sorted.mut.sort()
     sorted
 
@@ -92,14 +84,14 @@ export def State[T].set(self: State[T], value: T) -> () for T: Equal =
     if is_new: self.changed()
 
 def State[T].changed(self: State[T]) -> () for T: type =
-    self.ui.core.change(fn(core) =>
+    let is_first = self.ui.core.change(fn(core) =>
         let was_empty = core.outdated.isEmpty()
         match core.readers.get(self.id):
-        | Some(readers) =>
-            for reader in readers: core.outdated.mut.add(reader)
+        | Some(readers) => core.outdated.mut.addAll(readers.items())
         | None => ()
-        # One message is enough until somebody takes care of it
-        if was_empty && !core.outdated.isEmpty(): core.inbox.put(Changed))
+        was_empty && !core.outdated.isEmpty())
+    # Once is enough until somebody takes care of it
+    if is_first: self.ui.wake()
 
 # Access to a state, or to a part of one, for a view that does not need to know where it is.
 export def type Binding for T: type = {get: () -> T, change: ((mut T) -> ()) -> ()}
