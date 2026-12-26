@@ -87,6 +87,8 @@ pub struct BodyChecker<'a> {
     /// Values after `**` that are not a variable, which have to be there before the call.
     hoisted: Vec<Expr>,
     spreads: Vec<(Span, String)>,
+    /// `Local::item` of the loop that starts here.
+    item: String,
     /// The functions around the one that is being checked, outermost first.
     outer: Vec<Frame>,
     obligations: Vec<Obligation>,
@@ -132,6 +134,7 @@ pub fn check_func(
             is_param: true,
             is_captured: false,
             holding: Holding::Own,
+            item: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -347,6 +350,7 @@ impl<'a> BodyChecker<'a> {
             checked: HashMap::new(),
             hoisted: Vec::new(),
             spreads: Vec::new(),
+            item: String::new(),
             ignored: Vec::new(),
             is_constant: false,
             result_span: None,
@@ -526,6 +530,7 @@ impl<'a> BodyChecker<'a> {
             is_param: false,
             is_captured: false,
             holding: Holding::Own,
+            item: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -672,6 +677,7 @@ impl<'a> BodyChecker<'a> {
             is_param: true,
             is_captured: true,
             permission: None,
+            item: None,
             ..self.outer[level - 1].locals[outer].clone()
         };
         let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
@@ -1277,6 +1283,7 @@ impl<'a> BodyChecker<'a> {
             checker.frame.scopes.push(HashMap::new());
             let parts = if is_set { &["allKeys"][..] } else { &["allKeys", "allValues"] };
             for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
+                let first = checker.frame.locals.len();
                 let place = map(checker);
                 let place = Box::new(checker.part(place, name));
                 let at = Expr { kind: ExprKind::Local(index), ty: i32_.clone(), span: start.clone() };
@@ -1294,6 +1301,9 @@ impl<'a> BodyChecker<'a> {
                     }
                     pattern => checker.destructure(pattern, value, &span),
                 });
+                // Keys cannot be changed.
+                let item = if *name == "allValues" { checker.item.clone() } else { ". The keys of a `Map` cannot change".to_string() };
+                checker.mark_items(first, &item);
             }
             items.push(checker.control(&for_.body, span, Want::Nothing));
             checker.frame.scopes.pop();
@@ -3380,6 +3390,7 @@ impl<'a> BodyChecker<'a> {
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
         let values = self.expr(&for_.expr, None);
+        self.item = self.how_to_change(&values);
         if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
             if let Some((trait_, way)) = self.implements("CollectionGive", &values.ty) {
                 return self.for_taken(for_, values, trait_, way, span);
@@ -3426,6 +3437,36 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    /// How to write a loop so that it changes what it goes through, or nothing if that is not possible.
+    fn how_to_change(&mut self, values: &Expr) -> String {
+        if let ExprKind::Call(Callee::Func(id, _), args) = &values.kind {
+            let name = self.env.func(*id).name.rsplit('.').next().unwrap_or_default();
+            if let ("values", [(_, map)]) = (name, &args[..]) {
+                let map = permissions::unconverted(map);
+                if self.prelude_type(&map.ty, "Map").is_some() && permissions::Path::of(map).is_some() {
+                    return format!(". To change the values, loop over `{}.mut.valuesMut()`", self.shown_place(map));
+                }
+            }
+        }
+        if self.infer.facts(&values.ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id)) {
+            return ". A loop over a `range` always goes on with the next number, but `while` does not".to_string();
+        }
+        let can_change = permissions::Path::of(values).is_some()
+            && !values.ty.has_error()
+            && (self.infer.element(&values.ty).is_some()
+                || self.prelude_type(&values.ty, "Map").is_some()
+                || self.implements("CollectionMut", &values.ty).is_some());
+        match can_change {
+            true => format!(". To change what is in `{0}`, loop over `{0}.mut`", self.shown_place(values)),
+            false => String::new(),
+        }
+    }
+
+    /// Variables since `first` are items of a loop.
+    fn mark_items(&mut self, first: LocalId, item: &str) {
+        self.frame.locals[first..].iter_mut().filter(|local| !local.name.is_empty()).for_each(|local| local.item = Some(item.to_string()));
+    }
+
     /// Declares what a loop gives a value to. A pattern takes it apart at the start of the body.
     fn loop_body(
         &mut self,
@@ -3434,9 +3475,11 @@ impl<'a> BodyChecker<'a> {
         op: Option<ast::AccessOp>,
         span: &Span,
     ) -> (LocalId, Expr) {
+        let (first, item) = (self.frame.locals.len(), std::mem::take(&mut self.item));
         if let ast::Pattern::Name((name, name_span), None) = &for_.pattern {
             let id = self.declare(name.clone(), ty);
             self.declared(id, name_span);
+            self.mark_items(first, &item);
             return (id, self.control(&for_.body, span, Want::Nothing));
         }
         let id = self.declare(String::new(), ty.clone());
@@ -3447,6 +3490,7 @@ impl<'a> BodyChecker<'a> {
             None => value,
         };
         let take_apart = self.destructure(&for_.pattern, value, place);
+        self.mark_items(first, &item);
         let body = self.control(&for_.body, span, Want::Nothing);
         (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
     }

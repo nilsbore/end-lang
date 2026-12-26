@@ -74,6 +74,8 @@ enum Event {
     Extend(LocalId, Vec<Source>),
     /// The function in this variable can put these into whatever it changes.
     Keep(LocalId, Vec<Source>),
+    /// An item of a loop, or a part of it, has got another value. That is only good for something if it is used after that.
+    Assigned(LocalId, Span),
     /// The variable's loans leave the function.
     Escape(LocalId, Leaving, Span),
 }
@@ -195,7 +197,7 @@ fn solver<'a>(
     builder.params();
     let result = builder.value(&body.value);
     builder.leave(result, &last(&body.value).span);
-    if builder.loans.is_empty() {
+    if builder.loans.is_empty() && !builder.nodes.iter().any(|node| matches!(node.event, Event::Assigned(..))) {
         return None;
     }
     let Builder { nodes, loans, .. } = builder;
@@ -501,6 +503,13 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Assign(target, value) => {
                 self.assign(target, value, span);
+                if let Some(Path { root, .. }) = Path::of(target) {
+                    // What the loop goes through changes with a `mut`, and a `Cleanup` does something when it is released.
+                    let local = &self.locals[root];
+                    if local.item.is_some() && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
+                        self.add(Event::Assigned(root, target.span.clone()));
+                    }
+                }
                 Vec::new()
             }
             ExprKind::Return(value) => {
@@ -1032,6 +1041,11 @@ impl<'a> Solver<'a> {
                     let outside = loans.clone().find(|loan| !self.may_leave(loan, leaving));
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
+                Event::Assigned(item, span) if !live[id].contains(item) => {
+                    let Local { name, item, .. } = &self.locals[*item];
+                    let advice = item.as_deref().unwrap_or_default();
+                    Some(Diagnostic::new(format!("this has no effect, because nothing uses `{}` after it{}", name, advice), span.clone()))
+                }
                 _ => None,
             };
             errors.extend(error.filter(|error| {
@@ -1191,7 +1205,7 @@ impl<'a> Solver<'a> {
             sources.iter().filter_map(held).collect()
         };
         let mut found = match event {
-            Event::Join | Event::Access(..) => Vec::new(),
+            Event::Join | Event::Access(..) | Event::Assigned(..) => Vec::new(),
             Event::Use(id, _) | Event::Escape(id, ..) => vec![(*id, false)],
             Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
             Event::Extend(id, from) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),

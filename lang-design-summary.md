@@ -256,6 +256,9 @@ Values have an owner, and a value like a list is not copied without a word. The 
 | `for x in c.give` | takes `c` apart: `x` belongs to the loop | uses up `it` |
 | `for x in c.share` | goes through a second owner of the same value | goes through the items, and `it` stays where it is |
 
+Without `.mut`, `x` is a variable of its own, as in `line = line.trim()`. If nothing uses it after it was changed, that is an error, because
+it would have no effect.
+
 Iterators that do not change themselves need no word. A file is one, since the system knows how far it was read: `for line in file`.
 
 There is no `break`. A loop ends when nothing is left, or with the function. So a loop always uses up an iterator, and one over an own

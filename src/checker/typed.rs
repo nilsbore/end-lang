@@ -48,6 +48,8 @@ pub struct Local {
     pub is_param: bool,
     /// It is a variable of the function around this one.
     pub is_captured: bool,
+    /// For an item of a loop: how to write the loop so that it changes the items, or nothing if that is not possible.
+    pub item: Option<String>,
     pub holding: Holding,
 }
 

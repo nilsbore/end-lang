@@ -652,7 +652,7 @@ fn vecs_are_borrowed_and_changed_like_fields() {
     rejects(&with(&["w[0] = leaf()"]), "`w` can only be read here");
     rejects(&with(&["for t in v: v.mut.push(t.share)"]), "`v` cannot be changed while it is borrowed");
     rejects(&with(&["for t in v: t.n = 1"]), "`t` is only borrowed here");
-    accepts(&with(&["for t in v.mut: t.n = 1", "for t in v.give: t.n = 2"]));
+    accepts(&with(&["for t in v.mut: t.n = 1", "for t in v.give:", "    t.n = 2", "    see(t)"]));
     rejects(&with(&["for t in v.give: see(t)", "see(v[0])"]), "is used after `v` was moved");
     rejects(&with(&["let u = v"]).replace("    1", "    v.mut.push(leaf())\n    u.len()"), "`v` cannot be changed");
     accepts(&with(&["match v.pop_it():"]).replace("match v.pop_it():", "let last = v.mut.pop()"));
@@ -2715,4 +2715,37 @@ fn values_of_a_map_can_be_lent() {
     rejects(&with("for x in m.mut.valuesMut(): m[\"a\"] = x"), "`m` cannot be changed while it is borrowed");
     rejects(&with("for x in m.mut.valuesMut(): print(m.len() + x)"), "`m` cannot be used while something else can change it");
     rejects(&with("m.mut.valuesMut().all.mut.clear()"), "private");
+}
+
+#[test]
+fn changing_an_item_of_a_loop_has_an_effect() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{name: String, age: i32}}\ndef f(v: Vec[i32], ps: Vec[P], m: Map[String, i32], vv: Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    let nothing = |name: &str, advice: &str| format!("this has no effect, because nothing uses `{}` after it{}", name, advice);
+    let list = |name: &str| format!(". To change what is in `{0}`, loop over `{0}.mut`", name);
+    rejects(&with("for x in v: x = 0"), &nothing("x", &list("v")));
+    rejects(&with("for x in v: x = x * 2"), &nothing("x", &list("v")));
+    rejects(&with("for p in ps: p.age = p.age + 1"), &nothing("p", &list("ps")));
+    rejects(&with("for w in vv: w = [2]"), &nothing("w", &list("vv")));
+    rejects(&with("for (_, x) in m: x = 2"), &nothing("x", &list("m")));
+    rejects(&with("for (k, x) in m: k = \"b\""), &nothing("k", ". The keys of a `Map` cannot change"));
+    rejects(&with("for x in m.values(): x = 2"), &nothing("x", ". To change the values, loop over `m.mut.valuesMut()`"));
+    rejects(&with("for i in range(0, 3): i = i + 1"), &nothing("i", ". A loop over a `range` always goes on with the next number"));
+    rejects(&with("for x in v.share.give: x = 0"), &nothing("x", ""));
+    rejects(&with("for x in v:\n        if x == 1: x = 5\n        elif x == 2:\n            print(x)\n            x = 6"), "nothing uses `x`");
+    rejects(&with("spawn(fn() =>\n        for x in [1]: x = 3)"), "nothing uses `x`");
+    rejects("def f(c: C) -> () for C: Collection[i32, P], P: type = for x in c: x = 1", "nothing uses `x`");
+    // A variable of its own that is used later
+    accepts(&with("for x in v:\n        x = x * 2\n        print(x)"));
+    accepts(&with("for x in v:\n        if x == 1: x = 5\n        print(x)"));
+    accepts(&with("for x in v: while x > 0: x = x - 1"));
+    accepts(&with("let out: Vec[P] = []\n    for p in ps:\n        p.age = 5\n        out.mut.push(p)"));
+    accepts(&with("for x in v:\n        let f = fn() => x = x + 1\n        f()"));
+    accepts("def f(v: mut Vec[i32], m: mut Map[i32, i32]) -> () =\n    for x in v.mut: x = 1\n    for (_, x) in m.mut: x = 2\n    for x in m.mut.valuesMut(): x = 3");
+    // Replacing a `Cleanup` calls the one before
+    accepts("def f(v: Vec[Cleanup]) -> () = for c in v.share.give: c = onRelease(fn() => print(1))");
 }

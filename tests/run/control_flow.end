@@ -43,6 +43,7 @@ def main() -> i32 =
         for j in range(i, 4):
             total = total + i * j
             j = 100  # does not affect the loop
+            total = total + j - 100
     print(total)
     for i in range(3, 3):
         print("never")
