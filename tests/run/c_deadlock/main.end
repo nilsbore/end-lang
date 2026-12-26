@@ -1,0 +1,13 @@
+# exit: 101
+# stderr: all threads wait for each other, so none can go on
+# C runs with the handle, and calls a function that waits for a task, which needs the same handle.
+def type Box without copy = c
+def make() -> Box = c
+def with(box: Box, f: () -> i32) -> i32 = c
+def value(box: Box) -> i32 = c
+def main() -> () =
+    let box = make()
+    print(with(box, fn() =>
+        let task = spawn(fn() => value(box))
+        sleep(milliseconds(100))
+        task.wait()))

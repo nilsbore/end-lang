@@ -1687,8 +1687,14 @@ typedef struct Foreign {
     void (*release)(void *pointer);
     // What it is a part of, and which has the lock then.
     struct Foreign *whole;
-    pthread_mutex_t lock;
+    // The thread that is in a C function with it, and how often, since that can call a function of the program, which calls C again.
+    const char *user;
+    int uses;
+    Waiters waiters;
 } Foreign;
+
+// Its address is different for each thread.
+static _Thread_local char this_thread;
 
 static void out_of_c(const char *problem, const char *function) {
     char text[1024];
@@ -1741,16 +1747,7 @@ void *end_make_handle_in(Foreign *whole, void *pointer, void (*release)(void *))
     Foreign *foreign = malloc(sizeof(Foreign));
     if (!foreign) end_panic("out of memory");
     *foreign = (Foreign){{1, FOREIGN}, pointer, release, whole};
-    if (whole) {
-        add_owner(&whole->handle.count);
-    } else {
-        // A function can release something with the same lock.
-        pthread_mutexattr_t attributes;
-        pthread_mutexattr_init(&attributes);
-        pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
-        pthread_mutex_init(&foreign->lock, &attributes);
-        pthread_mutexattr_destroy(&attributes);
-    }
+    if (whole) add_owner(&whole->handle.count);
     return foreign;
 }
 
@@ -1763,9 +1760,11 @@ static Foreign *with_lock(Foreign *foreign) {
     return foreign;
 }
 
-// Always in the same order, so that two threads never wait for each other. Some can be NULL.
+// Take the locks of these, always in the same order, so that two threads never wait for each other. Some can be NULL. This is also counted
+// while there is only one thread, since a function that C calls can start others.
 void end_lock_handles(Foreign **handles, int32_t count) {
-    if (!end_threads) return;
+    bool has_threads = end_threads;
+    if (has_threads) pthread_mutex_lock(&lock);
     Foreign *before = NULL;
     for (int32_t i = 0; i < count; i++) {
         Foreign *next = NULL;
@@ -1773,20 +1772,25 @@ void end_lock_handles(Foreign **handles, int32_t count) {
             Foreign *other = handles[j] ? with_lock(handles[j]) : NULL;
             if (other && (uintptr_t)other > (uintptr_t)before && (!next || other < next)) next = other;
         }
-        if (!next) return;
-        pthread_mutex_lock(&next->lock);
+        if (!next) break;
+        while (next->uses && next->user != &this_thread) block(&next->waiters);
+        next->user = &this_thread;
+        next->uses++;
         before = next;
     }
+    if (has_threads) pthread_mutex_unlock(&lock);
 }
 
 void end_unlock_handles(Foreign **handles, int32_t count) {
-    if (!end_threads) return;
+    bool has_threads = end_threads;
+    if (has_threads) pthread_mutex_lock(&lock);
     for (int32_t i = 0; i < count; i++) {
         Foreign *foreign = handles[i] ? with_lock(handles[i]) : NULL;
         bool is_first = foreign;
         for (int32_t j = 0; j < i; j++) is_first = is_first && !(handles[j] && with_lock(handles[j]) == foreign);
-        if (is_first) pthread_mutex_unlock(&foreign->lock);
+        if (is_first && --foreign->uses == 0) wake_one(&foreign->waiters);
     }
+    if (has_threads) pthread_mutex_unlock(&lock);
 }
 
 static void release_foreign(Foreign *foreign) {
@@ -1795,7 +1799,6 @@ static void release_foreign(Foreign *foreign) {
         end_lock_handles(&foreign, 1);
         if (foreign->release) foreign->release(foreign->pointer);
         end_unlock_handles(&foreign, 1);
-        if (!whole) pthread_mutex_destroy(&foreign->lock);
         free(foreign);
         foreign = whole && drop_owner(&whole->handle.count) ? whole : NULL;
     }

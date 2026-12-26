@@ -2,6 +2,9 @@
 //
 // Arguments are only borrowed: they are gone after the function, so copy what has to stay. Everything that a function gives belongs to
 // the program afterwards.
+//
+// A function of the program, such as the argument `f` of `each`, is a `struct each_f *f`, and `each_f(f, ...)` calls it. That works until
+// `each` returns, and only on the thread that `each` is called on. What it gets belongs to the program too, so make new texts and lists for it.
 
 #pragma once
 #include <stdbool.h>

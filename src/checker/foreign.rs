@@ -29,6 +29,8 @@ pub enum Cross {
     Handle(TypeId),
     /// An `Option`, whose `None` is a null pointer.
     MaybeHandle(TypeId),
+    /// Only for arguments: C can call it until its own function is done.
+    Function,
 }
 
 #[derive(Debug)]
@@ -65,6 +67,7 @@ pub fn cross(env: &Env, ty: &Ty) -> Option<Cross> {
     };
     let infer = Infer::new(env, &[]);
     match ty {
+        ty if lent(env, ty).is_some() => Some(Cross::Function),
         Ty::Prim(Prim::String) => Some(Cross::Text),
         Ty::Prim(prim) => Some(Cross::Prim(*prim)),
         ty if handle(ty).is_some() => handle(ty).map(Cross::Handle),
@@ -76,15 +79,30 @@ pub fn cross(env: &Env, ty: &Ty) -> Option<Cross> {
     }
 }
 
+/// What a function gets from C, and what it gives back.
+pub fn lent(env: &Env, ty: &Ty) -> Option<(Vec<(Cross, Ty)>, Option<Prim>)> {
+    let Ty::Func(params, result) = ty.unheld() else { return None };
+    let params = params.iter().map(|ty| match ty {
+        Ty::Held(Hold::MutParam, _) => None,
+        ty => cross(env, ty.unheld()).filter(|cross| *cross != Cross::Function).map(|cross| (cross, ty.unheld().clone())),
+    });
+    let result = match &**result {
+        ty if ty.is_unit() => None,
+        Ty::Prim(prim) if *prim != Prim::String => Some(*prim),
+        _ => return None,
+    };
+    Some((params.collect::<Option<_>>()?, result))
+}
+
 pub fn gives(env: &Env, ty: &Ty) -> Option<Gives> {
     if ty.is_unit() {
         return Some(Gives::Nothing);
     }
-    if let Some(one) = cross(env, ty) {
+    if let Some(one) = cross(env, ty).filter(|one| *one != Cross::Function) {
         return Some(Gives::One(one));
     }
     let fields = Infer::new(env, &[]).facts(ty).fields;
-    let fields = fields.into_iter().map(|(name, ty)| Some((name, cross(env, &ty)?))).collect::<Option<Vec<_>>>()?;
+    let fields = fields.into_iter().map(|(name, ty)| Some((name, cross(env, &ty).filter(|one| *one != Cross::Function)?))).collect::<Option<Vec<_>>>()?;
     if fields.is_empty() { None } else { Some(Gives::Record(fields)) }
 }
 
@@ -100,7 +118,17 @@ pub fn check(env: &Env, id: FuncId) -> Vec<Diagnostic> {
         error("a function that is written in C cannot have type parameters".to_string(), &def.span);
     } else {
         for param in &def.params {
-            if passing(param) != Passing::Borrow {
+            let is_function = matches!(param.ty.unheld(), Ty::Func(..));
+            if is_function && passing(param) == Passing::Own {
+                error("C cannot keep a function yet, only call it until its own is done. Leave out `given`".to_string(), &param.span);
+            } else if is_function && lent(env, &param.ty).is_none() {
+                let message = format!(
+                    "C cannot call a `{}`. Such a function can get {}, and give a number, `bool`, `char` or nothing",
+                    env.show(&param.ty),
+                    ALLOWED
+                );
+                error(message, &param.span);
+            } else if passing(param) != Passing::Borrow {
                 error("C only borrows its arguments. Leave out `given` and `mut`".to_string(), &param.span);
             } else if cross(env, &param.ty).is_none() && !param.ty.has_error() {
                 error(format!("C cannot get a `{}`, only {}", env.show(&param.ty), ALLOWED), &param.span);
@@ -131,6 +159,11 @@ pub fn symbol(env: &Env, id: FuncId) -> String {
         let _ = write!(symbol, "_{}{}", part.len(), part);
     }
     symbol
+}
+
+/// What C calls to call a function that it got as an argument.
+pub fn bridge_symbol(env: &Env, id: FuncId, param: usize) -> String {
+    format!("{}_{}", symbol(env, id), param)
 }
 
 fn c_number(prim: Prim) -> &'static str {
@@ -168,19 +201,49 @@ pub fn functions(checked: &Checked, module: usize) -> Vec<FuncId> {
     bodies.filter(is_in_c).map(|(index, _)| FuncId { module, index }).collect()
 }
 
+fn handle_name(env: &Env, id: TypeId) -> String {
+    format!("{}_{}", prefix(&env.modules[id.module].path), env.type_(id).name)
+}
+
+/// What C gives, as a result or to a function.
+fn given_type(env: &Env, cross: Cross) -> String {
+    match cross {
+        Cross::Prim(prim) => format!("{} ", c_number(prim)),
+        Cross::Text => "end_new_text *".to_string(),
+        Cross::List(prim) => format!("end_new_{}s *", env.show(&Ty::Prim(prim))),
+        Cross::Handle(id) | Cross::MaybeHandle(id) => format!("{} *", handle_name(env, id)),
+        Cross::Function => unreachable!("C has no functions to give"),
+    }
+}
+
 /// Declares the functions and types of a module for its C file, which has to include it.
 pub fn header(env: &Env, module: usize, funcs: &[FuncId]) -> String {
     let own = prefix(&env.modules[module].path);
     let mut handles = BTreeSet::new();
-    let handle = |id: TypeId| format!("{}_{}", prefix(&env.modules[id.module].path), env.type_(id).name);
+    let handle = |id: TypeId| handle_name(env, id);
     let mut text = String::new();
     for id in funcs {
         let def = env.func(*id);
         let name = format!("{}_{}", own, def.name);
         let mut params = Vec::new();
-        for param in &def.params {
+        for (index, param) in def.params.iter().enumerate() {
             let Some(cross) = cross(env, &param.ty) else { continue };
             let ty = match cross {
+                Cross::Function => {
+                    let own = format!("{}_{}", name, param.name.as_deref().unwrap_or_default());
+                    let Some((params, result)) = lent(env, &param.ty) else { continue };
+                    let mut args = vec![format!("struct {} *{}", own, c_name(param.name.as_deref().unwrap_or_default()))];
+                    for (index, (cross, _)) in params.iter().enumerate() {
+                        if let Cross::Handle(id) | Cross::MaybeHandle(id) = cross {
+                            handles.insert(*id);
+                        }
+                        args.push(format!("{}value{}", given_type(env, *cross), index + 1));
+                    }
+                    let result = result.map_or("void", c_number);
+                    let symbol = bridge_symbol(env, *id, index);
+                    let _ = write!(text, "\nstruct {};\n{} {}({}) END_SYMBOL(\"{}\");\n", own, result, own, args.join(", "), symbol);
+                    format!("struct {} *", own)
+                }
                 Cross::Prim(prim) => format!("{} ", c_number(prim)),
                 Cross::Text => "const end_text *".to_string(),
                 Cross::List(prim) => format!("const end_{}s *", env.show(&Ty::Prim(prim))),
@@ -191,14 +254,11 @@ pub fn header(env: &Env, module: usize, funcs: &[FuncId]) -> String {
             };
             params.push(ty + &c_name(param.name.as_deref().unwrap_or_default()));
         }
-        let mut given = |cross: Cross| match cross {
-            Cross::Prim(prim) => format!("{} ", c_number(prim)),
-            Cross::Text => "end_new_text *".to_string(),
-            Cross::List(prim) => format!("end_new_{}s *", env.show(&Ty::Prim(prim))),
-            Cross::Handle(id) | Cross::MaybeHandle(id) => {
+        let mut given = |cross: Cross| {
+            if let Cross::Handle(id) | Cross::MaybeHandle(id) = cross {
                 handles.insert(id);
-                format!("{} *", handle(id))
             }
+            given_type(env, cross)
         };
         let result = match gives(env, &def.result) {
             None | Some(Gives::Nothing) => "void ".to_string(),

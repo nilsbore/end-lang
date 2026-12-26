@@ -445,6 +445,8 @@ def type Connection without copy = c
 def lastRow(database: Connection) -> i64 = c                  int64_t raw_lastRow(raw_Connection *database) { ... }
 ```
 
+C can also call a function that it gets as an argument, as long as its own one runs, as in `def each(db: Connection, f: mut (i32) -> bool) -> () = c`.
+
 The language itself has no pointers and no `unsafe`: whatever could go wrong with memory is in the C files. `clang` checks them against a header that the
 compiler makes from the End module. Packages use the source of the C library, so that it can be compiled for every system. Their `dacapo.toml`
 says that there is C code, and can have an address and a checksum for it, as in `examples/sqlite`, which is a package with all of SQLite.

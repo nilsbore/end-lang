@@ -1,0 +1,70 @@
+# Functions of the program that C calls, until its own function is done.
+def type Box without copy = c
+
+def make(n: i32) -> Box = c
+def value(box: Box) -> i32 = c
+def add(box: Box, n: i32) -> () = c
+def each(count: i32, f: mut (i32) -> bool) -> i32 = c
+def words(text: String, f: mut (String, i64) -> ()) -> () = c
+def every(a: i8, b: bool, f: (i8, bool, char, f64, u16) -> u8) -> i32 = c
+def bytes(f: (Vec[u8]) -> ()) -> () = c
+def sorted(numbers: Vec[i32], before: (i32, i32) -> bool) -> Vec[i32] = c
+def with(box: Box, f: mut (Box, Option[Box]) -> i32) -> i32 = c
+def two(f: () -> i32, g: mut (i32) -> ()) -> () = c
+# Nobody uses this one
+def unused(f: () -> ()) -> () = c
+
+def main() -> () =
+    let sum = 0
+    let calls = each(10, fn(n) =>
+        sum = sum + n
+        sum < 10)
+    print((sum, calls))
+
+    let found: Vec[String] = []
+    words("Grüße an alle", fn(word, at) => found.mut.push(at.toString() + word))
+    print(found)
+
+    print(every(-5, true, fn(a, b, c, d, e) =>
+        print((a, b, c, d, e))
+        250))
+    bytes(fn(all) => print(all))
+    let factor = -1
+    print(sorted([3, 1, 2], fn(a, b) => a * factor < b * factor))
+    print(each(3, isSmall))
+
+    # A handle that C passes on can be used, and shared
+    let box = make(5)
+    let kept: Vec[Box] = []
+    let result = with(box, fn(own, other) =>
+        add(own, 10)
+        kept.mut.push(own.share)
+        match other:
+        | Some(it) => value(it) * 100
+        | None => value(own))
+    print((result, value(box), value(kept[0])))
+    two(fn() => 7, fn(n) => sum = n)
+    print(sum)
+
+    # C calls the program, which calls C, and so on
+    print(deep(5))
+
+    # The first other thread starts while C is running, and uses the same handle afterwards
+    let tasks: Vec[Task[i32]] = []
+    with(box, fn(own, _) =>
+        for i in range(0, 4): tasks.mut.push(spawn(fn() =>
+            for _ in range(0, 500): add(box, 1)
+            i))
+        for _ in range(0, 500): add(own, 1)
+        0)
+    print(tasks.fold(0, fn(all, task) => all + task.wait()))
+    print(value(box))
+
+def isSmall(n: i32) -> bool = n < 2
+
+def deep(n: i32) -> i32 =
+    let sum = 0
+    each(n, fn(i) =>
+        sum = sum + 1 + deep(i)
+        true)
+    sum

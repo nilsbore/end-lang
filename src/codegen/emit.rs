@@ -664,6 +664,77 @@ impl<'a> ModuleWriter<'a> {
         Ok(())
     }
 
+    /// What C calls for a function that it got as an argument. It turns what C gives into values of the program, and releases them.
+    fn bridge(
+        &mut self,
+        id: FuncId,
+        param: usize,
+        home: usize,
+        graph: &Function,
+        params: &[(Cross, Ty)],
+        result: Option<Prim>,
+    ) -> Result<(), String> {
+        let env = self.program.env;
+        let def = env.func(id);
+        let name = self.message(&format!("`{}`", def.name));
+        let mut writer = FunctionWriter::new(self, home, graph, &[]);
+        let mut args = Vec::new();
+        let mut given = Vec::new();
+        for (index, (cross, ty)) in params.iter().enumerate() {
+            let param = format!("%p{}", index + 1);
+            match cross {
+                Cross::Prim(prim) => args.push(format!("{} {}", in_register(*prim), param)),
+                Cross::MaybeHandle(_) => {
+                    let layout = writer.layout(ty)?;
+                    let space = writer.space(&layout);
+                    writer.store_given(*cross, &param, &space, ty, &name)?;
+                    args.push(format!("ptr {}", space));
+                }
+                _ => {
+                    writer.expect_given(&param, &name);
+                    args.push(format!("ptr {}", param));
+                    // The handles stay with C.
+                    if let Cross::Text | Cross::List(_) = cross {
+                        let layout = writer.layout(ty)?;
+                        let space = writer.space(&layout);
+                        writer.store(&param, &space, &layout);
+                        given.push((space, ty.clone()));
+                    }
+                }
+            }
+        }
+        args.push("ptr %p0".to_string());
+        let code = writer.offset("%p0", CLOSURE_CODE);
+        let code = writer.value(format!("load ptr, ptr {}, align 8", code));
+        let call = format!("call {} {}({})", result.map_or("void", in_register), code, args.join(", "));
+        let value = match result {
+            Some(_) => writer.value(call),
+            None => {
+                writer.line(call);
+                String::new()
+            }
+        };
+        for (space, ty) in given {
+            writer.count(&space, &ty, Count::Release)?;
+        }
+        writer.line(result.map_or("ret void".to_string(), |prim| format!("ret {} {}", in_register(prim), value)));
+        let code = writer.finish();
+        let types = params.iter().map(|(cross, _)| match cross {
+            Cross::Prim(prim) => c_type(*prim),
+            _ => "ptr",
+        });
+        let types: Vec<_> = ["ptr"].into_iter().chain(types).enumerate().map(|(index, ty)| format!("{} %p{}", ty, index)).collect();
+        let _ = write!(
+            self.text,
+            "\ndefine {} @{}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
+            result.map_or("void".to_string(), |prim| reversed(c_type(prim))),
+            foreign::bridge_symbol(env, id, param),
+            types.join(", "),
+            code.text
+        );
+        Ok(())
+    }
+
     /// Retains or releases all parts of a value.
     fn counting_function(&mut self, symbol: &str, ty: &Ty, count: Count, contents: bool) -> Result<(), String> {
         let layout = if contents { self.layouts.contents(ty)? } else { self.layouts.of(ty)? };
@@ -831,6 +902,10 @@ fn c_type(prim: Prim) -> &'static str {
     }
 }
 
+fn in_register(prim: Prim) -> &'static str {
+    c_type(prim).split(' ').next().unwrap_or_default()
+}
+
 /// `signext i8`, as it is written for a result.
 fn reversed(ty: &str) -> String {
     ty.split(' ').rev().collect::<Vec<_>>().join(" ")
@@ -840,7 +915,7 @@ fn reversed(ty: &str) -> String {
 fn in_struct(cross: Cross) -> &'static str {
     match cross {
         Cross::Prim(Prim::Bool) => "i8",
-        Cross::Prim(prim) => c_type(prim).split(' ').next().unwrap_or_default(),
+        Cross::Prim(prim) => in_register(prim),
         _ => "ptr",
     }
 }
@@ -2203,6 +2278,11 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     let place = self.offset(&view, 8);
                     self.line(format!("store i64 {}, ptr {}, align 8", length, place));
                     args.push(format!("ptr {}", view));
+                }
+                Cross::Function => {
+                    args.push(format!("ptr {}", param));
+                    let (params, result) = foreign::lent(env, ty).expect("the checker allows nothing else");
+                    self.module.bridge(id, index, self.home, self.graph, &params, result)?;
                 }
                 Cross::Handle(_) => {
                     handles.push(param.clone());

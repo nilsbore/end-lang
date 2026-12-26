@@ -581,7 +581,10 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - There are no other options for `clang`, and no build scripts. So a dependency still cannot run anything while it is compiled. Libraries that
   need `configure` have to bring what it makes
 - `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed
-- C cannot call functions of the program, and there is no C++
+- C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut (i32) -> bool) -> () = c`, until its own one is done. For C, that
+  is `bool raw_each_f(struct raw_each_f *f, int32_t value1)`. It can pass `f` through a library as the `void *` that comes with a callback.
+  Such a function can use the same handles again, and gives a number, `bool`, `char` or nothing
+- C cannot keep a function (`f: given (...) -> ...`) yet, and there is no C++. For events, C can put them into a queue, and End asks for the next one
 - `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
 
 ### Export/Import Syntax
@@ -777,7 +780,7 @@ Rules that are easy to miss:
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
 - `src/checker/foreign.rs` has all about `= c`: what can cross, and the header for C. `FunctionWriter::foreign` in `emit.rs` calls such a
-  function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
+  function, and `ModuleWriter::bridge` makes what C calls for an argument that is a function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -912,7 +915,8 @@ Rules that are easy to miss:
   functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants are computed when first used
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
-- A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order
+- A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
+  The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found
 - `c_object` in `link.rs` remembers which files a C file includes, and compiles it again if one of them has changed
 - Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
