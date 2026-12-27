@@ -2459,8 +2459,40 @@ fn variables_can_say_what_they_borrow_from() {
 fn a_changed_part_is_taken_out() {
     borrow_rejects(
         &["let o = Some(leaf())", "match o:", "| None => ()", "| Some(t) => t.n = 5", "match o:", "| None => ()", "| Some(t) => print(t.n)"],
-        "`o` is used after it was moved",
+        "`o` is used after it was moved. To change what is in `o`, write `match o.mut`",
     );
+    // Then it is not about changing `o`
+    let given = "let o = Some([1])\n    match o:\n        | None => ()\n        | Some(v) =>\n            v.mut.push(5)\n            keep(v.give)\n    print(o)";
+    let messages = run(&[("", &format!("def keep(v: given Vec[i32]) -> () = ()\ndef main() -> () =\n    {}", given))], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("`o` is used after it was moved"), "{:?}", messages);
+}
+
+#[test]
+fn a_changed_part_is_not_lost() {
+    let with = |code: &str| {
+        format!(
+            "def push(v: mut Vec[i32], n: i32) -> () = v.mut.push(n)\ndef keep(v: given Vec[i32]) -> () = ()\n\
+             def type B without copy = {{v: Vec[i32]}}\ndef type E without copy = | X(B) | Y(Vec[i32])\n\
+             def f(o: given Option[Vec[i32]], e: given E, m: mut Option[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    let lost = |name: &str, of: &str| {
+        format!("this change is lost, because nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of)
+    };
+    let option = |of: &str, arm: &str| with(&format!("match {}:\n    | None => ()\n    | Some(x) =>{}", of, arm));
+    rejects(&option("o", " x.mut.push(1)"), &lost("x", "o"));
+    rejects(&option("o", " push(x.mut, 1)"), &lost("x", "o"));
+    rejects(&option("o", "\n        print(x)\n        x.mut.push(1)"), &lost("x", "o"));
+    rejects(&with("match e:\n    | X(b) => b.v.mut.push(1)\n    | Y(_) => ()"), &lost("b", "e"));
+    accepts(&option("o.mut", " x.mut.push(1)"));
+    accepts(&option("m.mut", " x.mut.push(1)"));
+    // Somebody sees it
+    accepts(&option("o", "\n        x.mut.push(1)\n        print(x)"));
+    accepts(&option("o", "\n        x.mut.push(1)\n        keep(x.give)"));
+    accepts(&option("o", "\n        while x.len() < 3: x.mut.push(1)"));
+    accepts(&option("o", "\n        let last = x.mut.pop()\n        print(last.or(1))"));
+    accepts(&option("o.share", "\n        x.mut.push(1)\n        print(x)"));
 }
 
 #[test]

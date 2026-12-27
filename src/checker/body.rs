@@ -138,6 +138,7 @@ pub fn check_func(
             holding: Holding::Own,
             item: None,
             copy_of: None,
+            part_of: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -550,6 +551,7 @@ impl<'a> BodyChecker<'a> {
             holding: Holding::Own,
             item: None,
             copy_of: None,
+            part_of: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -698,6 +700,7 @@ impl<'a> BodyChecker<'a> {
             permission: None,
             item: None,
             copy_of: None,
+            part_of: None,
             ..self.outer[level - 1].locals[outer].clone()
         };
         let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
@@ -3870,6 +3873,8 @@ impl<'a> BodyChecker<'a> {
     fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
         let value = self.expr(&match_.expr, None);
         let place = permissions::Path::of(permissions::unconverted(&value)).map(|_| self.shown_place(permissions::unconverted(&value)));
+        let is_plain = !matches!(value.kind, ExprKind::Access(..));
+        let part_of = place.clone().filter(|_| is_plain);
         let item = place.map_or(String::new(), |place| format!(". To change what is in `{0}`, write `match {0}.mut`", place));
         let value = self.matched(value);
         let mut branches = Branches::new(want);
@@ -3884,6 +3889,7 @@ impl<'a> BodyChecker<'a> {
                 let first = checker.frame.locals.len();
                 let mut pattern = checker.pattern(&branch.pattern, &value.ty);
                 checker.mark_items(first, &item);
+                checker.frame.locals[first..].iter_mut().for_each(|local| local.part_of = part_of.clone());
                 for (id, types) in std::mem::replace(&mut checker.unions, outside) {
                     checker.narrow(&mut pattern, id, &types, &covered);
                 }

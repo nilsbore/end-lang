@@ -963,6 +963,9 @@ Rules that are easy to miss:
   only `for x in v.mut` changes what is in `v`. `Local::item` has the advice. The same goes for the variables of a `match`, and for fields of a
   copy such as `let p = people[0]` (`Local::copy_of`), and for parameters without `mut`, as in `def reset(n: i32) -> () = n = 0`. Those with a `Cleanup` are left out, as releasing one
   does something
+- Changing a part that a plain `match x` found takes it out of `x`, which cannot be used after that. If a call without a result did that, such as
+  `part.mut.push(1)`, and nothing uses the part later, it is an error too (`Event::Changed`, with `Local::part_of`). `match x.mut` changes `x`
+- A function with a `given` parameter can be a value, as in `trees.map(eat)`. It gets a share of each argument then (`Instance::Borrowing`)
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
 - `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program
@@ -994,6 +997,9 @@ Rules that are easy to miss:
 - An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before.
   Fields next to each other are independent, unless they are on the heap, where changing one can copy the others. Reading a value
   before makes another owner, which costs a lot in a loop: it kept `Items.next` from being inlined
+- A `.share` and a copy are independent of what they came from. The borrow checker relies on that, so it does not report changes to the original.
+  After `let q = v.mut`, `q` and `v` are the same, so `Lowering::can_change` also looks for changes through other variables. A loop over a
+  `v.share` goes through `v` itself, and only takes a real share if the body can change it
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
   `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves, also for
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`

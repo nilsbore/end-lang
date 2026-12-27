@@ -578,6 +578,16 @@ Gaps:
   silently what changing a map means, and everybody who writes a collection would need one more trait
 - [ ] Going through a tree with paths takes several times as long as a function that calls itself
 
+#### Found while reviewing `mut`, `ref` and `share` (2026-12-27)
+
+- [x] `for x in v.share` went through `v` itself, so it saw changes to it, and `for x in v.share: v.mut.push(x)` did not end. Arguments and parts of a new
+  value had the same problem after `let q = v.mut`, as in `f(q.share, v.mut)`, and for types that are always copied also without `.share`
+- [x] `match o: | Some(x) => x.mut.push(1)` changed something that nobody could see. That a changed part is taken out of `o` is on purpose
+- A function with a `given` parameter gets a share of each argument if it is used as a value, as in `trees.map(eat)`. That is on purpose, but it is the only
+  place where a share is made without a word. With `def roll(r: given Random)`, `generators.map(roll)` gives the same numbers each time. An error for
+  types `without copy` would only affect two tests, and `fn(t) => eat(t.share)` says the same. Not decided
+- `Result[ref T, E]` has no `shared()`, but `Option[ref T]` has
+
 #### Destructors
 
 **Decided (2026-12-23): a value that calls a function when it is released, at the end of the block.**

@@ -1,0 +1,92 @@
+# A `.share`, or a copy, stays what it was, also if the original changes through another name for it
+def type P = {name: String, n: i32}
+def type Lists without copy = {rows: Vec[Vec[i32]], log: Vec[i32]}
+
+def text(n: i32) -> String = "row".repeat(n)
+def grow(a: Vec[i32], b: mut Vec[i32]) -> (i32, i32) =
+    b.mut.push(5)
+    (a.len(), b.len())
+def change(a: P, b: mut P) -> (i32, i32) =
+    b.n = b.n + 8
+    (a.n, b.n)
+def called(a: Vec[i32], f: mut () -> ()) -> i32 =
+    f()
+    a.len()
+def clear(lists: mut Lists) -> () =
+    for row in lists.rows.share:
+        lists.rows = []
+        lists.log.mut.push(row.len())
+        print(row)
+def every(items: mut Vec[T], other: T) -> i32 for T: type =
+    let turns = 0
+    for item in items.share:
+        items.mut.push(item.share)
+        items[0] = other.share
+        turns = turns + 1
+    turns
+
+def main() -> () =
+    # A loop goes through what was there before
+    let v = [1, 2]
+    for x in v.share: v.mut.push(x)
+    print(v)
+    let texts = [text(2), text(3)]
+    for x in texts.share:
+        texts = [text(1)]
+        print(x)
+    print(texts)
+    let rows = [[1], [2]]
+    for row in rows.share:
+        rows[1].mut.push(5)
+        print(row)
+    print(rows)
+    let array: Array[String, 2] = [text(1), text(2)]
+    for x in array.share:
+        array[1] = "new"
+        print(x)
+    print(array)
+    let lists: Lists = {rows = [[1, 2], [3]], log = []}
+    clear(lists.mut)
+    print(lists.log)
+    print(every(texts.mut, text(4)))
+    print(texts)
+    # Through a variable that stands for the same
+    let q = v.mut
+    for x in q.share: v.mut.push(x)
+    print(v.len())
+    let r = rows[0]
+    for x in r.share:
+        rows = []
+        print(x)
+    let more = [[1, 2], [3]]
+    for row in more[0].share:
+        let first = more[0].mut
+        first.mut.push(row)
+    print(more)
+    # Arguments, and the parts of a new value
+    let w = [1]
+    let a = w.mut
+    print(grow(a.share, w.mut))
+    let b = w
+    print(grow(b.share, w.mut))
+    print(grow(w.share, w.mut))
+    let c = w.mut
+    print(called(c.share, fn() => w.mut.push(1)))
+    let p = P(name = text(1), n = 1)
+    let s = p.mut
+    print(change(s, p.mut))
+    let people = [P(name = text(2), n = 1)]
+    let t = people[0].mut
+    print(change(t, people[0].mut))
+    let u = p.mut
+    let (old, _) = (u, match 1:
+        | _ =>
+            p.n = 100
+            1)
+    print((old.n, p.n))
+    let n = 1
+    let m = n.mut
+    print(m + (match 1:
+        | _ =>
+            n = 100
+            1))

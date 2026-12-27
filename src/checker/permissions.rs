@@ -233,6 +233,8 @@ struct Moved {
     span: Span,
     /// Moved through a variable that a pattern bound to a part of it.
     by_part: bool,
+    /// Nobody wrote `.give`, but such a part was changed. This is what to write instead.
+    by_change: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -777,8 +779,14 @@ impl<'a> Checker<'a> {
             true => format!("`{}` is used after it was moved", self.show(path)),
             false => format!("`{}` is used after `{}` was moved", self.show(path), self.show(&moved.path)),
         };
+        let by_change = moved.by_change;
+        let message = match &by_change {
+            Some(whole) => format!("{}. To change what is in `{}`, write `match {1}.mut`", message, whole),
+            None => message,
+        };
         let error = Diagnostic::new(message, span.clone());
         self.error(match moved.span == *span {
+            _ if by_change.is_some() => error.with_note("changing this part takes it out", moved.span),
             true => error.with_label("moved here, when the loop came by before"),
             false => error.with_note("moved here", moved.span),
         });
@@ -813,7 +821,11 @@ impl<'a> Checker<'a> {
     }
 
     fn moved(&mut self, path: &Path, span: &Span, by_part: bool) {
-        let moved = Moved { path: path.clone(), span: span.clone(), by_part };
+        let moved = Moved { path: path.clone(), span: span.clone(), by_part, by_change: None };
+        self.add_moved(moved);
+    }
+
+    fn add_moved(&mut self, moved: Moved) {
         if !self.state.moved.contains(&moved) {
             self.state.moved.push(moved);
         }
@@ -1019,7 +1031,11 @@ impl<'a> Checker<'a> {
             if let (Some(source), Mode::Owned) = (&source, mode) {
                 if let Some(span) = changed_part(pattern, body) {
                     if self.aliases.values().any(|alias| alias == source) {
-                        self.moved(source, &span, true);
+                        // `x.mut` is no advice if the part is needed for good.
+                        let is_given = gives_part(pattern, body);
+                        let is_plain = !matches!(value.kind, ExprKind::Access(..));
+                        let by_change = (is_plain && !is_given).then(|| self.show(source));
+                        self.add_moved(Moved { path: source.clone(), span, by_part: true, by_change });
                     }
                 }
             }
@@ -1107,6 +1123,16 @@ fn unchangeable(place: &Expr) -> &'static str {
         }
         _ => "only a variable or its fields can be changed",
     }
+}
+
+/// Whether an expression has a `.give` of something that the pattern found.
+fn gives_part(pattern: &Pattern, body: &Expr) -> bool {
+    let mut found = match &body.kind {
+        ExprKind::Access(AccessOp::Give, place) => Path::of(place).map_or(false, |path| binds(pattern, path.root)),
+        _ => false,
+    };
+    body.children(&mut |child| found |= gives_part(pattern, child));
+    found
 }
 
 /// The variables that a statement adds to its block.

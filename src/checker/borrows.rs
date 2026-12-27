@@ -80,6 +80,8 @@ enum Event {
     Keep(LocalId, Vec<Source>),
     /// An item of a loop, or another copy, or a part of it, has got another value. That is only good for something if it is used after that.
     Assigned(LocalId, Span),
+    /// The same for a part of a `match`, which a call without a result changes. It can still have done something else.
+    Changed(LocalId, Span),
     /// The variable's loans leave the function.
     Escape(LocalId, Leaving, Span),
 }
@@ -248,7 +250,7 @@ fn solver<'a>(
     builder.params();
     let result = builder.value(&body.value);
     builder.leave(result, &last(&body.value).span);
-    if builder.loans.is_empty() && !builder.nodes.iter().any(|node| matches!(node.event, Event::Assigned(..))) {
+    if builder.loans.is_empty() && !builder.nodes.iter().any(|node| matches!(node.event, Event::Assigned(..) | Event::Changed(..))) {
         return None;
     }
     let Builder { nodes, loans, .. } = builder;
@@ -555,6 +557,9 @@ impl<'a> Builder<'a> {
             ExprKind::Record(fields) => self.parts(fields.iter().map(|(_, value)| value), span),
             ExprKind::Call(callee, args) => {
                 let sources = self.call(callee, args, expr);
+                if expr.ty.is_unit() {
+                    self.changed_parts(args);
+                }
                 if expr.ty == Ty::Never {
                     self.ends.clear();
                 }
@@ -655,6 +660,17 @@ impl<'a> Builder<'a> {
                 Vec::new()
             }
             ExprKind::Match(value, arms) => self.match_(value, arms, expr),
+        }
+    }
+
+    /// Without `match x.mut`, a part that changes is taken out of `x`. If a call only does that, somebody has to look at the part.
+    fn changed_parts(&mut self, args: &[(usize, Expr)]) {
+        for (_, arg) in args {
+            let ExprKind::Access(AccessOp::Mut, place) = &arg.kind else { continue };
+            let Some(Path { root, .. }) = Path::of(place) else { continue };
+            if self.locals[root].part_of.is_some() && self.modes[root] == Mode::Owned && !self.env.is_cleaning(&self.locals[root].ty) {
+                self.add(Event::Changed(root, place.span.clone()));
+            }
         }
     }
 
@@ -1181,6 +1197,11 @@ impl<'a> Solver<'a> {
                     };
                     Some(Diagnostic::new(format!("this has no effect, because nothing uses `{}` after it{}", name, advice), span.clone()))
                 }
+                Event::Changed(part, span) if !live[id].contains(part) => {
+                    let Local { name, item, .. } = &self.locals[*part];
+                    let advice = item.as_deref().unwrap_or_default();
+                    Some(Diagnostic::new(format!("this change is lost, because nothing uses `{}` after it{}", name, advice), span.clone()))
+                }
                 _ => None,
             };
             errors.extend(error.filter(|error| {
@@ -1371,7 +1392,7 @@ impl<'a> Solver<'a> {
             sources.iter().filter_map(held).collect()
         };
         let mut found = match event {
-            Event::Join | Event::Access(..) | Event::Assigned(..) => Vec::new(),
+            Event::Join | Event::Access(..) | Event::Assigned(..) | Event::Changed(..) => Vec::new(),
             Event::Use(id, _) | Event::Escape(id, ..) | Event::Capture(id) => vec![(*id, false)],
             Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
             Event::Extend(id, from) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),

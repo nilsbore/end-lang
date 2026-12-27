@@ -53,6 +53,8 @@ pub struct Local {
     /// The same for a `let` whose value is another variable, or a part of one. Such a variable can get another value for its own use, so
     /// this is only about changes of its fields.
     pub copy_of: Option<String>,
+    /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
+    pub part_of: Option<String>,
     pub holding: Holding,
 }
 

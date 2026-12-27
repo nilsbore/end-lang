@@ -425,7 +425,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(48) {
+        Some(match self.random.below(52) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -780,6 +780,43 @@ impl Maker {
                         }
                     }
                 })
+            }
+            // A share stays as it is, also if what it came from changes. Often that is the same variable, or another name for it.
+            48..=51 => {
+                let is_loop = self.random.chance(50);
+                let value = if is_loop { self.place(&[V, W, K])? } else { self.any() };
+                let changed = if self.random.chance(60) { value.clone() } else { self.any() };
+                // Nothing uses the other name later, so the original can be changed again.
+                let (mut lines, mut text) = (Vec::new(), value.text.clone());
+                if self.random.chance(60) {
+                    text = self.name("n");
+                    let way = self.random.pick(&["", ".mut"]);
+                    lines.push(format!("    let {} = {}{}", text, value.text, way));
+                }
+                let (name, item) = (self.name("s"), value.kind.item());
+                if is_loop {
+                    lines.push(format!("    for {} in {}.share:", name, text));
+                    lines.push(format!("        grow{:?}({}.mut)", changed.kind, changed.text));
+                    let sum = if item == Number { name } else { format!("sum{:?}({})", item, name) };
+                    lines.push(format!("        print({})", sum));
+                } else {
+                    let new = format!("changed{:?}({}.mut)", changed.kind, changed.text);
+                    lines.push(format!("    print(mix{:?}({}.share, {}))", value.kind, text, new));
+                }
+                lines.insert(0, "for _ in range(0, 1):".to_string());
+                What::Plain(lines, Box::new(move |world| {
+                    let before = world.get(&value);
+                    if is_loop {
+                        for item in before.parts {
+                            world.change(&changed).grow();
+                            world.print(item.sum());
+                        }
+                    } else {
+                        world.change(&changed).grow();
+                        let changed = world.get(&changed).sum();
+                        world.print(cap(before.sum() * 3 + changed))
+                    }
+                }))
             }
             _ => self.print(),
         })

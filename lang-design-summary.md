@@ -228,6 +228,9 @@ def rename(x: mut T, name: String) -> () for T: {name: String} =
 
 ## Ownership and Borrowing
 
+Every variable behaves like a value of its own, and only `mut` shows what somebody else changes. Where something is borrowed instead of copied, and
+that would make a difference, the program is rejected.
+
 Every value has an owner, and is released after its last use. The model comes from Dada: everything is written with words, and no types have
 lifetimes with names of their own.
 
@@ -287,6 +290,7 @@ Values have an owner, and a value like a list is not copied without a word. The 
 
 Without `.mut`, `x` is a variable of its own, as in `line = line.trim()`. If nothing uses it after it was changed, that is an error, because
 it would have no effect. The same goes for the variables of a `match`, and for the fields of a copy, as in `let p = people[0]`.
+To change what is in `x`, there is `match x.mut`.
 A parameter without `mut` can also get another value, but only if the function uses it after that.
 
 Iterators that do not change themselves need no word. A file is one, since the system knows how far it was read: `for line in file`.
