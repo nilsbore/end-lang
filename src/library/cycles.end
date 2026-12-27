@@ -1,0 +1,104 @@
+# Data that refers to itself: graphs, trees that know their parents, and callbacks that use whoever keeps them.
+#
+#     from std.cycles import Pool, Id
+#
+#     def type Person without copy = {name: String, friends: Vec[Id[Person]]}
+#
+#     let people: Pool[Person] = Pool.new()
+#     let ann = people.mut.add({name = "Ann", friends = []})
+#     let bob = people.mut.add({name = "Bob", friends = [ann]})
+#     let person = people.mut.at(ann)
+#     person.friends.mut.push(bob)
+#
+# A value is released when nobody has it any more. So if two of them had each other, through a `Mutex`, both would stay forever.
+# In a `Pool`, they only know each other's `Id`, and the pool has all of them. That is the right thing for most graphs. For values that
+# have to be in a `Mutex` anyway, there is `Weak`.
+
+# Pool
+
+# Has values that refer to each other by their `Id`. It is an ordinary value: `pool.share` is a snapshot, in which nothing changes any more.
+# `for (id, item) in pool` goes through all of them. Taking one out can change their order.
+export def type Pool for T: type without copy = {private items: Map[i64, T]}
+
+# Stands for a value of a pool. No two of them are the same, also not in different pools. So one whose value was removed never means
+# another value, and one of another pool means nothing. A snapshot knows those from before.
+export def type Id for T: type = {private number: i64}
+
+def Equal^Id[T].equals(a: Id[T], b: Id[T]) -> bool for T: type = a.number == b.number
+def Hash^Id[T].hash(x: Id[T]) -> u64 for T: type = x.number.hash()
+def ToString^Id[T].toString(self: Id[T]) -> String for T: type = "#" + self.number.toString()
+
+# Never the same one twice.
+def uniqueNumber() -> i64 = builtin
+
+export def Pool[T].new() -> Pool[T] for T: type = {items = Map.new()}
+
+export def Pool[T].len(self: Pool[T]) -> i32 for T: type = self.items.len()
+
+export def Pool[T].isEmpty(self: Pool[T]) -> bool for T: type = self.items.isEmpty()
+
+export def Pool[T].add(self: mut Pool[T], item: given T) -> Id[T] for T: type =
+    let number = uniqueNumber()
+    self.items.mut.set(number, item.give)
+    {number}
+
+export def Pool[T].contains(self: Pool[T], id: Id[T]) -> bool for T: type = self.items.contains(id.number)
+
+# `None` if it was removed, or is in another pool.
+export def Pool[T].get(self: Pool[T], id: Id[T]) -> Option[ref[self] T] for T: type = self.items.get(id.number)
+
+# To change a value, which has to be there:
+#
+#     let person = people.mut.at(ann)
+#     person.name = "Anna"
+export def Pool[T].at(self: mut Pool[T], id: Id[T]) -> mut[self] T for T: type =
+    if !self.items.contains(id.number): panic("the pool does not have this value, or not any more")
+    self.items[id.number].mut
+
+# Others can still have its `Id`, for which there is nothing from now on.
+export def Pool[T].remove(self: mut Pool[T], id: Id[T]) -> Option[T] for T: type = self.items.mut.remove(id.number)
+
+# All of them at this moment, so the pool can change while a loop goes through them.
+export def Pool[T].ids(self: Pool[T]) -> Vec[Id[T]] for T: type = self.items.keys().map(fn(number) => {number})
+
+# Remove everything that cannot be reached from `roots`, and give how much that was. `links` says where one can go from a value:
+# `pool.mut.keepReachable([root], fn(node) => node.next.share)`.
+export def Pool[T].keepReachable(self: mut Pool[T], roots: Vec[Id[T]], links: (T) -> Vec[Id[T]]) -> i32 for T: type =
+    let reached: Set[i64] = Set.new()
+    let next = roots.share
+    while let Some(id) = next.mut.pop():
+        if let Some(item) = self.items.get(id.number) && !reached.contains(id.number):
+            reached.mut.add(id.number)
+            next.mut.append(links(item))
+    let before = self.len()
+    for id in self.ids():
+        if !reached.contains(id.number): self.items.mut.remove(id.number)
+    before - self.len()
+
+open Collection[(Id[T], ref T), i32]^Pool[T] for T: type
+def nextPlace(self: Pool[T], place: given Option[i32]) -> Option[i32] = self.items.nextPlace(place.give)
+def itemAt(self: Pool[T], place: i32) -> (Id[T], ref[self] T) =
+    let (number, item) = self.items.itemAt(place)
+    ({number}, item)
+close Collection[(Id[T], ref T), i32]^Pool[T]
+
+# Weak
+
+# Knows a `Mutex` without keeping it. For a child that knows its parent, or a function that uses whoever keeps the function:
+#
+#     let back = Weak.of(window)
+#     button.onClick(fn() => if let Some(window) = back.get(): window.change(...))
+#
+# All copies mean the same `Mutex`.
+export def type Weak for T: type = pass
+
+export def Weak[T].of(mutex: Mutex[T]) -> Weak[T] for T: type = weakOf(mutex)
+
+# `None` if nobody has the `Mutex` any more. Otherwise, this is another owner. So get it when it is needed, and do not keep it.
+export def Weak[T].get(self: Weak[T]) -> Option[Mutex[T]] for T: type =
+    let found = strongOf(self)
+    found.mut.pop()
+
+def weakOf(mutex: Mutex[T]) -> Weak[T] for T: type = builtin
+# With one element, or none.
+def strongOf(weak: Weak[T]) -> Vec[Mutex[T]] for T: type = builtin

@@ -480,7 +480,7 @@ race in the end. It does find them if counts are not atomic.
 
 What could be better:
 
-- A mutex or channel whose value has the mutex or channel itself in it is never released.
+- A mutex or channel whose value has the mutex or channel itself in it is never released. For a mutex, `Weak` of `std.cycles` avoids that.
 - Waiting for a file or a line of input keeps a core busy in the eyes of the runtime.
 - Waiting for one of several channels, and waiting with a time limit.
 
@@ -722,6 +722,14 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   cannot ignore a value of a type with `MustUse`. So the rule is not about `Result`, and `.ok()` and `.err()` already say what does not matter. An exception for
   an ignored `()`, as in `if let Err(e) = save()`, would make it depend on the type of the value if a caller compiles. It could still be added later
 - [x] `std.files` can read where a link leads, and read and change permissions and times (2026-12-27)
+- [x] `std.cycles` (2026-12-27). **Decided:** data with an identity is in a `Mutex`, and everything else is a value. So values that refer to each other are in a `Pool`, which is
+  written in End, and `Weak` is only for a `Mutex`. If other values had one, a count of one would not mean a single owner any more, which all changes in place rely on. Not
+  chosen: a collector for cycles, since a `Cleanup` would run at any time, and a second kind of `Mutex` for one thread, since then not every value could be sent to others
+  - Ids are numbers that are unique in the whole program. With a position and how often it was used, two copies of a pool would give out the same ones
+  - A variable with a `Mutex` keeps it until the end of its block now. After its last use, `Weak.of(m).get()` would have been `None` at once. As for a `Cleanup`, that is not so in
+    generic functions that do not know the type
+  - `pool.mut.at(id).name = "a"` is an error, since only variables and fields can be changed. It needs a `let` first
+  - What is missing: a list of everything that was not released at the end, to find cycles, and a `Weak` for channels and handles of C
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be

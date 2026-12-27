@@ -1,0 +1,207 @@
+from std.cycles import Pool, Id, Weak
+
+def type Person without copy = {name: String, friends: Vec[Id[Person]]}
+
+def add(people: mut Pool[Person], name: String, friends: Vec[Id[Person]]) -> Id[Person] = people.mut.add({name, friends = friends.share})
+def befriend(people: mut Pool[Person], id: Id[Person], other: Id[Person]) -> () =
+    let person = people.mut.at(id)
+    person.friends.mut.push(other)
+def nameOf(people: Pool[Person], id: Id[Person]) -> String = match people.get(id):
+    | Some(person) => person.name
+    | None => "nobody"
+
+def test "values in a pool can refer to each other" =
+    let people: Pool[Person] = Pool.new()
+    let ann = add(people.mut, "Ann", [])
+    let bob = add(people.mut, "Bob", [ann])
+    befriend(people.mut, ann, bob)
+    # In a circle
+    let at = ann
+    let seen: Vec[String] = []
+    for _ in range(0, 5):
+        if let Some(person) = people.get(at):
+            seen.mut.push(person.name)
+            at = person.friends[0]
+    assertEqual(seen, ["Ann", "Bob", "Ann", "Bob", "Ann"])
+    assertEqual((people.len(), people.isEmpty()), (2, false))
+
+def test "what was removed is gone, and its id is not used again" =
+    let people: Pool[Person] = Pool.new()
+    let ann = add(people.mut, "Ann", [])
+    let bob = add(people.mut, "Bob", [ann])
+    let removed = people.mut.remove(ann).orPanic("she is there")
+    assertEqual(removed.name, "Ann")
+    let eve = add(people.mut, "Eve", [])
+    assertEqual([ann, bob, eve].map(fn(id) => nameOf(people, id)), ["nobody", "Bob", "Eve"])
+    assertEqual((people.contains(ann), people.contains(bob), ann == ann, ann == eve), (false, true, true, false))
+    assert(people.mut.remove(ann).isNone())
+    assertEqual(people.len(), 2)
+
+def test "an id means nothing in another pool" =
+    let (a, b): (Pool[String], Pool[String]) = (Pool.new(), Pool.new())
+    let first = a.mut.add("a")
+    let second = b.mut.add("b")
+    assertEqual((a.get(first), a.get(second), b.get(first), b.get(second)), (Some("a"), None, None, Some("b")))
+
+def test "a snapshot stays as it is" =
+    let people: Pool[Person] = Pool.new()
+    let ann = add(people.mut, "Ann", [])
+    let before = people.share
+    let changed = people.mut.at(ann)
+    changed.name = "Anna"
+    let bob = add(people.mut, "Bob", [ann])
+    # Added to both after they became independent. Neither knows the one of the other.
+    let other = before.share
+    let eve = add(other.mut, "Eve", [])
+    assertEqual((nameOf(before, ann), nameOf(people, ann)), ("Ann", "Anna"))
+    assertEqual((nameOf(before, bob), nameOf(other, bob), nameOf(people, eve), nameOf(other, eve)), ("nobody", "nobody", "nobody", "Eve"))
+
+def test "loops go through a pool" =
+    let pool: Pool[i32] = Pool.new()
+    let ids = [10, 20, 30].map(fn(n) => n)
+    for n in ids: pool.mut.add(n)
+    let found: Vec[(Id[i32], i32)] = []
+    for (id, n) in pool: found.mut.push((id, n))
+    assertEqual(found.map(fn((_, n)) => n), [10, 20, 30])
+    for (id, n) in found: assertEqual(pool.get(id), Some(n))
+    for id in pool.ids():
+        let n = pool.mut.at(id)
+        n = n + 1
+    assertEqual(pool.items().fold(0, fn(sum, (_, n)) => sum + n), 63)
+    # It can change while a loop goes through the ids.
+    for id in pool.ids():
+        if pool.get(id).or(0) > 15: pool.mut.remove(id)
+    assertEqual(pool.len(), 1)
+
+def test "what cannot be reached is removed" =
+    let people: Pool[Person] = Pool.new()
+    let ann = add(people.mut, "Ann", [])
+    let bob = add(people.mut, "Bob", [ann])
+    befriend(people.mut, ann, bob)
+    # Two who only know each other, and Ann
+    let eve = add(people.mut, "Eve", [ann])
+    let tom = add(people.mut, "Tom", [eve])
+    befriend(people.mut, eve, tom)
+    let links = fn(person: Person) => person.friends.share
+    assertEqual(people.mut.keepReachable([ann, tom], links), 0)
+    assertEqual(people.mut.keepReachable([ann], links), 2)
+    assertEqual([ann, bob, eve, tom].map(fn(id) => nameOf(people, id)), ["Ann", "Bob", "nobody", "nobody"])
+    # An id that means nothing is no root.
+    assertEqual(people.mut.keepReachable([eve], links), 2)
+    assert(people.isEmpty())
+
+def test "ids are keys" =
+    let pool: Pool[String] = Pool.new()
+    let (a, b) = (pool.mut.add("a"), pool.mut.add("b"))
+    let ages: Map[Id[String], i32] = Map.new()
+    ages[a] = 1
+    ages[b] = 2
+    assertEqual((ages[a], ages[b]), (1, 2))
+
+def test "tasks add to copies of a pool" =
+    let pool: Pool[i32] = Pool.new()
+    let first = pool.mut.add(0)
+    let parts = [1, 2, 3, 4, 5, 6, 7, 8].parallelMap(fn(n) =>
+        let own = pool.share
+        let ids: Vec[Id[i32]] = []
+        for i in range(0, 200): ids.mut.push(own.mut.add(n * i))
+        assertEqual(own.get(first), Some(0))
+        ids)
+    let all: Set[Id[i32]] = gather(parts.flatten().taken())
+    assertEqual((all.len(), pool.len()), (1600, 1))
+
+def test "changing what was removed stops" =
+    shouldStop("the pool does not have this value, or not any more")
+    let pool: Pool[String] = Pool.new()
+    let id = pool.mut.add("a")
+    pool.mut.remove(id)
+    print(pool.mut.at(id))
+
+# Knows its parent, which has it.
+def type Node = {name: String, parent: Option[Weak[Family]], children: Mutex[Vec[Node]]}
+def type Family without copy = {name: String, members: Vec[Mutex[Member]]}
+def type Member = {name: String, family: Weak[Family]}
+
+def test "a mutex is there until nobody has it" =
+    let kept = Mutex.new(1)
+    let weak = Weak.of(kept)
+    let other = weak
+    # Nothing uses `kept` after this, but it stays until the end of its block, as with a `Cleanup`.
+    assertEqual(weak.get().map(fn(m) => m.get()), Some(1))
+    if let Some(m) = other.get(): m.change(fn(n) => n = n + 1)
+    assertEqual(weak.get().map(fn(m) => m.get()), Some(2))
+    assertEqual(kept.get(), 2)
+
+def test "a weak one does not keep it" =
+    let released = Mutex.new(false)
+    let weak = weakOnly(released)
+    assert(weak.get().isNone())
+    assert(released.get())
+    # Also from then on
+    let copy = weak
+    assert(copy.get().isNone())
+    # Moved away, and only stored
+    let list = [Mutex.new("a")]
+    let first = Weak.of(list[0])
+    assert(first.get().isSome())
+    list.mut.pop()
+    assert(first.get().isNone())
+
+def weakOnly(released: Mutex[bool]) -> Weak[Cleanup] =
+    let mutex = Mutex.new(onRelease(fn() => released.change(fn(b) => b = true)))
+    let weak = Weak.of(mutex)
+    assert(weak.get().isSome())
+    assert(!released.get())
+    weak
+
+def test "the one from a weak one keeps it" =
+    let list = [Mutex.new("a")]
+    let weak = Weak.of(list[0])
+    let own = weak.get().orPanic("it is there")
+    list.mut.pop()
+    assertEqual(weak.get().map(fn(m) => m.get()), Some("a"))
+    assertEqual(own.get(), "a")
+
+# The tests also run under valgrind, which finds everything that is not released.
+def test "parents and children" =
+    let family: Mutex[Family] = Mutex.new({name = "Smith", members = []})
+    for name in ["Ann", "Bob"]:
+        let member = Mutex.new(Member(name = name, family = Weak.of(family)))
+        family.change(fn(all) => all.members.mut.push(member))
+    let bob = family.change(fn(all) => all.members[1])
+    let back = bob.get().family.get().orPanic("the family is there")
+    back.change(fn(all) => all.name = "Miller")
+    assertEqual(family.change(fn(all) => all.name + all.members.len().toString()), "Miller2")
+
+def test "a function can use whoever keeps it" =
+    let window: Mutex[Vec[() -> ()]] = Mutex.new([])
+    let weak = Weak.of(window)
+    let count = Mutex.new(0)
+    window.change(fn(all) => all.mut.push(fn() =>
+        if let Some(found) = weak.get(): count.change(fn(n) => n = n + found.change(fn(list) => list.len()))))
+    let click = window.change(fn(all) => all[0])
+    click()
+    click()
+    assertEqual(count.get(), 2)
+
+def test "a mutex that knows itself" =
+    let own: Mutex[Option[Weak[i32]]] = Mutex.new(None)
+    let number = Mutex.new(5)
+    own.change(fn(place) => place = Some(Weak.of(number)))
+    let found = own.get().orPanic("it was put there")
+    assertEqual(found.get().map(fn(m) => m.get()), Some(5))
+
+def test "threads get and release at the same time" =
+    for round in range(0, 200):
+        let list = [Mutex.new([round])]
+        let weak = Weak.of(list[0])
+        let tasks = [1, 2, 3, 4].map(fn(_) => spawn(fn() =>
+            let sum = 0
+            for _ in range(0, 20):
+                match weak.get():
+                    | Some(m) => sum = sum + m.change(fn(v) => v.len())
+                    | None => ()
+            sum))
+        list.mut.pop()
+        for task in tasks: assert(task.wait() <= 20)
+        assert(weak.get().isNone())

@@ -1,0 +1,56 @@
+# A `Weak` does not keep a `Mutex`, which stays until the end of the block of its variable
+from std.cycles import Weak
+
+def type Node = {name: String, others: Mutex[Vec[Weak[Node]]], shown: Mutex[Cleanup]}
+
+def Node.new(name: String) -> Node =
+    {name, others = Mutex.new([]), shown = Mutex.new(onRelease(fn() => print("released " + name)))}
+
+def isThere(weak: Weak[T]) -> String for T: type = match weak.get():
+    | Some(_) => "there"
+    | None => "gone"
+
+def passed(node: Node) -> Node =
+    let own = node
+    own
+
+def early(b: bool) -> Weak[i32] =
+    let m = Mutex.new(1)
+    let weak = Weak.of(m)
+    if b: return weak
+    print("until the end: " + isThere(weak))
+    weak
+
+def main() -> () =
+    let weak = Weak.of(Mutex.new(1))
+    print("without a variable: " + isThere(weak))
+    print(isThere(early(true)) + ", " + isThere(early(false)))
+
+    let node = Node.new("a")
+    let back = Weak.of(node.shown)
+    let copy = passed(node)
+    print(copy.name + " " + isThere(back))
+    if true:
+        let inner = Node.new("b")
+        print("in the block: " + isThere(Weak.of(inner.shown)))
+    print("after the block")
+    for i in range(0, 2):
+        let m = Mutex.new(i)
+        let w = Weak.of(m)
+        print("round " + i.toString() + " " + isThere(w))
+
+    # The last owner can be on any thread, and so can those that ask.
+    let gone = 0
+    for round in range(0, 300):
+        let list = [Mutex.new([round])]
+        let w = Weak.of(list[0])
+        let tasks = [1, 2, 3].map(fn(_) => spawn(fn() =>
+            let sum = 0
+            for _ in range(0, 10):
+                if let Some(m) = w.get(): sum = sum + m.change(fn(v) => v[0] - round)
+            sum))
+        list.mut.pop()
+        for task in tasks: if task.wait() != 0: print("wrong")
+        if w.get().isNone(): gone = gone + 1
+    print(gone)
+    print("end")

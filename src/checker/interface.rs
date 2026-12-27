@@ -1235,6 +1235,7 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     env.vec = env.prelude_type("Vec");
     env.array = env.prelude_type("Array");
     env.cleanup = env.prelude_type("Cleanup");
+    env.mutex = env.prelude_type("Mutex");
     env.handles = ["Task", "Sender", "Receiver", "Cleanup", "Timer"].iter().filter_map(|name| env.prelude_type(name)).collect();
     let foreign = env.modules.iter().enumerate().flat_map(|(module, interface)| {
         let types = interface.types.iter().enumerate().filter(|(_, def)| def.is_foreign);
@@ -1242,6 +1243,16 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
     });
     let foreign: Vec<_> = foreign.collect();
     env.handles.extend(foreign);
+    // What the runtime has for other modules of the library, such as `Weak`.
+    for module in PRELUDE + 1..env.modules.len() {
+        if !env.is_library(module) {
+            continue;
+        }
+        let types = env.modules[module].types.iter().enumerate();
+        let opaque = types.filter(|(_, def)| !def.is_foreign && matches!(def.body, TypeBody::Opaque));
+        let found: Vec<_> = opaque.map(|(index, _)| TypeId { module, index }).collect();
+        env.handles.extend(found);
+    }
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
 

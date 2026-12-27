@@ -352,7 +352,7 @@ impl<'a> Lowering<'a> {
     /// that is released. Where it is given away, `release` ends that.
     fn keep(&mut self, id: LocalId) {
         let variable = &self.variables[id];
-        if !self.env.is_cleaning(&variable.ty) {
+        if !self.env.is_kept(&variable.ty) {
             return;
         }
         let id = self.renamed.get(&id).copied().unwrap_or(id);
@@ -398,7 +398,7 @@ impl<'a> Lowering<'a> {
     fn place(&mut self, expr: &Expr) -> Place {
         if let (Some(ids), Some(_)) = (self.gives.get(&(expr.span.start, expr.span.end)), root(expr)) {
             // Whoever has something without a `Cleanup` does not decide when that of the whole is released.
-            let is_cleaning = self.env.is_cleaning(&expr.ty) || expr.ty.any(&mut |ty| matches!(ty, Ty::Param(_)));
+            let is_cleaning = self.env.is_kept(&expr.ty) || expr.ty.any(&mut |ty| matches!(ty, Ty::Param(_)));
             for id in ids.iter().filter(|_| is_cleaning) {
                 let id = self.renamed.get(id).copied().unwrap_or(*id);
                 self.blocks[self.current].statements.push(Statement::Give(id));
