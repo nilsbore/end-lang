@@ -332,7 +332,8 @@ def main() -> () =
   if nothing says what they are
 - They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
   Only the fields that are used count, such as `self.items`
-- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
+- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then.
+  One that takes a `Vec` or the like over, as in `def eat(t: given Tree)`, is `fn(t) => eat(t.share)`, since a function value only borrows
 - They can be returned and stored, because they keep what they use. They cannot move it
 
 One that changes a variable around it has the type `mut (A) -> B`:
@@ -965,7 +966,8 @@ Rules that are easy to miss:
   does something
 - Changing a part that a plain `match x` found takes it out of `x`, which cannot be used after that. If a call without a result did that, such as
   `part.mut.push(1)`, and nothing uses the part later, it is an error too (`Event::Changed`, with `Local::part_of`). `match x.mut` changes `x`
-- A function with a `given` parameter can be a value, as in `trees.map(eat)`. It gets a share of each argument then (`Instance::Borrowing`)
+- A function with a `given` parameter can only be a value if that is always copied, or a `ref` (`owning_function` in `permissions.rs`). Compiled programs call it
+  through an `Instance::Borrowing`, which adds the owner. For others, `trees.map(eat)` would make shares without a word, so it is `trees.map(fn(t) => eat(t.share))`
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
 - `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program

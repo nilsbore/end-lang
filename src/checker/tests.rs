@@ -2974,6 +2974,19 @@ fn functions_with_a_name_as_values() {
     accepts(&with("print(collect(ps.items().map(label)))"));
     accepts(&with("print(collect(vs.items().map(size)))"));
     accepts(&with("let g: (P) -> String = label\n    print(g(ps[0]))"));
+    // Somebody has to write that there is another owner
+    let owns = "`keep` takes `p` over, but a function that is used as a value only borrows. Write `fn(p) => keep(p.share)` to give it another owner";
+    rejects(&with("print(vs.map(keep))"), owns);
+    rejects(&with("print(collect(vs.items().map(keep)))"), owns);
+    rejects(&with("let g = keep"), owns);
+    accepts(&with("print(vs.map(fn(p) => keep(p.share)))"));
+    let more = "def put(v: mut Vec[i32], w: given Vec[i32], n: i32) -> () = ()\ndef same(x: given T) -> T for T: type = x\ndef g(vs: Vec[Vec[i32]]) -> () =\n    ";
+    rejects(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = put", more), "Write `fn(v, w, n) => put(v.mut, w.share, n)`");
+    accepts(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = fn(v, w, n) => put(v.mut, w.share, n)", more));
+    rejects(&format!("{}print(vs.map(same))", more), "Write `fn(x) => same(x.share)`");
+    rejects("def same(x: given T) -> T for T: type = x\ndef g(v: Vec[T]) -> Vec[T] for T: type = v.map(same)", "Write `fn(x) => same(x.share)`");
+    // What is always copied, and a `ref`
+    accepts(&format!("{}print(([1].map(same), [\"a\"].map(same), collect(vs.items().map(same)).len()))", more));
     rejects(&with("print(ns.map(label))"), "expected `mut (i32) -> String`, found `({name: String}) -> String`");
     rejects(&with("print(ps.map(size))"), "found `(Vec[i32]) -> i32`");
     rejects(&with("ps.each(grow)"), "expected `mut (P) -> ()`, found `(mut P) -> ()`");

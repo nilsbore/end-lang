@@ -270,6 +270,7 @@ def main() -> () =
 called and passed on, so nothing else can happen to the variable in the meantime.
 
 A function with a name can be a value too. It can ask for less than it gets: `people.map(title)` works if `title` only needs a `{name: String}`.
+It only borrows what it gets. If `eat` takes a `given Tree`, that is `trees.map(fn(tree) => eat(tree.share))`, so that every share is written.
 
 ## Collections and Iterators
 

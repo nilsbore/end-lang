@@ -583,9 +583,9 @@ Gaps:
 - [x] `for x in v.share` went through `v` itself, so it saw changes to it, and `for x in v.share: v.mut.push(x)` did not end. Arguments and parts of a new
   value had the same problem after `let q = v.mut`, as in `f(q.share, v.mut)`, and for types that are always copied also without `.share`
 - [x] `match o: | Some(x) => x.mut.push(1)` changed something that nobody could see. That a changed part is taken out of `o` is on purpose
-- A function with a `given` parameter gets a share of each argument if it is used as a value, as in `trees.map(eat)`. That is on purpose, but it is the only
-  place where a share is made without a word. With `def roll(r: given Random)`, `generators.map(roll)` gives the same numbers each time. An error for
-  types `without copy` would only affect two tests, and `fn(t) => eat(t.share)` says the same. Not decided
+- [x] **Decided (2026-12-27):** a function that takes something over cannot be used as a value, unless that is always copied. It got a share of each argument, the
+  only place where one was made without a word. With `def roll(r: given Random)`, `generators.map(roll)` gave the same numbers each time. Now it is
+  `fn(r) => roll(r.share)`, which the error says
 - `Result[ref T, E]` has no `shared()`, but `Option[ref T]` has
 
 #### Destructors

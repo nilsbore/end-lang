@@ -336,8 +336,9 @@ impl<'a> Checker<'a> {
             ExprKind::Local(_) => unreachable!("a path"),
             ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
             ExprKind::Const(_) => Mode::Shared,
-            ExprKind::Func(id, _) => {
+            ExprKind::Func(id, args) => {
                 let func = self.env.func(*id);
+                self.owning_function(func, args, &expr.span);
                 let borrows = matches!(written(&func.result_permission), Some(PermissionKind::Ref | PermissionKind::Mut))
                     || self.env.is_borrowing(&func.result);
                 if borrows && func.params.iter().any(|param| passing(param) == Passing::Mut) {
@@ -756,6 +757,27 @@ impl<'a> Checker<'a> {
             _ => self.not_owned(path, span),
         }
         Mode::Owned
+    }
+
+    /// Whoever calls a function value only lends the arguments. Nobody would see that a function which owns them gets shares.
+    fn owning_function(&mut self, func: &FuncDef, args: &[Ty], span: &Span) {
+        let is_shared = |param: &&ParamDef| passing(param) == Passing::Own && !copyable(self.env, &param.ty.subst(args));
+        let Some(first) = func.params.iter().find(is_shared) else { return };
+        let name = |param: &ParamDef| param.name.clone().unwrap_or_else(|| "x".to_string());
+        let names: Vec<_> = func.params.iter().map(name).collect();
+        let passed = func.params.iter().map(|param| match passing(param) {
+            Passing::Mut => format!("{}.mut", name(param)),
+            _ if is_shared(&param) => format!("{}.share", name(param)),
+            _ => name(param),
+        });
+        let message = format!(
+            "`{}` takes `{}` over, but a function that is used as a value only borrows. Write `fn({}) => {0}({})` to give it another owner",
+            func.name,
+            name(first),
+            names.join(", "),
+            passed.collect::<Vec<_>>().join(", ")
+        );
+        self.fail(message, span);
     }
 
     /// Nobody can get items from it if it is only borrowed.
