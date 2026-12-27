@@ -17,6 +17,7 @@ mod library;
 mod link;
 mod lower;
 mod lsp;
+mod mir;
 mod module_system;
 mod native;
 mod packages;
@@ -56,6 +57,7 @@ options:
   --release               optimize the program. This takes longer, so it is not done otherwise
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
   --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
                           (thread). This looks for mistakes in the compiler, and needs those parts of clang
   --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
@@ -89,6 +91,7 @@ options:
                           tests, which runs the one whose number it gets
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
   --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
                           (thread). This looks for mistakes in the compiler, and needs those parts of clang
   --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
@@ -121,6 +124,7 @@ struct Options {
     arguments: Vec<String>,
     output: Option<PathBuf>,
     emit_llvm: Option<PathBuf>,
+    emit_mir: Option<PathBuf>,
     use_cache: bool,
     optimize: u8,
     sanitize: Option<link::Sanitizer>,
@@ -142,6 +146,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         arguments: Vec::new(),
         output: None,
         emit_llvm: None,
+        emit_mir: None,
         use_cache: true,
         optimize: 0,
         sanitize: None,
@@ -181,6 +186,9 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--target", _) => return Err("`--target` is for building, as in `--target=aarch64-linux-gnu`".to_string()),
             ("--emit-llvm", Some(value)) if !value.is_empty() => {
                 options.emit_llvm = Some(value.into());
+            }
+            ("--emit-mir", Some(value)) if !value.is_empty() => {
+                options.emit_mir = Some(value.into());
             }
             ("-o", None) => {
                 if !is_compiler && !matches!(options.action, Action::Build | Action::Test) {
@@ -229,6 +237,15 @@ impl From<String> for Failure {
     fn from(message: String) -> Self {
         Failure::Other(message)
     }
+}
+
+/// Makes the code of a program with one module, but no executable.
+#[cfg(test)]
+fn compile_for_tests(text: &str) -> Vec<codegen::Code> {
+    let program = parser::parse_program(text).expect("the program has no syntax errors");
+    let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
+    let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, 2, false, true).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
@@ -285,14 +302,18 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
     let texts: Vec<_> =
         files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace)?;
-    let mut modules = vec![("-prelude".to_string(), code[0].as_str())];
+    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace, options.emit_mir.is_some())?;
+    let mut modules = vec![("-prelude".to_string(), code[0].llvm.as_str())];
     for (file, code) in files.iter().zip(&code[1..]) {
         let name = if file.module.is_empty() { "main" } else { &file.module };
-        modules.push((name.to_string(), code));
+        modules.push((name.to_string(), code.llvm.as_str()));
+    }
+    if let Some(directory) = &options.emit_mir {
+        let shown: Vec<_> = modules.iter().zip(&code).map(|((name, _), code)| (name.clone(), code.mir.as_str())).collect();
+        link::write_modules(directory, &shown, "mir")?;
     }
     if let Some(directory) = &options.emit_llvm {
-        link::write_modules(directory, &modules)?;
+        link::write_modules(directory, &modules, "ll")?;
     }
     let cache = if options.use_cache { link::Cache::open() } else { None };
     let settings = link::Settings {

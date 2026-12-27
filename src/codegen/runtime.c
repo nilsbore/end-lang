@@ -98,6 +98,9 @@ _Noreturn void end_panic_at(const char *position, const char *message) {
     stop_with(text);
 }
 
+// The arms of a `match` cover everything, which the type checker has found out, but nobody else.
+_Noreturn void end_cannot_happen(void) { stop_with("the compiler has made a mistake: no arm of a `match` fits"); }
+
 // A box holds a value whose type contains itself.
 typedef struct {
     int64_t count;

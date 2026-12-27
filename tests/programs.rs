@@ -310,6 +310,21 @@ fn the_word_count_example_counts() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3 a\n2 b\n1 c\n");
 }
 
+/// `tests/mir/example.mir` is there to be read. After a change, `UPDATE_MESSAGES=1` writes it again.
+#[test]
+fn the_last_form_of_a_program_is_shown() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = compiler();
+    command.args(["build", "-o"]).arg(directory.path().join("program")).arg(format!("--emit-mir={}", directory.path().display()));
+    assert!(command.arg("tests/mir/example.end").current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
+    let found = fs::read_to_string(directory.path().join("main.mir")).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mir/example.mir");
+    if std::env::var_os("UPDATE_MESSAGES").is_some() {
+        fs::write(&path, &found).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap_or_default(), found);
+}
+
 /// Timing must not change what these programs print.
 #[test]
 fn threads_give_the_same_results() {

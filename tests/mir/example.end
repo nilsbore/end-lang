@@ -1,0 +1,37 @@
+# What the compiler makes of this is in `example.mir`. `MIR.md` explains it
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def type Missing = {name: String}
+def type Empty = {name: String}
+
+# Only looks at it, so nothing is counted
+def size(tree: Tree) -> i32 =
+    let sum = 1
+    for kid in tree.kids: sum = sum + size(kid)
+    sum
+
+# Changes it. What others have too is copied first
+def rename(tree: mut Tree, name: String) -> () =
+    tree.name = name
+    if !tree.kids.isEmpty(): tree.kids[0].name = name + "'s first"
+
+# Borrows a part, and gives another owner of it
+def first(tree: Tree) -> Result[String, Missing | Empty] =
+    let Some(kid) = tree.kids.first() else: return Err(Missing(name = tree.name))
+    if kid.name == "": Err(Empty(name = tree.name)) else: Ok(kid.name)
+
+# A function that changes a variable around it
+def names(trees: Vec[Tree]) -> Vec[String] =
+    let found: Vec[String] = []
+    trees.each(fn(tree) => found.mut.push(tree.name))
+    found
+
+def main() -> () =
+    let tree = Tree(name = "a", kids = [Tree(name = "b", kids = [])])
+    let old = tree.share
+    rename(tree.mut, "c")
+    print(size(tree))
+    print(names(old.kids))
+    match first(tree):
+        | Ok(name) => print(name)
+        | Err(Missing(e)) => print(e.name + " has no kids")
+        | Err(Empty(e)) => print(e.name + " has a kid without a name")

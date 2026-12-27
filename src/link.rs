@@ -11,13 +11,13 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 /// Write each module, given as name and code, to `name.ll`.
-pub fn write_modules(directory: &Path, modules: &[(String, &str)]) -> Result<Vec<PathBuf>, String> {
+pub fn write_modules(directory: &Path, modules: &[(String, &str)], ending: &str) -> Result<Vec<PathBuf>, String> {
     let error = |path: &Path, error| format!("cannot write {}: {}", path.display(), error);
     fs::create_dir_all(directory).map_err(|e| error(directory, e))?;
     let mut paths = Vec::new();
     for (name, code) in modules {
         // Those of dependencies have names such as `toml/parse`.
-        let path = directory.join(format!("{}.ll", name));
+        let path = directory.join(format!("{}.{}", name, ending));
         fs::create_dir_all(path.parent().unwrap_or(directory)).map_err(|e| error(&path, e))?;
         fs::write(&path, code).map_err(|e| error(&path, e))?;
         paths.push(path);
@@ -79,7 +79,7 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
         if is_windows { code.replace(" \"probe-stack\"=\"inline-asm\"", "") } else { code }
     };
     let codes: Vec<(String, String)> = modules.iter().map(|(name, code)| (name.clone(), marked(code))).collect();
-    let paths = write_modules(directory.path(), &codes.iter().map(|(name, code)| (name.clone(), &code[..])).collect::<Vec<_>>())?;
+    let paths = write_modules(directory.path(), &codes.iter().map(|(name, code)| (name.clone(), &code[..])).collect::<Vec<_>>(), "ll")?;
     let mut inputs: Vec<Input> = paths.into_iter().zip(codes).map(|(path, (_, code))| Input::Module(path, code)).collect();
     for (name, code) in runtime(native::system(settings.target)) {
         // Modules cannot be named like this, so it does not replace one.

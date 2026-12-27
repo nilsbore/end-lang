@@ -1,0 +1,29 @@
+# Records in a `Vec`: structural types, fields that change, and generic functions
+def type Body = {name: String, x: f64, y: f64, speed: {x: f64, y: f64}, mass: f64}
+
+def energy(all: Vec[T]) -> f64 for T: {mass: f64, speed: {x: f64, y: f64}} =
+    let sum = 0.0
+    for body in all: sum = sum + body.mass * (body.speed.x * body.speed.x + body.speed.y * body.speed.y)
+    sum
+
+def step(all: mut Vec[Body], time: f64) -> () =
+    for i in range(0, all.len()):
+        for j in range(0, all.len()):
+            if i != j:
+                let dx = all[j].x - all[i].x
+                let dy = all[j].y - all[i].y
+                let near = dx * dx + dy * dy + 0.01
+                let force = all[j].mass / (near * sqrt(near)) * time
+                all[i].speed.x = all[i].speed.x + dx * force
+                all[i].speed.y = all[i].speed.y + dy * force
+    for body in all.mut:
+        body.x = body.x + body.speed.x * time
+        body.y = body.y + body.speed.y * time
+
+def main() -> () =
+    let all: Vec[Body] = []
+    for i in range(0, 60):
+        let n = f64(i)
+        all.mut.push({name = "body " + i.toString(), x = n * 1.5, y = n % 7.0, speed = {x = 0.0, y = 0.0}, mass = 1.0 + n % 3.0})
+    for _ in range(0, 6000): step(all.mut, 0.001)
+    print(energy(all) > 0.0)

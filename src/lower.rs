@@ -45,7 +45,7 @@ fn lower_body(
     let mut locals: Vec<LocalDef> = body
         .locals
         .iter()
-        .map(|local| LocalDef::new(local.ty.clone(), LocalKind::Owned))
+        .map(|local| LocalDef { name: local.name.clone(), ..LocalDef::new(local.ty.clone(), LocalKind::Owned) })
         .collect();
     for (local, kind) in locals.iter_mut().zip(&params) {
         local.kind = *kind;
@@ -630,6 +630,11 @@ impl<'a> Lowering<'a> {
                         let place = self.place(value);
                         self.borrow(*id, place, span);
                     }
+                    // Another name for a function that changes variables, which nobody can have twice.
+                    _ if value.ty.is_changing() && source.map_or(false, |source| matches!(source.kind, ExprKind::Local(_))) => {
+                        let place = self.place(value);
+                        self.borrow(*id, place, span);
+                    }
                     _ => self.store(value, Place::local(*id)),
                 }
             }
@@ -783,7 +788,9 @@ impl<'a> Lowering<'a> {
             }
             typed::Callee::Value(function) => {
                 let passed = function.ty.function_params().iter().map(value_passing).collect();
-                let value = self.operand(function, Mode::Borrow, &all);
+                // One that changes variables is never replaced, and cannot be copied.
+                let later = if function.ty.is_changing() { &[][..] } else { &all[..] };
+                let value = self.operand(function, Mode::Borrow, later);
                 (Callee::Value(value), passed)
             }
         };

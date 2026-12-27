@@ -1,0 +1,24 @@
+# Changes elements of a `Vec` of a `Vec`
+def multiply(a: Vec[Vec[f64]], b: Vec[Vec[f64]]) -> Vec[Vec[f64]] =
+    let n = a.len()
+    let result: Vec[Vec[f64]] = []
+    for _ in range(0, n):
+        let row: Vec[f64] = []
+        for _ in range(0, n): row.mut.push(0.0)
+        result.mut.push(row.give)
+    for i in range(0, n):
+        for k in range(0, n):
+            for j in range(0, n):
+                result[i][j] = result[i][j] + a[i][k] * b[k][j]
+    result
+
+def main() -> () =
+    let n = 420
+    let a: Vec[Vec[f64]] = []
+    for i in range(0, n):
+        let row: Vec[f64] = []
+        for j in range(0, n): row.mut.push(f64((i * 7 + j) % 10))
+        a.mut.push(row.give)
+    let b = multiply(a, a)
+    let c = multiply(b, a)
+    print(c[3][5])

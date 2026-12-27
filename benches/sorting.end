@@ -1,0 +1,29 @@
+# Own code that swaps and compares, and iterators
+def quick(v: mut Vec[i32], first: i32, last: i32) -> () =
+    if first >= last: return
+    let pivot = v[(first + last) / 2]
+    let (i, j) = (first, last)
+    while i <= j:
+        while v[i] < pivot: i = i + 1
+        while v[j] > pivot: j = j - 1
+        if i <= j:
+            let old = v[i]
+            v[i] = v[j]
+            v[j] = old
+            i = i + 1
+            j = j - 1
+    quick(v.mut, first, j)
+    quick(v.mut, i, last)
+
+def main() -> () =
+    let v: Vec[i32] = []
+    let seed: i64 = 42
+    for _ in range(0, 3000000):
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        v.mut.push(i32(seed % 1000000))
+    quick(v.mut, 0, v.len() - 1)
+    let gaps = v.items().zip(v.items().skip(1)).map(fn((a, b)) => b - a)
+    print(gaps.give.fold(0, fn(most, gap) => max(most, gap)))
+    let copy = v.share
+    copy.mut.sortBy(fn(x) => 0 - x)
+    print(v[0] + copy[0])

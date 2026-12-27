@@ -259,6 +259,24 @@ easy to inspect.
 - **Enums**: tag plus payload.
 - **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
 
+### The last form, and proofs
+
+**Decided (2026-12-27):** before LLVM, every function gets a form with concrete types in which each use of memory is a statement, and a checker has to accept that. `MIR.md` has the
+rules and measurements. The reasons for some choices:
+
+- **It is what is compiled**, and not an extra output for the checker. Otherwise somebody would have to trust that both are the same
+- **It has jumps, and says at each block what is known there**, so a block can be checked on its own. Blocks inside of each other would have been a larger change, and not easier to prove
+- **It comes after releases were decided, and types filled in.** So `lower.rs`, `release.rs` and optimizations do not have to be trusted. `borrows.rs` stays, because it explains mistakes in the
+  source, and looks at generic functions only once
+- **The checker exists twice**, since nobody should need Lean to use the compiler
+- The proof is about the checker in Lean itself, for a part of the language. A small language only for the proof would have been easier, but would say nothing about programs
+
+- [x] The form, its checker, and the same in Lean
+- [x] Proofs for owned and borrowed variables, records and boxes, with `unique` and `replace`
+- [ ] Proofs about calls, cases, elements, pointers, and functions as values, in this order. Calls come first, since 74 % of all functions have one
+- [ ] Threads. The checker relies on a function value owning what it has captured, and on counts that are atomic
+- [ ] To move a `unique` out of a loop
+
 ## 7. Compiling modules in parallel
 
 **Principle: a function body never affects anything outside itself.** Signatures are fully annotated,

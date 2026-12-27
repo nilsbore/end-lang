@@ -1,0 +1,9 @@
+name = "mir"
+defaultTargets = ["Mir", "mircheck"]
+
+[[lean_lib]]
+name = "Mir"
+
+[[lean_exe]]
+name = "mircheck"
+root = "Main"

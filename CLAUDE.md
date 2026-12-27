@@ -58,7 +58,9 @@ This is **end-lang**, an experimental programming language that combines structu
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
-   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
+   - `src/codegen/build.rs` makes the last form of each function, once for all types that it is used with. Everything that happens to memory is a statement there
+   - `src/mir` has that form. `check.rs` makes sure that it cannot use memory wrongly, and nothing else becomes a program. `MIR.md` explains it, with the rules and what is proven
+   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
    - `src/codegen/system.h` says what differs between systems, `posix.c` and `windows.c` do it
    - `src/link.rs` runs `clang` on all modules in parallel and links them
@@ -826,6 +828,7 @@ cargo run -- lsp               # The language server. `editors/vscode/README.md`
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
+cargo run -- build --emit-mir=DIR <path>   # Also write the form before that, with every use of memory
 cargo run -- build --target=NAME <path>    # For another system, such as aarch64-linux-gnu
 cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
@@ -872,6 +875,10 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
+- `src/mir/tests.rs` plants mistakes in the last form of some programs, which the checker has to find. A new kind of statement belongs into it
+- `tests/proof.rs` builds the proofs in `proof`, and lets the checker there look at some programs. That needs `lake` of Lean, in the version of `proof/lean-toolchain`
+- `tests/mir/example.mir` is there to be read. `UPDATE_MESSAGES=1` writes it again too
+- `benches/compare.py OLD NEW` compares two versions of the compiler: how long they take, and how fast the programs are
 
 ### Example Files
 The `examples/` directory contains various language examples:
@@ -1166,6 +1173,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 
 ## Key Files to Understand
 
+- `MIR.md` - The last form of a program, the rules of its checker, what is proven, and what all of that costs
 - `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
 - `lang-design-summary.md` - The language as it is, in a few pages. A test checks its examples. Update it when the language changes
 - `examples/syntax_complete.end` - Most current syntax examples
@@ -1187,6 +1195,9 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
   modules to be compiled in parallel
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
+- **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
+  before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. Where the proof covers a rule,
+  it has to be proven again
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes

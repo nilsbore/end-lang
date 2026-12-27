@@ -1,0 +1,28 @@
+# A graph in a pool, on several threads
+from std.cycles import Pool, Id
+
+def type Node without copy = {value: i64, next: Vec[Id[Node]]}
+
+def part(size: i32, seed: i32) -> Pool[Node] =
+    let pool: Pool[Node] = Pool.new()
+    let ids: Vec[Id[Node]] = []
+    for i in range(0, size): ids.mut.push(pool.mut.add({value = i64(i), next = []}))
+    for i in range(0, size):
+        let node = pool.mut.at(ids[i])
+        node.next.mut.push(ids[(i * 31 + seed) % size])
+        node.next.mut.push(ids[(i * 17 + 7) % size])
+    for _ in range(0, 5):
+        for id in ids:
+            let next = pool.get(id).orPanic("it is there").next
+            let sum = next.fold(i64(0), fn(sum, other) => sum + pool.get(other).map(fn(node) => node.value).or(i64(0)))
+            let node = pool.mut.at(id)
+            node.value = sum % 1000003
+    pool
+
+def main() -> () =
+    let pools = [1, 2, 3, 4, 5, 6, 7, 8].parallelMap(fn(seed) => part(50000, seed))
+    let all: Pool[Node] = Pool.new()
+    for one in pools.give: all.mut.merge(one.give)
+    let total: i64 = 0
+    for (_, node) in all: total = total + node.value
+    print((all.len(), total > 0))
