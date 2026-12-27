@@ -877,7 +877,19 @@ def main() -> Result[(), {message: String}] =
 }
 
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 6] = ["tests/library", "examples/runner", "examples/settings", "examples/sqlite", "examples/gui", "examples/todo"];
+const PACKAGES: [&str; 8] = [
+    "tests/library",
+    "examples/backup",
+    "examples/gui",
+    "examples/runner",
+    "examples/settings",
+    "examples/site",
+    "examples/sqlite",
+    "examples/todo",
+];
+
+/// These need a screen.
+const WITH_WINDOWS: [&str; 2] = ["examples/gtk", "examples/gui_gtk"];
 
 #[test]
 fn packages_pass_their_tests() {
@@ -898,6 +910,18 @@ fn packages_pass_their_tests() {
     });
 }
 
+/// The tests of a new example would never run otherwise.
+#[test]
+fn all_packages_are_tested() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        let name = format!("examples/{}", path.file_name().unwrap().to_string_lossy());
+        let is_known = PACKAGES.contains(&&name[..]) || WITH_WINDOWS.contains(&&name[..]);
+        assert!(is_known || !path.join("tests").is_dir(), "add {} to PACKAGES", name);
+    }
+}
+
 /// With a screen that nobody sees.
 #[test]
 fn windows_work() {
@@ -908,7 +932,7 @@ fn windows_work() {
         println!("skipped, because GTK 4 or xvfb is not installed");
         return;
     }
-    for package in ["examples/gtk", "examples/gui_gtk"] {
+    for package in WITH_WINDOWS {
         let mut command = with_cache("xvfb-run");
         // Otherwise it starts again when the last program disconnects, and refuses others in the meantime.
         command.args(["-a", "-s", "-screen 0 1280x1024x24 -noreset"]);
