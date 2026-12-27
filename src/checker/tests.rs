@@ -2845,26 +2845,29 @@ fn a_result_does_not_borrow_from_something_released() {
     }
 }
 
+/// `-> () -> i32` is a function that can use what it was made from. `-> ref[self] () -> i32` is one that was there before, so a copy of it
+/// does not need `self`.
 #[test]
-fn a_function_can_say_what_it_needs() {
+fn a_reference_to_a_function_is_not_a_new_one() {
     let with = |code: &str| {
         format!(
-            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\n\
-             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\n\
-             def File.later(self: File) -> ref[self] () -> String = fn() => self.name\n\
-             def File.add(self: File, other: Vec[String]) -> ref[other] () -> i32 = fn() => other.len()\n\
-             def pick(all: Vec[T]) -> ref[all] T for T: type = all[0]\n{}",
+            "def type T without copy = {{v: Vec[i32], run: () -> i32, all: Vec[() -> i32]}}\n\
+             def made() -> T = {{v = [1], run = fn() => 1, all = []}}\ndef T.fresh(self: T) -> () -> i32 = fn() => self.v.len()\n\
+             def T.kept(self: T) -> ref[self] () -> i32 = self.run\ndef T.first(self: T) -> ref[self] () -> i32 = self.all[0]\n{}",
             code
         )
     };
-    rejects(&with("def f() -> String = made().later()()"), "this would release the `File` right away");
-    rejects(&with("def f() -> () =\n    let x = made()\n    let g = x.later()\n    let _ = x.give\n    print(g())"), "`x` cannot be moved while it is borrowed");
-    rejects(&with("def f() -> () -> String =\n    let x = made()\n    x.later()"), "this borrows from `x`, which ends with the function");
-    rejects(&with("def f(v: mut Vec[String]) -> () =\n    let g = made().add(v)\n    v.mut.pop()\n    print(g())"), "`v` cannot be changed while it is borrowed");
-    accepts(&with("def f() -> () =\n    let x = made()\n    let g = x.later()\n    print(g())\n    let _ = x.give"));
-    accepts(&with("def f(v: mut Vec[String]) -> () =\n    let g = made().add(v)\n    print(g())\n    v.mut.pop()"));
-    // This function was in the list before, and a copy of it does not need that
-    accepts(&with("def f(all: mut Vec[() -> i32]) -> i32 =\n    let g = pick(all)\n    all.mut.clear()\n    g()"));
+    let uses = [
+        ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    x.v.mut.push(2)\n    print(g())", "`x.v` cannot be changed while it is borrowed"),
+        ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    let _ = x.give\n    print(g())", "`x` cannot be moved while it is borrowed"),
+        ("def f() -> () -> i32 =\n    let x = made()\n    x.NAME()", "this borrows from `x`, which ends with the function"),
+        ("def f(all: mut Vec[() -> i32]) -> () =\n    let x = made()\n    all.mut.push(x.NAME())", "this borrows from `x`"),
+    ];
+    for (code, message) in uses {
+        rejects(&with(&code.replace("NAME", "fresh")), message);
+        accepts(&with(&code.replace("NAME", "kept")));
+        accepts(&with(&code.replace("NAME", "first")));
+    }
 }
 
 #[test]

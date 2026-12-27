@@ -524,7 +524,7 @@ that import the module, and `tls.toml` and `compress.toml` name their versions. 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
 function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
-If a type has a `Cleanup`, and what a method gives is only good as long as the value is there, its result is a `ref[self]`, also for a text, a number or a function. Then
+If a type has a `Cleanup`, and what a method gives is only good as long as the value is there, its result is a `ref[self]`, also for a text or number. Then
 `make().name()` is an error, since the value would be gone.
 
 ### Tests
@@ -951,6 +951,8 @@ Rules that are easy to miss:
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
   whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+- `-> () -> i32` is a function that can use its arguments, so they stay borrowed while it is used. `-> ref[self] () -> i32` is a reference to one that was
+  there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
 - `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a

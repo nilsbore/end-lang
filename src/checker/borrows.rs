@@ -862,14 +862,12 @@ impl<'a> Builder<'a> {
         };
         // Without functions as arguments, or a trait that has some, all that a generic function has of a type parameter was there before too.
         let is_passed_on = is_unknown && !params.iter().any(|param| env.is_borrowing(&param.ty));
-        // A `ref[self] () -> i32` can also be made by the function, and then uses `self`. A `ref[self] T` was there before.
-        let is_function = matches!(declared, Some(Ty::Func(..)));
-        let is_reference = borrows(permission) && !is_function || is_passed_on || declared.map_or(false, |ty| only_refers(env, ty));
+        let is_reference = borrows(permission) || is_passed_on || declared.map_or(false, |ty| only_refers(env, ty));
         let is_new = !is_reference || is_value || args.iter().any(|(index, arg)| is_mut(*index) && env.is_borrowing(&arg.ty));
         let from = if is_new && env.is_borrowing(&expr.ty) { self.captured(from) } else { from };
         match gives_borrowed {
             Some(PermissionKind::Mut) => from,
-            Some(PermissionKind::Ref) if !is_function => self.keep(&expr.ty, from),
+            Some(PermissionKind::Ref) => self.keep(&expr.ty, from),
             _ if env.is_borrowing(&expr.ty) => from,
             _ => Vec::new(),
         }
