@@ -495,6 +495,11 @@ export def Result[T, E].isOk(self: Result[T, E]) -> bool for T: type, E: type = 
 
 export def Result[T, E].isErr(self: Result[T, E]) -> bool for T: type, E: type = !self.isOk()
 
+# The same for a value that is only borrowed. The error gets another owner.
+export def Result[ref T, E].shared(self: Result[ref T, E]) -> Result[T, E] for T: type, E: type = match self:
+    | Ok(value) => Ok(value.share)
+    | Err(e) => Err(e.share)
+
 # The value, or `other` if it failed.
 export def Result[T, E].or(self: given Result[T, E], other: given T) -> T for T: type, E: type = match self:
     | Ok(value) => value

@@ -73,7 +73,7 @@ Error: `v` can only be read here
     │     ┬
     │     ╰── here
     │
-    │ Help: To change it, declare it as `v: mut ...`
+    │ Help: To change it, declare it as `v: mut ...`. Or write `let v = v.share` first to change one of your own
 ────╯
 
 Error: this can be changed by the call, so it must be passed as `numbers.mut`

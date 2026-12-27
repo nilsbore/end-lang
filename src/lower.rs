@@ -3,7 +3,7 @@
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
 use crate::checker::borrows::bound;
-use crate::checker::permissions::{declared, is_mut, passing, value_passing, Passing, Path};
+use crate::checker::permissions::{copyable, declared, is_mut, passing, value_passing, Passing, Path};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -209,6 +209,15 @@ fn unconverted(expr: &Expr) -> &Expr {
     }
 }
 
+/// Whether this is a `.share` of a place, which does not change with it.
+fn is_share(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Access(AccessOp::Share, _) => true,
+        ExprKind::Coerce(inner) | ExprKind::Access(AccessOp::Give | AccessOp::Ref, inner) => is_share(inner),
+        _ => false,
+    }
+}
+
 /// The place that an expression reads without a conversion.
 fn unconverted_place(expr: &Expr) -> Option<&Expr> {
     root(expr).map(|_| expr)
@@ -273,7 +282,7 @@ impl<'a> Lowering<'a> {
         }
         let source = unconverted(expr);
         if root(source).is_some() {
-            if !later.iter().any(|other| changes(self.env, other, source)) {
+            if !later.iter().any(|other| self.can_change(other, expr)) {
                 return Operand::Place(self.place(source), mode);
             }
         }
@@ -282,6 +291,38 @@ impl<'a> Lowering<'a> {
         let target = self.temporary(&ty);
         self.store(expr, target.clone());
         Operand::Place(target, mode)
+    }
+
+    /// Whether a value that is read from a variable has to be read before `later` runs.
+    fn can_change(&self, later: &Expr, value: &Expr) -> bool {
+        let source = unconverted(value);
+        // Nothing can change what is only borrowed, but this is independent of the variable that it comes from.
+        let is_independent = || is_share(value) || copyable(self.env, source.ty.unheld());
+        changes(self.env, later, source) || (self.changes_other(later, source) && is_independent())
+    }
+
+    /// Whether an expression changes something through another variable, that can be the same as this place. With `let q = v.mut`,
+    /// both `q` and `v` stand for it.
+    fn changes_other(&self, expr: &Expr, place: &Expr) -> bool {
+        let is_other = |changed: &Expr| match (root(changed), root(place)) {
+            (Some(changed), Some(place)) => changed != place && (self.is_alias(changed) || self.is_alias(place)),
+            // Such as what a call lends.
+            (None, _) => true,
+            _ => false,
+        };
+        let mut found = match &expr.kind {
+            ExprKind::Access(AccessOp::Mut, target) | ExprKind::Assign(target, _) => is_other(target),
+            ExprKind::Closure(closure) => closure.captures.iter().any(|capture| capture.changes && is_other(&capture.place)),
+            _ => false,
+        };
+        expr.children(&mut |child| found |= self.changes_other(child, place));
+        found
+    }
+
+    /// Whether a variable can stand for a part of another one. Different parameters never do.
+    fn is_alias(&self, id: LocalId) -> bool {
+        let variable = &self.variables[id];
+        !variable.is_param && (variable.holding != Holding::Own || self.env.is_borrowing(&variable.ty))
     }
 
     /// Operands of built-in operators, which need their exact type.
@@ -353,7 +394,9 @@ impl<'a> Lowering<'a> {
     /// The place that an expression names. Values without a place get a temporary one.
     fn place(&mut self, expr: &Expr) -> Place {
         if let (Some(ids), Some(_)) = (self.gives.get(&(expr.span.start, expr.span.end)), root(expr)) {
-            for id in ids {
+            // Whoever has something without a `Cleanup` does not decide when that of the whole is released.
+            let is_cleaning = self.env.is_cleaning(&expr.ty) || expr.ty.any(&mut |ty| matches!(ty, Ty::Param(_)));
+            for id in ids.iter().filter(|_| is_cleaning) {
                 let id = self.renamed.get(id).copied().unwrap_or(*id);
                 self.blocks[self.current].statements.push(Statement::Give(id));
             }
@@ -791,7 +834,15 @@ impl<'a> Lowering<'a> {
             ExprKind::Access(AccessOp::Mut, _) => false,
             _ => unconverted_place(values).map_or(false, can_be_borrowed),
         };
-        let place = self.place(unconverted(values));
+        let source = unconverted(values);
+        let place = if is_share(values) && self.can_change(body, values) {
+            // The loop goes through what it had before. One more owner is enough for that.
+            let own = self.temporary(&source.ty);
+            self.store(source, own.clone());
+            own
+        } else {
+            self.place(source)
+        };
         // The body can change its variable without affecting the loop.
         let (next, end) = (self.temporary(&i32_), self.temporary(&i32_));
         let read = |place: &Place| Operand::Place(place.clone(), Mode::Borrow);

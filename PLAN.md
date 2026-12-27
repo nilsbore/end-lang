@@ -578,6 +578,18 @@ Gaps:
   silently what changing a map means, and everybody who writes a collection would need one more trait
 - [ ] Going through a tree with paths takes several times as long as a function that calls itself
 
+#### Found while reviewing `mut`, `ref` and `share` (2026-12-27)
+
+- [x] `for x in v.share` went through `v` itself, so it saw changes to it, and `for x in v.share: v.mut.push(x)` did not end. Arguments and parts of a new
+  value had the same problem after `let q = v.mut`, as in `f(q.share, v.mut)`, and for types that are always copied also without `.share`
+- [x] `match o: | Some(x) => x.mut.push(1)` changed something that nobody could see. That a changed part is taken out of `o` is on purpose
+- [x] **Decided (2026-12-27):** a function that takes something over cannot be used as a value, unless that is always copied. It got a share of each argument, the
+  only place where one was made without a word. With `def roll(r: given Random)`, `generators.map(roll)` gave the same numbers each time. Now it is
+  `fn(r) => roll(r.share)`, which the error says
+- [x] `Result[ref T, E]` had no `shared()`, but `Option[ref T]` had
+- [x] Messages about something borrowed always said `.share`, also where `let w = v.give`, `v.mut` or `replace` is what one needs
+- Kept: the fields of a parameter without `mut` cannot change, although the parameter can get another value. `p.n = 5` looks as if the caller would see it
+
 #### Destructors
 
 **Decided (2026-12-23): a value that calls a function when it is released, at the end of the block.**
@@ -602,6 +614,16 @@ as in Rust, every generic function would have to say whether it shares its value
 
 How it works, all open to change:
 
+- **Decided (2026-12-27):** a new or moved value cannot lose its `Cleanup` by being used as something smaller. `temporaryDirectory()?.path` was the path of a
+  directory that was gone. Types where all fields are private were considered instead. But a method `path()` has the same problem, and functions that ask for a
+  `{path: Path}` could not even borrow such a value
+- **Decided (2026-12-27):** a call cannot give something that is borrowed from a new value with a `Cleanup`, going by its signature. Not chosen: keeping new
+  values until the end of the statement, as in Rust, since `let s = make().name()` would still be wrong, or until the end of the block, since nobody sees that a
+  file stays open. If the result is a copy, as with `-> Path`, nothing tells if it needs the value. That is up to whoever writes the type, who also
+  wrote the `Cleanup`, and can say `ref[self]`. If the result is a function,
+  that can keep the value itself: `fn() => self.read()` uses all of `self`, and `fn() => self.path` only a field. So this is up to the author as well. An
+  error for functions found 13 places in the examples and tests, such as `Screen.new(ui, todoApp(ui))`
+- In generic functions, a `Cleanup` still runs after the last use, and not at the end of the block. To change that, `release.rs` would have to know the types
 - Memory is released after the last use, which nobody can tell. A variable whose type has a `Cleanup` in it keeps its value
   until the end of the block instead. Otherwise, `let guard = onRelease(...)` would run at once, and after
   `let path = temp.path`, the file would be gone while `path` is still needed.

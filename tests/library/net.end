@@ -94,7 +94,9 @@ def test "connections that end" -> Result[(), {message: String}] =
     Ok(())
 
 def test "nobody is there" -> Result[(), {message: String}] =
-    let port = listen("127.0.0.1", 0)?.address.port
+    let before = listen("127.0.0.1", 0)?
+    let port = before.address.port
+    let _ = before.give
     assert(match connect("127.0.0.1", port):
         | Err(Unreachable(e)) => e.message == "127.0.0.1:" + port.toString() + ": Connection refused"
         | _ => false)

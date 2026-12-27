@@ -138,6 +138,7 @@ pub fn check_func(
             holding: Holding::Own,
             item: None,
             copy_of: None,
+            part_of: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -550,6 +551,7 @@ impl<'a> BodyChecker<'a> {
             holding: Holding::Own,
             item: None,
             copy_of: None,
+            part_of: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -698,6 +700,7 @@ impl<'a> BodyChecker<'a> {
             permission: None,
             item: None,
             copy_of: None,
+            part_of: None,
             ..self.outer[level - 1].locals[outer].clone()
         };
         let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
@@ -1652,6 +1655,9 @@ impl<'a> BodyChecker<'a> {
                     values.push((found.len(), value));
                     // Nobody wrote this name, so there is nothing to rename.
                     found.push((Some((name, arg.1.end..arg.1.end)), (ast::Expr::Tuple(Vec::new()), arg.1.clone())));
+                } else if let Some(whole) = self.part_of_new(&value).filter(|_| self.env.is_cleaning(&self.infer.resolve(&value.ty))) {
+                    self.error(permissions::released(self.env, &whole), &arg.1);
+                    is_fine = false;
                 }
             }
             if !is_used {
@@ -1672,6 +1678,13 @@ impl<'a> BodyChecker<'a> {
         // Another value could be at the same address later.
         found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
         result
+    }
+
+    /// For a field of what `fields_after_spread` has put into a variable, the type of that.
+    fn part_of_new(&self, field: &Expr) -> Option<Ty> {
+        let ExprKind::Access(ast::AccessOp::Give, place) = &field.kind else { return None };
+        let whole = &self.frame.locals[permissions::Path::of(place)?.root];
+        whole.name.is_empty().then(|| self.infer.resolve(&whole.ty))
     }
 
     /// The fields of a value after `**`, and how to write that value.
@@ -3418,6 +3431,11 @@ impl<'a> BodyChecker<'a> {
         if !self.infer.attempt(|infer| args.iter().zip(&target).all(|(from, to)| infer.coerce(from, to))) {
             return None;
         }
+        // Then the error is about the types, and says `.shared()`.
+        let (from, to) = (self.infer.resolve(&args[0]), self.infer.resolve(&target[0]));
+        if matches!(from, Ty::Held(Hold::Ref, _)) && !matches!(to, Ty::Held(..)) && !permissions::copyable(self.env, &to) {
+            return None;
+        }
         let span = value.span.clone();
         Some(self.take_apart(value.clone(), id, &args, expected.clone(), &mut |checker, value| {
             let (name, value, ty) = match value {
@@ -3870,6 +3888,8 @@ impl<'a> BodyChecker<'a> {
     fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
         let value = self.expr(&match_.expr, None);
         let place = permissions::Path::of(permissions::unconverted(&value)).map(|_| self.shown_place(permissions::unconverted(&value)));
+        let is_plain = !matches!(value.kind, ExprKind::Access(..));
+        let part_of = place.clone().filter(|_| is_plain);
         let item = place.map_or(String::new(), |place| format!(". To change what is in `{0}`, write `match {0}.mut`", place));
         let value = self.matched(value);
         let mut branches = Branches::new(want);
@@ -3884,6 +3904,7 @@ impl<'a> BodyChecker<'a> {
                 let first = checker.frame.locals.len();
                 let mut pattern = checker.pattern(&branch.pattern, &value.ty);
                 checker.mark_items(first, &item);
+                checker.frame.locals[first..].iter_mut().for_each(|local| local.part_of = part_of.clone());
                 for (id, types) in std::mem::replace(&mut checker.unions, outside) {
                     checker.narrow(&mut pattern, id, &types, &covered);
                 }

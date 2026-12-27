@@ -1266,7 +1266,7 @@ impl<'a> Infer<'a> {
         }
         if self.is_only_borrowed(&from, &to) {
             let is = |name: &str| matches!(&from, Ty::Named(id, args) if Some(*id) == self.env.prelude_type(name) && matches!(args[0], Ty::Held(Hold::Ref, _)));
-            return if is("Option") {
+            return if is("Option") || is("Result") {
                 ". The value in it is only borrowed. Write `.shared()` after it for one of your own".to_string()
             } else if is("Vec") {
                 ". Its elements are only borrowed. `collect(v.items().shared())` has a share of each".to_string()

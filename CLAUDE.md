@@ -275,6 +275,7 @@ people.map(fn({name, age}) => name + age.toString())
   Private fields of other modules are not there
 - It borrows, moves and changes like one for a tuple: `= person`, `= person.give` and `= person.mut`
 - If a value is new or moves, a `Cleanup` in it that the pattern does not list is an error, because it would be released right away. `cleanup = _` says that this is fine
+- So is everything else that only keeps a part of such a value: `made().name`, a type without the `Cleanup`, or `**made()`. A variable keeps it: `let file = made()`
 - Parameters of a `def` have a name and a type, and no patterns
 
 ### Private Fields
@@ -332,7 +333,8 @@ def main() -> () =
   if nothing says what they are
 - They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
   Only the fields that are used count, such as `self.items`
-- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
+- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then.
+  One that takes a `Vec` or the like over, as in `def eat(t: given Tree)`, is `fn(t) => eat(t.share)`, since a function value only borrows
 - They can be returned and stored, because they keep what they use. They cannot move it
 
 One that changes a variable around it has the type `mut (A) -> B`:
@@ -428,6 +430,8 @@ def main() -> () =
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
 - `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
 - `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
+- `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
+  `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
@@ -520,6 +524,9 @@ that import the module, and `tls.toml` and `compress.toml` name their versions. 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
 function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
+If a type has a `Cleanup`, and what a method gives is only good as long as the value is there, its result is a `ref[self]`, also for a text or number. Then
+`make().name()` is an error, since the value would be gone. A function that a method gives has to use the whole value to keep it, as in `fn() => self.read()`,
+since it only captures the fields that it uses.
 
 ### Tests
 
@@ -918,7 +925,10 @@ Rules that are easy to miss:
 - An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
-- `Pattern::Fields` has the type that it is for, since `check_left_out` in `permissions.rs` looks for a `Cleanup` that is not listed. In `patterns.rs`, all
+- `check_left_out` in `permissions.rs` looks for a `Cleanup` that a pattern does not list, and `check_kept` does for fields and conversions. A method of a new
+  value is fine, as in `File.open(p)?.readLine()`, unless its result can borrow from the value (`can_borrow_from`), as with
+  `-> ref[self] Path`. Functions as results are left out, since they often only keep a share
+- `Pattern::Fields` has the type that it is for, for `check_left_out`. In `patterns.rs`, all
   fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -942,6 +952,8 @@ Rules that are easy to miss:
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
   whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+- `-> () -> i32` is a function that can use its arguments, so they stay borrowed while it is used. `-> ref[self] () -> i32` is a reference to one that was
+  there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
 - `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
@@ -963,6 +975,10 @@ Rules that are easy to miss:
   only `for x in v.mut` changes what is in `v`. `Local::item` has the advice. The same goes for the variables of a `match`, and for fields of a
   copy such as `let p = people[0]` (`Local::copy_of`), and for parameters without `mut`, as in `def reset(n: i32) -> () = n = 0`. Those with a `Cleanup` are left out, as releasing one
   does something
+- Changing a part that a plain `match x` found takes it out of `x`, which cannot be used after that. If a call without a result did that, such as
+  `part.mut.push(1)`, and nothing uses the part later, it is an error too (`Event::Changed`, with `Local::part_of`). `match x.mut` changes `x`
+- A function with a `given` parameter can only be a value if that is always copied, or a `ref` (`owning_function` in `permissions.rs`). Compiled programs call it
+  through an `Instance::Borrowing`, which adds the owner. For others, `trees.map(eat)` would make shares without a word, so it is `trees.map(fn(t) => eat(t.share))`
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
 - `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program
@@ -994,6 +1010,9 @@ Rules that are easy to miss:
 - An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before.
   Fields next to each other are independent, unless they are on the heap, where changing one can copy the others. Reading a value
   before makes another owner, which costs a lot in a loop: it kept `Items.next` from being inlined
+- A `.share` and a copy are independent of what they came from. The borrow checker relies on that, so it does not report changes to the original.
+  After `let q = v.mut`, `q` and `v` are the same, so `Lowering::can_change` also looks for changes through other variables. A loop over a
+  `v.share` goes through `v` itself, and only takes a real share if the body can change it
 - Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
   `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves, also for
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
@@ -1004,6 +1023,7 @@ Rules that are easy to miss:
 - Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
   gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
   share sees, has no `mut`, such as `Writer.write`
+- Advice about something that is only borrowed depends on where it comes from (`Checker::origins` in `permissions.rs`)
 - A `let` has no `given`. It owns what is new, moved or shared, and borrows everything else. Only what comes from a constant is `Mode::Shared`,
   which can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
@@ -1056,6 +1076,7 @@ Rules that are easy to miss:
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
   path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
+- If only a part without a `Cleanup` is given away, as in `file.tags.give`, the variable still keeps the rest until the end of its block (`Lowering::place`)
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
   can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does

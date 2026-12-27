@@ -2459,8 +2459,77 @@ fn variables_can_say_what_they_borrow_from() {
 fn a_changed_part_is_taken_out() {
     borrow_rejects(
         &["let o = Some(leaf())", "match o:", "| None => ()", "| Some(t) => t.n = 5", "match o:", "| None => ()", "| Some(t) => print(t.n)"],
-        "`o` is used after it was moved",
+        "`o` is used after it was moved. To change what is in `o`, write `match o.mut`",
     );
+    // Then it is not about changing `o`
+    let given = "let o = Some([1])\n    match o:\n        | None => ()\n        | Some(v) =>\n            v.mut.push(5)\n            keep(v.give)\n    print(o)";
+    let messages = run(&[("", &format!("def keep(v: given Vec[i32]) -> () = ()\ndef main() -> () =\n    {}", given))], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("`o` is used after it was moved"), "{:?}", messages);
+}
+
+#[test]
+fn borrowed_variables_say_what_to_write() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef keep(v: given Vec[i32]) -> () = print(v)\n\
+             def f(v: given Vec[i32], o: given (Vec[i32], i32), all: given Vec[Vec[i32]], p: P, w: Vec[i32], b: mut B, m: mut Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    // What is wrong, the advice, and a program that keeps to it
+    let cases = [
+        ("let q = v\n    keep(q.give)", "Write `let q = v.give` if nothing else needs `v`, or use `q.share`", "let q = v.give\n    keep(q.give)"),
+        ("let (a, _) = o\n    keep(a.give)", "Take `o.give` apart if nothing else needs `o`, or use `a.share`", "let (a, _) = o.give\n    keep(a.give)"),
+        ("for a in all: keep(a.give)", "Loop over `all.give` if nothing else needs `all`, or use `a.share`", "for a in all.give: keep(a.give)"),
+        ("let q = v\n    q.mut.push(1)", "Write `let q = v.mut` to change `v`, or `let q = v.share` for one of your own", "let q = v.mut\n    q.mut.push(1)"),
+        ("let (a, _) = o\n    a.mut.push(1)", "Take `o.mut` apart to change `o`, or `o.share`", "let (a, _) = o.mut\n    a.mut.push(1)"),
+        ("for a in all: a.mut.push(1)", "To change what is in `all`, loop over `all.mut`", "for a in all.mut: a.mut.push(1)"),
+        ("keep(b.v.give)", "Use `b.v.share` for another owner, or `replace(b.v.mut, ...)`", "keep(replace(b.v.mut, []))"),
+        ("keep(m[0].give)", "Use `.share` for another owner, or take it out with `pop`, `remove` or `replace`", "keep(m.mut.remove(0))"),
+        ("p.n = 5\n    print(p.n)", "Or write `let p = p` first to change a copy", "let p = p\n    p.n = 5\n    print(p.n)"),
+        ("w.mut.push(1)\n    print(w)", "Or write `let w = w.share` first to change one of your own", "let w = w.share\n    w.mut.push(1)\n    print(w)"),
+    ];
+    for (wrong, advice, right) in cases {
+        rejects(&with(wrong), advice);
+        accepts(&with(right));
+    }
+    // A second one would be a mistake
+    let single = "def type R without copy = {n: i32}\ndef up(r: mut R) -> () = r.n = r.n + 1\n";
+    for (code, end) in [("def f(r: R) -> () = up(r.mut)", "declare it as `r: mut ...`"), ("def f(r: mut R) -> () =\n    let q = r\n    up(q.mut)", "Write `let q = r.mut` to change `r`")] {
+        let messages = run(&[("", &format!("{}{}", single, code))], 1).unwrap_err();
+        assert!(messages.len() == 1 && messages[0].ends_with(end), "{:?}", messages);
+    }
+    // `w` belongs to the caller, so `w.give` would be wrong as well
+    let messages = run(&[("", &with("let q = w\n    keep(q.give)"))], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("Use `q.share` for another owner"), "{:?}", messages);
+}
+
+#[test]
+fn a_changed_part_is_not_lost() {
+    let with = |code: &str| {
+        format!(
+            "def push(v: mut Vec[i32], n: i32) -> () = v.mut.push(n)\ndef keep(v: given Vec[i32]) -> () = ()\n\
+             def type B without copy = {{v: Vec[i32]}}\ndef type E without copy = | X(B) | Y(Vec[i32])\n\
+             def f(o: given Option[Vec[i32]], e: given E, m: mut Option[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    let lost = |name: &str, of: &str| {
+        format!("this change is lost, because nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of)
+    };
+    let option = |of: &str, arm: &str| with(&format!("match {}:\n    | None => ()\n    | Some(x) =>{}", of, arm));
+    rejects(&option("o", " x.mut.push(1)"), &lost("x", "o"));
+    rejects(&option("o", " push(x.mut, 1)"), &lost("x", "o"));
+    rejects(&option("o", "\n        print(x)\n        x.mut.push(1)"), &lost("x", "o"));
+    rejects(&with("match e:\n    | X(b) => b.v.mut.push(1)\n    | Y(_) => ()"), &lost("b", "e"));
+    accepts(&option("o.mut", " x.mut.push(1)"));
+    accepts(&option("m.mut", " x.mut.push(1)"));
+    // Somebody sees it
+    accepts(&option("o", "\n        x.mut.push(1)\n        print(x)"));
+    accepts(&option("o", "\n        x.mut.push(1)\n        keep(x.give)"));
+    accepts(&option("o", "\n        while x.len() < 3: x.mut.push(1)"));
+    accepts(&option("o", "\n        let last = x.mut.pop()\n        print(last.or(1))"));
+    accepts(&option("o.share", "\n        x.mut.push(1)\n        print(x)"));
 }
 
 #[test]
@@ -2672,6 +2741,133 @@ fn a_cleanup_is_not_left_out_by_accident() {
     // It stays where it is.
     accepts(&format!("{}def f(file: File) -> String =\n    let {{path}} = file\n    path", file));
     accepts(&format!("{}def f() -> String =\n    let file = made()\n    let {{path}} = file\n    path", file));
+}
+
+#[test]
+fn a_cleanup_is_not_lost() {
+    let with = |code: &str| {
+        format!(
+            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\ndef type Two without copy = {{file: File, n: i32}}\n\
+             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\ndef load() -> Result[File, String] = Ok(made())\n\
+             def look(x: {{name: String}}) -> () = print(x.name)\ndef look_any(x: T) -> () for T: {{name: String}} = print(x.name)\n\
+             def eat(x: given {{tags: Vec[String]}}) -> () = ()\ndef File.size(self: File) -> i32 = self.tags.len()\ndef lent(x: File) -> ref[x] File = x\n{}",
+            code
+        )
+    };
+    let new = "this would release the `File` right away, before its parts are used. Keep it in a variable first";
+    for code in [
+        "def f() -> String = made().name",
+        "def f() -> Result[String, String] = Ok(load()?.name)",
+        "def f() -> () = for x in made().tags: print(x)",
+        "def f(b: bool) -> String = (if b: made() else: made()).name",
+        "def f() -> () =\n    let x: {name: String} = made()\n    print(x.name)",
+        "def f() -> {name: String} = made()",
+        "def f() -> Result[{name: String}, String] = load()",
+        "def f() -> () = look(made())",
+        "def put(name: String) -> () = print(name)\ndef f() -> () = put(**made())",
+    ] {
+        rejects(&with(code), new);
+    }
+    let moved = "this would release the rest of `x` right away. Only move the fields that are needed, and it keeps the others";
+    rejects(&with("def f(x: given File) -> () = eat(x.give)"), moved);
+    rejects(&with("def f(x: given File) -> {tags: Vec[String]} = x"), moved);
+    accepts(&with("def f(x: given File) -> () = eat({tags = x.tags.give})\ndef g(x: given File) -> {tags: Vec[String]} = {tags = x.tags}"));
+
+    // Something still has it, or gets it
+    for code in [
+        "def f(x: File) -> () = look(x)",
+        "def f() -> () =\n    let x = made()\n    let y: {name: String} = x\n    print(y.name + x.name)",
+        "def f(x: File) -> String = lent(x).name",
+        "def f(x: File) -> {tags: Vec[String]} = x.share",
+        "def f() -> () = look_any(made())",
+        "def f() -> i32 = made().size()",
+        "def f() -> Cleanup = made().cleanup",
+        "def f(x: given Two) -> i32 =\n    let y = x.file.give\n    y.size() + x.n",
+        "def f() -> {name: String, cleanup: Cleanup} = made()",
+        "def f() -> File | i32 = made()",
+        "def f() -> Two = {file = made(), n = 1}",
+        "def f() -> Two = {**{file = made(), n = 1}}",
+    ] {
+        accepts(&with(code));
+    }
+    // Nobody else can write `cleanup = _` for a private field
+    let library = "export def type File without copy = {name: String, private cleanup: Cleanup}\nexport def made() -> File = {name = \"\", cleanup = onRelease(fn() => ())}";
+    let messages = run(&[("", "from files import made\ndef f() -> () =\n    let {name} = made()\n    print(name)"), ("files", library)], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("Keep the whole value in a variable and take that apart"), "{:?}", messages);
+}
+
+#[test]
+fn a_result_does_not_borrow_from_something_released() {
+    let with = |code: &str| {
+        format!(
+            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\n\
+             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\ndef load() -> Result[File, String] = Ok(made())\n\
+             def File.list(self: File) -> ref[self] Vec[String] = self.tags\ndef File.title(self: File) -> ref[self] String = self.name\n\
+             def File.find(self: File) -> Option[ref Vec[String]] = Some(self.tags.ref)\ndef File.pick(self: File, other: Vec[String]) -> ref[other] String = other[0]\n\
+             def File.size(self: File) -> i32 = self.tags.len()\ndef File.named(self: given File) -> File = self\ndef File.later(self: File) -> () -> i32 = fn() => self.size()\n\
+             def lent(x: T) -> ref[x] T for T: type = x\ndef trait Shelf for C: type = {{shelf: (c: C) -> ref[c] Vec[String]}}\n\
+             def Shelf^File.shelf(c: File) -> ref[c] Vec[String] = c.tags\ndef shelved(x: given T) -> i32 for T: Shelf = x.shelf().len()\n{}",
+            code
+        )
+    };
+    let message = |ty: &str| format!("this would release the `{}` right away, but what this call gives can borrow from it. Keep it in a variable first", ty);
+    for code in [
+        "def f() -> i32 = made().list().len()",
+        "def f() -> () =\n    let v = made().list()\n    print(v)",
+        "def f() -> () = for x in made().list(): print(x)",
+        // Although a `ref String` is a `String`
+        "def f() -> String = made().title()",
+        "def f() -> Result[String, String] = Ok(load()?.title())",
+        "def f() -> bool = made().find().isSome()",
+        "def f() -> i32 = lent(made()).size()",
+        "def f() -> i32 = made().shelf().len()",
+        "def f() -> () -> i32 = fn() => made().list().len()",
+        "def f(g: (File) -> ref File) -> i32 = g(made()).size()",
+    ] {
+        rejects(&with(code), &message("File"));
+    }
+    rejects(&with("def f() -> Vec[i32] = collect([made()].items().map(fn(x) => x.size()))"), &message("Vec[File]"));
+    for code in [
+        "def f() -> i32 =\n    let x = made()\n    x.list().len()",
+        "def f(x: File) -> i32 = x.share.list().len()",
+        // It is not borrowed from the new value, or nothing says so
+        "def f(v: Vec[String]) -> String = made().pick(v)",
+        "def f() -> i32 = made().size()",
+        "def f() -> i32 = made().named().size()",
+        "def f() -> () -> i32 = made().later()",
+        "def f() -> Vec[i32] = [made()].map(fn(x) => x.size())",
+        "def f() -> i32 = shelved(made())",
+        // Nothing happens when these are released
+        "def f() -> i32 = lent([1]).len()",
+        "def f() -> Vec[i32] = collect([1, 2].items().map(fn(x) => x + 1))",
+    ] {
+        accepts(&with(code));
+    }
+}
+
+/// `-> () -> i32` is a function that can use what it was made from. `-> ref[self] () -> i32` is one that was there before, so a copy of it
+/// does not need `self`.
+#[test]
+fn a_reference_to_a_function_is_not_a_new_one() {
+    let with = |code: &str| {
+        format!(
+            "def type T without copy = {{v: Vec[i32], run: () -> i32, all: Vec[() -> i32]}}\n\
+             def made() -> T = {{v = [1], run = fn() => 1, all = []}}\ndef T.fresh(self: T) -> () -> i32 = fn() => self.v.len()\n\
+             def T.kept(self: T) -> ref[self] () -> i32 = self.run\ndef T.first(self: T) -> ref[self] () -> i32 = self.all[0]\n{}",
+            code
+        )
+    };
+    let uses = [
+        ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    x.v.mut.push(2)\n    print(g())", "`x.v` cannot be changed while it is borrowed"),
+        ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    let _ = x.give\n    print(g())", "`x` cannot be moved while it is borrowed"),
+        ("def f() -> () -> i32 =\n    let x = made()\n    x.NAME()", "this borrows from `x`, which ends with the function"),
+        ("def f(all: mut Vec[() -> i32]) -> () =\n    let x = made()\n    all.mut.push(x.NAME())", "this borrows from `x`"),
+    ];
+    for (code, message) in uses {
+        rejects(&with(&code.replace("NAME", "fresh")), message);
+        accepts(&with(&code.replace("NAME", "kept")));
+        accepts(&with(&code.replace("NAME", "first")));
+    }
 }
 
 #[test]
@@ -2942,6 +3138,19 @@ fn functions_with_a_name_as_values() {
     accepts(&with("print(collect(ps.items().map(label)))"));
     accepts(&with("print(collect(vs.items().map(size)))"));
     accepts(&with("let g: (P) -> String = label\n    print(g(ps[0]))"));
+    // Somebody has to write that there is another owner
+    let owns = "`keep` takes `p` over, but a function that is used as a value only borrows. Write `fn(p) => keep(p.share)` to give it another owner";
+    rejects(&with("print(vs.map(keep))"), owns);
+    rejects(&with("print(collect(vs.items().map(keep)))"), owns);
+    rejects(&with("let g = keep"), owns);
+    accepts(&with("print(vs.map(fn(p) => keep(p.share)))"));
+    let more = "def put(v: mut Vec[i32], w: given Vec[i32], n: i32) -> () = ()\ndef same(x: given T) -> T for T: type = x\ndef g(vs: Vec[Vec[i32]]) -> () =\n    ";
+    rejects(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = put", more), "Write `fn(v, w, n) => put(v.mut, w.share, n)`");
+    accepts(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = fn(v, w, n) => put(v.mut, w.share, n)", more));
+    rejects(&format!("{}print(vs.map(same))", more), "Write `fn(x) => same(x.share)`");
+    rejects("def same(x: given T) -> T for T: type = x\ndef g(v: Vec[T]) -> Vec[T] for T: type = v.map(same)", "Write `fn(x) => same(x.share)`");
+    // What is always copied, and a `ref`
+    accepts(&format!("{}print(([1].map(same), [\"a\"].map(same), collect(vs.items().map(same)).len()))", more));
     rejects(&with("print(ns.map(label))"), "expected `mut (i32) -> String`, found `({name: String}) -> String`");
     rejects(&with("print(ps.map(size))"), "found `(Vec[i32]) -> i32`");
     rejects(&with("ps.each(grow)"), "expected `mut (P) -> ()`, found `(mut P) -> ()`");
@@ -2983,6 +3192,15 @@ fn what_is_borrowed_can_be_shared() {
         "gives `(ref P, i32)`, which is only borrowed, and not `(P, i32)`. Write `.share` where the `P` is put in, as in `(x.share, 1)`",
     );
     rejects(&with("def f(p: Option[P]) -> Option[P] = p.shared()"), "It is your own already");
+    // The same for a `Result`, which only converts by itself if the value is always copied
+    let result = |code: &str| with(&format!("def f(v: Vec[Vec[i32]], ps: Vec[P]) -> Result[Vec[i32], String] =\n    {}", code));
+    accepts(&result("v.first().okOr(\"none\").shared()"));
+    accepts(&with("def f(v: Vec[T]) -> Result[T, String] for T: type = v.first().okOr(\"none\").shared()"));
+    accepts(&with("def f(ps: Vec[P]) -> Result[P, String] = ps.first().okOr(\"none\")"));
+    accepts(&with("def f(v: mut Vec[Vec[i32]]) -> bool =\n    let r = v.first().okOr([1]).shared()\n    v.mut.pop()\n    r.isOk()"));
+    rejects(&with("def f(v: mut Vec[Vec[i32]]) -> bool =\n    let r = v.first().okOr([1])\n    v.mut.pop()\n    r.isOk()"), "`v` cannot be changed while it is borrowed");
+    rejects(&result("v.first().okOr(\"none\")"), "The value in it is only borrowed. Write `.shared()` after it for one of your own");
+    rejects(&with("def f(p: Result[P, String]) -> Result[P, String] = p.shared()"), "It is your own already");
     rejects(&with("def f(ps: given Vec[P]) -> Vec[P] = collect(ps.give.taken().shared())"), "That is only for iterators whose items are borrowed");
     rejects(&with("def f(ps: Vec[P]) -> () =\n    ps.items().shared()\n    ()"), "has to be used");
 }

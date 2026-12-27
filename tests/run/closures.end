@@ -58,7 +58,7 @@ def main() -> () =
     tree.children[0].n = 50
     print(tree.children.map(fn(t) => t.n))
     print(reader(tree.children)(1))
-    print(tree.children.map(owned))
+    print(tree.children.map(fn(t) => owned(t.share)))
     let other = tree.share
     let of_shared = fn() => other.n
     tree.n = 7
