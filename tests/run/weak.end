@@ -39,6 +39,17 @@ def main() -> () =
         let w = Weak.of(m)
         print("round " + i.toString() + " " + isThere(w))
 
+    # Also if the loop goes on or ends early
+    let found: Vec[Weak[Cleanup]] = []
+    for i in range(0, 5):
+        let inner = Node.new("n" + i.toString())
+        let w = Weak.of(inner.shown)
+        found.mut.push(w)
+        if i == 1: continue
+        if i == 2: break
+        print("not left " + isThere(w))
+    print(found.map(fn(w) => isThere(w)))
+
     # The last owner can be on any thread, and so can those that ask.
     let gone = 0
     for round in range(0, 300):
