@@ -1256,6 +1256,13 @@ impl<'a> Infer<'a> {
             if let Some((param, rest)) = empty {
                 return format!(". `{0}` could be 0, so if it never is, write `{0} + {1}` in the signature", param.name, rest);
             }
+            // A `Vec[Person]` where a `Vec[{name: String}]` is needed
+            let different: Vec<_> = from.iter().zip(to).filter(|(from, to)| from != to).collect();
+            if let (true, [(from, to @ Ty::Meet(meet))]) = (a == b, &different[..]) {
+                if meet.named.is_empty() && self.attempt(|infer| infer.coerce(from, to)) {
+                    return format!(". What is in it cannot convert. A function for all types with these fields takes a `T`, with `for T: {}`", self.env.show(to));
+                }
+            }
         }
         if self.is_only_borrowed(&from, &to) {
             let is = |name: &str| matches!(&from, Ty::Named(id, args) if Some(*id) == self.env.prelude_type(name) && matches!(args[0], Ty::Held(Hold::Ref, _)));

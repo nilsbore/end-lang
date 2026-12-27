@@ -37,6 +37,17 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], kind: &Kind, variant: usize, values: us
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
             Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Several { of, part, inner } => {
+                let ty = of.get(variant).filter(|ty| part.members().contains(ty))?;
+                match plain(inner) {
+                    Pattern::Variant { of: Cases::Union(types), index, values } => match types[*index] == *ty {
+                        true => values.iter().collect(),
+                        false => return None,
+                    },
+                    Pattern::Fields { .. } => vec![&**inner],
+                    _ => vec![&ANY; values],
+                }
+            }
             Pattern::Fields { fields, .. } => match kind {
                 Kind::Fields(names) => {
                     let of = |name: &String| fields.iter().find(|(other, _)| other == name).map_or(&ANY, |(_, value)| value);
@@ -118,6 +129,7 @@ impl Kind {
     fn of(pattern: &Pattern) -> Option<Kind> {
         match plain(pattern) {
             Pattern::Variant { of, .. } => Some(Kind::Cases(of.clone())),
+            Pattern::Several { of, .. } => Some(Kind::Cases(Cases::Union(of.clone()))),
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
             Pattern::Fields { fields, .. } => Some(Kind::Fields(fields.iter().map(|(name, _)| name.clone()).collect())),
             Pattern::Is(_) => Some(Kind::Literals),
@@ -208,6 +220,10 @@ fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
     }
     match (plain(first), kind) {
         (Pattern::Variant { index, values, .. }, Some(kind)) => of_variant(&kind, *index, values.len()),
+        (Pattern::Several { .. }, Some(kind)) => {
+            let fits = |index: &usize| !select(&[pattern.clone()], &kind, *index, 1).is_empty();
+            (0..kind.variants(env).len()).filter(fits).any(|index| of_variant(&kind, index, 1))
+        }
         (_, Some(kind)) => {
             let variants = kind.variants(env).into_iter().enumerate();
             variants.into_iter().any(|(index, (_, values))| of_variant(&kind, index, values))

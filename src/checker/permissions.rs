@@ -1064,7 +1064,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Pattern::Held(_, inner) => self.bind(inner, Mode::Borrowed, &None),
-            Pattern::Part(_, inner) => self.bind(inner, mode, source),
+            Pattern::Part(_, inner) | Pattern::Several { inner, .. } => self.bind(inner, mode, source),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
                 values.iter().for_each(|value| self.bind(value, mode, source));
             }
@@ -1076,7 +1076,7 @@ impl<'a> Checker<'a> {
     fn check_left_out(&mut self, pattern: &Pattern) {
         match pattern {
             Pattern::Any | Pattern::Is(_) | Pattern::Bind(_) | Pattern::Held(..) => {}
-            Pattern::Part(_, inner) => self.check_left_out(inner),
+            Pattern::Part(_, inner) | Pattern::Several { inner, .. } => self.check_left_out(inner),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().for_each(|value| self.check_left_out(value)),
             Pattern::Fields { of, fields, span } => {
                 fields.iter().for_each(|(_, value)| self.check_left_out(value));
@@ -1172,7 +1172,7 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any | Pattern::Is(_) => false,
         Pattern::Bind(other) => *other == id,
-        Pattern::Held(_, inner) | Pattern::Part(_, inner) => binds(inner, id),
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => binds(inner, id),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))
         }

@@ -1,0 +1,74 @@
+# A name for some types of an `A | B | C` in a pattern
+def type Lost without copy = {message: String, parts: Vec[String]}
+def type Full = {message: String, bytes: i32}
+def type Late = {message: String}
+def type Wrong = {message: String, line: i32}
+def type StoreError = Lost | Full | Late
+def type Temporary = Lost | Late
+def type Any = StoreError | Wrong | i32
+
+def all() -> Vec[Any] = [
+    Lost(message = "lost", parts = ["a", "b"]), Full(message = "full", bytes = 5), Late(message = "late"), Wrong(message = "wrong", line = 3), 7,
+]
+
+def name(e: Any) -> String = match e:
+    | StoreError(problem) => "store " + problem.message
+    | Wrong({line}) => "line " + line.toString()
+    | i32(n) => n.toString()
+
+# What the arms above have is not in it any more.
+def left(e: Any) -> String = match e:
+    | Lost({parts}) => join(parts, "+")
+    | StoreError(rest) => match rest:
+        | Full(full) => "full " + full.bytes.toString()
+        | Late => "late"
+    | _ => "other"
+
+def fields(e: Any) -> String = match e:
+    | Temporary({message = "late"}) => "too late"
+    | Temporary({message}) => "again " + message
+    | StoreError => "store"
+    | rest => match rest:
+        | Wrong(w) => w.message
+        | i32(n) => "n" + n.toString()
+
+def moved(e: given Any) -> Vec[String] = match e.give:
+    | Temporary(t) => match t.give:
+        | Lost(lost) => lost.parts.give
+        | Late(late) => [late.message]
+    | _ => []
+
+def nested(r: Result[Option[Any], Any]) -> String = match r:
+    | Ok(Some(StoreError(e))) => "ok " + e.message
+    | Err(StoreError(e)) => "err " + e.message
+    | Ok(_) => "ok"
+    | Err(_) => "err"
+
+def pairs(a: Any, b: Any) -> i32 = match (a.ref, b.ref):
+    | (StoreError, StoreError) => 2
+    | (StoreError, _) => 1
+    | (_, StoreError) => 1
+    | _ => 0
+
+def retry(times: i32, f: () -> Result[T, E | Temporary]) -> Result[T, E | Temporary] for T: type, E: type =
+    for _ in range(1, times):
+        match f():
+        | Err(Temporary) => ()
+        | other => return other.give
+    f()
+
+def main() -> () =
+    print(all().map(name))
+    print(all().map(left))
+    print(all().map(fields))
+    print(collect(all().give.taken().map(fn(e) => moved(e.share))))
+    print(all().map(fn(e) => nested(Ok(Some(e.share)))))
+    print(all().map(fn(e) => nested(Err(e.share))))
+    print(all().map(fn(a) => all().fold(0, fn(sum, b) => sum + pairs(a, b))))
+    let count = Mutex.new(0)
+    let result: Result[i32, Wrong | Temporary] = retry(5, fn() =>
+        count.change(fn(count) => count = count + 1)
+        if count.get() < 3: Err(Late(message = "late")) else: Err(Wrong(message = "wrong", line = count.get())))
+    print(match result:
+        | Err(Wrong({line})) => line
+        | _ => 0)

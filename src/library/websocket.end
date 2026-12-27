@@ -25,6 +25,7 @@ from std.net import ConnectionLost
 from std.encoding import toBase64
 from std.random import Random
 export from std.headers import BadMessage
+export from std.net import ConnectionLost
 
 export def type Message without copy = | Text(String) | Binary(Vec[u8])
 

@@ -370,6 +370,11 @@ impl<'a> Verifier<'a> {
                 assert!(part.members().iter().all(|part| ty.members().contains(part)), "{:?} for {:?}", pattern, ty);
                 self.pattern(inner, part);
             }
+            Pattern::Several { of, part, inner } => {
+                self.equal(&Ty::Union(of.clone()), ty);
+                assert!(part.members().iter().all(|part| of.contains(part)), "{:?} for {:?}", pattern, ty);
+                self.pattern(inner, part);
+            }
             Pattern::Variant { of: Cases::Union(cases), index, values } => {
                 self.equal(&Ty::Union(cases.clone()), ty);
                 self.pattern(&values[0], &cases[*index]);

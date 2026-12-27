@@ -68,3 +68,9 @@ def test "zones" =
     assertEqual((moment.text(Offset(330)), moment.text(Offset(-570))), ("2001-09-09T07:16:40+05:30", "2001-09-08T16:16:40-09:30"))
     let shown = moment.dateTime(Offset(330))
     assertEqual((shown.toString(), shown.moment(Offset(330)), shown.moment(Utc)), ("2001-09-09T07:16:40", Some(moment), Some(Moment.ofUnix(1000019800))))
+
+def test "before a moment" =
+    let moment = parseMoment("2024-03-01T00:00:00.25Z").orPanic()
+    assertEqual(moment.earlier(hours(24)).text(Utc), "2024-02-29T00:00:00.25Z")
+    assertEqual(moment.earlier(milliseconds(500)).text(Utc), "2024-02-29T23:59:59.75Z")
+    assertEqual((moment.earlier(seconds(1.25)).add(seconds(1.25)), moment.subtract(moment.earlier(seconds(3.5)))), (moment, seconds(3.5)))

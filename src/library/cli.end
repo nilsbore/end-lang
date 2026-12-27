@@ -180,6 +180,18 @@ export def Cli.number(self: mut Cli, names: String, about: String, numbers: Rang
     self.problems.mut.push("`" + names.split(" ")[0] + "` should be a number from " + allowed + ", not `" + text + "`")
     None
 
+# Something else that is wrong, such as two options that do not fit together. It is shown with all other mistakes, and the program ends then.
+export def Cli.problem(self: mut Cli, message: String) -> () = self.problems.mut.push(message)
+
+# Like `parsed`, for an option that can be there several times.
+export def Cli.eachParsed(self: mut Cli, names: String, about: String, read: (String) -> Result[T, E]) -> Vec[T] for T: type, E: {message: String} =
+    let found: Vec[T] = []
+    for text in self.mut.options(names, about):
+        match read(text):
+        | Ok(value) => found.mut.push(value.give)
+        | Err({message}) => self.problems.mut.push("`" + names.split(" ")[0] + "`: " + message)
+    found
+
 # What a function makes of the value, such as `cli.mut.parsed("--since", "the first day", parseDate)`. Its error is one of the mistakes.
 export def Cli.parsed(self: mut Cli, names: String, about: String, read: (String) -> Result[T, E]) -> Option[T] for T: type, E: {message: String} =
     let text = self.mut.option(names, about)?

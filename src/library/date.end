@@ -178,6 +178,14 @@ export def Moment.add(self: Moment, time: Duration) -> Moment =
     moment.nanoseconds = rest % 1000000000
     moment
 
+# So long before this one: `Moment.now().earlier(hours(24))`.
+export def Moment.earlier(self: Moment, time: Duration) -> Moment =
+    let whole = floor(time.toSeconds())
+    let rest = self.nanoseconds - i32(floor((time.toSeconds() - whole) * 1000000000.0 + 0.5))
+    let start = Moment.ofUnix(self.seconds - i64(whole) - (if rest < 0: 1 else: 0))
+    start.nanoseconds = if rest < 0: rest + 1000000000 else: rest
+    start
+
 # The time between them, or nothing if `earlier` is the later one.
 export def Moment.subtract(self: Moment, earlier: Moment) -> Duration =
     if self < earlier: return seconds(0)

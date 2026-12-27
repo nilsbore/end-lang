@@ -172,6 +172,8 @@ pub enum Pattern {
     Held(Hold, Box<Pattern>),
     /// For an `A | B`, the only value is the one of that type.
     Variant { of: Cases, index: usize, values: Vec<Pattern> },
+    /// For an `A | B | C`, any of the types that a name stands for, such as `B | C`. What is in it is for all of them.
+    Several { of: Vec<Ty>, part: Ty, inner: Box<Pattern> },
     /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
     /// have the others.
     Part(Ty, Box<Pattern>),
@@ -342,6 +344,11 @@ impl Pattern {
             Pattern::Held(_, inner) => inner.types(on_type),
             Pattern::Part(ty, inner) => {
                 on_type(ty);
+                inner.types(on_type);
+            }
+            Pattern::Several { of, part, inner } => {
+                of.iter_mut().for_each(|ty| on_type(ty));
+                on_type(part);
                 inner.types(on_type);
             }
             Pattern::Tuple(values) => values.iter_mut().for_each(|value| value.types(on_type)),

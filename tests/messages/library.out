@@ -351,9 +351,9 @@ Error: `dateTime` takes 1 argument, but 0 were given
      │           ────────┬────────
      │                   ╰────────── here
      │
-     ├─[ std/date.end:200:19 ]
+     ├─[ std/date.end:208:19 ]
      │
- 200 │ export def Moment.dateTime(self: Moment, zone: Zone) -> DateTime =
+ 208 │ export def Moment.dateTime(self: Moment, zone: Zone) -> DateTime =
      │                   ────┬───
      │                       ╰───── `dateTime` is defined here
      │
@@ -367,9 +367,9 @@ Error: expected `Moment`, found `Date`
      │                    ──┬─
      │                      ╰─── this is `b` of `compare`
      │
-     ├─[ std/date.end:187:37 ]
+     ├─[ std/date.end:195:37 ]
      │
- 187 │ def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
+ 195 │ def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
      │                                     ────┬────
      │                                         ╰────── it is defined here
 ─────╯

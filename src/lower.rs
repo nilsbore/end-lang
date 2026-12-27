@@ -715,6 +715,16 @@ impl<'a> Lowering<'a> {
                 self.test(pattern, &value.clone().then(Step::Field(name.clone())), otherwise);
             }
         }
+        if let Pattern::Several { part, inner, .. } = pattern {
+            let matched = self.new_block();
+            for ty in part.members() {
+                let next = self.new_block();
+                self.end_then(End::IsType(value.clone(), ty.clone(), matched, next), next);
+            }
+            self.end_then(End::Goto(otherwise), matched);
+            self.test(inner, &value.clone().then(Step::As(part.clone())), otherwise);
+            return;
+        }
         if let Pattern::Variant { of: Cases::Union(types), index, values } = pattern {
             let matched = self.new_block();
             let ty = &types[*index];
@@ -747,7 +757,7 @@ impl<'a> Lowering<'a> {
                 let value = Value::Use(Operand::Place(value.clone(), Mode::Copy));
                 self.assign(Place::local(*id), value, span);
             }
-            Pattern::Part(ty, inner) => {
+            Pattern::Part(ty, inner) | Pattern::Several { part: ty, inner, .. } => {
                 self.bind(inner, &value.clone().then(Step::As(ty.clone())), span, exact);
             }
             // What it came from may get another `ref` while this is used.

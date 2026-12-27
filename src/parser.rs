@@ -201,6 +201,9 @@ impl Parser {
             ("`:`", Some(Token::Else), Token::If) => "Write `elif`".to_string(),
             (_, _, Token::Ident(word)) if is_after_value && matches!(&word[..], "and" | "or") => hints::value(word)?.to_string(),
             (_, Some(Token::Ident(word)), _) if is_after_value && word == "not" => "Write `!`".to_string(),
+            ("end of line", Some(Token::Ident(_)), Token::Ident(word)) if word == "as" => {
+                "An import keeps its name. If two modules have the same one, use them in different modules".to_string()
+            }
             ("end of line", Some(Token::Question), _) => "Write `if a: b else: c` to choose a value".to_string(),
             ("end of line", _, Token::Assign) => {
                 "A variable is changed on a line of its own. To compare, write `==`".to_string()
@@ -2251,6 +2254,7 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn helpful_errors() {
+        assert!(error("from std.json import Json as Other").contains("An import keeps its name"));
         assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word. Choose another name @ ref");
         assert_eq!(error("def x: i32 = 1 +"), "expected an expression, found end of line @ ");
         assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block. Write `pass` if there is nothing to do @ def");

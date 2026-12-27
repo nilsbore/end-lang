@@ -858,29 +858,35 @@ impl<'a> BodyChecker<'a> {
         }
         let obligations = (self.obligations.len(), self.deciding.len());
         let value = self.expr(expr, Some(expected));
-        if let ExprKind::Func(id, _) = value.kind {
-            if let Some(value) = self.wrapped_function(id, &value.ty, expr, expected, obligations) {
+        if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) {
+            if let Some(value) = self.wrapped_function(&value, expr, expected, obligations) {
                 return value;
             }
         }
         self.fit(value, expected)
     }
 
-    /// `rows.map(total)` means `rows.map(fn(row) => total(row))` if a row has more than `total` asks for, or if what it gives has to
+    /// For a function with a name or in a variable, `rows.map(total)` means `rows.map(fn(row) => total(row))` if a row has more than `total` asks for, or if what it gives has to
     /// convert. `None` if that is not needed, or does not help.
-    fn wrapped_function(&mut self, id: FuncId, ty: &Ty, expr: &Spanned<ast::Expr>, expected: &Ty, before: (usize, usize)) -> Option<Expr> {
-        let def = self.env.func(id);
+    fn wrapped_function(&mut self, value: &Expr, expr: &Spanned<ast::Expr>, expected: &Ty, before: (usize, usize)) -> Option<Expr> {
+        // A variable that changes something has another type.
+        let Ty::Func(own, _) = self.infer.shallow(&value.ty) else { return None };
+        let is_read = match value.kind {
+            ExprKind::Func(id, _) => {
+                self.env.func(id).params.iter().all(|param| matches!(permissions::passing(param), permissions::Passing::Borrow))
+            }
+            _ => own.iter().all(|param| permissions::value_passing(param) == permissions::Passing::Borrow),
+        };
         let needed = self.infer.shallow(expected);
         let needed = match &needed {
             Ty::Held(Hold::Mut, inner) => self.infer.shallow(inner),
             _ => needed,
         };
         let Ty::Func(params, _) = needed else { return None };
-        let is_read = def.params.iter().all(|param| matches!(permissions::passing(param), permissions::Passing::Borrow));
-        if !is_read || params.len() != def.params.len() || params.iter().any(|param| matches!(param, Ty::Held(Hold::MutParam, _))) {
+        if !is_read || params.len() != own.len() || params.iter().any(|param| matches!(param, Ty::Held(Hold::MutParam, _))) {
             return None;
         }
-        if self.infer.attempt(|infer| infer.coerce(ty, expected)) {
+        if self.infer.attempt(|infer| infer.coerce(&value.ty, expected)) {
             return None;
         }
         // The type arguments of the function are found again.
@@ -3954,6 +3960,11 @@ impl<'a> BodyChecker<'a> {
             Some(_) => None,
             None => Prim::from_name(name).map(Head::Prim),
         };
+        if let Some(Head::Named(id)) = head {
+            if let ast::Type::Union(_) = self.names[id.module].types[id.index].ty.0 {
+                return self.several_pattern(name, members, ty, types, span);
+            }
+        }
         // The type does not have to be imported.
         let index = match head.and_then(|head| types.iter().position(|ty| ty.head() == Some(head))) {
             None if types.iter().filter(|ty| self.env.head_name(ty) == name).count() == 1 => {
@@ -3988,6 +3999,39 @@ impl<'a> BodyChecker<'a> {
             }
         };
         Pattern::Variant { of: Cases::Union(types.to_vec()), index: index.unwrap_or_default(), values: vec![value] }
+    }
+
+    /// `FileError(e)`, where that is a name for an `A | B`. Not all of its types have to be possible here.
+    fn several_pattern(&mut self, name: &str, members: Option<&[ast::Pattern]>, ty: &Ty, types: &[Ty], span: &Span) -> Pattern {
+        // The name was noted already.
+        let index = self.index.take();
+        let written = ast::QualifiedType { path: vec![(name.to_string(), span.clone())], type_args: Vec::new() };
+        let meant = self.annotation(&(ast::Type::Ident(written), span.clone()));
+        self.index = index;
+        let found: Vec<Ty> = types.iter().filter(|ty| meant.members().contains(ty)).cloned().collect();
+        let part = Ty::union(found.iter().cloned());
+        let inner = match members {
+            _ if meant.has_error() => Pattern::Any,
+            None => Pattern::Any,
+            Some([member]) => self.pattern(member, if found.is_empty() { &Ty::Error } else { &part }),
+            Some(members) => {
+                self.error(format!("`{0}` stands for types here, and has one value: `{0}(x)`", name), span);
+                members.iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                Pattern::Any
+            }
+        };
+        match &found[..] {
+            _ if meant.has_error() => Pattern::Any,
+            [] => {
+                self.error(format!("none of the types in `{}` is one of `{}`", name, self.show(ty)), span);
+                Pattern::Any
+            }
+            [only] => {
+                let index = types.iter().position(|ty| ty == only).unwrap_or_default();
+                Pattern::Variant { of: Cases::Union(types.to_vec()), index, values: vec![inner] }
+            }
+            _ => Pattern::Several { of: types.to_vec(), part, inner: Box::new(inner) },
+        }
     }
 
     /// `| 0 =>` or `| "yes" =>`
@@ -4187,7 +4231,7 @@ fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) 
     match pattern {
         Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
         Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => {}
-        Pattern::Held(_, inner) | Pattern::Part(_, inner) => replace_bind(inner, id, by),
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => replace_bind(inner, id, by),
         Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
             values.iter_mut().for_each(|value| replace_bind(value, id, by))
         }

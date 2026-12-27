@@ -28,6 +28,8 @@ from std.process import environment
 from std.files import moveOver, fileInfo
 export from std.headers import Headers, BadMessage
 export from std.url import Url, parseUrl, BadUrl
+export from std.net import Unreachable, ConnectionLost
+export from std.tls import NotTrusted, Trust
 export from std.websocket import WebSocket
 
 # The server has answered, but not with what was asked for.

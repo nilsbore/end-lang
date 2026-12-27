@@ -181,10 +181,7 @@ fn type_arguments_do_not_convert() {
         "expected `Option[{name: String}]`, found `Option[Person]`",
     );
     rejects_with_common("def f(a: (Person, i32)) -> ({name: String}, i32) = a", "expected `({name: String}, i32)`");
-    rejects_with_common(
-        "def g(f: (Person) -> i32) -> i32 = 1\ndef h(x: {age: i32}) -> i32 = x.age\ndef k(own: ({age: i32}) -> i32) -> i32 = g(own)",
-        "expected `(Person) -> i32`, found `({age: i32}) -> i32`",
-    );
+    rejects_with_common("def f(a: Option[(Person) -> i32]) -> Option[({age: i32}) -> i32] = a", "found `Option[(Person) -> i32]`");
     // A literal is checked part by part, so its parts do convert.
     accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = (Some(a), a)");
 }
@@ -2988,4 +2985,40 @@ fn what_is_borrowed_can_be_shared() {
     rejects(&with("def f(p: Option[P]) -> Option[P] = p.shared()"), "It is your own already");
     rejects(&with("def f(ps: given Vec[P]) -> Vec[P] = collect(ps.give.taken().shared())"), "That is only for iterators whose items are borrowed");
     rejects(&with("def f(ps: Vec[P]) -> () =\n    ps.items().shared()\n    ()"), "has to be used");
+}
+
+#[test]
+fn a_name_for_several_types_in_a_pattern() {
+    let with = |code: &str| {
+        format!(
+            "def type A = {{n: i32}}\ndef type B = {{n: i32, b: bool}}\ndef type C = {{n: i32}}\ndef type AB = A | B\ndef type D = {{n: i32}}\n\
+             def type DE = D | String\ndef type ABD = AB | D\ndef f(x: A | B | C) -> i32 = match x:\n    {}",
+            code
+        )
+    };
+    accepts(&with("| AB(y) => y.n\n    | C(c) => c.n"));
+    accepts(&with("| AB => 1\n    | C => 2"));
+    accepts(&with("| AB({n = 1}) => 1\n    | AB({n}) => n\n    | _ => 2"));
+    // Not all of its types have to be possible.
+    accepts(&with("| ABD(y) => y.n\n    | C => 2"));
+    // Only what the arms above leave over
+    accepts(&with("| A => 1\n    | AB(y) => if y.b: y.n else: 2\n    | C => 3"));
+    rejects(&with("| AB(y) => y.n"), "does not cover `C(_)`");
+    rejects(&with("| AB({n = 1}) => 1\n    | C => 2"), "does not cover `A(_)`, `B(_)`");
+    rejects(&with("| A => 1\n    | B => 2\n    | AB => 3\n    | C => 4"), "the arms above already cover this");
+    rejects(&with("| DE => 1\n    | _ => 2"), "none of the types in `DE` is one of `A | B | C`");
+    rejects(&with("| AB(y) => if y.b: 1 else: 2\n    | C => 1"), "`A` has no field `b`");
+    rejects(&with("| AB(y, z) => 1\n    | _ => 1"), "`AB` stands for types here, and has one value: `AB(x)`");
+}
+
+#[test]
+fn functions_in_variables_can_ask_for_less() {
+    let with = |code: &str| format!("def type P = {{name: String, age: i32}}\ndef type E = {{message: String}}\ndef f(ps: Vec[P], text: String) -> () =\n    {}", code);
+    accepts(&with("let name = fn(p: {name: String}) => p.name\n    print(ps.map(name))\n    print(collect(ps.items().map(name)))"));
+    accepts(&with("let wrong = fn(e: {message: String}) => E(message = e.message)\n    let _ = readFile(path(text)).mapErr(wrong)"));
+    rejects(&with("let name = fn(p: {nick: String}) => p.nick\n    print(ps.map(name))"), "expected `mut (P) -> String`, found `({nick: String}) -> String`");
+    rejects(
+        "def g(ps: Vec[{name: String}]) -> () = ()\ndef type P = {name: String, age: i32}\ndef f(ps: Vec[P]) -> () = g(ps)",
+        "A function for all types with these fields takes a `T`, with `for T: {name: String}`",
+    );
 }

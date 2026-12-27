@@ -100,3 +100,12 @@ def test "names that look alike" =
     let names = ["build", "test", "lint", "-v"]
     assertEqual(["biuld", "tset", "Build", "lnt", "deploy", "x", "-x"].map(fn(name) => closest(name, names)), [Some("build"), None, Some("build"), Some("lint"), None, None, None])
     assertEqual((suggestion("buidl", names), suggestion("other", names)), (". Did you mean `build`?", ""))
+
+def test "values that are there several times, and other mistakes" =
+    let read = fn(words: Vec[String]) => parseArgs(words, "Tests.", fn(cli) =>
+        let days = cli.mut.eachParsed("--day", "a day", parseDate)
+        if days.len() > 2: cli.mut.problem("more than two days are too many")
+        days.map(fn(day) => day.day()))
+    assertEqual(read(["--day", "2024-05-01", "--day=2024-05-02"]).ok(), Some([1, 2]))
+    let wrong = read(["--day", "x", "--day", "2024-05-01", "--day", "2024-05-02", "--day", "2024-05-03"]).err().map(fn(e) => e.message).or("")
+    assert(wrong.startsWith("`--day`: ") && wrong.endsWith("\nmore than two days are too many"))

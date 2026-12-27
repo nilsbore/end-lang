@@ -11,6 +11,7 @@
 #
 # This downloads Mbed TLS when a program is compiled for the first time.
 from std.net import Connection, connect, connectWithin, Address, Unreachable, ConnectionLost
+export from std.net import Unreachable, ConnectionLost
 
 # The other side could not prove who it is. This can also mean that somebody is in between.
 export def type NotTrusted = {message: String}
