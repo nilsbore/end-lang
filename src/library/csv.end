@@ -103,8 +103,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
         if rest.startsWith("\""):
             rest = rest.slice(1, rest.len())
             let parts: Vec[String] = []
-            let is_open = true
-            while is_open:
+            while true:
                 match rest.find("\""):
                 | None =>
                     # The line break belongs to the value.
@@ -115,10 +114,9 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
                 | Some(at) =>
                     parts.mut.push(rest.slice(0, at))
                     rest = rest.slice(at + 1, rest.len())
-                    if rest.startsWith("\""):
-                        parts.mut.push("\"")
-                        rest = rest.slice(1, rest.len())
-                    else: is_open = false
+                    if !rest.startsWith("\""): break
+                    parts.mut.push("\"")
+                    rest = rest.slice(1, rest.len())
             values.mut.push(parts.items().join(""))
             if rest.isEmpty(): return Ok(Some(values))
             match rest.stripPrefix(self.separator):

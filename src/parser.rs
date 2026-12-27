@@ -29,6 +29,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         tokens,
         pos: 0,
         nesting: 0,
+        loops: Vec::new(),
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -72,6 +73,8 @@ struct Parser {
     tokens: Vec<Spanned<Token>>,
     /// See `columns`.
     columns: Vec<(usize, bool)>,
+    /// Where the lines of the loops around this start, if those can have an `else`.
+    loops: Vec<usize>,
     pos: usize,
     nesting: usize,
 }
@@ -197,7 +200,7 @@ impl Parser {
             ("an expression", _, Token::Let) => {
                 "In a condition, it is directly after `if`, `elif`, `while` or an `&&` between conditions, and never next to `||`".to_string()
             }
-            ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if`, in the same column".to_string(),
+            ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if` or a loop, in the same column. After `if a: for x in v: ...`, it can only belong to the `if`".to_string(),
             ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
             // Conditions
             ("`:`", _, Token::Assign) => "Write `==` to compare".to_string(),
@@ -246,7 +249,7 @@ impl Parser {
     /// a meaning at the start of a definition can be names here, as in `File.open(path)`.
     fn member_name(&mut self, what: &str) -> Parse<Spanned<String>> {
         let is_dot = self.pos > 0 && self.tokens[self.pos - 1].0 == Token::Dot;
-        if let (true, Token::Open | Token::Close | Token::From | Token::Import) = (is_dot, self.peek()) {
+        if let (true, Token::Open | Token::Close | Token::From | Token::Import | Token::Break | Token::Continue) = (is_dot, self.peek()) {
             let (name, span) = (self.peek().to_string().trim_matches('`').to_string(), self.span());
             self.advance();
             return Ok((name, span));
@@ -921,18 +924,20 @@ impl Parser {
                 Token::If => BlockExpr::If(parser.if_()?),
                 Token::Match => BlockExpr::Match(parser.match_()?),
                 Token::While => {
+                    let start = parser.pos;
                     parser.advance();
                     let conditions = parser.conditions()?;
-                    let body = Box::new(parser.body()?);
-                    BlockExpr::While(WhileExpr { conditions, body })
+                    let (body, otherwise) = parser.loop_body(start)?;
+                    BlockExpr::While(WhileExpr { conditions, body, otherwise })
                 }
                 Token::For => {
+                    let start = parser.pos;
                     parser.advance();
                     let pattern = parser.variable()?;
                     parser.expect(Token::In)?;
                     let expr = Box::new(parser.expression()?);
-                    let body = Box::new(parser.body()?);
-                    BlockExpr::For(ForExpr { pattern, expr, body })
+                    let (body, otherwise) = parser.loop_body(start)?;
+                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise })
                 }
                 Token::Newline => BlockExpr::Block(parser.block()?),
                 _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
@@ -940,6 +945,29 @@ impl Parser {
             let span = parser.span_from(start);
             Ok(AssignExpr::BlockExpr(Box::new(block), span))
         })
+    }
+
+    /// The body of the loop that starts at `start`, and its `else`. After `if c: for x in v: ...`, that belongs to the `if`. So a loop only
+    /// has one if its line starts with it, or gives it to something, as in `let x = for ...`.
+    fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
+        let line = self.line_start(start);
+        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::Return | Token::Break);
+        let has_other = matches!(self.tokens[line].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
+        if start != line && (!is_given || has_other) {
+            return Ok((Box::new(self.body()?), None));
+        }
+        self.loops.push(line);
+        let body = self.body();
+        self.loops.pop();
+        let is_outside = self.is_outside(self.columns[start].0);
+        let otherwise = if body.is_ok() && !is_outside && self.eat_continuation(&Token::Else) { Some(self.body()?) } else { None };
+        Ok((Box::new(body?), otherwise))
+    }
+
+    /// The first token in the line of this one.
+    fn line_start(&self, at: usize) -> usize {
+        let is_layout = |token: &Token| matches!(token, Token::Newline | Token::Indent | Token::Dedent);
+        self.tokens[..at].iter().rposition(|(token, _)| is_layout(token)).map_or(0, |before| before + 1)
     }
 
     fn block(&mut self) -> Parse<Block> {
@@ -978,10 +1006,15 @@ impl Parser {
             }
             Token::Return => {
                 self.advance();
-                Statement::Return(match self.peek() {
-                    Token::Newline | Token::Dedent | Token::Eof | Token::Else | Token::Elif => None,
-                    _ => Some(Box::new(self.block_or_expression()?)),
-                })
+                Statement::Return(self.optional_value()?)
+            }
+            Token::Break => {
+                self.advance();
+                Statement::Break(self.optional_value()?)
+            }
+            Token::Continue => {
+                self.advance();
+                Statement::Continue
             }
             Token::Def => return self.error("functions cannot be defined inside other functions"),
             Token::Indent => return self.error("this is indented, but belongs to nothing above it"),
@@ -991,6 +1024,16 @@ impl Parser {
             }
         };
         Ok((statement, self.span_from(start)))
+    }
+
+    /// What a `return` or `break` gives.
+    fn optional_value(&mut self) -> Parse<Option<Box<AssignExpr>>> {
+        Ok(match self.peek() {
+            Token::Newline | Token::Dedent | Token::Eof | Token::Else | Token::Elif => None,
+            // The end of a function in brackets, or of an arm
+            Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Pipe => None,
+            _ => Some(Box::new(self.block_or_expression()?)),
+        })
     }
 
     /// The same for a function, which can also be a single assignment, as in `fn(x) => x = 1`.
@@ -1049,12 +1092,15 @@ impl Parser {
 
     fn if_(&mut self) -> Parse<IfExpr> {
         let column = self.columns[self.pos].0;
+        // After `for x in v: if c: ...`, an `else` in the next line belongs to the loop.
+        let is_in_loop = self.loops.last() == Some(&self.line_start(self.pos));
+        let is_over = |parser: &Self| parser.is_outside(column) || is_in_loop && parser.at(&Token::Newline);
         self.advance();
         let mut branches = vec![(self.conditions()?, self.body()?)];
-        while !self.is_outside(column) && self.eat_continuation(&Token::Elif) {
+        while !is_over(self) && self.eat_continuation(&Token::Elif) {
             branches.push((self.conditions()?, self.body()?));
         }
-        let else_body = Box::new(if !self.is_outside(column) && self.eat_continuation(&Token::Else) {
+        let else_body = Box::new(if !is_over(self) && self.eat_continuation(&Token::Else) {
             Some(self.body()?)
         } else {
             None
@@ -1479,7 +1525,10 @@ impl Parser {
                 return self.error(format!("{} needs parentheses around it inside an expression", self.peek()));
             }
             Token::While | Token::For => {
-                return self.error(format!("{} cannot be used inside an expression", self.peek()));
+                return self.error(format!("{} cannot be used inside an expression. Give its value to a variable, as in `let x = for ...`", self.peek()));
+            }
+            Token::Break | Token::Continue | Token::Return => {
+                return self.error(format!("{} is a statement, and cannot be used inside an expression", self.peek()));
             }
             Token::Fn => {
                 self.advance();
@@ -2226,6 +2275,59 @@ def localHelper() -> i32 = 42
         // The first `else` belongs to the `if`.
         assert!(!has_else(&["let x = if a: b else: c", "x"]));
         assert!(has_else(&["let A(x) = if a: b else: c else: return", "x"]));
+    }
+
+    #[test]
+    fn whose_else_it_is() {
+        // Whether the first statement is a loop, or gives one to a variable, and how many `else` that loop and the `if` in it have.
+        fn count(block: &BlockExpr) -> (usize, usize) {
+            let inside = |body: &ControlExpr| match body {
+                ControlExpr::Block(block) => match &block.body[0].0 {
+                    Statement::Expr(expr) => match &**expr {
+                        AssignExpr::BlockExpr(block, _) => count(block),
+                        _ => (0, 0),
+                    },
+                    _ => (0, 0),
+                },
+                _ => (0, 0),
+            };
+            match block {
+                BlockExpr::For(ForExpr { body, otherwise, .. }) | BlockExpr::While(WhileExpr { body, otherwise, .. }) => {
+                    let (loops, ifs) = inside(body);
+                    (loops + otherwise.is_some() as usize, ifs)
+                }
+                BlockExpr::If(if_) => {
+                    let (loops, ifs) = inside(&if_.branches[0].1);
+                    (loops, ifs + if_.else_body.is_some() as usize)
+                }
+                _ => (0, 0),
+            }
+        }
+        let of = |value: &AssignExpr| match value {
+            AssignExpr::BlockExpr(block, _) => count(block),
+            _ => panic!("{:?}", value),
+        };
+        let owners = |lines: &[&str]| match &body(&[lines, &["z"]].concat())[0] {
+            Statement::Expr(value) | Statement::Return(Some(value)) => of(value),
+            Statement::Let(let_) => of(&let_.value),
+            _ => panic!("{:?}", lines),
+        };
+        for start in ["", "let x = ", "return "] {
+            for loop_ in ["for a in v:", "while c:", "while let A(b) = c:"] {
+                let line = format!("{}{}", start, loop_);
+                assert_eq!(owners(&[&line, "    if d: break", "else: 1"]), (1, 0), "{}", line);
+                assert_eq!(owners(&[&format!("{} if d: break", line), "else: 1"]), (1, 0), "{}", line);
+                assert_eq!(owners(&[&format!("{} if d: break else: 2", line), "else: 1"]), (1, 1), "{}", line);
+                assert_eq!(owners(&[&format!("{} break else: 1", line)]), (1, 0), "{}", line);
+            }
+        }
+        assert_eq!(owners(&["if c: for a in v: break", "else: 1"]), (0, 1));
+        assert_eq!(owners(&["if c: for a in v: if d: break", "else: 1"]), (0, 1));
+        assert_eq!(owners(&["for a in v: for b in w: break", "else: 1"]), (1, 0));
+        assert_eq!(owners(&["for a in v:", "    for b in w: break", "    else: 1", "else: 2"]), (2, 0));
+        assert_eq!(owners(&["for a in v:", "    if d: 1", "    else: 2"]), (0, 1));
+        assert!(matches!(body(&["break", "break 1", "continue"])[..], [Statement::Break(None), Statement::Break(Some(_)), Statement::Continue]));
+        assert!(error("def f() -> i32 = 1 + break").starts_with("`break` is a statement"));
     }
 
     #[test]

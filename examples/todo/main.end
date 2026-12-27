@@ -36,18 +36,13 @@ def interactive() -> () =
         show(screen.mut)
 
 def read_commands(put: Sender[Message]) -> () =
-    let going = true
-    while going:
-        match readLine():
-        | None => going = false
-        | Some(line) =>
-            let words = line.trim().split(" ")
-            match words[0].toInt():
-            | Some(at) =>
-                if words.len() == 1: put.put(Press(i32(at)))
-                else: put.put(Enter(i32(at), words.items().skip(1).join(" ")))
-            | None => if words[0] == "quit": going = false
-            else: print("type a number, a number and a text, or quit")
+    while let Some(line) = readLine():
+        let words = line.trim().split(" ")
+        if words[0] == "quit": break
+        if let Some(at) = words[0].toInt():
+            if words.len() == 1: put.put(Press(i32(at)))
+            else: put.put(Enter(i32(at), words.items().skip(1).join(" ")))
+        else: print("type a number, a number and a text, or quit")
     put.put(Quit)
 
 def show(screen: mut Screen) -> () =

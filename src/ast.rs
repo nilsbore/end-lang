@@ -390,6 +390,8 @@ pub struct ForExpr {
     pub pattern: Pattern,
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
+    /// What happens if no `break` stops the loop.
+    pub otherwise: Option<ControlExpr>,
 }
 
 #[derive(Clone, Debug)]
@@ -397,6 +399,7 @@ pub struct WhileExpr {
     /// More than one only if there is a pattern.
     pub conditions: Vec<Condition>,
     pub body: Box<ControlExpr>,
+    pub otherwise: Option<ControlExpr>,
 }
 
 #[derive(Clone, Debug)]
@@ -443,6 +446,8 @@ pub enum Statement {
     Let(Box<Let>),
     Assign(Box<Assign>),
     Return(Option<Box<AssignExpr>>),
+    Break(Option<Box<AssignExpr>>),
+    Continue,
 }
 
 #[derive(Clone, Debug)]

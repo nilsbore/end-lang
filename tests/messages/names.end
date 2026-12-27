@@ -27,5 +27,4 @@ def main() -> () =
     print(match Red:
         | Rde => 1
         | _ => 2)
-    while true:
-        break
+    while true: beak

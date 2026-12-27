@@ -223,7 +223,7 @@ Error: expected an expression, found `else`
     │     ──┬─
     │       ╰─── this is `else`
     │
-    │ Help: It belongs to an `if`, in the same column
+    │ Help: It belongs to an `if` or a loop, in the same column. After `if a: for x in v: ...`, it can only belong to the `if`
 ────╯
 
 Error: expected a variable name, but `ref` is a reserved word

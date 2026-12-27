@@ -58,7 +58,7 @@ pub fn definition(word: &str) -> Option<&'static str> {
         "mod" | "module" | "namespace" | "package" => "Every file is a module, named like the file",
         "async" => "Every function can wait, and `spawn(fn() => ...)` runs one at the same time",
         "test" => "Write `def test \"what it is about\" = ...`",
-        "if" | "for" | "while" | "match" | "return" => "Statements belong into a function, such as `def main() -> () = ...`",
+        "if" | "for" | "while" | "match" | "return" | "break" | "continue" => "Statements belong into a function, such as `def main() -> () = ...`",
         _ => return None,
     })
 }
@@ -77,7 +77,6 @@ pub fn value(name: &str) -> Option<&'static str> {
         "str" | "repr" | "format" => "Use `x.toString()`, and `+` to put texts together",
         "int" | "Int" | "integer" | "parseInt" => "Use `text.toInt()` for a text, and `i32(x)` for a number",
         "float" | "Float" | "double" | "parseFloat" => "Use `text.toFloat()` for a text, and `f64(x)` for a number",
-        "break" | "continue" => "Loops always go on. Put this one into a function, and use `return` to leave it",
         "self" | "this" => "A method has it as a parameter: `def Name.method(self: Name) -> ...`",
         "raise" | "throw" => "Return an error with `Err(...)`, or stop the program with `panic(...)`",
         "input" | "gets" => "Use `readLine()`",

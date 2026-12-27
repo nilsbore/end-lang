@@ -12,6 +12,9 @@ def storm() -> i32 =
             let kept = [after(milliseconds(1), hit), every(milliseconds(1), fn() => sleep(milliseconds(0.3)))]
             sleep(milliseconds(0.1) * f64(k % 7))))
     for task in tasks: task.wait()
+    # On a busy computer, all of them can have been stopped before their time came. The next one still has to work
+    let last = every(milliseconds(1), hit)
+    while hits.get() == 0: sleep(milliseconds(1))
     hits.get()
 
 def owner() -> Cleanup =

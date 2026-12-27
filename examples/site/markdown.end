@@ -111,23 +111,17 @@ def code(lines: mut Lines) -> Result[Block, MarkdownError] =
 def list(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownError] =
     let start: Option[String] = None
     let items: Vec[Vec[Block]] = []
-    let is_open = true
-    while is_open:
-        match lines.peek().map(fn(line) => (line.number, item.fits(line.text))):
-        | Some((number, Some(found))) =>
-            # A list with numbers ends where one without them starts.
-            let own = found.group(2)
-            if !items.isEmpty() && own.isSome() != start.isSome():
-                is_open = false
-            else:
-                if items.isEmpty(): start = own
-                lines.at = lines.at + 1
-                let indent = " ".repeat(found.group(1).or("").len())
-                let more = lines.mut.takeWhile(fn(line) => line.isEmpty() || line.text.startsWith(indent))
-                let inside = [Source(number = number, text = found.group(3).or(""))]
-                inside.mut.extend(more.map(fn(line) => Source(number = line.number, text = line.text.stripPrefix(indent).or(""))))
-                items.mut.push(blocks(inside.give, ids.mut)?)
-        | _ => is_open = false
+    while let Some((number, Some(found))) = lines.peek().map(fn(line) => (line.number, item.fits(line.text))):
+        # A list with numbers ends where one without them starts.
+        let own = found.group(2)
+        if !items.isEmpty() && own.isSome() != start.isSome(): break
+        if items.isEmpty(): start = own
+        lines.at = lines.at + 1
+        let indent = " ".repeat(found.group(1).or("").len())
+        let more = lines.mut.takeWhile(fn(line) => line.isEmpty() || line.text.startsWith(indent))
+        let inside = [Source(number = number, text = found.group(3).or(""))]
+        inside.mut.extend(more.map(fn(line) => Source(number = line.number, text = line.text.stripPrefix(indent).or(""))))
+        items.mut.push(blocks(inside.give, ids.mut)?)
     match start:
     | Some(number) => Ok(Numbers(number.toInt().or(1), items.give))
     | None => Ok(Bullets(items.give))

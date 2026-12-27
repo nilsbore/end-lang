@@ -245,8 +245,10 @@ fn solver<'a>(
         ends: Vec::new(),
         loans: Vec::new(),
         count: body.locals.len(),
-        found_by_patterns: Vec::new(),
+        inside: Vec::new(),
         leaving: Vec::new(),
+        loops: Vec::new(),
+        rounds: Vec::new(),
     };
     builder.add(Event::Join);
     builder.params();
@@ -274,10 +276,23 @@ struct Builder<'a> {
     loans: Vec<Loan>,
     /// Variables so far, with the ones for values in between.
     count: usize,
-    /// The variables of the patterns around this.
-    found_by_patterns: Vec<LocalId>,
+    /// The variables of the blocks, loops and patterns around this.
+    inside: Vec<LocalId>,
     /// For each `Otherwise` around this, how many of these there were before it, and the ends that lead to its second part.
     leaving: Vec<(usize, Vec<NodeId>)>,
+    loops: Vec<LoopEnds>,
+    /// The same as `leaving`, for each `Round` around this and its end.
+    rounds: Vec<(usize, Vec<NodeId>)>,
+}
+
+/// A loop with a `break`.
+struct LoopEnds {
+    /// How many variables there were before it.
+    outside: usize,
+    /// Stands for its value.
+    result: LocalId,
+    any: bool,
+    ends: Vec<NodeId>,
 }
 
 impl<'a> Builder<'a> {
@@ -637,17 +652,55 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Otherwise(first, second) => {
                 let mut branches = Branches::new(self);
-                self.leaving.push((self.found_by_patterns.len(), Vec::new()));
+                self.leaving.push((self.inside.len(), Vec::new()));
                 branches.add(self, first);
                 self.ends = self.leaving.pop().expect("it was just added").1;
                 branches.add(self, second);
                 branches.finish(self, expr)
             }
+            ExprKind::Loop(loop_, otherwise) => {
+                let mut branches = Branches::new(self);
+                self.loops.push(LoopEnds { outside: self.inside.len(), result: branches.result, any: false, ends: Vec::new() });
+                self.value(loop_);
+                let LoopEnds { any, mut ends, .. } = self.loops.pop().expect("it was just added");
+                match otherwise {
+                    Some(otherwise) => branches.add(self, otherwise),
+                    None => branches.ends.append(&mut self.ends),
+                }
+                branches.any |= any;
+                branches.ends.append(&mut ends);
+                branches.finish(self, expr)
+            }
+            ExprKind::Break(value) => {
+                let sources = value.as_ref().map(|value| self.value(value)).unwrap_or_default();
+                let held = self.hold(sources);
+                let LoopEnds { outside, result, .. } = *self.loops.last().expect("there is a loop around this");
+                self.end_since(outside, span);
+                let sources = self.release(held, span);
+                let any = !sources.is_empty();
+                self.add_if_reached(Event::Define(result, sources));
+                let mut ends = std::mem::take(&mut self.ends);
+                let loop_ = self.loops.last_mut().expect("there is a loop around this");
+                loop_.any |= any;
+                loop_.ends.append(&mut ends);
+                Vec::new()
+            }
+            ExprKind::Round(body) => {
+                self.rounds.push((self.inside.len(), Vec::new()));
+                self.value(body);
+                self.ends.extend(self.rounds.pop().expect("it was just added").1);
+                Vec::new()
+            }
+            ExprKind::Continue => {
+                let (outside, mut ends) = self.rounds.pop().expect("there is a loop around this");
+                self.end_since(outside, span);
+                ends.append(&mut self.ends);
+                self.rounds.push((outside, ends));
+                Vec::new()
+            }
             ExprKind::Leave => {
                 let (outside, mut ends) = self.leaving.pop().expect("there is an `Otherwise` around this");
-                for id in self.found_by_patterns[outside..].to_vec() {
-                    self.end(id, span);
-                }
+                self.end_since(outside, span);
                 ends.append(&mut self.ends);
                 self.leaving.push((outside, ends));
                 Vec::new()
@@ -681,7 +734,9 @@ impl<'a> Builder<'a> {
                     _ => self.keep(&self.locals[*id].ty, sources),
                 };
                 self.add(Event::Define(*id, sources));
+                self.inside.push(*id);
                 self.value(body);
+                self.inside.pop();
                 self.end(*id, span);
                 self.repeat(start);
                 self.ends = done;
@@ -1034,19 +1089,25 @@ impl<'a> Builder<'a> {
 
     fn block(&mut self, items: &[Expr], expr: &Expr) -> Vec<Source> {
         let mut sources = Vec::new();
+        let outside = self.inside.len();
         for (index, item) in items.iter().enumerate() {
             let found = self.value(item);
+            self.inside.extend(declared(item));
             if index + 1 == items.len() && !expr.ty.is_unit() && expr.ty != Ty::Never {
                 sources = found;
             }
         }
         let held = self.hold(sources);
-        for item in items {
-            for id in declared(item) {
-                self.end(id, &expr.span);
-            }
-        }
+        self.end_since(outside, &expr.span);
+        self.inside.truncate(outside);
         self.release(held, &expr.span)
+    }
+
+    /// All variables but the first ones go out of scope here.
+    fn end_since(&mut self, outside: usize, span: &Span) {
+        for id in self.inside[outside..].to_vec() {
+            self.end(id, span);
+        }
     }
 
     /// A variable goes out of scope. What a pointer points at does not end with it.
@@ -1097,10 +1158,10 @@ impl<'a> Builder<'a> {
                 };
                 self.add(Event::Define(*id, sources));
             }
-            let outside = self.found_by_patterns.len();
-            self.found_by_patterns.extend(&variables);
+            let outside = self.inside.len();
+            self.inside.extend(&variables);
             branches.add_ending(self, body, &variables);
-            self.found_by_patterns.truncate(outside);
+            self.inside.truncate(outside);
         }
         branches.finish(self, expr)
     }

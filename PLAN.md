@@ -721,6 +721,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] `if let`, `let ... else` and `while let`, with several conditions (2026-12-27). In the examples, 42 of 217 `match` had an arm that did nothing. **Decided:** without an `else`, they
   cannot ignore a value of a type with `MustUse`. So the rule is not about `Result`, and `.ok()` and `.err()` already say what does not matter. An exception for
   an ignored `()`, as in `if let Err(e) = save()`, would make it depend on the type of the value if a caller compiles. It could still be added later
+- [x] `break`, `break x` and `continue` (2026-12-27). **Decided:** a loop that can end by itself only has a value with an `else`, like an `if`, and is not an `Option`
+  without a word. `break` is `break ()`, and does not lead to the `else`, so that a loop that was stopped does not look like one that was not. The `else` belongs to what is
+  at the start of the line, and not to the closest loop with a `break`, since adding one would then change what an `else` is for. No labels: that is what `return` is for
 - [x] `std.files` can read where a link leads, and read and change permissions and times (2026-12-27)
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
