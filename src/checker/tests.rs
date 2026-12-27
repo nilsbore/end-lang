@@ -2846,6 +2846,28 @@ fn a_result_does_not_borrow_from_something_released() {
 }
 
 #[test]
+fn a_function_can_say_what_it_needs() {
+    let with = |code: &str| {
+        format!(
+            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\n\
+             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\n\
+             def File.later(self: File) -> ref[self] () -> String = fn() => self.name\n\
+             def File.add(self: File, other: Vec[String]) -> ref[other] () -> i32 = fn() => other.len()\n\
+             def pick(all: Vec[T]) -> ref[all] T for T: type = all[0]\n{}",
+            code
+        )
+    };
+    rejects(&with("def f() -> String = made().later()()"), "this would release the `File` right away");
+    rejects(&with("def f() -> () =\n    let x = made()\n    let g = x.later()\n    let _ = x.give\n    print(g())"), "`x` cannot be moved while it is borrowed");
+    rejects(&with("def f() -> () -> String =\n    let x = made()\n    x.later()"), "this borrows from `x`, which ends with the function");
+    rejects(&with("def f(v: mut Vec[String]) -> () =\n    let g = made().add(v)\n    v.mut.pop()\n    print(g())"), "`v` cannot be changed while it is borrowed");
+    accepts(&with("def f() -> () =\n    let x = made()\n    let g = x.later()\n    print(g())\n    let _ = x.give"));
+    accepts(&with("def f(v: mut Vec[String]) -> () =\n    let g = made().add(v)\n    print(g())\n    v.mut.pop()"));
+    // This function was in the list before, and a copy of it does not need that
+    accepts(&with("def f(all: mut Vec[() -> i32]) -> i32 =\n    let g = pick(all)\n    all.mut.clear()\n    g()"));
+}
+
+#[test]
 fn what_is_taken_out_is_not_borrowed() {
     let job = "def type Job = {run: () -> i32}\n";
     accepts(&format!(

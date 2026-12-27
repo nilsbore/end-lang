@@ -97,6 +97,8 @@ def main() -> () =
 If a new or moved value has a `Cleanup` that the pattern does not mention, it would be released at once. So that has to be written, as `cleanup = _`.
 The same goes for using only a part of it, as in `temporaryDirectory()?.path`, or as a type without the `Cleanup`: keep it in a variable first.
 A method can be called on a new value, as in `File.open(p)?.readLine()`, unless its result borrows from it, as with `-> ref[self] Path`.
+Who writes a type with a `Cleanup` says with `ref[self]` which results are only good as long as the value is there. That is also for texts, numbers and
+functions, where nothing else can tell: a copied path is still a text after its file was removed.
 
 ### Sum Types (Algebraic Data Types)
 ```python
