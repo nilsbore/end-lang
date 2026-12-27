@@ -1,0 +1,1387 @@
+//! Step 2: turn the definitions of a module into its interface, using only the names that
+//! other modules define. Step 3: merge the interfaces.
+
+use super::index::{Index, Kind, Suggestion, Target, Use, MARKER};
+use super::foreign;
+use super::infer::Infer;
+use super::names::{self, Names};
+use super::permissions::{is_mut, passing, Passing};
+use super::types::*;
+use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
+use crate::hints;
+use crate::library;
+use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
+use crate::graph::cycles;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct TypeParam {
+    pub name: Arc<str>,
+    pub is_size: bool,
+}
+
+impl TypeParam {
+    pub fn of(param: &GenericParam) -> Self {
+        TypeParam { name: param.name.clone(), is_size: param.is_size }
+    }
+}
+
+/// Sizes are used as an `i32`.
+const LARGEST_SIZE: u64 = i32::MAX as u64;
+
+/// Resolves the types written in one module.
+pub struct Resolver<'a> {
+    /// All modules, as `names[module]`.
+    names: &'a [Names<'a>],
+    scope: &'a BTreeMap<String, Symbol>,
+    prelude: &'a Names<'a>,
+    module: usize,
+    /// The names for an `A | B` that are being looked up, and those that were.
+    expanding: Vec<TypeId>,
+    expanded: HashMap<TypeId, Ty>,
+    /// One of them led back to itself.
+    is_cyclic: bool,
+    /// The type parameters that can be used at this point.
+    pub params: Vec<TypeParam>,
+    /// Inside the type of a result, the origins of each `ref`.
+    origins: Option<Vec<Option<Spanned<Place>>>>,
+    /// Directly in the definition of a type, the private fields so far.
+    private: Option<BTreeSet<String>>,
+    pub claims: Claims,
+    pub errors: Vec<Diagnostic>,
+    pub index: Index,
+}
+
+/// The parts of an intersection as it was written.
+#[derive(Default)]
+struct Parts {
+    /// A type that cannot be combined with named types or fields.
+    base: Option<(Ty, Span)>,
+    meet: Meet,
+    traits: Vec<(TraitRef, Span)>,
+    universe: bool,
+    failed: bool,
+}
+
+impl<'a> Resolver<'a> {
+    pub fn new(names: &'a [Names<'a>], module: usize, scope: &'a BTreeMap<String, Symbol>) -> Self {
+        Resolver {
+            names,
+            scope,
+            prelude: &names[PRELUDE],
+            module,
+            expanding: Vec::new(),
+            expanded: HashMap::new(),
+            is_cyclic: false,
+            params: Vec::new(),
+            origins: None,
+            private: None,
+            claims: Claims::default(),
+            errors: Vec::new(),
+            index: Index::default(),
+        }
+    }
+
+    fn error(&mut self, message: impl Into<String>, span: &Span) {
+        self.errors.push(Diagnostic::new(message, span.clone()));
+    }
+
+    fn lookup(&self, name: &str) -> Option<Symbol> {
+        let prelude =
+            || self.prelude.defined.get(name).filter(|def| def.exported).map(|def| def.symbol);
+        self.scope.get(name).copied().or_else(prelude)
+    }
+
+    /// The type of a value. Its claims are recorded.
+    pub fn value(&mut self, ty: &Spanned<Type>) -> Ty {
+        let private = self.private.take();
+        let (result, traits) = self.value_and_traits(ty);
+        self.private = private;
+        for (trait_, span) in traits {
+            self.claims.trait_args.push((result.clone(), trait_.clone(), span.clone()));
+            self.claims.traits.push((result.clone(), trait_, span));
+        }
+        result
+    }
+
+    fn value_and_traits(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitRef, Span)>) {
+        if let Type::Permission(permission, inner) = &ty.0 {
+            return (self.held(permission, inner, &ty.1), Vec::new());
+        }
+        if let Type::Union(types) = &ty.0 {
+            return (self.union(types), Vec::new());
+        }
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return (Ty::Error, Vec::new());
+        }
+        if parts.universe {
+            self.error("`type` can only be used as the bound of a type parameter", &ty.1);
+            return (Ty::Error, Vec::new());
+        }
+        let traits = std::mem::take(&mut parts.traits);
+        match self.combine(parts) {
+            Some(result) => {
+                self.claims.types.push((result.clone(), ty.1.clone()));
+                (result, traits)
+            }
+            None => {
+                self.error(
+                    format!(
+                        "`{0}` is a trait, not a type. Use a type parameter: `x: T` with `for T: {0}`",
+                        ty.0
+                    ),
+                    &ty.1,
+                );
+                (Ty::Error, Vec::new())
+            }
+        }
+    }
+
+    /// `A | B`
+    fn union(&mut self, types: &[Spanned<Type>]) -> Ty {
+        let mut found: Vec<Ty> = Vec::new();
+        let mut failed = false;
+        for written in types {
+            let ty = self.value(written);
+            // One of them can have a name for several.
+            let parts = if let Ty::Union(parts) = ty { parts } else { vec![ty] };
+            for ty in parts {
+                let same = found.iter().find(|other| other.head() == ty.head());
+                match (ty.head(), same) {
+                    (None, _) => {
+                        if ty != Ty::Error {
+                            let message = "only types with a name can be in an `A | B`. Define one with `def type`";
+                            self.error(message, &written.1);
+                        }
+                        failed = true;
+                    }
+                    (_, Some(same)) if *same != ty => {
+                        let message = "an `A | B` cannot have the same type with different arguments, because a \
+                                       pattern could not tell them apart";
+                        self.error(message, &written.1);
+                        failed = true;
+                    }
+                    (_, Some(_)) => {}
+                    (_, None) => found.push(ty),
+                }
+            }
+        }
+        if failed { Ty::Error } else { Ty::union(found) }
+    }
+
+    /// If this is a name for an `A | B`, that is what it means everywhere.
+    fn expand(&mut self, id: TypeId, args: &[Ty]) -> Option<Ty> {
+        let names = self.names;
+        let def = names[id.module].types[id.index];
+        let Type::Union(types) = &def.ty.0 else { return None };
+        if !self.expanded.contains_key(&id) {
+            let ty = if self.expanding.contains(&id) {
+                Ty::Error
+            } else {
+                let scope = match id.module == self.module {
+                    true => self.scope.clone(),
+                    false => scope(id.module, names, &mut Vec::new()),
+                };
+                // Mistakes are reported where it is defined.
+                let mut resolver = Resolver::new(names, id.module, &scope);
+                resolver.expanding = [&self.expanding[..], &[id]].concat();
+                resolver.generics(&def.generics);
+                let ty = resolver.union(types);
+                self.is_cyclic |= resolver.is_cyclic;
+                ty
+            };
+            self.expanded.insert(id, ty);
+        }
+        Some(self.expanded[&id].subst(args))
+    }
+
+    /// A parameter of a function type, which can be `mut`.
+    pub fn function_param(&mut self, ty: &Spanned<Type>) -> Ty {
+        match &ty.0 {
+            Type::Permission(permission, inner)
+                if permission.kind == PermissionKind::Mut && !matches!(inner.0, Type::Func(..)) =>
+            {
+                if let Some((_, span)) = permission.origins.first() {
+                    self.error("only a result can say what it borrows from", span);
+                }
+                Ty::held(Hold::MutParam, self.value(inner))
+            }
+            _ => self.value(ty),
+        }
+    }
+
+    /// A permission inside another type.
+    fn held(&mut self, permission: &Permission, ty: &Spanned<Type>, span: &Span) -> Ty {
+        let ty = self.value(ty);
+        let hold = match permission.kind {
+            PermissionKind::Ref => Hold::Ref,
+            // Everything is owned unless it says otherwise.
+            PermissionKind::Given => return ty,
+            PermissionKind::Mut => {
+                self.error("`mut` cannot be used inside another type yet", span);
+                return Ty::Error;
+            }
+        };
+        if hold == Hold::Ref {
+            match &mut self.origins {
+                Some(origins) if permission.origins.is_empty() => origins.push(None),
+                Some(origins) => origins.extend(permission.origins.iter().cloned().map(Some)),
+                None if permission.origins.is_empty() => {}
+                None => self.error("only the result of a function can name what it borrows from", span),
+            }
+        }
+        Ty::held(hold, ty)
+    }
+
+    /// `None` when there were only traits.
+    fn combine(&mut self, parts: Parts) -> Option<Ty> {
+        let Parts { base, meet, .. } = parts;
+        let is_empty = meet.named.is_empty() && meet.fields.is_empty();
+        match base {
+            Some((base, _)) if is_empty => Some(base),
+            Some((_, span)) => {
+                self.error("this type cannot be combined with named types or fields", &span);
+                Some(Ty::Error)
+            }
+            None if is_empty => None,
+            None if meet.fields.is_empty() && meet.named.len() == 1 => {
+                let (id, args) = meet.named.into_iter().next().unwrap();
+                Some(Ty::Named(id, args))
+            }
+            None => Some(Ty::Meet(meet)),
+        }
+    }
+
+    fn set_base(&mut self, parts: &mut Parts, ty: Ty, span: &Span) {
+        match &parts.base {
+            Some((other, _)) if *other != ty => {
+                self.error("no value can have both of these types", span);
+                parts.failed = true;
+            }
+            _ => parts.base = Some((ty, span.clone())),
+        }
+    }
+
+    fn parts(&mut self, (ty, span): &Spanned<Type>, parts: &mut Parts) {
+        match ty {
+            Type::Intersection(a, b) => {
+                self.parts(a, parts);
+                self.parts(b, parts);
+            }
+            Type::Union(_) => {
+                self.error("an `A | B` cannot be combined with other types or bounds", span);
+                parts.failed = true;
+            }
+            Type::UniverseType => parts.universe = true,
+            Type::Size(_) | Type::Arithmetic(..) | Type::AnySize => {
+                self.error(format!("`{}` is a size, not a type", ty), span);
+                parts.failed = true;
+            }
+            Type::Opaque => {
+                self.error("`pass` is only allowed as the whole definition of a type", span);
+                parts.failed = true;
+            }
+            Type::Enum(_) => {
+                self.error("variants are only allowed as the whole definition of a type", span);
+                parts.failed = true;
+            }
+            Type::Permission(..) => {
+                self.value(&(ty.clone(), span.clone()));
+                parts.failed = true;
+            }
+            Type::Literal(literal) => {
+                let prim = match literal {
+                    LiteralType::Bool => Prim::Bool,
+                    LiteralType::Char => Prim::Char,
+                    LiteralType::Str => Prim::String,
+                    LiteralType::Int | LiteralType::Nat | LiteralType::Real => {
+                        let example = match literal {
+                            LiteralType::Real => "f64",
+                            LiteralType::Nat => "u32",
+                            _ => "i32",
+                        };
+                        self.error(
+                            format!("`{}` does not say how large it is, use a type like `{}`", ty, example),
+                            span,
+                        );
+                        parts.failed = true;
+                        return;
+                    }
+                };
+                self.set_base(parts, Ty::Prim(prim), span);
+            }
+            Type::Tuple(items) => {
+                let items = items.iter().map(|ty| self.value(ty)).collect();
+                self.set_base(parts, Ty::Tuple(items), span);
+            }
+            Type::Func(params, result) => {
+                let params = params.iter().map(|ty| self.function_param(ty)).collect();
+                let result = Box::new(self.value(result));
+                self.set_base(parts, Ty::Func(params, result), span);
+            }
+            Type::Struct(fields) => {
+                if fields.is_empty() {
+                    self.error("a type needs at least one field, use `()` for no value", span);
+                    parts.failed = true;
+                }
+                for field in fields {
+                    // The types inside of this one are not definitions.
+                    let mut private = self.private.take();
+                    if field.private && private.as_mut().map(|all| all.insert(field.name.clone())).is_none() {
+                        let message = "only the fields in the definition of a type can be private";
+                        self.error(message, &field.name_span);
+                    }
+                    let ty = self.value(&field.ty);
+                    self.private = private;
+                    if parts.meet.fields.insert(field.name.clone(), ty).is_some() {
+                        self.error(format!("field `{}` is repeated", field.name), &field.name_span);
+                        parts.failed = true;
+                    }
+                }
+            }
+            Type::Ident(name) => self.name(name, span, parts),
+        }
+    }
+
+    /// A type argument, which is a size if the parameter is one.
+    pub fn arg(&mut self, ty: &Spanned<Type>, is_size: bool) -> Ty {
+        if let (Type::Arithmetic(left, operator, right), true) = (&ty.0, is_size) {
+            if *operator == '-' {
+                let message = format!(
+                    "sizes cannot be subtracted, since there could be less than nothing. Call the smaller one `{0}`, and write `{0} + {1}` where the larger one is",
+                    left.0, right.0
+                );
+                self.error(message, &ty.1);
+                return Ty::Error;
+            }
+            let (left, right) = (self.arg(left, true), self.arg(right, true));
+            let (Some(left), Some(right)) = (Polynomial::of(&left), Polynomial::of(&right)) else { return Ty::Error };
+            let sum = if *operator == '+' { left.plus(&right, 1) } else { left.times(&right) };
+            return match sum.size() {
+                Some(Ty::Size(size)) if size > LARGEST_SIZE => {
+                    self.error(format!("a size can be at most {}", LARGEST_SIZE), &ty.1);
+                    Ty::Error
+                }
+                size => size.unwrap_or(Ty::Error),
+            };
+        }
+        let size = match &ty.0 {
+            Type::Size(size) => Some(Ty::Size(*size)),
+            Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
+                let is_param = |param: &TypeParam| param.is_size && *param.name == *name.path[0].0;
+                let index = self.params.iter().position(is_param);
+                index.map(|index| Ty::Param(Param { index, name: self.params[index].name.clone() }))
+            }
+            _ => None,
+        };
+        match size {
+            Some(Ty::Size(size)) if is_size && size > LARGEST_SIZE => {
+                self.error(format!("a size can be at most {}", LARGEST_SIZE), &ty.1);
+                Ty::Error
+            }
+            Some(size) if is_size => size,
+            None if is_size => {
+                let message = format!("expected a size, such as `3` or a parameter `N: size`, found `{}`", ty.0);
+                self.error(message, &ty.1);
+                Ty::Error
+            }
+            _ => self.value(ty),
+        }
+    }
+
+    fn name(&mut self, name: &QualifiedType, span: &Span, parts: &mut Parts) {
+        let sizes = match name.path.first().and_then(|(text, _)| self.lookup(text)) {
+            Some(Symbol::Type(id)) => self.names[id.module].type_params(id),
+            Some(Symbol::Trait(id)) => self.names[id.module].trait_params(id).split_off(1),
+            _ => Vec::new(),
+        };
+        let is_size = |index: usize| sizes.get(index).copied().unwrap_or(false);
+        let args = name.type_args.iter().enumerate();
+        let args: Vec<Ty> = args.map(|(index, ty)| self.arg(ty, is_size(index))).collect();
+        if name.path.len() > 1 {
+            self.error(format!("`{}` is not a type", name), span);
+            parts.failed = true;
+            return;
+        }
+        let text = &name.path[0].0;
+        let expected = if let Some(index) = self.params.iter().position(|param| *param.name == **text) {
+            if self.params[index].is_size {
+                self.error(format!("`{}` is a size, not a type", text), span);
+                parts.failed = true;
+                return;
+            }
+            let param = Param { index, name: self.params[index].name.clone() };
+            self.set_base(parts, Ty::Param(param), span);
+            0
+        } else {
+            let found = self.lookup(text);
+            if self.prelude.is_indexing {
+                self.note(name, found);
+            }
+            match found {
+                Some(Symbol::Type(id)) => {
+                    let expected = sizes.len();
+                    if expected == args.len() {
+                        if self.expanding.contains(&id) {
+                            self.is_cyclic = true;
+                            parts.failed = true;
+                            return;
+                        }
+                        match self.expand(id, &args) {
+                            Some(Ty::Error) => {
+                                parts.failed = true;
+                                return;
+                            }
+                            Some(ty) => return self.set_base(parts, ty, span),
+                            None => {}
+                        }
+                        if parts.meet.named.get(&id).map_or(false, |other| *other != args) {
+                            self.error("no value can have both of these types", span);
+                            parts.failed = true;
+                        }
+                        parts.meet.named.insert(id, args);
+                        return;
+                    }
+                    expected
+                }
+                Some(Symbol::Trait(id)) => {
+                    // The type that implements it is written before or after the `^`.
+                    let expected = sizes.len();
+                    if expected == args.len() {
+                        parts.traits.push((TraitRef { id, args }, span.clone()));
+                        return;
+                    }
+                    expected
+                }
+                Some(_) => {
+                    self.error(format!("`{}` is not a type", text), span);
+                    parts.failed = true;
+                    return;
+                }
+                None => match Prim::from_name(text) {
+                    Some(prim) => {
+                        self.set_base(parts, Ty::Prim(prim), span);
+                        0
+                    }
+                    None => {
+                        // Otherwise the import has the mistake.
+                        if !self.names[self.module].imports.iter().any(|import| import.items.contains(&&text[..])) {
+                            self.error(format!("type `{}` is not defined{}", text, self.instead_of(&text)), span);
+                        }
+                        parts.failed = true;
+                        return;
+                    }
+                },
+            }
+        };
+        if args.len() != expected {
+            let message = format!(
+                "`{}` takes {}, but {} given",
+                text,
+                count(expected, "type argument"),
+                was(args.len())
+            );
+            self.error(message, span);
+            parts.failed = true;
+        }
+    }
+
+    fn note(&mut self, name: &QualifiedType, found: Option<Symbol>) {
+        let (text, span) = &name.path[0];
+        if let Some(symbol) = found {
+            let used = Use { span: span.clone(), target: Target::Symbol(symbol), shown: String::new(), is_definition: false };
+            self.index.uses.push(used);
+        }
+        if text == MARKER {
+            // Everything that can be used is only known later.
+            let detail = String::new();
+            self.index.suggestions.push(Suggestion { name: text.clone(), kind: Kind::Type, detail });
+        }
+    }
+
+    /// Splits off a permission, which is allowed here.
+    pub fn permitted(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
+        match &ty.0 {
+            // Not a variable with a function, but a function that can change what it captured.
+            Type::Permission(Permission { kind: PermissionKind::Mut, .. }, inner)
+                if matches!(inner.0, Type::Func(..)) =>
+            {
+                (Ty::held(Hold::Mut, self.value(inner)), None)
+            }
+            Type::Permission(permission, inner) => (self.value(inner), Some(permission.clone())),
+            _ => (self.value(ty), None),
+        }
+    }
+
+    fn permitted_result(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
+        match self.permitted(ty) {
+            (ty_, _) if ty_.is_changing() => {
+                self.error("a function that changes what it captured cannot be returned yet", &ty.1);
+                (Ty::Error, None)
+            }
+            result => result,
+        }
+    }
+
+    /// What was probably meant by the name of a type.
+    fn instead_of(&self, name: &str) -> String {
+        if name == foreign::WORD && !self.names[self.module].has_c {
+            return foreign::NO_FILE.to_string();
+        }
+        if let Some(advice) = hints::type_(name) {
+            return format!(". {}", advice);
+        }
+        let is_type = |symbol: &Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Trait(_));
+        let own = self.scope.iter().filter(|(_, symbol)| is_type(symbol)).map(|(name, _)| &name[..]);
+        let shared = self.prelude.defined.iter().filter(|(_, def)| def.exported && is_type(&def.symbol)).map(|(name, _)| *name);
+        let params = self.params.iter().map(|param| &param.name[..]);
+        let prims = ["bool", "char", "String", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
+        hints::did_you_mean(name, own.chain(shared).chain(params).chain(prims))
+    }
+
+    /// The bound of the type parameter at this position.
+    fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
+        if let Type::AnySize = ty.0 {
+            return Bound::default();
+        }
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return Bound { ty: Some(Ty::Error), traits: Vec::new() };
+        }
+        let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
+        let mut traits = Vec::new();
+        for (trait_, span) in std::mem::take(&mut parts.traits) {
+            self.claims.trait_args.push((param.clone(), trait_.clone(), span));
+            traits.push(trait_);
+        }
+        let mut ty_bound = self.combine(parts);
+        if let Some(Ty::Union(_)) = ty_bound {
+            self.error("an `A | B` cannot be a bound. Use it as the type of a parameter", &ty.1);
+            ty_bound = Some(Ty::Error);
+        }
+        if let Some(Ty::Param(_)) = ty_bound {
+            self.error("a type parameter cannot be the bound of another", &ty.1);
+            ty_bound = Some(Ty::Error);
+        }
+        if let Some(bound) = &ty_bound {
+            self.claims.types.push((bound.clone(), ty.1.clone()));
+        }
+        Bound { ty: ty_bound, traits }
+    }
+
+    /// Adds type parameters to the scope. A bound may mention any of them.
+    fn generics(&mut self, generics: &Option<Generics>) -> Vec<GenericParam> {
+        let args: &[Item] = generics.as_ref().map_or(&[], |generics| &generics.args);
+        let first = self.params.len();
+        for arg in args {
+            if self.params.iter().any(|param| *param.name == *arg.name) {
+                self.error(format!("type parameter `{}` is repeated", arg.name), &arg.name_span);
+            }
+            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize) });
+        }
+        args.iter()
+            .enumerate()
+            .map(|(index, arg)| GenericParam {
+                name: self.params[first + index].name.clone(),
+                is_size: self.params[first + index].is_size,
+                bound: self.bound(first + index, &arg.ty),
+                is_implicit: false,
+                written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
+            })
+            .collect()
+    }
+
+    fn finish(&mut self) -> Claims {
+        self.params.clear();
+        std::mem::take(&mut self.claims)
+    }
+
+    /// Like `value_and_traits`, where fields can be private.
+    fn definition(&mut self, ty: &Spanned<Type>, private: &mut BTreeSet<String>) -> (Ty, Vec<(TraitRef, Span)>) {
+        self.private = Some(BTreeSet::new());
+        let result = self.value_and_traits(ty);
+        *private = self.private.take().unwrap_or_default();
+        result
+    }
+
+    fn own_id(&self, def: &ast::DefType) -> Option<TypeId> {
+        let index = self.names[self.module].types.iter().position(|other| std::ptr::eq(*other, def))?;
+        Some(TypeId { module: self.module, index })
+    }
+
+    /// A name for a type that does not exist.
+    fn is_unknown(&self, ty: &Spanned<Type>) -> bool {
+        match &ty.0 {
+            Type::Ident(name) => {
+                let text = &name.path[0].0;
+                let is_imported = self.names[self.module].imports.iter().any(|import| import.items.contains(&&text[..]));
+                let is_param = self.params.iter().any(|param| *param.name == **text);
+                name.path.len() == 1 && self.lookup(text).is_none() && Prim::from_name(text).is_none() && !is_imported && !is_param
+            }
+            _ => false,
+        }
+    }
+
+    fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
+        let generics = self.generics(&def.generics);
+        let mut required_traits = Vec::new();
+        let mut private = BTreeSet::new();
+        let is_foreign = self.names[self.module].has_c && foreign::is_type(&def.ty.0) && self.is_unknown(&def.ty);
+        let body = match &def.ty.0 {
+            Type::Opaque => TypeBody::Opaque,
+            _ if is_foreign => {
+                if !generics.is_empty() {
+                    self.error("a type that is `= c` cannot have type parameters", &def.name.1);
+                } else if def.without_copy.is_none() {
+                    let message = format!("C has to release each `{0}`, so write `def type {0} without copy = c`", def.name.0);
+                    self.error(message, &def.name.1);
+                }
+                TypeBody::Opaque
+            }
+            Type::Enum(variants) => {
+                let mut seen = HashSet::new();
+                for variant in variants {
+                    if !seen.insert(&variant.name.0) {
+                        let message = format!("variant `{}` is repeated", variant.name.0);
+                        self.error(message, &variant.name.1);
+                    }
+                }
+                let resolve = |variant: &ast::EnumVariant| Variant {
+                    name: variant.name.0.clone(),
+                    values: variant.values.iter().map(|ty| self.value(ty)).collect(),
+                };
+                TypeBody::Enum(variants.iter().map(resolve).collect())
+            }
+            // Whoever uses the name gets the types instead.
+            Type::Union(types) => {
+                if let Some(span) = &def.without_copy {
+                    self.error(format!("`{}` is only a name for these types, which have to say this themselves", def.name.0), span);
+                }
+                if types.iter().all(|ty| self.is_unknown(ty)) {
+                    let names: Vec<_> = types.iter().map(|(ty, _)| ty.to_string()).collect();
+                    let message = format!(
+                        "there are no types `{}`. For an enum, start with a `|`, as in `| {}`",
+                        names.join("` and `"),
+                        names.join(" | ")
+                    );
+                    self.error(message, &def.ty.1);
+                } else {
+                    self.expanding = self.own_id(def).into_iter().collect();
+                    self.union(types);
+                    self.expanding.clear();
+                }
+                if std::mem::take(&mut self.is_cyclic) {
+                    let message = format!("`{}` is defined as itself. Use an enum", def.name.0);
+                    self.error(message, &def.name.1);
+                }
+                TypeBody::Opaque
+            }
+            _ => match self.definition(&def.ty, &mut private) {
+                (Ty::Error, _) => TypeBody::Opaque,
+                (ty, traits) => {
+                    required_traits = traits.into_iter().map(|(trait_, _)| trait_).collect();
+                    TypeBody::Is(ty)
+                }
+            },
+        };
+        TypeDef {
+            name: def.name.0.clone(),
+            span: def.name.1.clone(),
+            generics,
+            without_copy: def.without_copy.is_some(),
+            is_foreign,
+            body,
+            places: places(&def.ty),
+            private,
+            required_traits,
+            claims: self.finish(),
+        }
+    }
+
+    fn trait_def(&mut self, def: &ast::Trait) -> TraitDef {
+        let generics = self.generics(&Some(def.generics.clone()));
+        if generics.first().map_or(false, |param| param.is_size) {
+            self.error("a trait is implemented for a type, not for a size", &def.generics.args[0].ty.1);
+        }
+        let mut members: Vec<TraitMember> = Vec::new();
+        for (item, names) in def.members.iter().zip(&def.params) {
+            if members.iter().any(|member| member.name == item.name) {
+                self.error(format!("member `{}` is repeated", item.name), &item.name_span);
+                continue;
+            }
+            let Type::Func(params, result) = &item.ty.0 else {
+                self.error("a trait member must be a function, such as `(T) -> T`", &item.ty.1);
+                continue;
+            };
+            for (index, (name, span)) in names.iter().enumerate() {
+                if names[..index].iter().any(|(other, _)| other == name) {
+                    self.error(format!("parameter `{}` is repeated", name), span);
+                }
+            }
+            let params = params.iter().enumerate().map(|(index, ty)| {
+                let span = ty.1.clone();
+                let (ty, permission) = self.permitted(ty);
+                ParamDef { name: names.get(index).map(|(name, _)| name.clone()), span, ty, permission }
+            });
+            let params = params.collect();
+            let names: Vec<_> = names.iter().map(|(name, _)| &name[..]).collect();
+            let (ty, result_permission, origins) = self.result(result, &names);
+            members.push(TraitMember {
+                name: item.name.clone(),
+                span: item.name_span.clone(),
+                params,
+                result: ty,
+                result_permission,
+                origins,
+            });
+        }
+        let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
+        let inheritable = members.iter().all(|member| {
+            let plain = |param: &ParamDef| match param.ty {
+                // Changing a value in place, or keeping it, needs its exact type.
+                Ty::Param(_) => passing(param) == Passing::Borrow,
+                _ => !mentions_self(&param.ty),
+            };
+            member.params.iter().all(plain) && !mentions_self(&member.result)
+        });
+        TraitDef {
+            name: def.name.0.clone(),
+            span: def.name.1.clone(),
+            generics,
+            members,
+            inheritable,
+            without_copy: def.without_copy.is_some(),
+            claims: self.finish(),
+        }
+    }
+
+    /// The type of a result, and if it was a `T^MustUse`. Whatever is done with the result forgets that, so only calls
+    /// have to know it.
+    fn without_must_use(&mut self, ty: &Spanned<Type>) -> (Spanned<Type>, bool) {
+        let marker = self.prelude.defined.get("MustUse").map(|def| def.symbol);
+        let is_marker = |resolver: &mut Self, ty: &Spanned<Type>| match &ty.0 {
+            Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
+                let found = resolver.lookup(&name.path[0].0).filter(|found| Some(*found) == marker);
+                if found.is_some() && resolver.prelude.is_indexing {
+                    resolver.note(name, found);
+                }
+                found.is_some()
+            }
+            _ => false,
+        };
+        match &ty.0 {
+            Type::Permission(permission, inner) => {
+                let (inner, found) = self.without_must_use(inner);
+                ((Type::Permission(permission.clone(), Box::new(inner)), ty.1.clone()), found)
+            }
+            Type::Intersection(a, _) if is_marker(self, a) => match &ty.0 {
+                Type::Intersection(_, b) => ((**b).clone(), true),
+                _ => unreachable!("it was just looked at"),
+            },
+            Type::Intersection(a, b) if is_marker(self, b) => ((**a).clone(), true),
+            Type::Intersection(a, b) => {
+                let ((a, in_a), (b, in_b)) = (self.without_must_use(a), self.without_must_use(b));
+                ((Type::Intersection(Box::new(a), Box::new(b)), ty.1.clone()), in_a || in_b)
+            }
+            _ => (ty.clone(), false),
+        }
+    }
+
+    /// `ref[x, y.z]` must start from parameters.
+    fn origins(&mut self, permission: &Option<Permission>, params: &[Item]) {
+        for (place, span) in permission.iter().flat_map(|permission| &permission.origins) {
+            if !params.iter().any(|param| param.name == place.root) {
+                self.error(format!("`{}` is not a parameter", place.root), span);
+            }
+        }
+    }
+
+    /// The type of a result, and the parameters that it can borrow from.
+    fn result(&mut self, ty: &Spanned<Type>, params: &[&str]) -> (Ty, Option<Permission>, Option<Vec<Place>>) {
+        self.origins = Some(Vec::new());
+        let (result, permission) = self.permitted_result(ty);
+        let mut origins = self.origins.take().unwrap_or_default();
+        if let Some(Permission { kind: PermissionKind::Ref | PermissionKind::Mut, origins: outer }) = &permission {
+            match outer.is_empty() {
+                true => origins.push(None),
+                false => origins.extend(outer.iter().cloned().map(Some)),
+            }
+        }
+        for (place, span) in origins.iter().flatten() {
+            if !params.contains(&&place.root[..]) {
+                self.error(format!("`{}` is not a parameter", place.root), span);
+            }
+        }
+        // One that does not say leaves all of them possible, and so does a type that has a `ref`
+        // in its definition.
+        if origins.is_empty() {
+            origins.push(None);
+        }
+        let origins = origins.into_iter().map(|origin| origin.map(|(place, _)| place)).collect();
+        (result, permission, origins)
+    }
+
+    /// `generics` are those of the surrounding `open` block.
+    fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
+        self.params = generics.iter().map(TypeParam::of).collect();
+        generics.extend(self.generics(&func.generics));
+        let mut params: Vec<ParamDef> = Vec::new();
+        for item in &func.args {
+            if params.iter().any(|param| param.name.as_ref() == Some(&item.name)) {
+                self.error(format!("parameter `{}` is repeated", item.name), &item.name_span);
+            }
+            let (ty, permission) = self.permitted(&item.ty);
+            self.origins(&permission, &func.args);
+            params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
+        }
+        let (rtn, must_use) = self.without_must_use(&func.rtn);
+        let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
+        let (result, result_permission, origins) = self.result(&rtn, &names);
+        if must_use && result.is_unit() {
+            self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
+        }
+        FuncDef {
+            name: func.ident.clone(),
+            span: func.ident_span.clone(),
+            exported: func.exported,
+            is_test: func.is_test,
+            must_use,
+            owner: Owner::Module,
+            generics,
+            params,
+            result,
+            result_permission,
+            origins,
+            claims: Claims::default(),
+        }
+    }
+
+    /// The `Trait^Type` or `Type` that methods are defined for.
+    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitRef>, Ty)> {
+        let mut parts = Parts::default();
+        self.parts(ty, &mut parts);
+        if parts.failed {
+            return None;
+        }
+        let traits = std::mem::take(&mut parts.traits);
+        let target = self.combine(parts);
+        match (&traits[..], target) {
+            (_, None) => {
+                self.error(format!("expected a type to implement `{0}` for: `{0}^Type`", ty.0), &ty.1);
+                None
+            }
+            ([], Some(target)) => Some((None, target)),
+            ([(trait_, span)], Some(target)) => {
+                self.claims.trait_args.push((target.clone(), trait_.clone(), span.clone()));
+                Some((Some(trait_.clone()), target))
+            }
+            (_, Some(_)) => {
+                self.error("implement one trait at a time", &ty.1);
+                None
+            }
+        }
+    }
+}
+
+pub fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {}", what),
+        _ => format!("{} {}s", number, what),
+    }
+}
+
+pub fn was(number: usize) -> String {
+    match number {
+        1 => "1 was".to_string(),
+        _ => format!("{} were", number),
+    }
+}
+
+/// `Iterate^List` for `Iterate[T]^List[T]`.
+fn without_args(ty: &str) -> String {
+    let mut depth = 0;
+    let is_outside = |c: &char| {
+        depth += (*c == '[') as i32;
+        let is_outside = depth == 0;
+        depth -= (*c == ']') as i32;
+        is_outside
+    };
+    ty.chars().filter(is_outside).collect()
+}
+
+fn imported_module<'n, 'a>(names: &'n [Names<'a>], own: &Names, import: &names::Import) -> Option<&'n Names<'a>> {
+    let path = own.imported(&import.module);
+    // The prelude cannot be imported.
+    names.iter().skip(PRELUDE + 1).find(|other| other.path == path)
+}
+
+/// What others get when they import `item` from a module. It can come from another one through `export from`.
+fn exported(names: &[Names], source: &Names, item: &str, seen: &mut Vec<String>) -> Result<Symbol, String> {
+    if let Some(definition) = source.defined.get(item) {
+        return match definition.exported {
+            true => Ok(definition.symbol),
+            false if source.path.starts_with(library::PREFIX) => Err(format!("`{}` is private to module `{{module}}`", item)),
+            false => Err(format!("`{0}` is private to module `{{module}}`. Write `export def` there, if others should use it", item)),
+        };
+    }
+    let missing = || format!("module `{{module}}` does not define `{}`", item);
+    let Some(import) = source.imports.iter().filter(|import| import.items.contains(&item)).max_by_key(|import| import.exported) else {
+        return Err(missing());
+    };
+    if !import.exported {
+        return Err(format!("{}. It only imports it, and would pass it on with `export from {}`", missing(), import.module));
+    }
+    // Modules can pass on names to each other in a circle.
+    if seen.contains(&source.path) {
+        return Err(missing());
+    }
+    seen.push(source.path.clone());
+    let source = imported_module(names, source, import).ok_or_else(missing)?;
+    exported(names, source, item, seen).map_err(|_| missing())
+}
+
+/// The names of fields and variants in the definition of a type.
+fn places((ty, _): &Spanned<Type>) -> BTreeMap<String, Span> {
+    match ty {
+        Type::Struct(items) => items.iter().map(|item| (item.name.clone(), item.name_span.clone())).collect(),
+        Type::Enum(variants) => variants.iter().map(|variant| variant.name.clone()).collect(),
+        Type::Intersection(a, b) => places(a).into_iter().chain(places(b)).collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The names that can be used in a module.
+fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeMap<String, Symbol> {
+    let own = &names[module];
+    let mut scope: BTreeMap<String, Symbol> = BTreeMap::new();
+    for (name, definition) in &own.defined {
+        scope.insert(name.to_string(), definition.symbol);
+    }
+    for import in &own.imports {
+        let mut error = |message, span: &Span, note: Option<Note>| {
+            errors.push(Diagnostic { notes: note.into_iter().collect(), ..Diagnostic::new(message, span.clone()) })
+        };
+        let Some(source) = imported_module(names, own, import) else {
+            let package = import.module.split('.').next().unwrap_or_default();
+            error(match own.visible.dependencies.contains_key(package) {
+                true => format!("import from `{0}`, since other packages only see what the mod.end of `{0}` exports", package),
+                false => {
+                    let prefix = &own.visible.prefix;
+                    let paths = names.iter().skip(PRELUDE + 1).filter(|other| other.path != own.path);
+                    let known = paths.filter_map(|other| other.path.strip_prefix(&prefix[..]).filter(|path| !path.is_empty()));
+                    let packages = own.visible.dependencies.keys().map(|name| &name[..]);
+                    let library: Vec<String> = library::modules().collect();
+                    let library = library.iter().map(|name| &name[..]);
+                    let near = match import.module.split('.').next() {
+                        Some(library::NAME) => match hints::closest(&import.module, library.clone()) {
+                            Some(name) => format!(". Did you mean `{}`?", name),
+                            None => format!(". The library has `{}`", library.collect::<Vec<_>>().join("`, `")),
+                        },
+                        _ => hints::did_you_mean(&import.module, known.chain(packages)),
+                    };
+                    format!("there is no module `{}`{}", import.module, near)
+                }
+            }, &import.module_span, None);
+            continue;
+        };
+        for (item, item_span) in import.items.iter().zip(&import.item_spans) {
+            if let Some((ty, trait_)) = item.split_once('^') {
+                // Implementations apply everywhere. The import only documents the dependency.
+                let implements = source.opens.iter().any(|open| {
+                    let head = without_args(&open.ty.0.to_string());
+                    head == format!("{}^{}", trait_, ty) || head == format!("{}^{}", ty, trait_)
+                }) || source.funcs.iter().any(|func| {
+                    let owner = func.func.ty.as_ref().map(|ty| ty.0.to_string());
+                    owner.map_or(false, |owner| without_args(&owner) == format!("{}^{}", trait_, ty))
+                });
+                if !implements {
+                    error(format!(
+                        "module `{}` does not implement `{}^{}`",
+                        import.module, trait_, ty
+                    ), item_span, None);
+                }
+                continue;
+            }
+            match exported(names, source, item, &mut Vec::new()) {
+                Ok(symbol) => {
+                    let previous = scope.insert(item.to_string(), symbol);
+                    if previous.map_or(false, |previous| previous != symbol) {
+                        error(format!("`{}` is already defined", item), item_span, None);
+                    }
+                }
+                Err(message) => {
+                    let known = source.defined.iter().filter(|(_, def)| def.exported).map(|(name, _)| *name);
+                    let passed_on = source.imports.iter().filter(|import| import.exported).flat_map(|import| import.items.iter().copied());
+                    let has_variant = |def: &&&ast::DefType| match &def.ty.0 {
+                        Type::Enum(variants) => variants.iter().any(|variant| variant.name.0 == *item),
+                        _ => false,
+                    };
+                    let owner = source.types.iter().find(has_variant);
+                    let near = match (owner, message.contains(". ")) {
+                        (Some(owner), _) => format!(". It comes with its type: import `{}`", owner.name.0),
+                        (None, true) => String::new(),
+                        (None, false) => hints::did_you_mean(item, known.chain(passed_on)),
+                    };
+                    // It is there, but private.
+                    let module = names.iter().position(|other| other.path == source.path);
+                    let place = source.defined.get(&item[..]).zip(module);
+                    let note = place.map(|(def, module)| Note::within("it is defined here", def.span.clone(), module));
+                    error(message.replace("{module}", &import.module) + &near, item_span, note);
+                }
+            }
+        }
+    }
+    scope
+}
+
+/// The interface of one module.
+pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>) {
+    let own = &names[module];
+    let mut errors = own.errors.clone();
+    let scope = scope(module, names, &mut errors);
+
+    let mut variants: BTreeMap<String, Vec<(TypeId, usize)>> = BTreeMap::new();
+    let mut in_scope: Vec<_> = scope.values().collect();
+    in_scope.sort_by_key(|symbol| match symbol {
+        Symbol::Type(id) => (id.module, id.index),
+        _ => (0, 0),
+    });
+    for symbol in in_scope {
+        if let Symbol::Type(id) = symbol {
+            if let Type::Enum(items) = &names[id.module].types[id.index].ty.0 {
+                for (index, variant) in items.iter().enumerate() {
+                    variants.entry(variant.name.0.clone()).or_default().push((*id, index));
+                }
+            }
+        }
+    }
+
+    let mut resolver = Resolver::new(names, module, &scope);
+    let types = own.types.iter().map(|def| resolver.type_def(def)).collect();
+    let traits: Vec<_> = own.traits.iter().map(|def| resolver.trait_def(def)).collect();
+    let consts = own.consts.iter().map(|def| {
+        if let Some(generic) = def.generics.as_ref().and_then(|generics| generics.args.first()) {
+            resolver.error("a constant cannot have type parameters", &generic.name_span);
+        }
+        ConstDef {
+            name: def.name.0.clone(),
+            span: def.name.1.clone(),
+            ty: resolver.value(&def.ty),
+            claims: resolver.finish(),
+        }
+    });
+    let consts = consts.collect();
+
+    let mut impls: Vec<ImplDef> = Vec::new();
+    // What each `open` block is for, and its type parameters.
+    let mut blocks = Vec::new();
+    for open in &own.opens {
+        let generics = resolver.generics(&open.generics);
+        let owner = resolver.method_owner(&open.ty);
+        let owner = add_owner(&mut resolver, &mut impls, module, owner, &generics, &open.ty.1);
+        blocks.push((owner, generics));
+    }
+    let mut funcs = Vec::new();
+    for (index, item) in own.funcs.iter().enumerate() {
+        let id = FuncId { module, index };
+        let (block_owner, generics, exported) = match item.open {
+            Some(open) => {
+                let (owner, generics) = &blocks[open];
+                (owner.clone(), generics.clone(), own.opens[open].exported)
+            }
+            None => (Some(Owner::Module), Vec::new(), false),
+        };
+        let mut func = resolver.func_def(item.func, generics);
+        func.claims = std::mem::take(&mut resolver.claims);
+        let types: Vec<_> = item.func.args.iter().map(|arg| arg.ty.0.to_string()).collect();
+        func.exported |= exported;
+        func.owner = match &item.func.ty {
+            None => block_owner.unwrap_or(Owner::Type(Ty::Error)),
+            Some(ty) if item.open.is_some() => {
+                resolver.error("a method in an `open` block cannot name another type", &ty.1);
+                Owner::Type(Ty::Error)
+            }
+            Some(ty) => {
+                let owner = resolver.method_owner(ty);
+                add_owner(&mut resolver, &mut impls, module, owner, &func.generics, &ty.1)
+                    .unwrap_or(Owner::Type(Ty::Error))
+            }
+        };
+        resolver.finish();
+        if let Owner::Impl(id_) = func.owner {
+            let methods = &mut impls[id_.index].methods;
+            if methods.insert(func.name.clone(), id).is_some() {
+                resolver.error(format!("`{}` is already defined", func.name), &func.span);
+            }
+        }
+        if func.is_test && item.open.is_some() {
+            resolver.error("a test cannot be in an `open` block", &func.span);
+        }
+        if !matches!(func.owner, Owner::Impl(_)) {
+            add_implicit_generics(module, &mut func, &types);
+        }
+        funcs.push(func);
+    }
+    errors.append(&mut resolver.errors);
+    let index = std::mem::take(&mut resolver.index);
+
+    let exported = own.defined.iter().filter(|(_, definition)| definition.exported);
+    let exported = exported.map(|(name, _)| name.to_string()).collect();
+    let path = own.path.clone();
+    let interface =
+        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
+    (interface, errors)
+}
+
+/// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
+fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
+    for (param, written) in func.params.iter_mut().zip(types) {
+        if !is_mut(&param.permission) || !matches!(&param.ty, Ty::Meet(meet) if meet.named.is_empty()) {
+            continue;
+        }
+        let name: Arc<str> = written.trim_start_matches("mut ").into();
+        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone() });
+        let fields = std::mem::replace(&mut param.ty, ty);
+        let bound = Bound { ty: Some(fields), traits: Vec::new() };
+        let written = Written { module, span: param.span.clone() };
+        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true, written });
+    }
+}
+
+/// Finds or adds the implementation that a block or method belongs to. Methods written as
+/// `def Trait^Type.name` can together make up one implementation.
+fn add_owner(
+    resolver: &mut Resolver,
+    impls: &mut Vec<ImplDef>,
+    module: usize,
+    owner: Option<(Option<TraitRef>, Ty)>,
+    generics: &[GenericParam],
+    span: &Span,
+) -> Option<Owner> {
+    let claims = resolver.finish();
+    let (trait_, target) = owner?;
+    let error = |resolver: &mut Resolver, message: &str| {
+        resolver.error(message, span);
+        None
+    };
+    if let Ty::Union(_) = target {
+        return error(resolver, "an `A | B` cannot have methods of its own. Use a function that takes one");
+    }
+    let home = match &target {
+        Ty::Named(id, _) => Some(id.module),
+        Ty::Error => return None,
+        _ => None,
+    };
+    let Some(trait_) = trait_ else {
+        if module != PRELUDE && home != Some(module) {
+            return error(resolver, "methods without a trait can only be added to a type defined in this module");
+        }
+        return Some(Owner::Type(target));
+    };
+    if module != trait_.id.module && home != Some(module) {
+        return error(resolver, "either the trait or the type must be defined in this module");
+    }
+    if target.any(&mut |ty| matches!(ty, Ty::Sum(..))) {
+        return error(resolver, "a trait is implemented for one size, or for all as `N`, since nothing else tells which one to use");
+    }
+    let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target);
+    let index = existing.unwrap_or_else(|| {
+        impls.push(ImplDef {
+            trait_,
+            generics: generics.to_vec(),
+            target,
+            methods: BTreeMap::new(),
+            span: span.clone(),
+            claims,
+        });
+        impls.len() - 1
+    });
+    Some(Owner::Impl(ImplId { module, index }))
+}
+
+/// Combine the interfaces. The errors are paired with the module they are in.
+pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
+    let mut env = Env { modules, ..Env::default() };
+    let mut errors = Vec::new();
+    break_cycles(&mut env, &mut errors);
+
+    let mut methods = BTreeMap::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, func) in interface.funcs.iter().enumerate() {
+            let Owner::Type(owner) = &func.owner else { continue };
+            let head = match owner {
+                Ty::Named(id, _) => Head::Named(*id),
+                Ty::Prim(prim) => Head::Prim(*prim),
+                _ => continue,
+            };
+            {
+                let id = FuncId { module, index };
+                if methods.insert((head, func.name.clone()), id).is_some() {
+                    let owner = match owner {
+                        Ty::Named(id, _) => env.type_(*id).name.clone(),
+                        owner => env.show(owner),
+                    };
+                    let message = format!("`{}` already has a method `{}`", owner, func.name);
+                    errors.push((module, Diagnostic::new(message, func.span.clone())));
+                }
+            }
+        }
+    }
+    env.methods = methods;
+    env.vec = env.prelude_type("Vec");
+    env.array = env.prelude_type("Array");
+    env.cleanup = env.prelude_type("Cleanup");
+    env.handles = ["Task", "Sender", "Receiver", "Cleanup", "Timer"].iter().filter_map(|name| env.prelude_type(name)).collect();
+    let foreign = env.modules.iter().enumerate().flat_map(|(module, interface)| {
+        let types = interface.types.iter().enumerate().filter(|(_, def)| def.is_foreign);
+        types.map(move |(index, _)| TypeId { module, index })
+    });
+    let foreign: Vec<_> = foreign.collect();
+    env.handles.extend(foreign);
+    env.recursive = recursive_types(&env);
+    find_borrowing_types(&mut env);
+
+    for module in 0..env.modules.len() {
+        for index in 0..env.modules[module].traits.len() {
+            let id = TraitId { module, index };
+            for member in &env.modules[module].traits[index].members {
+                env.traits_with.entry(member.name.clone()).or_default().push(id);
+            }
+        }
+        for index in 0..env.modules[module].impls.len() {
+            let id = ImplId { module, index };
+            let trait_ = env.impl_(id).trait_.id;
+            let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
+            if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
+                let message = format!(
+                    "`{}` is already implemented for `{}`",
+                    env.show_trait(&env.impl_(*other).trait_),
+                    env.show(&env.impl_(*other).target)
+                );
+                errors.push((module, Diagnostic::new(message, env.impl_(id).span.clone())));
+                continue;
+            }
+            env.impls_of.entry(trait_).or_default().push(id);
+        }
+    }
+    (env, errors)
+}
+
+/// Types that contain themselves, looking at definitions only: `List[T]` contains `List`, and so
+/// does a `Tree` with an `Option[Tree]` in it. `Option` itself does not.
+fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
+    let mut edges: HashMap<TypeId, Vec<TypeId>> = HashMap::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, def) in interface.types.iter().enumerate() {
+            let mut mentioned = Vec::new();
+            match &def.body {
+                TypeBody::Opaque => {}
+                TypeBody::Is(ty) => mentions(env, ty, &mut mentioned),
+                TypeBody::Enum(variants) => variants
+                    .iter()
+                    .flat_map(|variant| &variant.values)
+                    .for_each(|ty| mentions(env, ty, &mut mentioned)),
+            }
+            edges.insert(TypeId { module, index }, mentioned);
+        }
+    }
+    cycles(&edges).into_iter().collect()
+}
+
+/// Types with something borrowed in them, or with another such type.
+fn find_borrowing_types(env: &mut Env) {
+    env.borrowing = types_with(env, |env, ty| env.is_borrowing(ty), |env, found| env.borrowing = found);
+    env.referring = types_with(env, |env, ty| env.is_referring(ty), |env, found| env.referring = found);
+}
+
+fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTreeSet<TypeId>)) -> BTreeSet<TypeId> {
+    let mut before = BTreeSet::new();
+    loop {
+        let mut found = BTreeSet::new();
+        for (module, interface) in env.modules.iter().enumerate() {
+            for (index, def) in interface.types.iter().enumerate() {
+                let has = match &def.body {
+                    TypeBody::Opaque => false,
+                    TypeBody::Is(ty) => test(env, ty),
+                    TypeBody::Enum(variants) => variants.iter().flat_map(|variant| &variant.values).any(|ty| test(env, ty)),
+                };
+                if has {
+                    found.insert(TypeId { module, index });
+                }
+            }
+        }
+        if found == before {
+            return found;
+        }
+        before = found.clone();
+        set(env, found);
+    }
+}
+
+fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
+    match ty {
+        // A function does not contain values of its types, and these keep them elsewhere.
+        Ty::Func(..) => {}
+        Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
+        Ty::Held(_, ty) => mentions(env, ty, found),
+        Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
+        Ty::Named(id, args) => {
+            found.push(*id);
+            args.iter().for_each(|ty| mentions(env, ty, found));
+        }
+        Ty::Meet(meet) => {
+            found.extend(meet.named.keys());
+            meet.named.values().flatten().chain(meet.fields.values()).for_each(|ty| mentions(env, ty, found));
+        }
+        Ty::Prim(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {}
+    }
+}
+
+/// Whether some type matches both implementations.
+fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
+    let mut infer = Infer::new(env, &[]);
+    let mut types = |id: ImplId| {
+        let def = env.impl_(id);
+        let args: Vec<_> = def.generics.iter().map(|_| infer.fresh_any()).collect();
+        // Compiled programs cannot tell `ref T` from `T`.
+        def.trait_.subst(&args).erased().with(&def.target.subst(&args).erased())
+    };
+    let (a, b) = (types(a), types(b));
+    infer.unify_all(&a, &b)
+}
+
+/// `def type A = B` with `def type B = A` has no meaning. Types may still contain themselves.
+fn break_cycles(env: &mut Env, errors: &mut Vec<(usize, Diagnostic)>) {
+    let mut done: HashSet<TypeId> = HashSet::new();
+    for module in 0..env.modules.len() {
+        for index in 0..env.modules[module].types.len() {
+            let start = TypeId { module, index };
+            let mut stack = vec![start];
+            let mut seen = HashSet::new();
+            let mut cyclic = false;
+            while let Some(id) = stack.pop() {
+                if done.contains(&id) || !seen.insert(id) {
+                    continue;
+                }
+                let parents: Vec<TypeId> = match &env.type_(id).body {
+                    TypeBody::Is(Ty::Named(parent, _)) => vec![*parent],
+                    TypeBody::Is(Ty::Meet(meet)) => meet.named.keys().copied().collect(),
+                    _ => Vec::new(),
+                };
+                cyclic |= parents.contains(&start);
+                stack.extend(parents);
+            }
+            if cyclic {
+                let def = &mut env.modules[module].types[index];
+                let message = format!("`{}` is defined as itself", def.name);
+                errors.push((module, Diagnostic::new(message, def.span.clone())));
+                def.body = TypeBody::Opaque;
+            }
+            done.insert(start);
+        }
+    }
+}

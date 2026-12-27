@@ -1,0 +1,111 @@
+# What the programs of `tests/random.rs` start with. For each kind of value `X`, `sumX` reads all of it, `growX` changes it, and
+# `keepX` takes it.
+def type Tree without copy = {n: i32, v: Vec[i32], kids: Vec[Tree]}
+def type Two without copy = {a: Vec[i32], b: Tree}
+def cap(n: i32) -> i32 = n % 10007
+def sumV(v: Vec[i32]) -> i32 = v.fold(1, fn(a, b) => cap(a * 3 + b))
+def sumW(w: Vec[Vec[i32]]) -> i32 = w.fold(2, fn(a, b) => cap(a * 5 + sumV(b)))
+def sumT(t: Tree) -> i32 = cap(t.n + sumV(t.v) * 7 + sumK(t.kids) * 11)
+def sumK(k: Vec[Tree]) -> i32 = k.fold(3, fn(a, b) => cap(a * 13 + sumT(b)))
+def sumB(b: Two) -> i32 = cap(sumV(b.a) * 17 + sumT(b.b))
+def sumO(o: Option[Tree]) -> i32 = match o:
+    | Some(t) => cap(sumT(t) + 1)
+    | None => 0
+def growV(v: mut Vec[i32]) -> () = v.mut.push(v.len() + 5)
+def growW(w: mut Vec[Vec[i32]]) -> () =
+    w.mut.push([w.len()])
+    w[0].mut.push(6)
+def growT(t: mut Tree) -> () =
+    t.n = cap(t.n + 9)
+    t.v.mut.push(t.n)
+    t.kids.mut.push(leaf(t.n))
+def growK(k: mut Vec[Tree]) -> () = k.mut.push(leaf(k.len()))
+def growB(b: mut Two) -> () =
+    growV(b.a.mut)
+    growT(b.b.mut)
+def growO(o: mut Option[Tree]) -> () = match o.mut:
+    | Some(t) => growT(t.mut)
+    | None => ()
+def leaf(n: i32) -> Tree = {n = n, v = [n], kids = []}
+def keepV(v: given Vec[i32]) -> Vec[i32] =
+    growV(v.mut)
+    v
+def keepW(w: given Vec[Vec[i32]]) -> Vec[Vec[i32]] =
+    growW(w.mut)
+    w
+def keepT(t: given Tree) -> Tree =
+    growT(t.mut)
+    t
+def keepK(k: given Vec[Tree]) -> Vec[Tree] =
+    growK(k.mut)
+    k
+def keepB(b: given Two) -> Two =
+    growB(b.mut)
+    b
+def keepO(o: given Option[Tree]) -> Option[Tree] =
+    growO(o.mut)
+    o
+def last(w: Vec[Vec[i32]]) -> ref[w] Vec[i32] = w[w.len() - 1]
+def numbers(t: mut Tree) -> mut[t] Vec[i32] = t.v.mut
+def longer(a: Vec[i32], b: Vec[i32]) -> ref[a, b] Vec[i32] = if a.len() > b.len(): a else: b
+def same(x: given T) -> T for T: type = x.give
+def copied(x: T) -> T for T: type = x.share
+def makeT(kids: given Vec[Tree], n: i32, v: given Vec[i32]) -> Tree = {n = n, v = v.give, kids = kids.give}
+def makeB(b: given Tree, a: given Vec[i32]) -> Two = {a = a.give, b = b.give}
+def lent(x: T) -> ref[x] T for T: type = x
+def store(all: mut Vec[ref T], x: T) -> () for T: type = all.mut.push(x.ref)
+def mixV(x: Vec[i32], n: i32) -> i32 = cap(sumV(x) * 3 + n)
+def changedV(x: mut Vec[i32]) -> i32 =
+    growV(x.mut)
+    sumV(x)
+def mixW(x: Vec[Vec[i32]], n: i32) -> i32 = cap(sumW(x) * 3 + n)
+def changedW(x: mut Vec[Vec[i32]]) -> i32 =
+    growW(x.mut)
+    sumW(x)
+def mixT(x: Tree, n: i32) -> i32 = cap(sumT(x) * 3 + n)
+def changedT(x: mut Tree) -> i32 =
+    growT(x.mut)
+    sumT(x)
+def mixK(x: Vec[Tree], n: i32) -> i32 = cap(sumK(x) * 3 + n)
+def changedK(x: mut Vec[Tree]) -> i32 =
+    growK(x.mut)
+    sumK(x)
+def mixB(x: Two, n: i32) -> i32 = cap(sumB(x) * 3 + n)
+def changedB(x: mut Two) -> i32 =
+    growB(x.mut)
+    sumB(x)
+def mixO(x: Option[Tree], n: i32) -> i32 = cap(sumO(x) * 3 + n)
+def changedO(x: mut Option[Tree]) -> i32 =
+    growO(x.mut)
+    sumO(x)
+def follow(t: Tree, way: Vec[i32], d: i32) -> ref[t] Tree =
+    if d == way.len(): t
+    else: follow(t.kids[way[d]], way, d + 1)
+def go(t: mut Tree, way: Vec[i32], d: i32) -> mut[t] Tree =
+    if d == way.len(): t.mut
+    else: go(t.kids[way[d]].mut, way, d + 1)
+open Collection[Tree, Vec[i32]]^Tree
+def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = match place.give:
+    | None => Some([])
+    | Some(way) =>
+        if !self.itemAt(way).kids.isEmpty():
+            way.mut.push(0)
+            return Some(way.give)
+        while !way.isEmpty():
+            let last = way.mut.pop().or(0)
+            if last + 1 < self.itemAt(way).kids.len():
+                way.mut.push(last + 1)
+                return Some(way.give)
+        None
+def itemAt(self: Tree, place: Vec[i32]) -> ref[self] Tree = follow(self, place, 0)
+close Collection[Tree, Vec[i32]]^Tree
+def CollectionMut[Tree, Vec[i32]]^Tree.changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = go(self.mut, place, 0)
+def found(t: Tree, n: i32) -> Option[ref Tree] =
+    for x in t: if x.n % 3 == n: return Some(x)
+    None
+def every(c: mut C, f: mut (mut T) -> ()) -> () for C: CollectionMut[T, P], T: type, P: type =
+    for x in c.mut: f(x.mut)
+def called(f: () -> i32) -> i32 = cap(f() + f())
+def twice(f: mut () -> ()) -> () =
+    f()
+    f()

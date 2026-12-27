@@ -1,0 +1,595 @@
+use std::sync::Arc;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::{env, thread};
+
+mod ast;
+mod checker;
+mod codegen;
+mod diagnostics;
+mod format;
+mod graph;
+mod hints;
+mod ir;
+mod lexer;
+mod library;
+mod link;
+mod lower;
+mod lsp;
+mod module_system;
+mod native;
+mod packages;
+mod parallel;
+mod parser;
+mod release;
+mod testing;
+
+use crate::checker::types::{Env, FuncId};
+use crate::checker::Source;
+use crate::diagnostics::{report, Diagnostic, ErrorFormat};
+use crate::checker::foreign;
+use crate::checker::typed::Checked;
+use module_system::SourceFile;
+use crate::native::{Native, Units};
+use crate::packages::Problem;
+use crate::testing::Test;
+
+/// `dacapo 0.1.0`
+fn print_version(program: &str) -> ExitCode {
+    println!("{} {}", program, env!("CARGO_PKG_VERSION"));
+    ExitCode::SUCCESS
+}
+
+fn is_version(arguments: &[String]) -> bool {
+    matches!(arguments.first().map(String::as_str), Some("--version" | "-V"))
+}
+
+const COMPILER_USAGE: &str = "\
+usage: endc [options] <file.end | directory>
+
+Compiles a program to an executable. `dacapo` does that for packages, which have a dacapo.toml.
+
+options:
+  -o FILE                 where to put the executable. Otherwise, it is here and has the name of the file or directory
+  --check                 only report errors
+  --release               optimize the program. This takes longer, so it is not done otherwise
+  --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
+  --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
+                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
+                          the C headers and libraries for that one
+  --no-cache              compile all modules again, also those that did not change
+  --error-format=short    print errors as path:line:column: error: message
+  --threads=N             use at most N threads
+  --parse-only            stop after parsing
+  --trace                 print the result of each step
+  --version               only say which version this is";
+
+const USAGE: &str = "\
+usage: dacapo <command> [options] [file.end | directory] [-- arguments]
+
+Without a file or directory, it is the package around the current one, which has a dacapo.toml.
+
+commands:
+  new DIRECTORY [--lib]   make a package, for a program or a library
+  add FROM [NAME]         add a dependency to dacapo.toml: the address of a git repository, or a directory.
+                          If it is there already, use the newest version
+  check                   report errors in the program
+  build                   compile it to an executable. That of a package goes to target/debug or target/release
+  run                     compile it and run it, with the arguments after `--`
+  test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
+  format [--check]        give all files the same layout, or only list those that do not have it
+  lsp                     tell an editor about mistakes, types and definitions, with the language server protocol
+
+options:
+  --release               optimize the program. This takes longer, so it is not done otherwise
+  -o FILE                 with `build`: where to put the executable. With `test`: only build the program with the
+                          tests, which runs the one whose number it gets
+  --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
+  --emit-llvm=DIR         also write the LLVM code of each module to this directory
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
+                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
+                          the C headers and libraries for that one
+  --no-cache              compile all modules again, also those that did not change
+  --error-format=short    print errors as path:line:column: error: message
+  --threads=N             use at most N threads
+  --version               only say which version this is";
+
+/// Which of the two programs this is.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Endc,
+    Dacapo,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Check,
+    Build,
+    Run,
+    Test,
+}
+
+struct Options {
+    tool: Tool,
+    action: Action,
+    path: PathBuf,
+    /// For the program that is run, or parts of the names of tests.
+    arguments: Vec<String>,
+    output: Option<PathBuf>,
+    emit_llvm: Option<PathBuf>,
+    use_cache: bool,
+    optimize: u8,
+    sanitize: Option<link::Sanitizer>,
+    target: Option<String>,
+    parse_only: bool,
+    error_format: ErrorFormat,
+    threads: usize,
+    trace: bool,
+}
+
+fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Options, String> {
+    let mut args = args.iter().cloned();
+    let is_compiler = tool == Tool::Endc;
+    let mut path = None;
+    let mut options = Options {
+        tool,
+        action,
+        path: PathBuf::new(),
+        arguments: Vec::new(),
+        output: None,
+        emit_llvm: None,
+        use_cache: true,
+        optimize: 0,
+        sanitize: None,
+        target: None,
+        parse_only: false,
+        error_format: ErrorFormat::Pretty,
+        threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
+        trace: false,
+    };
+    while let Some(arg) = args.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (arg.as_str(), None),
+        };
+        match (name, value) {
+            ("--", None) if matches!(options.action, Action::Run | Action::Test) => options.arguments = args.by_ref().collect(),
+            ("--check", None) if is_compiler => options.action = Action::Check,
+            ("--parse-only", None) if is_compiler => options.parse_only = true,
+            ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
+            ("--no-cache", None) => options.use_cache = false,
+            ("--trace", None) if is_compiler => options.trace = true,
+            ("--release", None) => options.optimize = 2,
+            ("--threads", Some(value)) => {
+                let threads = value.parse().ok().filter(|threads| *threads > 0);
+                options.threads = threads.ok_or("`--threads` needs a positive number")?;
+            }
+            ("--opt", Some(value)) => {
+                let level = value.parse().ok().filter(|level| *level <= 3);
+                options.optimize = level.ok_or("`--opt` needs a number from 0 to 3")?;
+            }
+            ("--sanitize", Some("address")) => options.sanitize = Some(link::Sanitizer::Address),
+            ("--sanitize", Some("thread")) => options.sanitize = Some(link::Sanitizer::Thread),
+            ("--sanitize", _) => return Err("`--sanitize` needs `address` or `thread`".to_string()),
+            ("--target", Some(target)) if !target.is_empty() && (options.action == Action::Build || testing::runner().is_some()) => {
+                options.target = Some(target.to_string())
+            }
+            ("--target", _) => return Err("`--target` is for building, as in `--target=aarch64-linux-gnu`".to_string()),
+            ("--emit-llvm", Some(value)) if !value.is_empty() => {
+                options.emit_llvm = Some(value.into());
+            }
+            ("-o", None) => {
+                if !is_compiler && !matches!(options.action, Action::Build | Action::Test) {
+                    return Err("`-o` is only for `build` and `test`".to_string());
+                }
+                options.output = Some(args.next().ok_or("`-o` needs a file")?.into());
+            }
+            _ if arg.starts_with('-') => return Err(format!("unknown option `{}`", arg)),
+            _ if path.is_some() => return Err("expected only one path".to_string()),
+            _ => path = Some(PathBuf::from(&arg)),
+        }
+    }
+    options.path = match path {
+        Some(path) if is_compiler && path.join(packages::MANIFEST).is_file() => {
+            return Err(format!("{} is a package, so use `dacapo build {0}`", module_system::shown(&path)));
+        }
+        Some(path) => path,
+        None if is_compiler => return Err("expected a file or a directory".to_string()),
+        None => package_here().ok_or("expected a file or a directory, or a dacapo.toml here")?,
+    };
+    Ok(options)
+}
+
+/// The package around the current directory, as seen from there.
+fn package_here() -> Option<PathBuf> {
+    let here = env::current_dir().ok()?;
+    let found = packages::around(&here)?;
+    let up: PathBuf = here.strip_prefix(&found).ok()?.components().map(|_| "..").collect();
+    Some(if up.as_os_str().is_empty() { PathBuf::from(".") } else { up })
+}
+
+enum Failure {
+    /// Mistakes in the program, with the index of the file they are in.
+    Errors(Vec<(usize, Diagnostic)>),
+    /// Anything else.
+    Other(String),
+}
+
+impl From<Vec<(usize, Diagnostic)>> for Failure {
+    fn from(errors: Vec<(usize, Diagnostic)>) -> Self {
+        Failure::Errors(errors)
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Other(message)
+    }
+}
+
+/// Compile as far as the options ask. Returns the exit code.
+fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
+    let has_tests = matches!(options.action, Action::Check | Action::Test);
+    let parsed = parallel::map(options.threads, files, |file| parser::parse_program(&file.text));
+    let mut programs = Vec::new();
+    let mut errors = Vec::new();
+    for (index, result) in parsed.into_iter().enumerate() {
+        match result {
+            Ok(mut program) => {
+                // Those of dependencies do not matter here.
+                let is_own = files[index].imports.prefix.is_empty();
+                program.defs.retain(|def| is_own || !matches!(def, ast::Def::Func(func) if func.is_test));
+                programs.push(program)
+            }
+            Err(problems) => errors.extend(problems.into_iter().map(|problem| (index, problem))),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
+    if options.trace {
+        println!("{:#?}", programs);
+    }
+    if options.parse_only {
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let source = |(file, program)| {
+        let file: &SourceFile = file;
+        Source { path: file.module.clone(), imports: file.imports.clone(), has_c: file.c.is_some(), program }
+    };
+    let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
+    let checked = checker::check(&sources, options.threads)?;
+    if options.trace {
+        println!("{:#?}", checked);
+    }
+    if options.action == Action::Check {
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let tests: Vec<FuncId> = match options.action {
+        Action::Test => all_tests(&checked.env),
+        _ => Vec::new(),
+    };
+    // Files are ordered by module, and the main module has the empty name.
+    if options.action != Action::Test && !files[0].module.is_empty() {
+        return Err(match package {
+            Some(name) => format!("`{}` has no main.end, so it can only be checked, or used by other packages", name),
+            None => format!("there is no main.end in {}", module_system::shown(&options.path)),
+        }
+        .into());
+    }
+    let texts: Vec<_> =
+        files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
+    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace)?;
+    let mut modules = vec![("-prelude".to_string(), code[0].as_str())];
+    for (file, code) in files.iter().zip(&code[1..]) {
+        let name = if file.module.is_empty() { "main" } else { &file.module };
+        modules.push((name.to_string(), code));
+    }
+    if let Some(directory) = &options.emit_llvm {
+        link::write_modules(directory, &modules)?;
+    }
+    let cache = if options.use_cache { link::Cache::open() } else { None };
+    let settings = link::Settings {
+        optimize: options.optimize,
+        sanitize: options.sanitize,
+        target: options.target.as_deref(),
+        threads: options.threads,
+        cache: cache.as_ref(),
+    };
+    let units = units(files, native, &checked, options.target.as_deref())?;
+    if options.action == Action::Build {
+        let output = match &options.output {
+            // The linker would add it, and nobody would know.
+            Some(output) if output.extension().is_none() => with_ending(output.clone(), options),
+            Some(output) => output.clone(),
+            None => with_ending(default_output(options, package)?, options),
+        };
+        link::build(&modules, &units, &output, settings)?;
+        if options.tool == Tool::Dacapo {
+            println!("built {}", module_system::shown(&output));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let program = with_ending(directory.path().join("program"), options);
+    if options.action == Action::Test {
+        let program = options.output.clone().unwrap_or(program);
+        link::build(&modules, &units, &program, settings)?;
+        if options.output.is_some() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        let named = tests.iter().enumerate().map(|(number, id)| {
+            let name = checked.env.func(*id).name.trim_matches('"');
+            let module = match &files[id.module - 1].module[..] {
+                "" => "main",
+                module => module.strip_prefix("tests.").unwrap_or(module),
+            };
+            Test { name: format!("{}: {}", module, name), number }
+        });
+        let is_wanted = |test: &Test| options.arguments.is_empty() || options.arguments.iter().any(|word| test.name.contains(word));
+        let named: Vec<Test> = named.filter(is_wanted).collect();
+        // Where files that they read are.
+        let directory = if options.path.is_dir() { &options.path } else { options.path.parent().unwrap_or(&options.path) };
+        let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
+        let is_fine = testing::run(&program, &named, files, directory, options.threads)?;
+        return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
+    link::build(&modules, &units, &program, settings)?;
+    let status = testing::command(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
+    match status.code() {
+        // Windows keeps all of it.
+        Some(code) if cfg!(windows) => std::process::exit(code),
+        // The others only keep the last 8 bits.
+        Some(code) => Ok(ExitCode::from(code as u8)),
+        None => Err(format!("the program was stopped: {}", status).into()),
+    }
+}
+
+/// Everything that is written in C: the files next to modules, if something in there is `= c`, and those that packages have.
+fn units(files: &[SourceFile], native: &[Arc<Native>], checked: &Checked, target: Option<&str>) -> Result<Units, String> {
+    let system = native::system(target);
+    // Those of the library are not in a `dacapo.toml`.
+    let library = files.iter().filter(|file| file.module.starts_with(library::PREFIX)).filter_map(|file| Some(file.c.as_ref()?.1.clone()));
+    let native: Vec<Arc<Native>> = native.iter().cloned().chain(library).collect();
+    native.iter().try_for_each(|native| native.fetch(system))?;
+    let mut units = Units::default();
+    for (index, file) in files.iter().enumerate() {
+        let Some((path, native)) = &file.c else { continue };
+        // The library is the first module.
+        let funcs = foreign::functions(checked, index + 1);
+        if !funcs.is_empty() {
+            let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+            let header = (format!("{}.h", name), foreign::header(&checked.env, index + 1, &funcs));
+            units.files.push(native.module_unit(system, path, header));
+        }
+    }
+    for native in native {
+        let mut more = native.source_units(system);
+        units.files.append(&mut more.files);
+        units.link.append(&mut more.link);
+    }
+    Ok(units)
+}
+
+/// In the order of the files.
+fn all_tests(env: &Env) -> Vec<FuncId> {
+    let modules = env.modules.iter().enumerate();
+    let functions = modules.flat_map(|(module, interface)| {
+        interface.funcs.iter().enumerate().map(move |(index, func)| (FuncId { module, index }, func))
+    });
+    functions.filter(|(_, func)| func.is_test).map(|(id, _)| id).collect()
+}
+
+/// Programs for Windows need one.
+fn with_ending(path: PathBuf, options: &Options) -> PathBuf {
+    match native::system(options.target.as_deref()) {
+        "windows" => PathBuf::from(format!("{}.exe", path.display())),
+        _ => path,
+    }
+}
+
+/// `math.end` and the directory `math` give `./math`. A package has a directory for this.
+fn default_output(options: &Options, package: Option<&str>) -> Result<PathBuf, String> {
+    let path = &options.path;
+    if let Some(package) = package {
+        let directory = path.join("target").join(if options.optimize < 2 { "debug" } else { "release" });
+        std::fs::create_dir_all(&directory).map_err(|error| format!("cannot write {}: {}", module_system::shown(&directory), error))?;
+        return Ok(directory.join(package));
+    }
+    let full = module_system::full(&path).map_err(|error| error.to_string())?;
+    let name = if full.is_dir() { full.file_name() } else { full.file_stem() };
+    let output = name.map(PathBuf::from).ok_or("cannot tell how to name the executable, use `-o`")?;
+    if output.is_dir() {
+        return Err(format!("`{}` is a directory, use `-o` for another name", module_system::shown(&output)));
+    }
+    Ok(output)
+}
+
+fn failed(problem: &Problem, format: ErrorFormat) -> ExitCode {
+    match &problem.place {
+        Some((path, text, span)) => {
+            report(&Diagnostic::new(&problem.message[..], span.clone()), &module_system::shown(path), text, &[], format)
+        }
+        None => eprintln!("error: {}", problem.message),
+    }
+    ExitCode::FAILURE
+}
+
+/// `dacapo new DIRECTORY [--lib]`
+fn new(arguments: &[String]) -> ExitCode {
+    let paths: Vec<_> = arguments.iter().filter(|argument| *argument != "--lib").collect();
+    let [path] = paths[..] else {
+        eprintln!("error: expected `new DIRECTORY` or `new DIRECTORY --lib`\n\n{}", USAGE);
+        return ExitCode::from(2);
+    };
+    match packages::new(Path::new(path), arguments.len() > 1) {
+        Ok(message) => {
+            println!("{}", message);
+            ExitCode::SUCCESS
+        }
+        Err(message) => failed(&message.into(), ErrorFormat::Pretty),
+    }
+}
+
+/// `dacapo format [--check] [PATH]`
+fn format(arguments: &[String]) -> ExitCode {
+    let is_check = arguments.iter().any(|argument| argument == "--check");
+    let paths: Vec<_> = arguments.iter().filter(|argument| *argument != "--check").collect();
+    let path = match paths[..] {
+        [] => package_here(),
+        [path] if !path.starts_with('-') => Some(PathBuf::from(path)),
+        _ => return wrong("expected `format`, `format PATH` or `format --check`", USAGE),
+    };
+    let Some(path) = path else {
+        return wrong("expected a file or a directory, or a dacapo.toml here", USAGE);
+    };
+    let files = match module_system::load(&path) {
+        Ok(files) => files,
+        Err(message) => return failed(&message.into(), ErrorFormat::Pretty),
+    };
+    let mut is_fine = true;
+    for file in &files {
+        let new = match format::format(&file.text) {
+            Ok(new) if new == file.text => continue,
+            Ok(new) => new,
+            Err(errors) => {
+                errors.iter().for_each(|error| report(error, &file.shown, &file.text, &[], ErrorFormat::Pretty));
+                is_fine = false;
+                continue;
+            }
+        };
+        println!("{}", file.shown);
+        if is_check {
+            is_fine = false;
+        } else if let Err(error) = std::fs::write(&file.path, new) {
+            return failed(&format!("cannot write {}: {}", file.shown, error).into(), ErrorFormat::Pretty);
+        }
+    }
+    if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// `dacapo add FROM [NAME]`
+fn add(arguments: &[String]) -> ExitCode {
+    let (from, name) = match arguments {
+        [from] if !from.starts_with('-') => (from, None),
+        [from, name] if !from.starts_with('-') => (from, Some(&name[..])),
+        _ => {
+            eprintln!("error: expected `add FROM`, or `add FROM NAME`\n\n{}", USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    match packages::add(from, name, 8) {
+        Ok(message) => {
+            println!("{}", message);
+            ExitCode::SUCCESS
+        }
+        Err(problem) => failed(&problem, ErrorFormat::Pretty),
+    }
+}
+
+fn run(options: &Options) -> ExitCode {
+    let (package, files, native) = match packages::load(&options.path, options.threads) {
+        Ok(program) => (program.name, program.files, program.native),
+        Err(problem) => return failed(&problem, options.error_format),
+    };
+    let has_tests = matches!(options.action, Action::Check | Action::Test);
+    let mut files: Vec<SourceFile> = files.into_iter().filter(|file| has_tests || !file.is_for_tests()).collect();
+    library::add(&mut files);
+    if files.is_empty() {
+        eprintln!("error: there are only tests in {}", module_system::shown(&options.path));
+        return ExitCode::FAILURE;
+    }
+    match compile(&files, &native, package.as_deref(), options) {
+        Ok(code) => code,
+        Err(Failure::Other(message)) => {
+            eprintln!("error: {}", message);
+            ExitCode::FAILURE
+        }
+        Err(Failure::Errors(errors)) => {
+            let shown: Vec<_> = files.iter().map(|file| (module_system::shown(&file.path), &file.text[..])).collect();
+            for (index, error) in &errors {
+                let (path, text) = &shown[*index];
+                report(error, path, text, &shown, options.error_format);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn wrong(error: &str, usage: &str) -> ExitCode {
+    eprintln!("error: {}\n\n{}", error, usage);
+    ExitCode::from(2)
+}
+
+fn is_help(arguments: &[String]) -> bool {
+    matches!(arguments.first().map(String::as_str), None | Some("help" | "--help" | "-h"))
+}
+
+/// Run something with a stack that is large enough for deeply nested programs.
+fn with_large_stack(work: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
+    let thread = thread::Builder::new().stack_size(parallel::STACK_SIZE);
+    let thread = thread.spawn(work).expect("a thread should start");
+    thread.join().unwrap_or_else(|_| {
+        eprintln!("error: this is a bug in the compiler");
+        ExitCode::from(101)
+    })
+}
+
+/// The program `endc`.
+pub fn endc(arguments: Vec<String>) -> ExitCode {
+    if is_help(&arguments) {
+        println!("{}", COMPILER_USAGE);
+        return ExitCode::SUCCESS;
+    }
+    if is_version(&arguments) {
+        return print_version("endc");
+    }
+    match parse_arguments(Tool::Endc, Action::Build, &arguments) {
+        Ok(options) => with_large_stack(move || run(&options)),
+        Err(error) => wrong(&error, COMPILER_USAGE),
+    }
+}
+
+/// The program `dacapo`.
+pub fn dacapo(arguments: Vec<String>) -> ExitCode {
+    if is_help(&arguments) {
+        println!("{}", USAGE);
+        return ExitCode::SUCCESS;
+    }
+    if is_version(&arguments) {
+        return print_version("dacapo");
+    }
+    let (command, rest) = (&arguments[0], &arguments[1..]);
+    let action = match command.as_str() {
+        "new" => return new(rest),
+        "add" => return add(rest),
+        "format" => return format(rest),
+        "lsp" => {
+            let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+            return with_large_stack(move || match lsp::run(threads) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => failed(&message.into(), ErrorFormat::Pretty),
+            });
+        }
+        "check" => Action::Check,
+        "build" => Action::Build,
+        "run" => Action::Run,
+        "test" => Action::Test,
+        _ => {
+            let commands = ["new", "add", "check", "build", "run", "test", "format", "lsp"];
+            let near = hints::did_you_mean(command, commands);
+            eprintln!("error: there is no command `{}`{}\nThere are {}. `dacapo --help` says more", command, near, commands.join(", "));
+            return ExitCode::from(2);
+        }
+    };
+    match parse_arguments(Tool::Dacapo, action, rest) {
+        Ok(options) => with_large_stack(move || run(&options)),
+        Err(error) => wrong(&error, USAGE),
+    }
+}

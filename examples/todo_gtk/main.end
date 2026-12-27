@@ -1,0 +1,5 @@
+# The app of `examples/todo` in a window.
+from gui_gtk import showWindow
+from todo import todoApp
+
+def main() -> Result[(), {message: String}] = showWindow("Todos", 480, 420, todoApp)

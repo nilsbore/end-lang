@@ -1,0 +1,6 @@
+name = "todo_gtk"
+version = "0.1.0"
+
+[dependencies]
+todo = { path = "../todo" }
+gui_gtk = { path = "../gui_gtk" }

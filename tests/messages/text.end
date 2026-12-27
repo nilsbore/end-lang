@@ -1,0 +1,29 @@
+# Characters and layout
+def texts() -> () =
+    print("no end)
+
+def characters() -> () =
+    let a = 1;
+    let b = “x”
+    let c = a & b
+    let d = 'ab'
+    let e = "\q"
+
+def numbers() -> () =
+    let a = 99999999999999999999999
+    let b = 12abc
+
+def brackets() -> () =
+    print((1 + 2)
+    print([1, 2)
+
+def after() -> () =
+    print(1))
+
+def layout() -> () =
+        let a = 1
+    print(a)
+
+def tabs() -> () =
+    let a = 1
+	print(a)

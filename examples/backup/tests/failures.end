@@ -1,0 +1,312 @@
+# What is promised: every backup that is listed can be restored completely, whatever went wrong before.
+from care import check, prune
+from directory import directoryStore
+from lock import lock, Locked
+from make import makeBackup, NotMade
+from objects import nameOf, sumOf, partSize
+from restore import restore
+from snapshot import snapshots, readSnapshot, sortable, isInside, parseSnapshot
+from store import Store, StoreError, NotStored, Taken, Unavailable, Refused, patient, retry, isName
+from std.compress import gzip
+from std.date import Moment, parseMoment
+from std.files import temporaryDirectory, TemporaryDirectory, makeLink, linkTarget, fileInfo, setPermissions, setModified, parsePermissions, walk
+from std.random import Random
+from std.regex import regex
+
+def type Place without copy = {directory: TemporaryDirectory, source: Path, store: Store}
+
+def newPlace() -> Place =
+    let directory = temporaryDirectory().orPanic()
+    let source = directory.path / "source"
+    write(source / "a.txt", "one")
+    write(source / "sub" / "b.txt", "two")
+    write(source / "sub" / "c.txt", "one")
+    makeDirectory(source / "empty").orPanic()
+    {store = directoryStore(directory.path / "store"), source, directory.give}
+
+def write(file: Path, text: String) -> () =
+    makeDirectory(file.parent().orPanic("it has one")).orPanic()
+    writeFile(file, text).orPanic()
+
+# Everything that is known about all files. Times on the way there change with every new file, so only those of files count here.
+def content(directory: Path) -> Map[String, String] =
+    let found: Map[String, String] = Map.new()
+    for item in walk(directory).orPanic().give:
+        let file = item.orPanic()
+        let name = file.relativeTo(directory).orPanic("it is in there").toString()
+        if !name.isEmpty(): match linkTarget(file).orPanic():
+            | Some(target) => found[name + "@"] = target.toString()
+            | None =>
+                let {permissions, modified} = fileInfo(file).orPanic()
+                if file.isFile(): found[name] = permissions.toString() + " " + modified.toString() + " " + readFile(file).orPanic()
+                else: found[name + "/"] = permissions.toString()
+    found
+
+def restored(place: Place, name: String, number: i32) -> Map[String, String] =
+    let target = place.directory.path / ("restored" + number.toString())
+    let done = restore(place.store, readSnapshot(place.store, name).orPanic(), target).orPanic()
+    assertEqual(done.failed.map(fn(one) => one.message), [])
+    content(target)
+
+# Every call can fail, before or after it did what it should. What is read can be damaged or mixed up on the way.
+def flaky(store: Store, seed: i32, chance: f64) -> Store =
+    let random = Mutex.new(Random.seeded(u64(seed)))
+    let breaks = fn() => random.change(fn(random) => random.mut.chance(chance / 2.0))
+    let lost = Unavailable(message = "the connection was lost")
+    {
+        name = "flaky",
+        read = fn(name) =>
+            if breaks(): return Err(lost)
+            let bytes = store.read(name)?
+            if breaks() && !bytes.isEmpty(): bytes[0] = 255 - bytes[0]
+            # Or it is something else, which is not damaged at all.
+            if breaks() && name.contains("/"): return Ok(gzip("six".bytes()))
+            Ok(bytes.give),
+        write = fn(name, bytes) =>
+            if breaks(): return Err(lost)
+            store.write(name, bytes)?
+            if breaks(): Err(lost) else: Ok(()),
+        create = fn(name, bytes) =>
+            if breaks(): return Err(lost)
+            store.create(name, bytes)?
+            if breaks(): Err(lost) else: Ok(()),
+        remove = fn(name) =>
+            if breaks(): return Err(lost)
+            store.remove(name)?
+            if breaks(): Err(lost) else: Ok(()),
+        list = fn(start) => if breaks(): Err(lost) else: store.list(start),
+        tidy = fn(before) => if breaks(): Err(lost) else: store.tidy(before),
+    }
+
+def test "whatever fails, every backup is whole" =
+    let place = newPlace()
+    let random = Random.seeded(7)
+    let expected: Map[String, Map[String, String]] = Map.new()
+    let (worked, failed) = (0, 0)
+    for step in range(0, 150):
+        write(place.source / ("file" + random.mut.within(range(0, 8)).toString()), "text " + random.mut.within(range(0, 60)).toString())
+        let store = flaky(place.store, step, 0.12)
+        if random.mut.chance(0.2):
+            # It can stop in the middle, too.
+            let _ = prune(store, 4)
+        else: match makeBackup(store, place.source, []):
+            | Ok(made) =>
+                assertEqual(made.skipped.len(), 0)
+                expected[made.name] = content(place.source)
+                worked = worked + 1
+            | Err(_) => failed = failed + 1
+        # Somebody sees that nothing runs any more, and uses `unlock`.
+        place.store.remove("lock").orPanic()
+        # Of a backup that failed at the very end, only the last answer was lost.
+        for name in place.store.list(snapshots).orPanic(): if !expected.contains(name): expected[name] = content(place.source)
+        # Not only at the end, since old ones are removed again
+        assertEqual((step, check(place.store, false).orPanic().problems), (step, []))
+    assert(worked > 15 && failed > 15)
+    let names = place.store.list(snapshots).orPanic()
+    assert(!names.isEmpty())
+    for (number, name) in names.items().enumerate().give: assertEqual(restored(place, name, number), expected[name])
+    assertEqual(check(place.store, false).orPanic().problems, [])
+
+def test "what is restored is right, or reported" =
+    let place = newPlace()
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    let expected = content(place.source)
+    let snapshot = readSnapshot(place.store, made.name).orPanic()
+    let reported = 0
+    for step in range(0, 60):
+        let target = place.directory.path / ("try" + step.toString())
+        match restore(flaky(place.store, step, 0.6), snapshot, target):
+        | Err(_) => ()
+        | Ok(done) => reported = reported + done.failed.len()
+        # Whatever is there has the right content. Nothing is half.
+        for (name, text) in content(target): if !name.endsWith("/"): assertEqual((name, Some(text)), (name, expected.get(name)))
+    assert(reported > 0)
+
+def test "a patient store hides short problems" =
+    let place = newPlace()
+    let calls = Mutex.new(0)
+    let store = patient(flaky(place.store, 3, 0.2), 12, milliseconds(1), fn(_) => ())
+    let made = makeBackup(store, place.source, []).orPanic()
+    assertEqual(restored(place, made.name, 0), content(place.source))
+    # The lock is gone, although some of its answers were lost.
+    assert(place.store.read("lock").isErr())
+
+def test "trying again" =
+    let calls = Mutex.new(0)
+    let count = fn() => calls.change(fn(calls) =>
+        calls = calls + 1
+        calls)
+    let result: Result[i32, Refused | Unavailable] = retry(5, milliseconds(1), fn(_) => (), fn() => if count() < 3: Err(Unavailable(message = "no")) else: Ok(count()))
+    assertEqual((result.isOk(), calls.get()), (true, 4))
+    # Somebody has to do something about it, so there is no point in waiting.
+    let result: Result[i32, Refused | Unavailable] = retry(5, milliseconds(1), fn(_) => (), fn() =>
+        count()
+        Err(Refused(message = "the disk is full")))
+    assertEqual((result.err().map(fn(e) => e.message), calls.get()), (Some("the disk is full"), 5))
+    let result: Result[i32, Refused | Unavailable] = retry(3, milliseconds(1), fn(_) => (), fn() =>
+        count()
+        Err(Unavailable(message = "still not")))
+    assertEqual((result.isErr(), calls.get()), (true, 8))
+
+def test "damage is found, reported and repaired" =
+    let place = newPlace()
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    let broken = nameOf(sumOf("two".bytes()))
+    writeFile(place.directory.path / "store" / broken, "nonsense").orPanic()
+    let report = check(place.store, false).orPanic()
+    assertEqual(report.problems.len(), 2)
+    assert(report.problems[1].endsWith("sub/b.txt cannot be restored completely"))
+    # Everything else can still be used.
+    let target = place.directory.path / "out"
+    let done = restore(place.store, readSnapshot(place.store, made.name).orPanic(), target).orPanic()
+    assertEqual((done.files, done.failed.map(fn(one) => one.path)), (2, ["sub/b.txt"]))
+    assert(!(target / "sub" / "b.txt").exists() && !(target / "sub" / "b.txt.part").exists())
+    assertEqual(check(place.store, true).orPanic().removed, 1)
+    # Although the file did not change, it is stored again.
+    makeBackup(place.store, place.source, []).orPanic()
+    assertEqual(check(place.store, false).orPanic().problems, [])
+
+def test "a damaged snapshot" =
+    let place = newPlace()
+    let first = makeBackup(place.store, place.source, []).orPanic()
+    let second = makeBackup(place.store, place.source, []).orPanic()
+    writeBytes(place.directory.path / "store" / first.name, [1, 2, 3]).orPanic()
+    assert(readSnapshot(place.store, first.name).err().map(fn(e) => e.message.contains("damaged")).or(false))
+    # Nobody knows what it needs, so nothing is removed.
+    assert(prune(place.store, 1).isErr())
+    assertEqual(restored(place, second.name, 0), content(place.source))
+
+def test "only one at a time" =
+    let place = newPlace()
+    let lock = lock(place.store, "somebody").orPanic()
+    match makeBackup(place.store, place.source, []):
+    | Err(Locked({message})) => assert(message.contains("somebody since"))
+    | _ => panic("it is locked")
+    let _ = lock.give
+    assert(makeBackup(place.store, place.source, []).isOk())
+
+# On Windows, only some users can make links.
+def canLink(place: Place) -> bool =
+    let link = place.directory.path / "try"
+    makeLink(link, path("a")).isOk() && linkTarget(link).map(fn(target) => target.isSome()).or(false)
+
+def test "links, permissions and times" =
+    let place = newPlace()
+    let locked = place.source / "locked"
+    write(locked / "script", "run me")
+    setPermissions(locked / "script", parsePermissions("rwxr-x--x").orPanic()).orPanic()
+    setPermissions(place.source / "a.txt", parsePermissions("r--r--r--").orPanic()).orPanic()
+    let moment = parseMoment("2001-02-03T04:05:06.789Z").orPanic()
+    setModified(place.source / "a.txt", moment).orPanic()
+    let has_links = canLink(place)
+    if has_links:
+        makeLink(place.source / "link", path("a.txt")).orPanic()
+        makeLink(place.source / "sub" / "nowhere", path("../../not there")).orPanic()
+    setModified(place.source / "sub", moment).orPanic()
+    # Nothing can be made in there, except by an administrator.
+    setPermissions(locked, parsePermissions("r-xr-xr-x").orPanic()).orPanic()
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    assertEqual((made.skipped.len(), made.links), (0, if has_links: 2 else: 0))
+    assertEqual(restored(place, made.name, 0), content(place.source))
+    assertEqual(fileInfo(place.directory.path / "restored0" / "sub").orPanic().modified, moment)
+    # Only the permissions are different now, so nothing is stored again.
+    setPermissions(place.source / "sub" / "b.txt", parsePermissions("rwxrwxrwx").orPanic()).orPanic()
+    let again = makeBackup(place.store, place.source, []).orPanic()
+    assertEqual(again.new_bytes, 0)
+    assertEqual(restored(place, again.name, 1), content(place.source))
+    # So that all of it can be removed
+    for directory in [locked, place.directory.path / "restored0" / "locked", place.directory.path / "restored1" / "locked"]:
+        setPermissions(directory, parsePermissions("rwxr-xr-x").orPanic()).orPanic()
+
+# Somebody could have made a snapshot where a link leads out, and files go through it.
+def test "nothing goes through a link" =
+    let place = newPlace()
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    let outside = place.directory.path / "outside"
+    makeDirectory(outside).orPanic()
+    let snapshot = readSnapshot(place.store, made.name).orPanic()
+    snapshot.links = [{path = "sub", target = outside.toString()}, {path = "a.txt", target = outside.toString()}]
+    let done = restore(place.store, snapshot, place.directory.path / "out").orPanic()
+    assertEqual((done.files, done.links, done.failed.map(fn(one) => one.path)), (3, 0, ["sub", "a.txt"]))
+    assertEqual(listDirectory(outside).orPanic().len(), 0)
+    assertEqual(readFile(place.directory.path / "out" / "sub" / "b.txt").orPanic(), "two")
+
+def test "files that cannot be stored" =
+    let place = newPlace()
+    setPermissions(place.source / "sub" / "c.txt", parsePermissions("---------").orPanic()).orPanic()
+    let made = makeBackup(place.store, place.source, [regex("^sub/b").orPanic()]).orPanic()
+    # An administrator can read it all the same, and so can everybody on Windows.
+    if readFile(place.source / "sub" / "c.txt").isErr():
+        assertEqual((made.files, made.skipped.map(fn(one) => one.path)), (1, ["sub/c.txt"]))
+        assertEqual(readSnapshot(place.store, made.name).orPanic().skipped.len(), 1)
+    else: assertEqual((made.files, made.skipped.len()), (2, 0))
+
+def test "nothing to store is a mistake" =
+    let place = newPlace()
+    match makeBackup(place.store, place.source / "empty", []):
+    | Err(NotMade({message})) => assert(message.contains("there are no files in"))
+    | _ => panic("there is nothing")
+    assert(!(place.directory.path / "store").exists())
+
+def test "large files have several parts" =
+    let place = newPlace()
+    write(place.source / "large", "0123456789".repeat(partSize / 5) + "end")
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    # Two of the parts are the same.
+    assertEqual((made.files, made.new_bytes), (4, i64(partSize + 3 + 6)))
+    assertEqual(restored(place, made.name, 0), content(place.source))
+    assertEqual(makeBackup(place.store, place.source, []).orPanic().new_bytes, 0)
+
+def test "old backups" =
+    let place = newPlace()
+    let names: Vec[String] = []
+    for i in range(0, 4):
+        write(place.source / "changes", i.toString())
+        names.mut.push(makeBackup(place.store, place.source, []).orPanic().name)
+    let removed = prune(place.store, 2).orPanic()
+    assertEqual((removed.snapshots, removed.objects), (2, 2))
+    assertEqual(place.store.list(snapshots).orPanic(), names.slice(2, 4))
+    assertEqual(check(place.store, false).orPanic().problems, [])
+
+def test "what was left in the middle" =
+    let place = newPlace()
+    makeBackup(place.store, place.source, []).orPanic()
+    let left = place.directory.path / "store" / "objects" / ".new-half"
+    writeFile(left, "half").orPanic()
+    let own = place.directory.path / "store" / ".hidden"
+    writeFile(own, "mine").orPanic()
+    # It could still be in use.
+    prune(place.store, 1).orPanic()
+    assert(left.exists())
+    place.store.tidy(Moment.now().add(seconds(5))).orPanic()
+    assert(!left.exists() && own.exists())
+    assertEqual(check(place.store, false).orPanic().problems, [])
+
+# With `prune`, backups without any files would replace the good ones.
+def test "no file could be stored" =
+    let place = newPlace()
+    let source = place.directory.path / "links"
+    makeDirectory(source).orPanic()
+    writeFile(source / "a", "a").orPanic()
+    let store = place.store.share
+    # It is gone when somebody wants to read it.
+    store.list = fn(start) =>
+        removeFile(source / "a").or(())
+        place.store.list(start)
+    makeBackup(place.store, place.source, []).orPanic()
+    match makeBackup(store, source, []):
+    | Err(NotMade({message})) => assert(message.startsWith("none of the files could be stored"))
+    | _ => panic("there is no file")
+    assertEqual(place.store.list(snapshots).orPanic().len(), 1)
+
+# Somebody else could have made the store.
+def test "nothing outside of the directory" =
+    assert(["a", "a/b", ".a", "a..b"].all(isInside))
+    assert(!["..", "a/../b", "/a", "a//b", "a/", "c:x", "a\\b", ""].any(isInside))
+    assertEqual(["lock", "../lock", "objects/ab/../../x", "snapshots/x", "format"].map(isName), [true, false, false, false, true])
+    let text = "{\"version\": 2, \"made\": \"2024-05-01T00:00:00Z\", \"source\": \"/a\", \"directories\": [], \"links\": [], \"skipped\": [], \"files\": [{\"path\": \"../x\", \"size\": 1, \"modified\": \"2024-05-01T00:00:00Z\", \"permissions\": \"rw-r--r--\", \"sums\": []}]}"
+    assertEqual(parseSnapshot(text).err().map(fn(e) => e.message), Some("`../x` would be outside of the directory"))
+
+def test "names are in the order of their times" =
+    let name = fn(text: String) => sortable(parseMoment(text).orPanic())
+    assertEqual(["2024-05-01T12:00:00Z", "2024-05-01T12:00:00.5Z", "2024-05-01T12:00:00.123456Z"].map(name), ["20240501T120000000Z", "20240501T120000500Z", "20240501T120000123Z"])

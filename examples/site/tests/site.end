@@ -1,0 +1,90 @@
+from links import deadLinks, deadLinksOutside
+from output import writeSite
+from site import readSite, Site, Output
+from start import starter
+from std.files import temporaryDirectory, TemporaryDirectory
+from std.http import Client
+from std.server import startServer, Response
+from std.url import parseUrl
+
+# The site that `new` makes, with some more files
+def example(more: Vec[(String, String)]) -> TemporaryDirectory =
+    let place = temporaryDirectory().orPanic()
+    for (name, text) in [starter.share, more.share].flatten():
+        let file = place.path / name
+        makeDirectory(file.parent().orPanic("it is in the directory")).orPanic()
+        writeFile(file, text).orPanic()
+    place
+
+def text(outputs: Vec[Output], name: String) -> String =
+    let found = outputs.items().filter(fn(one) => one.name == name).first()
+    fromUtf8(found.orPanic("there is no " + name).bytes).orPanic()
+
+def page(title: String, text: String) -> String = "+++\ntitle = \"" + title + "\"\ndate = 2024-06-01\ntags = [\"notes\", \"C & D\"]\n+++\n" + text
+
+def test "a new site has everything" =
+    let place = example([("content/notes/b.md", page("A & B", "See [this](first.md#a-table).\n\nMore")), ("content/late.md", "+++\ntitle = \"Not yet\"\ndraft = true\n+++\n")])
+    let site = readSite(place.path, false).orPanic()
+    let outputs = site.render("").orPanic()
+    assertEqual(deadLinks(site, outputs).len(), 0)
+    let names = outputs.map(fn(one) => one.name)
+    names.mut.sort()
+    assertEqual(names, [
+        "404/index.html", "feed.xml", "index.html", "notes/b/index.html", "notes/first/index.html", "search.json", "sitemap.xml",
+        "tags/c-%26-d/index.html", "tags/notes/index.html",
+    ])
+    assert(text(outputs, "notes/b/index.html").contains("<p>See <a href=\"/notes/first/#a-table\">this</a>.</p>"))
+    let start = text(outputs, "index.html")
+    assert(start.contains("<title>Welcome - My site</title>") && start.contains("<br>See this.</li>"))
+    # The newest one comes first.
+    assert(start.find("A &amp; B").orPanic("the new page is there") < start.find("The first note").orPanic("the old page is there"))
+    assert(text(outputs, "feed.xml").contains("<updated>2024-06-01T00:00:00Z</updated>"))
+    assert(!text(outputs, "sitemap.xml").contains("404"))
+    assertEqual(readSite(place.path, true).orPanic().pages.len(), 5)
+
+def test "all mistakes at once" =
+    let place = example([
+        ("content/a.md", "nothing"),
+        ("content/b.md", "+++\ntitle = 1\n+++\n"),
+        ("templates/c.html", "\n{{if x}}"),
+    ])
+    let found = readSite(place.path, false).err().orPanic("it has mistakes").message
+    let shown = found.replace(place.path.toString() + "/", "")
+    assertEqual(shown, join([
+        "content/a.md:1: a page starts with its settings, between two lines with `+++`",
+        "content/b.md: title should be a text, but is an integer",
+        "templates/c.html:2: this `if` has no `{{end}}`",
+    ], "\n"))
+
+def test "links that lead nowhere" =
+    let place = example([("content/notes/b.md", page("B", "[a](first.md#no) ![b](b.jpg) [c](/style.css) [d](mailto:a@b.c) [e](#b) [f](#x)\n# B")), ("content/notes/x.jpg", "")])
+    let site = readSite(place.path, false).orPanic()
+    let found = deadLinks(site, site.render("").orPanic()).map(fn(one) => one.message.replace(one.path.toString() + ": ", ""))
+    assertEqual(found, ["`first.md#no` leads to a page without this heading", "`b.jpg` leads to nothing", "`#x` leads to a page without this heading"])
+
+def test "links to other sites" =
+    # Such as those that do not answer a `HEAD`
+    let server = startServer("127.0.0.1", 0, fn(request) => match request.path:
+        | "/there" => Response.text("yes")
+        | _ => Response.of(404)).orPanic()
+    let start = "http://" + server.address.toString()
+    let place = example([("content/b.md", page("B", "[a](" + start + "/there) [b](" + start + "/gone) [c](" + start + "/gone#x)"))])
+    let site = readSite(place.path, false).orPanic()
+    let found = deadLinksOutside(site, Client.new())
+    assertEqual(found.len(), 2)
+    assert(found.all(fn(one) => one.message.contains("/gone") && one.message.contains("404")))
+
+def test "only what changed is written" =
+    let place = example([])
+    let target = place.path / "out"
+    let write = fn() =>
+        let site = readSite(place.path, false).orPanic()
+        let {changed, same, removed} = writeSite(site, site.render("").orPanic(), target).orPanic()
+        (changed, same, removed)
+    assertEqual(write(), (8, 0, 0))
+    assertEqual(write(), (0, 8, 0))
+    # Files of others stay.
+    writeFile(target / "own.txt", "mine").orPanic()
+    removeFile(place.path / "content" / "404.md").orPanic()
+    assertEqual(write(), (0, 7, 1))
+    assert((target / "own.txt").exists() && !(target / "404" / "index.html").exists())

@@ -1,0 +1,12 @@
+[2.0, 4.0]
+{pen: 4.0, ink: 5.0}
+{pen: 1.5, ink: 2.0}
+(4.0, 9.0, 3)
+{a: [new], b: [bee, more]}
+{a: [ant, ape], b: [bee]}
+2
+Some([new])
+{b: [bee, more]}
+root! a! b!
+root a b
+0

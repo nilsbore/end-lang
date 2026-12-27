@@ -1,0 +1,77 @@
+# The server for `remote.end`. Each name is a page: `GET /data/objects/ab/ab12...`.
+from objects import opened
+from store import Store, StoreError, NotStored, Taken, Unavailable, Refused, isName
+from std.date import Moment
+from std.hash import sha256Text
+from std.json import ToJson
+from std.server import Request, Response, Limits, Server, startServerWith, Unreachable
+from std.https import startSecureServerWith, Identity
+
+# Nothing of this can stop the program: what somebody sends is only ever answered.
+export def answer(store: Store, token: String, request: Request) -> Response =
+    # Comparing checksums takes as long for every wrong password, so the time does not tell how much of it was right.
+    let sent = request.headers.get("Authorization").or("").stripPrefix("Bearer ").or("")
+    if sha256Text(sent) != sha256Text(token): return failed(401, "this needs the right BACKUP_TOKEN")
+    match request.path.stripPrefix("/list/"):
+    | Some(start) => return match store.list(start):
+        | Ok(names) => Response.json(names.toJson().toString())
+        | Err(e) => problem(e)
+    | None => ()
+    if (request.method, request.path) == ("DELETE", "/unfinished"): return match request.find("before").or("").toInt():
+        | Some(before) => done(store.tidy(Moment.ofUnix(before)))
+        | None => failed(400, "`before` is no time")
+    let name = request.path.stripPrefix("/data/").or("")
+    if !isName(name): return failed(404, "there is no such page")
+    match request.method:
+    | "GET" => match store.read(name):
+        | Ok(bytes) => Response.bytes("application/octet-stream", bytes.give)
+        | Err(NotStored) => failed(404, name + " is not there")
+        | Err(StoreError(e)) => problem(e)
+    | "PUT" =>
+        # What was damaged on the way here does not become a part of the store.
+        if name.contains("/"): match opened(name, request.body):
+            | Ok(_) => ()
+            | Err(e) => return failed(422, e.message)
+        if request.headers.get("If-None-Match") != Some("*"): return done(store.write(name, request.body))
+        match store.create(name, request.body):
+        | Err(Taken(e)) => failed(412, e.message)
+        | Err(StoreError(e)) => problem(e)
+        | Ok(_) => done(Ok(()))
+    | "DELETE" => done(store.remove(name))
+    | _ => failed(405, "this can only be read, written and deleted")
+
+def failed(status: i32, message: String) -> Response = Response.text(message).withStatus(status)
+
+def done(result: Result[(), StoreError]) -> Response = match result:
+    | Ok(_) => Response.of(204)
+    | Err(e) => problem(e)
+
+# The details are for whoever runs the server, and not for everybody who asks.
+def problem(error: StoreError) -> Response =
+    printError(error.message)
+    match error:
+    | Unavailable => failed(503, "the store cannot be reached right now")
+    | Refused => failed(507, "the store has a problem that somebody has to look at")
+
+# Until nobody has the server any more. With certificates, it is encrypted, and new ones are read while it runs.
+export def serveStore(store: Store, token: String, host: String, port: u16, files: Option[(Path, Path)]) -> Result[Server, NotServed | Unreachable] =
+    let limits = Limits.usual()
+    limits.bytes = 200000000
+    let work = fn(request: Request) => answer(store, token, request)
+    match files:
+    | None => startServerWith(host, port, limits, work)
+    | Some((certificate, key)) =>
+        let current = Mutex.new(readIdentity(certificate, key)?)
+        # The old one stays if there is something wrong with the new one.
+        let renew = every(hours(1), fn() => match readIdentity(certificate, key):
+            | Ok(new) => current.change(fn(identity) => identity = new.share)
+            | Err(e) => printError(e.message))
+        startSecureServerWith(host, port, limits, fn() =>
+            let _ = renew
+            current.get(), work)
+
+export def type NotServed = {message: String}
+
+def readIdentity(certificate: Path, key: Path) -> Result[Identity, NotServed] =
+    let wrong = fn(e: {message: String}) => NotServed(message = e.message)
+    Identity.of(readFile(certificate).mapErr(wrong)?, readFile(key).mapErr(wrong)?).mapErr(wrong)

@@ -1,0 +1,94 @@
+# These need a display. Without a screen, `xvfb-run dacapo test` has one.
+from std.random import Random
+from gui import Ui, State, Binding, View, text, live, button, field, toggle, column, row, when, either, each, keep
+from gtk import startGtk, handleEvents, wakeUp, NoDisplay, Window, scroll
+from mod import Content
+
+def type Item = {id: i32, title: String, done: bool}
+def Equal^Item
+
+# After random changes, the widgets have to be like those of a window that is made anew.
+def test "updated like made anew, first" -> Result[(), NoDisplay] = compare(1)
+def test "updated like made anew, second" -> Result[(), NoDisplay] = compare(2)
+
+def compare(seed: u64) -> Result[(), NoDisplay] =
+    startGtk()?
+    let ui = Ui.new(wakeUp)
+    let items: State[Vec[Item]] = ui.state([])
+    let only_open = ui.state(false)
+    let word = ui.state("")
+    let shown = Binding(get = fn() => items.get().filter(fn(item) => !(item.done && only_open.get())), change = items.binding().change)
+    let view = fn() -> View => column([
+        field("word", word.binding()),
+        toggle("only open", only_open.binding()),
+        when(fn() => !word.get().isEmpty(), fn() => live(fn() => "word " + word.get())),
+        either(fn() => shown.get().isEmpty(), fn() => text("nothing"), fn() =>
+            each(ui, shown, fn(item) => item.id.toString(), fn(item) => row([
+                toggle("item " + item.get().id.toString(), item.part(fn(item) => item.done, fn(item, f) => f(item.done.mut))),
+                live(fn() => item.get().title),
+            ])))])
+    let content = Content.new(ui, view())
+    let window = Window.new("Test", 200, 200)
+    window.setContent(scroll(content.shown()))
+    window.show()
+    let random = Random.seeded(seed)
+    for i in range(0, 200):
+        for turn in range(0, random.mut.within(range(1, 4))):
+            let all = items.get()
+            let at = random.mut.within(range(0, max(1, all.len())))
+            let what = random.mut.within(range(0, 8))
+            if what < 3: items.change(fn(items) => items.mut.insert(at, {id = i * 10 + turn, title = "t" + what.toString(), done = false}))
+            elif what == 3: content.shown().use("word", ["", "a", "ab"][random.mut.within(range(0, 3))])
+            elif what == 4: only_open.change(fn(on) => on = !on)
+            elif !all.isEmpty(): items.change(fn(items) -> () => match what:
+                | 5 => items.mut.remove(at)
+                | 6 => items[at].done = !items[at].done
+                | _ => items.mut.swap(at, 0))
+        handleEvents()
+        content.mut.refresh()
+        assertEqual(content.shown().outline(), Content.new(ui, view()).shown().outline())
+    window.close()
+    Ok(())
+
+def test "the program decides what is in a field" -> Result[(), NoDisplay] =
+    startGtk()?
+    let ui = Ui.new(wakeUp)
+    let short = ui.state("")
+    let limited = Binding(get = fn() => short.get(), change = fn(f: (mut String) -> ()) => short.change(fn(text) =>
+        let new = text
+        f(new.mut)
+        if new.len() <= 3: text = new))
+    let never = Binding(get = fn() => false, change = fn(f: (mut bool) -> ()) => ())
+    let content = Content.new(ui, column([field("name", limited), toggle("never", never)]))
+    let shown = content.shown()
+    shown.use("name", "abc")
+    content.mut.refresh()
+    shown.use("name", "abcd")
+    shown.use("[ ] never", "")
+    assertEqual(shown.outline(), "name: abcd_\n[x] never\n")
+    content.mut.refresh()
+    assertEqual(shown.outline(), "name: abc_\n[ ] never\n")
+    Ok(())
+
+def test "a window ends its timers and functions" -> Result[(), NoDisplay] =
+    startGtk()?
+    let gone = Mutex.new(false)
+    if true:
+        let ui = Ui.new(wakeUp)
+        let time = ui.state(0)
+        let cleanup = onRelease(fn() => gone.change(fn(it) => it = true))
+        # Another thread changes the state, and that alone has to update the window
+        let timer = every(milliseconds(5), fn() => time.change(fn(n) => n = n + 1))
+        let content = Content.new(ui, keep(cleanup.give, keep(timer.give, column([
+            live(fn() => "time " + time.get().toString()),
+            button("again", fn() => time.set(0)),
+        ]))))
+        let window = Window.new("Test", 200, 200)
+        window.setContent(scroll(content.shown()))
+        window.show()
+        while handleEvents():
+            content.mut.refresh()
+            let shown = content.shown().outline().lines()[0].stripPrefix("time ").or("")
+            if shown.toInt().or(0) >= 5: window.close()
+    assert(gone.get())
+    Ok(())

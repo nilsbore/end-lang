@@ -1,0 +1,98 @@
+# Shows a site while somebody writes it: `serve` makes it again after each change, and the pages that are open load themselves again.
+from site import Site, Output, File, Mistakes, readSite
+from links import deadLinks
+from output import writeSite
+from std.date import Moment
+from std.files import walk, fileInfo, temporaryDirectory
+from std.server import startServer, webSocket, fileResponse, Request, Response, Unreachable
+from std.websocket import WebSocket
+
+# What the pages are told: everything is new, or what is wrong
+def type News = | Changed | Wrong(String)
+
+# Everybody who has a page open
+def type Readers = {all: Mutex[Vec[(i32, Sender[News])]]}
+
+def Readers.tell(self: Readers, news: News) -> () = for (_, reader) in self.all.get(): reader.put(news)
+
+def Readers.enter(self: Readers) -> (Receiver[News], Cleanup) =
+    let (tell, heard) = channel()
+    let number = self.all.change(fn(all) =>
+        let number = all.last().map(fn((number, _)) => number + 1).or(0)
+        all.mut.push((number, tell))
+        number)
+    (heard, onRelease(fn() => self.all.change(fn(all) => all = all.filter(fn((other, _)) => other != number))))
+
+def follow(readers: Readers, socket: WebSocket) -> () =
+    let (news, leave) = readers.enter().give
+    let own = socket.share
+    let telling = spawn(fn() =>
+        for one in news.give:
+            let text = match one:
+                | Changed => "changed"
+                | Wrong(message) => message
+            if own.send(text).isErr(): return)
+    # It never says anything. This ends when the page is closed.
+    for _ in socket.messages(): ()
+    let _ = leave.give
+    telling.wait()
+
+# `textContent`, so that a message stays a text
+def script: String = join([
+    "<script>",
+    "(() => { const socket = new WebSocket(location.origin.replace('http', 'ws') + '/.changes')",
+    "socket.onmessage = event => { if (event.data == 'changed') return location.reload()",
+    "const box = document.createElement('pre'); box.textContent = event.data",
+    "box.style = 'position:fixed;inset:auto 0 0 0;margin:0;padding:1rem;background:#fee;color:#900;white-space:pre-wrap'",
+    "document.body.append(box) } })()",
+    "</script>",
+], "\n")
+
+def answer(request: Request, directory: Path, readers: Readers) -> Response =
+    if request.path == "/.changes": return webSocket(request, fn(socket) => follow(readers, socket))
+    let name = request.path.stripPrefix("/").or("")
+    let found = fileResponse(directory, if name.isEmpty() || name.endsWith("/"): name + "index.html" else: name)
+    if found.status != 404: return found.give.header("Cache-Control", "no-cache")
+    fileResponse(directory, "404/index.html").withStatus(404)
+
+# When each file changed. That is enough to see that something is different, without reading any of them.
+def snapshot(directory: Path) -> Map[Path, (Moment, i64)] =
+    let found: Map[Path, (Moment, i64)] = Map.new()
+    let files = match walk(directory):
+        | Ok(files) => files
+        | Err(_) => return found
+    # A file can be gone before anybody looks at it.
+    for file in files.give: match file:
+        | Ok(file) => match fileInfo(file):
+            | Ok(info) => found.mut.set(file, (info.modified, info.size))
+            | Err(_) => ()
+        | Err(_) => ()
+    found
+
+export def serve(directory: Path, port: u16, with_drafts: bool) -> Result[(), FileError | Unreachable] =
+    let place = temporaryDirectory()?
+    let target = place.path
+    let readers = Readers(all = Mutex.new([]))
+    # What is wrong, if anything
+    let make = fn() -> Option[String] => match readSite(directory, with_drafts):
+        | Ok(site) => match site.render(script):
+            | Ok(outputs) => match writeSite(site, outputs, target):
+                | Ok(_) => deadLinks(site, outputs).first().map(fn(one) => one.message)
+                | Err(e) => Some(e.message)
+            | Err(e) => Some(e.message)
+        | Err(e) => Some(e.message)
+    let show = fn(problem: Option[String]) => print(problem.or("everything is fine"))
+    let known = snapshot(directory)
+    show(make())
+    let server = startServer("127.0.0.1", port, fn(request) => answer(request, target, readers))?
+    print("http://" + server.address.toString())
+    while true:
+        sleep(milliseconds(300))
+        let now = snapshot(directory)
+        if now != known:
+            known = now.give
+            let problem = make()
+            show(problem)
+            readers.tell(match problem:
+                | Some(message) => Wrong(message)
+                | None => Changed)

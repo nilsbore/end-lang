@@ -1,0 +1,259 @@
+def type Item = {name: String, price: f64}
+def Order^Item.compare(a: Item, b: Item) -> i32 = a.price.compare(b.price)
+def Equal^Item.equals(a: Item, b: Item) -> bool = a.name == b.name
+def ToString^Item.toString(self: Item) -> String = self.name + " " + self.price.toString()
+
+def test "elements are changed, and copies are independent" =
+    let v = [3, 1, 2]
+    v[1] = v[1] + 10
+    v.mut.push(7)
+    let w = v.share
+    w[0] = 100
+    assertEqual(v, [3, 11, 2, 7])
+    assertEqual(w.mut.pop(), Some(7))
+    assertEqual(w, [100, 11, 2])
+
+def test "sorting, inserting and removing" =
+    let v = [3, 11, 2, 7]
+    v.mut.sort()
+    assertEqual(v, [2, 3, 7, 11])
+    v.mut.reverse()
+    v.mut.insert(1, 50)
+    assertEqual(v.mut.remove(0), 11)
+    assertEqual(v, [50, 7, 3, 2])
+    assertEqual(v.slice(1, 3), [7, 3])
+    assertEqual((v.find(50), v.find(51)), (Some(0), None))
+
+def test "functions for all elements" =
+    assertEqual([1, 2, 3].map(fn(x) => x * x).filter(fn(x) => x % 2 == 0), [4])
+    assertEqual([1, 2, 3].zip(["a", "b"]), [(1, "a"), (2, "b")])
+    assertEqual([[1], [], [2, 3]].flatten(), [1, 2, 3])
+
+def test "elements that may not be there" =
+    let words = ["a", "b"]
+    assertEqual([words.get(0), words.get(1), words.get(2)], [Some("a"), Some("b"), None])
+    assert(words.get(-1).isNone())
+    assertEqual([words.first(), words.last(), words.get(7)], [Some("a"), Some("b"), None])
+    assertEqual(words.first().map(fn(word) => word + "!").or("nothing"), "a!")
+    let empty: Vec[String] = []
+    assertEqual(empty.mut.pop(), None)
+    let rows: Vec[Vec[i32]] = [[1, 2], [3]]
+    rows.mut.push([])
+    assertEqual(rows.map(fn(row) => row.len()), [2, 1, 0])
+    match rows.get(1):
+    | Some(row) => assertEqual(row, [3])
+    | None => panic("it is there")
+
+def test "own types are sorted and compared" =
+    let items = [Item(name = "x", price = 2.5), Item(name = "y", price = 1.5)]
+    items[1].price = 0.5
+    items.mut.sort()
+    assertEqual(items.toString(), "[y 0.5, x 2.5]")
+    for item in items.mut: item.price = item.price * 2
+    assertEqual(items[0].price + items[1].price, 6.0)
+    assert(items.contains(Item(name = "y", price = 9.0)))
+    assert(items[0] != items[1] && items[0] < items[1])
+
+def test "loops take pairs apart, and can change them" =
+    let pairs = [(1, "one"), (2, "two")]
+    for (n, word) in pairs.mut:
+        n = n * 10
+        word = word + "!"
+    assertEqual(pairs, [(10, "one!"), (20, "two!")])
+    let grid = [[1, 2], [3, 4]]
+    grid[1][0] = 30
+    assertEqual(grid, [[1, 2], [30, 4]])
+    assert(grid != [[1]])
+
+def test "many elements" =
+    let big: Vec[i64] = []
+    for i in range(0, 100000): big.mut.push(i64(i) * i64(i))
+    let sum = 0
+    for x in big: sum = sum + x
+    assertEqual(sum, 333328333350000)
+
+# Types that contain themselves
+def type Tree without copy = {n: i32, children: Vec[Tree]}
+def deep(n: i32) -> Tree =
+    if n == 0: {n = 1, children = []}
+    else: {n = 1, children = [deep(n - 1), deep(n - 1)]}
+def total(tree: Tree) -> i32 = tree.n + tree.children.fold(0, fn(sum, child) => sum + total(child))
+def grow(tree: mut Tree) -> () =
+    tree.n = tree.n + 1
+    for child in tree.children.mut: grow(child.mut)
+
+def test "trees are changed in place, and copies are independent" =
+    let tree = deep(4)
+    let copy = tree.share
+    grow(tree.mut)
+    assertEqual((total(tree), total(copy)), (62, 31))
+    tree.children[0].children = []
+    assertEqual(total(tree), 34)
+    let old = replace(tree.children[1].mut, deep(0))
+    assertEqual((total(old), total(tree)), (30, 5))
+
+def test "every collection has items" =
+    let three: Array[String, 3] = ["a", "b", "c"]
+    assertEqual(collect(three.items()), ["a", "b", "c"])
+    assertEqual(collect([1, 2].items()), [1, 2])
+    assertEqual(collect(toSet([3, 1, 3]).items()), [3, 1])
+    let map = toMap([(1, "x"), (2, "y")])
+    assertEqual(collect(map.items()), [(1, "x"), (2, "y")])
+    assertEqual(toMap(collect(map.items())), map)
+    let none: Vec[i32] = []
+    assertEqual(collect(none.items()).len() + collect(Map[i32, i32].new().items()).len(), 0)
+
+def type Bag without copy = {things: Vec[String]}
+open CollectionFrom[String]^Bag
+def empty() -> Bag = {things = []}
+def addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)
+close CollectionFrom[String]^Bag
+
+def lengths(words: Vec[String]) -> Map[String, i32] = gather(words.map(fn(word) => (word, word.len())).give.taken())
+
+def test "iterators become the collection that is expected" =
+    let set: Set[i32] = gather([3, 1, 3].items())
+    assertEqual(set, toSet([3, 1]))
+    let map: Map[i32, String] = gather([(1, "a"), (2, "b"), (1, "c")].items())
+    assertEqual(map, toMap([(1, "c"), (2, "b")]))
+    assertEqual(lengths(["a", "bb"]), toMap([("a", 1), ("bb", 2)]))
+    let deep: Vec[Vec[String]] = gather([["a".repeat(2)], []].give.taken())
+    assertEqual(deep, [["aa"], []])
+    let bag: Bag = gather("a b".split(" ").items())
+    assertEqual(bag.things, ["a", "b"])
+    let none: Set[char] = gather("".chars())
+    assertEqual(none.len(), 0)
+
+def test "items are added to a collection" =
+    let numbers = [1]
+    numbers.mut.addAll(range(5, 7))
+    numbers.mut.addAll(toSet([9]).items())
+    assertEqual(numbers, [1, 5, 6, 9])
+    let letters: Set[char] = Set.new()
+    letters.mut.addAll("hello".chars())
+    assertEqual(letters.len(), 4)
+    let bag: Bag = {things = ["x"]}
+    bag.mut.addAll(["y".repeat(2)].give.taken())
+    assertEqual(bag.things, ["x", "yy"])
+    let map = toMap([("a", [1])])
+    map.mut.addAll([("b", [2]), ("a", [3])].give.taken())
+    assertEqual(map, toMap([("a", [3]), ("b", [2])]))
+
+def test "iterators can be changed on the way" =
+    assertEqual(collect(range(0, 10).map(fn(n) => n * n).filter(fn(n) => n % 2 == 0)), [0, 4, 16, 36, 64])
+    let words = ["a", "bb", "ccc"]
+    let long: Map[String, i32] = gather(words.items().filter(fn(word) => word.len() > 1).map(fn(word) => (word, word.len())))
+    assertEqual(long, toMap([("bb", 2), ("ccc", 3)]))
+    assertEqual(collect(words.items().enumerate()), [(0, "a"), (1, "bb"), (2, "ccc")])
+    assertEqual(collect("ab".chars().zip(range(5, 100))), [('a', 5), ('b', 6)])
+    assertEqual(collect(range(0, 100).zip("ab".chars())), [(0, 'a'), (1, 'b')])
+    let lists = [["x".repeat(2)], [], ["y"]]
+    assertEqual(collect(lists.give.taken().filter(fn(list) => !list.isEmpty())), [["xx"], ["y"]])
+
+def test "a part of an iterator" =
+    assertEqual((collect(range(0, 5).take(2)), collect(range(0, 5).take(9)).len(), collect(range(0, 5).take(0)).len()), ([0, 1], 5, 0))
+    assertEqual((collect(range(0, 5).skip(3)), collect(range(0, 5).skip(9)).len(), collect(range(0, 5).skip(-1)).len()), ([3, 4], 0, 5))
+    # It does not ask for more than it needs
+    let asked = Mutex.new(0)
+    let items = range(0, 9).map(fn(n) =>
+        asked.change(fn(count) => count = count + 1)
+        n)
+    assertEqual(asked.get(), 0)
+    assertEqual(collect(items.give.take(2)), [0, 1])
+    assertEqual(asked.get(), 2)
+
+def test "iterators to one value" =
+    assertEqual(range(1, 5).fold("", fn(text, n) => text + n.toString()), "1234")
+    assertEqual((range(0, 3).any(fn(n) => n == 2), range(0, 3).any(fn(n) => n == 3)), (true, false))
+    assertEqual((range(0, 3).all(fn(n) => n < 3), range(0, 3).all(fn(n) => n < 2)), (true, false))
+    assertEqual(("grün".chars().count(), range(0, 0).count(), "a b".split(" ").items().count()), (4, 0, 2))
+
+def number(text: String) -> Result[i64, {message: String}] = text.toInt().okOr({message = "`" + text + "` is not a number"})
+
+def test "one of the items" =
+    assertEqual((range(0, 9).filter(fn(n) => n > 3).first(), range(0, 0).first()), (Some(4), None))
+    assertEqual(([3, 9, 2].items().max(), [3, 9, 2].items().min()), (Some(9), Some(2)))
+    assertEqual((range(0, 0).max(), ["b", "c", "a"].items().min()), (None, Some("a")))
+    assertEqual(["a", "b"].items().map(fn(word) => word.repeat(2)).join("-"), "aa-bb")
+    let none: Vec[String] = []
+    assertEqual(none.items().join(","), "")
+
+def test "all values or the first error" =
+    let asked = Mutex.new(0)
+    let read = fn(texts: Vec[String]) =>
+        let all: Result[Vec[i64], {message: String}] = gatherOk(texts.items().map(fn(text) =>
+            asked.change(fn(count) => count = count + 1)
+            number(text)))
+        match all:
+        | Ok(found) => found.toString()
+        | Err(e) => e.message
+    assertEqual((read(["1", "2"]), read([])), ("[1, 2]", "[]"))
+    assertEqual(asked.get(), 2)
+    assertEqual(read(["1", "x", "y", "3"]), "`x` is not a number")
+    # It stopped there
+    assertEqual(asked.get(), 4)
+
+# Takes everything from an iterator that somebody else has
+def finish(items: mut I) -> i32 for I: Iterate[T], T: type =
+    let count = 0
+    for item in items.mut: count = count + 1
+    count
+
+def test "an iterator that ended does not start again" =
+    let items = [1, 2].items()
+    assertEqual((finish(items.mut), finish(items.mut), items.mut.next()), (2, 0, None))
+    let pairs = toMap([(1, 2)]).give.taken()
+    assertEqual((finish(pairs.mut), finish(pairs.mut)), (1, 0))
+    let changed = [3].items().map(fn(n) => n + 1).filter(fn(n) => n > 0).enumerate().skip(0).take(9)
+    assertEqual((finish(changed.mut), finish(changed.mut)), (1, 0))
+    let both = [1, 2, 3].items().zip([4].items())
+    assertEqual((finish(both.mut), finish(both.mut)), (1, 0))
+
+def test "an iterator can be used by several, or shared" =
+    let text = "  ab c".chars()
+    let skipSpaces = fn(c: mut Chars) -> () => while c.peek() == Some(' '): c.mut.next()
+    skipSpaces(text.mut)
+    assertEqual(text.rest(), "ab c")
+    assertEqual((text.share.take(2).count(), text.rest()), (2, "ab c"))
+    let firstBig = fn(items: mut Items[Vec[i32], i32]) -> Option[i32] =>
+        for item in items.mut: if item > 2: return Some(item)
+        None
+    let numbers = [1, 3, 2, 5]
+    let items = numbers.items()
+    assertEqual((firstBig(items.mut), firstBig(items.mut), firstBig(items.mut)), (Some(3), Some(5), None))
+
+def test "all errors, and not only the first" =
+    let number = fn(text: String) => text.toInt().okOr(text + " is no number")
+    let all: Result[Vec[i64], Vec[String]] = gatherAll(["1", "2"].items().map(number))
+    assertEqual(all, Ok([1, 2]))
+    let all: Result[Vec[i64], Vec[String]] = gatherAll(["a", "2", "b"].items().map(number))
+    assertEqual(all, Err(["a is no number", "b is no number"]))
+
+def test "values that are always there" =
+    let ten: Result[i32, {message: String}] = Ok(10)
+    assertEqual((ten.orPanic(), Some("a").orPanic("no text")), (10, "a"))
+
+def test "an error that nobody expected" =
+    shouldStop("it is broken")
+    let result: Result[i32, {message: String}] = Err({message = "it is broken"})
+    print(result.orPanic())
+
+def test "a value that nobody expected to be missing" =
+    shouldStop("there is no first word")
+    let words: Vec[String] = []
+    print(words.first().orPanic("there is no first word"))
+
+def type Named = {name: String, tags: i32}
+
+def test "shares of what is only borrowed" =
+    let all = [Named(name = "a", tags = 1), Named(name = "b", tags = 2)]
+    let first = all.first().shared()
+    let many = collect(all.items().filter(fn(one) => one.tags > 1).shared())
+    all.mut.clear()
+    assertEqual((first.map(fn(one) => one.name), many.map(fn(one) => one.name)), (Some("a"), ["b"]))
+    let lists = [[1], [2, 3]]
+    let own: Vec[Vec[i32]] = gather(lists.items().shared())
+    own[0].mut.push(9)
+    assertEqual(lists, [[1], [2, 3]])
+    assertEqual(own, [[1, 9], [2, 3]])
+    assertEqual((lists[0].first().shared(), collect(["a"].items().shared())), (Some(1), ["a"]))

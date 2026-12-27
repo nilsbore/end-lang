@@ -1,0 +1,2 @@
+# For programs that show the app in another way, such as `examples/todo_gtk`.
+export from todo import todoApp, Todo

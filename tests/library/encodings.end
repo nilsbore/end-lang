@@ -1,0 +1,48 @@
+from std.encoding import toHex, fromHex, toBase64, fromBase64, toBase64Url, fromBase64Url, urlPart, urlPath, fromUrlPart, toQuery, parseQuery, BadEncoding
+
+def message(result: Result[T, BadEncoding]) -> String for T: type = match result:
+    | Ok(_) => "fine"
+    | Err(e) => e.message
+
+def test "bytes in hexadecimal" -> Result[(), BadEncoding] =
+    assertEqual(toHex([0, 15, 16, 171, 255]), "000f10abff")
+    assertEqual(toHex([]), "")
+    assertEqual(fromHex("000F10abFF")?, [0, 15, 16, 171, 255])
+    assertEqual(message(fromHex("0g")), "this is not a hexadecimal digit at position 1")
+    assertEqual(message(fromHex("g0")), "this is not a hexadecimal digit at position 0")
+    assertEqual(message(fromHex("012")), "a digit is missing at position 2")
+    Ok(())
+
+def test "bytes in Base64" -> Result[(), BadEncoding] =
+    # From RFC 4648
+    for (text, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]:
+        assertEqual(toBase64(text.bytes()), encoded)
+        assertEqual(fromBase64(encoded)?, text.bytes())
+        assertEqual(fromBase64Url(encoded)?, text.bytes())
+        assertEqual(fromBase64Url(encoded.replace("=", ""))?, text.bytes())
+    assertEqual((toBase64([251, 255, 254]), toBase64Url([251, 255, 254])), ("+//+", "-__-"))
+    assertEqual(fromBase64Url("-__-")?, [251, 255, 254])
+    let all: Vec[u8] = gather(range(0, 256).map(fn(i) => u8(i)))
+    assertEqual(fromBase64(toBase64(all))?, all)
+    assertEqual(message(fromBase64("Zg")), "the end is missing at position 2")
+    assertEqual(message(fromBase64("Zm9\n")), "this character does not belong into Base64 at position 3")
+    assertEqual(message(fromBase64("Zm9-")), "this character does not belong into Base64 at position 3")
+    # Bits that no byte has
+    assertEqual(message(fromBase64("Zh==")), "the last character cannot be the end at position 1")
+    assertEqual(message(fromBase64("Z===")), "this character does not belong into Base64 at position 1")
+    assertEqual(message(fromBase64Url("Z")), "the last character cannot be the end at position 0")
+    Ok(())
+
+def test "parts of a URL" -> Result[(), BadEncoding] =
+    assertEqual(urlPart("a b/ü&c=~-._"), "a%20b%2F%C3%BC%26c%3D~-._")
+    assertEqual(urlPath("a b/ü"), "a%20b/%C3%BC")
+    assertEqual(fromUrlPart("a%20b%2F%c3%BC+")?, "a b/ü+")
+    assertEqual(message(fromUrlPart("a%2")), "after a `%` come two hexadecimal digits at position 1")
+    assertEqual(message(fromUrlPart("%zz")), "after a `%` come two hexadecimal digits at position 0")
+    assert(message(fromUrlPart("%ff")).startsWith("this stands for bytes that are not valid UTF-8"))
+    let values = [("q", "a & b"), ("q", "ü"), ("empty", "")]
+    assertEqual(toQuery(values), "q=a%20%26%20b&q=%C3%BC&empty=")
+    assertEqual(parseQuery(toQuery(values))?, values)
+    assertEqual(parseQuery("a=1+2&&b&c=%2B&d=x=y")?, [("a", "1 2"), ("b", ""), ("c", "+"), ("d", "x=y")])
+    assertEqual(parseQuery("")?, [])
+    Ok(())

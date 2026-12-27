@@ -1,0 +1,26 @@
+# A function that is kept has its own copy of numbers, so whoever made it can go on changing them.
+def type Named = {wake: () -> i32}
+def keep(all: mut Vec[Named], n: mut i32) -> () =
+    n = n + 1
+    all.mut.push({wake = fn() => n})
+def fine() -> () =
+    let (n, all): (i32, Vec[Named]) = (0, [])
+    keep(all.mut, n.mut)
+    keep(all.mut, n.mut)
+    n = 10
+    print(all.map(fn(x) => x.wake()))
+def from_function(all: mut Vec[Named], make: mut () -> Named) -> () =
+    all.mut.push(make())
+def fine2() -> () =
+    let v = [1]
+    let all: Vec[Named] = []
+    let count = 0
+    from_function(all.mut, fn() =>
+        count = count + v.len()
+        {wake = fn() => 3})
+    v.mut.push(2)
+    count = 5
+    print(all[0].wake())
+def main() -> () =
+    fine()
+    fine2()

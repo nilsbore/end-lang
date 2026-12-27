@@ -1,0 +1,117 @@
+# Servers for the tests of HTTP
+from std.server import startServer, routes, Server, Request, Response, answerWire, Unreachable
+from std.net import listen, Address
+from std.tls import answerTls, Identity
+from std.https import startSecureServer
+from std.headers import Wire
+
+# Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
+export def certificate: String = join([
+    "-----BEGIN CERTIFICATE-----",
+    "MIIBmzCCAUGgAwIBAgIUKRUuFMiYqQzqSj/hNZn5/QdX0NkwCgYIKoZIzj0EAwIw",
+    "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjExMzgwNVoYDzIxMjYxMjAy",
+    "MTEzODA1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
+    "PQMBBwNCAARbcN080e1odJcp4dKaZqkjhQVmlBS7oCQaoWWUdBn8cQUQ2i2Oydhl",
+    "CPRx/PgJsyliE9wwaOD4g53pCUkQhhyco28wbTAdBgNVHQ4EFgQUalE+w9fuoaOd",
+    "RL0wf5FZczkGdkIwHwYDVR0jBBgwFoAUalE+w9fuoaOdRL0wf5FZczkGdkIwDwYD",
+    "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI",
+    "zj0EAwIDSAAwRQIhAPltmM144J+EqaR16c9ccKrLRZCt58MNNCfT/uigTXonAiAQ",
+    "dFjslclgK8hYLlQTMId/a1PLzBEod2BtbUScZ/czzQ==",
+    "-----END CERTIFICATE-----",
+], "\n") + "\n"
+export def key: String = join([
+    "-----BEGIN PRIVATE KEY-----",
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgI17loYBhlhWX5Ake",
+    "i6WBTp+4/xeozgQ3WrpSt7jT/X+hRANCAARbcN080e1odJcp4dKaZqkjhQVmlBS7",
+    "oCQaoWWUdBn8cQUQ2i2OydhlCPRx/PgJsyliE9wwaOD4g53pCUkQhhyc",
+    "-----END PRIVATE KEY-----",
+], "\n") + "\n"
+
+export def app() -> (Request) -> Response = routes([
+    ("GET", "/", fn(_) => Response.text("home")),
+    ("GET", "/users/{name}", fn(request) => Response.text(
+        request.method + " " + request.part("name") + " " + request.query.toString() + " " + request.headers.get("authorization").or(""))),
+    ("POST", "/echo", fn(request) => Response.text(
+        request.method + " " + request.headers.get("Content-Type").or("") + " " + request.headers.get("x-test").or("") + " " + request.text().or("?"))),
+    ("POST", "/form", fn(request) => Response.text(request.form().or([]).toString())),
+    # Which connection this came through
+    ("GET", "/peer", fn(request) => Response.text(request.peer.port.toString())),
+    ("GET", "/peer/moved", fn(_) => Response.redirect("/peer")),
+    ("POST", "/peer", fn(request) => Response.text(request.peer.port.toString() + " " + request.body.len().toString())),
+    ("GET", "/parts", fn(_) => Response.stream("text/plain", fn(out) =>
+        for i in range(0, 5): out.write("part " + i.toString() + "\n")?
+        out.write("")?
+        Ok(()))),
+    ("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
+        out.write("half")?
+        Err({message = "this went wrong"}))),
+    ("GET", "/events", fn(_) => Response.events(fn(out) =>
+        let count = 0
+        while true:
+            out.event("tick", count.toString() + "\nü")?
+            count = count + 1
+            sleep(milliseconds(5)))),
+    ("GET", "/large", fn(_) => Response.bytes("application/octet-stream", "x".repeat(3000000).bytes())),
+    ("GET", "/old/{name...}", fn(request) => Response.of(301).header("Location", "../users/" + request.part("name"))),
+    ("POST", "/see", fn(_) => Response.redirect("/users/see")),
+    ("POST", "/again", fn(_) => Response.of(307).header("Location", "/echo")),
+    ("GET", "/circle", fn(_) => Response.redirect("/circle")),
+    ("GET", "/other", fn(request) => Response.redirect("http://127.0.0.1:" + request.find("port").or("") + "/users/from")),
+])
+
+export def startApp() -> Result[Server, Unreachable] = startServer("127.0.0.1", 0, app())
+
+# Somebody who says this to the first who asks, whatever the question is.
+export def startOne(answer: String) -> (Address, Task[()]) =
+    let listener = listen("127.0.0.1", 0).ok()
+    match listener:
+    | None => panic("cannot listen")
+    | Some(listener) =>
+        let own = listener.share
+        let task = spawn(fn() => match own.accept():
+            | Some(connection) =>
+                for line in connection.lines():
+                    if line.isEmpty():
+                        connection.write(answer).or(())
+                        connection.finish()
+            | None => ())
+        (listener.address, task)
+
+# Answers one request for each connection and ends it then, although it does not say so. `extra` comes after each answer.
+export def startRude(count: i32, extra: String) -> (Address, Task[()]) =
+    match listen("127.0.0.1", 0):
+    | Err(e) => panic(e.message)
+    | Ok(listener) =>
+        let own = listener.share
+        let task = spawn(fn() =>
+            for i in range(0, count):
+                match own.accept():
+                | Some(connection) =>
+                    while !connection.readLine().or(None).or("").isEmpty(): ()
+                    connection.write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + i.toString() + extra).or(())
+                | None => ())
+        (listener.address, task)
+
+# Answers so many connections with TLS.
+export def answerSecurely(count: i32) -> (u16, Task[()]) =
+    match listen("127.0.0.1", 0):
+    | Err(e) => panic(e.message)
+    | Ok(listener) =>
+        let own = listener.share
+        let task = spawn(fn() =>
+            for _ in range(0, count):
+                match (own.accept(), Identity.of(certificate, key)):
+                | (Some(connection), Ok(identity)) => match answerTls(connection.share, identity, seconds(20)):
+                    | Ok(secure) =>
+                        let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+                        answerWire(wire.give, connection.peer, 1000, app())
+                    | Err(_) => ()
+                | _ => panic("this does not work"))
+        (listener.address.port, task)
+
+# With HTTP/2 for those who know it
+export def startSecurely() -> Server = match Identity.of(certificate, key):
+    | Err(e) => panic(e.message)
+    | Ok(identity) => match startSecureServer("127.0.0.1", 0, identity, app()):
+        | Ok(server) => server
+        | Err(e) => panic(e.message)

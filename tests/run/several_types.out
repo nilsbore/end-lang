@@ -1,0 +1,8 @@
+[store lost, store full, store late, line 3, 7]
+[a+b, full 5, late, other, other]
+[again lost, store, too late, wrong, n7]
+[[a, b], [], [late], [], []]
+[ok lost, ok full, ok late, ok, ok]
+[err lost, err full, err late, err, err]
+[8, 8, 8, 3, 3]
+3

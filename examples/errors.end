@@ -1,0 +1,36 @@
+# Adds up the numbers in files, and tells different errors apart.
+#
+#     dacapo run examples/errors.end -- a.txt b.txt
+
+def type BadNumber = {path: Path, line: i32, text: String, message: String}
+def type TooLarge = {message: String}
+
+# A name for several types. The first is one as well, for `NotFound | NoPermission | NotText | IoError`
+def type SumError = FileError | BadNumber | TooLarge
+
+def number(path: Path, line: i32, text: String) -> Result[i64, BadNumber] = match text.trim().toInt():
+    | Some(n) => Ok(n)
+    | None =>
+        let message = path.toString() + ":" + line.toString() + ": `" + text + "` is not a number"
+        Err({path, line, text, message})
+
+# Each `?` returns another type of error, and all of them fit into the result
+def sum(path: Path) -> Result[i64, SumError] =
+    let total = i64(0)
+    for (i, text) in readFile(path)?.trim().split("\n").items().enumerate():
+        total = total + number(path, i + 1, text)?
+        if total > 1000000: return Err(TooLarge(message = path.toString() + ": the sum is too large"))
+    Ok(total)
+
+# A file that is not there counts as 0. What is left in `rest` cannot be a `NotFound` any more
+def sum_if_there(path: Path) -> Result[i64, NoPermission | IoError | NotText | BadNumber | TooLarge] = match sum(path):
+    | Ok(total) => Ok(total)
+    | Err(NotFound) => Ok(0)
+    | Err(rest) => Err(rest)
+
+# All of the types have a `message`, so nothing here needs to know which one it is
+def main() -> Result[(), {message: String}] =
+    let total = i64(0)
+    for path in args().map(path): total = total + sum_if_there(path)?
+    print(total)
+    Ok(())

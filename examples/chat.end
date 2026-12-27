@@ -1,0 +1,77 @@
+# A chat in the browser: everybody who has the page open sees what the others write, right away.
+#
+#     dacapo run examples/chat.end                      # then open http://127.0.0.1:8000 twice
+#     dacapo run examples/chat.end -- say "hello"       # from another program
+#
+# Each page keeps a WebSocket open. `Room` knows all of them, and is the only thing that they share.
+from std.server import startServer, routes, webSocket, Response, Unreachable
+from std.http import connectWebSocket, HttpError
+from std.websocket import WebSocket, Message
+
+# Everybody has a channel of their own. So somebody with a slow connection does not keep the others waiting.
+def type Guest = {number: i32, news: Sender[String]}
+
+def type Room = {guests: Mutex[Vec[Guest]], last: Mutex[Vec[String]]}
+def Room.new() -> Room = {guests = Mutex.new([]), last = Mutex.new([])}
+
+# Gives what was said before and what will be said, until `leave` is released.
+def Room.enter(self: Room) -> (Vec[String], Receiver[String], Cleanup) =
+    let (news, heard) = channel()
+    let number = self.guests.change(fn(guests) =>
+        let number = guests.items().map(fn(guest) => guest.number).max().or(0) + 1
+        guests.mut.push({number, news})
+        number)
+    let leave = onRelease(fn() => self.guests.change(fn(guests) => guests = guests.filter(fn(guest) => guest.number != number)))
+    (self.last.get(), heard, leave.give)
+
+def Room.say(self: Room, text: String) -> () =
+    self.last.change(fn(last) =>
+        last.mut.push(text)
+        if last.len() > 20: last.mut.remove(0))
+    for {news} in self.guests.get(): news.put(text)
+
+def talk(room: Room, socket: WebSocket) -> () =
+    let (before, heard, leave) = room.enter().give
+    # One task sends what others say, while this one receives.
+    let own = socket.share
+    let sending = spawn(fn() =>
+        for text in before: own.send(text).or(())
+        for text in heard: if own.send(text).isErr(): return)
+    for message in socket.messages():
+        match message:
+        | Text(text) => if !text.trim().isEmpty() && text.len() <= 500: room.say(text.trim())
+        | Binary(_) => ()
+    # The task ends when nobody can say anything to it any more.
+    let _ = leave.give
+    sending.wait()
+
+def main() -> Result[(), Unreachable | HttpError] =
+    let words = args()
+    if words.len() == 2 && words[0] == "say":
+        let socket = connectWebSocket("ws://127.0.0.1:8000/live")?
+        socket.send(words[1])?
+        socket.give.close()
+        return Ok(())
+    let port = words.first().map(fn(port) => port.toInt().or(8000)).or(8000)
+    let room = Room.new()
+    let server = startServer("127.0.0.1", u16(port), routes([
+        ("GET", "/", fn(_) => Response.html(page)),
+        ("GET", "/live", fn(request) => webSocket(request, fn(socket) => talk(room, socket))),
+    ]))?
+    print("http://" + server.address.toString())
+    server.wait()
+    Ok(())
+
+# What others write is only ever put into the page as `textContent`, so it stays a text.
+def page: String = join([
+    "<!doctype html><html lang=en><meta charset=utf-8><title>Chat</title>",
+    "<style>body { font: 1rem sans-serif; max-width: 30rem; margin: 2rem auto } input { width: 100%; padding: .5rem; box-sizing: border-box }</style>",
+    "<ul id=all></ul><form id=form><input id=text maxlength=200 placeholder='Say something' autofocus></form>",
+    "<script>",
+    "const socket = new WebSocket(location.href.replace('http', 'ws') + 'live')",
+    "const show = text => { const line = document.createElement('li'); line.textContent = text; document.getElementById('all').append(line) }",
+    "socket.onmessage = event => show(event.data)",
+    "socket.onclose = () => show('The connection has ended. Load the page again.')",
+    "form.onsubmit = event => { event.preventDefault(); socket.send(text.value); text.value = '' }",
+    "</script></html>",
+], "\n")

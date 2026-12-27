@@ -1,0 +1,19 @@
+[15, 16]
+nothing at a.txt
+Ok(9)
+Err(too big: 4)
+Err(too big: 5)
+Err(too big: 6)
+(Some(3), None)
+  clean 1
+  clean 2
+3
+  clean 1
+  clean x
+-1
+[2, -1]
+(Ok(8), Err(no))
+(7, 5, 8)
+(8, true)
+Err(not a number!)
+  clean main

@@ -1,0 +1,61 @@
+from std.csv import parseCsv, parseSeparated, toCsv, csvLine, csvLineWith, csvRows, CsvError
+from std.date import parseDate
+
+def values(text: String) -> Result[Vec[Vec[String]], CsvError] = Ok(parseCsv(text)?.rows.map(fn(row) => row.values()))
+def message(text: String) -> String = match values(text):
+    | Ok(_) => "fine"
+    | Err(e) => e.message
+
+def test "tables are read" -> Result[(), {message: String}] =
+    let table = parseCsv("name,count,price\npen,3,1.5\n\"a, \"\"b\"\"\",,2\n")?
+    assertEqual(table.columns, ["name", "count", "price"])
+    let row = table.rows[0]
+    assertEqual((row.text("name")?, row.integer("count")?, row.number("price")?, row.line), ("pen", i64(3), 1.5, 2))
+    assertEqual(table.rows[1].values(), ["a, \"b\"", "", "2"])
+    assertEqual((table.rows[1].optional("count")?, row.optional("count")?), (None, Some("3")))
+    let error = fn(found: Result[(), CsvError]) => match found:
+        | Ok(_) => "fine"
+        | Err(e) => e.message
+    assertEqual(error(row.text("nam").map(fn(_) => ())), "line 2: there is no column `nam`, only `name`, `count`, `price`")
+    assertEqual(error(row.integer("name").map(fn(_) => ())), "line 2: `pen` in the column `name` is not an integer")
+    assertEqual(error(row.parsed("name", "a date", fn(text) => parseDate(text).ok()).map(fn(_) => ())), "line 2: `pen` in the column `name` is not a date")
+    Ok(())
+
+def test "lines and quotes" -> Result[(), {message: String}] =
+    assertEqual(values("a,b\r\n1,\"x\r\ny\"\r\n\r\n,\r\n")?, [["1", "x\ny"], ["", ""]])
+    assertEqual(values("a\n\"\"\n\"\"\"\"\n\" \"\n")?, [[""], ["\""], [" "]])
+    assertEqual(values("\u{feff}a,b\n\"1\",\"\"")?, [["1", ""]])
+    assertEqual(values("a,b")?, [])
+    assertEqual(parseSeparated("a;b\n1,5;\"x;y\"", ';')?.rows[0].values(), ["1,5", "x;y"])
+    # The line where a row starts
+    assertEqual(parseCsv("a\n\"1\n2\n3\"\n4")?.rows.map(fn(row) => row.line), [2, 5])
+    assertEqual(message(""), "line 1: there is no line with the names of the columns")
+    assertEqual(message("a,b,a\n"), "line 1: there are two columns `a`")
+    assertEqual(message("a,b\n1,2\n1\n"), "line 3: there are 1 values for 2 columns")
+    assertEqual(message("a,b\n\n1,\"2\n3\n"), "line 3: a `\"` is never closed")
+    assertEqual(message("a,b\n1,\"2\"3\n"), "line 2: after a closing `\"` comes `,` or the end of the line")
+    assertEqual(message("a,b\n1,2\"3\"\n"), "line 2: a value with a `\"` inside has to start with one")
+    Ok(())
+
+def test "what is written can be read" -> Result[(), {message: String}] =
+    assertEqual(csvLine(["a", "b,c", "d\"e", "f\ng", ""]), "a,\"b,c\",\"d\"\"e\",\"f\ng\",\n")
+    assertEqual(csvLineWith(["a,b", "c;d"], ';'), "a,b;\"c;d\"\n")
+    let rows = [["1", ""], ["", ""], ["a\n\nb", "\""], [" x ", ","]]
+    assertEqual(values(toCsv(["a", "b"], rows))?, rows)
+    assertEqual(values(toCsv(["a"], [[""], ["x"]]))?, [[""], ["x"]])
+    Ok(())
+
+def test "rows need all values" =
+    shouldStop("a row has 1 values for 2 columns")
+    print(toCsv(["a", "b"], [["1"]]))
+
+def test "rows one by one" -> Result[(), {message: String}] =
+    let lines = [csvLine(["n", "text"]).trimEnd()]
+    for i in range(0, 5000): lines.mut.extend(csvLine([i.toString(), "a\nb"]).lines())
+    let (sum, last) = (i64(0), 0)
+    for row in csvRows(lines.items())?.give:
+        let row = row.give?
+        sum = sum + row.integer("n")?
+        last = row.line
+    assertEqual((sum, last), (i64(12497500), 10000))
+    Ok(())

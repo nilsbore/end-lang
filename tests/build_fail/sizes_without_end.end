@@ -1,0 +1,4 @@
+# error: 2: this needs versions of `grow` for more than 1000 sizes
+def grow(a: Array[i32, N], left: i32) -> i32 for N: size = if left == 0: N
+else: grow(a.with(1), left - 1)
+def main() -> () = print(grow([1], 3))

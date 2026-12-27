@@ -1,0 +1,121 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Only the newest push of a branch matters.
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Pull requests from this repository were already checked when they were pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Newer versions know other characters than `src/codegen/unicode.c`, which the tests compare with Rust.
+      # After a change here, run `UPDATE_UNICODE=1 cargo test --test unicode`.
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+      # Without this, `tests/random.rs` only compares what programs print if clang has no sanitizers.
+      REQUIRE_SANITIZERS: 1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sudo apt-get update -q
+          # Without valgrind, the tests for released memory would be skipped.
+          # With MinGW and Wine, `tests/windows.rs` runs programs for Windows here too.
+          sudo apt-get install -qy --no-install-recommends clang libclang-rt-18-dev valgrind gcc-mingw-w64-x86-64-posix wine64
+          clang --version
+          valgrind --version
+      - name: Build
+        run: cargo test --locked --no-run
+      - name: Format
+        run: |
+          status=0
+          for path in src/checker/prelude.end src/library tests/library examples/*; do
+            # An early sketch of a different syntax
+            if [ "$path" != examples/simplified.end ]; then
+              cargo run --locked --quiet -- format --check "$path" || status=1
+            fi
+          done
+          if [ "$status" != 0 ]; then echo "::error::Run \`dacapo format\` for the files above"; fi
+          exit $status
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+  macos:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          # That of Apple, which everybody has
+          clang --version
+      - name: Build
+        run: cargo test --locked --no-run
+      - name: Test the compiler
+        timeout-minutes: 5
+        run: cargo test --locked --lib --bins
+      - name: Test programs
+        if: "!cancelled()"
+        timeout-minutes: 12
+        run: cargo test --locked --test programs
+      - name: Test packages and the language server
+        if: "!cancelled()"
+        timeout-minutes: 8
+        run: cargo test --locked --no-fail-fast --test packages --test lsp --test unicode --test random
+
+  windows:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      RUSTFLAGS: -D warnings
+      LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
+      SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+          $release = $env:LLVM_MINGW -replace 'llvm-mingw-(\d+)-.*', '$1'
+          curl.exe --fail --silent --show-error --location --retry 3 -o mingw.zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$release/$env:LLVM_MINGW.zip"
+          if ((Get-FileHash mingw.zip).Hash -ne $env:SHA256) { throw "llvm-mingw has another checksum" }
+          & "$env:SystemRoot\System32\tar.exe" -xf mingw.zip -C $env:RUNNER_TEMP
+          echo "CLANG=$env:RUNNER_TEMP\$env:LLVM_MINGW\bin\clang.exe" >> $env:GITHUB_ENV
+          Remove-Item mingw.zip
+      - name: Build
+        run: cargo test --locked --no-run
+      # Each with a limit of its own, so that one that waits for ever does not hide the others.
+      - name: Test the compiler
+        timeout-minutes: 5
+        run: cargo test --locked --lib --bins
+      - name: Test the library
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: cargo test --locked --test windows
+      - name: Test programs
+        if: "!cancelled()"
+        timeout-minutes: 10
+        run: cargo test --locked --test programs
+      - name: Test packages and the language server
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: cargo test --locked --no-fail-fast --test packages --test lsp --test unicode --test random

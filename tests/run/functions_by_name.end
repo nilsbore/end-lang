@@ -1,0 +1,24 @@
+def type Point = {x: i32, y: i32}
+def size(v: Vec[i32]) -> i32 = v.len()
+def tally(v: Vec[Vec[i32]]) -> i32 = v.items().map(size).fold(0, fn(a, b) => a + b)
+def eat(v: given Vec[i32]) -> Vec[i32] = v.give
+def firstOf(v: Vec[Vec[i32]]) -> ref[v] Vec[i32] = v[0]
+def sum(p: Point) -> i32 = p.x + p.y
+def main() -> () =
+    let all = [[1, 2], [3]]
+    print(tally(all))
+    print(collect(all.items().map(size)))
+    let deep = [[[1, 2]], [[5]]]
+    print(collect(deep.items().map(firstOf).map(fn(v) => v.len())))
+    let own = collect(deep.items().map(firstOf))
+    deep.mut.push([[9]])
+    own.mut.push([3])
+    print(own)
+    print(deep)
+    let points = [Point(x = 1, y = 2)]
+    print(points.first().map(sum))
+    print(collect(points.items().map(sum)))
+    let f: (ref Vec[i32]) -> i32 = size
+    print(f(all[0]))
+    print(collect(all.items().map(eat)))
+    print(all)

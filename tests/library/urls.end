@@ -1,0 +1,56 @@
+from std.url import parseUrl, Url, BadUrl
+
+def message(text: String) -> String = match parseUrl(text):
+    | Ok(url) => url.toString()
+    | Err(e) => e.message.splitOnce("URL: ").map(fn((_, why)) => why).or(e.message)
+
+def test "parts of a URL" -> Result[(), BadUrl] =
+    let url = parseUrl("HTTPS://Example.org:8080/a%20b/c?x=1&y#end")?
+    assertEqual((url.scheme, url.host, url.port, url.path, url.query, url.fragment), ("https", "example.org", Some(8080), "/a%20b/c", Some("x=1&y"), Some("end")))
+    assertEqual((url.origin(), url.target()), ("https://example.org:8080", "/a%20b/c?x=1&y"))
+    assertEqual(url.toString(), "https://example.org:8080/a%20b/c?x=1&y#end")
+    for (text, shown) in [("http://a", "http://a/"), ("http://a:80/", "http://a/"), ("https://a:443?b", "https://a/?b"), ("http://[::1]:81/x", "http://[::1]:81/x"), ("http://a/b/../c/./d/..", "http://a/c/"), ("http://a/../../b", "http://a/b"), ("http://a/x/%2E%2e/b", "http://a/b"), ("http://a//b", "http://a//b")]:
+        assertEqual(message(text), shown)
+    assertEqual((parseUrl("http://a")?.portNumber(), parseUrl("https://a")?.portNumber(), parseUrl("x://a:9")?.portNumber()), (Some(80), Some(443), Some(9)))
+    Ok(())
+
+def test "texts that are no URL" =
+    for text in ["", "example.org", "/a", "mailto:a@b", "http:/a", "://a"]: assertEqual(message(text), "it has to start with something like `https://`")
+    for text in ["http://", "http:///a", "http://a_b!/", "http://[x-y]/"]: assert(message(text).endsWith("is no host"))
+    assertEqual(message("https://bank.example@evil.example/"), "a name or password in front of the host is not supported")
+    assert(message("http://a b/").startsWith("` ` has to be written"))
+    assert(message("http://a/ü").startsWith("`ü` has to be written"))
+    assert(message("http://a\\b").contains("has to be written"))
+    assertEqual((message("http://a:x"), message("http://a:0"), message("http://a:65536")), ("`x` is no port", "a port is from 1 to 65535", "a port is from 1 to 65535"))
+    assertEqual((message("http://[::1"), message("http://[::1]80")), ("a `]` is missing", "after the `]` comes only a port"))
+
+def test "links" -> Result[(), BadUrl] =
+    # Mostly from RFC 3986
+    let base = parseUrl("http://a/b/c/d;p?q")?
+    for (link, found) in [
+        ("g", "http://a/b/c/g"),
+        ("./g", "http://a/b/c/g"),
+        ("g/", "http://a/b/c/g/"),
+        ("/g", "http://a/g"),
+        ("//g", "http://g/"),
+        ("?y", "http://a/b/c/d;p?y"),
+        ("g?y", "http://a/b/c/g?y"),
+        ("#s", "http://a/b/c/d;p?q#s"),
+        ("g#s", "http://a/b/c/g#s"),
+        ("", "http://a/b/c/d;p?q"),
+        (".", "http://a/b/c/"),
+        ("..", "http://a/b/"),
+        ("../g", "http://a/b/g"),
+        ("../../../g", "http://a/g"),
+        ("https://x/y", "https://x/y"),
+        ("g?y=a:b", "http://a/b/c/g?y=a:b"),
+        ("g?u=http://x", "http://a/b/c/g?u=http://x"),
+    ]: assertEqual(base.resolve(link)?.toString(), found)
+    assert(base.resolve("mailto:a@b").isErr() && base.resolve("javascript:x").isErr())
+    Ok(())
+
+def test "more parts" -> Result[(), {message: String}] =
+    let url = parseUrl("https://a/b")?
+    assertEqual((url / "c d/e").with("x", "1&2").with("y", "").toString(), "https://a/b/c%20d%2Fe?x=1%262&y=")
+    assertEqual(parseUrl("https://a/?x=1+2&y")?.values()?, [("x", "1 2"), ("y", "")])
+    Ok(())

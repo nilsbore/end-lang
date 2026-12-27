@@ -1,0 +1,121 @@
+from std.random import secretText
+from std.process import environment
+
+def test "there is one slash between the parts" =
+    let texts = [("a", "b"), ("a/", "b"), ("a", "/b"), ("a//", "//b"), ("", "b"), ("/", "b"), ("a", ""), ("a", "b/c/")]
+    let found = texts.map(fn((directory, name)) => (path(directory) / name).toString())
+    assertEqual(found, ["a/b", "a/b", "a/b", "a//b", "b", "/b", "a", "a/b/c/"])
+    assertEqual((path("a") / "b" / "c.txt").toString(), "a/b/c.txt")
+
+def test "parts of a path" =
+    let parts = fn(text: String) => (path(text).name(), path(text).parent().map(fn(p) => p.toString()), path(text).extension())
+    assertEqual(parts("a/b.tar.gz"), ("b.tar.gz", Some("a"), Some("gz")))
+    assertEqual(parts("/b"), ("b", Some("/"), None))
+    assertEqual(parts("b/"), ("b", None, None))
+    assertEqual(parts("a//b//"), ("b", Some("a"), None))
+    assertEqual(parts("/"), ("", None, None))
+    assertEqual(parts(""), ("", None, None))
+    assertEqual(parts("a.b/c"), ("c", Some("a.b"), None))
+    assertEqual(parts("home/.profile"), (".profile", Some("home"), None))
+    assertEqual(parts("a/.."), ("..", Some("a"), None))
+    assertEqual(parts("grüße.é"), ("grüße.é", None, Some("é")))
+    assert(path("/a").isAbsolute() && !path("a").isAbsolute())
+
+def test "paths of Windows" =
+    if environment("SystemRoot").isNone():
+        # A character like any other
+        assertEqual(path("a\\b").name(), "a\\b")
+        assertEqual((path("C:/a").isAbsolute(), path("C:/").name()), (false, "C:"))
+        return
+    let parts = fn(text: String) => (path(text).toString(), path(text).name(), path(text).parent().map(fn(p) => p.toString()))
+    assertEqual(parts("C:\\a\\b.txt"), ("C:/a/b.txt", "b.txt", Some("C:/a")))
+    assertEqual(parts("C:\\a"), ("C:/a", "a", Some("C:/")))
+    assertEqual(parts("C:\\"), ("C:/", "", None))
+    assertEqual(parts("é/a"), ("é/a", "a", Some("é")))
+    assertEqual((path("a") / "b\\c").toString(), "a/b/c")
+    assertEqual((path("C:/") / "a").toString(), "C:/a")
+    assert(path("c:\\a").isAbsolute() && path("\\\\computer\\files").isAbsolute() && !path("a\\b").isAbsolute())
+    assert(path("C:/").isDirectory() && !path("C:/no such file").exists())
+
+def test "paths can be compared and used as keys" =
+    let all = [path("b"), path("a"), path("a/b")]
+    all.mut.sort()
+    assertEqual(all, [path("a"), path("a/b"), path("b")])
+    assertEqual(toMap([(path("a"), 1)])[path("a")], 1)
+
+def test "files are written and read" -> Result[(), FileError] =
+    let directory = path("/tmp") / ("end-" + secretText(16))
+    makeDirectory(directory / "inner")?
+    let count = writeTo(directory / "a.txt", fn(out) =>
+        for i in range(0, 3): out.write(i.toString() + "\n")
+        3)?
+    assertEqual(count, 3)
+    let more = File.append(directory / "a.txt")?
+    more.write("end")
+    more.give.close()?
+    let lines: Vec[String] = []
+    for line in File.open(directory / "a.txt")?: lines.mut.push(line)
+    assertEqual(lines, ["0", "1", "2", "end"])
+    # Whole paths, which can be opened
+    let found = listDirectory(directory)?
+    assertEqual(found.map(fn(p) => p.name()), ["a.txt", "inner"])
+    assertEqual(readFile(found[0])?, "0\n1\n2\nend")
+    assertEqual(found.map(fn(p) => (p.exists(), p.isFile(), p.isDirectory())), [(true, true, false), (true, false, true)])
+    removeFile(directory / "a.txt")?
+    assert(!(directory / "a.txt").exists())
+    match readFile(directory / "a.txt"):
+    | Err(NotFound(e)) => assertEqual(e.path, directory / "a.txt")
+    | _ => panic("it was removed")
+    # Only empty ones
+    assert(removeDirectory(directory).isErr())
+    removeDirectory(directory / "inner")?
+    removeDirectory(directory)?
+    assert(!directory.exists() && removeDirectory(directory).isErr())
+    Ok(())
+
+def test "shares of a file are the same file" -> Result[(), FileError] =
+    let file = path("/tmp") / ("end-" + secretText(16))
+    let out = File.create(file)?
+    out.write("1\n")
+    let other = out.share
+    out.write("2\n")
+    other.write("3\n")
+    out.write("4\n")
+    out.give.close()?
+    let input = File.open(file)?
+    let first = input.readLine()
+    let same = input.share
+    assertEqual((first, input.readLine(), same.readLine(), input.readLine(), same.readLine()), (Some("1"), Some("2"), Some("3"), Some("4"), None))
+    input.give.close()?
+    removeFile(file)
+
+# Everything can be written there, and nothing read.
+def nothing() -> String = if environment("SystemRoot").isSome(): "NUL"
+else: "/dev/null"
+
+def test "nothing is written after a share was closed" -> Result[(), FileError] =
+    let file = File.create(path(nothing()))?
+    file.share.close()?
+    shouldStop(nothing() + " was closed already, through another share of it")
+    file.write("a")
+    Ok(())
+
+def test "nothing is read after a share was closed" -> Result[(), FileError] =
+    let file = File.open(path(nothing()))?
+    file.share.close()?
+    shouldStop(nothing() + " was closed already")
+    for line in file: print(line)
+    Ok(())
+
+def test "a file is closed once" -> Result[(), FileError] =
+    let file = File.create(path(nothing()))?
+    file.share.close()?
+    shouldStop(nothing() + " was closed already")
+    file.give.close()
+
+def test "the way from a directory" =
+    let way = fn(text: String, start: String) => path(text).relativeTo(path(start)).map(fn(found) => found.toString())
+    for start in ["site", "site/"]: assertEqual(way("site/blog/a.md", start), Some("blog/a.md"))
+    assertEqual((way("site2/a", "site"), way("site", "site/blog"), way("site", "site")), (None, None, Some("")))
+    assertEqual((way("a/b", "."), way("./a/b", ""), way("./a/b", "./a")), (Some("a/b"), Some("a/b"), Some("b")))
+    assertEqual((way("/a", "/"), way("/a", "."), way("/a", "")), (Some("a"), None, None))

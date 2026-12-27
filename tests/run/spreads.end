@@ -1,0 +1,66 @@
+# `**value` in a call or a record: all fields that are needed there.
+def type Order = {id: i32, item: String, count: i32}
+def type Priced = Order^{price: i32}
+def type Box without copy = {tags: Vec[String], n: i32}
+def type Big without copy = Box^{more: Vec[i32]}
+
+def show(item: String, count: i32) -> String = item + " " + count.toString()
+def worth(price: i32, count: i32) -> i32 = price * count
+def Order.with(self: Order, x: i32, count: i32) -> i32 = self.id + x * count
+def size(tags: Vec[String], n: i32) -> i32 = tags.len() + n
+def look(tags: Vec[String], n: i32) -> ref[tags] Vec[String] = tags
+def keep(tags: given Vec[String]) -> Vec[String] =
+    tags.mut.push("kept")
+    tags
+
+# Generic code only knows the fields that it asks for
+def total(all: Vec[T]) -> i32 for T: {count: i32, price: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))
+def boxed(x: T) -> Box for T: Box = {**x.share}
+
+def make(n: i32) -> Priced =
+    print("made")
+    {id = n, item = "ink".repeat(1), count = n, price = 9}
+def box(tag: String) -> Box = {tags = [tag.repeat(2)], n = 1}
+def first(all: Vec[Box]) -> ref[all] Box = all[0]
+
+def main() -> () =
+    let order = Order(id = 1, item = "pen".repeat(1), count = 3)
+    let priced = Priced(**order, price = 5)
+    let other: Priced = {price = 6, **order}
+    print(priced.item + " " + (priced.price + other.price).toString())
+    let free = {**order, extra = true}
+    print((free.extra, free.count, free.item))
+
+    # Calls only get what they ask for
+    print(show(**priced))
+    print(show(count = 1, **{item = "cap"}))
+    print((order.with(2, **priced), order.with(**priced, x = 3)))
+    print(total([priced, other]))
+
+    # Computed once
+    print(show(**make(4)))
+    let back: Order = {**make(5)}
+    print(back.id)
+
+    # Read, shared and moved
+    let a = box("a")
+    print(size(**a))
+    let big = Big(**a.share, more = [1])
+    big.tags.mut.push("new")
+    print(a.tags)
+    print(big.tags)
+    print(boxed(big).tags)
+    let list = [Big(**a.give, more = [])]
+    print(size(**list[0]))
+    print(size(**first([box("f")])))
+    print(look(**box("temporary")))
+    print(keep(**box("k")))
+    print(keep(**big.share))
+    print(big.tags)
+    let half = keep(**big.give)
+    # Only the field that was needed has moved
+    print((half.len(), big.more.len()))
+
+    let read = fn(n: i32) => show(**priced) + n.toString()
+    print(read(0))
+    print(spawn(fn() => size(**list[0])).wait())

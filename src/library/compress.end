@@ -1,0 +1,221 @@
+# Makes data smaller, with gzip and in zip archives.
+#
+#     from std.compress import gzip, gunzip, gunzipFile, readZip, makeZip
+#
+#     let small = gzip(text.bytes())
+#     let text = fromUtf8(gunzip(small)?)?
+#     gunzipFile(path("log.gz"), path("log"))?
+#     readZip(readBytes(path("a.zip"))?)?.extract(path("a"))?
+#     writeBytes(path("b.zip"), makeZip([("notes/a.txt", "hello".bytes())]))?
+#
+# A few bytes can become gigabytes, which some people send on purpose. So there is always a limit.
+#
+# This downloads zlib when a program is compiled for the first time.
+from std.date import Moment, Zone
+
+# Not something that was compressed, or not all of it, or larger than allowed.
+export def type BadArchive = {message: String}
+def ToString^BadArchive.toString(self: BadArchive) -> String = self.message
+
+def bad(what: String) -> BadArchive = {message = what}
+
+export def gzip(bytes: Vec[u8]) -> Vec[u8] = deflated(bytes, true)
+
+# At most 100 MB. For others, there is `gunzipAtMost`.
+export def gunzip(bytes: Vec[u8]) -> Result[Vec[u8], BadArchive] = gunzipAtMost(bytes, 100000000)
+
+export def gunzipAtMost(bytes: Vec[u8], most: i64) -> Result[Vec[u8], BadArchive] =
+    let {reason, bytes = found} = inflated(bytes, true, most).give
+    if reason.isEmpty(): Ok(found.give)
+    else: Err(bad(reason))
+
+# For files of any size, which are never in the memory as a whole. Replaces `target` if it is there, but only once everything has worked.
+export def gzipFile(source: Path, target: Path) -> Result[(), NotFound | NoPermission | IoError] =
+    let found = compressFile(source.toString(), target.toString())
+    match fileProblem(found, source, target):
+    | None => Ok(())
+    | Some(NotFound(e)) => Err(e)
+    | Some(NoPermission(e)) => Err(e)
+    | Some(IoError(e)) => Err(e)
+    | Some(BadArchive(e)) => Err(IoError(path = source, message = e.message))
+
+export def gunzipFile(source: Path, target: Path) -> Result[(), NotFound | NoPermission | IoError | BadArchive] =
+    match fileProblem(expandFile(source.toString(), target.toString()), source, target):
+    | None => Ok(())
+    | Some(e) => Err(e)
+
+def fileProblem(found: {problem: i32, reason: String, is_target: bool}, source: Path, target: Path) -> Option[NotFound | NoPermission | IoError | BadArchive] =
+    let {problem, reason, is_target} = found
+    let path = if is_target: target else: source
+    let message = path.toString() + ": " + reason
+    if problem == 0: None
+    elif problem == 1: Some(NotFound(path = path, message = message))
+    elif problem == 2: Some(NoPermission(path = path, message = message))
+    elif problem == 3: Some(BadArchive(message = message))
+    else: Some(IoError(path = path, message = message))
+
+# An archive with files.
+export def type Zip without copy = {entries: Vec[ZipEntry], private bytes: Vec[u8]}
+
+export def type ZipEntry = {
+    # With `/` between directories
+    name: String,
+    isDirectory: bool,
+    # Of the file, as the archive says it
+    size: i64,
+    private method: i32,
+    private is_secret: bool,
+    private packed: i64,
+    private check: u32,
+    private at: i32,
+}
+
+def numberAt(bytes: Vec[u8], at: i32, count: i32) -> i64 =
+    let number = i64(0)
+    for i in range(0, count): number = number * 256 + i64(bytes[at + count - 1 - i])
+    number
+
+# The list of what is in there. The files themselves are only read by `read` and `extract`.
+export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
+    # The list is at the end, and a comment can come after it.
+    let end = bytes.len() - 22
+    let last = max(0, end - 65535)
+    while end >= last && !(bytes[end] == 80 && numberAt(bytes, end, 4) == 101010256 && end + 22 + i32(numberAt(bytes, end + 20, 2)) == bytes.len()): end = end - 1
+    if end < last || end < 0: return Err(bad("this is not a zip archive, or its end is missing"))
+    let (count, start) = (i32(numberAt(bytes, end + 10, 2)), numberAt(bytes, end + 16, 4))
+    if count == 65535 || start == 4294967295: return Err(bad("this archive is too large"))
+    if numberAt(bytes, end + 4, 2) != 0: return Err(bad("this is only one part of an archive"))
+    let entries: Vec[ZipEntry] = []
+    let at = start
+    for _ in range(0, count):
+        if at + 46 > i64(end) || numberAt(bytes, i32(at), 4) != 33639248: return Err(bad("the list of files in this archive is damaged"))
+        let here = i32(at)
+        let (flags, method) = (numberAt(bytes, here + 8, 2), i32(numberAt(bytes, here + 10, 2)))
+        let (packed, size) = (numberAt(bytes, here + 20, 4), numberAt(bytes, here + 24, 4))
+        let length = i32(numberAt(bytes, here + 28, 2))
+        let next = at + 46 + i64(length) + numberAt(bytes, here + 30, 2) + numberAt(bytes, here + 32, 2)
+        if next > i64(end): return Err(bad("the list of files in this archive is damaged"))
+        let name = fromUtf8Lossy(bytes.slice(here + 46, here + 46 + length)).replace("\\", "/")
+        let place = numberAt(bytes, here + 42, 4)
+        if packed == 4294967295 || size == 4294967295 || place == 4294967295: return Err(bad("this archive is too large"))
+        if place + 30 > i64(bytes.len()): return Err(bad("the list of files in this archive is damaged"))
+        entries.mut.push({
+            name,
+            isDirectory = name.endsWith("/"),
+            size,
+            method,
+            is_secret = flags % 2 == 1,
+            packed,
+            check = u32(numberAt(bytes, here + 16, 4)),
+            at = i32(place),
+        })
+        at = next
+    Ok({entries.give, bytes.give})
+
+# The entry with this name.
+export def Zip.find(self: Zip, name: String) -> Option[ZipEntry] =
+    for entry in self.entries:
+        if entry.name == name: return Some(entry)
+    None
+
+# What is in a file of the archive.
+export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
+    let wrong = fn(what: String) => bad("`" + entry.name + "`: " + what)
+    if entry.is_secret: return Err(wrong("this needs a password, which is not supported"))
+    let at = entry.at
+    if numberAt(self.bytes, at, 4) != 67324752: return Err(wrong("this is damaged"))
+    let start = i64(at) + 30 + numberAt(self.bytes, at + 26, 2) + numberAt(self.bytes, at + 28, 2)
+    if start + entry.packed > i64(self.bytes.len()): return Err(wrong("this is damaged"))
+    let packed = self.bytes.slice(i32(start), i32(start + entry.packed))
+    let found = if entry.method == 0: packed
+    elif entry.method == 8:
+        let {reason, bytes} = inflated(packed, false, entry.size).give
+        if !reason.isEmpty(): return Err(wrong(reason))
+        bytes
+    else: return Err(wrong("this was compressed in a way that is not known"))
+    if i64(found.len()) != entry.size || checksum(found) != entry.check: Err(wrong("this is damaged"))
+    else: Ok(found.share)
+
+# Writes all files into a directory, which is made if it is not there. Files with the same names are replaced. Nothing gets to a place outside of
+# the directory, and all files together have at most 1 GB, or else nothing is written.
+export def Zip.extract(self: Zip, directory: Path) -> Result[(), BadArchive | NotFound | NoPermission | IoError] = self.extractAtMost(directory, 1000000000)
+
+export def Zip.extractAtMost(self: Zip, directory: Path, most: i64) -> Result[(), BadArchive | NotFound | NoPermission | IoError] =
+    let left = most
+    for entry in self.entries:
+        left = left - entry.size
+        if left < 0: return Err(bad("the files have more than " + most.toString() + " bytes"))
+        if !isInside(entry.name): return Err(bad("`" + entry.name + "` would be outside of the directory"))
+    makeDirectory(directory)?
+    for entry in self.entries:
+        let target = directory / entry.name
+        if entry.isDirectory: makeDirectory(target)?
+        else:
+            match target.parent():
+            | Some(around) => makeDirectory(around)?
+            | None => ()
+            writeBytes(target, self.read(entry)?)?
+    Ok(())
+
+def isInside(name: String) -> bool =
+    let parts = name.stripSuffix("/").or(name).split("/")
+    !parts.any(fn(part) => part.isEmpty() || part == "." || part == ".." || part.contains("\0") || part.contains(":"))
+
+# An archive with these files, whose names can have a `/`.
+export def makeZip(files: Vec[(String, Vec[u8])]) -> Vec[u8] =
+    let (all, list): (Vec[u8], Vec[u8]) = ([], [])
+    let put = fn(to: mut Vec[u8], number: i64, count: i32) =>
+        let rest = number
+        for _ in range(0, count):
+            to.mut.push(u8(rest % 256))
+            rest = rest / 256
+    let time = Moment.now().dateTime(Local)
+    let (year, month, day) = time.date.parts()
+    let names: Set[String] = Set.new()
+    if files.len() > 65534: panic("a zip archive has room for 65534 files")
+    for (name, bytes) in files:
+        if !isInside(name) || name.endsWith("/"): panic("`" + name + "` cannot be the name of a file in an archive")
+        if !names.mut.add(name): panic("there are two files `" + name + "`")
+        let small = deflated(bytes, false)
+        # Some things are only larger afterwards.
+        let is_small = small.len() < bytes.len()
+        let packed = if is_small: small else: bytes.share
+        let start = all.len()
+        let about: Vec[u8] = []
+        # Version 2.0, names in UTF-8, the method, time and date, the checksum, both sizes, and how long the name is
+        put(about.mut, 20, 2)
+        put(about.mut, 2048, 2)
+        put(about.mut, if is_small: 8 else: 0, 2)
+        put(about.mut, i64(time.hour() * 2048 + time.minute() * 32 + time.second() / 2), 2)
+        put(about.mut, i64(max(year - 1980, 0) * 512 + month * 32 + day), 2)
+        put(about.mut, i64(checksum(bytes)), 4)
+        put(about.mut, i64(packed.len()), 4)
+        put(about.mut, i64(bytes.len()), 4)
+        put(about.mut, i64(name.len()), 2)
+        put(about.mut, 0, 2)
+        put(all.mut, 67324752, 4)
+        all.mut.extend(about)
+        all.mut.extend(name.bytes())
+        all.mut.extend(packed)
+        put(list.mut, 33639248, 4)
+        put(list.mut, 20, 2)
+        list.mut.extend(about)
+        put(list.mut, 0, 10)
+        put(list.mut, i64(start), 4)
+        list.mut.extend(name.bytes())
+    let start = all.len()
+    all.mut.extend(list)
+    put(all.mut, 101010256, 4)
+    put(all.mut, 0, 4)
+    put(all.mut, i64(files.len()), 2)
+    put(all.mut, i64(files.len()), 2)
+    put(all.mut, i64(list.len()), 4)
+    put(all.mut, i64(start), 4)
+    put(all.mut, 0, 2)
+    all
+
+def deflated(bytes: Vec[u8], is_gzip: bool) -> Vec[u8] = c
+def inflated(bytes: Vec[u8], is_gzip: bool, most: i64) -> {reason: String, bytes: Vec[u8]} = c
+def checksum(bytes: Vec[u8]) -> u32 = c
+def compressFile(source: String, target: String) -> {problem: i32, reason: String, is_target: bool} = c
+def expandFile(source: String, target: String) -> {problem: i32, reason: String, is_target: bool} = c

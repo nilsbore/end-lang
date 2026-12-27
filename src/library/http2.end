@@ -1,0 +1,933 @@
+# HTTP/2 (RFC 9113), where many requests and answers go through one connection at the same time. `std.http` and `std.server` use it on their
+# own, so most programs do not need this.
+#
+# `Protocol` has all of the rules. It turns bytes that arrive into streams, and says what to send, but never waits for anything. `Http2` connects
+# that with something that bytes go through.
+from std.hpack import Decoder, packed
+from std.headers import Wire, Headers
+from std.net import ConnectionLost
+
+# What went wrong with a stream or with everything.
+export def type Trouble =
+    # The other side has not even looked at this request, so it can be sent again.
+    | Refused(String)
+    # Something that breaks the rules
+    | Wrong(String)
+    # The connection ended.
+    | Gone(String)
+
+# One request with its answer
+def type Stream without copy = {
+    # What the other side has sent, until somebody takes it
+    head: Option[Vec[(String, String)]],
+    body: Vec[Vec[u8]],
+    # Everything has arrived, or is sent.
+    is_ended: bool,
+    is_done: bool,
+    # How many bytes should still come, if that was said
+    expected: Option[i64],
+    # How many bytes have arrived, and how many of these are still in `body`
+    total: i64,
+    kept: i64,
+    # How many can be sent before the other side allows more
+    room: i64,
+    # How many the other side can send, and how many it does not know of yet
+    credit: i64,
+    freed: i64,
+    trouble: Option[Trouble],
+    # Whether `nextRequest` has given it
+    is_taken: bool,
+}
+
+# A task that waits for something of a stream. `needs_room` is one that wants to write.
+def type Waiter = {id: i32, needs_room: bool, wake: Sender[()]}
+
+def type Block without copy = {id: i32, bytes: Vec[u8], ends: bool}
+
+export def type Protocol without copy = {
+    private is_server: bool,
+    private streams: Map[i32, Stream],
+    private decoder: Decoder,
+    # The start of a frame whose rest is still on its way
+    private input: Vec[u8],
+    # What has to be sent
+    private output: Vec[u8],
+    # Headers that go on in the next frame
+    private block: Option[Block],
+    private has_settings: bool,
+    private is_first: bool,
+    private next: i32,
+    # The last one that the other side has started
+    private last: i32,
+    # As in `Stream`, but for all of them together
+    private room: i64,
+    private credit: i64,
+    private freed: i64,
+    # What the other side allows
+    private frame: i32,
+    private initial: i64,
+    private most: i64,
+    private trouble: Option[Trouble],
+    # No new streams
+    private is_closing: bool,
+    # Of a request to a server
+    private limit: i64,
+    # What costs the other side nothing. A few of these are normal, and are forgotten after some time.
+    private nuisance: i32,
+    private since: Instant,
+    # Tasks that wait for something to happen, and whether one reads and one writes
+    private waiting: Vec[Waiter],
+    private is_reading: bool,
+    private is_writing: bool,
+}
+
+# How much can arrive before somebody has taken it, for one stream and for all together. The standard starts with 65535 for both.
+def streamCredit: i64 = 1048576
+def totalCredit: i64 = 8388608
+def standard: i64 = 65535
+def largestWindow: i64 = 2147483647
+# Of all headers of a message
+def largestHead: i32 = 65536
+def largestFrame: i32 = 16384
+export def mostStreams: i32 = 100
+
+# Numbers of errors
+def protocolError: i32 = 1
+def internalError: i32 = 2
+def flowError: i32 = 3
+def closedError: i32 = 5
+def sizeError: i32 = 6
+def refusedError: i32 = 7
+def cancelled: i32 = 8
+def compressionError: i32 = 9
+def calmDown: i32 = 11
+
+# What a client says first. A server gets it from the first line on, so `start` is what comes after an empty line.
+def preface: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+def Protocol.new(is_server: bool, limit: i64) -> Protocol =
+    let protocol: Protocol = {
+        is_server,
+        streams = Map.new(),
+        decoder = Decoder.new(),
+        input = [],
+        output = [],
+        block = None,
+        has_settings = false,
+        is_first = true,
+        next = 1,
+        last = 0,
+        room = standard,
+        credit = totalCredit,
+        freed = 0,
+        frame = largestFrame,
+        initial = standard,
+        most = 100,
+        trouble = None,
+        is_closing = false,
+        limit,
+        nuisance = 0,
+        since = Instant.now(),
+        waiting = [],
+        # A server has a task that always reads.
+        is_reading = is_server,
+        is_writing = false,
+    }
+    if !is_server: protocol.output.mut.extend(preface.bytes())
+    let settings: Vec[u8] = []
+    # Either how many streams the other side can start, or that it cannot start any
+    if is_server: putSetting(settings.mut, 3, i64(mostStreams))
+    else: putSetting(settings.mut, 2, 0)
+    putSetting(settings.mut, 4, streamCredit)
+    putSetting(settings.mut, 6, i64(largestHead))
+    protocol.mut.put(4, 0, 0, settings)
+    protocol.mut.allow(0, totalCredit - standard)
+    protocol
+
+export def Protocol.client() -> Protocol = Protocol.new(false, 0)
+
+# A request can have at most so many bytes.
+export def Protocol.server(limit: i64) -> Protocol = Protocol.new(true, limit)
+
+# Writing
+
+def putNumber(to: mut Vec[u8], number: i64, bytes: i32) -> () =
+    let factor = i64(1)
+    for _ in range(1, bytes): factor = factor * 256
+    let left = number
+    for _ in range(0, bytes):
+        to.mut.push(u8(left / factor))
+        left = left % factor
+        factor = max(factor / 256, 1)
+
+def putSetting(to: mut Vec[u8], name: i32, value: i64) -> () =
+    putNumber(to.mut, i64(name), 2)
+    putNumber(to.mut, value, 4)
+
+def Protocol.put(self: mut Protocol, kind: i32, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    putNumber(self.output.mut, i64(bytes.len()), 3)
+    self.output.mut.push(u8(kind))
+    self.output.mut.push(u8(flags))
+    putNumber(self.output.mut, i64(id), 4)
+    self.output.mut.extend(bytes)
+
+# The other side can send so many more bytes.
+def Protocol.allow(self: mut Protocol, id: i32, count: i64) -> () =
+    let bytes: Vec[u8] = []
+    putNumber(bytes.mut, count, 4)
+    self.mut.put(8, 0, id, bytes)
+
+def Protocol.reset(self: mut Protocol, id: i32, code: i32) -> () =
+    let bytes: Vec[u8] = []
+    putNumber(bytes.mut, i64(code), 4)
+    self.mut.put(3, 0, id, bytes)
+
+# Tells that nothing new is answered. What was started goes on.
+export def Protocol.close(self: mut Protocol) -> () =
+    if self.is_closing: return
+    self.is_closing = true
+    self.mut.sayGoodbye(0)
+
+def Protocol.sayGoodbye(self: mut Protocol, code: i32) -> () =
+    let bytes: Vec[u8] = []
+    putNumber(bytes.mut, i64(self.last), 4)
+    putNumber(bytes.mut, i64(code), 4)
+    self.mut.put(7, 0, 0, bytes)
+
+# Everything that has to be sent now.
+export def Protocol.takeOutput(self: mut Protocol) -> Vec[u8] = replace(self.output.mut, [])
+
+# The headers of a request or an answer, whose names have small letters. Those that start with `:` come first.
+def Protocol.putHead(self: mut Protocol, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
+    let bytes = packed(headers, self.is_first)
+    self.is_first = false
+    let at = 0
+    let is_start = true
+    while is_start || at < bytes.len():
+        let end = min(at + self.frame, bytes.len())
+        let flags = (if end == bytes.len(): 4 else: 0) + (if is_start && ends: 1 else: 0)
+        self.mut.put(if is_start: 1 else: 9, flags, id, bytes.slice(at, end))
+        is_start = false
+        at = end
+
+def Protocol.newStream(self: Protocol, is_done: bool) -> Stream = {
+    head = None,
+    body = [],
+    is_ended = false,
+    is_done,
+    expected = None,
+    total = 0,
+    kept = 0,
+    room = self.initial,
+    credit = streamCredit,
+    freed = 0,
+    trouble = None,
+    is_taken = false,
+}
+
+# Whether a client can start another stream.
+export def Protocol.isOpen(self: Protocol) -> bool =
+    self.trouble.isNone() && !self.is_closing && i64(self.streams.len()) < self.most && self.next < 1000000000
+
+# Starts a request, and gives its number. `ends` means that it has no body.
+export def Protocol.ask(self: mut Protocol, headers: Vec[(String, String)], ends: bool) -> Result[i32, Trouble] =
+    match self.trouble:
+    | Some(trouble) => return Err(trouble)
+    | None => if !self.isOpen(): return Err(Refused("the connection takes no more requests"))
+    let id = self.next
+    self.next = id + 2
+    self.streams[id] = self.newStream(ends)
+    self.mut.putHead(id, headers, ends)
+    Ok(id)
+
+# Starts an answer. Nothing happens if the other side does not want it any more.
+export def Protocol.answer(self: mut Protocol, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
+    if !self.isWanted(id): return
+    self.streams[id].is_done = ends
+    self.mut.putHead(id, headers, ends)
+
+# Whether the other side still waits for what comes next in this stream.
+export def Protocol.isWanted(self: Protocol, id: i32) -> bool = match self.streams.get(id):
+    | Some(stream) => stream.trouble.isNone() && !stream.is_done
+    | None => false
+
+# How many bytes can be sent now.
+export def Protocol.roomFor(self: Protocol, id: i32) -> i64 = match self.streams.get(id):
+    | Some(stream) => max(min(stream.room, self.room), 0)
+    | None => 0
+
+# A part of the body, for which there has to be enough room.
+export def Protocol.write(self: mut Protocol, id: i32, bytes: Vec[u8], ends: bool) -> () =
+    if !self.isWanted(id): return
+    let count = i64(bytes.len())
+    if count > self.roomFor(id): panic("there is no room for this")
+    self.room = self.room - count
+    self.streams[id].room = self.streams[id].room - count
+    self.streams[id].is_done = ends
+    # The other side answers this with frames that only say that there is room again.
+    self.nuisance = max(self.nuisance - 2 - bytes.len() / 4096, 0)
+    let at = 0
+    while at < bytes.len() || ends && at == 0 && bytes.isEmpty():
+        let end = min(at + self.frame, bytes.len())
+        self.mut.put(0, if ends && end == bytes.len(): 1 else: 0, id, bytes.slice(at, end))
+        if bytes.isEmpty(): return
+        at = end
+
+# Nobody needs this stream any more. If something is missing, the other side should stop. `failed` is for an answer that went wrong in the middle.
+export def Protocol.forget(self: mut Protocol, id: i32, failed: bool) -> () =
+    match self.streams.mut.remove(id).give:
+    | None => ()
+    | Some(stream) =>
+        # What nobody has taken still counts for the connection.
+        self.mut.free(stream.kept)
+        if self.trouble.isSome() || stream.trouble.isSome(): return
+        if !stream.is_done: self.mut.reset(id, if failed: internalError else: cancelled)
+        # An answer can come before all of the request. The rest does not matter then.
+        elif !stream.is_ended: self.mut.reset(id, if self.is_server: 0 else: cancelled)
+
+# Reading
+
+# These bytes have arrived. After a mistake, `trouble` says what it was, and the output still has something for the other side.
+export def Protocol.receive(self: mut Protocol, bytes: Vec[u8]) -> () =
+    if self.trouble.isSome(): return
+    self.input.mut.extend(bytes)
+    let input = replace(self.input.mut, [])
+    let at = 0
+    while input.len() - at >= 9:
+        let length = numberIn(input, at, 3)
+        if length > i64(largestFrame): return self.mut.fail(sizeError, "a frame is too large")
+        let end = at + 9 + i32(length)
+        if end > input.len():
+            self.input = input.slice(at, input.len())
+            return
+        # The first bit has no meaning.
+        let id = i32(numberIn(input, at + 5, 4) % 2147483648)
+        self.mut.onFrame(i32(input[at + 3]), i32(input[at + 4]), id, input.slice(at + 9, end))
+        if self.trouble.isSome(): return
+        at = end
+    self.input = input.slice(at, input.len())
+
+def numberIn(bytes: Vec[u8], start: i32, count: i32) -> i64 =
+    let number = i64(0)
+    for i in range(start, start + count): number = number * 256 + i64(bytes[i])
+    number
+
+def has(flags: i32, flag: i32) -> bool = flags / flag % 2 == 1
+
+# The connection is over.
+def Protocol.fail(self: mut Protocol, code: i32, what: String) -> () =
+    if self.trouble.isSome(): return
+    self.mut.sayGoodbye(code)
+    self.mut.end(Wrong(what))
+
+export def Protocol.end(self: mut Protocol, trouble: Trouble) -> () =
+    if self.trouble.isSome(): return
+    self.trouble = Some(trouble)
+    for stream in self.streams.mut.valuesMut():
+        if stream.trouble.isNone() && !(stream.is_ended && stream.is_done): stream.trouble = Some(trouble)
+    self.mut.wakeAll()
+
+# Only this stream is over.
+def Protocol.failStream(self: mut Protocol, id: i32, code: i32, what: String) -> () =
+    self.mut.reset(id, code)
+    self.mut.annoy(10)
+    if self.streams.contains(id): self.streams[id].trouble = Some(Wrong(what))
+    self.mut.wake(id)
+
+# Every frame that makes work and brings nothing counts. Requests and data make up for it.
+def Protocol.annoy(self: mut Protocol, count: i32) -> () =
+    let forgotten = i32(min(self.since.elapsed().toSeconds() * 200.0, 100000.0))
+    if forgotten > 0: self.since = Instant.now()
+    self.nuisance = max(self.nuisance - forgotten, 0) + count
+    if self.nuisance > 5000: self.mut.fail(calmDown, "too many frames without any use")
+
+def Protocol.onFrame(self: mut Protocol, kind: i32, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    if !self.has_settings && kind != 4: return self.mut.fail(protocolError, "it does not start with settings")
+    if self.block.isSome() && kind != 9: return self.mut.fail(protocolError, "something is in the middle of headers")
+    match kind:
+    | 0 => self.mut.onData(flags, id, bytes)
+    | 1 => self.mut.onHeaders(flags, id, bytes)
+    | 2 =>
+        # How important a stream is, which nobody uses any more
+        if bytes.len() != 5: self.mut.fail(sizeError, "a priority has a wrong size")
+        elif id == 0: self.mut.fail(protocolError, "a priority is for no stream")
+        else: self.mut.annoy(1)
+    | 3 => self.mut.onReset(id, bytes)
+    | 4 => self.mut.onSettings(flags, id, bytes)
+    | 5 => self.mut.fail(protocolError, "nobody asked for this")
+    | 6 =>
+        if bytes.len() != 8: return self.mut.fail(sizeError, "a ping has a wrong size")
+        if id != 0: return self.mut.fail(protocolError, "a ping is for a stream")
+        if !has(flags, 1):
+            self.mut.put(6, 1, 0, bytes)
+            self.mut.annoy(5)
+    | 7 => self.mut.onGoodbye(id, bytes)
+    | 8 => self.mut.onRoom(id, bytes)
+    | 9 => self.mut.onMoreHeaders(flags, id, bytes)
+    # Others can have more kinds, which mean nothing here.
+    | _ => self.mut.annoy(1)
+
+# Without what is only there to hide the length. `None` if it is wrong.
+def withoutPadding(flags: i32, bytes: Vec[u8]) -> Option[Vec[u8]] =
+    if !has(flags, 8): return Some(bytes.share)
+    let count = i32(bytes.first()?)
+    if count + 1 > bytes.len(): None
+    else: Some(bytes.slice(1, bytes.len() - count))
+
+# Whether this stream was never started. The other side can still send something for one that is over here.
+def Protocol.isNew(self: Protocol, id: i32) -> bool = if self.is_server: id % 2 == 0 || id > self.last else: id % 2 == 0 || id >= self.next
+
+def Protocol.onData(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    if id == 0 || self.isNew(id):
+        self.mut.fail(protocolError, "data is for a stream that does not exist")
+        return
+    # Also if nobody wants it any more
+    let count = i64(bytes.len())
+    self.credit = self.credit - count
+    if self.credit < 0:
+        self.mut.fail(flowError, "there is more data than allowed")
+        return
+    match withoutPadding(flags, bytes).give:
+    | None => self.mut.fail(protocolError, "the padding is larger than the data")
+    | Some(data) =>
+        if data.isEmpty() && !has(flags, 1): self.mut.annoy(1)
+        elif self.nuisance > 0: self.nuisance = self.nuisance - 1
+        let is_known = match self.streams.get(id):
+            | Some(stream) => stream.trouble.isNone()
+            | None => false
+        if is_known: self.mut.keep(id, data.give, count, has(flags, 1))
+        else: self.mut.free(count)
+
+# `count` includes the padding.
+def Protocol.keep(self: mut Protocol, id: i32, data: given Vec[u8], count: i64, ends: bool) -> () =
+    let size = i64(data.len())
+    let stream = self.streams[id].mut
+    stream.credit = stream.credit - count
+    stream.total = stream.total + size
+    let is_misplaced = stream.is_ended || stream.head.isNone()
+    let is_too_much = stream.credit < 0
+    let left = stream.expected.map(fn(expected) => expected - stream.total).or(0)
+    let is_wrong_length = left < 0 || ends && left != 0
+    # A server says that it is too large, and needs no more of it.
+    let is_dropped = is_misplaced || is_too_much || is_wrong_length || self.is_server && stream.total > self.limit
+    if ends: stream.is_ended = true
+    if !is_dropped && size > 0:
+        stream.body.mut.push(data.give)
+        stream.kept = stream.kept + size
+    # A server needs all of it before it can answer, so this does not wait until somebody takes it.
+    let freed = if is_dropped: count elif self.is_server: count else: count - size
+    if self.is_server: stream.kept = 0
+    self.mut.free(freed)
+    self.mut.wake(id)
+    if is_misplaced: self.mut.failStream(id, closedError, "there is data where none should be")
+    elif is_too_much: self.mut.failStream(id, flowError, "there is more data than allowed")
+    elif is_wrong_length: self.mut.failStream(id, protocolError, "the body is not as long as it says")
+    elif !is_dropped: self.mut.freeStream(id, freed)
+
+# So many bytes take no space here any more. The other side hears of it now and then.
+def Protocol.free(self: mut Protocol, count: i64) -> () =
+    self.freed = self.freed + count
+    if self.freed * 2 >= totalCredit && self.trouble.isNone():
+        self.mut.allow(0, self.freed)
+        self.credit = self.credit + self.freed
+        self.freed = 0
+
+def Protocol.freeStream(self: mut Protocol, id: i32, count: i64) -> () =
+    let freed = self.streams[id].freed + count
+    let is_told = freed * 2 >= streamCredit && !self.streams[id].is_ended
+    if is_told:
+        self.mut.allow(id, freed)
+        self.streams[id].credit = self.streams[id].credit + freed
+    self.streams[id].freed = if is_told: 0 else: freed
+
+def Protocol.onHeaders(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    if id == 0 || id % 2 == 0 || !self.is_server && id >= self.next:
+        self.mut.fail(protocolError, "headers are for a stream that does not exist")
+        return
+    match withoutPadding(flags, bytes).give:
+    | None => self.mut.fail(protocolError, "the padding is larger than the headers")
+    | Some(data) =>
+        # In front, there can be how important it is.
+        let start = if has(flags, 32): 5 else: 0
+        if data.len() < start: self.mut.fail(sizeError, "a priority has a wrong size")
+        else: self.mut.collect(id, data.slice(start, data.len()), has(flags, 4), has(flags, 1))
+
+def Protocol.onMoreHeaders(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    match replace(self.block.mut, None).give:
+    | Some(block) =>
+        if block.id != id: self.mut.fail(protocolError, "the headers go on in another stream")
+        else:
+            self.mut.annoy(10)
+            let all = block.bytes.share
+            all.mut.extend(bytes)
+            self.mut.collect(id, all.give, has(flags, 4), block.ends)
+    | None => self.mut.fail(protocolError, "no headers were there before")
+
+def Protocol.collect(self: mut Protocol, id: i32, bytes: given Vec[u8], is_whole: bool, ends: bool) -> () =
+    if bytes.len() > largestHead: self.mut.fail(calmDown, "the headers are too long")
+    elif !is_whole: self.block = Some({id, bytes.give, ends})
+    else:
+        # Also if nobody needs them, since they say what others mean.
+        match self.decoder.mut.headers(bytes, largestHead).give:
+        | Err(e) => self.mut.fail(compressionError, e.message)
+        | Ok(headers) => self.mut.onMessage(id, headers, ends)
+
+def Protocol.onMessage(self: mut Protocol, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
+    if self.is_server && id > self.last:
+        self.last = id
+        self.nuisance = max(self.nuisance - 5, 0)
+        if self.is_closing: return
+        # Somebody can still work on those that the other side has given up. The new ones wait for that, but not too many of them.
+        let count = self.streams.values().items().filter(fn(stream) => stream.trouble.isNone() && !(stream.is_ended && stream.is_done)).count()
+        if count >= mostStreams || self.streams.len() >= 4 * mostStreams:
+            self.mut.reset(id, refusedError)
+            self.mut.annoy(20)
+            return
+        self.streams[id] = self.newStream(false)
+    match self.streams.get(id):
+    | None => self.mut.annoy(5)
+    | Some(stream) =>
+        if stream.trouble.isSome(): return
+        # At the end of a body, there can be more headers, which nobody needs.
+        let is_end = stream.head.isSome()
+        if stream.is_ended || is_end && !ends: self.mut.failStream(id, protocolError, "there are headers where none should be")
+        elif is_end:
+            self.streams[id].is_ended = true
+            self.mut.wake(id)
+            let stream = self.streams[id].ref
+            if stream.expected.or(stream.total) != stream.total && !(self.is_server && stream.total > self.limit):
+                self.mut.failStream(id, protocolError, "the body is not as long as it says")
+        else: self.mut.start(id, headers, ends)
+
+def Protocol.start(self: mut Protocol, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
+    match problemWith(headers, self.is_server):
+    | Some(problem) =>
+        self.mut.failStream(id, protocolError, problem)
+        return
+    | None => ()
+    let status = first(headers, ":status").or("")
+    # Such as `100 Continue`, after which comes the real one
+    if status.startsWith("1") && !ends:
+        self.mut.annoy(5)
+        return
+    # Answers without a body can say how long it would be.
+    let length = if self.is_server || !ends: first(headers, "content-length") else: None
+    let expected = length.map(fn(text) => lengthOf(text).or(-1))
+    if expected.or(0) < 0 || ends && expected.or(0) > 0:
+        self.mut.failStream(id, protocolError, "the length is wrong")
+        return
+    let stream = self.streams[id].mut
+    stream.head = Some(headers.share)
+    stream.expected = expected
+    stream.is_ended = ends
+    self.mut.wake(id)
+
+def lengthOf(text: String) -> Option[i64] =
+    if text.isEmpty() || text.len() > 15 || text.chars().any(fn(c) => !c.isDigit()): None
+    else: text.toInt()
+
+export def first(headers: Vec[(String, String)], name: String) -> Option[String] =
+    for (other, value) in headers:
+        if other == name: return Some(value)
+    None
+
+# A server that passes such headers on to another one would make something else of them.
+def problemWith(headers: Vec[(String, String)], is_request: bool) -> Option[String] =
+    let is_start = true
+    let special: Vec[String] = []
+    let lengths: Vec[String] = []
+    let known = if is_request: [":method", ":scheme", ":path", ":authority"] else: [":status"]
+    for (name, value) in headers:
+        if value.contains("\r") || value.contains("\n") || value.contains("\0"): return Some("a header has a wrong value")
+        if name.startsWith(":"):
+            if !is_start || !known.contains(name) || special.contains(name): return Some("the header `" + name + "` is wrong")
+            special.mut.push(name)
+        else:
+            is_start = false
+            if !isName(name): return Some("a header has a wrong name")
+            if ["connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade"].contains(name) || name == "te" && value != "trailers":
+                return Some("the header `" + name + "` is only for older versions")
+            if name == "content-length": lengths.mut.push(value)
+    if lengths.any(fn(length) => length != lengths[0]): return Some("there are several lengths")
+    if is_request:
+        if special.len() < 3 || known.items().take(3).any(fn(name) => !special.contains(name)): return Some("the request is not complete")
+        if first(headers, ":path").or("").isEmpty(): return Some("there is no path")
+    elif first(headers, ":status").or("").len() != 3 || lengthOf(first(headers, ":status").or("")).isNone(): return Some("there is no status")
+    None
+
+def isName(text: String) -> bool = !text.isEmpty() && text.chars().all(fn(c) => c.isDigit() || c >= 'a' && c <= 'z' || "!#$%&'*+-.^_`|~".contains(c.toString()))
+
+def Protocol.onReset(self: mut Protocol, id: i32, bytes: Vec[u8]) -> () =
+    if bytes.len() != 4: self.mut.fail(sizeError, "a reset has a wrong size")
+    elif id == 0 || self.isNew(id): self.mut.fail(protocolError, "a reset is for a stream that does not exist")
+    else:
+        # Starting requests and giving them up at once makes a lot of work.
+        self.mut.annoy(25)
+        if self.streams.contains(id):
+            let code = i32(numberIn(bytes, 0, 4) % 1000)
+            let stream = self.streams[id].mut
+            # A server that has answered already can say that it does not need the rest.
+            if code == 0 && stream.is_ended: stream.is_done = true
+            elif stream.trouble.isNone():
+                stream.trouble = Some(if code == refusedError: Refused("the server takes no more requests now") else: Gone("the other side gave it up, with error " + code.toString()))
+            self.mut.wake(id)
+
+def Protocol.onSettings(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =
+    if id != 0 || has(flags, 1) && !self.has_settings:
+        self.mut.fail(protocolError, "the settings are wrong")
+        return
+    if bytes.len() % 6 != 0 || has(flags, 1) && !bytes.isEmpty():
+        self.mut.fail(sizeError, "the settings have a wrong size")
+        return
+    if has(flags, 1): return
+    self.has_settings = true
+    self.mut.annoy(10)
+    for at in range(0, bytes.len() / 6):
+        let (name, value) = (numberIn(bytes, 6 * at, 2), numberIn(bytes, 6 * at + 2, 4))
+        if name == 2 && value > 1: self.mut.fail(protocolError, "the settings are wrong")
+        elif name == 3: self.most = min(value, 1000)
+        elif name == 4:
+            if value > largestWindow: self.mut.fail(flowError, "the settings are wrong")
+            else:
+                # Also for those that are there already, which can have less than nothing then.
+                for stream in self.streams.mut.valuesMut(): stream.room = stream.room + value - self.initial
+                self.initial = value
+        elif name == 5:
+            if value < 16384 || value > 16777215: self.mut.fail(protocolError, "the settings are wrong")
+            # Small ones let others have their turn.
+            else: self.frame = i32(min(value, 65536))
+    if self.trouble.isNone(): self.mut.put(4, 1, 0, [])
+    self.mut.wakeAll()
+
+def Protocol.onGoodbye(self: mut Protocol, id: i32, bytes: Vec[u8]) -> () =
+    if id != 0: self.mut.fail(protocolError, "a goodbye is for a stream")
+    elif bytes.len() < 8: self.mut.fail(sizeError, "a goodbye has a wrong size")
+    else:
+        self.is_closing = true
+        if self.is_server: return
+        let last = i32(numberIn(bytes, 0, 4) % 2147483648)
+        for (number, stream) in self.streams.mut:
+            if number > last && stream.trouble.isNone(): stream.trouble = Some(Refused("the server ends the connection"))
+        self.mut.wakeAll()
+
+def Protocol.onRoom(self: mut Protocol, id: i32, bytes: Vec[u8]) -> () =
+    if bytes.len() != 4:
+        self.mut.fail(sizeError, "a window has a wrong size")
+        return
+    let count = numberIn(bytes, 0, 4) % 2147483648
+    if id == 0:
+        self.room = self.room + count
+        if count == 0 || self.room > largestWindow: self.mut.fail(flowError, "a window is wrong")
+        else: self.mut.passRoom()
+    elif self.isNew(id): self.mut.fail(protocolError, "a window is for a stream that does not exist")
+    elif self.streams.contains(id):
+        self.streams[id].room = self.streams[id].room + count
+        if (count == 0 || self.streams[id].room > largestWindow) && self.streams[id].trouble.isNone():
+            self.mut.failStream(id, flowError, "a window is wrong")
+        self.mut.wake(id)
+    self.mut.annoy(1)
+
+# What has arrived for one stream
+
+export def Protocol.trouble(self: Protocol) -> Option[Trouble] = self.trouble
+
+# The headers of the answer, once they are there. An answer that has arrived counts also if the connection ended after it.
+export def Protocol.takeHead(self: Protocol, id: i32) -> Option[Result[Vec[(String, String)], Trouble]] =
+    match self.streams.get(id):
+    | None => Some(Err(Gone("this is over")))
+    | Some(stream) => match (stream.head.ref, stream.trouble):
+        | (Some(head), _) => Some(Ok(head.share))
+        | (_, Some(trouble)) => Some(Err(trouble))
+        | _ => None
+
+# The next part of the body, or an empty one at the end. `None` if there is nothing yet.
+export def Protocol.takeBody(self: mut Protocol, id: i32) -> Option[Result[Vec[u8], Trouble]] =
+    if !self.streams.contains(id): return Some(Err(Gone("this is over")))
+    let stream = self.streams[id].mut
+    if !stream.body.isEmpty():
+        let bytes: Vec[u8] = []
+        for part in stream.body: bytes.mut.extend(part)
+        stream.body = []
+        stream.kept = 0
+        let count = i64(bytes.len())
+        self.mut.free(count)
+        self.mut.freeStream(id, count)
+        return Some(Ok(bytes))
+    match stream.trouble:
+    | Some(trouble) => Some(Err(trouble))
+    | None => if stream.is_ended: Some(Ok([])) else: None
+
+# A request to a server that has arrived as a whole, or `None` in place of the body if that is too large. Not if there are too many tasks
+# already: each of them calls this again when it is done.
+export def Protocol.nextRequest(self: mut Protocol) -> Option[(i32, Vec[(String, String)], Option[Vec[u8]])] =
+    if self.streams.values().items().filter(fn(stream) => stream.is_taken).count() >= mostStreams: return None
+    for id in self.streams.keys().share:
+        let is_too_large = self.streams[id].total > self.limit
+        if !self.streams[id].is_taken && self.streams[id].trouble.isSome(): self.mut.forget(id, false)
+        elif !self.streams[id].is_taken && self.streams[id].head.isSome() && (self.streams[id].is_ended || is_too_large):
+            self.streams[id].is_taken = true
+            let body: Vec[u8] = []
+            for part in replace(self.streams[id].body.mut, []): body.mut.extend(part)
+            return Some((id, self.streams[id].head.share.or([]), if is_too_large: None else: Some(body)))
+    None
+
+# Whether nobody asks for anything, and whether a request is only there in part.
+export def Protocol.isIdle(self: Protocol) -> bool = self.streams.isEmpty()
+export def Protocol.isWaitingForMore(self: Protocol) -> bool = self.streams.values().any(fn(stream) => !stream.is_taken)
+
+# A connection that several tasks use at the same time, each for streams of its own.
+#
+# There is no task that always reads. Whoever waits for something reads for all others too, if nobody else does. And whoever reads never waits until
+# something was sent: the other side can be waiting for this one to read.
+export def type Http2 without copy = {private state: Mutex[Protocol], private wire: Wire}
+
+# `read` of the wire should be a `TimedOut` after a short time without anything, so that those who read see when their own time is over.
+export def Http2.new(protocol: given Protocol, wire: given Wire) -> Http2 = {state = Mutex.new(protocol.give), wire.give}
+
+# For those that do not wait for a single stream
+def everything: i32 = -1
+
+def type Turn = | Read | WaitFor(Receiver[()])
+
+export def type Problem = ConnectionLost | TimedOut | NotAccepted | BrokenRules
+
+# The request can be sent again through another connection.
+export def type NotAccepted = {message: String}
+export def type BrokenRules = {message: String}
+
+def problemOf(trouble: Trouble) -> Problem = match trouble:
+    | Refused(message) => NotAccepted(message = message)
+    | Wrong(message) => BrokenRules(message = message)
+    | Gone(message) => ConnectionLost(message = message)
+
+# Calls `find` until it gives something, whenever something has happened with this stream.
+def Http2.until(self: Http2, id: i32, needs_room: bool, limit: Duration, find: mut (mut Protocol) -> Option[T]) -> Result[T, TimedOut] for T: type =
+    let start = Instant.now()
+    while true:
+        let is_late = start.elapsed() > limit
+        let (found, turn) = self.state.change(fn(protocol) => match find(protocol.mut):
+            | Some(found) =>
+                protocol.mut.passReading()
+                protocol.mut.passRoom()
+                (Some(found.give), None)
+            | None =>
+                if is_late:
+                    # Somebody can have woken this one just now, and it does not do what others wait for.
+                    protocol.mut.passReading()
+                    protocol.mut.passRoom()
+                    (None, None)
+                elif !protocol.is_reading:
+                    protocol.is_reading = true
+                    (None, Some(Read))
+                else:
+                    let (wake, sleeping) = channel()
+                    protocol.waiting.mut.push({id, needs_room, wake})
+                    (None, Some(WaitFor(sleeping)))).give
+        self.flushLater()
+        match found.give:
+        | Some(found) => return Ok(found.give)
+        | None => ()
+        match turn:
+        | Some(Read) => self.read()
+        | Some(WaitFor(sleeping)) => sleeping.getWithin(limit).or(())
+        | None => return Err(TimedOut(message = "nothing arrived in time"))
+
+# Only for whoever has the turn. Gives if something arrived in time.
+def Http2.read(self: Http2) -> bool =
+    let found = self.wire.read()
+    let is_late = self.state.change(fn(protocol) =>
+        # For a server, it is always the same task.
+        protocol.is_reading = protocol.is_server
+        let is_late = match found:
+            | Ok(bytes) =>
+                if bytes.isEmpty(): protocol.mut.end(Gone("the other side ended the connection"))
+                else: protocol.mut.receive(bytes)
+                false
+            | Err(TimedOut) => true
+            | Err(e) =>
+                protocol.mut.end(Gone(e.message))
+                false
+        is_late)
+    self.flushLater()
+    !is_late
+
+def Protocol.wakeAll(self: mut Protocol) -> () =
+    for waiter in replace(self.waiting.mut, []): waiter.wake.put(())
+
+def Protocol.wake(self: mut Protocol, id: i32) -> () =
+    if !self.waiting.any(fn(waiter) => waiter.id == id): return
+    for waiter in replace(self.waiting.mut, []):
+        if waiter.id == id: waiter.wake.put(())
+        else: self.waiting.mut.push(waiter)
+
+# Wakes the first one that could do something, without those that have given up.
+def Protocol.wakeFirst(self: mut Protocol, fits: (Waiter) -> bool) -> () =
+    let is_done = false
+    for waiter in replace(self.waiting.mut, []):
+        if !waiter.wake.isOpen(): ()
+        elif is_done || !fits(waiter): self.waiting.mut.push(waiter)
+        else:
+            waiter.wake.put(())
+            is_done = true
+
+# If there is room for more, the next one can write. It calls this again afterwards, so that everybody gets a turn.
+def Protocol.passRoom(self: mut Protocol) -> () =
+    if self.room > 0 && self.waiting.any(fn(waiter) => waiter.needs_room):
+        let ready: Vec[i32] = []
+        for (id, stream) in self.streams:
+            if stream.room > 0: ready.mut.push(id)
+        self.mut.wakeFirst(fn(waiter) => waiter.needs_room && ready.contains(waiter.id))
+
+# If nobody reads, somebody who waits has to.
+def Protocol.passReading(self: mut Protocol) -> () =
+    if !self.is_reading: self.mut.wakeFirst(fn(_) => true)
+
+# Whether this one has to send what is there now. Whoever does it already takes it along.
+def Http2.startsWriting(self: Http2) -> bool = self.state.change(fn(protocol) =>
+    if protocol.output.isEmpty() || protocol.is_writing: return false
+    protocol.is_writing = true
+    true)
+
+export def Http2.flush(self: Http2) -> () = if self.startsWriting(): self.write()
+
+def Http2.flushLater(self: Http2) -> () =
+    if self.startsWriting():
+        let own = self.share
+        let _ = spawn(fn() => own.write())
+
+def Http2.write(self: Http2) -> () =
+    while true:
+        let bytes = self.state.change(fn(protocol) =>
+            if protocol.output.isEmpty():
+                protocol.is_writing = false
+                protocol.mut.wake(everything)
+            # Some can wait until there is less of it.
+            protocol.mut.passRoom()
+            protocol.mut.takeOutput())
+        if bytes.isEmpty(): return
+        match self.wire.write(bytes):
+        | Ok(_) => ()
+        | Err(e) => self.state.change(fn(protocol) => protocol.mut.end(Gone(e.message)))
+
+# Whether a client can start a request with it. Also finds out if the server has ended it in the meantime, for which `isQuiet` says if nothing has
+# arrived.
+export def Http2.isOpen(self: Http2, isQuiet: () -> bool) -> bool =
+    while true:
+        let reads = self.state.change(fn(protocol) =>
+            if protocol.is_reading || protocol.trouble.isSome(): return false
+            protocol.is_reading = true
+            true)
+        if !reads: return self.state.change(fn(protocol) => protocol.isOpen())
+        if isQuiet():
+            return self.state.change(fn(protocol) =>
+                protocol.is_reading = false
+                protocol.mut.passReading()
+                protocol.isOpen())
+        self.read()
+
+export def Http2.isIdle(self: Http2) -> bool = self.state.change(fn(protocol) => protocol.isIdle())
+
+# Starts a request, which is over once nobody has the result any more.
+export def Http2.ask(self: given Http2, headers: given Vec[(String, String)], ends: bool) -> Result[Exchange, Problem] =
+    let id = self.state.change(fn(protocol) => protocol.mut.ask(headers, ends)).mapErr(fn(e) => problemOf(e))?
+    self.flush()
+    let own = self.share
+    let cleanup = onRelease(fn() =>
+        own.state.change(fn(protocol) => protocol.mut.forget(id, false))
+        own.flushLater())
+    Ok({connection = self.give, id, cleanup.give})
+
+# A request to a server and its answer, seen from the client
+export def type Exchange without copy = {private connection: Http2, private id: i32, private cleanup: Cleanup}
+def MustUse^Exchange
+
+export def Exchange.write(self: Exchange, bytes: Vec[u8], ends: bool, limit: Duration) -> Result[(), Problem] = self.connection.writeTo(self.id, bytes, ends, limit)
+
+export def Exchange.head(self: Exchange, limit: Duration) -> Result[Vec[(String, String)], Problem] =
+    let id = self.id
+    self.connection.until(id, false, limit, fn(protocol) => protocol.takeHead(id))?.give.mapErr(fn(e) => problemOf(e))
+
+# What has arrived, or nothing at the end
+export def Exchange.read(self: Exchange, limit: Duration) -> Result[Vec[u8], Problem] =
+    let id = self.id
+    self.connection.until(id, false, limit, fn(protocol) => protocol.mut.takeBody(id))?.give.mapErr(fn(e) => problemOf(e))
+
+# Sends a part of a body as soon as the other side has room for it. Does nothing if it does not want it any more, which is no error: a server can
+# answer before it has all of the request.
+def Http2.writeTo(self: Http2, id: i32, bytes: Vec[u8], ends: bool, limit: Duration) -> Result[(), Problem] =
+    let at = 0
+    while true:
+        let start = at
+        # `None` if it is not wanted
+        let part = self.until(id, true, limit, fn(protocol) =>
+            if !protocol.isWanted(id): return Some(None)
+            # What is not sent yet has to fit into the memory.
+            let room = if protocol.output.len() > 1048576: i64(0) else: min(protocol.roomFor(id), 262144)
+            let end = i32(min(i64(bytes.len()), i64(start) + room))
+            if end == start && start < bytes.len(): return None
+            protocol.mut.write(id, bytes.slice(start, end), ends && end == bytes.len())
+            Some(Some(end)))?
+        self.flush()
+        match part:
+        | None => return Ok(())
+        | Some(end) =>
+            at = end
+            if at == bytes.len(): return Ok(())
+
+# For servers
+
+# The next request: its number, headers and body, or no body if that is too large. `None` if nothing more comes. This has to be called again and again
+# by one task, while others answer. `waits` is told whether it waits for a new request and nobody works on one, and says if it should go on.
+export def Http2.nextRequest(self: Http2, waits: (bool) -> bool) -> Option[(i32, Vec[(String, String)], Option[Vec[u8]])] =
+    while true:
+        let (found, is_over, is_idle) = self.state.change(fn(protocol) => (protocol.mut.nextRequest(), protocol.trouble.isSome(), protocol.isIdle())).give
+        self.flushLater()
+        if found.isSome():
+            waits(false)
+            return found.give
+        if is_over: return None
+        let goes_on = waits(is_idle)
+        let has_more = goes_on && self.read()
+        let is_late = !has_more && self.state.change(fn(protocol) => protocol.isIdle() || protocol.isWaitingForMore())
+        if !goes_on || is_late:
+            self.state.change(fn(protocol) => protocol.mut.close())
+            self.flush()
+            return None
+
+# The answer to a request.
+export def Http2.answer(self: Http2, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
+    self.state.change(fn(protocol) => protocol.mut.answer(id, headers, ends))
+    self.flush()
+
+export def Http2.answerPart(self: Http2, id: i32, bytes: Vec[u8], ends: bool, limit: Duration) -> Result[(), Problem] = self.writeTo(id, bytes, ends, limit)
+
+export def Http2.isWanted(self: Http2, id: i32) -> bool = self.state.change(fn(protocol) => protocol.isWanted(id))
+
+# Another one, if there is one already. For tasks that are done with theirs.
+export def Http2.heldRequest(self: Http2) -> Option[(i32, Vec[(String, String)], Option[Vec[u8]])] =
+    self.state.change(fn(protocol) => protocol.mut.nextRequest())
+
+# After the answer. Gives if there are no other requests now.
+export def Http2.done(self: Http2, id: i32, failed: bool) -> bool =
+    let is_idle = self.state.change(fn(protocol) =>
+        protocol.mut.forget(id, failed)
+        protocol.mut.wake(everything)
+        protocol.isIdle())
+    self.flush()
+    is_idle
+
+# Whether somebody works on an answer, or something is on its way. What has only arrived in part does not count.
+export def Protocol.isBusy(self: Protocol) -> bool = self.is_writing || !self.output.isEmpty() || self.streams.values().any(fn(stream) => stream.is_taken)
+
+# Waits until all others are done with their answers, and everything is sent.
+export def Http2.waitForAnswers(self: Http2) -> () =
+    self.flush()
+    while true:
+        let sleeping = self.state.change(fn(protocol) =>
+            if !protocol.isBusy(): return None
+            let (wake, sleeping) = channel()
+            protocol.waiting.mut.push({id = everything, needs_room = false, wake})
+            Some(sleeping))
+        match sleeping:
+        | None => return
+        | Some(sleeping) => sleeping.getWithin(seconds(1)).or(())

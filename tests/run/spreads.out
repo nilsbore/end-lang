@@ -1,0 +1,23 @@
+pen 11
+(true, 3, pen)
+pen 3
+cap 1
+(7, 10)
+33
+made
+ink 4
+made
+5
+2
+[aa]
+[aa, new]
+[aa, new]
+2
+2
+[temporarytemporary]
+[kk, kept]
+[aa, new, kept]
+[aa, new]
+(3, 1)
+pen 30
+2

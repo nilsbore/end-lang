@@ -1,0 +1,16 @@
+top [aa[], bb[]]
+temporarytemporary[]
+aaa
+5
+top [aa[], bb[]]
+other [aa[], bb[], cc[]]
+bb[]
+top [aa[], bb[]]
+[aa[], bb[], cc[]]
+[top [aa[], bb[]], cc[]]
+aaother 
+other aa
+[changed [aa[], bb[], cc[]], top [aa[], bb[]]]
+other [aa[], bb[], cc[]]
+changed [aa[], bb[], cc[]]
+2

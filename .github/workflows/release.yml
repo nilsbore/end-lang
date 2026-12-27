@@ -1,0 +1,150 @@
+# Makes the programs that others can download. A tag such as `v0.1.0` publishes them:
+#
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# The version in Cargo.toml has to be the same. Changes to this file only try it out, and publish nothing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths: [".github/workflows/release.yml", ".github/release/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # With an old library for C, so that it runs on all systems since 2018
+          - { target: x86_64-unknown-linux-gnu, name: linux-x86_64, runner: ubuntu-24.04, container: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { target: aarch64-unknown-linux-gnu, name: linux-aarch64, runner: ubuntu-24.04-arm, container: "quay.io/pypa/manylinux_2_28_aarch64" }
+          # Both on the same kind, since GitHub often has none of the others for a long time
+          - { target: aarch64-apple-darwin, name: macos-aarch64, runner: macos-15-intel }
+          - { target: x86_64-apple-darwin, name: macos-x86_64, runner: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, name: windows-x86_64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        shell: bash
+        run: |
+          if ! command -v rustup; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        env:
+          # Without this, Windows needs another download first.
+          RUSTFLAGS: ${{ matrix.name == 'windows-x86_64' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1
+          fi
+          # The same name for every version, so that links to the newest one always work
+          directory="end-lang-${{ matrix.name }}"
+          mkdir -p "$directory" packed
+          cp LICENSE .github/release/README.md "$directory"
+          for program in dacapo endc; do cp "target/${{ matrix.target }}/release/$program"* "$directory/" ; rm -f "$directory/$program.d" "$directory/$program.pdb"; done
+          ls -l "$directory"
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -bd "packed/$directory.zip" "$directory" > /dev/null
+          else tar -czf "packed/$directory.tar.gz" "$directory"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: packed/*
+          if-no-files-found: error
+
+  # As somebody who has just downloaded it
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", install: "apt-get update -q && apt-get install -qy clang-16 curl ca-certificates bzip2", clang: clang-16 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "fedora:latest", install: "dnf install -qy clang tar gzip bzip2" }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: macos-aarch64, runner: macos-15 }
+          - { name: macos-x86_64, runner: macos-15-intel }
+          - { name: windows-x86_64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ matrix.name }}
+      - name: Install clang
+        if: matrix.install
+        run: ${{ matrix.install }}
+      - name: Install clang for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe --fail --silent --show-error --location --retry 3 -o mingw.zip https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip
+          if ((Get-FileHash mingw.zip).Hash -ne "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797") { throw "llvm-mingw has another checksum" }
+          & "$env:SystemRoot\System32\tar.exe" -xf mingw.zip -C $env:RUNNER_TEMP
+          echo "$env:RUNNER_TEMP\llvm-mingw-20261215-ucrt-x86_64\bin" >> $env:GITHUB_PATH
+      - name: Try it
+        shell: bash
+        env:
+          CLANG: ${{ matrix.clang || 'clang' }}
+        run: |
+          set -eu
+          if [ "${{ runner.os }}" = Windows ]; then 7z x -bd "end-lang-${{ matrix.name }}.zip" > /dev/null; else tar -xzf "end-lang-${{ matrix.name }}.tar.gz"; fi
+          export PATH="$PWD/end-lang-${{ matrix.name }}:$PATH"
+          dacapo --version
+          endc --version
+          dacapo new hello
+          cd hello
+          test "$(dacapo run)" = "Hello, world!"
+          dacapo test
+          dacapo build --release
+          ./target/release/hello
+          # Threads, encryption, and a library that is downloaded
+          printf '%s\n' 'from std.http import Client' 'def main() -> () =' '    let client = Client.new()' \
+            '    let all = collect(range(0, 4)).parallelMap(fn(_) => client.get("https://github.com/").map(fn(page) => page.status).or(0))' \
+            '    print(all)' > page.end
+          test "$(dacapo run page.end)" = "[200, 200, 200, 200]"
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Nothing else can write anything.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../.github/release/notes.md *

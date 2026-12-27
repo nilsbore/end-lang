@@ -1,0 +1,63 @@
+# A store on another computer. `serve.end` is the other side.
+from store import Store, StoreError, NotStored, Unavailable, Refused, Taken
+from std.http import Client, Request, Response, HttpError, BadStatus, NotTrusted, BadUrl, BadMessage
+from std.json import parseJson
+from std.url import parseUrl, Url
+
+# What the status says is only known here: `BadStatus` can be about the name, the password or the server.
+def type Answer = Response | HttpError
+
+# `token` says that we may do this. It is only sent encrypted, or to this computer.
+export def remoteStore(address: String, token: String) -> Result[Store, Refused] =
+    let url = parseUrl(address).mapErr(fn(e) => Refused(message = e.message))?
+    if url.scheme != "https" && !["127.0.0.1", "localhost", "::1"].contains(url.host):
+        return Err(Refused(message = "everybody on the way to " + url.host + " could read the password. Use `https`"))
+    let client = Client.new()
+    let place = url.toString().stripSuffix("/").or(url.toString())
+    let ask = fn(method: String, name: String, change: (Request) -> Request) -> Result[Vec[u8], NotStored | Taken | StoreError] =>
+        let request = client.request(method, place + name).mapErr(fn(e) => Refused(message = e.message))?
+        let request = request.give.header("Authorization", "Bearer " + token).within(seconds(60)).atMost(200000000)
+        match change(request).send():
+        | Ok(response) => Ok(response.body.give)
+        | Err(e) => Err(meaning(e))
+    let same = fn(request: Request) => request.share
+    let binary = "application/octet-stream"
+    # These two cannot happen for most of what is asked. If they do, the server is another one than this expects.
+    let sure = fn(result: Result[Vec[u8], NotStored | Taken | StoreError]) -> Result[Vec[u8], StoreError] => match result:
+        | Ok(bytes) => Ok(bytes.share)
+        | Err(StoreError(e)) => Err(e)
+        | Err({message}) => Err(Refused(message = message))
+    Ok({
+        name = place,
+        read = fn(name) => match ask("GET", "/data/" + name, same):
+            | Ok(bytes) => Ok(bytes.give)
+            | Err(NotStored(e)) => Err(e)
+            | other => sure(other),
+        write = fn(name, bytes) => sure(ask("PUT", "/data/" + name, fn(request) => request.share.bytes(binary, bytes.share))).map(fn(_) => ()),
+        create = fn(name, bytes) => match ask("PUT", "/data/" + name, fn(request) => request.share.header("If-None-Match", "*").bytes(binary, bytes.share)):
+            | Ok(_) => Ok(())
+            | Err(Taken(e)) => Err(e)
+            | other => sure(other).map(fn(_) => ()),
+        remove = fn(name) => sure(ask("DELETE", "/data/" + name, same)).map(fn(_) => ()),
+        tidy = fn(before) => sure(ask("DELETE", "/unfinished?before=" + before.toUnix().toString(), same)).map(fn(_) => ()),
+        list = fn(start) =>
+            let text = fromUtf8Lossy(sure(ask("GET", "/list/" + start, same))?)
+            let names = parseJson(text).map(fn(list) => list.root().listOf(fn(name) => name.text()))
+            match names:
+            | Ok(Ok(names)) => Ok(names.give)
+            | _ => Err(Refused(message = place + " is no server for backups")),
+    })
+
+# What to do about it is what matters here.
+def meaning(error: HttpError) -> NotStored | Taken | StoreError = match error:
+    | BadStatus({status, message, details}) =>
+        let message = message + (if details.isEmpty(): "" else: ": " + details)
+        match status:
+        | 404 => NotStored(message = message)
+        | 412 => Taken(message = message)
+        | _ => if status >= 500 || status == 429 || status == 408: Unavailable(message = message) else: Refused(message = message)
+    | NotTrusted({message}) => Refused(message = message)
+    | BadUrl({message}) => Refused(message = message)
+    | BadUpload({message}) => Refused(message = message)
+    # The connection, or what came through it
+    | other => Unavailable(message = other.message)

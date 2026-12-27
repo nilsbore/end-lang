@@ -1,0 +1,79 @@
+# A page is a file with Markdown, and its settings in front:
+#
+#     +++
+#     title = "The first one"
+#     date = 2024-05-01
+#     tags = ["news"]
+#     draft = true
+#     template = "page"
+#     +++
+#     Hello *there*.
+from markdown import Block, plainText, parseMarkdown, textOfAll, MarkdownError
+from std.date import Date
+from std.toml import parseToml, Missing, WrongType, TomlError
+
+export def type Page without copy = {
+    source: Path,
+    # `blog/first.md`, the way from the directory with all pages
+    name: String,
+    # `/blog/first/`, always with a `/` at the end
+    url: String,
+    title: String,
+    date: Option[Date],
+    tags: Vec[String],
+    is_draft: bool,
+    template: String,
+    blocks: Vec[Block],
+}
+
+# Something that the author of the site has to change. `line` is 0 if it is about the whole file.
+export def type Mistake = {path: Path, line: i32, message: String}
+
+export def mistake(path: Path, line: i32, message: String) -> Mistake =
+    let place = path.toString() + (if line == 0: "" else: ":" + line.toString())
+    {path, line, message = place + ": " + message}
+
+def Order^Mistake.compare(a: Mistake, b: Mistake) -> i32 = (a.path, a.line, a.message).compare((b.path, b.line, b.message))
+
+# `blog/first.md` is at `/blog/first/`, and `blog/index.md` at `/blog/`.
+export def urlOf(name: String) -> String =
+    let name = name.stripSuffix(".md").or(name)
+    if name == "index": "/"
+    else: "/" + name.stripSuffix("/index").or(name) + "/"
+
+export def parsePage(source: Path, name: String, text: String) -> Result[Page, Mistake] =
+    let (settings, body, line) = divided(source, text)?
+    let page = readSettings(settings).mapErr(fn(e) => match e:
+        | TomlError({line, message}) => mistake(source, line + 1, message)
+        | _ => mistake(source, 0, e.message))?.give
+    let blocks = parseMarkdown(body).mapErr(fn(e: MarkdownError) => mistake(source, line + e.line, e.message))?.give
+    Ok({**page.give, source, name, url = urlOf(name), blocks.give})
+
+# The settings, the text, and the number of lines before that
+def divided(source: Path, text: String) -> Result[(String, String, i32), Mistake] =
+    let rest = text.stripPrefix("+++\n").okOr(mistake(source, 1, "a page starts with its settings, between two lines with `+++`"))?
+    # They can be empty.
+    let (settings, body) = ("\n" + rest).splitOnce("\n+++\n").okOr(mistake(source, 1, "these settings never end. They need a line with `+++`"))?
+    Ok((settings.stripPrefix("\n").or(""), body, settings.split("\n").len() + 1))
+
+def type Settings without copy = {title: String, date: Option[Date], tags: Vec[String], is_draft: bool, template: String}
+
+def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
+    let root = parseToml(text)?.root()
+    root.only(["title", "date", "tags", "draft", "template"])?
+    Ok({
+        title = root.get("title")?.text()?,
+        date = root.optional("date", fn(part) => part.date())?,
+        tags = root.optional("tags", fn(part) => part.listOf(fn(tag) => tag.text()))?.or([]),
+        is_draft = root.optional("draft", fn(part) => part.boolean())?.or(false),
+        template = root.optional("template", fn(part) => part.text())?.or("page"),
+    })
+
+# The first paragraph, for lists and feeds
+export def summary(page: {blocks: Vec[Block]}) -> String =
+    for block in page.blocks: match block:
+        | Paragraph(words) => return plainText(words)
+        | _ => ()
+    ""
+
+export def words(page: {blocks: Vec[Block]}) -> i32 = textOfAll(page.blocks).split(" ").filter(fn(word) => !word.isEmpty()).len()

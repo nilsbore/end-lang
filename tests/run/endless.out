@@ -1,0 +1,11 @@
+(16, Ok([a, b, c]), Err(two spaces))
+3
+(0, 15)
+1
+Some(1)
+Some(2)
+Some(3)
+Some(released)
+3
+33
+6

@@ -1,0 +1,42 @@
+# Generic code reads and changes a field of an `A | B`, which is somewhere else in each of the types
+# exit: 1
+# stderr: error: two: b2
+def type A = {a: i64, message: String, code: i32}
+def type B = {message: String, code: i32, b: String}
+# On the heap
+def type Tree without copy = {kids: Vec[Tree], message: String, code: i32}
+def type Small = {code: i32, message: String}
+
+def told(e: E) -> String for E: {message: String, code: i32} = e.message + "/" + e.code.toString()
+def again(e: ref E) -> String for E: {message: String, code: i32} = told(e.share) + told(e.share)
+def change(e: mut E, text: String) -> () for E: {message: String, code: i32} =
+    e.message = text + e.message
+    e.code = e.code + 1
+def rename(e: mut {message: String}) -> () =
+    e.message = "new " + "name"
+def all(items: Vec[E]) -> String for E: {message: String} = join(items.map(fn(e) => e.message), ",")
+def passed(e: E) -> i32 for E: {message: String, code: i32} = plain(e)
+def plain(e: {code: i32}) -> i32 = e.code
+def fail(n: i32) -> Result[i32, A | B] = if n == 0: Ok(1)
+elif n == 1: Err(A(a = 1, message = "a" + n.toString(), code = 10))
+else: Err(B(message = "b" + n.toString(), code = 20, b = "x".repeat(3)))
+
+def tree(text: String) -> Tree = {kids = [{kids = [], message = "kid", code = 0}], message = text.repeat(2), code = 30}
+
+def main() -> Result[(), {message: String}] =
+    let values: Vec[A | B | Tree | Small] = [A(a = 1, message = "a", code = 1), B(message = "b".repeat(2), code = 2, b = "x"), tree("t"), Small(code = 4, message = "s")]
+    print(all(values))
+    for value in values: print((told(value.share), again(value), passed(value.share)))
+    for value in values.mut:
+        let before = value.share
+        change(value.mut, "1".repeat(2))
+        print((told(value.share), told(before.share)))
+    rename(values[2].mut)
+    print(all(values))
+    match values[2]:
+    | Tree(t) => print((t.message, t.kids.len()))
+    | _ => print("?")
+    print(fail(0).context("zero")?)
+    print(fail(1).context("one").isErr())
+    fail(2).context("two")?
+    Ok(())

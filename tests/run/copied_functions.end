@@ -1,0 +1,57 @@
+# A copy of something with functions in it does not borrow from the list that it was in.
+def type Named = {wake: () -> i32}
+def none() -> Named = {wake = fn() => 0}
+def functions(all: mut Vec[() -> i32]) -> i32 =
+    let f: () -> i32 = all.first().or(fn() => 0)
+    all.mut.pop()
+    f()
+def shares(all: mut Vec[Named]) -> i32 =
+    let other = all.share
+    all.mut.pop()
+    other[0].wake()
+def item(all: mut Vec[Named]) -> Vec[Named] =
+    let found: Vec[Named] = []
+    for x in all: found.mut.push(x)
+    all.mut.pop()
+    found
+def inMap(all: mut Map[String, Named]) -> Vec[Named] =
+    let found = ["a", "b"].map(fn(key) -> Named => all.get(key).or(none()))
+    let again = ["a", "b"].map(fn(key) -> Named => match all.get(key):
+        | Some(it) => it
+        | None => none())
+    all.mut.remove("a")
+    found.mut.push(again[0])
+    found
+def field(all: mut Vec[{name: String, n: Named}]) -> Named =
+    let n = all[0].n
+    all.mut.pop()
+    n
+def main() -> () =
+    let v = [1, 2]
+    let named: Named = {wake = fn() => v.len()}
+    let all = [named, {wake = fn() => 7}]
+    print(shares(all.mut))
+    all.mut.push(named)
+    let items = item(all.mut)
+    print(items.map(fn(x) => x.wake()))
+    let map: Map[String, Named] = Map.new()
+    map["a"] = named
+    print(inMap(map.mut).map(fn(x) => x.wake()))
+    let fs: Vec[() -> i32] = [fn() => v.len() * 10]
+    print(functions(fs.mut))
+    let rs = [{name = "x", n = named}]
+    print(field(rs.mut).wake())
+    print(replaced(map.mut))
+    print(map.keys())
+
+# Changes one map while it goes through another, and replaces that
+def replaced(all: mut Map[String, Named]) -> i32 =
+    let kept: Map[String, Named] = Map.new()
+    let found = ["b", "c"].map(fn(key) =>
+        let named = match all.get(key):
+            | Some(it) => it
+            | None => none()
+        kept[key] = named
+        fn() => named.wake() + 1)
+    all = kept.give
+    found.fold(0, fn(sum, f) => sum + f())

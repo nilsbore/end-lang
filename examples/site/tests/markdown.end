@@ -1,0 +1,32 @@
+from markdown import parseMarkdown, toHtml, titles, plainText, textOfAll
+
+def html(text: String) -> String = match parseMarkdown(text):
+    | Ok(blocks) => toHtml(blocks, fn(url) => "/" + url)
+    | Err(e) => e.line.toString() + ": " + e.message
+
+def test "Markdown becomes HTML" =
+    let cases = [
+        ("", ""),
+        ("a\nb\n\nc", "<p>a\nb</p>\n<p>c</p>\n"),
+        ("# A & B #\n## A b\n## A, b!", "<h1 id=\"a-b\">A &amp; B</h1>\n<h2 id=\"a-b-2\">A b</h2>\n<h2 id=\"a-b-3\">A, b!</h2>\n"),
+        ("# Grüße 👍", "<h1 id=\"grüße\">Grüße 👍</h1>\n"),
+        ("a **b *c* d** `e*f*` 2 * 3 * 4", "<p>a <strong>b <em>c</em> d</strong> <code>e*f*</code> 2 * 3 * 4</p>\n"),
+        ("\\*a\\* \\d **a", "<p>*a* \\d **a</p>\n"),
+        ("[a [b] *c*](d) ![e](f) [g] (h)", "<p><a href=\"/d\">a [b] <em>c</em></a> <img src=\"/f\" alt=\"e\"> [g] (h)</p>\n"),
+        ("<b>\n***\n> a\n>\n> - b", "<p>&lt;b&gt;</p>\n<hr>\n<blockquote>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n</blockquote>\n"),
+        ("- a\n  b\n- c\n\n  d\n  1. e\n- f", "<ul>\n<li>a\nb</li>\n<li>c\n<p>d</p>\n<ol>\n<li>e</li>\n</ol>\n</li>\n<li>f</li>\n</ul>\n"),
+        ("7. a\n8. b\n- c", "<ol start=\"7\">\n<li>a</li>\n<li>b</li>\n</ol>\n<ul>\n<li>c</li>\n</ul>\n"),
+        ("```end\nlet a = 1 < 2\n\n# b\n```\nc", "<pre><code class=\"language-end\">let a = 1 &lt; 2\n\n# b\n</code></pre>\n<p>c</p>\n"),
+        ("```csv\na,b\n1,\"2,3\"\n```", "<table>\n<tr><th>a</th><th>b</th></tr>\n<tr><td>1</td><td>2,3</td></tr>\n</table>\n"),
+    ]
+    for (text, expected) in cases: assertEqual(html(text), expected)
+
+def test "mistakes have a line" =
+    assertEqual(html("a\n\n```\nb"), "3: this code never ends. It needs a line with `` ``` ``".replace("`` ``` ``", "````` ").replace("````` ", "`" + "```" + "`"))
+    assert(html("- a\n\n  ```csv\n  a,b\n  1\n  ```").startsWith("5: "))
+
+def test "what is in a text" -> Result[(), {message: String}] =
+    let blocks = parseMarkdown("# One *two*\n- a [b](c)\n\n## Three")?
+    assertEqual(titles(blocks).map(fn(title) => (title.level, title.id, plainText(title.words))), [(1, "one-two", "One two"), (2, "three", "Three")])
+    assertEqual(textOfAll(blocks), "One two a b Three")
+    Ok(())

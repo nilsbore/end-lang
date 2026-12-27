@@ -1,0 +1,367 @@
+//! The result of type checking: every name, method, conversion and type argument is resolved.
+
+
+use super::index::Index;
+use super::types::*;
+use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
+use crate::diagnostics::Span;
+use std::collections::BTreeMap;
+
+/// All modules, checked. This is what later compiler stages work from.
+#[derive(Debug)]
+pub struct Checked {
+    pub env: Env,
+    pub modules: Vec<CheckedModule>,
+}
+
+/// Bodies are in the order of their definitions in the interface.
+#[derive(Debug, Default)]
+pub struct CheckedModule {
+    pub funcs: Vec<Body>,
+    pub consts: Vec<Body>,
+}
+
+/// The variables that an expression gives away, or a part of them, by where it is.
+pub type Gives = BTreeMap<(usize, usize), Vec<LocalId>>;
+
+#[derive(Debug, Clone)]
+pub struct Body {
+    /// The parameters, then the variables in the order they appear.
+    pub locals: Vec<Local>,
+    pub value: Expr,
+    pub gives: Gives,
+    /// Each `**order`, and how to write it in errors about its fields.
+    pub spreads: Vec<(Span, String)>,
+    /// What names in it refer to, if somebody wants to know.
+    pub index: Option<Box<Index>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Local {
+    pub name: String,
+    /// Where its name was written first.
+    pub origin: Option<Span>,
+    pub ty: Ty,
+    /// As written in a `let`, as in `let x: ref T = ...`. `given` is only for those that the compiler makes.
+    pub permission: Option<Permission>,
+    /// Its value comes from outside, also if it is captured.
+    pub is_param: bool,
+    /// It is a variable of the function around this one.
+    pub is_captured: bool,
+    /// For an item of a loop, or a part of what a `match` takes apart: how to change the original, or nothing if that is not possible.
+    pub item: Option<String>,
+    /// The same for a `let` whose value is another variable, or a part of one. Such a variable can get another value for its own use, so
+    /// this is only about changes of its fields.
+    pub copy_of: Option<String>,
+    pub holding: Holding,
+}
+
+/// What a variable is at run time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Holding {
+    /// It has a value of its own.
+    Own,
+    /// It can only be read, and what it was borrowed from stays the same while it is used.
+    Borrow,
+    /// It points at another variable, or a part of one, which can be changed through it.
+    Pointer,
+}
+
+/// Position in `Body::locals`.
+pub type LocalId = usize;
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Literal(Literal),
+    Local(LocalId),
+    Const(ConstId),
+    /// The number that a type parameter like `N: size` stands for.
+    Size(Ty),
+    /// A function used as a value.
+    Func(FuncId, Vec<Ty>),
+    /// A function without a name.
+    Closure(Box<Closure>),
+    Tuple(Vec<Expr>),
+    /// Every field of the expression's type, in the order they are evaluated.
+    Record(Vec<(String, Expr)>),
+    /// Position of the variant in the enum.
+    Variant(usize, Vec<Expr>),
+    /// An `A` as an `A | B`. The type of the value is exactly one of those.
+    OneOf(Box<Expr>),
+    /// Gives the value a name. The representation stays the same.
+    Name(Box<Expr>),
+    Field(Box<Expr>, String),
+    /// An element of a `Vec`.
+    Index(Box<Expr>, Box<Expr>),
+    /// The elements of a new `Vec`.
+    List(Vec<Expr>),
+    /// To another number type, or between `char` and numbers. Stops the program if it does not fit.
+    Convert(Box<Expr>),
+    Access(AccessOp, Box<Expr>),
+    /// Operands are always built-in types. Other operators are method calls.
+    Unary(UnaryOp, Box<Expr>),
+    Binary(Box<Expr>, BinaryOp, Box<Expr>),
+    /// Each argument with the position of its parameter, in the order they are evaluated.
+    Call(Callee, Vec<(usize, Expr)>),
+    /// Converts a value to a supertype, by keeping only the fields that the type has. Or from an
+    /// `A | B` to one with more types, or to something that all of its types are.
+    Coerce(Box<Expr>),
+    /// The value is that of the last expression, or none if the block has the type `()`.
+    Block(Vec<Expr>),
+    Let(LocalId, Box<Expr>),
+    /// `let (a, b) = value`. The pattern matches every value.
+    Destructure(Pattern, Box<Expr>),
+    /// The first is a `Local` or a `Field` of one.
+    Assign(Box<Expr>, Box<Expr>),
+    Return(Option<Box<Expr>>),
+    If(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
+    While(Box<Expr>, Box<Expr>),
+    /// The iterated value is a `Range` or a `Vec`.
+    For(LocalId, Box<Expr>, Box<Expr>),
+    Match(Box<Expr>, Vec<(Pattern, Expr)>),
+    /// The body of a prelude function that the compiler supplies.
+    Builtin,
+    /// An error was reported here.
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub captures: Vec<Capture>,
+    /// The first of its variables are the parameters.
+    pub params: usize,
+    pub result: Ty,
+    pub body: Body,
+}
+
+/// A variable of the function around it that the body uses, or a field of one.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    pub place: Expr,
+    /// What it is in the body.
+    pub id: LocalId,
+    pub changes: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Callee {
+    Func(FuncId, Vec<Ty>),
+    /// A member of a trait, for a type that is or contains a type parameter. The function is
+    /// known once the type arguments are.
+    TraitMember { trait_: TraitRef, member: usize, ty: Ty },
+    Value(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Any,
+    Bind(LocalId),
+    /// Exactly this literal, whose type is the built-in one that the value has or is based on.
+    Is(Box<Expr>),
+    Tuple(Vec<Pattern>),
+    /// Some fields of a value of this type, which can be an `A | B`.
+    Fields { of: Ty, fields: Vec<(String, Pattern)>, span: Span },
+    /// The value is behind a `ref`.
+    Held(Hold, Box<Pattern>),
+    /// For an `A | B`, the only value is the one of that type.
+    Variant { of: Cases, index: usize, values: Vec<Pattern> },
+    /// For an `A | B | C`, any of the types that a name stands for, such as `B | C`. What is in it is for all of them.
+    Several { of: Vec<Ty>, part: Ty, inner: Box<Pattern> },
+    /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
+    /// have the others.
+    Part(Ty, Box<Pattern>),
+}
+
+impl Expr {
+    /// For a field or an element, what it is a part of.
+    pub fn whole(&self) -> Option<&Expr> {
+        match &self.kind {
+            ExprKind::Field(object, _) | ExprKind::Index(object, _) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// The values that a new one is made from.
+    pub fn parts(&self) -> &[Expr] {
+        match &self.kind {
+            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => items,
+            ExprKind::OneOf(inner) => std::slice::from_ref(inner),
+            _ => &[],
+        }
+    }
+
+    /// Call `each` on the expressions directly inside this one.
+    pub fn children(&self, each: &mut dyn FnMut(&Expr)) {
+        match &self.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Size(_)
+            | ExprKind::Func(..)
+            | ExprKind::Return(None)
+            | ExprKind::Builtin
+            | ExprKind::Error => {}
+            ExprKind::Tuple(items)
+            | ExprKind::List(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Block(items) => {
+                items.iter().for_each(each)
+            }
+            // The body has variables of its own, so it is not a part of this expression.
+            ExprKind::Closure(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
+            ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
+            ExprKind::Name(inner)
+            | ExprKind::OneOf(inner)
+            | ExprKind::Field(inner, _)
+            | ExprKind::Convert(inner)
+            | ExprKind::Access(_, inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Coerce(inner)
+            | ExprKind::Let(_, inner)
+            | ExprKind::Destructure(_, inner)
+            | ExprKind::Return(Some(inner)) => each(inner),
+            ExprKind::Binary(a, _, b)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assign(a, b)
+            | ExprKind::While(a, b)
+            | ExprKind::For(_, a, b) => {
+                each(a);
+                each(b);
+            }
+            ExprKind::If(condition, then, otherwise) => {
+                each(condition);
+                each(then);
+                otherwise.iter().for_each(|expr| each(expr));
+            }
+            ExprKind::Match(value, arms) => {
+                each(value);
+                arms.iter().for_each(|(_, expr)| each(expr));
+            }
+            ExprKind::Call(callee, args) => {
+                if let Callee::Value(function) = callee {
+                    each(function);
+                }
+                args.iter().for_each(|(_, expr)| each(expr));
+            }
+        }
+    }
+
+    /// Like `children`, to change them.
+    pub fn children_mut(&mut self, each: &mut dyn FnMut(&mut Expr)) {
+        match &mut self.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Size(_)
+            | ExprKind::Func(..)
+            | ExprKind::Return(None)
+            | ExprKind::Builtin
+            | ExprKind::Error => {}
+            ExprKind::Tuple(items)
+            | ExprKind::List(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Block(items) => {
+                items.iter_mut().for_each(each)
+            }
+            // The body has variables of its own, so it is not a part of this expression.
+            ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
+            ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
+            ExprKind::Name(inner)
+            | ExprKind::OneOf(inner)
+            | ExprKind::Field(inner, _)
+            | ExprKind::Convert(inner)
+            | ExprKind::Access(_, inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Coerce(inner)
+            | ExprKind::Let(_, inner)
+            | ExprKind::Destructure(_, inner)
+            | ExprKind::Return(Some(inner)) => each(inner),
+            ExprKind::Binary(a, _, b)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assign(a, b)
+            | ExprKind::While(a, b)
+            | ExprKind::For(_, a, b) => {
+                each(a);
+                each(b);
+            }
+            ExprKind::If(condition, then, otherwise) => {
+                each(condition);
+                each(then);
+                otherwise.iter_mut().for_each(|expr| each(expr));
+            }
+            ExprKind::Match(value, arms) => {
+                each(value);
+                arms.iter_mut().for_each(|(_, expr)| each(expr));
+            }
+            ExprKind::Call(callee, args) => {
+                if let Callee::Value(function) = callee {
+                    each(function);
+                }
+                args.iter_mut().for_each(|(_, expr)| each(expr));
+            }
+        }
+    }
+
+    /// Visit every type and expression below and including this one, children first. Also goes into
+    /// the bodies of functions without a name.
+    pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
+        self.children_mut(&mut |child| child.visit(on_type, on_expr));
+        match &mut self.kind {
+            ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
+                args.iter_mut().for_each(|ty| on_type(ty))
+            }
+            ExprKind::Size(ty) => on_type(ty),
+            ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
+                on_type(ty);
+                trait_.args.iter_mut().for_each(|ty| on_type(ty));
+            }
+            ExprKind::Closure(closure) => {
+                closure.body.value.visit(on_type, on_expr);
+                closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
+                on_type(&mut closure.result);
+            }
+            ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.types(on_type)),
+            ExprKind::Destructure(pattern, _) => pattern.types(on_type),
+            _ => {}
+        }
+        on_type(&mut self.ty);
+        on_expr(self);
+    }
+}
+
+impl Pattern {
+    fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+        match self {
+            Pattern::Any | Pattern::Bind(_) => {}
+            Pattern::Is(value) => value.visit(on_type, &mut |_| {}),
+            Pattern::Held(_, inner) => inner.types(on_type),
+            Pattern::Part(ty, inner) => {
+                on_type(ty);
+                inner.types(on_type);
+            }
+            Pattern::Several { of, part, inner } => {
+                of.iter_mut().for_each(|ty| on_type(ty));
+                on_type(part);
+                inner.types(on_type);
+            }
+            Pattern::Tuple(values) => values.iter_mut().for_each(|value| value.types(on_type)),
+            Pattern::Fields { of, fields, .. } => {
+                on_type(of);
+                fields.iter_mut().for_each(|(_, value)| value.types(on_type));
+            }
+            Pattern::Variant { of, values, .. } => {
+                if let Cases::Union(types) = of {
+                    types.iter_mut().for_each(|ty| on_type(ty));
+                }
+                values.iter_mut().for_each(|value| value.types(on_type));
+            }
+        }
+    }
+}

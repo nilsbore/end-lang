@@ -1,0 +1,107 @@
+# What was in a directory at some time. It is written last, when all parts of its files are there. So a backup that was interrupted does not
+# show up as one, and what it has stored is of use for the next.
+from objects import Damaged, opened, sumOf
+from store import Store, StoreError, NotStored
+from std.compress import gzip
+from std.date import Moment, Zone, parseMoment, BadDate
+from std.files import Permissions, parsePermissions, BadPermissions
+from std.json import Json, Part, object, ToJson, parseJson, Missing, WrongType, JsonError
+from std.regex import regex, Regex
+
+export def type Saved without copy = {path: String, size: i64, modified: Moment, permissions: Permissions, sums: Vec[String]}
+
+# Also those without files
+export def type Folder = {path: String, modified: Moment, permissions: Permissions}
+
+# Where it leads is only a text. It can be outside of the directory, or nowhere.
+export def type Link = {path: String, target: String}
+
+export def type Snapshot without copy = {
+    made: Moment,
+    # The directory, as an absolute path
+    source: String,
+    files: Vec[Saved],
+    directories: Vec[Folder],
+    links: Vec[Link],
+    # What could not be read, and why
+    skipped: Vec[String],
+}
+
+export def snapshots: String = "snapshots/"
+
+def ToJson^Saved.toJson(self: Saved) -> Json = object([
+    ("path", self.path.toJson()),
+    ("size", self.size.toJson()),
+    ("modified", self.modified.text(Utc).toJson()),
+    ("permissions", self.permissions.toString().toJson()),
+    ("sums", self.sums.toJson()),
+])
+
+def ToJson^Folder.toJson(self: Folder) -> Json = object([
+    ("path", self.path.toJson()),
+    ("modified", self.modified.text(Utc).toJson()),
+    ("permissions", self.permissions.toString().toJson()),
+])
+
+def ToJson^Link.toJson(self: Link) -> Json = object([("path", self.path.toJson()), ("target", self.target.toJson())])
+
+def ToJson^Snapshot.toJson(self: Snapshot) -> Json = object([
+    ("version", 2.toJson()),
+    ("made", self.made.text(Utc).toJson()),
+    ("source", self.source.toJson()),
+    ("files", self.files.toJson()),
+    ("directories", self.directories.toJson()),
+    ("links", self.links.toJson()),
+    ("skipped", self.skipped.toJson()),
+])
+
+# `20240501T120000123Z`, so that the order of the names is that of the times
+export def sortable(moment: Moment) -> String =
+    let text = moment.text(Utc).stripSuffix("Z").or("").replace("-", "").replace(":", "")
+    let (second, fraction) = text.splitOnce(".").or((text, ""))
+    second + (fraction + "000").slice(0, 3) + "Z"
+
+# Gives its name.
+export def writeSnapshot(store: Store, snapshot: Snapshot) -> Result[String, StoreError] =
+    let bytes = snapshot.toJson().toString().bytes()
+    let name = snapshots + sortable(snapshot.made) + "-" + sumOf(bytes).slice(0, 16)
+    store.write(name, gzip(bytes))?
+    Ok(name)
+
+export def readSnapshot(store: Store, name: String) -> Result[Snapshot, NotStored | Damaged | StoreError] =
+    let bytes = opened(name, store.read(name)?)?
+    let snapshot = parseSnapshot(fromUtf8Lossy(bytes))
+    snapshot.give.mapErr(fn(e) => Damaged(message = name + " is not a snapshot that this version knows: " + e.message))
+
+def type Unknown = {message: String}
+
+export def parseSnapshot(text: String) -> Result[Snapshot, JsonError | Missing | WrongType | BadDate | BadPermissions | Unknown] =
+    let root = parseJson(text)?.root()
+    if root.get("version")?.integer()? != 2: return Err(Unknown(message = "it was made by another version"))
+    Ok({
+        made = parseMoment(root.get("made")?.text()?)?,
+        source = root.get("source")?.text()?,
+        files = root.get("files")?.listOf(parseSaved)?,
+        directories = root.get("directories")?.listOf(parseFolder)?,
+        links = root.get("links")?.listOf(fn(part) -> Result[Link, Missing | WrongType | Unknown] => Ok({path = placeIn(part)?, target = part.get("target")?.text()?}))?,
+        skipped = root.get("skipped")?.listOf(fn(item) => item.text())?,
+    })
+
+def sum: Regex = regex("[0-9a-f]{64}").orPanic()
+
+def placeIn(part: Part) -> Result[String, Missing | WrongType | Unknown] =
+    let place = part.get("path")?.text()?
+    if isInside(place): Ok(place) else: Err(Unknown(message = "`" + place + "` would be outside of the directory"))
+
+def parseFolder(part: Part) -> Result[Folder, Missing | WrongType | BadDate | BadPermissions | Unknown] =
+    Ok({path = placeIn(part)?, modified = parseMoment(part.get("modified")?.text()?)?, permissions = parsePermissions(part.get("permissions")?.text()?)?})
+
+def parseSaved(part: Part) -> Result[Saved, Missing | WrongType | BadDate | BadPermissions | Unknown] =
+    let {path = place, modified, permissions} = parseFolder(part)?
+    let sums = part.get("sums")?.listOf(fn(sum) => sum.text())?
+    if !sums.all(fn(one) => sum.fits(one).isSome()): return Err(Unknown(message = "`" + place + "` has a checksum that is none"))
+    Ok({path = place, size = part.get("size")?.integer()?, modified, permissions, sums.give})
+
+# Whether it stays inside of a directory, on every system
+export def isInside(place: String) -> bool =
+    !place.contains("\\") && !place.contains(":") && !place.contains("\0") && !place.split("/").any(fn(part) => part.isEmpty() || part == "." || part == "..")

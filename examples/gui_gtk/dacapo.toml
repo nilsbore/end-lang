@@ -1,0 +1,6 @@
+name = "gui_gtk"
+version = "0.1.0"
+
+[dependencies]
+gui = { path = "../gui" }
+gtk = { path = "../gtk" }

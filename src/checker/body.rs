@@ -1,0 +1,4392 @@
+//! Step 4: check one function body or constant, using only the merged interfaces.
+//!
+//! Checking is bidirectional. `expr` finds the type of an expression, with the type that the
+//! context expects as a hint. `check` also requires the result to fit that type.
+
+use super::borrows;
+use super::captures;
+use super::foreign;
+use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
+use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
+use super::interface::{count, was, Resolver, TypeParam};
+use super::names::Names;
+use super::patterns;
+use super::permissions;
+use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
+use super::types::*;
+use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
+use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
+use crate::hints;
+use std::collections::HashMap;
+
+/// At a type that was written, for a value that does not fit.
+const BECAUSE: &str = "this asks for it";
+
+/// What happens to the value of a block or branch.
+#[derive(Clone)]
+enum Want {
+    /// It is not used.
+    Nothing,
+    /// It is used, and its type decides that of the whole.
+    Value,
+    /// It must have this type.
+    Type(Ty),
+}
+
+/// A bound that the type arguments of a call must satisfy. Checked at the end of the body, when
+/// all types are known.
+struct Obligation {
+    ty: Ty,
+    bound: Bound,
+    span: Span,
+    /// What asks for it, and where it says so.
+    asked_by: (String, Written),
+}
+
+/// The variables of one function.
+struct Frame {
+    locals: Vec<Local>,
+    scopes: Vec<HashMap<String, LocalId>>,
+    result: Ty,
+    /// What a function without a name uses of the one around it: the variable there, the variable
+    /// here, and where.
+    captures: Vec<(LocalId, LocalId, Span)>,
+}
+
+impl Frame {
+    fn new(result: Ty) -> Self {
+        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new() }
+    }
+
+    fn find(&self, name: &str) -> Option<LocalId> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied()
+    }
+}
+
+pub struct BodyChecker<'a> {
+    env: &'a Env,
+    names: &'a [Names<'a>],
+    module: usize,
+    infer: Infer<'a>,
+    frame: Frame,
+    /// Results of functions without a name that never return. Nothing may say what they are.
+    endless: Vec<Ty>,
+    /// Obligations whose traits have arguments, which can decide types that are not known yet.
+    deciding: Vec<usize>,
+    /// Values that nothing is done with. If they are a `Result`, that is a mistake.
+    ignored: Vec<(Ty, Option<FuncId>, Span)>,
+    /// The variables of the current pattern that are for an `A | B`.
+    unions: Vec<(LocalId, Vec<Ty>)>,
+    /// A constant has no function that `?` could return from.
+    is_constant: bool,
+    /// Where the function says what it gives.
+    result_span: Option<Span>,
+    /// Something was wrong that another error is about.
+    has_hidden_error: bool,
+    /// Arguments that were checked to find out which method is called, by their address.
+    checked: HashMap<*const Spanned<ast::Expr>, Expr>,
+    /// Values after `**` that are not a variable, which have to be there before the call.
+    hoisted: Vec<Expr>,
+    spreads: Vec<(Span, String)>,
+    /// `Local::item` of the loop that starts here.
+    item: String,
+    /// The functions around the one that is being checked, outermost first.
+    outer: Vec<Frame>,
+    obligations: Vec<Obligation>,
+    /// Integer literals, to check that they fit their type.
+    integers: Vec<(Ty, u64, bool, Span)>,
+    /// Unknowns that an annotation would settle, with what to say if nothing does.
+    unknowns: Vec<(Ty, String, Span)>,
+    errors: Vec<Diagnostic>,
+    /// What names refer to, if somebody wants to know, and the types that they have.
+    index: Option<Box<Index>>,
+    shown: Vec<(usize, Ty)>,
+}
+
+type Args = [(Option<Spanned<String>>, Spanned<ast::Expr>)];
+
+/// Where something that is called is defined, for errors.
+#[derive(Clone, Default)]
+struct Places {
+    module: usize,
+    whole: Option<Span>,
+    params: Vec<Span>,
+}
+
+impl Places {
+    fn of(module: usize, whole: &Span, params: &[ParamDef]) -> Self {
+        Places { module, whole: Some(whole.clone()), params: params.iter().map(|param| param.span.clone()).collect() }
+    }
+}
+
+pub fn check_func(
+    env: &Env,
+    names: &[Names],
+    id: FuncId,
+    func: &ast::Func,
+) -> (typed::Body, Vec<Diagnostic>) {
+    let def = env.func(id);
+    let is_foreign = foreign::is_foreign(env, id, &func.body);
+    if is_foreign || env.is_library(id.module) && is_builtin(&func.body) {
+        let locals = def.params.iter().map(|param| Local {
+            name: param.name.clone().unwrap_or_default(),
+            origin: None,
+            ty: param.ty.clone(),
+            permission: None,
+            is_param: true,
+            is_captured: false,
+            holding: Holding::Own,
+            item: None,
+            copy_of: None,
+        });
+        let value =
+            Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() });
+    }
+    let derived = func.is_derived.then(|| derived_equals(env, def, id.module));
+    let body = match &derived {
+        None => &func.body,
+        Some(Ok(body)) => body,
+        Some(Err(message)) => {
+            let value = Expr { ty: Ty::Error, ..error_expr(&func.ident_span) };
+            let body = typed::Body { locals: Vec::new(), value, gives: Default::default(), spreads: Vec::new(), index: None };
+            return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
+        }
+    };
+    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
+    if func.is_derived {
+        // Nothing in it was written.
+        checker.index = None;
+    }
+    for param in &def.params {
+        let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
+        checker.frame.locals[id].is_param = true;
+    }
+    for (id, item) in func.args.iter().enumerate() {
+        checker.declared(id, &item.name_span);
+    }
+    let want = Want::Type(def.result.clone());
+    checker.result_span = Some(func.rtn.1.clone());
+    let value = checker.assigned(body, want);
+    checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
+    let (mut body, mut errors) = checker.finish(value);
+    if errors.is_empty() {
+        errors = check_ownership(env, Some(def), &mut body);
+    }
+    if func.is_derived {
+        // The places in the code that was made mean nothing to anyone.
+        errors = errors.into_iter().map(|error| Diagnostic::new(error.message, func.ident_span.clone())).collect();
+    }
+    (body, errors)
+}
+
+/// The body of `def Equal^T`: whether all fields are equal, or it is the same variant with equal values.
+fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignExpr>, String> {
+    let ty = &def.params[0].ty;
+    // Traits for an `A | B` are reported elsewhere.
+    if ty.has_error() || matches!(ty, Ty::Union(..)) {
+        return Ok(Box::new(AssignExpr::Expr(Box::new((ast::Expr::Literal(Literal::Bool(true)), 0..0)))));
+    }
+    let mut infer = Infer::new(env, &def.generics);
+    let equal = TraitRef { id: env.prelude_trait("Equal").expect("the prelude has it"), args: Vec::new() };
+    let mut check = |name: &str, part: &Ty| match infer.implementation(part, &equal) {
+        Ok(_) => Ok(()),
+        Err(_) if part.has_error() => Ok(()),
+        Err(_) => {
+            let hint = match part {
+                Ty::Param(param) => format!(". Write `for {}: Equal`", param.name),
+                _ => String::new(),
+            };
+            Err(format!("`{}` is `{}`, which cannot be compared{}", name, env.show(part), hint))
+        }
+    };
+    let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" && ") };
+    let shape = Infer::new(env, &def.generics);
+    let code = if let Some((id, args)) = shape.as_enum(ty) {
+        let variants = env.variants(id).unwrap_or_default();
+        let mut code = "match (a.ref, b.ref):\n".to_string();
+        for variant in variants {
+            for value in &variant.values {
+                check(&variant.name, &value.subst(&args)).map_err(|error| error.replacen(" is `", " has a `", 1))?;
+            }
+            let count = variant.values.len();
+            let pattern = |prefix: &str| {
+                let names: Vec<_> = (0..count).map(|index| format!("{}{}", prefix, index)).collect();
+                if names.is_empty() { variant.name.clone() } else { format!("{}({})", variant.name, names.join(", ")) }
+            };
+            let same = all((0..count).map(|index| format!("x{0} == y{0}", index)).collect());
+            code += &format!("| ({}, {}) => {}\n", pattern("x"), pattern("y"), same);
+        }
+        code + if variants.len() > 1 { "| _ => false\n" } else { "" }
+    } else if let Ty::Tuple(items) = ty {
+        for (index, item) in items.iter().enumerate() {
+            check(&format!("value {}", index + 1), item)?;
+        }
+        let names = |prefix: &str| (0..items.len()).map(|index| format!("{}{}, ", prefix, index)).collect::<String>();
+        let same = all((0..items.len()).map(|index| format!("x{0} == y{0}", index)).collect());
+        format!("match (a.ref, b.ref):\n| (({}), ({})) => {}\n", names("x"), names("y"), same)
+    } else {
+        let facts = shape.facts(ty);
+        if facts.fields.is_empty() {
+            return Err(format!("`{}` has no fields or variants to compare, so write `equals`", env.show(ty)));
+        }
+        let seen = Infer::seen_from(env, &def.generics, module).facts(ty).fields;
+        for (name, part) in &facts.fields {
+            if !seen.contains_key(name) {
+                return Err(format!("`{}` is private to another module, so write `equals`", name));
+            }
+            check(name, part)?;
+        }
+        all(facts.fields.keys().map(|name| format!("a.{0} == b.{0}", name)).collect())
+    };
+    let source = format!("def f() -> bool = {}", code);
+    let program = crate::parser::parse_program(&source).map_err(|errors| format!("this is a bug in the compiler: {}", errors[0].message))?;
+    match program.defs.into_iter().next() {
+        Some(ast::Def::Func(func)) => Ok(func.body),
+        _ => unreachable!("it is a function"),
+    }
+}
+
+fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
+    let mut errors = check_ownership_with(env, func, body, &[]);
+    // Several fields of one `**order` have the same place.
+    let mut reported: Vec<Span> = Vec::new();
+    errors.retain_mut(|error| {
+        let Some((span, shown)) = body.spreads.iter().find(|(span, _)| *span == error.span) else { return true };
+        let field = error.message.split('`').nth(1).and_then(|path| path.rsplit('.').next()).unwrap_or_default().to_string();
+        if error.message.contains(" gets a new owner here") {
+            error.message = format!(
+                "field `{}` gets a new owner here. Write `**{1}.give` to move the fields, or `**{1}.share` to keep them too",
+                field, shown
+            );
+        } else if error.message.contains("so it cannot be moved") {
+            error.message = format!("field `{}` cannot be moved from here. Write `**{}.share` for another owner", field, shown);
+        }
+        let is_first = !reported.contains(span);
+        reported.push(span.clone());
+        is_first
+    });
+    errors
+}
+
+/// `captured` says what a function without a name can do with the variables of the one around it.
+fn check_ownership_with(
+    env: &Env,
+    func: Option<&FuncDef>,
+    body: &mut typed::Body,
+    captured: &[(LocalId, permissions::Mode)],
+) -> Vec<Diagnostic> {
+    let found = permissions::check(env, func, body, captured);
+    if !found.errors.is_empty() {
+        return found.errors;
+    }
+    body.gives = found.gives.clone();
+    for (local, mode) in body.locals.iter_mut().zip(&found.modes) {
+        local.holding = match mode {
+            permissions::Mode::Owned | permissions::Mode::Shared => Holding::Own,
+            permissions::Mode::Borrowed => Holding::Borrow,
+            permissions::Mode::Mut => Holding::Pointer,
+        };
+    }
+    let mut errors = borrows::check(env, func, body, &found);
+    check_closures(env, &mut body.value, &found, &mut errors);
+    errors
+}
+
+/// Functions without a name are checked like others, once it is known what they capture.
+fn check_closures(
+    env: &Env,
+    expr: &mut Expr,
+    found: &permissions::Ownership,
+    errors: &mut Vec<Diagnostic>,
+) {
+    expr.children_mut(&mut |child| check_closures(env, child, found, errors));
+    let ExprKind::Closure(closure) = &mut expr.kind else { return };
+    let captured = found.captured.get(&(&**closure as *const _)).cloned().unwrap_or_default();
+    let func = borrows::signature(closure, &expr.span);
+    errors.append(&mut check_ownership_with(env, Some(&func), &mut closure.body, &captured));
+}
+
+fn is_builtin(body: &AssignExpr) -> bool {
+    match body {
+        AssignExpr::Expr(expr) => match &expr.0 {
+            ast::Expr::QualifiedIdent(name) => name.to_string() == "builtin",
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn check_const(
+    env: &Env,
+    names: &[Names],
+    id: ConstId,
+    value: &Spanned<ast::Expr>,
+) -> (typed::Body, Vec<Diagnostic>) {
+    let ty = &env.const_(id).ty;
+    let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
+    checker.is_constant = true;
+    let value = checker.check(value, ty);
+    let (mut body, mut errors) = checker.finish(value);
+    if errors.is_empty() {
+        errors = check_ownership(env, None, &mut body);
+    }
+    (body, errors)
+}
+
+impl<'a> BodyChecker<'a> {
+    fn new(
+        env: &'a Env,
+        names: &'a [Names<'a>],
+        module: usize,
+        generics: &'a [GenericParam],
+        result: Ty,
+    ) -> Self {
+        BodyChecker {
+            env,
+            names,
+            module,
+            infer: Infer::seen_from(env, generics, module),
+            frame: Frame::new(result),
+            endless: Vec::new(),
+            deciding: Vec::new(),
+            checked: HashMap::new(),
+            hoisted: Vec::new(),
+            spreads: Vec::new(),
+            item: String::new(),
+            ignored: Vec::new(),
+            is_constant: false,
+            result_span: None,
+            has_hidden_error: false,
+            unions: Vec::new(),
+            outer: Vec::new(),
+            obligations: Vec::new(),
+            integers: Vec::new(),
+            unknowns: Vec::new(),
+            errors: Vec::new(),
+            index: names[PRELUDE].is_indexing.then(Default::default),
+            shown: Vec::new(),
+        }
+    }
+
+    /// Settle what is still open, and put the final types into the tree.
+    fn finish(mut self, mut value: Expr) -> (typed::Body, Vec<Diagnostic>) {
+        // Bounds can decide types, so try them before literals fall back to a default.
+        for index in 0..self.obligations.len() {
+            let Obligation { ty, bound, .. } = &self.obligations[index];
+            let (ty, needed) = (ty.clone(), bound.ty.clone());
+            if let (Some(needed), None) = (needed, self.infer.open_kind(&ty)) {
+                self.infer.coerce(&ty, &needed);
+            }
+        }
+        self.decide_bounds();
+        self.infer.default_all_literals();
+        self.decide_bounds();
+        for ty in std::mem::take(&mut self.endless) {
+            if self.infer.open_kind(&ty) == Some(Kind::Any) {
+                self.infer.unify(&ty, &Ty::unit());
+            }
+        }
+
+        let mut reported = Vec::new();
+        for (a, b, span) in std::mem::take(&mut self.infer.different) {
+            // Several parts can find out the same.
+            if std::mem::replace(&mut reported, vec![span.clone()]).contains(&span) {
+                continue;
+            }
+            let message = format!("these sizes have to be the same, but one is `{}`, and the other `{}`", self.show(&a), self.show(&b));
+            self.error(message, &span);
+        }
+
+        // A type that does not implement a trait cannot tell its arguments either. That is reported below.
+        let mut is_refused = false;
+        for index in 0..self.obligations.len() {
+            let Obligation { ty, bound, .. } = &self.obligations[index];
+            let (ty, traits) = (ty.clone(), bound.traits.clone());
+            is_refused |= self.infer.open_kind(&ty).is_none()
+                && !ty.has_error()
+                && traits.iter().any(|trait_| matches!(self.infer.implementation(&ty, trait_), Err(ways) if ways.is_empty()));
+        }
+        for (ty, what, span) in std::mem::take(&mut self.unknowns) {
+            if !is_refused && self.errors.is_empty() && !self.has_hidden_error && self.infer.open_kind(&ty).is_some() {
+                let example = match &what[..] {
+                    "the type of the elements" => ", such as `let v: Vec[i32] = ...`".to_string(),
+                    what => match what.strip_prefix("the type of `").and_then(|rest| rest.strip_suffix('`')) {
+                        Some(name) => format!(", such as `{}: i32`", name),
+                        None => String::new(),
+                    },
+                };
+                self.error(format!("cannot tell what {} is here. Add a type annotation{}", what, example), &span);
+            }
+        }
+        for (ty, func, span) in std::mem::take(&mut self.ignored) {
+            let ty = self.infer.resolve(&ty);
+            let must_use = self.env.prelude_trait("MustUse").map(|id| TraitRef { id, args: Vec::new() });
+            let mut found = None;
+            for ty in ty.unheld().members() {
+                // The type can also be based on one with that trait.
+                let named = self.infer.facts(ty).named;
+                let implements = |infer: &mut Infer, trait_| infer.implementation(ty, trait_).is_ok();
+                if must_use.as_ref().map_or(false, |trait_| !ty.has_error() && implements(&mut self.infer, trait_)) {
+                    found = named.first().map(|(id, ..)| *id);
+                }
+            }
+            let message = match (found, func) {
+                _ if ty.has_error() => continue,
+                (Some(id), _) if self.env.prelude_type("Result") == Some(id) => IGNORED_RESULT.to_string(),
+                (Some(id), _) if self.env.cleanup == Some(id) => {
+                    "nobody has this `Cleanup`, so it happens at once, or a timer stops. Keep it in a variable".to_string()
+                }
+                (Some(id), _) => format!(
+                    "a `{}` has to be used, but nothing is done with this one. `let _ = ...` says that it does not matter",
+                    self.env.type_(id).name
+                ),
+                (None, Some(id)) if self.env.func(id).must_use => format!(
+                    "`{}` only gives a result, and nothing is done with that. `let _ = ...` says that it does not matter",
+                    self.env.func(id).name
+                ),
+                _ => continue,
+            };
+            self.error(message, &span);
+        }
+        for Obligation { ty, bound, span, asked_by: (name, written) } in std::mem::take(&mut self.obligations) {
+            let ty = self.infer.resolve(&ty);
+            // An `E | Timeout` with an unknown `E` is reported as that.
+            let is_open = ty.members().iter().any(|ty| self.infer.open_kind(ty).is_some());
+            if is_open || ty.has_error() {
+                continue;
+            }
+            if let Some(problem) = self.infer.unsatisfied(&ty, &bound) {
+                self.error(problem, &span);
+                match (written.module, self.errors.last_mut()) {
+                    (PRELUDE, Some(error)) => error.label = Some(format!("`{}` asks for it", name)),
+                    _ => self.add_note(Some(Note::within(format!("`{}` asks for it here", name), written.span, written.module))),
+                }
+            }
+        }
+        for (ty, value, negative, span) in std::mem::take(&mut self.integers) {
+            if let Ty::Prim(Prim::Int(bits, signed)) = self.infer.resolve(&ty) {
+                let largest = if signed { (1u128 << (bits - 1)) - 1 } else { (1u128 << bits) - 1 };
+                let limit = match negative {
+                    true if signed => largest + 1,
+                    true => 0,
+                    false => largest,
+                };
+                if value as u128 > limit {
+                    let sign = if negative { "-" } else { "" };
+                    let ty = self.show(&ty);
+                    self.error(format!("`{}{}` does not fit in `{}`", sign, value, ty), &span);
+                }
+            }
+        }
+
+        if let Some(index) = &mut self.index {
+            for (used, ty) in std::mem::take(&mut self.shown) {
+                index.uses[used].shown = self.env.show(&self.infer.resolve(&ty));
+            }
+        }
+        let infer = &self.infer;
+        let mut on_type = |ty: &mut Ty| *ty = infer.resolve(ty);
+        let mut on_expr = |expr: &mut Expr| {
+            // Conversions are added before types are known. Drop those that do nothing.
+            if let ExprKind::Coerce(inner) | ExprKind::OneOf(inner) = &mut expr.kind {
+                if inner.ty == expr.ty {
+                    let inner = std::mem::replace(&mut **inner, error_expr(&expr.span));
+                    *expr = inner;
+                }
+            }
+        };
+        value.visit(&mut on_type, &mut on_expr);
+        captures::split(&mut value);
+        for local in &mut self.frame.locals {
+            local.ty = infer.resolve(&local.ty);
+        }
+        // If something else is wrong, that is why nobody knows the type.
+        let is_known = |error: &Diagnostic| !["the type must be known before", "the type of this value is not known here"].iter().any(|start| error.message.starts_with(start));
+        if self.has_hidden_error || self.errors.iter().any(is_known) {
+            self.errors.retain(is_known);
+        }
+        (typed::Body { locals: self.frame.locals, value, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
+    }
+
+    fn error(&mut self, message: impl Into<String>, span: &Span) {
+        self.errors.push(Diagnostic::new(message, span.clone()));
+    }
+
+    fn failed(&mut self, message: impl Into<String>, span: &Span) -> Expr {
+        self.error(message, span);
+        error_expr(span)
+    }
+
+    fn show(&self, ty: &Ty) -> String {
+        match self.infer.open_kind(ty) {
+            Some(Kind::Int) => "integer".to_string(),
+            Some(Kind::Float) => "number".to_string(),
+            _ => self.env.show(&self.infer.resolve(ty)),
+        }
+    }
+
+    /// For the middle of a sentence.
+    fn described(&self, ty: &Ty) -> String {
+        match self.infer.open_kind(ty) {
+            Some(Kind::Int) => "an integer".to_string(),
+            Some(Kind::Float) => "a number".to_string(),
+            Some(Kind::Any) => "a value whose type is not known".to_string(),
+            _ => format!("`{}`", self.show(ty)),
+        }
+    }
+
+    // Variables
+
+    fn declare(&mut self, name: String, ty: Ty) -> LocalId {
+        let id = self.frame.locals.len();
+        self.frame.locals.push(Local {
+            name: name.clone(),
+            origin: None,
+            ty,
+            permission: None,
+            is_param: false,
+            is_captured: false,
+            holding: Holding::Own,
+            item: None,
+            copy_of: None,
+        });
+        self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
+        id
+    }
+
+    /// Remember where a variable is written for the first time.
+    fn declared(&mut self, id: LocalId, span: &Span) {
+        self.frame.locals[id].origin = Some(span.clone());
+        let ty = self.frame.locals[id].ty.clone();
+        self.refers(span, Target::Local(self.module, span.start), Some(ty), true);
+    }
+
+    /// Note what a name refers to.
+    fn refers(&mut self, span: &Span, target: Target, ty: Option<Ty>, is_definition: bool) {
+        let Some(index) = &mut self.index else { return };
+        if let Some(ty) = ty {
+            self.shown.push((index.uses.len(), ty));
+        }
+        index.uses.push(Use { span: span.clone(), target, shown: String::new(), is_definition });
+    }
+
+    /// The same for a name at the start of something.
+    fn refers_at(&mut self, name: &str, span: &Span, symbol: Symbol) {
+        let span = span.start..span.start + name.chars().count();
+        self.refers(&span, Target::Symbol(symbol), None, false);
+    }
+
+    fn refers_to_field(&mut self, object: &Ty, name: &Spanned<String>, ty: &Ty) {
+        if self.index.is_none() {
+            return;
+        }
+        let types = match self.infer.shallow(object).unheld() {
+            Ty::Union(types) => types.clone(),
+            ty => vec![ty.clone()],
+        };
+        for of in types {
+            let named = self.infer.facts(&of).named;
+            if let Some(id) = index::owner_of_field(self.names, named.iter().map(|(id, ..)| *id), &name.0) {
+                self.refers(&name.1, Target::Field(id, name.0.clone()), Some(ty.clone()), false);
+            }
+        }
+    }
+
+    /// What could be written where the marker is, after a dot. A type itself has functions without `self`.
+    fn suggest_members(&mut self, ty: &Ty, is_type: bool) {
+        if self.index.is_none() {
+            return;
+        }
+        self.infer.default_literals(ty);
+        let found = self.members(ty, is_type);
+        if let Some(index) = &mut self.index {
+            index.suggestions = found;
+        }
+    }
+
+    /// Everything that can come after a `.`
+    fn members(&mut self, ty: &Ty, is_type: bool) -> Vec<Suggestion> {
+        let ty = self.infer.resolve(ty);
+        let mut found = Vec::new();
+        let facts = self.infer.facts(&ty);
+        let own = |module: usize, exported: bool| exported || module == self.module;
+        let heads: Vec<Head> = facts.named.iter().map(|(id, ..)| Head::Named(*id)).chain(match &facts.base {
+            Some(Ty::Prim(prim)) => Some(Head::Prim(*prim)),
+            _ => None,
+        }).collect();
+        let is_method = |func: &FuncDef| func.params.first().map_or(false, |param| param.name.as_deref() == Some("self"));
+        for ((head, name), id) in &self.env.methods {
+            let func = self.env.func(*id);
+            if heads.contains(head) && own(id.module, func.exported) && is_method(func) != is_type {
+                found.push(Suggestion { name: name.clone(), kind: Suggested::Method, detail: index::signature(self.env, func, !is_type) });
+            }
+        }
+        if !is_type {
+            let mut fields = facts.fields;
+            if let Ty::Union(types) = ty.unheld() {
+                fields = self.infer.facts(&types[0]).fields;
+                fields.retain(|name, _| types.iter().all(|ty| self.infer.facts(ty).fields.contains_key(name)));
+            }
+            for (name, ty) in fields {
+                found.push(Suggestion { name, kind: Suggested::Field, detail: self.show(&ty) });
+            }
+            for (module, interface) in self.env.modules.iter().enumerate() {
+                for (index, def) in interface.traits.iter().enumerate() {
+                    let id = TraitId { module, index };
+                    let args = (1..def.generics.len()).map(|_| self.infer.fresh_any()).collect();
+                    if module == PRELUDE && !interface.exported.contains(&def.name) || ty.has_error() {
+                        continue;
+                    }
+                    if !self.infer.implementations(&ty, &TraitRef { id, args }, 0).is_empty() {
+                        let names = def.members.iter().map(|member| member.name.clone());
+                        found.extend(names.map(|name| Suggestion { name, kind: Suggested::Method, detail: def.name.clone() }));
+                    }
+                }
+            }
+            for name in ["mut", "share", "give", "ref"] {
+                found.push(Suggestion { name: name.to_string(), kind: Suggested::Keyword, detail: String::new() });
+            }
+        }
+        found
+    }
+
+    /// The same where a value could start.
+    fn suggest_names(&mut self) {
+        if self.index.is_none() {
+            return;
+        }
+        let mut found: Vec<Suggestion> = Vec::new();
+        for frame in self.outer.iter().chain([&self.frame]).rev() {
+            for (name, id) in frame.scopes.iter().rev().flatten() {
+                if !name.is_empty() && !found.iter().any(|other| other.name == *name) {
+                    let detail = self.show(&frame.locals[*id].ty);
+                    found.push(Suggestion { name: name.clone(), kind: Suggested::Variable, detail });
+                }
+            }
+        }
+        for param in self.infer.generics.iter().filter(|param| param.is_size) {
+            found.push(Suggestion { name: param.name.to_string(), kind: Suggested::Constant, detail: "size".to_string() });
+        }
+        let others = index::in_scope(self.env, self.module, false);
+        found.extend(others.into_iter().filter(|other| other.name != MARKER));
+        if let Some(index) = &mut self.index {
+            index.suggestions = found;
+        }
+    }
+
+    fn local(&mut self, name: &str, span: &Span) -> Option<LocalId> {
+        let id = self.local_at(self.outer.len(), name, span)?;
+        if let (true, Some(origin)) = (self.index.is_some(), self.frame.locals[id].origin.clone()) {
+            let ty = self.frame.locals[id].ty.clone();
+            let span = span.start..span.start + name.chars().count();
+            self.refers(&span, Target::Local(self.module, origin.start), Some(ty), false);
+        }
+        Some(id)
+    }
+
+    /// Find a variable in a function or, by capturing it, in the ones around that.
+    fn local_at(&mut self, level: usize, name: &str, span: &Span) -> Option<LocalId> {
+        let frame = self.outer.get(level).unwrap_or(&self.frame);
+        if let Some(id) = frame.find(name) {
+            return Some(id);
+        }
+        let outer = self.local_at(level.checked_sub(1)?, name, span)?;
+        let local = Local {
+            is_param: true,
+            is_captured: true,
+            permission: None,
+            item: None,
+            copy_of: None,
+            ..self.outer[level - 1].locals[outer].clone()
+        };
+        let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
+        let id = frame.locals.len();
+        frame.locals.push(local);
+        frame.scopes[0].insert(name.to_string(), id);
+        frame.captures.push((outer, id, span.clone()));
+        Some(id)
+    }
+
+    fn scoped<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        self.frame.scopes.push(HashMap::new());
+        let result = check(self);
+        self.frame.scopes.pop();
+        result
+    }
+
+    /// A type written inside the body.
+    fn annotation(&mut self, ty: &Spanned<ast::Type>) -> Ty {
+        let (result, permission) = self.permitted_annotation(ty);
+        if permission.is_some() {
+            self.error("a permission is not supported here yet", &ty.1);
+        }
+        result
+    }
+
+    fn permitted_annotation(&mut self, ty: &Spanned<ast::Type>) -> (Ty, Option<ast::Permission>) {
+        self.resolved(ty, false)
+    }
+
+    fn resolved(&mut self, ty: &Spanned<ast::Type>, is_size: bool) -> (Ty, Option<ast::Permission>) {
+        let env = self.env;
+        let mut resolver = Resolver::new(self.names, self.module, &env.modules[self.module].scope);
+        resolver.params = self.infer.generics.iter().map(TypeParam::of).collect();
+        let (ty, permission) = match is_size {
+            true => (resolver.arg(ty, true), None),
+            false => resolver.permitted(ty),
+        };
+        let claims = std::mem::take(&mut resolver.claims);
+        self.errors.append(&mut resolver.errors);
+        if let Some(index) = &mut self.index {
+            index.add(std::mem::take(&mut resolver.index));
+        }
+        for (problem, span) in self.infer.check_claims(&claims) {
+            self.error(problem, &span);
+        }
+        (ty, permission)
+    }
+
+    // Types
+
+    /// Require a value to fit a type, converting it if needed.
+    fn fit(&mut self, value: Expr, expected: &Ty) -> Expr {
+        if !self.infer.coerce(&value.ty, expected) {
+            if let Some(value) = self.fit_result(&value, expected) {
+                return value;
+            }
+            if !value.ty.has_error() && !expected.has_error() {
+                if value.ty.is_changing() && !expected.is_changing() {
+                    self.only_called(&value);
+                } else {
+                    // A text in the program is no number that somebody typed in.
+                    let message = match &value.kind {
+                        ExprKind::Literal(Literal::Str(_)) if self.infer.is_number(expected) => self.infer.explain(&value.ty, expected),
+                        _ => self.infer.explain_with_advice(&value.ty, expected),
+                    };
+                    self.error(message, &value.span);
+                }
+            }
+            return Expr { ty: Ty::Error, ..value };
+        }
+        if value.ty == Ty::Never {
+            return value;
+        }
+        let span = value.span.clone();
+        // `A` as `A | B` is a new value, like that of an enum.
+        if let Ty::Union(types) = self.infer.shallow(expected) {
+            let from = self.infer.shallow(&value.ty);
+            if !matches!(from.unheld(), Ty::Union(_) | Ty::Meta(_) | Ty::Error) {
+                if let Some(index) = self.infer.which(&from, &types) {
+                    let value = self.fit(value, &types[index]);
+                    return Expr { kind: ExprKind::OneOf(Box::new(value)), ty: expected.clone(), span };
+                }
+            }
+        }
+        Expr { kind: ExprKind::Coerce(Box::new(value)), ty: expected.clone(), span }
+    }
+
+    /// Where an `A | B` is expected, what a literal or a variant is meant to be.
+    fn meant(&mut self, expr: &ast::Expr, types: &[Ty]) -> Option<Ty> {
+        let mut fitting: Vec<Ty> = Vec::new();
+        for ty in types {
+            let fits = match expr {
+                ast::Expr::Object(fields) => {
+                    let expected = self.infer.unhidden(|infer| infer.facts(ty).fields);
+                    (expected.len() == fields.len() || has_spread(fields))
+                        && fields.iter().filter_map(|(name, _)| name.as_ref()).all(|(name, _)| expected.contains_key(name))
+                }
+                ast::Expr::List(_) => self.infer.element(ty).is_some(),
+                ast::Expr::QualifiedIdent(name) => self.has_variant(ty, name),
+                ast::Expr::Call(callee, _) => match &callee.0 {
+                    ast::Expr::QualifiedIdent(name) => self.has_variant(ty, name) || self.is_name_of(ty, name),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if fits {
+                fitting.push(ty.clone());
+            }
+        }
+        fitting.pop().filter(|_| fitting.is_empty())
+    }
+
+    fn has_variant(&self, ty: &Ty, name: &ast::QualifiedType) -> bool {
+        let variants = self.infer.as_enum(ty).and_then(|(id, _)| self.env.variants(id));
+        name.path.len() == 1 && variants.map_or(false, |all| all.iter().any(|variant| variant.name == name.path[0].0))
+    }
+
+    fn is_name_of(&self, ty: &Ty, name: &ast::QualifiedType) -> bool {
+        let found = self.env.lookup(self.module, &name.path[0].0);
+        name.path.len() == 1 && matches!((ty, found), (Ty::Named(id, _), Some(Symbol::Type(other))) if *id == other)
+    }
+
+    /// The error for storing or copying a function that changes something.
+    fn only_called(&mut self, value: &Expr) {
+        let what = match &value.kind {
+            ExprKind::Local(id) => format!("`{}` changes what it captured", self.frame.locals[*id].name),
+            ExprKind::Closure(closure) => {
+                let changed = closure.captures.iter().filter(|capture| capture.changes);
+                let name = |capture: &typed::Capture| match capture.place.kind {
+                    ExprKind::Local(id) => format!("`{}`", self.frame.locals[id].name),
+                    _ => "a variable".to_string(),
+                };
+                format!("this function changes {}", changed.map(name).collect::<Vec<_>>().join(" and "))
+            }
+            _ => "this function changes what it captured".to_string(),
+        };
+        let message = format!(
+            "{}, so it can only be called, or passed to a parameter of the type `{}`",
+            what,
+            self.show(&value.ty)
+        );
+        self.error(message, &value.span);
+    }
+
+    /// A value that becomes a part of another one.
+    fn stored(&mut self, value: Expr) -> Expr {
+        if !value.ty.is_changing() {
+            return value;
+        }
+        self.only_called(&value);
+        error_expr(&value.span)
+    }
+
+    fn check(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty) -> Expr {
+        if let (ast::Expr::Control(control), false) = (&expr.0, self.checked.contains_key(&(expr as *const _))) {
+            return self.block_expr(control, &expr.1, Want::Type(expected.clone()));
+        }
+        let obligations = (self.obligations.len(), self.deciding.len());
+        let value = self.expr(expr, Some(expected));
+        if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) {
+            if let Some(value) = self.wrapped_function(&value, expr, expected, obligations) {
+                return value;
+            }
+        }
+        self.fit(value, expected)
+    }
+
+    /// For a function with a name or in a variable, `rows.map(total)` means `rows.map(fn(row) => total(row))` if a row has more than `total` asks for, or if what it gives has to
+    /// convert. `None` if that is not needed, or does not help.
+    fn wrapped_function(&mut self, value: &Expr, expr: &Spanned<ast::Expr>, expected: &Ty, before: (usize, usize)) -> Option<Expr> {
+        // A variable that changes something has another type.
+        let Ty::Func(own, _) = self.infer.shallow(&value.ty) else { return None };
+        let is_read = match value.kind {
+            ExprKind::Func(id, _) => {
+                self.env.func(id).params.iter().all(|param| matches!(permissions::passing(param), permissions::Passing::Borrow))
+            }
+            _ => own.iter().all(|param| permissions::value_passing(param) == permissions::Passing::Borrow),
+        };
+        let needed = self.infer.shallow(expected);
+        let needed = match &needed {
+            Ty::Held(Hold::Mut, inner) => self.infer.shallow(inner),
+            _ => needed,
+        };
+        let Ty::Func(params, _) = needed else { return None };
+        if !is_read || params.len() != own.len() || params.iter().any(|param| matches!(param, Ty::Held(Hold::MutParam, _))) {
+            return None;
+        }
+        if self.infer.attempt(|infer| infer.coerce(&value.ty, expected)) {
+            return None;
+        }
+        // The type arguments of the function are found again.
+        let obligations = self.obligations.split_off(before.0);
+        let deciding = self.deciding.split_off(before.1);
+        let span = &expr.1;
+        // Nobody can write these names.
+        let names: Vec<_> = (0..params.len()).map(|index| (format!("{}", index), span.clone())).collect();
+        let args = names.iter().map(|name| {
+            let name = ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() };
+            (None, (ast::Expr::QualifiedIdent(name), span.clone()))
+        });
+        let body = ast::Expr::Call(Box::new(expr.clone()), args.collect());
+        let closure = ast::Closure {
+            params: names.iter().map(|name| (ast::Pattern::Name(name.clone(), None), None)).collect(),
+            result: None,
+            body: ast::AssignExpr::Expr(Box::new((body, span.clone()))),
+        };
+        let (errors, index) = (self.errors.len(), self.index.take());
+        let value = self.check(&(ast::Expr::Closure(Box::new(closure)), span.clone()), expected);
+        self.index = index;
+        if self.errors.len() == errors {
+            return Some(value);
+        }
+        self.errors.truncate(errors);
+        self.obligations.truncate(before.0);
+        self.deciding.truncate(before.1);
+        self.obligations.extend(obligations);
+        self.deciding.extend(deciding);
+        None
+    }
+
+    /// Fresh type arguments for a definition, or the ones that were written.
+    fn type_args(
+        &mut self,
+        name: &str,
+        generics: &[GenericParam],
+        written: &[Spanned<ast::Type>],
+        span: &Span,
+    ) -> Vec<Ty> {
+        let explicit = generics.iter().filter(|param| !param.is_implicit).count();
+        if !written.is_empty() && written.len() != explicit {
+            let message = format!(
+                "`{}` takes {}, but {} given",
+                name,
+                count(explicit, "type argument"),
+                was(written.len())
+            );
+            self.error(message, span);
+            return generics.iter().map(|_| Ty::Error).collect();
+        }
+        // The implicit ones come last.
+        let mut args = Vec::new();
+        for (ty, param) in written.iter().zip(generics) {
+            args.push(if param.is_size { self.resolved(ty, true).0 } else { self.annotation(ty) });
+        }
+        args.resize_with(generics.len(), || self.infer.fresh_any());
+        self.require(name, generics, &args, span);
+        args
+    }
+
+    fn require(&mut self, name: &str, generics: &[GenericParam], args: &[Ty], span: &Span) {
+        for (param, arg) in generics.iter().zip(args) {
+            let bound = param.bound.subst(args);
+            if bound.traits.iter().any(|trait_| !trait_.args.is_empty()) {
+                self.deciding.push(self.obligations.len());
+            }
+            if bound.ty.is_some() || !bound.traits.is_empty() {
+                self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone(), asked_by: (name.to_string(), param.written.clone()) });
+            }
+            if self.infer.open_kind(arg).is_some() {
+                let what = format!("`{}` of `{}`", param.name, name);
+                self.unknowns.push((arg.clone(), what, span.clone()));
+            }
+        }
+    }
+
+    /// With `for I: Iterate[T], T: type`, the type of an iterator decides what `T` is.
+    fn decide_bounds(&mut self) {
+        loop {
+            let mut decided = false;
+            for index in std::mem::take(&mut self.deciding) {
+                let Obligation { ty, bound, .. } = &self.obligations[index];
+                let (ty, traits) = (ty.clone(), bound.traits.clone());
+                let is_known = self.infer.open_kind(&ty).is_none()
+                    && traits.iter().all(|trait_| self.infer.implementation(&ty, trait_).is_ok());
+                match is_known {
+                    true => decided = true,
+                    false => self.deciding.push(index),
+                }
+            }
+            if !decided || self.deciding.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// The expected type can decide type arguments of a result, as in `Some({x = 1})` for an
+    /// `Option[Point]`. Type arguments never convert, so this rules nothing out.
+    fn use_hint(&mut self, result: &Ty, hint: Option<&Ty>) {
+        let (Ty::Named(id, args), Some(hint)) = (self.infer.shallow(result), hint) else { return };
+        let mut hint = self.infer.shallow(hint);
+        if let Ty::Union(types) = &hint {
+            let found = types.iter().find(|ty| ty.head() == Some(Head::Named(id)));
+            hint = found.cloned().unwrap_or(Ty::Error);
+        }
+        let facts = self.infer.facts(&hint);
+        if let Some((_, hinted, _)) = facts.named.iter().find(|(other, ..)| *other == id) {
+            for (arg, hinted) in args.iter().zip(hinted) {
+                // With `E | Timeout`, an expected `A | Timeout` does not say if `E` can be a `Timeout` too.
+                let arg = self.infer.resolve(arg);
+                let is_open = |ty: &Ty| matches!(ty, Ty::Union(types) if types.iter().any(|ty| matches!(ty, Ty::Meta(_))));
+                if !arg.any(&mut |ty| is_open(ty)) {
+                    self.infer.unify(&arg, hinted);
+                }
+            }
+        }
+    }
+
+    /// The built-in type that a value can be used as in an operator.
+    fn operand_type(&self, ty: &Ty) -> Option<Ty> {
+        match self.infer.shallow(ty) {
+            ty @ Ty::Prim(_) => Some(ty),
+            ty @ Ty::Meta(_) if self.infer.open_kind(&ty) != Some(Kind::Any) => Some(ty),
+            ty @ (Ty::Named(..) | Ty::Held(..)) => match self.infer.facts(&ty).base {
+                Some(base @ Ty::Prim(_)) => Some(base),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    // Expressions
+
+    fn expr(&mut self, expr: &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
+        let found = self.expr_of_any_type(expr, hint);
+        // Such as a function whose signature has the mistake
+        self.has_hidden_error |= self.errors.is_empty() && found.ty.has_error();
+        found
+    }
+
+    fn expr_of_any_type(&mut self, expr: &Spanned<ast::Expr>, hint: Option<&Ty>) -> Expr {
+        if let Some(value) = self.checked.remove(&(expr as *const _)) {
+            return value;
+        }
+        let (expr, span) = expr;
+        let span = span.clone();
+        self.infer.place = span.clone();
+        let types = match hint.map(|hint| self.infer.shallow(hint)) {
+            Some(Ty::Union(types)) => types,
+            _ => Vec::new(),
+        };
+        let meant = self.meant(expr, &types);
+        let hint = meant.as_ref().or(hint);
+        match expr {
+            ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
+            ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
+            ast::Expr::List(items) => self.list(items, &span, hint),
+            ast::Expr::Call(_, args) | ast::Expr::Object(args) if has_spread(args) => {
+                let outer = std::mem::take(&mut self.hoisted);
+                let value = self.scoped(|checker| match expr {
+                    ast::Expr::Call(callee, args) => checker.call(callee, args, &span, hint),
+                    _ => checker.object(args, &span, hint),
+                });
+                let mut items = std::mem::replace(&mut self.hoisted, outer);
+                if items.is_empty() {
+                    return value;
+                }
+                let ty = value.ty.clone();
+                items.push(value);
+                Expr { kind: ExprKind::Block(items), ty, span }
+            }
+            ast::Expr::Object(fields) => self.object(fields, &span, hint),
+            // Whoever expects something else says so. This is for errors in the value.
+            ast::Expr::Spread(value) => {
+                self.expr(value, None);
+                error_expr(&span)
+            }
+            ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
+            ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
+            ast::Expr::Try(value) => self.try_(value, &span, hint),
+            ast::Expr::Control(control) => self.block_expr(control, &span, Want::Value),
+            ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
+            ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
+            ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
+            ast::Expr::Member(object, name) => self.field(object, name, &span),
+            ast::Expr::Index(object, index) => {
+                if let Some((_, shown)) = self.type_receiver(object) {
+                    return self.failed(format!("`{}` is a type, not a value", shown), &object.1);
+                }
+                let object = self.expr(object, None);
+                self.index(object, index, &span)
+            }
+            ast::Expr::Access(object, op) => {
+                let inner = self.expr(object, hint);
+                let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
+                if inner.ty.is_changing() || expects_function {
+                    let op = match op {
+                        ast::AccessOp::Mut => "mut",
+                        ast::AccessOp::Give => "give",
+                        ast::AccessOp::Share => "share",
+                        ast::AccessOp::Ref => "ref",
+                    };
+                    let message = format!("a function that can change something is used without `.{}`", op);
+                    return self.failed(message, &span);
+                }
+                // What such a call gives can be changed anyway, as in `map.mut.at(key, []).mut.push(1)`.
+                if *op == ast::AccessOp::Mut && self.gives_mut(&inner) {
+                    return inner;
+                }
+                let ty = match op {
+                    ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
+                    ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
+                    ast::AccessOp::Give | ast::AccessOp::Mut => inner.ty.clone(),
+                };
+                Expr { kind: ExprKind::Access(*op, Box::new(inner)), ty, span }
+            }
+        }
+    }
+
+    /// Whether this is a call whose result is a `mut`.
+    fn gives_mut(&self, expr: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else { return false };
+        match callee {
+            Callee::Func(id, _) => permissions::is_mut(&self.env.func(*id).result_permission),
+            Callee::TraitMember { trait_, member, .. } => {
+                permissions::is_mut(&self.env.trait_(trait_.id).members[*member].result_permission)
+            }
+            Callee::Value(_) => false,
+        }
+    }
+
+    fn literal(&mut self, literal: &Literal, negative: bool, span: &Span, hint: Option<&Ty>) -> Expr {
+        let ty = match literal {
+            Literal::Bool(_) => Ty::Prim(Prim::Bool),
+            Literal::Char(_) => Ty::Prim(Prim::Char),
+            Literal::Str(_) => Ty::Prim(Prim::String),
+            Literal::Real(_) => self.infer.fresh(Kind::Float),
+            Literal::Nat(value) => {
+                let ty = self.infer.fresh(Kind::Int);
+                self.integers.push((ty.clone(), *value, negative, span.clone()));
+                ty
+            }
+        };
+        let kind = ExprKind::Literal(literal.clone());
+        self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
+    }
+
+    /// With `def type Metres = f64`, a literal can be used directly where `Metres` is expected.
+    fn name_literal(&mut self, value: Expr, hint: Option<&Ty>) -> Expr {
+        let Some(hint @ Ty::Named(..)) = hint.map(|hint| self.infer.shallow(hint).unheld().clone()) else {
+            return value;
+        };
+        match self.infer.underlying(&hint) {
+            Some(base) if self.infer.coerce(&value.ty, &base) => self.named_value(value, &hint),
+            _ => value,
+        }
+    }
+
+    fn named_value(&mut self, value: Expr, ty: &Ty) -> Expr {
+        self.require_traits(ty, &value.span);
+        let span = value.span.clone();
+        Expr { kind: ExprKind::Name(Box::new(value)), ty: ty.clone(), span }
+    }
+
+    /// A type defined with traits needs their implementations before it can have values.
+    fn require_traits(&mut self, ty: &Ty, span: &Span) {
+        for (id, ..) in self.infer.facts(ty).named {
+            let def = self.env.type_(id);
+            let traits = def.required_traits.clone();
+            if !traits.is_empty() {
+                let asked_by = (def.name.clone(), Written { module: id.module, span: def.span.clone() });
+                let bound = Bound { ty: None, traits };
+                self.obligations.push(Obligation { ty: ty.clone(), bound, span: span.clone(), asked_by });
+            }
+        }
+    }
+
+    fn tuple(&mut self, items: &[Spanned<ast::Expr>], span: &Span, hint: Option<&Ty>) -> Expr {
+        let base = hint.and_then(|hint| match self.infer.shallow(hint).unheld().clone() {
+            ty @ Ty::Named(..) => self.infer.facts(&ty).base,
+            ty => Some(ty),
+        });
+        let expected = match base {
+            Some(Ty::Tuple(expected)) if expected.len() == items.len() => Some(expected),
+            _ => None,
+        };
+        let items: Vec<Expr> = match &expected {
+            Some(expected) => {
+                items.iter().zip(expected).map(|(item, ty)| self.check(item, ty)).collect()
+            }
+            None => {
+                let values = items.iter().map(|item| self.expr(item, None)).collect::<Vec<_>>();
+                values.into_iter().map(|value| self.stored(value)).collect()
+            }
+        };
+        let ty = Ty::Tuple(expected.unwrap_or_else(|| items.iter().map(|i| i.ty.clone()).collect()));
+        let value = Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() };
+        self.name_literal(value, hint)
+    }
+
+    /// `[a, b]`
+    fn list(&mut self, items: &[Spanned<ast::Expr>], span: &Span, hint: Option<&Ty>) -> Expr {
+        if let Some((element, size)) = hint.and_then(|hint| self.infer.as_array(hint)) {
+            let items: Vec<Expr> = items.iter().map(|item| self.check(item, &element)).collect();
+            if !self.infer.unify(&size, &Ty::Size(items.len() as u64)) {
+                let expected = match self.infer.shallow(&size) {
+                    Ty::Size(size) => count(size as usize, "element"),
+                    size => format!("`{}` elements", self.show(&size)),
+                };
+                let message = format!("expected {}, found {}", expected, items.len());
+                return self.failed(message, span);
+            }
+            let array = self.env.array.expect("the prelude has an `Array`");
+            let ty = Ty::Named(array, vec![element, size]);
+            return self.name_literal(Expr { kind: ExprKind::List(items), ty, span: span.clone() }, hint);
+        }
+        let expected = hint.and_then(|hint| self.infer.as_vec(hint));
+        let expected_element = expected.is_some();
+        let element = expected.unwrap_or_else(|| {
+            if hint.map_or(false, |hint| hint.has_error()) {
+                return Ty::Error;
+            }
+            let element = self.infer.fresh_any();
+            let what = "the type of the elements".to_string();
+            self.unknowns.push((element.clone(), what, span.clone()));
+            element
+        });
+        let is_decided = expected_element;
+        let mut found = Vec::new();
+        for item in items {
+            let before = self.errors.len();
+            found.push(self.check(item, &element));
+            if !is_decided {
+                let note = "all elements have the type of the first one";
+                self.explain_since(before, &values_of(item), None, Some(Note::new(note, items[0].1.clone())));
+            }
+        }
+        let items = found;
+        let vec = self.env.vec.expect("the prelude has a `Vec`");
+        let kind = ExprKind::List(items);
+        self.name_literal(Expr { kind, ty: Ty::Named(vec, vec![element]), span: span.clone() }, hint)
+    }
+
+    /// `v[i]`
+    fn index(&mut self, object: Expr, index: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        if let Some((ty, args)) = self.prelude_type(&object.ty, "Map") {
+            return self.map_index(object, ty, args, index, span);
+        }
+        let index = self.expr(index, None);
+        if object.ty.has_error() || index.ty.has_error() {
+            return error_expr(span);
+        }
+        let Some(ty) = self.infer.element(&object.ty) else {
+            let mut message = format!("this is {}, which has no elements to index", self.described(&object.ty));
+            if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
+                message += ". Use `.chars()` for its characters, or `.slice(start, end)` with positions in bytes";
+            }
+            return self.failed(message, &object.span);
+        };
+        let integer = self.operand_type(&index.ty).filter(|ty| {
+            self.infer.open_kind(ty) == Some(Kind::Int) || matches!(ty, Ty::Prim(Prim::Int(..)))
+        });
+        let Some(integer) = integer else {
+            let message = format!("an index must be an integer, not `{}`", self.show(&index.ty));
+            return self.failed(message, &index.span);
+        };
+        if let (ExprKind::Literal(Literal::Nat(value)), Some((_, size))) = (&index.kind, self.infer.as_array(&object.ty)) {
+            if let Ty::Size(size) = self.infer.shallow(&size) {
+                if *value >= size {
+                    let message = format!("index {} is outside of an `Array` with {}", value, count(size as usize, "element"));
+                    self.error(message, &index.span);
+                }
+            }
+        }
+        let index = Box::new(self.fit(index, &integer));
+        Expr { kind: ExprKind::Index(Box::new(object), index), ty, span: span.clone() }
+    }
+
+    /// The type arguments of a type of the prelude, also if the type is based on it.
+    fn prelude_type(&self, ty: &Ty, name: &str) -> Option<(TypeId, Vec<Ty>)> {
+        let id = self.env.prelude_type(name)?;
+        let named = self.infer.facts(ty).named;
+        named.into_iter().find(|(other, ..)| *other == id).map(|(id, args, _)| (id, args))
+    }
+
+    /// `map[key]` is an element of `map.values`, so everything that works for a `Vec` works for it.
+    fn map_index(
+        &mut self,
+        object: Expr,
+        map: TypeId,
+        args: Vec<Ty>,
+        key: &Spanned<ast::Expr>,
+        span: &Span,
+    ) -> Expr {
+        // The map is needed twice, so a new one has to be in a variable first.
+        if permissions::Path::of(&object).is_none() {
+            let id = self.declare(String::new(), object.ty.clone());
+            self.frame.locals[id].name = "this map".to_string();
+            let local = Expr { kind: ExprKind::Local(id), ty: object.ty.clone(), span: object.span.clone() };
+            let let_ = unit_expr(ExprKind::Let(id, Box::new(object)), &local.span);
+            let value = self.map_index(local, map, args, key, span);
+            let ty = value.ty.clone();
+            return Expr { kind: ExprKind::Block(vec![let_, value]), ty, span: span.clone() };
+        }
+        let position = self.map_method(object.clone(), map, &args, "positionOf", &[(None, key.clone())], &key.1);
+        let values = self.part(object, "allValues");
+        let ty = args.into_iter().nth(1).unwrap_or(Ty::Error);
+        Expr { kind: ExprKind::Index(Box::new(values), Box::new(position)), ty, span: span.clone() }
+    }
+
+    /// `map[key] = value` also works for a key that is not there yet.
+    fn map_assign(&mut self, assign: &ast::Assign, span: &Span) -> Option<Expr> {
+        let (object, key) = match &assign.target.0 {
+            ast::Expr::Index(object, key) => {
+                let ty = self.type_of(object);
+                // If it is something else, what was found out about it is used again.
+                self.prelude_type(&ty, "Map")?;
+                (self.expr(object, None), (**key).clone())
+            }
+            // The parser cannot tell this from type arguments.
+            ast::Expr::QualifiedIdent(name) => {
+                let [index] = &name.type_args[..] else { return None };
+                let id = self.local(&name.path[0].0, &assign.target.1)?;
+                let ty = self.frame.locals[id].ty.clone();
+                self.prelude_type(&ty, "Map")?;
+                (Expr { kind: ExprKind::Local(id), ty, span: name.path[0].1.clone() }, type_as_expr(index)?)
+            }
+            _ => return None,
+        };
+        let (map, type_args) = self.prelude_type(&object.ty, "Map")?;
+        let value = self.assigned(&assign.value, Want::Type(type_args[1].clone()));
+        // Stands for the value, which was checked already.
+        let stand_in = (ast::Expr::Tuple(Vec::new()), value.span.clone());
+        let args = [(None, key), (None, stand_in)];
+        self.checked.insert(&args[1].1, value);
+        let (ty, place) = (object.ty.clone(), object.span.clone());
+        let object = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(object)), ty, span: place };
+        Some(self.map_method(object, map, &type_args, "set", &args, span))
+    }
+
+    /// `for (key, value) in map` loops over positions, and looks at the map again for each:
+    ///
+    ///     let map = values
+    ///     for i in map.positions():
+    ///         let key = map.keys[i]
+    ///         let value = map.values[i]
+    ///
+    /// With `map.mut`, the values can be changed. A `Set` only has keys.
+    fn for_map(&mut self, for_: &ast::ForExpr, values: Expr, span: &Span) -> Expr {
+        let set = self.prelude_type(&values.ty, "Set");
+        let (pattern, is_set) = match (&set, &for_.pattern) {
+            (Some(_), pattern) => ([pattern, pattern], true),
+            (None, ast::Pattern::Tuple(items, _)) if items.len() == 2 => ([&items[0], &items[1]], false),
+            _ => {
+                let message = "a `Map` has keys and values, so write `for (key, value) in ...`";
+                return self.failed(message, for_.pattern.span());
+            }
+        };
+        let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if is_set && is_mut {
+            return self.failed("what is in a `Set` cannot be changed", &values.span);
+        }
+        let is_mut = is_mut || !is_set && self.gives_mut(&values);
+        let start = values.span.clone();
+        self.scoped(|checker| {
+            let ty = values.ty.clone();
+            let whole = checker.declare(String::new(), ty.clone());
+            checker.frame.locals[whole].name = "what this loop goes through".to_string();
+            let i32_ = Ty::Prim(Prim::Int(32, true));
+            let index = checker.declare(String::new(), i32_.clone());
+            let map = |checker: &mut Self| {
+                let whole = Expr { kind: ExprKind::Local(whole), ty: ty.clone(), span: start.clone() };
+                if is_set { checker.part(whole, "map") } else { whole }
+            };
+            let place = map(checker);
+            let Some((id, type_args)) = checker.prelude_type(&place.ty, "Map") else { return error_expr(span) };
+            let positions = checker.map_method(place, id, &type_args, "positions", &[], &start);
+
+            let mut items = Vec::new();
+            checker.frame.scopes.push(HashMap::new());
+            let parts = if is_set { &["allKeys"][..] } else { &["allKeys", "allValues"] };
+            for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
+                let first = checker.frame.locals.len();
+                let place = map(checker);
+                let place = Box::new(checker.part(place, name));
+                let at = Expr { kind: ExprKind::Local(index), ty: i32_.clone(), span: start.clone() };
+                let span = pattern.span().clone();
+                let mut value = Expr { kind: ExprKind::Index(place, Box::new(at)), ty: ty.clone(), span: span.clone() };
+                if is_mut && *name == "allValues" {
+                    let kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(value));
+                    value = Expr { kind, ty: ty.clone(), span: span.clone() };
+                }
+                items.push(match pattern {
+                    ast::Pattern::Name((name, _), None) => {
+                        let id = checker.declare(name.clone(), ty.clone());
+                        checker.declared(id, &span);
+                        unit_expr(ExprKind::Let(id, Box::new(value)), &span)
+                    }
+                    pattern => checker.destructure(pattern, value, &span),
+                });
+                // Keys cannot be changed.
+                let item = if *name == "allValues" { checker.item.clone() } else { ". The keys of a `Map` cannot change".to_string() };
+                checker.mark_items(first, &item);
+            }
+            items.push(checker.control(&for_.body, span, Want::Nothing));
+            checker.frame.scopes.pop();
+            let body = unit_expr(ExprKind::Block(items), span);
+            let loop_ = unit_expr(ExprKind::For(index, Box::new(positions), Box::new(body)), span);
+            let whole = unit_expr(ExprKind::Let(whole, Box::new(values)), &start);
+            unit_expr(ExprKind::Block(vec![whole, loop_]), span)
+        })
+    }
+
+    /// Call a method of `Map`, also a private one.
+    fn map_method(&mut self, map: Expr, id: TypeId, type_args: &[Ty], name: &str, args: &Args, span: &Span) -> Expr {
+        let method = self.env.methods[&(Head::Named(id), name.to_string())];
+        self.require("Map", &self.env.func(method).generics, type_args, span);
+        self.call_func(method, type_args.to_vec(), Some(map), args, span, None)
+    }
+
+    fn part(&mut self, object: Expr, name: &str) -> Expr {
+        let fields = self.infer.unhidden(|infer| infer.facts(&object.ty).fields);
+        let ty = fields.get(name).cloned().unwrap_or(Ty::Error);
+        let span = object.span.clone();
+        Expr { kind: ExprKind::Field(Box::new(object), name.to_string()), ty, span }
+    }
+
+    /// `i32(x)`
+    fn conversion(&mut self, prim: Prim, args: &Args, span: &Span) -> Expr {
+        let target = Ty::Prim(prim);
+        let ([(None, value)], false) = (args, has_spread(args)) else {
+            self.infer_args(args);
+            return self.failed(format!("`{}` converts exactly one value", self.show(&target)), span);
+        };
+        let value = self.expr(value, None);
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        // A literal can have the type right away. A variable keeps its own.
+        let is_literal = match &value.kind {
+            ExprKind::Unary(_, inner) => matches!(inner.kind, ExprKind::Literal(_) | ExprKind::Coerce(_)),
+            kind => matches!(kind, ExprKind::Literal(_)),
+        };
+        if is_literal && self.infer.open_kind(&value.ty).is_some() && self.infer.unify(&value.ty, &target) {
+            return value;
+        }
+        self.infer.default_literals(&value.ty);
+        let from = self.operand_type(&value.ty);
+        let is_allowed = match from {
+            Some(Ty::Prim(from)) => match (from, prim) {
+                (from, to) if from == to => true,
+                (from, to) if from.is_number() => to.is_number() || matches!((from, to), (Prim::Int(..), Prim::Char)),
+                (Prim::Char, Prim::Int(..)) => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        let Some(from) = from.filter(|_| is_allowed) else {
+            let mut message = format!("`{}` cannot be converted to `{}`", self.show(&value.ty), self.show(&target));
+            if self.operand_type(&value.ty) == Some(Ty::Prim(Prim::String)) {
+                message += ". For the number in a text, use `.toInt()` or `.toFloat()`";
+            } else if prim == Prim::String {
+                message += ". Use `.toString()`";
+            }
+            return self.failed(message, span);
+        };
+        let value = Box::new(self.fit(value, &from));
+        Expr { kind: ExprKind::Convert(value), ty: target, span: span.clone() }
+    }
+
+    /// `fn(x) => x + 1`. What is not written comes from the expected type, or from the body.
+    fn closure(&mut self, closure: &ast::Closure, span: &Span, hint: Option<&Ty>) -> Expr {
+        let expected = hint.and_then(|hint| match self.infer.shallow(hint).unheld().clone() {
+            ty @ Ty::Named(..) => self.infer.underlying(&ty),
+            ty => Some(ty),
+        });
+        let (expected, expected_result) = match expected {
+            Some(Ty::Func(params, result)) if params.len() == closure.params.len() => {
+                (params.into_iter().map(Some).collect(), Some(*result))
+            }
+            Some(Ty::Func(params, _)) => {
+                let message = format!(
+                    "this function has {}, but it is called with {}",
+                    count(closure.params.len(), "parameter"),
+                    count(params.len(), "value")
+                );
+                return self.failed(message, span);
+            }
+            _ => (vec![None; closure.params.len()], None),
+        };
+        let mut params: Vec<Ty> = Vec::new();
+        for ((pattern, written), expected) in closure.params.iter().zip(expected) {
+            let expected: Option<Ty> = expected.map(|ty| self.infer.shallow(&ty));
+            let ty = match (written, expected) {
+                (Some(ty), _) => match self.permitted_annotation(ty) {
+                    (ty, Some(permission)) if permission.kind == ast::PermissionKind::Mut => {
+                        Ty::held(Hold::MutParam, ty)
+                    }
+                    (_, Some(_)) => self.annotation(ty),
+                    (ty, None) => ty,
+                },
+                (None, Some(ty)) => ty,
+                (None, None) => self.infer.fresh_any(),
+            };
+            if self.infer.open_kind(&ty) == Some(Kind::Any) {
+                let name = match pattern {
+                    ast::Pattern::Name((name, _), None) => format!("the type of `{}`", name),
+                    _ => "the type of this parameter".to_string(),
+                };
+                self.unknowns.push((ty.clone(), name, pattern.span().clone()));
+            }
+            params.push(ty);
+        }
+        let result = match &closure.result {
+            Some(ty) => self.annotation(ty),
+            None => expected_result.unwrap_or_else(|| self.infer.fresh_any()),
+        };
+
+        let around = std::mem::replace(&mut self.frame, Frame::new(result.clone()));
+        self.outer.push(around);
+        let mut taken_apart = Vec::new();
+        for ((pattern, _), ty) in closure.params.iter().zip(&params) {
+            let name = match pattern {
+                ast::Pattern::Name((name, _), None) if name != "_" => name.clone(),
+                _ => String::new(),
+            };
+            if !name.is_empty() && self.frame.find(&name).is_some() {
+                self.error(format!("parameter `{}` is repeated", name), pattern.span());
+            }
+            let (ty, is_mut) = ty.as_param();
+            let id = self.declare(name.clone(), ty.clone());
+            if !name.is_empty() {
+                self.declared(id, pattern.span());
+            }
+            self.frame.locals[id].is_param = true;
+            if is_mut {
+                let kind = ast::PermissionKind::Mut;
+                self.frame.locals[id].permission = Some(Permission { kind, origins: Vec::new() });
+            }
+            if name.is_empty() {
+                taken_apart.push((id, pattern, ty, is_mut));
+            }
+        }
+        let mut items = Vec::new();
+        for (id, pattern, ty, is_mut) in taken_apart {
+            let span = pattern.span();
+            let mut value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            if is_mut {
+                let kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(value));
+                value = Expr { kind, ty: ty.clone(), span: span.clone() };
+            }
+            items.push(self.destructure(pattern, value, span));
+        }
+        let mut value = self.assigned(&closure.body, Want::Type(result.clone()));
+        if !items.is_empty() {
+            let (ty, span) = (value.ty.clone(), value.span.clone());
+            items.push(value);
+            value = Expr { kind: ExprKind::Block(items), ty, span };
+        }
+
+        if value.ty == Ty::Never {
+            self.endless.push(result.clone());
+        }
+        let around = self.outer.pop().expect("it was just added");
+        let frame = std::mem::replace(&mut self.frame, around);
+        let capture = |(outer, inner, span): (LocalId, LocalId, Span)| {
+            let ty = self.frame.locals[outer].ty.clone();
+            let place = Expr { kind: ExprKind::Local(outer), ty, span };
+            typed::Capture { place, id: inner, changes: false }
+        };
+        let ty = Ty::Func(params, Box::new(result.clone()));
+        let mut closure = typed::Closure {
+            captures: frame.captures.into_iter().map(capture).collect(),
+            params: closure.params.len(),
+            result,
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None },
+        };
+        closure.find_changes();
+        let changes = closure.captures.iter().any(|capture| capture.changes);
+        let ty = if changes { Ty::held(Hold::Mut, ty) } else { ty };
+        let kind = ExprKind::Closure(Box::new(closure));
+        self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
+    }
+
+    fn object(
+        &mut self,
+        fields: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        let expected = hint.map(|hint| self.infer.shallow(hint).unheld().clone());
+        if let Some(ty) = &expected {
+            if let Some(error) = self.cannot_make(ty, span) {
+                fields.iter().for_each(|(_, value)| drop(self.expr(value, None)));
+                return error;
+            }
+        }
+        let expected = match expected {
+            Some(ty @ (Ty::Named(..) | Ty::Meet(_))) if !self.infer.facts(&ty).fields.is_empty() => ty,
+            _ if has_spread(fields) => {
+                return self.with_spreads(fields, None, Vec::new(), |checker, fields| checker.object(fields, span, hint))
+                    .unwrap_or_else(|| error_expr(span));
+            }
+            _ => {
+                let mut types = Meet::default();
+                let mut values = Vec::new();
+                for (name, value) in fields {
+                    let Some((name, name_span)) = name else { continue };
+                    let value = self.expr(value, None);
+                    let value = self.stored(value);
+                    if types.fields.insert(name.clone(), value.ty.clone()).is_some() {
+                        self.error(format!("field `{}` is repeated", name), name_span);
+                    }
+                    values.push((name.clone(), value));
+                }
+                if values.is_empty() {
+                    return self.failed("an object needs at least one field", span);
+                }
+                return Expr {
+                    kind: ExprKind::Record(values),
+                    ty: Ty::Meet(types),
+                    span: span.clone(),
+                };
+            }
+        };
+        self.record(&expected, fields, span)
+    }
+
+    /// Replaces each `**order` with the fields of `order` that are needed, as arguments with a name. `None` if that was not possible,
+    /// which was reported. `needed` is `None` if nothing says what is needed. What has no name is in `given`.
+    fn with_spreads<T>(
+        &mut self,
+        args: &Args,
+        needed: Option<&[String]>,
+        mut given: Vec<String>,
+        then: impl FnOnce(&mut Self, &Args) -> T,
+    ) -> Option<T> {
+        given.extend(args.iter().filter_map(|(name, _)| Some(name.as_ref()?.0.clone())));
+        let mut found = Vec::new();
+        let mut values = Vec::new();
+        let mut is_fine = true;
+        for (name, arg) in args {
+            let ast::Expr::Spread(value) = &arg.0 else {
+                // It can have been checked already, to find out which method is called.
+                values.extend(self.checked.remove(&(arg as *const _)).map(|value| (found.len(), value)));
+                found.push((name.clone(), arg.clone()));
+                continue;
+            };
+            let Some((fields, shown)) = self.fields_after_spread(value, &arg.1) else {
+                is_fine = false;
+                continue;
+            };
+            let mut is_used = false;
+            for (name, value) in fields {
+                if given.contains(&name) {
+                    let message = format!("`{}` is given twice, because `**{}` has it too. To change a field, change a copy", name, shown);
+                    self.error(message, &arg.1);
+                    (is_used, is_fine) = (true, false);
+                } else if needed.map_or(true, |needed| needed.contains(&name)) {
+                    is_used = true;
+                    given.push(name.clone());
+                    values.push((found.len(), value));
+                    // Nobody wrote this name, so there is nothing to rename.
+                    found.push((Some((name, arg.1.end..arg.1.end)), (ast::Expr::Tuple(Vec::new()), arg.1.clone())));
+                }
+            }
+            if !is_used {
+                self.error(format!("`**{}` has no field that is needed here", shown), &arg.1);
+                is_fine = false;
+            }
+        }
+        for (index, value) in values {
+            self.checked.insert(&found[index].1, value);
+        }
+        let result = match is_fine {
+            true => Some(then(self, &found)),
+            false => {
+                self.infer_args(&found);
+                None
+            }
+        };
+        // Another value could be at the same address later.
+        found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+        result
+    }
+
+    /// The fields of a value after `**`, and how to write that value.
+    fn fields_after_spread(&mut self, value: &Spanned<ast::Expr>, span: &Span) -> Option<(Vec<(String, Expr)>, String)> {
+        let value = self.expr(value, None);
+        if value.ty.has_error() {
+            return None;
+        }
+        if self.infer.open_kind(&value.ty) == Some(Kind::Any) {
+            self.error("the type must be known before its fields are. Add a type annotation", &value.span);
+            return None;
+        }
+        let fields = self.infer.facts(&value.ty).fields;
+        if fields.is_empty() {
+            self.error(format!("`**` is for a value with fields, and this is {}", self.described(&value.ty)), &value.span);
+            return None;
+        }
+        let shown = self.shown_place(&value);
+        let (place, op) = match value.kind {
+            ExprKind::Access(ast::AccessOp::Mut, _) => {
+                self.error("`**` cannot be used with `.mut`. Write the arguments by their names, as in `x = value.x.mut`", &value.span);
+                return None;
+            }
+            ExprKind::Access(op, place) if is_plain(&place) => (*place, Some(op)),
+            _ if is_plain(&value) => (value, None),
+            // It is only computed once.
+            _ => {
+                let is_lent = matches!(value.ty, Ty::Held(..))
+                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_))
+                    || self.gives_ref(&value);
+                let id = self.declare(String::new(), value.ty.clone());
+                let place = Expr { kind: ExprKind::Local(id), ty: value.ty.clone(), span: value.span.clone() };
+                let start = value.span.clone();
+                self.hoisted.push(unit_expr(ExprKind::Let(id, Box::new(value)), &start));
+                (place, if is_lent { None } else { Some(ast::AccessOp::Give) })
+            }
+        };
+        self.spreads.push((span.clone(), shown.clone()));
+        let fields = fields.into_iter().map(|(name, ty)| {
+            let field = Expr { kind: ExprKind::Field(Box::new(place.clone()), name.clone()), ty: ty.clone(), span: span.clone() };
+            let Some(op) = op else { return (name, field) };
+            let ty = match op {
+                ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&ty).unheld().clone()),
+                ast::AccessOp::Share => self.infer.shallow(&ty).unheld().clone(),
+                ast::AccessOp::Give | ast::AccessOp::Mut => ty,
+            };
+            (name, Expr { kind: ExprKind::Access(op, Box::new(field)), ty, span: span.clone() })
+        });
+        Some((fields.collect(), shown))
+    }
+
+    /// `order.lines` as it was written.
+    fn shown_place(&self, place: &Expr) -> String {
+        match &place.kind {
+            ExprKind::Field(object, name) => format!("{}.{}", self.shown_place(object), name),
+            // `map[key]` is an element of this private field.
+            ExprKind::Index(object, _) => match &object.kind {
+                ExprKind::Field(map, name) if name == "allValues" => format!("{}[...]", self.shown_place(map)),
+                _ => format!("{}[...]", self.shown_place(object)),
+            },
+            ExprKind::Access(_, inner) => self.shown_place(inner),
+            ExprKind::Local(id) if !self.frame.locals[*id].name.is_empty() => self.frame.locals[*id].name.clone(),
+            _ => "value".to_string(),
+        }
+    }
+
+    /// Whether this is a call whose result is borrowed.
+    fn gives_ref(&self, expr: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else { return false };
+        let permission = match callee {
+            Callee::Func(id, _) => &self.env.func(*id).result_permission,
+            Callee::TraitMember { trait_, member, .. } => &self.env.trait_(trait_.id).members[*member].result_permission,
+            Callee::Value(_) => return false,
+        };
+        permission.as_ref().map_or(false, |found| matches!(found.kind, ast::PermissionKind::Ref | ast::PermissionKind::Mut))
+    }
+
+    /// Build a value of a type from all of its fields.
+    fn record(
+        &mut self,
+        ty: &Ty,
+        fields: &Args,
+        span: &Span,
+    ) -> Expr {
+        if has_spread(fields) {
+            let needed: Vec<_> = self.infer.facts(ty).fields.into_keys().collect();
+            return self.with_spreads(fields, Some(&needed), Vec::new(), |checker, fields| checker.record(ty, fields, span))
+                .unwrap_or_else(|| error_expr(span));
+        }
+        let mut missing = self.infer.facts(ty).fields;
+        let expected = missing.clone();
+        let mut values = Vec::new();
+        for (name, value) in fields {
+            let Some((name, name_span)) = name else { continue };
+            match missing.remove(name) {
+                Some(field) => {
+                    if !name_span.is_empty() {
+                        self.refers_to_field(ty, &(name.clone(), name_span.clone()), &field);
+                    }
+                    let before = self.errors.len();
+                    values.push((name.clone(), self.check(value, &field)));
+                    let label = format!("this is the field `{}` of `{}`", name, self.show(ty));
+                    let place = self.defined(ty, Some(name));
+                    self.explain_since(before, &values_of(value), Some(label), place);
+                }
+                None => {
+                    let place = self.defined(ty, None).filter(|_| !expected.contains_key(name));
+                    let message = match expected.contains_key(name) {
+                        true => format!("field `{}` is repeated", name),
+                        false => {
+                            let near = hints::closest(name, missing.keys().map(|name| &name[..])).map(str::to_string);
+                            // It is not missing as well then.
+                            missing.retain(|name, _| Some(name) != near.as_ref());
+                            let advice = near.map_or_else(|| self.fields_of(ty), |name| format!(". Did you mean `{}`?", name));
+                            format!("`{}` has no field `{}`{}", self.show(ty), name, advice)
+                        }
+                    };
+                    // In `{nmae}`, only the variable is reported, if there is none either.
+                    let is_wrong = self.expr(value, None).ty.has_error();
+                    if !is_wrong || value.1.start != name_span.start {
+                        self.error(message, name_span);
+                        self.add_note(place);
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let names: Vec<_> = missing.keys().map(|name| format!("`{}`", name)).collect();
+            let plural = if names.len() == 1 { "" } else { "s" };
+            let place = self.defined(ty, missing.keys().next().map(|name| &name[..]));
+            let ty = self.show(ty);
+            self.error(format!("missing field{} {} of `{}`", plural, names.join(", "), ty), span);
+            self.add_note(place);
+        }
+        self.require_traits(ty, span);
+        Expr { kind: ExprKind::Record(values), ty: ty.clone(), span: span.clone() }
+    }
+
+    fn unary(
+        &mut self,
+        op: UnaryOp,
+        operand: &Spanned<ast::Expr>,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        if op == UnaryOp::Not {
+            let bool_ = Ty::Prim(Prim::Bool);
+            let operand = Box::new(self.check(operand, &bool_));
+            return Expr { kind: ExprKind::Unary(op, operand), ty: bool_, span: span.clone() };
+        }
+        let is_literal = matches!(operand.0, ast::Expr::Literal(Literal::Nat(_) | Literal::Real(_)));
+        let inner = match &operand.0 {
+            ast::Expr::Literal(literal) if is_literal => self.literal(literal, true, &operand.1, None),
+            _ => self.expr(operand, None),
+        };
+        if inner.ty.has_error() {
+            return error_expr(span);
+        }
+        let ty = match self.operand_type(&inner.ty) {
+            Some(Ty::Prim(prim)) if !prim.is_number() => None,
+            ty => ty,
+        };
+        let Some(ty) = ty else {
+            let message = format!("`-` needs a number, found `{}`", self.show(&inner.ty));
+            return self.failed(message, span);
+        };
+        let inner = Box::new(self.fit(inner, &ty));
+        // Unsigned types have no negative numbers, and negative literals are range checked.
+        if let (false, Ty::Prim(Prim::Int(_, false))) = (is_literal, &ty) {
+            let message = format!("`{}` cannot be negative", self.show(&ty));
+            return self.failed(message, span);
+        }
+        let value = Expr { kind: ExprKind::Unary(op, inner), ty, span: span.clone() };
+        if is_literal { self.name_literal(value, hint) } else { value }
+    }
+
+    fn binary(
+        &mut self,
+        left: &Spanned<ast::Expr>,
+        op: BinaryOp,
+        right: &Spanned<ast::Expr>,
+        span: &Span,
+    ) -> Expr {
+        let bool_ = Ty::Prim(Prim::Bool);
+        if let BinaryOp::And | BinaryOp::Or = op {
+            let left = Box::new(self.check(left, &bool_));
+            let right = Box::new(self.check(right, &bool_));
+            return Expr { kind: ExprKind::Binary(left, op, right), ty: bool_, span: span.clone() };
+        }
+        let (symbol, method) = match op {
+            BinaryOp::Add => ("+", Some("add")),
+            BinaryOp::Sub => ("-", Some("subtract")),
+            BinaryOp::Mul => ("*", Some("multiply")),
+            BinaryOp::Div => ("/", Some("divide")),
+            BinaryOp::Rem => ("%", Some("remainder")),
+            BinaryOp::Eq => ("==", Some("equals")),
+            BinaryOp::NotEq => ("!=", Some("equals")),
+            BinaryOp::Less => ("<", Some("compare")),
+            BinaryOp::LessEq => ("<=", Some("compare")),
+            BinaryOp::Greater => (">", Some("compare")),
+            BinaryOp::GreaterEq => (">=", Some("compare")),
+            BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
+        };
+        let left = self.expr(left, None);
+        if left.ty.has_error() {
+            self.expr(right, None);
+            return error_expr(span);
+        }
+        let left_type = self.operand_type(&left.ty);
+        if let (None, Some(method)) = (&left_type, method) {
+            // `a + b` is `a.add(b)` for everything that is not built in.
+            if self.infer.open_kind(&left.ty).is_none() && self.has_method(&left.ty, method) {
+                let name = (method.to_string(), span.clone());
+                let value = self.method_call(left, &name, &[(None, right.clone())], span, None);
+                return self.compared(value, op, span);
+            }
+        }
+        let is_arithmetic = matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+        );
+        let right_type = self.type_of(right);
+        // `2.0 * v`, when it is implemented for `f64`.
+        if let (Some(method), None, None) =
+            (method, self.operand_type(&right_type), self.infer.open_kind(&right_type))
+        {
+            if !right_type.has_error() && self.has_method(&left.ty, method) {
+                let name = (method.to_string(), span.clone());
+                let args = [(None, right.clone())];
+                if let Some(value) = self.checked.remove(&(right as *const _)) {
+                    self.checked.insert(&args[0].1, value);
+                }
+                let value = self.method_call(left, &name, &args, span, None);
+                return self.compared(value, op, span);
+            }
+        }
+        let right = self.expr(right, None);
+        if right.ty.has_error() {
+            return error_expr(span);
+        }
+        // An operand that could still be anything gets the type of the other one.
+        let right_type = self.operand_type(&right.ty);
+        let is_open = |ty: &Ty| self.infer.open_kind(ty) == Some(Kind::Any);
+        let types = match (left_type, right_type) {
+            (Some(ty), None) if is_open(&right.ty) => Some((ty, right.ty.clone())),
+            (None, Some(ty)) if is_open(&left.ty) => Some((ty, left.ty.clone())),
+            (left, right) => left.zip(right),
+        };
+        let same = types.filter(|(left, right)| self.infer.unify(left, right)).map(|(ty, _)| ty);
+        let allowed = same.filter(|ty| match self.infer.shallow(ty) {
+            Ty::Prim(prim) => match op {
+                BinaryOp::Eq | BinaryOp::NotEq => true,
+                BinaryOp::Add => prim.is_number() || prim == Prim::String,
+                _ if is_arithmetic => prim.is_number(),
+                _ => true,
+            },
+            _ => true,
+        });
+        let Some(ty) = allowed else {
+            let a = self.show(&left.ty);
+            let (left_, right_) = (self.described(&left.ty), self.described(&right.ty));
+            let mut message = format!("`{}` cannot be applied to {} and {}", symbol, left_, right_);
+            message += &self.infer.advice_for_wrapped(&left.ty, &right.ty);
+            let is_path = self.infer.facts(&left.ty).named.iter().any(|(id, ..)| Some(*id) == self.env.prelude_type("Path"));
+            if is_path && op == BinaryOp::Add {
+                message += ". Write `/` to put a path together, as in `directory / \"a.txt\"`";
+            }
+            let is_explained = message.contains(". ");
+            let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
+            if let (Some(method), None, false, true) = (method, self.operand_type(&left.ty), is_explained, is_known) {
+                message += &format!(". It calls a method `{}`, which `{}` does not have", method, a);
+                let trait_ = if method == "equals" { "Equal" } else { "Order" };
+                if let (Some(id), false) = (self.env.prelude_trait(trait_), is_arithmetic) {
+                    let trait_ = TraitRef { id, args: Vec::new() };
+                    message += &self.infer.missing_in_tuple(&left.ty, &trait_);
+                    message += &self.infer.how_to_implement(&left.ty, &trait_);
+                }
+            }
+            if !message.contains(". ") {
+                message += &self.infer.advice_for_operator(&left.ty, &right.ty, op == BinaryOp::Add);
+            }
+            return self.failed(message, span);
+        };
+        let left = Box::new(self.fit(left, &ty));
+        let right = Box::new(self.fit(right, &ty));
+        let result = if is_arithmetic { ty } else { bool_ };
+        Expr { kind: ExprKind::Binary(left, op, right), ty: result, span: span.clone() }
+    }
+
+    /// `a == b` is `a.equals(b)`, and `a < b` is `a.compare(b) < 0`.
+    fn compared(&mut self, value: Expr, op: BinaryOp, span: &Span) -> Expr {
+        let bool_ = Ty::Prim(Prim::Bool);
+        let kind = match op {
+            BinaryOp::Eq => return self.fit(value, &bool_),
+            BinaryOp::NotEq => ExprKind::Unary(UnaryOp::Not, Box::new(self.fit(value, &bool_))),
+            BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq => {
+                let i32_ = Ty::Prim(Prim::Int(32, true));
+                let value = Box::new(self.fit(value, &i32_));
+                let zero = ExprKind::Literal(Literal::Nat(0));
+                let zero = Expr { kind: zero, ty: i32_, span: span.clone() };
+                ExprKind::Binary(value, op, Box::new(zero))
+            }
+            _ => return value,
+        };
+        Expr { kind, ty: bool_, span: span.clone() }
+    }
+
+    fn field(&mut self, object: &Spanned<ast::Expr>, name: &Spanned<String>, span: &Span) -> Expr {
+        if let Some((ty, shown)) = self.type_receiver(object) {
+            if name.0 == MARKER {
+                self.suggest_members(&ty, true);
+            }
+            if ty != Ty::Error {
+                let message = format!("`{}` is a type. Call its functions like `{0}.{1}()`", shown, name.0);
+                self.error(message, span);
+            }
+            return error_expr(span);
+        }
+        let object = self.expr(object, None);
+        if name.0 == MARKER {
+            self.suggest_members(&object.ty, false);
+        }
+        if object.ty.has_error() {
+            return error_expr(span);
+        }
+        if let Ty::Union(types) = self.infer.shallow(&object.ty).unheld().clone() {
+            return self.common_field(object, &types, name, span);
+        }
+        match self.infer.facts(&object.ty).fields.remove(&name.0) {
+            Some(ty) => {
+                self.refers_to_field(&object.ty, name, &ty);
+                let kind = ExprKind::Field(Box::new(object), name.0.clone());
+                Expr { kind, ty, span: span.clone() }
+            }
+            None => self.has_no_field(&object.ty, name),
+        }
+    }
+
+    fn has_no_field(&mut self, ty: &Ty, name: &Spanned<String>) -> Expr {
+        let private = self.private_field(ty, &name.0);
+        let message = match (private, self.has_method(ty, &name.0)) {
+            (Some(message), true) => format!("{}. There is also a method `{}(...)`", message, name.0),
+            (Some(message), false) => message,
+            (None, true) => format!("`{0}` is a method, call it with `{0}(...)`", name.0),
+            (None, false) => self.no_member("field", ty, &name.0),
+        };
+        let place = self.defined(ty, Some(&name.0)).or_else(|| self.defined(ty, None));
+        let value = self.failed(message, &name.1);
+        self.add_note(place);
+        value
+    }
+
+    /// A field of an `A | B`, which all of the types have.
+    fn common_field(&mut self, object: Expr, types: &[Ty], name: &Spanned<String>, span: &Span) -> Expr {
+        let Some(ty) = self.type_of_common(types, name) else { return error_expr(&name.1) };
+        self.refers_to_field(&object.ty, name, &ty);
+        let fields = [(name.0.clone(), ty.clone())].into();
+        let object = self.fit(object, &Ty::Meet(Meet { named: Default::default(), fields }));
+        Expr { kind: ExprKind::Field(Box::new(object), name.0.clone()), ty, span: span.clone() }
+    }
+
+    /// The type of such a field, or an error.
+    fn type_of_common(&mut self, types: &[Ty], name: &Spanned<String>) -> Option<Ty> {
+        let mut common: Option<(Ty, Ty)> = None;
+        for ty in types {
+            let Some(found) = self.infer.facts(ty).fields.remove(&name.0) else {
+                let message = match self.has_method(ty, &name.0) {
+                    true => format!("`{}` is a method of `{}`", name.0, self.show(ty)),
+                    false => self.private_field(ty, &name.0).unwrap_or_else(|| self.no_member("field", ty, &name.0)),
+                };
+                let message = format!("{}, and this can be one. Use `match` to find out", message);
+                self.error(message, &name.1);
+                return None;
+            };
+            match &common {
+                Some((other, first)) if !self.infer.unify(other, &found) => {
+                    let message = format!(
+                        "field `{}` is `{}` in `{}`, but `{}` in `{}`. Use `match` to find out which one it is",
+                        name.0,
+                        self.show(other),
+                        self.show(first),
+                        self.show(&found),
+                        self.show(ty)
+                    );
+                    self.error(message, &name.1);
+                    return None;
+                }
+                Some(_) => {}
+                None => common = Some((found, ty.clone())),
+            }
+        }
+        common.map(|(ty, _)| ty)
+    }
+
+    /// The error for a field that another module cannot see.
+    fn private_field(&mut self, ty: &Ty, name: &str) -> Option<String> {
+        let named = self.infer.facts(ty).named;
+        let id = named.iter().map(|(id, ..)| *id).find(|id| {
+            id.module != self.module && self.env.type_(*id).private.contains(name)
+        })?;
+        Some(format!("field `{}` of `{}` is private to {}", name, self.env.type_(id).name, self.home(id)))
+    }
+
+    fn home(&self, id: TypeId) -> String {
+        match self.env.modules[id.module].path.as_str() {
+            _ if id.module == PRELUDE => "the library".to_string(),
+            "" => "the main module".to_string(),
+            path => format!("the module `{}`", shown_module(path)),
+        }
+    }
+
+    /// The error for making a value whose private fields could not be filled in.
+    fn cannot_make(&mut self, ty: &Ty, span: &Span) -> Option<Expr> {
+        let id = self.infer.hidden_part(ty)?;
+        let name = &self.env.type_(id).name;
+        let mut message = format!("`{}` has private fields, so only {} can make one", name, self.home(id));
+        // Functions of the type that give one.
+        let makes = |func: &FuncDef| {
+            let gives = func.result.any(&mut |ty| matches!(ty, Ty::Named(other, _) if *other == id));
+            let is_method = func.params.first().map_or(false, |param| param.name.as_deref() == Some("self"));
+            func.exported && gives && !is_method
+        };
+        let methods = self.env.methods.iter().filter(|((head, _), _)| *head == Head::Named(id));
+        let makers = methods.filter(|(_, func)| makes(self.env.func(**func)));
+        let makers: Vec<_> = makers.map(|((_, func), _)| format!("`{}.{}`", name, func)).collect();
+        if !makers.is_empty() {
+            message += &format!(". Use {}", makers.join(" or "));
+        }
+        Some(self.failed(message, span))
+    }
+
+    fn fields_of(&self, ty: &Ty) -> String {
+        let fields = self.infer.facts(ty).fields;
+        let fields: Vec<_> = fields.keys().map(|field| format!("`{}`", field)).collect();
+        match fields.len() {
+            0 => String::new(),
+            1 => format!(". Its only field is {}", fields[0]),
+            _ => format!(". Its fields are {}", fields.join(", ")),
+        }
+    }
+
+    /// A trait that this module can use, with a method of that name.
+    fn trait_with(&self, member: &str) -> Option<String> {
+        let own = &self.env.modules[self.module].scope;
+        let prelude = &self.env.modules[PRELUDE];
+        let shared = prelude.scope.iter().filter(|(name, _)| prelude.exported.contains(*name));
+        own.iter().chain(shared).find_map(|(name, symbol)| match symbol {
+            Symbol::Trait(id) => {
+                self.env.trait_(*id).members.iter().any(|other| other.name == member).then(|| name.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// For a file that was opened to do the opposite.
+    fn other_mode(&self, ty: &Ty, name: &str) -> Option<&'static str> {
+        let is = |wanted: &str| self.infer.facts(ty).named.iter().any(|(id, ..)| Some(*id) == self.env.prelude_type(wanted));
+        match name {
+            "write" if is("Reader") => Some(". It was opened to read it. `File.create(path)` and `File.append(path)` give a `Writer`"),
+            "readLine" if is("Writer") => Some(". It was opened to write it. `File.open(path)` gives a `Reader`"),
+            _ => None,
+        }
+    }
+
+    fn no_member(&mut self, what: &str, ty: &Ty, name: &str) -> String {
+        if self.infer.open_kind(ty) == Some(Kind::Any) {
+            return format!("the type must be known before `.{}`. Add a type annotation", name);
+        }
+        let mut message = format!("`{}` has no {} `{}`", self.show(ty), what, name);
+        if let Ty::Union(_) = self.infer.shallow(ty).unheld() {
+            return message + ". Find out which one it is with `match`";
+        }
+        // Every iterator has these, so what to implement does not matter.
+        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasMap", "HasZip", "HasFold", "HasOrder", "HasJoin"].iter().any(|name| env.prelude_trait(name) == Some(id));
+        let env = self.env;
+        let is_method = |id: &TraitId| env.trait_(*id).members.iter().any(|member| member.name == name);
+        let mut shared = env.modules[PRELUDE].scope.values().filter_map(|symbol| match symbol {
+            Symbol::Trait(id) => Some(*id),
+            _ => None,
+        });
+        let own = env.modules[self.module].scope.values().any(|symbol| matches!(symbol, Symbol::Trait(id) if id.module != PRELUDE && is_method(id)));
+        if !own && shared.any(|id| of_iterators(env, id) && is_method(&id)) {
+            if self.implements("Iterate", ty).is_some() {
+                return message + if name == "join" { ". Only iterators over texts have it" } else { ". Only iterators whose items have `Order` have it" };
+            }
+            message += &match self.implements("HasItems", ty) {
+                Some(_) => format!(". Iterators have it, so write `.items().{}(...)`", name),
+                None if matches!(self.infer.shallow(ty).unheld(), Ty::Param(_)) => ". Iterators have it, which are types with `Iterate`".to_string(),
+                None => ". Iterators have it, such as the `items()` of a collection".to_string(),
+            };
+            return message;
+        }
+        let mut members = self.members(ty, false);
+        members.retain(|member| member.kind != Suggested::Keyword);
+        let others = || members.iter().map(|member| &member.name[..]);
+        let known = hints::member(name).iter().find(|other| **other == "share" || others().any(|member| member == **other));
+        let near = known.copied().or_else(|| hints::closest(name, others()));
+        if let Some(near) = near {
+            message += &match members.iter().find(|member| member.name == near) {
+                Some(Suggestion { kind: Suggested::Field, .. }) => format!(". Did you mean the field `{}`?", near),
+                _ if near == "share" => ". Use `.share` for another owner, without `()`".to_string(),
+                _ => format!(". Did you mean `{}(...)`?", near),
+            };
+        } else if let Some(advice) = self.other_mode(ty, name) {
+            return message + advice;
+        } else if let Some(trait_) = self.trait_with(name) {
+            message += &match self.infer.shallow(ty).unheld() {
+                Ty::Param(param) => format!(". `{}` has it, so write `for {}: {0}`", trait_, param.name),
+                _ if trait_ == "HasShared" => ". That is only for iterators whose items are borrowed".to_string(),
+                _ => format!(". `{}` has it, which `{}` does not implement", trait_, self.show(ty)),
+            };
+        }
+        if near.is_none() {
+            message += &self.fields_of(ty);
+        }
+        if let (true, Some(Symbol::Func(_))) = (what == "method", self.env.lookup(self.module, name)) {
+            message += &format!(". `{0}` is a function, call it with `{0}(...)`", name);
+        }
+        message
+    }
+
+    // Names
+
+    /// Everything that a name can build a value with: variants, and types with fields.
+    fn constructors(&mut self, name: &ast::QualifiedType, hint: Option<&Ty>) -> Vec<Constructor> {
+        let find = |env: &Env, id: TypeId, name: &str| {
+            env.variants(id)?.iter().position(|variant| variant.name == name)
+        };
+        if let [ty, variant] = &name.path[..] {
+            return match self.env.lookup(self.module, &ty.0) {
+                Some(Symbol::Type(id)) => find(self.env, id, &variant.0)
+                    .map(|index| Constructor::Variant(id, index))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            };
+        }
+        let name = &name.path[0].0;
+        let mut found: Vec<Constructor> = Vec::new();
+        if let Some(Symbol::Type(id)) = self.env.lookup(self.module, name) {
+            if let TypeBody::Is(_) = self.env.type_(id).body {
+                found.push(Constructor::Type(id));
+            }
+        }
+        for (id, index) in self.env.variants_named(self.module, name) {
+            found.push(Constructor::Variant(*id, *index));
+        }
+        // The expected type decides between variants with the same name. The enum does not have
+        // to be imported for that.
+        if let Some(hint) = hint {
+            if let Some((id, _)) = self.infer.as_enum(hint) {
+                if let Some(index) = find(self.env, id, name) {
+                    return vec![Constructor::Variant(id, index)];
+                }
+            }
+            let named = self.infer.facts(hint).named;
+            let is_expected = |constructor: &Constructor| match constructor {
+                Constructor::Type(id) => named.first().map_or(false, |(other, ..)| other == id),
+                Constructor::Variant(..) => false,
+            };
+            if let Some(expected) = found.iter().find(|constructor| is_expected(constructor)) {
+                return vec![*expected];
+            }
+        }
+        found
+    }
+
+    fn ambiguous(&mut self, name: &str, found: &[Constructor], span: &Span) -> Expr {
+        let describe = |constructor: &Constructor| match constructor {
+            Constructor::Type(_) => format!("type `{}`", name),
+            Constructor::Variant(id, _) => format!("`{}::{}`", self.env.type_(*id).name, name),
+        };
+        let options: Vec<_> = found.iter().map(describe).collect();
+        let advice = found.iter().find_map(|constructor| match constructor {
+            Constructor::Variant(id, _) => Some(format!(". Write which one, as in `{}::{}`", self.env.type_(*id).name, name)),
+            _ => None,
+        });
+        self.failed(format!("`{}` can mean {}{}", name, options.join(" or "), advice.unwrap_or_default()), span)
+    }
+
+    fn name(&mut self, name: &ast::QualifiedType, span: &Span, hint: Option<&Ty>) -> Expr {
+        let text = &name.path[0].0;
+        if name.path.len() == 1 {
+            if let Some(id) = self.local(text, span) {
+                let ty = self.frame.locals[id].ty.clone();
+                return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
+            }
+            if let Some(size) = self.size_param(text) {
+                let kind = ExprKind::Size(size);
+                let ty = Ty::Prim(Prim::Int(32, true));
+                return self.indexed(Expr { kind, ty, span: span.clone() }, name);
+            }
+            match self.env.lookup(self.module, text) {
+                Some(Symbol::Const(id)) => {
+                    self.refers_at(text, span, Symbol::Const(id));
+                    let ty = self.env.const_(id).ty.clone();
+                    return self.indexed(Expr { kind: ExprKind::Const(id), ty, span: span.clone() }, name);
+                }
+                Some(Symbol::Func(id)) => {
+                    self.refers_at(text, span, Symbol::Func(id));
+                    let def = self.env.func(id);
+                    if def.params.iter().any(|param| param.ty.is_changing()) {
+                        let message = format!(
+                            "`{}` takes a function that can change something, so it cannot be used as a value yet",
+                            text
+                        );
+                        return self.failed(message, span);
+                    }
+                    let args = self.type_args(text, &def.generics, &name.type_args, span);
+                    let params = def.params.iter().map(|param| match permissions::passing(param) {
+                        permissions::Passing::Mut => Ty::held(Hold::MutParam, param.ty.subst(&args)),
+                        _ => param.ty.subst(&args),
+                    });
+                    let params = params.collect();
+                    let ty = Ty::Func(params, Box::new(def.result.subst(&args)));
+                    return Expr { kind: ExprKind::Func(id, args), ty, span: span.clone() };
+                }
+                _ => {}
+            }
+        }
+        let found = self.constructors(name, hint);
+        match found[..] {
+            [Constructor::Variant(..)] => self.construct(name, found[0], &[], span, hint),
+            [_] => self.failed(format!("`{}` is a type, not a value", name), span),
+            [] => {
+                if text == MARKER {
+                    self.suggest_names();
+                }
+                self.not_found(name, span)
+            }
+            _ => self.ambiguous(text, &found, span),
+        }
+    }
+
+    /// In `v[i]`, the parser took the `i` for a type argument.
+    fn indexed(&mut self, value: Expr, name: &ast::QualifiedType) -> Expr {
+        let span = value.span.clone();
+        match &name.type_args[..] {
+            [] => value,
+            [index] => match type_as_expr(index) {
+                Some(index) => {
+                    let object = Expr { span: name.path[0].1.clone(), ..value };
+                    self.index(object, &index, &span)
+                }
+                None => self.failed("an index must be an integer, not a type", &index.1),
+            },
+            _ => self.failed("there can only be one index", &span),
+        }
+    }
+
+    /// For a name that means nothing.
+    fn not_found(&mut self, name: &ast::QualifiedType, span: &Span) -> Expr {
+        // The import has the mistake then.
+        if self.names[self.module].imports.iter().any(|import| import.items.contains(&&name.path[0].0[..]))
+            && self.env.lookup(self.module, &name.path[0].0).is_none()
+        {
+            self.has_hidden_error = true;
+            return error_expr(span);
+        }
+        let message = self.undefined(name);
+        self.failed(message, span)
+    }
+
+    /// What names of variables, functions and variants there are.
+    fn known_names(&self) -> Vec<String> {
+        let frames = self.outer.iter().chain([&self.frame]);
+        let locals = frames.flat_map(|frame| frame.scopes.iter().flatten().map(|(name, _)| name.clone()));
+        locals.chain(index::in_scope(self.env, self.module, false).into_iter().map(|other| other.name)).collect()
+    }
+
+    fn undefined(&self, name: &ast::QualifiedType) -> String {
+        let text = &name.path[0].0;
+        if let [ty, variant] = &name.path[..] {
+            if let Some(Symbol::Type(id)) = self.env.lookup(self.module, &ty.0) {
+                if self.env.variants(id).is_some() {
+                    return format!("`{}` has no variant `{}`{}", ty.0, variant.0, self.other_variants(id, &variant.0));
+                }
+            }
+            return format!("`{}` is not an enum", ty.0);
+        }
+        if name.path.len() > 2 {
+            return format!("`{}` is not defined", name);
+        }
+        let is_param = self.infer.generics.iter().any(|param| *param.name == **text);
+        match self.env.lookup(self.module, text) {
+            Some(Symbol::Trait(_)) => format!("`{}` is a trait, not a value", text),
+            Some(Symbol::Type(_)) => format!("`{}` is a type, not a value", text),
+            _ if is_param || Prim::from_name(text).is_some() => {
+                format!("`{}` is a type, not a value", text)
+            }
+            _ => format!("`{}` is not defined{}", text, self.instead_of(text)),
+        }
+    }
+
+    fn instead_of(&self, name: &str) -> String {
+        if name == foreign::WORD && !self.env.modules[self.module].has_c {
+            return foreign::NO_FILE.to_string();
+        }
+        let names = self.known_names();
+        match hints::value(name) {
+            Some(advice) => format!(". {}", advice),
+            None => hints::did_you_mean(name, names.iter().map(|name| &name[..])),
+        }
+    }
+
+    fn other_variants(&self, id: TypeId, name: &str) -> String {
+        let variants = self.env.variants(id).unwrap_or_default();
+        let names = || variants.iter().map(|variant| &variant.name[..]);
+        match hints::closest(name, names()) {
+            Some(meant) => format!(". Did you mean `{}`?", meant),
+            None if variants.len() <= 8 => format!(". It has `{}`", names().collect::<Vec<_>>().join("`, `")),
+            None => String::new(),
+        }
+    }
+
+    /// Say why a type was expected, for new errors about these values.
+    fn explain_since(&mut self, before: usize, values: &[Span], label: Option<String>, place: Option<Note>) {
+        for error in &mut self.errors[before..] {
+            if values.contains(&error.span) && error.label.is_none() && error.message.starts_with("expected ") {
+                error.label = label.clone();
+                error.notes.extend(place.clone());
+            }
+        }
+    }
+
+    /// For the last error.
+    fn add_note(&mut self, note: Option<Note>) {
+        if let (Some(error), Some(note)) = (self.errors.last_mut(), note) {
+            error.notes.push(note);
+        }
+    }
+
+    /// Where a type is defined, or this field or variant of it.
+    fn defined(&self, ty: &Ty, member: Option<&str>) -> Option<Note> {
+        let named = self.infer.facts(ty).named;
+        let mut types = named.iter().map(|(id, ..)| (*id, self.env.type_(*id)));
+        match member {
+            Some(name) => types.find_map(|(id, def)| {
+                Some(Note::within("it is defined here", def.places.get(name)?.clone(), id.module))
+            }),
+            None => types.next().map(|(id, def)| Note::within(format!("`{}` is defined here", def.name), def.span.clone(), id.module)),
+        }
+    }
+
+    /// `N` of `for N: size`, which can be used like a constant.
+    fn size_param(&self, name: &str) -> Option<Ty> {
+        let index = self.infer.generics.iter().position(|param| param.is_size && *param.name == *name)?;
+        Some(Ty::Param(Param { index, name: self.infer.generics[index].name.clone() }))
+    }
+
+    /// When a type is used like a value, as in `Vec[T].new()`, the type and how it was written.
+    fn type_receiver(&mut self, (expr, span): &Spanned<ast::Expr>) -> Option<(Ty, String)> {
+        let ast::Expr::QualifiedIdent(name) = expr else { return None };
+        let [(text, _)] = &name.path[..] else { return None };
+        if self.local(text, span).is_some() || self.size_param(text).is_some() {
+            return None;
+        }
+        let is_param = self.infer.generics.iter().any(|param| *param.name == **text);
+        let ty = match self.env.lookup(self.module, text) {
+            _ if is_param => self.annotation(&(ast::Type::Ident(name.clone()), span.clone())),
+            Some(Symbol::Type(id)) => {
+                self.refers_at(text, span, Symbol::Type(id));
+                let def = self.env.type_(id);
+                let args = self.type_args(text, &def.generics, &name.type_args, span);
+                Ty::Named(id, args)
+            }
+            Some(_) => return None,
+            None => Ty::Prim(Prim::from_name(text)?),
+        };
+        Some((ty, name.to_string()))
+    }
+
+    // Calls
+
+    fn call(
+        &mut self,
+        callee: &Spanned<ast::Expr>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        match &callee.0 {
+            ast::Expr::Member(object, name) => {
+                if let Some((ty, shown)) = self.type_receiver(object) {
+                    return self.associated_call(&ty, &shown, name, args, span, hint);
+                }
+                let object = self.expr(object, None);
+                return self.method_call(object, name, args, span, hint);
+            }
+            ast::Expr::QualifiedIdent(name) => {
+                let text = &name.path[0].0;
+                let is_local = name.path.len() == 1 && self.local(text, &callee.1).is_some();
+                let symbol = self.env.lookup(self.module, text);
+                match symbol {
+                    Some(Symbol::Func(id)) if !is_local && name.path.len() == 1 => {
+                        self.refers_at(text, &callee.1, Symbol::Func(id));
+                        let def = self.env.func(id);
+                        let type_args = self.type_args(text, &def.generics, &name.type_args, &callee.1);
+                        return self.call_func(id, type_args, None, args, span, hint);
+                    }
+                    Some(Symbol::Const(_)) => {}
+                    _ if is_local => {}
+                    None if name.path.len() == 1 && name.type_args.is_empty() && Prim::from_name(text).is_some() => {
+                        let prim = Prim::from_name(text).expect("it was just checked");
+                        return self.conversion(prim, args, span);
+                    }
+                    _ => {
+                        let found = self.constructors(name, hint);
+                        return match found[..] {
+                            [one] => self.construct(name, one, args, span, hint),
+                            [] => {
+                                if text == MARKER {
+                                    self.suggest_names();
+                                }
+                                self.infer_args(args);
+                                self.not_found(name, &callee.1)
+                            }
+                            _ => self.ambiguous(text, &found, &callee.1),
+                        };
+                    }
+                }
+            }
+            _ => {}
+        }
+        let function = self.expr(callee, None);
+        self.call_value(function, args, span)
+    }
+
+    /// Check arguments whose expected types are unknown, for the errors in them.
+    fn infer_args(&mut self, args: &Args) {
+        for (_, arg) in args {
+            self.expr(arg, None);
+        }
+    }
+
+    fn call_value(&mut self, function: Expr, args: &Args, span: &Span) -> Expr {
+        let ty = match self.infer.shallow(&function.ty) {
+            ty @ (Ty::Named(..) | Ty::Param(_) | Ty::Held(..)) => {
+                self.infer.facts(&ty).base.unwrap_or(ty)
+            }
+            ty => ty,
+        };
+        let Ty::Func(params, result) = ty else {
+            self.infer_args(args);
+            if function.ty.has_error() {
+                return error_expr(span);
+            }
+            let mut message = format!("this is {}, and not a function", self.described(&function.ty));
+            if let ExprKind::Local(id) = function.kind {
+                let name = &self.frame.locals[id].name;
+                if let Some(Symbol::Func(_)) = self.env.lookup(self.module, name) {
+                    message += &format!(". The variable `{0}` hides the function `{0}`, so give it another name", name);
+                }
+            }
+            return self.failed(message, &function.span);
+        };
+        let ty = Ty::Func(params.clone(), result.clone());
+        let function = if function.ty.is_changing() { function } else { self.fit(function, &ty) };
+        let function = Box::new(function);
+        let params: Vec<_> = params.iter().map(|ty| (None, ty.as_param().0.clone())).collect();
+        let args = self.args("this function", &params, args, span, &Places::default());
+        Expr { kind: ExprKind::Call(Callee::Value(function), args), ty: *result, span: span.clone() }
+    }
+
+    /// Match arguments with parameters. Named arguments can come in any order.
+    fn args(
+        &mut self,
+        callee: &str,
+        params: &[(Option<&str>, Ty)],
+        args: &Args,
+        span: &Span,
+        places: &Places,
+    ) -> Vec<(usize, Expr)> {
+        let whole = || places.whole.clone().map(|span| Note::within(format!("{} is defined here", callee), span, places.module));
+        if has_spread(args) {
+            let names: Vec<_> = params.iter().filter_map(|(name, _)| name.map(str::to_string)).collect();
+            if names.len() != params.len() {
+                self.infer_args(args);
+                self.error(format!("{} has no names for its arguments, so write them in order, without `**`", callee), span);
+                self.add_note(whole());
+                return Vec::new();
+            }
+            let is_value = |(name, value): &&(Option<_>, Spanned<ast::Expr>)| name.is_none() && !matches!(value.0, ast::Expr::Spread(_));
+            let given = names.iter().take(args.iter().filter(is_value).count()).cloned().collect();
+            let found = self.with_spreads(args, Some(&names), given, |checker, args| {
+                let count = args.iter().filter(|(name, _)| name.is_none()).count();
+                let is_given = |name: &str| args.iter().any(|(given, _)| given.as_ref().map_or(false, |(given, _)| given == name));
+                let missing: Vec<_> = params.iter().skip(count).filter(|(name, _)| !is_given(name.unwrap_or_default())).collect();
+                if missing.is_empty() || count > params.len() {
+                    return checker.args(callee, params, args, span, places);
+                }
+                let shown: Vec<_> = missing.iter().map(|(name, ty)| format!("`{}: {}`", name.unwrap_or_default(), checker.show(ty))).collect();
+                checker.error(format!("{} also needs {}", callee, shown.join(", ")), span);
+                checker.add_note(whole());
+                checker.infer_args(args);
+                Vec::new()
+            });
+            return found.unwrap_or_default();
+        }
+        if args.len() != params.len() {
+            let mut message = format!(
+                "{} takes {}, but {} given",
+                callee,
+                count(params.len(), "argument"),
+                was(args.len())
+            );
+            let named: Vec<_> = params.iter().filter_map(|(name, ty)| Some(format!("`{}: {}`", (*name)?, self.show(ty)))).collect();
+            if !named.is_empty() && named.len() == params.len() {
+                message += &format!(". {} {}", if named.len() == 1 { "It is" } else { "They are" }, named.join(", "));
+            }
+            self.error(message, span);
+            self.add_note(whole());
+            self.infer_args(args);
+            return Vec::new();
+        }
+        let mut used = vec![false; params.len()];
+        let mut passed = Vec::new();
+        for (position, (name, value)) in args.iter().enumerate() {
+            let index = match name {
+                None => position,
+                Some((name, name_span)) => {
+                    match params.iter().position(|(param, _)| *param == Some(name)) {
+                        Some(index) => index,
+                        None => {
+                            let near = hints::did_you_mean(name, params.iter().filter_map(|(name, _)| *name));
+                            self.error(format!("{} has no parameter `{}`{}", callee, name, near), name_span);
+                            self.add_note(whole());
+                            self.expr(value, None);
+                            continue;
+                        }
+                    }
+                }
+            };
+            if std::mem::replace(&mut used[index], true) {
+                let message = match params[index].0 {
+                    Some(name) => format!("argument `{}` is given twice", name),
+                    None => "this argument is given twice".to_string(),
+                };
+                self.error(message, &value.1);
+            }
+            passed.push((position, index, value));
+        }
+        // The other arguments can tell what the parameters of a function without a name are.
+        let is_open = |value: &Spanned<ast::Expr>| match &value.0 {
+            ast::Expr::Closure(closure) => closure.params.iter().any(|(_, ty)| ty.is_none()),
+            _ => false,
+        };
+        passed.sort_by_key(|(_, _, value)| is_open(value));
+        let mut checked = Vec::new();
+        for (position, index, value) in passed {
+            if is_open(value) {
+                self.decide_bounds();
+            }
+            let before = self.errors.len();
+            checked.push((position, index, self.check(value, &params[index].1)));
+            let label = match params[index].0 {
+                Some(name) => Some(format!("this is `{}` of {}", name, callee)),
+                None if params.len() > 1 => Some(format!("this is argument {} of {}", index + 1, callee)),
+                None => None,
+            };
+            let place = places.params.get(index).map(|span| Note::within("it is defined here", span.clone(), places.module));
+            self.explain_since(before, &values_of(value), label, place.or_else(whole));
+        }
+        self.decide_bounds();
+        // They are still evaluated in the order they are written.
+        checked.sort_by_key(|(position, ..)| *position);
+        checked.into_iter().map(|(_, index, value)| (index, value)).collect()
+    }
+
+    /// Call a known function. For a method, `receiver` is the first argument.
+    /// The type of the error, if the function gives a `Result` and its arguments say more about that than what is expected. Another
+    /// `Result` can be expected, which it becomes then. An error that is passed, or made by a function without a name, still needs to
+    /// know what is expected.
+    fn error_of_arguments(&mut self, def: &FuncDef, result: &Ty) -> Option<Ty> {
+        let Ty::Named(id, args) = result else { return None };
+        let error = args.get(1).filter(|_| Some(*id) == self.env.prelude_type("Result"))?;
+        let Ty::Named(_, declared) = &def.result else { return None };
+        let is_param = matches!(declared[1], Ty::Param(_)) && self.infer.open_kind(error) == Some(Kind::Any);
+        let mut is_made = |ty: &Ty| matches!(ty, Ty::Func(_, result) if result.any(&mut |ty| *ty == declared[1]));
+        // The error itself can convert too, and `{message = ...}` has to know what to become.
+        let is_made = def.params.iter().any(|param| param.ty == declared[1] || param.ty.any(&mut is_made));
+        (is_param && !is_made).then(|| error.clone())
+    }
+
+    fn call_func(
+        &mut self,
+        id: FuncId,
+        type_args: Vec<Ty>,
+        receiver: Option<Expr>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        let env = self.env;
+        let def = env.func(id);
+        let result = def.result.subst(&type_args);
+        let error = self.error_of_arguments(def, &result);
+        match (&error, hint.map(|hint| self.infer.shallow(hint))) {
+            (Some(_), Some(Ty::Named(id, args))) if Some(id) == env.prelude_type("Result") => {
+                let hint = Ty::Named(id, vec![args[0].clone(), self.infer.fresh_any()]);
+                self.use_hint(&result, Some(&hint));
+            }
+            _ => self.use_hint(&result, hint),
+        }
+        let params: Vec<_> = def
+            .params
+            .iter()
+            .map(|param| (param.name.as_deref(), param.ty.subst(&type_args)))
+            .collect();
+        let callee = Callee::Func(id, type_args);
+        let places = Places::of(id.module, &def.span, &def.params);
+        let call = self.call_with(&def.name, callee, &params, result, receiver, args, span, &places);
+        if let Some(error) = error {
+            self.decide_bounds();
+            if self.infer.open_kind(&error) == Some(Kind::Any) {
+                self.use_hint(&call.ty, hint);
+            }
+        }
+        // These never come back.
+        if env.is_prelude_func(id, "panic") || env.is_prelude_func(id, "exit") {
+            return Expr { ty: Ty::Never, ..call };
+        }
+        call
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_with(
+        &mut self,
+        name: &str,
+        callee: Callee,
+        params: &[(Option<&str>, Ty)],
+        result: Ty,
+        receiver: Option<Expr>,
+        args: &Args,
+        span: &Span,
+        places: &Places,
+    ) -> Expr {
+        let shown = format!("`{}`", name);
+        let checked = match receiver {
+            None => self.args(&shown, params, args, span, places),
+            Some(receiver) => {
+                let Some(((_, receiver_type), params)) = params.split_first() else {
+                    self.infer_args(args);
+                    let message = format!("{} takes no arguments, so it cannot be called on a value", shown);
+                    return self.failed(message, span);
+                };
+                let receiver = self.fit(receiver, receiver_type);
+                let places = Places { params: places.params[1..].to_vec(), ..places.clone() };
+                let rest = self.args(&shown, params, args, span, &places);
+                let rest = rest.into_iter().map(|(index, arg)| (index + 1, arg));
+                std::iter::once((0, receiver)).chain(rest).collect()
+            }
+        };
+        Expr { kind: ExprKind::Call(callee, checked), ty: result, span: span.clone() }
+    }
+
+    fn construct(
+        &mut self,
+        name: &ast::QualifiedType,
+        constructor: Constructor,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        let env = self.env;
+        let id = match constructor {
+            Constructor::Type(id) | Constructor::Variant(id, _) => id,
+        };
+        let def = env.type_(id);
+        let written = name.path.last().map(|(_, span)| span.clone()).unwrap_or_default();
+        self.refers(&written, match constructor {
+            Constructor::Type(id) => Target::Symbol(Symbol::Type(id)),
+            Constructor::Variant(id, index) => Target::Variant(id, index),
+        }, None, false);
+        if let [(_, span), _] = &name.path[..] {
+            self.refers(span, Target::Symbol(Symbol::Type(id)), None, false);
+        }
+        let type_args = self.type_args(&def.name, &def.generics, &name.type_args, span);
+        let ty = Ty::Named(id, type_args.clone());
+        self.use_hint(&ty, hint);
+        if let Constructor::Variant(_, index) = constructor {
+            let variant = &env.variants(id).unwrap_or_default()[index];
+            let params: Vec<_> =
+                variant.values.iter().map(|value| (None, value.subst(&type_args))).collect();
+            let callee = format!("`{}`", variant.name);
+            let whole = def.places.get(&variant.name).cloned();
+            let args = self.args(&callee, &params, args, span, &Places { module: id.module, whole, params: Vec::new() });
+            let args = args.into_iter().map(|(_, arg)| arg).collect();
+            return Expr { kind: ExprKind::Variant(index, args), ty, span: span.clone() };
+        }
+
+        if let Some(error) = self.cannot_make(&ty, span) {
+            self.infer_args(args);
+            return error;
+        }
+        let facts = self.infer.facts(&ty);
+        if !facts.fields.is_empty() {
+            let is_unnamed = |(name, value): &&(Option<_>, Spanned<ast::Expr>)| name.is_none() && !matches!(value.0, ast::Expr::Spread(_));
+            if let Some((_, value)) = args.iter().find(is_unnamed) {
+                let field = facts.fields.keys().next().cloned().unwrap_or_default();
+                self.infer_args(args);
+                let message = format!("name the fields of `{}`, as in `{} = ...`", def.name, field);
+                return self.failed(message, &value.1);
+            }
+            return self.record(&ty, args, span);
+        }
+        if has_spread(args) {
+            self.infer_args(args);
+            return self.failed(format!("`{}` has no fields, so `**` cannot be used", def.name), span);
+        }
+        match (self.infer.underlying(&ty), args) {
+            (Some(base), [(None, value)]) => {
+                let value = self.check(value, &base);
+                let mut value = self.named_value(value, &ty);
+                value.span = span.clone();
+                value
+            }
+            (Some(_), _) => {
+                self.infer_args(args);
+                self.failed(format!("`{}` is built from exactly one value", def.name), span)
+            }
+            (None, _) => {
+                self.infer_args(args);
+                self.failed(format!("a `{}` cannot be built like this", def.name), span)
+            }
+        }
+    }
+
+    // Methods
+
+    /// Find what `value.name(...)` calls: a method of the type itself, then of a trait. `Ok(None)`
+    /// means there is no such method. The arguments can tell which implementation of a trait is
+    /// meant, and so can the expected type. `skipped` is the number of parameters before them.
+    fn find_method(
+        &mut self,
+        ty: &Ty,
+        name: &str,
+        args: &Args,
+        skipped: usize,
+        hint: Option<&Ty>,
+    ) -> Result<Option<Method>, String> {
+        self.infer.default_literals(ty);
+        let ty = self.infer.resolve(ty);
+        for (id, args, _) in self.infer.facts(&ty).named {
+            if let Some(func) = self.env.methods.get(&(Head::Named(id), name.to_string())) {
+                return Ok(Some(Method::Own(*func, Ty::Named(id, args))));
+            }
+        }
+        if let Some(Ty::Prim(prim)) = self.infer.facts(&ty).base {
+            if let Some(func) = self.env.methods.get(&(Head::Prim(prim), name.to_string())) {
+                return Ok(Some(Method::Own(*func, Ty::Prim(prim))));
+            }
+        }
+        let traits = self.env.traits_with.get(name).cloned().unwrap_or_default();
+        let mut found = Vec::new();
+        for id in traits {
+            let extra = self.env.trait_(id).generics.len().saturating_sub(1);
+            let trait_ = TraitRef { id, args: (0..extra).map(|_| self.infer.fresh_any()).collect() };
+            let ways = self.infer.implementations(&ty, &trait_, 0);
+            if !ways.is_empty() {
+                found.push((trait_, ways));
+            }
+        }
+        // Like other names, the traits of a program hide those of the prelude.
+        if found.iter().any(|(trait_, _)| trait_.id.module != PRELUDE) {
+            found.retain(|(trait_, _)| trait_.id.module != PRELUDE);
+        }
+        if found.len() > 1 {
+            let names: Vec<_> =
+                found.iter().map(|(trait_, _)| format!("`{}`", self.env.trait_(trait_.id).name)).collect();
+            return Err(format!(
+                "`{}` has several methods `{}`, from the traits {}",
+                self.show(&ty),
+                name,
+                names.join(" and ")
+            ));
+        }
+        let Some((trait_, mut ways)) = found.pop() else { return Ok(None) };
+        if ways.len() > 1 && args.iter().all(|(name, _)| name.is_none()) && !has_spread(args) {
+            let types: Vec<Ty> = args.iter().map(|(_, arg)| self.type_of(arg)).collect();
+            // First what the arguments say, then the expected type, and last the types that literals
+            // have when nothing else decides.
+            for (step, (hint, defaults)) in [(None, false), (hint, false), (hint, true)].into_iter().enumerate() {
+                let fits = |way: &&Implementation| {
+                    self.accepts(&ty, &trait_, way, name, &types, skipped, hint, defaults)
+                };
+                let fitting: Vec<_> = ways.iter().filter(fits).cloned().collect();
+                if !fitting.is_empty() {
+                    ways = fitting;
+                } else if step == 0 {
+                    let message = self.infer.several_ways(&ty, &trait_, &ways);
+                    return Err(message + ". None of them takes these arguments");
+                }
+            }
+        }
+        if ways.len() > 1 {
+            let mut message = self.infer.several_ways(&ty, &trait_, &ways);
+            if !trait_.args.is_empty() {
+                message += ". Nothing here tells which one is meant";
+            }
+            return Err(message);
+        }
+        let way = self.infer.decide(ways.remove(0), &trait_, 0);
+        Ok(Some(Method::Trait(trait_, way)))
+    }
+
+    /// The type of an argument before it is known what is expected. It is only checked once.
+    fn type_of(&mut self, arg: &Spanned<ast::Expr>) -> Ty {
+        let value = self.expr(arg, None);
+        let ty = value.ty.clone();
+        self.checked.insert(arg, value);
+        ty
+    }
+
+    /// Whether a method of this implementation can be called with these arguments, for this result.
+    #[allow(clippy::too_many_arguments)]
+    fn accepts(
+        &mut self,
+        ty: &Ty,
+        trait_: &TraitRef,
+        way: &Implementation,
+        name: &str,
+        args: &[Ty],
+        skipped: usize,
+        hint: Option<&Ty>,
+        defaults: bool,
+    ) -> bool {
+        let env = self.env;
+        self.infer.attempt(|infer| {
+            if defaults {
+                args.iter().for_each(|ty| infer.default_literals(ty));
+            }
+            let method = match infer.decide(way.clone(), trait_, 0) {
+                Implementation::Bound(_) | Implementation::Each => {
+                    let member = env.trait_(trait_.id).members.iter().find(|member| member.name == name);
+                    member.map(|member| (&member.params, &member.result, trait_.with(ty)))
+                }
+                Implementation::Impl { id, args, .. } => {
+                    let func = env.impl_(id).methods.get(name).map(|id| env.func(*id));
+                    func.map(|func| (&func.params, &func.result, args))
+                }
+            };
+            // A missing method is reported where the trait is implemented.
+            let Some((params, result, all)) = method else { return true };
+            let mut params = params.iter().skip(skipped);
+            params.len() == args.len()
+                && args.iter().all(|arg| params.next().map_or(false, |param| infer.coerce(arg, &param.ty.subst(&all))))
+                && hint.map_or(true, |hint| infer.coerce(&result.subst(&all), hint))
+        })
+    }
+
+    fn has_method(&mut self, ty: &Ty, name: &str) -> bool {
+        !matches!(self.find_method(ty, name, &[], 0, None), Ok(None))
+    }
+
+    fn method_call(
+        &mut self,
+        object: Expr,
+        name: &Spanned<String>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        if name.0 == MARKER {
+            self.suggest_members(&object.ty, false);
+        }
+        if object.ty.has_error() {
+            self.infer_args(args);
+            return error_expr(span);
+        }
+        if let Some(ty) = self.infer.facts(&object.ty).fields.remove(&name.0) {
+            self.refers_to_field(&object.ty, name, &ty);
+            let field_span = object.span.start..name.1.end.max(object.span.start);
+            let kind = ExprKind::Field(Box::new(object), name.0.clone());
+            return self.call_value(Expr { kind, ty, span: field_span }, args, span);
+        }
+        match self.find_method(&object.ty, &name.0, args, 1, hint) {
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, &name.1)
+            }
+            Ok(None) => {
+                self.infer_args(args);
+                let message = self.no_member("method", &object.ty, &name.0);
+                self.failed(message, &name.1)
+            }
+            Ok(Some(method)) => {
+                let ty = object.ty.clone();
+                self.call_method(method, &ty, Some(object), name, args, span, hint)
+            }
+        }
+    }
+
+    /// `Type.name(...)`
+    fn associated_call(
+        &mut self,
+        ty: &Ty,
+        shown: &str,
+        name: &Spanned<String>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        if name.0 == MARKER {
+            self.suggest_members(ty, true);
+        }
+        if *ty == Ty::Error {
+            self.infer_args(args);
+            return error_expr(span);
+        }
+        match self.find_method(ty, &name.0, args, 0, hint) {
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, &name.1)
+            }
+            Ok(None) => {
+                self.infer_args(args);
+                self.failed(format!("`{}` has no function `{}`", shown, name.0), &name.1)
+            }
+            Ok(Some(method)) => self.call_method(method, ty, None, name, args, span, hint),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_method(
+        &mut self,
+        method: Method,
+        ty: &Ty,
+        receiver: Option<Expr>,
+        name: &Spanned<String>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        let env = self.env;
+        let target = match &method {
+            Method::Own(id, _) => Some(Target::Symbol(Symbol::Func(*id))),
+            Method::Trait(_, Implementation::Impl { id, .. }) if env.impl_(*id).methods.contains_key(&name.0) => {
+                Some(Target::Symbol(Symbol::Func(env.impl_(*id).methods[&name.0])))
+            }
+            Method::Trait(trait_, _) => {
+                let members = &env.trait_(trait_.id).members;
+                members.iter().position(|member| member.name == name.0).map(|index| Target::Member(trait_.id, index))
+            }
+        };
+        if let Some(target) = target {
+            self.refers(&name.1, target, None, false);
+        }
+        match method {
+            Method::Own(id, target) => {
+                let def = env.func(id);
+                if !def.exported && id.module != self.module {
+                    let message = format!("method `{}` is private to its module. Write `export def` there, if others should use it", name.0);
+                    self.error(message, &name.1);
+                    self.add_note(Some(Note::within("it is defined here", def.span.clone(), id.module)));
+                }
+                let type_args = self.type_args(&def.name, &def.generics, &[], &name.1);
+                if let Owner::Type(owner) = &def.owner {
+                    if !self.infer.unify(&owner.subst(&type_args), &target) {
+                        let message = format!(
+                            "`{}` is a method of `{}`, not of `{}`",
+                            name.0,
+                            env.show(owner),
+                            self.show(&target)
+                        ) + if name.0 == "shared" && id.module == PRELUDE { ". It is your own already" } else { "" };
+                        self.infer_args(args);
+                        return self.failed(message, &name.1);
+                    }
+                }
+                self.call_func(id, type_args, receiver, args, span, hint)
+            }
+            Method::Trait(trait_, Implementation::Impl { id, args: type_args, .. }) => {
+                let def = env.impl_(id);
+                match def.methods.get(&name.0) {
+                    Some(func) => {
+                        self.require(&env.trait_(trait_.id).name, &def.generics, &type_args, &name.1);
+                        self.call_func(*func, type_args, receiver, args, span, hint)
+                    }
+                    // The missing method is reported where the trait is implemented.
+                    None => {
+                        self.infer_args(args);
+                        error_expr(span)
+                    }
+                }
+            }
+            Method::Trait(trait_, way @ (Implementation::Bound(_) | Implementation::Each)) => {
+                let trait_args = if let Implementation::Bound(args) = way { args } else { Vec::new() };
+                let ty = self.infer.resolve(ty).unheld().clone();
+                let members = &env.trait_(trait_.id).members;
+                let Some(index) = members.iter().position(|member| member.name == name.0) else {
+                    unreachable!("the trait was found by the name of its member");
+                };
+                let member = &members[index];
+                let trait_id = trait_.id;
+                let trait_ = TraitRef { id: trait_id, args: trait_args };
+                let self_type = trait_.with(&ty);
+                let params: Vec<_> =
+                    member.params.iter().map(|param| (None, param.ty.subst(&self_type))).collect();
+                let result = member.result.subst(&self_type);
+                let callee = Callee::TraitMember { trait_, member: index, ty };
+                let places = Places::of(trait_id.module, &member.span, &member.params);
+                self.call_with(&member.name, callee, &params, result, receiver, args, span, &places)
+            }
+        }
+    }
+
+    // Blocks and control flow
+
+    fn wanted(&mut self, value: Expr, want: &Want) -> Expr {
+        match want {
+            Want::Type(ty) => self.fit(value, ty),
+            Want::Nothing | Want::Value => value,
+        }
+    }
+
+    fn assigned(&mut self, expr: &AssignExpr, want: Want) -> Expr {
+        match expr {
+            AssignExpr::Expr(expr) => self.wanted_expr(expr, &want),
+            AssignExpr::BlockExpr(block, span) => self.block_expr(block, span, want),
+        }
+    }
+
+    fn block_expr(&mut self, block: &BlockExpr, span: &Span, want: Want) -> Expr {
+        match block {
+            BlockExpr::Block(block) => self.block(block, span, want),
+            BlockExpr::If(if_) => self.if_(if_, span, want),
+            BlockExpr::Match(match_) => self.match_(match_, span, want),
+            BlockExpr::While(while_) => {
+                let condition = Box::new(self.check(&while_.expr, &Ty::Prim(Prim::Bool)));
+                let body = Box::new(self.control(&while_.body, span, Want::Nothing));
+                // This only ends together with the function, so it does not need a value.
+                let is_endless = matches!(while_.expr.0, ast::Expr::Literal(ast::Literal::Bool(true)));
+                let mut value = unit_expr(ExprKind::While(condition, body), span);
+                if let (true, Want::Type(ty)) = (is_endless, &want) {
+                    if !self.infer.coerce(&Ty::unit(), ty) {
+                        value.ty = Ty::Never;
+                    }
+                }
+                self.wanted(value, &want)
+            }
+            BlockExpr::For(for_) => {
+                let value = self.for_(for_, span);
+                self.wanted(value, &want)
+            }
+        }
+    }
+
+    fn wanted_expr(&mut self, expr: &Spanned<ast::Expr>, want: &Want) -> Expr {
+        // At the end of a function without a result, a call can have one, as anywhere else.
+        let is_call = matches!(&expr.0, ast::Expr::Call(..) | ast::Expr::Try(_));
+        match want {
+            Want::Type(ty) if is_call && self.infer.shallow(ty).is_unit() => {
+                let value = self.expr(expr, None);
+                let is_open = self.infer.open_kind(&value.ty) == Some(Kind::Any);
+                if is_open || value.ty.is_changing() || self.infer.coerce(&value.ty, ty) {
+                    return self.fit(value, ty);
+                }
+                self.ignored.push((value.ty.clone(), called(&value), value.span.clone()));
+                let span = value.span.clone();
+                unit_expr(ExprKind::Block(vec![value]), &span)
+            }
+            Want::Type(ty) => self.check(expr, ty),
+            Want::Value => self.expr(expr, None),
+            Want::Nothing => {
+                let value = self.expr(expr, None);
+                self.ignored.push((value.ty.clone(), called(&value), value.span.clone()));
+                value
+            }
+        }
+    }
+
+    fn control(&mut self, body: &ControlExpr, span: &Span, want: Want) -> Expr {
+        match body {
+            ControlExpr::Expr(expr) => self.wanted_expr(expr, &want),
+            ControlExpr::Block(block) => {
+                let first = block.body.first().map_or(span.start, |(_, first)| first.start);
+                let last = block.body.last().map_or(span.end, |(_, last)| last.end);
+                self.block(block, &(first..last), want)
+            }
+        }
+    }
+
+    fn block(&mut self, block: &ast::Block, span: &Span, want: Want) -> Expr {
+        self.scoped(|checker| {
+            let mut values = Vec::new();
+            let mut never = false;
+            let mut ty = Ty::unit();
+            for (index, (statement, statement_span)) in block.body.iter().enumerate() {
+                let is_last = index + 1 == block.body.len();
+                let want = if is_last { want.clone() } else { Want::Nothing };
+                let value = checker.statement(statement, statement_span, &want);
+                never |= value.ty == Ty::Never;
+                if is_last && !matches!(want, Want::Nothing) {
+                    ty = value.ty.clone();
+                }
+                values.push(value);
+            }
+            if never {
+                ty = Ty::Never;
+            }
+            Expr { kind: ExprKind::Block(values), ty, span: span.clone() }
+        })
+    }
+
+    fn statement(&mut self, statement: &Statement, span: &Span, want: &Want) -> Expr {
+        let value = match statement {
+            Statement::Expr(expr) => return self.assigned(expr, want.clone()),
+            Statement::Let(let_) => {
+                let (ty, permission, value) = match &let_.ty {
+                    Some(ty) => {
+                        let place = &ty.1;
+                        let (ty, permission) = self.permitted_annotation(ty);
+                        let before = self.errors.len();
+                        let value = self.assigned(&let_.value, Want::Type(ty.clone()));
+                        self.explain_since(before, &results(&let_.value), None, Some(Note::new(BECAUSE, place.clone())));
+                        (ty, permission, value)
+                    }
+                    None => {
+                        let value = self.assigned(&let_.value, Want::Value);
+                        (value.ty.clone(), None, value)
+                    }
+                };
+                let copy_of = self.original(&value);
+                // `let _ = x.give` releases it now, like every other `_`, and not at the end of the block.
+                let named = match &let_.pattern {
+                    ast::Pattern::Name((name, span), None) if name != "_" => Some((name, span)),
+                    _ => None,
+                };
+                let Some((name, name_span)) = named else {
+                    let first = self.frame.locals.len();
+                    let value = self.destructure(&let_.pattern, value, span);
+                    self.frame.locals[first..].iter_mut().for_each(|local| local.copy_of = copy_of.clone());
+                    return value;
+                };
+                let id = self.declare(name.clone(), ty);
+                self.declared(id, name_span);
+                self.frame.locals[id].permission = permission;
+                self.frame.locals[id].copy_of = copy_of;
+                unit_expr(ExprKind::Let(id, Box::new(value)), span)
+            }
+            Statement::Assign(assign) => self.assign(assign, span),
+            Statement::Return(value) => {
+                let result = self.frame.result.clone();
+                let before = self.errors.len();
+                let returned = value.as_ref().map(|value| results(value)).unwrap_or_default();
+                let value = match value {
+                    // `return f()` asks for a value, so it is not ignored.
+                    Some(value) => Some(Box::new(match &**value {
+                        AssignExpr::Expr(value) => self.check(value, &result),
+                        value => self.assigned(value, Want::Type(result)),
+                    })),
+                    None => {
+                        if !self.infer.coerce(&Ty::unit(), &result) {
+                            let result = self.show(&result);
+                            self.error(format!("expected a value of type `{}` to return", result), span);
+                        }
+                        None
+                    }
+                };
+                if let (true, Some(place)) = (self.outer.is_empty(), self.result_span.clone()) {
+                    self.explain_since(before, &returned, None, Some(Note::new(BECAUSE, place)));
+                }
+                return Expr { kind: ExprKind::Return(value), ty: Ty::Never, span: span.clone() };
+            }
+        };
+        match want {
+            Want::Type(ty) if !self.infer.coerce(&Ty::unit(), ty) => {
+                let mut message = format!("expected a value of type `{}` at the end of this block", self.show(ty));
+                if let (Statement::Assign(_), Ty::Prim(Prim::Bool)) = (statement, self.infer.shallow(ty)) {
+                    message += ". To compare, write `==`";
+                }
+                self.failed(message, span)
+            }
+            _ => value,
+        }
+    }
+
+    /// `let (a, b) = value`
+    fn destructure(&mut self, pattern: &ast::Pattern, value: Expr, span: &Span) -> Expr {
+        let value = self.matched(value);
+        // The variables of the pattern may hide others, but not each other.
+        self.frame.scopes.push(HashMap::new());
+        let pattern = self.pattern(pattern, &value.ty);
+        let names = self.frame.scopes.pop().expect("it was just added");
+        self.frame.scopes.last_mut().expect("there is always a scope").extend(names);
+        if let Some(missing) = patterns::missing(self.env, std::slice::from_ref(&pattern)).first() {
+            let message = match missing.as_str() {
+                "_" => "this only fits some values. Use `match` for them, with another arm for the others".to_string(),
+                _ => format!("this does not cover `{}`, use `match` instead", missing),
+            };
+            self.error(message, span);
+        }
+        unit_expr(ExprKind::Destructure(pattern, Box::new(value)), span)
+    }
+
+    /// `value?` is the value in an `Option` or `Result`. If there is none, the function returns:
+    ///
+    ///     let tried: given Result[A, E] = value
+    ///     match tried:
+    ///     | Ok(x) => x.give
+    ///     | Err(e) => return Err(e.give)
+    ///
+    /// The error becomes the type that the function fails with, which can have fewer fields.
+    fn try_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
+        // What is tried usually has the same enum as the result of the function.
+        let returned = self.frame.result.clone();
+        let hint = match (hint, self.infer.as_enum(&returned)) {
+            (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Option") => {
+                Some(Ty::Named(id, vec![hint.clone()]))
+            }
+            // The error becomes the one of the function, so `{message = ...}` can be made as that.
+            (hint, Some((id, args))) if Some(id) == self.env.prelude_type("Result") => {
+                let value = hint.cloned().unwrap_or_else(|| self.infer.fresh_any());
+                Some(Ty::Named(id, vec![value, args[1].clone()]))
+            }
+            _ => None,
+        };
+        let value = self.expr(value, hint.as_ref());
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        let (result, option) = (self.env.prelude_type("Result"), self.env.prelude_type("Option"));
+        let found = self.infer.as_enum(&value.ty).filter(|(id, _)| Some(*id) == result || Some(*id) == option);
+        let Some((id, args)) = found else {
+            if self.infer.open_kind(&value.ty) == Some(Kind::Any) {
+                return self.failed("the type must be known before `?`. Add a type annotation", &value.span);
+            }
+            let message = format!("`?` is for an `Option` or a `Result`, not for `{}`", self.show(&value.ty));
+            return self.failed(message, &value.span);
+        };
+        if self.is_constant && self.outer.is_empty() {
+            return self.failed("`?` returns from a function, and this is a constant", span);
+        }
+        let is_result = Some(id) == result;
+        // Nothing may have said yet what a function without a name gives.
+        if self.infer.open_kind(&returned) == Some(Kind::Any) {
+            let unknown = args.iter().map(|_| self.infer.fresh_any()).collect();
+            self.infer.unify(&returned, &Ty::Named(id, unknown));
+        }
+        let target = self.infer.as_enum(&returned).filter(|(other, _)| *other == id);
+        let Some((_, target)) = target else {
+            if returned.has_error() {
+                return error_expr(span);
+            }
+            let other = self.infer.as_enum(&returned).map(|(other, _)| other);
+            let mut message = match is_result {
+                true => "`?` returns the error".to_string(),
+                false => "`?` returns `None` if there is no value".to_string(),
+            };
+            message += &format!(", but this function gives `{}`", self.show(&returned));
+            if is_result && other == option {
+                message += ". Use `.ok()?` to leave out the error";
+            } else if !is_result && other == result {
+                message += ". Use `.okOr(...)?` to say what the error is";
+            }
+            return self.failed(message, span);
+        };
+        if is_result && !self.infer.attempt(|infer| infer.coerce(&args[1], &target[1])) {
+            let message = format!(
+                "this fails with `{}`, but the function with `{}`. Convert it with `.mapErr(fn(e) => ...)?`",
+                self.show(&args[1]),
+                self.show(&target[1])
+            );
+            return self.failed(message, span);
+        }
+
+        self.take_apart(value, id, &args, args[0].clone(), &mut |checker, value| match value {
+            Ok(value) => value,
+            Err(error) => {
+                let (name, values) = match error {
+                    Some(error) => ("Err", vec![checker.fit(error, &target[1])]),
+                    None => ("None", Vec::new()),
+                };
+                let failure = checker.variant(id, name, values, &target, span);
+                let failure = checker.name_literal(failure, Some(&returned));
+                let failure = checker.fit(failure, &returned);
+                Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() }
+            }
+        })
+    }
+
+    fn variant(&self, id: TypeId, name: &str, values: Vec<Expr>, args: &[Ty], span: &Span) -> Expr {
+        let mut variants = self.env.variants(id).unwrap_or_default().iter();
+        let index = variants.position(|variant| variant.name == name).expect("a variant of the library");
+        Expr { kind: ExprKind::Variant(index, values), ty: Ty::Named(id, args.to_vec()), span: span.clone() }
+    }
+
+    /// A `match` over an `Option` or `Result`, which owns what is in it. The arms get the value, or the
+    /// error if there is one.
+    fn take_apart(
+        &mut self,
+        value: Expr,
+        id: TypeId,
+        args: &[Ty],
+        ty: Ty,
+        arm: &mut dyn FnMut(&mut Self, Result<Expr, Option<Expr>>) -> Expr,
+    ) -> Expr {
+        let span = value.span.clone();
+        let matched = Ty::Named(id, args.to_vec());
+        let value = self.fit(value, &matched);
+        self.scoped(|checker| {
+            let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+            let give = |id: LocalId, ty: &Ty| {
+                let kind = ExprKind::Access(ast::AccessOp::Give, Box::new(local(id, ty)));
+                Expr { kind, ty: ty.clone(), span: span.clone() }
+            };
+            let tried = checker.declare(String::new(), matched.clone());
+            let kind = ast::PermissionKind::Given;
+            checker.frame.locals[tried].permission = Some(Permission { kind, origins: Vec::new() });
+            let found = checker.declare(String::new(), args[0].clone());
+            let error = args.get(1).map(|ty| (checker.declare(String::new(), ty.clone()), ty));
+            let good = arm(checker, Ok(give(found, &args[0])));
+            let bad = arm(checker, Err(error.map(|(id, ty)| give(id, ty))));
+
+            let variants = checker.env.variants(id).unwrap_or_default();
+            let pattern = |names: [&str; 2], values: Vec<Pattern>| {
+                let index = variants.iter().position(|variant| names.contains(&variant.name.as_str()));
+                Pattern::Variant { of: Cases::Enum(id), index: index.expect("a variant of the library"), values }
+            };
+            let arms = vec![
+                (pattern(["Ok", "Some"], vec![Pattern::Bind(found)]), good),
+                (pattern(["Err", "None"], error.iter().map(|(id, _)| Pattern::Bind(*id)).collect()), bad),
+            ];
+            let match_ = ExprKind::Match(Box::new(local(tried, &matched)), arms);
+            let match_ = Expr { kind: match_, ty: ty.clone(), span: span.clone() };
+            let start = unit_expr(ExprKind::Let(tried, Box::new(value)), &span);
+            Expr { kind: ExprKind::Block(vec![start, match_]), ty, span: span.clone() }
+        })
+    }
+
+    /// Type arguments do not convert, but a `Result` is so often passed on that it does, if its value
+    /// and its error would.
+    fn fit_result(&mut self, value: &Expr, expected: &Ty) -> Option<Expr> {
+        let result = self.env.prelude_type("Result")?;
+        let (Ty::Named(id, args), Ty::Named(other, target)) =
+            (self.infer.shallow(&value.ty), self.infer.shallow(expected))
+        else {
+            return None;
+        };
+        let is_changed = matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if id != result || other != result || is_changed {
+            return None;
+        }
+        if !self.infer.attempt(|infer| args.iter().zip(&target).all(|(from, to)| infer.coerce(from, to))) {
+            return None;
+        }
+        let span = value.span.clone();
+        Some(self.take_apart(value.clone(), id, &args, expected.clone(), &mut |checker, value| {
+            let (name, value, ty) = match value {
+                Ok(value) => ("Ok", value, &target[0]),
+                Err(error) => ("Err", error.expect("a `Result` has errors"), &target[1]),
+            };
+            let value = checker.fit(value, ty);
+            checker.variant(id, name, vec![value], &target, &span)
+        }))
+    }
+
+    /// A value with the enum or tuple type that patterns can take apart. For
+    /// `def type MaybeInt = Option[i32]`, that is `Option[i32]`.
+    fn matched(&mut self, value: Expr) -> Expr {
+        let value = self.stored(value);
+        if let Some((id, args)) = self.infer.as_enum(&value.ty) {
+            return self.fit(value, &Ty::Named(id, args));
+        }
+        match self.infer.facts(&value.ty).base {
+            Some(ty @ (Ty::Tuple(_) | Ty::Union(_))) => self.fit(value, &ty),
+            _ => value,
+        }
+    }
+
+    fn assign(&mut self, assign: &ast::Assign, span: &Span) -> Expr {
+        let mut root = &assign.target.0;
+        while let ast::Expr::Member(object, _) | ast::Expr::Index(object, _) = root {
+            root = &object.0;
+        }
+        if let ast::Expr::QualifiedIdent(name) = root {
+            let text = &name.path[0].0;
+            if self.local(text, &assign.target.1).is_none() {
+                let message = match self.env.lookup(self.module, text) {
+                    _ if self.size_param(text).is_some() => format!("`{}` is a size, so it cannot be changed", text),
+                    Some(_) => format!("`{}` is not a variable, so it cannot be changed", text),
+                    None => {
+                        let near = hints::did_you_mean(text, self.known_names().iter().map(|name| &name[..]));
+                        format!("`{0}` is not defined, use `let {0} = ...`{1}", text, near)
+                    }
+                };
+                self.assigned(&assign.value, Want::Value);
+                return self.failed(message, &assign.target.1);
+            }
+        }
+        if let Some(value) = self.map_assign(assign, span) {
+            return value;
+        }
+        let target = self.expr(&assign.target, None);
+        if target.ty.is_changing() {
+            let message = "this function can change something, so the variable cannot get another one";
+            self.error(message, &assign.target.1);
+        }
+        let before = self.errors.len();
+        let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
+        if let ExprKind::Local(id) = target.kind {
+            if let Some(origin) = self.frame.locals[id].origin.clone() {
+                let note = format!("`{}` got its type here", self.frame.locals[id].name);
+                self.explain_since(before, &results(&assign.value), None, Some(Note::new(note, origin)));
+            }
+        }
+        unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
+    }
+
+    fn if_(&mut self, if_: &ast::IfExpr, span: &Span, want: Want) -> Expr {
+        let arms = std::iter::once((&*if_.main_expr, &*if_.main_body))
+            .chain(if_.elif_expr_body.iter().map(|(condition, body)| (condition, body)));
+        let otherwise = (*if_.else_body).as_ref();
+        let mut branches = Branches::new(match otherwise {
+            Some(_) => want.clone(),
+            // Without `else` there is not always a value.
+            None => Want::Nothing,
+        });
+        let mut checked = Vec::new();
+        for (condition, body) in arms {
+            let condition = self.check(condition, &Ty::Prim(Prim::Bool));
+            checked.push((condition, branches.check(self, |checker, want| checker.control(body, span, want))));
+        }
+        let otherwise = otherwise.map(|body| {
+            branches.check(self, |checker, want| checker.control(body, span, want))
+        });
+        let has_else = otherwise.is_some();
+        let ty = if has_else { branches.ty() } else { Ty::unit() };
+        let mut rest = otherwise;
+        for (condition, body) in checked.into_iter().rev() {
+            let span = condition.span.start..span.end;
+            let kind = ExprKind::If(Box::new(condition), Box::new(body), rest.map(Box::new));
+            rest = Some(Expr { kind, ty: ty.clone(), span });
+        }
+        let value = Expr { span: span.clone(), ..rest.expect("an `if` has at least one branch") };
+        match &want {
+            Want::Type(ty) if !has_else && !self.infer.coerce(&Ty::unit(), ty) => {
+                let message = format!("expected a value of type `{}`, but there is no `else`", self.show(ty));
+                self.failed(message, span)
+            }
+            _ => value,
+        }
+    }
+
+    fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
+        let values = self.expr(&for_.expr, None);
+        self.item = self.how_to_change(&values);
+        if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
+            if let Some((trait_, way)) = self.implements("CollectionGive", &values.ty) {
+                return self.for_taken(for_, values, trait_, way, span);
+            }
+        }
+        if self.prelude_type(&values.ty, "Map").is_some() || self.prelude_type(&values.ty, "Set").is_some() {
+            return self.for_map(for_, values, span);
+        }
+        if let Some((trait_, way)) = self.loops_with("Iterate", &values.ty) {
+            return self.for_next(for_, values, trait_, way, span);
+        }
+        if let Some((trait_, way)) = self.loops_with("Collection", &values.ty) {
+            return self.for_places(for_, values, trait_, way, span);
+        }
+        let range = self.env.prelude_type("Range").map(|id| Ty::Named(id, Vec::new()));
+        let ty = match self.infer.element(&values.ty) {
+            None if self.infer.open_kind(&values.ty) == Some(Kind::Any) => {
+                self.error("the type must be known before a loop. Add a type annotation", &for_.expr.1);
+                Ty::Error
+            }
+            _ if values.ty.has_error() => Ty::Error,
+            Some(element) => element,
+            None if range.map_or(false, |range| self.infer.coerce(&values.ty, &range)) => {
+                Ty::Prim(Prim::Int(32, true))
+            }
+            None => {
+                let ty = self.show(&values.ty);
+                let message = format!(
+                    "cannot loop over `{}`, only over a `Vec`, `range(...)`, or a type that implements `Collection` or `Iterate`",
+                    ty
+                );
+                self.error(message, &for_.expr.1);
+                Ty::Error
+            }
+        };
+        let op = match &values.kind {
+            ExprKind::Access(ast::AccessOp::Mut, _) => Some(ast::AccessOp::Mut),
+            ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => None,
+            _ => Some(ast::AccessOp::Give),
+        };
+        self.scoped(|checker| {
+            let (id, body) = checker.loop_body(for_, ty, op, span);
+            unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), span)
+        })
+    }
+
+    /// How to write a loop so that it changes what it goes through, or nothing if that is not possible.
+    fn how_to_change(&mut self, values: &Expr) -> String {
+        if let ExprKind::Call(Callee::Func(id, _), args) = &values.kind {
+            let name = self.env.func(*id).name.rsplit('.').next().unwrap_or_default();
+            if let ("values", [(_, map)]) = (name, &args[..]) {
+                let map = permissions::unconverted(map);
+                if self.prelude_type(&map.ty, "Map").is_some() && permissions::Path::of(map).is_some() {
+                    return format!(". To change the values, loop over `{}.mut.valuesMut()`", self.shown_place(map));
+                }
+            }
+        }
+        if self.infer.facts(&values.ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id)) {
+            return ". A loop over a `range` always goes on with the next number, but `while` does not".to_string();
+        }
+        let can_change = permissions::Path::of(values).is_some()
+            && !values.ty.has_error()
+            && (self.infer.element(&values.ty).is_some()
+                || self.prelude_type(&values.ty, "Map").is_some()
+                || self.implements("CollectionMut", &values.ty).is_some());
+        match can_change {
+            true => format!(". To change what is in `{0}`, loop over `{0}.mut`", self.shown_place(values)),
+            false => String::new(),
+        }
+    }
+
+    /// What to say if somebody changes a copy of this and nothing else happens. `None` if it is not a variable, or a part of one.
+    fn original(&self, value: &Expr) -> Option<String> {
+        let value = permissions::unconverted(value);
+        permissions::Path::of(value)?;
+        Some(format!(". This is a copy of `{}`. Write `.mut` after that to change the original", self.shown_place(value)))
+    }
+
+    /// Variables since `first` are items of a loop, or parts of what a `match` takes apart.
+    fn mark_items(&mut self, first: LocalId, item: &str) {
+        self.frame.locals[first..].iter_mut().filter(|local| !local.name.is_empty()).for_each(|local| local.item = Some(item.to_string()));
+    }
+
+    /// Declares what a loop gives a value to. A pattern takes it apart at the start of the body.
+    fn loop_body(
+        &mut self,
+        for_: &ast::ForExpr,
+        ty: Ty,
+        op: Option<ast::AccessOp>,
+        span: &Span,
+    ) -> (LocalId, Expr) {
+        let (first, item) = (self.frame.locals.len(), std::mem::take(&mut self.item));
+        if let ast::Pattern::Name((name, name_span), None) = &for_.pattern {
+            let id = self.declare(name.clone(), ty);
+            self.declared(id, name_span);
+            self.mark_items(first, &item);
+            return (id, self.control(&for_.body, span, Want::Nothing));
+        }
+        let id = self.declare(String::new(), ty.clone());
+        let place = for_.pattern.span();
+        let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: place.clone() };
+        let value = match op {
+            Some(op) => Expr { kind: ExprKind::Access(op, Box::new(value)), ty, span: place.clone() },
+            None => value,
+        };
+        let take_apart = self.destructure(&for_.pattern, value, place);
+        self.mark_items(first, &item);
+        let body = self.control(&for_.body, span, Want::Nothing);
+        (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
+    }
+
+    /// How a type implements `Iterate` or `Collection` of the prelude, if loops over it are not built in.
+    fn loops_with(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
+        let is_built_in = self.infer.element(ty).is_some()
+            || self.infer.facts(ty).named.iter().any(|(id, ..)| self.env.prelude_type("Range") == Some(*id));
+        if is_built_in { None } else { self.implements(name, ty) }
+    }
+
+    /// How a type implements a trait of the prelude, with any arguments.
+    fn implements(&mut self, name: &str, ty: &Ty) -> Option<(TraitRef, Implementation)> {
+        let id = self.env.prelude_trait(name)?;
+        let args = self.env.trait_(id).generics.iter().skip(1).map(|_| self.infer.fresh_any()).collect();
+        let trait_ = TraitRef { id, args };
+        if ty.has_error() || self.infer.open_kind(ty).is_some() {
+            return None;
+        }
+        let way = self.infer.implementation(ty, &trait_).ok()?;
+        Some((trait_, way))
+    }
+
+    /// A loop over `values.give` is one over the iterator `values.give.taken()`.
+    fn for_taken(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        let (ty, start) = (values.ty.clone(), values.span.clone());
+        let name = ("taken".to_string(), start.clone());
+        let taken = self.call_method(Method::Trait(trait_, way), &ty, Some(values), &name, &[], &start, None);
+        if taken.ty.has_error() {
+            return error_expr(span);
+        }
+        match self.implements("Iterate", &taken.ty) {
+            Some((trait_, way)) => self.for_next(for_, taken, trait_, way, span),
+            None => {
+                let message = format!(
+                    "`taken` of `{}` gives a `{}`, which does not implement `Iterate`",
+                    self.show(&ty),
+                    self.show(&taken.ty)
+                );
+                self.failed(message, &start)
+            }
+        }
+    }
+
+    /// A loop over a collection of the program goes from place to place:
+    ///
+    ///     let collection = values
+    ///     let place = None
+    ///     let more = true
+    ///     while more:
+    ///         place = collection.nextPlace(place.give)
+    ///         match place:
+    ///         | Some(here) =>
+    ///             let x = collection.itemAt(here)
+    ///             body
+    ///         | None => more = false
+    ///
+    /// With `values.mut`, it is `collection.mut.changeAt(here)`.
+    fn for_places(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        const WHOLE: &str = "what this loop goes through";
+        const PLACE: &str = "the place of this loop";
+        const HERE: &str = "the place of this element";
+        let start = values.span.clone();
+        let ty = values.ty.clone();
+        let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _));
+        if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
+            let message = format!(
+                "a loop cannot take what is in a `{}`, because it does not implement `CollectionGive`. \
+                 Write it without `.give` to only borrow",
+                self.show(&ty)
+            );
+            return self.failed(message, &start);
+        }
+        // Also `for x in map.mut.valuesMut()`, whose result can be changed
+        let changing = if is_mut || self.gives_mut(&values) { self.loops_with("CollectionMut", &ty) } else { None };
+        if is_mut && changing.is_none() {
+            let message = format!(
+                "a loop cannot change what is in a `{}`, because it does not implement `CollectionMut`",
+                self.show(&ty)
+            );
+            return self.failed(message, &start);
+        }
+        let Some(option) = self.env.prelude_type("Option") else { return error_expr(span) };
+        let bool_ = Ty::Prim(Prim::Bool);
+        let place_ty = Ty::Named(option, vec![trait_.args[1].clone()]);
+        let variants = self.env.variants(option).unwrap_or_default();
+        let index = |name: &str| variants.iter().position(|variant| variant.name == name).unwrap_or_default();
+        let (some, none) = (index("Some"), index("None"));
+        let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: start.clone() };
+        let literal =
+            |value: bool| Expr { kind: ExprKind::Literal(Literal::Bool(value)), ty: bool_.clone(), span: start.clone() };
+        // These names cannot be written in a program.
+        let name = |name: &str| {
+            let path = vec![(name.to_string(), start.clone())];
+            (ast::Expr::QualifiedIdent(ast::QualifiedType { path, type_args: Vec::new() }), start.clone())
+        };
+        self.scoped(|checker| {
+            let whole = checker.declare(WHOLE.to_string(), ty.clone());
+            let place = checker.declare(PLACE.to_string(), place_ty.clone());
+            let kind = ast::PermissionKind::Given;
+            checker.frame.locals[place].permission = Some(Permission { kind, origins: Vec::new() });
+            let more = checker.declare(String::new(), bool_.clone());
+
+            let before = (ast::Expr::Access(Box::new(name(PLACE)), ast::AccessOp::Give), start.clone());
+            let method = |name: &str| (name.to_string(), start.clone());
+            let next = checker.call_method(
+                Method::Trait(trait_.clone(), way.clone()),
+                &ty,
+                Some(local(whole, &ty)),
+                &method("nextPlace"),
+                &[(None, before)],
+                &start,
+                Some(&place_ty),
+            );
+            let (here, items) = checker.scoped(|checker| {
+                let here = checker.declare(HERE.to_string(), trait_.args[1].clone());
+                let args = [(None, name(HERE))];
+                let item = match changing {
+                    Some((trait_, way)) => {
+                        let place = Box::new(local(whole, &ty));
+                        let whole = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, place), ty: ty.clone(), span: start.clone() };
+                        checker.call_method(Method::Trait(trait_, way), &ty, Some(whole), &method("changeAt"), &args, &start, None)
+                    }
+                    None => {
+                        let whole = local(whole, &ty);
+                        checker.call_method(Method::Trait(trait_, way), &ty, Some(whole), &method("itemAt"), &args, &start, None)
+                    }
+                };
+                let op = if is_mut { Some(ast::AccessOp::Mut) } else { None };
+                let (id, body) = checker.loop_body(for_, item.ty.clone(), op, span);
+                (here, vec![unit_expr(ExprKind::Let(id, Box::new(item)), &start), body])
+            });
+            let arm = |index: usize, values: Vec<Pattern>| Pattern::Variant { of: Cases::Enum(option), index, values };
+            let stop = unit_expr(ExprKind::Assign(Box::new(local(more, &bool_)), Box::new(literal(false))), span);
+            let arms = vec![
+                (arm(some, vec![Pattern::Bind(here)]), unit_expr(ExprKind::Block(items), span)),
+                (arm(none, Vec::new()), stop),
+            ];
+            let step = vec![
+                unit_expr(ExprKind::Assign(Box::new(local(place, &place_ty)), Box::new(next)), &start),
+                unit_expr(ExprKind::Match(Box::new(local(place, &place_ty)), arms), span),
+            ];
+            let step = unit_expr(ExprKind::Block(step), span);
+            let nothing = Expr { kind: ExprKind::Variant(none, Vec::new()), ty: place_ty.clone(), span: start.clone() };
+            let items = vec![
+                unit_expr(ExprKind::Let(whole, Box::new(values)), &start),
+                unit_expr(ExprKind::Let(place, Box::new(nothing)), &start),
+                unit_expr(ExprKind::Let(more, Box::new(literal(true))), &start),
+                unit_expr(ExprKind::While(Box::new(local(more, &bool_)), Box::new(step)), span),
+            ];
+            unit_expr(ExprKind::Block(items), span)
+        })
+    }
+
+    /// A loop over an iterator asks for the next value until there is none:
+    ///
+    ///     let iterator = values
+    ///     let more = true
+    ///     while more:
+    ///         match iterator.mut.next():
+    ///         | Some(x) => body
+    ///         | None => more = false
+    fn for_next(
+        &mut self,
+        for_: &ast::ForExpr,
+        values: Expr,
+        trait_: TraitRef,
+        way: Implementation,
+        span: &Span,
+    ) -> Expr {
+        let bool_ = Ty::Prim(Prim::Bool);
+        let start = values.span.clone();
+        let local = |id: LocalId, ty: &Ty| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: start.clone() };
+        let literal =
+            |value: bool| Expr { kind: ExprKind::Literal(Literal::Bool(value)), ty: bool_.clone(), span: start.clone() };
+        self.scoped(|checker| {
+            let ty = values.ty.clone();
+            let iterator = checker.declare(String::new(), ty.clone());
+            checker.frame.locals[iterator].name = permissions::LOOP.to_string();
+            // Such as a file, which knows itself how far the loop got.
+            let only_reads = match &way {
+                Implementation::Impl { id, .. } => checker.env.impl_(*id).methods.get("next").map_or(false, |id| {
+                    let next = checker.env.func(*id);
+                    next.params.first().map_or(false, |param| permissions::passing(param) != permissions::Passing::Mut)
+                }),
+                _ => false,
+            };
+            let is_mut = matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) || checker.gives_mut(&values);
+            if only_reads && is_mut {
+                let message = format!("this loop does not change the `{}`. Write it without `.mut`", checker.show(&ty));
+                return checker.failed(message, &start);
+            }
+            // With `it.mut`, the variable knows how far the loop got. Otherwise the loop has its own.
+            if !only_reads && !is_mut {
+                let kind = ast::PermissionKind::Given;
+                checker.frame.locals[iterator].permission = Some(Permission { kind, origins: Vec::new() });
+            }
+            let more = checker.declare(String::new(), bool_.clone());
+            let mut changed = local(iterator, &ty);
+            if !only_reads {
+                changed.kind = ExprKind::Access(ast::AccessOp::Mut, Box::new(local(iterator, &ty)));
+            }
+            let name = ("next".to_string(), start.clone());
+            let next = checker.call_method(Method::Trait(trait_, way), &ty, Some(changed), &name, &[], &start, None);
+            let next = checker.matched(next);
+            let Ty::Named(option, args) = checker.infer.shallow(&next.ty) else { return error_expr(span) };
+            let element = args.first().cloned().unwrap_or(Ty::Error);
+
+            let (id, body) = checker.scoped(|checker| checker.loop_body(for_, element, Some(ast::AccessOp::Give), span));
+            let variants = checker.env.variants(option).unwrap_or_default();
+            let arm = |name: &str, values: Vec<Pattern>| {
+                let index = variants.iter().position(|variant| variant.name == name).unwrap_or_default();
+                Pattern::Variant { of: Cases::Enum(option), index, values }
+            };
+            let stop = unit_expr(ExprKind::Assign(Box::new(local(more, &bool_)), Box::new(literal(false))), span);
+            let arms = vec![(arm("Some", vec![Pattern::Bind(id)]), body), (arm("None", Vec::new()), stop)];
+            let match_ = unit_expr(ExprKind::Match(Box::new(next), arms), span);
+            let while_ = ExprKind::While(Box::new(local(more, &bool_)), Box::new(match_));
+            let items = vec![
+                unit_expr(ExprKind::Let(iterator, Box::new(values)), &start),
+                unit_expr(ExprKind::Let(more, Box::new(literal(true))), &start),
+                unit_expr(while_, span),
+            ];
+            unit_expr(ExprKind::Block(items), span)
+        })
+    }
+
+    fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
+        let value = self.expr(&match_.expr, None);
+        let place = permissions::Path::of(permissions::unconverted(&value)).map(|_| self.shown_place(permissions::unconverted(&value)));
+        let item = place.map_or(String::new(), |place| format!(". To change what is in `{0}`, write `match {0}.mut`", place));
+        let value = self.matched(value);
+        let mut branches = Branches::new(want);
+        let mut covered: Vec<Pattern> = Vec::new();
+        let mut arms = Vec::new();
+        let before = self.errors.len();
+        for branch in &match_.branches {
+            let known = self.errors.len();
+            let mut is_valid = true;
+            let arm = self.scoped(|checker| {
+                let outside = std::mem::take(&mut checker.unions);
+                let first = checker.frame.locals.len();
+                let mut pattern = checker.pattern(&branch.pattern, &value.ty);
+                checker.mark_items(first, &item);
+                for (id, types) in std::mem::replace(&mut checker.unions, outside) {
+                    checker.narrow(&mut pattern, id, &types, &covered);
+                }
+                is_valid = checker.errors.len() == known && !value.ty.has_error();
+                let body = branches
+                    .check(checker, |checker, want| checker.control(&branch.body, span, want));
+                (pattern, body)
+            });
+            // A pattern with a mistake covers nothing, so that it does not lead to others.
+            if is_valid {
+                if !patterns::reachable(self.env, &covered, &arm.0) {
+                    self.error("the arms above already cover this", branch.pattern.span());
+                }
+                covered.push(arm.0.clone());
+            }
+            arms.push(arm);
+        }
+        let missing = patterns::missing(self.env, &covered);
+        if !missing.is_empty() && !value.ty.has_error() && self.errors.len() == before {
+            let shown: Vec<_> = missing.iter().take(3).map(|value| format!("`{}`", value)).collect();
+            let more = if missing.len() > 3 { " and more" } else { "" };
+            let is_open = missing.iter().any(|value| value == "_");
+            let message = match is_open {
+                true => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
+                false => format!("this `match` does not cover {}{}", shown.join(", "), more),
+            };
+            let place = self.defined(&value.ty, None).filter(|_| !is_open);
+            self.error(message, &match_.expr.1);
+            self.add_note(place);
+        }
+        let ty = branches.ty();
+        Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
+    }
+
+    /// After an arm for `NotFound`, the variable in `| Err(rest)` can only be one of the other types.
+    fn narrow(&mut self, pattern: &mut Pattern, id: LocalId, types: &[Ty], covered: &[Pattern]) {
+        let env = self.env;
+        let possible = |index: &usize| {
+            let mut one = pattern.clone();
+            let of = Cases::Union(types.to_vec());
+            replace_bind(&mut one, id, &mut |_| Pattern::Variant { of: of.clone(), index: *index, values: vec![Pattern::Any] });
+            patterns::reachable(env, covered, &one)
+        };
+        let left: Vec<usize> = (0..types.len()).filter(possible).collect();
+        if left.is_empty() || left.len() == types.len() {
+            return;
+        }
+        let ty = Ty::union(left.iter().map(|index| types[*index].clone()));
+        let only = ty.clone();
+        let local = &mut self.frame.locals[id];
+        local.ty = match &local.ty {
+            Ty::Held(hold, _) => Ty::held(*hold, ty),
+            _ => ty,
+        };
+        replace_bind(pattern, id, &mut |bind| Pattern::Part(only.clone(), Box::new(bind)));
+    }
+
+    /// `NotFound(e)` for an `A | B`, or only `NotFound` if the value does not matter.
+    fn type_pattern(
+        &mut self,
+        name: &str,
+        members: Option<&[ast::Pattern]>,
+        ty: &Ty,
+        types: &[Ty],
+        span: &Span,
+    ) -> Pattern {
+        let param = self.infer.generics.iter().position(|param| *param.name == *name);
+        let head = match self.env.lookup(self.module, name) {
+            _ if param.is_some() => param.map(Head::Param),
+            Some(Symbol::Type(id)) => {
+                self.refers(span, Target::Symbol(Symbol::Type(id)), None, false);
+                Some(Head::Named(id))
+            }
+            Some(_) => None,
+            None => Prim::from_name(name).map(Head::Prim),
+        };
+        if let Some(Head::Named(id)) = head {
+            if let ast::Type::Union(_) = self.names[id.module].types[id.index].ty.0 {
+                return self.several_pattern(name, members, ty, types, span);
+            }
+        }
+        // The type does not have to be imported.
+        let index = match head.and_then(|head| types.iter().position(|ty| ty.head() == Some(head))) {
+            None if types.iter().filter(|ty| self.env.head_name(ty) == name).count() == 1 => {
+                types.iter().position(|ty| self.env.head_name(ty) == name)
+            }
+            index => index,
+        };
+        let same = |index: usize| types.iter().filter(|ty| ty.head() == types[index].head()).count();
+        let value = match (index, members) {
+            (Some(index), _) if same(index) > 1 => {
+                let message = format!("`{}` has several types `{}`, which a pattern cannot tell apart", self.show(ty), name);
+                self.error(message, span);
+                Pattern::Any
+            }
+            (Some(index), Some([member])) => self.pattern(member, &types[index]),
+            (Some(_), None) => Pattern::Any,
+            (Some(_), Some(_)) => {
+                let message = format!("`{0}` is a type here, and has one value: `{0}(x)`", name);
+                self.error(message, span);
+                Pattern::Any
+            }
+            (None, _) => {
+                let mut message = format!("`{}` is not one of the types in `{}`", name, self.show(ty));
+                let path = ast::QualifiedType { path: vec![(name.to_string(), span.clone())], type_args: Vec::new() };
+                if let Some(enum_) = types.iter().find(|ty| self.has_variant(ty, &path)) {
+                    let values = if members.is_some() { "(...)" } else { "" };
+                    message += &format!(". Write `{}({}{})`", self.env.head_name(enum_), name, values);
+                }
+                self.error(message, span);
+                members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                return Pattern::Any;
+            }
+        };
+        Pattern::Variant { of: Cases::Union(types.to_vec()), index: index.unwrap_or_default(), values: vec![value] }
+    }
+
+    /// `FileError(e)`, where that is a name for an `A | B`. Not all of its types have to be possible here.
+    fn several_pattern(&mut self, name: &str, members: Option<&[ast::Pattern]>, ty: &Ty, types: &[Ty], span: &Span) -> Pattern {
+        // The name was noted already.
+        let index = self.index.take();
+        let written = ast::QualifiedType { path: vec![(name.to_string(), span.clone())], type_args: Vec::new() };
+        let meant = self.annotation(&(ast::Type::Ident(written), span.clone()));
+        self.index = index;
+        let found: Vec<Ty> = types.iter().filter(|ty| meant.members().contains(ty)).cloned().collect();
+        let part = Ty::union(found.iter().cloned());
+        let inner = match members {
+            _ if meant.has_error() => Pattern::Any,
+            None => Pattern::Any,
+            Some([member]) => self.pattern(member, if found.is_empty() { &Ty::Error } else { &part }),
+            Some(members) => {
+                self.error(format!("`{0}` stands for types here, and has one value: `{0}(x)`", name), span);
+                members.iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                Pattern::Any
+            }
+        };
+        match &found[..] {
+            _ if meant.has_error() => Pattern::Any,
+            [] => {
+                self.error(format!("none of the types in `{}` is one of `{}`", name, self.show(ty)), span);
+                Pattern::Any
+            }
+            [only] => {
+                let index = types.iter().position(|ty| ty == only).unwrap_or_default();
+                Pattern::Variant { of: Cases::Union(types.to_vec()), index, values: vec![inner] }
+            }
+            _ => Pattern::Several { of: types.to_vec(), part, inner: Box::new(inner) },
+        }
+    }
+
+    /// `| 0 =>` or `| "yes" =>`
+    fn literal_pattern(&mut self, literal: &Literal, negative: bool, ty: &Ty, span: &Span) -> Pattern {
+        if let Literal::Real(_) = literal {
+            self.error("a number with a decimal point is rarely exactly another one. Compare it with `<` or `>`", span);
+            return Pattern::Any;
+        }
+        let value = self.literal(literal, negative, span, None);
+        if let Ty::Union(types) = self.infer.shallow(ty) {
+            if let Some(index) = self.infer.which(&value.ty, &types) {
+                let value = self.literal_pattern(literal, negative, &types[index], span);
+                return Pattern::Variant { of: Cases::Union(types), index, values: vec![value] };
+            }
+        }
+        let base = match self.infer.shallow(ty) {
+            Ty::Meta(_) if self.infer.open_kind(ty) != Some(Kind::Any) => Some(ty.clone()),
+            _ => self.infer.facts(ty).base.filter(|base| matches!(base, Ty::Prim(_))),
+        };
+        if !base.map_or(false, |base| self.infer.coerce(&value.ty, &base)) {
+            if !ty.has_error() {
+                let message = match self.infer.open_kind(ty) {
+                    Some(Kind::Any) => "the type of this value is not known here. Add a type annotation".to_string(),
+                    _ => format!("this is a pattern for `{}`, but the value is `{}`", self.show(&value.ty), self.show(ty)),
+                };
+                self.error(message, span);
+            }
+            return Pattern::Any;
+        }
+        if !negative {
+            return Pattern::Is(Box::new(value));
+        }
+        let ty = value.ty.clone();
+        Pattern::Is(Box::new(Expr { kind: ExprKind::Unary(UnaryOp::Neg, Box::new(value)), ty, span: span.clone() }))
+    }
+
+    /// `{name, age = 3}`. It does not matter which other fields there are.
+    fn fields_pattern(&mut self, fields: &[(Spanned<String>, ast::Pattern)], ty: &Ty, span: &Span) -> Pattern {
+        if self.infer.open_kind(ty) == Some(Kind::Any) {
+            self.error("the type of this value is not known here. Add a type annotation", span);
+            fields.iter().for_each(|(_, pattern)| drop(self.pattern(pattern, &Ty::Error)));
+            return Pattern::Any;
+        }
+        let mut found: Vec<(String, Pattern)> = Vec::new();
+        for (name, pattern) in fields {
+            if name.0 == MARKER {
+                self.suggest_members(ty, false);
+            }
+            let part = if ty.has_error() {
+                Ty::Error
+            } else if found.iter().any(|(other, _)| *other == name.0) {
+                self.error(format!("field `{}` is already used in this pattern", name.0), &name.1);
+                Ty::Error
+            } else if let Ty::Union(types) = self.infer.shallow(ty) {
+                self.type_of_common(&types, name).unwrap_or(Ty::Error)
+            } else {
+                match self.infer.facts(ty).fields.remove(&name.0) {
+                    Some(part) => part,
+                    None => {
+                        self.has_no_field(ty, name);
+                        Ty::Error
+                    }
+                }
+            };
+            if !part.has_error() {
+                self.refers_to_field(ty, name, &part);
+            }
+            let pattern = self.pattern(pattern, &part);
+            found.push((name.0.clone(), pattern));
+        }
+        Pattern::Fields { of: ty.clone(), fields: found, span: span.clone() }
+    }
+
+    fn tuple_pattern(&mut self, items: &[ast::Pattern], ty: &Ty, span: &Span) -> Pattern {
+        let types = match self.infer.facts(ty).base {
+            Some(Ty::Tuple(types)) => types,
+            _ => Vec::new(),
+        };
+        if types.len() == items.len() && !items.is_empty() {
+            let items = items.iter().zip(&types);
+            return Pattern::Tuple(items.map(|(item, ty)| self.pattern(item, ty)).collect());
+        }
+        if !ty.has_error() {
+            let message = match types.len() {
+                0 if self.infer.open_kind(ty) == Some(Kind::Any) => {
+                    "the type of this value is not known here. Add a type annotation".to_string()
+                }
+                0 => format!("this value is {}, and not a tuple", self.described(ty)),
+                values => format!("this tuple has {}, but {} given", count(values, "value"), was(items.len())),
+            };
+            self.error(message, span);
+        }
+        for item in items {
+            self.pattern(item, &Ty::Error);
+        }
+        Pattern::Any
+    }
+
+    fn pattern(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
+        // Anything but a variable looks behind a `ref`.
+        if let Ty::Held(hold, inner) = self.infer.shallow(ty) {
+            return match self.pattern(pattern, &inner) {
+                Pattern::Any => Pattern::Any,
+                Pattern::Bind(id) => {
+                    self.frame.locals[id].ty = ty.clone();
+                    Pattern::Bind(id)
+                }
+                // Built-in types are the same behind a `ref`.
+                found @ Pattern::Is(_) => found,
+                found => Pattern::Held(hold, Box::new(found)),
+            };
+        }
+        let (name, span, members) = match pattern {
+            ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
+            ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
+            ast::Pattern::Fields(fields, span) => return self.fields_pattern(fields, ty, span),
+            ast::Pattern::Literal { value, negative, span } => return self.literal_pattern(value, *negative, ty, span),
+        };
+        if name == "_" {
+            return Pattern::Any;
+        }
+        if let Ty::Union(types) = self.infer.shallow(ty) {
+            if types.iter().any(|ty| matches!(ty, Ty::Meta(_))) {
+                self.error("the type of this value is not known here. Add a type annotation", span);
+                members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+                return Pattern::Any;
+            }
+            let is_type = Prim::from_name(name).is_some() || name.starts_with(char::is_uppercase);
+            if members.is_some() || is_type {
+                return self.type_pattern(name, members, ty, &types, span);
+            }
+            self.unions.push((self.frame.locals.len(), types));
+        }
+        let enum_ = self.infer.as_enum(ty);
+        let env = self.env;
+        let variants = enum_.as_ref().and_then(|(id, _)| env.variants(*id)).unwrap_or_default();
+        let Some(index) = variants.iter().position(|variant| variant.name == *name) else {
+            // A capital letter marks a variant, so that a misspelled one is not taken for a
+            // variable that matches everything.
+            if members.is_none() && !name.starts_with(char::is_uppercase) {
+                if self.frame.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
+                    self.error(format!("`{}` is already used in this pattern", name), span);
+                }
+                let id = self.declare(name.clone(), ty.clone());
+                self.declared(id, span);
+                return Pattern::Bind(id);
+            }
+            if !ty.has_error() {
+                let message = match self.infer.open_kind(ty) {
+                    Some(Kind::Any) => "the type of this value is not known here".to_string(),
+                    _ => {
+                        let id = self.infer.as_enum(ty).map(|(id, _)| id);
+                        let others = id.map_or(String::new(), |id| self.other_variants(id, name));
+                        format!("`{}` has no variant `{}`{}", self.show(ty), name, others)
+                    }
+                };
+                self.error(message, span);
+                self.add_note(self.infer.as_enum(ty).and_then(|_| self.defined(ty, None)));
+            }
+            for member in members.unwrap_or_default() {
+                self.pattern(member, &Ty::Error);
+            }
+            return Pattern::Any;
+        };
+        let (enum_, args) = enum_.expect("there is a variant, so there is an enum");
+        self.refers(span, Target::Variant(enum_, index), None, false);
+        let values = &variants[index].values;
+        let members = members.unwrap_or_default();
+        if members.len() != values.len() {
+            let message = format!("`{}` has {}, but {} given", name, count(values.len(), "value"), was(members.len()));
+            self.error(message, span);
+            for member in members {
+                self.pattern(member, &Ty::Error);
+            }
+            return Pattern::Any;
+        }
+        let values = members
+            .iter()
+            .zip(values)
+            .map(|(member, value)| self.pattern(member, &value.subst(&args)))
+            .collect();
+        Pattern::Variant { of: Cases::Enum(enum_), index, values }
+    }
+}
+
+/// The function that gives this value.
+fn called(value: &Expr) -> Option<FuncId> {
+    match &value.kind {
+        ExprKind::Call(Callee::Func(id, _), _) => Some(*id),
+        ExprKind::Coerce(inner) => called(inner),
+        _ => None,
+    }
+}
+
+/// Replace the variable in a pattern by something else.
+fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) -> Pattern) {
+    match pattern {
+        Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
+        Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => {}
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => replace_bind(inner, id, by),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
+            values.iter_mut().for_each(|value| replace_bind(value, id, by))
+        }
+        Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| replace_bind(value, id, by)),
+    }
+}
+
+/// The expression that looks like this type: names, and names with an index.
+fn type_as_expr((ty, span): &Spanned<ast::Type>) -> Option<Spanned<ast::Expr>> {
+    match ty {
+        ast::Type::Ident(name) => Some((ast::Expr::QualifiedIdent(name.clone()), span.clone())),
+        ast::Type::Size(size) => Some((ast::Expr::Literal(Literal::Nat(*size)), span.clone())),
+        // `v[i + 1]`
+        ast::Type::Arithmetic(left, operator, right) => {
+            let operator = match operator {
+                '+' => BinaryOp::Add,
+                '-' => BinaryOp::Sub,
+                _ => BinaryOp::Mul,
+            };
+            Some((ast::Expr::Binary(Box::new(type_as_expr(left)?), operator, Box::new(type_as_expr(right)?)), span.clone()))
+        }
+        ast::Type::Tuple(items) => {
+            let items = items.iter().map(type_as_expr).collect::<Option<_>>()?;
+            Some((ast::Expr::Tuple(items), span.clone()))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+enum Constructor {
+    Type(TypeId),
+    Variant(TypeId, usize),
+}
+
+enum Method {
+    /// The function, and the type that has the method: the receiver's, or a supertype.
+    Own(FuncId, Ty),
+    Trait(TraitRef, Implementation),
+}
+
+/// The branches of an `if` or `match`. When nothing outside says which type they have, the first
+/// branch that has a value decides.
+struct Branches {
+    want: Want,
+    found: Option<Ty>,
+    /// The one that decided.
+    first: Option<Span>,
+}
+
+impl Branches {
+    fn new(want: Want) -> Self {
+        Branches { want, found: None, first: None }
+    }
+
+    fn check(
+        &mut self,
+        checker: &mut BodyChecker,
+        check: impl FnOnce(&mut BodyChecker, Want) -> Expr,
+    ) -> Expr {
+        let before = checker.errors.len();
+        let mut value = check(checker, self.want.clone());
+        if let Some(first) = &self.first {
+            let note = "this branch comes first, and decides the type";
+            checker.explain_since(before, &[last(&value).span.clone()], None, Some(Note::new(note, first.clone())));
+        }
+        if value.ty == Ty::Never {
+            return value;
+        }
+        // A `ref` of something that can be copied would only be in the way of the other branches.
+        if let (Want::Value, Ty::Held(Hold::Ref, inner)) = (&self.want, checker.infer.resolve(&value.ty)) {
+            if permissions::copyable(checker.env, &inner) {
+                value = checker.fit(value, &inner);
+            }
+        }
+        if let Want::Value = self.want {
+            self.want = Want::Type(value.ty.clone());
+            self.first = Some(last(&value).span.clone());
+        }
+        self.found.get_or_insert(match &self.want {
+            Want::Type(ty) => ty.clone(),
+            _ => Ty::unit(),
+        });
+        value
+    }
+
+    fn ty(self) -> Ty {
+        self.found.unwrap_or(Ty::Never)
+    }
+}
+
+/// The value of a block is that of its last line.
+pub fn last(value: &Expr) -> &Expr {
+    match &value.kind {
+        ExprKind::Block(values) => values.last().map_or(value, last),
+        ExprKind::Coerce(inner) => last(inner),
+        _ => value,
+    }
+}
+
+fn error_expr(span: &Span) -> Expr {
+    Expr { kind: ExprKind::Error, ty: Ty::Error, span: span.clone() }
+}
+
+fn unit_expr(kind: ExprKind, span: &Span) -> Expr {
+    Expr { kind, ty: Ty::unit(), span: span.clone() }
+}
+
+/// The expressions that decide what this is, one for each branch.
+fn results(value: &AssignExpr) -> Vec<Span> {
+    fn block(value: &BlockExpr, found: &mut Vec<Span>) {
+        match value {
+            BlockExpr::Block(block) => match block.body.last() {
+                Some((Statement::Expr(value), _)) => found.extend(results(value)),
+                _ => {}
+            },
+            BlockExpr::If(if_) => {
+                control(&if_.main_body, found);
+                if_.elif_expr_body.iter().for_each(|(_, body)| control(body, found));
+                if_.else_body.iter().for_each(|body| control(body, found));
+            }
+            BlockExpr::Match(match_) => match_.branches.iter().for_each(|branch| control(&branch.body, found)),
+            BlockExpr::For(_) | BlockExpr::While(_) => {}
+        }
+    }
+    fn control(value: &ControlExpr, found: &mut Vec<Span>) {
+        match value {
+            ControlExpr::Expr(value) => found.extend(values_of(value)),
+            ControlExpr::Block(value) => block(&BlockExpr::Block(value.clone()), found),
+        }
+    }
+    let mut found = Vec::new();
+    match value {
+        AssignExpr::Expr(value) => return values_of(value),
+        AssignExpr::BlockExpr(value, _) => block(value, &mut found),
+    }
+    found
+}
+
+fn has_spread(args: &Args) -> bool {
+    args.iter().any(|(_, value)| matches!(value.0, ast::Expr::Spread(_)))
+}
+
+/// A variable, or a field of one.
+fn is_plain(place: &Expr) -> bool {
+    match &place.kind {
+        ExprKind::Local(_) => true,
+        ExprKind::Field(object, _) => is_plain(object),
+        _ => false,
+    }
+}
+
+fn values_of(value: &Spanned<ast::Expr>) -> Vec<Span> {
+    match &value.0 {
+        ast::Expr::Control(control) => results(&AssignExpr::BlockExpr(control.clone(), value.1.clone())),
+        _ => vec![value.1.clone()],
+    }
+}

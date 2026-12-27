@@ -1,0 +1,56 @@
+from std.math import pi, e, radians, degrees, tan, asin, acos, atan, atan2, hypot, log2, log10, cbrt
+from std.math import round, roundTo, truncate, isFinite, clamp, modulo, gcd, lcm, power
+
+def near(a: f64, b: f64) -> bool = (a - b).abs() < 0.000000000001
+
+def test "angles" =
+    assertEqual((radians(180), degrees(pi)), (pi, 180.0))
+    assert(near(sin(radians(30)), 0.5) && near(tan(radians(45)), 1) && near(asin(1), pi / 2.0) && near(acos(-1), pi))
+    assert(near(atan(1), pi / 4.0) && near(atan2(y = 1, x = 0), pi / 2.0) && near(atan2(y = 0, x = -1), pi))
+    assert(hypot(3, 4) == 5.0 && near(cbrt(27), 3))
+
+def test "logarithms" =
+    assertEqual((log2(8), log10(1000)), (3.0, 3.0))
+    assert(near(log(e), 1))
+
+def test "rounding" =
+    assertEqual([2.5, -2.5, 2.4, -0.4].map(round), [3.0, -3.0, 2.0, 0.0])
+    assertEqual((roundTo(2.345, 1), roundTo(1234.5, -2), roundTo(1.0e300, 20)), (2.3, 1200.0, 1.0e300))
+    assertEqual((truncate(2.9), truncate(-2.9)), (2.0, -2.0))
+    let zero = 0.0
+    assert(isFinite(1) && !isFinite(1.0 / zero) && !isFinite(zero / zero))
+
+def test "integers" =
+    assertEqual((-1 % 7, modulo(-1, 7), modulo(-7, 7), modulo(8, 7)), (-1, 6, 0, 1))
+    assertEqual((gcd(12, -18), gcd(0, 5), gcd(0, 0), lcm(4, 6), lcm(0, 3)), (6, 5, 0, 12, 0))
+    assertEqual((power(2, 62), power(-3, 3), power(5, 0), power(1, 2000000000)), (4611686018427387904, -27, 1, 1))
+    assertEqual((clamp(5, 0, 3), clamp(-5, 0, 3), clamp(2, 0, 3), clamp("b", "c", "d")), (3, 0, 2, "c"))
+    assertEqual(((-3).abs(), (-2.5).abs(), (-3).sign(), (0.0).sign(), (2.5).sign()), (3, 2.5, -1, 0, 1))
+
+def test "lists of numbers" =
+    let nothing: Vec[i32] = []
+    assertEqual((nothing.sum(), nothing.mean(), nothing.median(), nothing.deviation()), (0, None, None, None))
+    let some = [2, 4, 4, 4, 5, 5, 7, 9]
+    assertEqual((some.sum(), some.mean(), some.median(), some.deviation()), (40, Some(5.0), Some(4.5), Some(2.0)))
+    assertEqual([3.0, 1.0, 2.0].median(), Some(2.0))
+    assertEqual(collect(range(0, 10)).map(fn(_) => 0.1).sum(), 1.0)
+    assertEqual([1.0e100, 1.0, -1.0e100].sum(), 1.0)
+    let zero = 0.0
+    assertEqual([1.0, 1.0 / zero].sum(), 1.0 / zero)
+    assertEqual([i64(3), i64(4)].sum(), 7)
+
+def test "asin of 2" =
+    shouldStop("asin is only defined from -1 to 1, not for 2")
+    asin(2)
+
+def test "logarithm of 0" =
+    shouldStop("log2 is only defined for numbers above 0, not for 0")
+    log2(0)
+
+def test "limits the wrong way round" =
+    shouldStop("the lower limit is above the upper one")
+    clamp(1, 5, 0)
+
+def test "a power that is too large" =
+    shouldStop("overflow")
+    power(2, 63)

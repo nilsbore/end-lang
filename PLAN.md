@@ -1,0 +1,975 @@
+# End-lang: from parser to native binaries
+
+Goal: finish (and shrink) the type checker, add a Dada-style ownership model instead of
+a GC, and compile to native binaries through LLVM.
+
+Written 2026-12-23, and kept up to date since then. Sections 1 and 7 also describe the compiler before any work started, of which nothing is left.
+M0 to M6 (section 8) are done: sections 4, 6 and 7 are built. What came after that is under M7, where an open box is something that is still missing. Section 5 is built
+with the differences listed under M4 and M5.
+Section 3 records the language decisions.
+
+## 1. Where we started
+
+The parser covers most declarations, the module loader works, and all 156 unit tests pass.
+But the checker accepts most wrong programs, and the two main example files do not work:
+
+| Input | Result |
+|---|---|
+| `examples/syntax_complete.end` | Parse error at line 9 (`3.14159`), never reaches the checker |
+| `examples/syntax.end` | Type checking fails (`variable not found: N` in `mmul`), although `CLAUDE.md` says it passes |
+| `examples/module_system` | Passes |
+| Any failing single file | Process still exits 0 (directory mode does exit 1) |
+
+Small probe programs:
+
+| Program | Expected | Actual |
+|---|---|---|
+| `def f() -> i32 = "hello"` | reject | **accepted**: bodies are inferred but never compared to the return type |
+| `P(x="no", bogus=1)` | reject | **accepted**: constructor arguments are ignored |
+| `a + "x"` with `a: i32` | reject | **accepted**: becomes `Unknown`, which is compatible with everything |
+| `a = "str"`, or assigning an undefined name | reject | **accepted** |
+| Calling a 2-argument function with 3 arguments | reject | **accepted**: tuples are zipped, extras dropped |
+| Non-exhaustive `match` | reject | **accepted** |
+| `open Show^A` / `close Show^A` with no methods | reject | **accepted** |
+| `Point[f64].x` returned as `i32` | reject | **accepted** |
+| `P` with fields x, y, z passed as `{x: i32, y: i32}` | accept | **rejected** |
+| Two types implementing the same trait method | accept | **rejected**: methods share one global namespace |
+| `return b` | accept | **rejected**: `return` is not a keyword |
+| Floats, `&&`, unary `-`, `a.inc().inc()`, `p.x = 3` | accept | parse error |
+| `(a + 1) * 2` | accept | reports a parse error, then "Type checking completed successfully" |
+| `let a = g` then `(a)` on the next line | two statements | one call, `g(a)`: newlines are not tokens |
+
+### Why the checker should be replaced, not patched
+
+`checker.rs` has about 3,300 lines of non-test code. The problems are structural:
+
+- **Failure is a panic.** Subtyping backtracks with `catch_unwind`, so there are no spans in
+  errors and a compiler bug is indistinguishable from a type error.
+- **Intersections are binary trees.** `A^B^C` has many shapes, so there are special cases per
+  shape, and results depend on order.
+- **`Unknown` is both top and bottom.** Every unhandled case silently succeeds.
+- **Names are guessed.** Type parameters are matched by letter (`T`→0, `U`→1, `E`→1), and
+  method lookup returns true if *any* type has a method with that name.
+- **Wrong algorithm for the language.** The ordered-context algorithm (Dunfield & Krishnaswami)
+  solves inference for higher-rank polymorphism. End requires annotated signatures, so it does
+  not need it, and the algorithm does not cover intersections or records.
+
+`checker2.rs`, `ref_checker.rs` and `types.rs` were not compiled (no `mod` declaration), and are now deleted.
+
+## 2. How the language is supposed to work
+
+My reading of the examples and notes:
+
+1. A type is a set of facts: *nominal tags*, *fields*, *traits*. `def type Person = {name: String}`
+   gives `Person ^ {name: String}`.
+2. `A <: B` when every fact B asks for is provided by A.
+3. `open Trait^Type ... close` supplies the implementation. It holds globally, so `Type` gains the
+   trait everywhere, including before the block.
+4. Signatures are fully annotated. Inference is local to a body.
+5. `for T: Bound` is bounded generics, where a bound can mix nominals, fields and traits.
+
+## 3. Decisions
+
+The sources contradicted each other or were silent here. All were settled on 2026-12-23.
+
+**D1. Does a type name in a signature mean the name, or just its structure? Decided: the name.**
+(Author's decision, 2026-12-23.) Asking for `NamedEntity` requires the `NamedEntity` tag, so a
+`FullEntity` is rejected even though it has all the fields. A function that only cares about
+structure says so, and any type with those fields is accepted:
+
+```python
+def processNamed(entity: {name: String}) -> String = entity.name   # accepts FullEntity
+def processNamed(entity: NamedEntity) -> String = entity.name      # rejects FullEntity
+```
+
+An object literal still constructs a named type when one is expected (`let p: Person = {...}`).
+`syntax_complete.end` assumed the opposite in `distance2D`, `processNamed` and
+`processTimestamped`, which now take structural parameters.
+
+**D2. Do traits propagate through structure automatically? Decided: no.** Implementing `Add` for
+`i32` does not implement it for types with `i32` fields. Generic code can *use* a field's `Add`.
+Automatic implementation would conflict with explicit implementation, and `Person + Person` has no
+obvious meaning. An opt-in `derive` can come later.
+
+**D3. Permission syntax. Decided: postfix words.** `x.mut`, `x.give`, `x.share`, and in types
+`mut Person`, `given Person`, `shared Person`, `ref[x] Person`. Dada's `x!` would make `x!=y`
+ambiguous. These words are reserved, so they cannot be field names.
+
+**D4. Is `String` immutable? Decided: yes.** It is reference counted and freely copyable, with a
+separate builder for mutation. So `def getName(p: ...) -> String = p.name` works unannotated.
+
+**D5. Does `return x` move a local out? Decided: yes**, and so does a tail expression, since the
+local dies there anyway. Moves elsewhere are written `x.give`.
+
+**D6. Is `def type Point2D = Point[f64]` an alias? Decided: no, a new type**, like every other
+`def type`. A `Point2D` is a `Point[f64]`, but a `Point[f64]` is not a `Point2D`.
+
+**D7. How are tuples written? Decided: `(a, b, c)`** for values, types and patterns (2026-12-23). `[a, b, c]` was
+the old syntax for values, and is now a `Vec`.
+
+## 4. Type checker design
+
+**Normalized types.** Replace the binary intersection tree with one flat form:
+
+```
+Ty   = Prim | Tuple | Func | Param(id) | Meta(id) | Meet
+Meet = { nominals: {TypeId -> args}, fields: {name -> Ty}, traits: {TraitId -> args} }
+```
+
+`A^B` merges two meets, so order and nesting vanish. A field in both sides gets the meet of its
+types, and two different primitives are an error. Nominals are ids resolved up front and expand to
+their fields on demand, so recursive types terminate.
+
+**Subtyping** checks each required fact on the right against the left. There is no backtracking and
+it returns `Result` with a reason. `T: Trait` is a lookup in an implementation table keyed by
+(trait, type). That gives retroactive traits without rewriting any types.
+
+**Bidirectional checking** keeps the two modes, with these main rules:
+
+- `check(expr, expected)` is used wherever a type is known: bodies against return types, arguments,
+  annotated `let`, branches, constructor fields.
+- An object literal *checked* against a nominal type constructs it, requiring exactly its fields.
+  An object literal *inferred* is a plain record.
+- Generic calls create metavariables solved by unification, first from the expected type, then from
+  arguments left to right. Unsolved at the end of the body is an error asking for an annotation.
+- Unconstrained integer literals become `i32`, floats `f64`.
+- `x.m(args)`: field, then inherent method, then trait implementation, then bounds of a type
+  parameter. More than one match at a level is an error.
+- `error` is a separate type that only suppresses follow-on errors. `Unknown` goes away.
+
+Output is a **typed tree** with every name, method, structural narrowing and type argument resolved. Today the
+checker returns `()`, so there is nothing for a backend to consume.
+
+**Front end (built in M1).** A hand-written indentation-aware lexer and recursive-descent parser, which
+replaced `chumsky` and the `# dummy` line preprocessing. The syntax tree kept its shape.
+
+## 5. Memory model
+
+### What Dada provides
+
+Sources: the [blog series](https://smallcultfollowing.com/babysteps/series/dada/) (five posts,
+February 2026) and [dada-model](https://github.com/dada-lang/dada-model), the formal model.
+
+| Permission | Meaning | Copyable | Rust analogue |
+|---|---|---|---|
+| `given T` | unique owner | no, moves | `T` |
+| `shared T` | shared owner, immutable | yes | `Arc<T>` |
+| `ref[x] T` | read access borrowed from `x` | yes | `&T` |
+| `mut[x] T` | exclusive access borrowed from `x` | no | `&mut T` |
+
+`shared T` is not part of the language any more: no program used it, since `.share` gives an owned value that can be changed.
+Neither is `given` for a `let`, where it had no effect except to add an owner without saying so.
+
+- Naming a variable gives a `ref`; moving and mutating are explicit.
+- Borrows name *places*, not lifetimes. Changing `x` is an error only while something borrowed from
+  `x` is still *live*.
+- Permissions propagate: a field of a `shared` object is `shared`.
+- **A `ref` is a shallow copy, not a pointer.** Moving the owner therefore does not break it, which is
+  what permits structs whose fields borrow from each other. Only `mut` is a pointer.
+
+Two cautions. The blog says the compiler does not really work, and dada-model's September 2026
+soundness review records open holes (loans during construction, block exit, branches). Its v2
+rewrite does not yet cover borrowing. We should take the core ideas, start with a conservative
+subset, and use those known holes as our own regression tests.
+
+### Proposed version for End
+
+**Layout.** Structs are flat values. Only variable-size or recursive data is on the heap, as a buffer
+with a reference count in its header. Recursive type definitions are boxed automatically.
+
+**Simplification over Dada: no runtime ownership flags.** Dada tags handles as given/shared/borrowed
+because one compiled function serves all permissions. If we specialize generics per type (needed
+anyway) and treat the permission as part of the type, ownership is always known statically:
+
+| Operation | Generated code |
+|---|---|
+| move `given`; `.share`; make a `ref` | copy the words, no count change |
+| copy `shared`, or read a `shared` value out of something | copy the words, increment counts |
+| drop `given` or `shared` | decrement; at zero, drop contents and free |
+| drop `ref` or `mut` | nothing |
+
+`given` and `shared` drop identically, since a unique owner is just a count of one. Without interior
+mutability, cycles cannot be built, so counting does not leak. This part is my own reasoning, not
+taken from Dada, so milestone 4 tests it under a leak checker before more is built on it.
+
+Since there is `Mutex`, that is no longer quite true: a function that uses a `Mutex` can be put into that
+same `Mutex`, and then neither is ever released. It is a leak, but never a use of something released. Rust has the same with
+`Arc` and `Mutex`.
+
+**Structural types fit this well.** Passing a `FullEntity` as `{name: String}` copies a subset of
+fields, which is what a shallow-copy `ref` does already. Because that changes the layout, it applies
+to a value being passed, returned or bound, not inside a generic: `Vec[FullEntity]` is not a
+`Vec[{name: String}]`. The exception is `mut`, which must point at
+the original: a structural `mut` parameter is compiled as a generic, specialized per caller type.
+
+**Defaults, chosen so ordinary code needs no annotations:**
+
+| Position | Default |
+|---|---|
+| parameter `p: Person` | readable; the caller keeps ownership |
+| parameter `x: T` (type variable) | the same. `x: given T` owns |
+| return type, field type | owned |
+| `let q = p` | `ref[p]` |
+| numbers, `bool`, `String` | copyable |
+
+```python
+def birthday(p: mut Person) -> () =
+    p.age = p.age + 1
+
+def main() -> i32 =
+    let p: Person = {name="Alice", age=30, address="123 Main St"}
+    birthday(p.mut)
+    let q = p.share      # q is another owner, and p can still be used
+    let n = q.name       # String: count incremented, not copied
+    return q.age
+```
+
+In `syntax_complete.end`, the one signature I found that needs a permission is `unwrapOrDefault`: it
+returns the payload of its argument, so it takes `opt: given Option[T]`. More may turn up once the
+checker runs on it.
+
+**Checking** runs after type checking, on a small control-flow graph whose operations are explicit
+(`move`, `copy`, `borrow`, `drop` on places like `p.address.city`):
+
+1. Forward pass: which places are initialized, to catch use after move and to insert drops.
+2. Backward pass: which places are live.
+3. At each access, compare with the borrows held by live values. Reads conflict with `mut`; writes,
+   moves of a part, and drops conflict with both.
+
+Initially moving a borrowed owner is an error, as in Rust. Following the move, and borrows between
+fields, are a later step.
+
+**Not in the first version:** destructors, interior mutability, permission generics,
+closures that change what they capture, stored trait objects.
+
+## 6. Compiling through LLVM
+
+```
+source -> tokens -> AST -> typed tree -> CFG -> permission check, insert drops
+       -> specialize generics -> LLVM IR text -> clang -> binary
+```
+
+**Emit textual IR and call `clang`**, rather than bind to LLVM with `inkwell`. I tried both here: `clang`
+18 built and ran a hand-written `.ll`, while `inkwell` failed to build because the LLVM headers are not
+installed. Text needs no Rust dependency, works across LLVM versions with opaque pointers, and is
+easy to inspect.
+
+- **Runtime**: a small C file for allocate, release, string operations, print, and panic.
+- **Generics**: one copy per combination of types; trait calls become direct calls.
+- **Enums**: tag plus payload.
+- **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
+
+## 7. Compiling modules in parallel
+
+**Principle: a function body never affects anything outside itself.** Signatures are fully annotated,
+so once every module's definitions are collected, every body can be compiled independently.
+
+### What existed
+
+The definition-collecting step was already there, in two forms: `collect_module_symbols`
+(`checker.rs`, everything in a file) and `extract_exports` (`main.rs`, what other modules see).
+Neither looks at bodies, which is exactly the right split. What is missing:
+
+- `extract_exports` drops exported traits, generic parameters, and the methods in an `open` block,
+  so importers cannot see them. The two versions also disagree on the type of a function with no
+  parameters. They should become one step that produces one interface.
+- Every phase runs serially.
+- `topological_levels` puts all modules that have any dependency in one level, even when they depend on
+  each other. With the design below, levels are not needed.
+- Two modules that import each other are rejected; longer cycles are not detected.
+
+### Pipeline
+
+| Step | Runs | Needs |
+|---|---|---|
+| 1. Parse, collect definition names | parallel per module | own source |
+| 2. Resolve signatures, types, trait implementations into an *interface* | parallel per module | names from step 1 |
+| 3. Merge: duplicate implementations, recursive type layout | serial, small | all interfaces |
+| 4. Check bodies, permissions, generate code | parallel per module (or function) | interfaces only |
+| 5. `clang -c` | parallel per module | own LLVM file |
+| 6. Link | once | object files |
+
+Step 4 does not wait for dependencies, so a long import chain costs nothing, and modules may import each
+other. Existing modules keep working unchanged.
+
+### Rules this places on the language
+
+- **An interface contains everything a caller may depend on**: signatures with permissions, trait
+  implementations, the layout of types (including private types used inside exported ones), and the
+  bodies of generic functions, because those are specialized where they are used.
+- **Private things stay private to the checker.** Using a private name from another module is an error
+  even though layout information crosses the boundary.
+- **Trait implementations are always global**, whether or not the `open` is exported. Otherwise a type's
+  traits would depend on who is asking. The orphan rule keeps this manageable: an implementation must
+  live in the module of the trait or of the type, so those are the only places to look.
+- **Methods without a trait** (`def Person.greet`) must be in the type's own module.
+- **Constants are compile-time expressions** at first, so there is no initialization order between modules.
+
+### Implementation
+
+- Merged interfaces are read-only during step 4. Metavariables, errors and other mutable state belong to
+  one body. The current checker already passes its state explicitly, so there are no globals to undo.
+- Errors are sorted by module and position, so output does not depend on thread timing.
+- Each module emits the specializations it uses as `linkonce_odr`, and the linker keeps one copy. I tested
+  this with two modules sharing a function, compiled in parallel: they linked, ran, and kept one copy.
+  The cost is some repeated work.
+- **Incremental builds** follow from the same split: a module is rebuilt only when its source or an
+  interface it uses changes. Editing a non-generic body rebuilds one module.
+
+## 8. Tasks
+
+Each milestone ended with something runnable. The new checker was built beside the old one, which was
+deleted once the module example passed on the new one.
+
+### M0. Honest baseline (done)
+- [x] Probes became `tests/pass` and `tests/fail`; cases the checker gets wrong are marked `known-failure`
+- [x] Non-zero exit on errors; nothing is checked after a parse error; traces need `--trace`
+- [x] Uncompiled files deleted; status claims in `CLAUDE.md` corrected
+- [x] D2-D6 settled; examples fixed accordingly
+
+### M1. Front end (done)
+- [x] Indentation-aware lexer: newline/indent tokens, floats, string escapes, comments
+- [x] Parser: precedence, parentheses, unary and logical operators, postfix chains, `return`,
+      field assignment, nested patterns, permission syntax, spans on statements, names and expressions
+
+Every example parses except `simplified.end`, a sketch of an older syntax. The current checker does
+not handle the new syntax: it rejects `return`, unary operators and permissions. M2 replaces it.
+
+### M2. Type checker (done)
+- [x] One interface step for types, traits, generics, constants, functions and implementations
+- [x] Names resolved to (module, position) ids, so modules can import each other
+- [x] Interface merge, then bodies checked against read-only interfaces on several threads
+- [x] Flat types, intersection, subtyping
+- [x] Declarations: implementation table, orphan rule, trait completeness, duplicates, overlap
+- [x] Expressions and statements in both modes, structural narrowing, metavariables
+- [x] Method resolution, bounded generics, operators through methods
+- [x] Pattern typing and exhaustiveness
+- [x] Typed tree output, verified in debug builds; errors with locations; old checker deleted
+
+Choices made on the way, all open to change:
+
+- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from.
+- A free function is never called as a method: `x.f()` needs `f` in an `open` block or `def Type.f`.
+- Capitalized names in patterns must be variants, so that a typo does not match everything.
+- Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
+- A small prelude declares `print`, `range`, `sqrt`, `toString` and `pass`.
+
+### M3. First binaries (done)
+- [x] Control-flow graph from the typed tree
+- [x] Specialization, one LLVM file per module, parallel `clang`, `build` and `run` commands
+- [x] Numbers, functions, control flow, structs, enums, `match`, generics, traits, constants, `print`
+- [x] `mut` parameters as pointers, with the checks that this needs
+
+`syntax_complete.end` and the module example already run. Choices made on the way, all open to change:
+
+- Integer overflow and division by zero stop the program with a message, the position and exit code 101.
+- Integer division rounds towards zero, and the remainder has the sign of the left operand.
+- A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
+- `main` gives `i32`, the exit code, or `()`.
+- Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
+
+### M4. Ownership and the heap (done)
+- [x] Permissions on parameters, results and variables, with the defaults in section 5
+- [x] Move checking, including fields, branches, loops and patterns
+- [x] Release after the last use, and moving instead of counting there
+- [x] Counted strings, heap boxes for types that contain themselves, `.share`
+
+String, list and tree programs run without leaks or invalid accesses under valgrind, which is part of the
+test suite. So does `syntax_complete.end`. How it differs from section 5, all open to change:
+
+- **Writing to a box that has other owners copies it first.** So a change is never visible through another
+  variable, and a shared value can be stored where an owned one is expected. It costs one comparison per write.
+- **Types without boxes are copyable**, also when they contain strings. Only types that contain themselves, and
+  type parameters, have to be moved with `.give` or shared with `.share`.
+- `.share` leaves the original usable, because a later change to either copies.
+- Every parameter is borrowed unless it says `given`, also if its type is a type parameter. That was different until 2026-12-25: `x: T`
+  owned, except for `self` and in trait implementations. It made `show(v)` depend on how generic `show` is, and the library needed
+  `x: ref T` for that
+- A type is in a box if its definition leads back to it. `Option[Tree]` is not, but `Tree` is.
+
+### M5. Borrowing (done)
+The author chose to check borrows as in Dada (2026-12-23), instead of only removing counts.
+
+- [x] While something borrowed from a variable is still used, the variable cannot be changed or moved, and
+      cannot end. While something can change it through `mut`, it cannot be read either
+- [x] Borrows of single fields, through calls (`-> ref[a] T`), and out of blocks and functions
+- [x] `ref T` and `shared T` (removed later) inside other types, `x.ref`, and types that hold borrows
+- [x] `mut` for variables, results (`-> mut[p] T`) and patterns (`match x.mut`)
+- [x] `x: mut {name: String}` accepts any type with that field, and compiles a version for each
+- [x] Variables and patterns that only borrow do not count
+- [x] Counterexamples from the review of dada-model: S1 (values under construction), S2 (block exit) and
+      S5 (branches). S3 and S4 are about explicit drops and destructors, which End does not have
+
+Reading a tree changes no counts. **Uncounted borrows and `mut` pointers rely on the borrow checker for memory
+safety**, so changes to it need more than unit tests. It was tested with random programs full of conflicts,
+comparing accepted ones with a model under valgrind. The same test finds errors when the check is turned off.
+
+What could be better:
+
+- Moving a value while it is borrowed is an error. Dada lets the borrow follow the value.
+- A variable that borrows and is later assigned to counts, and borrows from it are borrows of the variable.
+- A `mut` variable cannot be made to point somewhere else, so walking down a list in place needs recursion.
+- Borrows from `x: mut T` last as long as the result of the call is used, even if that is only read.
+- `mut` inside other types.
+
+### M6. Usable language (done)
+- [x] `Vec` with literals, indexing, and loops, which can also change the elements
+- [x] Conversions between number types, taking tuples apart
+- [x] A library for `Vec`, `Option`, `Result`, `String`, comparison, sorting, files, input and arguments
+- [x] Builds only compile modules whose code changed
+
+Choices made on the way, all open to change:
+
+- `Vec` is built in, and most of its methods are written in End.
+- Lengths and indices are `i32`, like undecided literals. A `Vec` can have 2147483647 elements.
+- Compiled modules are found by a hash of their LLVM code, not of the interfaces they use. That cannot go
+  stale, but checking and generating code still happen for all modules.
+- `==` and `<` on types of a program go through the traits `Equal` and `Order`.
+- Borrowing one element borrows all of them.
+
+### M7. Beyond Rust
+- [ ] Borrows that follow a moved owner, then structs that borrow from their own fields
+- [x] Functions without a name: `fn(x) => x + n`, also with a block, patterns and written types
+- [x] Functions that change what they capture, with the type `mut (A) -> B`
+- [x] Size parameters (`tensor[T, M, N]`), and `Array[T, N]`
+- [x] Threads: `parallelMap`, `parallelEach`, `both`, tasks, channels and `Mutex`
+- [x] `mut` parameters in function types: `(mut T) -> ()`
+- [x] Destructors: `onRelease`, and `File`
+- [x] Private fields: `{path: String, private number: i64}`
+- [x] Errors, step 1: `?`, no ignored results, and `main` that returns a `Result`
+- [x] Errors, step 2: `A | B`, with `match`, also of only a part of it
+- [x] Errors, step 3: types for the errors of the library instead of texts
+- [x] Errors, step 4: `E | Timeout` in generic code
+- [x] Traits with several type parameters, and loops over types of a program with `Iterate`
+- [x] `Map`, `Set` and the trait `Hash`
+
+#### Threads
+
+**Decided (2026-12-23): parallel functions, tasks and channels,** and then also `Mutex` and `parallelEach`.
+
+Two things that the language already had do most of the work:
+
+- A function of the type `(A) -> B` changes nothing outside of it, so any number of threads can call it.
+- Nothing is changed while it has several owners: a program copies it first. So a function that captured a `Vec` can
+  run on another thread while the original is changed, and still sees the old one.
+
+So no value is unsafe to send to another thread, and marks such as `Send` and `Sync` in Rust are not needed. Only a
+`mut (A) -> B` may not go there, and its type already prevents that.
+
+How it works, all open to change:
+
+- `parallelMap`, `both` and tasks give the same results with any number of threads. With channels, results can depend
+  on timing if several tasks send or receive.
+- The result of a task does not change, so `wait` can be called several times and does not use up the task.
+- A channel closes when nobody has its sender any more. That needs no `close`, because variables release what they hold
+  after their last use. A sender that is still used later keeps it open.
+- Putting something into a channel that nobody can receive from does nothing, so a reader can stop early. `isOpen` tells.
+- As many threads run as there are cores. One that waits lets another one start, so tasks can wait for each other in
+  any order. A waiting thread also does a task itself if nobody has started it.
+- If all threads wait, the program stops with a message instead of hanging.
+- Counts of owners only change atomically once there are tasks. That costs programs without threads nothing that could be
+  measured, while always doing it made one that counts a lot 40% slower.
+
+What was measured on 4 cores: finding primes got 3.3 times as fast, and a recursive `both` 3.7 times. A message through a
+channel takes 0.9 microseconds. A tiny task that is waited for at once takes up to 16, since threads fall asleep and
+wake up all the time. Many threads that add owners to the same values slow each other down, so borrow instead.
+
+How it was tested: random functions ran 16 times at once on the same arguments, and had to do the same as one after the
+other. Those, a pipeline of channels and `tests/run/threads.end` also ran under ThreadSanitizer, which found no data
+race in the end. It does find them if counts are not atomic.
+
+What could be better:
+
+- A mutex or channel whose value has the mutex or channel itself in it is never released.
+- Waiting for a file or a line of input keeps a core busy in the eyes of the runtime.
+- Waiting for one of several channels, and waiting with a time limit.
+
+How `mut` parameters in function types work:
+
+- The caller follows the rules of any `mut` argument, since the type says what the function changes. The function knows
+  nothing about the caller's variable, so it cannot move it away.
+- The result never borrows from a `mut` parameter. `Mutex` depends on that: a reference that leaves `change` could be used
+  while another task changes the value.
+- `Mutex` is a channel with room for one value, written in End. Taking the value out locks it. Using a mutex inside of its
+  own `change` waits for itself, which stops the program with a message.
+- `parallelEach` does something that the borrow checker cannot check, because it counts all elements of a `Vec` as one
+  place. So it is trusted, like the functions of the library that are `builtin`. It was 3.7 times as fast with 4 cores.
+
+#### What can be done with a value
+
+A value can usually be copied without a word, ignored, shared with `.share`, and dropped. A type can take away the first two:
+`without copy`, and ignoring it with the trait `MustUse`. Like in the language Move, which calls these abilities, a type can do what all of its parts can.
+
+- [x] `without copy` for types, and `MustUse` for types and functions. The latter was `must use` first. It became a trait
+  (2026-12-24), because forgetting it is harmless, like using a value as one with fewer facts. `without copy` is a restriction, which
+  must not be forgotten, so it stays with the name
+- [x] `def Trait^Type` without a body, for traits without methods and for `Equal`. `Hash` and `Order` could follow. `ToString` would
+  not help, since programs choose their own words
+- [x] Types that contain something `without copy` have to say it too (2026-12-24), so that one can see it without looking at the
+  types of all fields. A quarter of the types in this repository do
+- Every type can be shared and given away, so generic code never has to ask. **`x.share` is the same value, and independent from then
+  on.** For a `Vec` that is the same elements, for an iterator the same position, and for a `Random` the same numbers again, which is what
+  an undo needs. A value that only refers to something outside of itself, such as a `Mutex`, `Reader` or `Task`, still refers to the same
+  thing. New types of the library should follow this
+- `mut` changes only this value, and no share sees that. A method without `mut` can change something outside, such as a file, and
+  every share sees that
+- Decided against (2026-12-25): `without share`, for values that can never have two owners. It needs a trait `Share` that nobody can
+  implement, since a type has the traits of its fields, and `for T: Share` in about 17 of 151 generic functions of the library and in
+  other people's code. Only `Random` would gain from it. A file could still be used by a task after it was closed. To think about
+  again if there are several types where a second one is a mistake
+- Also decided against: a `.share` that does something else for some types, such as splitting a `Random`. It only reads the value, so
+  two shares would still be the same, and types would need code of their own for it. A `Random` that all shares continue
+  would need a lock
+- Considered (2026-12-24), and not worth it: functions that are called once at most, so that they can move what they captured. It
+  would be a third kind of function, and none of the examples needs it. `spawnWith` gives a value to a task with a channel. To
+  think about again if real programs keep missing it
+- Not planned: values that cannot be dropped. Nearly all generic code drops something, and every `?` is a way out
+
+#### Loops over types of the program
+
+**Decided (2026-12-25): a collection says where its elements are.** `nextPlace` goes to the next place, `itemAt` gives the element there,
+and `changeAt` gives it to change it. So `for x in c` and `for x in c.mut` work in the same way, and there is one element at a time,
+borrowed from the collection. That needs nothing from the borrow checker that it could not do before. Loops over a type around a
+`Vec` are as fast as those over the `Vec`. The latter stay built in, for their messages and the time to compile.
+
+**What a method of a trait gives is only borrowed from an argument if the trait says so** (2026-12-25), with `ref[c] Item` as the result
+or with a parameter that is a `ref`. So an element of an iterator, whose `next` gives an `Option[Item]`, is borrowed from what the iterator
+refers to, and can be kept while the loop goes on. Otherwise it could not be one type for all elements. An iterator that gives
+its own things has to share them.
+
+**Taking a collection apart** (2026-12-25) leaves nothing that could have places, so `for x in c.give` goes through an iterator that has the
+elements: `CollectionGive`, with `taken`. `Vec` uses it as well. Before, that loop shared the elements of a list that nobody
+could use any more, so each of them was copied when it was changed, and all were released at the end. If the list has other
+owners, that is still so. A loop over a new value, as in `for x in make()`, only reads it. `for x in make().give` takes it apart
+
+**Making a collection from an iterator** (2026-12-25): `CollectionFrom`, with `empty` and `addItem`. `gather` makes the one that is expected
+there, and `addAll` adds to one. `collect` still makes a `Vec`, since `print(collect(it))` would need a type otherwise
+
+**What every iterator can do** (2026-12-25): `map`, `filter`, `take`, `skip`, `enumerate` and `zip` give another iterator, and `fold`, `any`,
+`all` and `count` go through it. All are written in End. The first ones are `MustUse`, since they do nothing alone. `chars()` had
+its own `map` and `filter`, which made a list, and has those of all iterators now. A chain of `map` and `filter` over 10
+million numbers takes 30 ms, a loop 17 ms, and the same functions of a `Vec` 75 ms, since these make lists. Most of
+that is new memory. For lists of 1000 elements, they take about as long as the iterators
+
+Found while rewriting `examples/runner` with all this (2026-12-25): `first`, `max`, `min` and `join` were missing, and `gatherOk` for
+functions that can fail. An expected `Result` with more errors was taken for the type of the items. A plain loop stays clearer when it needs
+the number of the item, can stop with an error, or only adds rows
+
+**A loop over an own iterator needs `.give`** (2026-12-25). `.mut` changes the elements of a collection, but it moves an iterator forward. As a
+loop only ends when nothing is left, or with the function, a second one over the same iterator did nothing, and nobody was told. Now it is
+used after it was moved. `Chars` and similar ones are `without copy`, because a function got a copy, and moved only that.
+A trait can ask for that with `for T: type without copy`, as `Iterate` does. It only counts for implementations that change the value, so a
+`Receiver` can still be copied. Functions with `for I: Iterate[T]` do not have to say it. `Range` is `without copy` too
+
+Not chosen:
+
+- `items()` for each collection, which gives an iterator. That was the first version, and it cannot change elements
+- The collection calls the body of the loop, as in Go. It is the fastest for trees, but code that looks like a part of a function
+  would run in another one. `tree.each(fn(x) => ...)` does the same, and shows it
+- `mut` inside of types, as in Rust, where an iterator can give an `Option[mut T]`. It needs trusted code to know that elements are
+  different ones, and does not fit with `.share` for every type: sharing a `mut i32` would give two ways to change the same number
+- Generators with `yield`. The nicest to write, and the most work
+- Turning a collection into an iterator without a word, where a function asks for one
+
+Gaps:
+
+- [x] Generic code could not change the values of a `Map`, since a pair of a key and a `mut` value is not a type. Now `map.mut.valuesMut()` lends
+  them. A trait of its own for places was considered, so that a `Map` could be read as pairs and changed as values. But that decides
+  silently what changing a map means, and everybody who writes a collection would need one more trait
+- [ ] Going through a tree with paths takes several times as long as a function that calls itself
+
+#### Destructors
+
+**Decided (2026-12-23): a value that calls a function when it is released, at the end of the block.**
+
+```python
+def type TempFile = {path: Path, cleanup: Cleanup}
+
+def TempFile.new(path: Path) -> TempFile =
+    {path = path, cleanup = onRelease(fn() => removeFile(path))}
+```
+
+**Changed (2026-12-24): a value with a `Cleanup` moves**, like one with a `Vec`. Before, it could be copied without a word, so
+`file.close()` closed a copy, and `file` could still be used. Now that needs `file.share`, and `close` takes `given self`. The
+function runs once, when no owner is left. It only has what it captured, so it cannot keep the value alive.
+
+A variable that is given away on some paths keeps its value until the end of the block on the others, or until it meets a path
+where it is gone. After that point nothing could use it.
+
+Two alternatives were not chosen. With a trait such as `Release^TempFile`, a value that is changed while it has two owners
+becomes two, and both would clean up. So such types could not be changed at all. With types that have exactly one owner,
+as in Rust, every generic function would have to say whether it shares its values.
+
+How it works, all open to change:
+
+- Memory is released after the last use, which nobody can tell. A variable whose type has a `Cleanup` in it keeps its value
+  until the end of the block instead. Otherwise, `let guard = onRelease(...)` would run at once, and after
+  `let path = temp.path`, the file would be gone while `path` is still needed.
+- A variable that is given away anywhere with `.give` follows the last use, since its new owner decides. In generic functions
+  the type is not known, so there it is the last use as well.
+- It runs on the thread that releases the last owner, but not after a `panic` or `exit`, and never for constants.
+- It cannot report an error. `close` of a file can, and also tells what went wrong before. If nobody calls it, problems are
+  printed to the error output, and the program ends with code 1, so they are not lost.
+- A `Reader` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
+  the program, and never reaches another file.
+
+#### Found while writing `examples/sales`
+
+What got in the way of an ordinary program of 470 lines. What is left is not done:
+
+- [x] `Ok(rows)` at the end of a function needs `Ok(rows.give)`, although `rows` alone moves by itself. This came up most often
+- [x] No patterns for numbers and texts, as in `| 1 =>`
+- [x] `if` and `match` cannot be arguments or parts of other expressions
+- [x] A line that starts with an operator does not continue the one before
+- [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
+- [x] No list of the files in a directory, and no way to make a directory
+- [x] No way to measure time
+- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
+  every program 5 ms, so there are no longer ones
+
+#### Texts
+
+**Decided (2026-12-24):** as in Rust. Texts are valid UTF-8, positions are bytes, and `len()` is the number of bytes.
+
+- A length in characters would take time for each call, and a position in characters for each use. So bytes are the honest unit.
+- `chars()` walks through the text instead of making a list, which took four bytes for each character.
+- `text.slice(start, end)` gives a new text, and does not borrow. `text[start..end]` would need ranges as values in an index.
+- `graphemes()` goes through what people see as characters (extended grapheme clusters). Rust leaves that to a package, but there
+  are none here, and every text field needs it. Tests compare it with the cases of Unicode, and with `unicode-segmentation`.
+- Normal forms are not in the library. `"é"` can be written in two ways, which are not equal. Neither is the width of characters
+  in a terminal, where `中` takes two columns.
+
+#### Found while writing `std.toml`
+
+A parser of 570 lines passes all official tests of TOML 1.1. What got in the way:
+
+- [x] A `Vec` had no `get`, although texts and maps do
+- [x] After an error in the value of a `match`, all of its arms were errors as well
+- [x] `v.first().isNone()`, and other uses of an `Option` that borrows something copyable, were errors with a strange message
+- [x] After a `while true:` that only `return` ends, a value was needed that no program ever reaches
+- [x] A recursion that is too deep ended the program with a segmentation fault, and no message. A function with a large `Array`
+  could even skip the page after the stack that nothing can use
+- [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
+  next to its type. That is on purpose, since implementations apply everywhere
+
+#### Language server
+
+It has mistakes, types and comments of names, definitions, references, outlines, completion, renaming and the types of variables.
+It never guesses: all of that comes from the ordinary checker. A new name is only accepted if the changed program has no new
+mistakes, and all names in it still mean the same.
+
+- [ ] Everything is checked again after each change. That takes about 20 ms for a program of 1000 lines, most of it for the library
+- [ ] No suggestions for the fields in `{...}` and `T(...)`, and none for variants in patterns
+- [x] No formatter. It works like `gofmt`: no options, and long lines stay long
+
+#### Library
+
+**Decided (2026-12-24): types prevent mistakes in using it.** Before, a file opened for reading could be written, `sleep(500)` could be
+meant as milliseconds, and `writeFile(text, path)` compiled.
+
+- [x] `Path`, `Duration` and `Instant`, and `Reader` and `Writer` instead of one type for files
+- [x] Modules that have to be imported, such as `std.random`. Every program checks what needs no import, so that part should not grow much
+- [x] `std.random`: a generator that moves, so that it does not give the same numbers twice unnoticed. `random.share` does, on purpose
+- [x] `std.process`: programs with a list of arguments, and never a shell. One that is not run is an error (`MustUse`)
+- [x] `std.json`: reads into types. Numbers keep their digits, and a key that is there twice is an error
+- [x] `std.toml`, which was `examples/toml` before. It has the errors of `std.json`, and the dates of `std.date`
+- [x] `std.cli`: a function asks for the options, so it is also what the help is made from. Its result cannot be used if something is wrong
+- [x] `std.date`: a `Date` and a `Moment` are different, and nothing goes from one to the other without a `Zone`
+- [x] `std.math`: plain functions. Types for angles were decided against (2026-12-24), since they would be in the way more than they help
+- [ ] Named time zones, such as that of another city. They need the data of the system
+- [x] `std.files`, `std.encoding`, `std.hash` and `std.csv`. Modules of the library can have C files now. `copyFile` and `moveFile` do not replace anything,
+  since that loses data without a word. `removeTree` refuses an empty path, `/`, `.` and `..`, which are almost always a mistake
+- [x] `std.net`, `std.tls`, `std.url`, `std.http` and `std.server`. TLS is Mbed TLS, which is downloaded and becomes a part of the program, as in Go and Rust.
+  The OpenSSL of the system would get its updates, but has to be installed with its headers, and does not work when compiling for another system.
+  An answer such as 404 is an error, because it is easily forgotten to look at the status
+- [x] `std.regex` in the way of Rust: all ways through a pattern go on at the same time. Reading patterns is written in End. The search was too, but
+  is in C now, which is 150 times faster. 160,000 random patterns were compared with the `regex` crate of Rust
+- [x] `std.compress` with zlib, and zip archives in End
+- [x] Connections are used again with a `Client`. It looks if one is still there before it is used, and only asks again for what can be done twice.
+  Nothing hidden: `get` alone has a connection of its own. Answers can be sent and read bit by bit
+- [x] HTTP/2 for `Client` and `std.https`, and WebSockets on both sides (2026-12-26). The rules are written in End and not in C, because they read what strangers send. Compared with
+  the implementations of Python, Node, curl and Chrome. The headers that are sent are not remembered by the other side, since their size could tell secrets
+- [x] `examples/site`, a program that uses most of the library at once (2026-12-26). It showed what was missing: functions with a name that ask for less than they
+  get, `orPanic`, `gatherAll`, `Path.relativeTo`, an order for `Option`, and arms in brackets that belonged to the wrong `match`
+- [x] **Decided (2026-12-27):** a `ref` of a record stays a `ref`, also if the record is always copied. Making them the same type would work, and compiled programs do not
+  know the difference. But then `ref P` would not mean what it says, and it would depend on what is in the record. Instead, `ps.first().shared()` and
+  `ps.items().shared()` make shares, and the messages say so. Texts, numbers and tuples of what is always copied have no fields to change, so they need no `ref`
+- [x] `examples/backup`, a program that is mostly about what can go wrong (2026-12-27). It showed what was missing: a name for several types in a pattern, functions in
+  variables that ask for less, names of errors that `std.http` did not pass on, `Cli.eachParsed` and `Cli.problem`, and `Moment.earlier`
+- [x] `std.files` can read where a link leads, and read and change permissions and times (2026-12-27)
+- [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
+- [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
+- Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be
+  in the way of every small parser
+
+#### Found while writing `examples/runner`
+
+- [x] A bound such as `{message: String}` did not accept an `A | B`, although that has the field
+- [x] Nothing said which file an error was about: `context`
+- [x] Settings that can be missing took four lines each: `optional` and `listOf`
+- [x] `output` of a program showed its warnings, whoever they came from: `capture`
+- [x] Options could only be texts and numbers, and nothing suggested a name that looks alike
+- [x] `let copy = list.share` could not be changed. `let copy: given Vec[String] = list.share` could, although both are copies. Now
+  `x.share` is owned, like the result of a function. So passing it to several functions that keep it needs `.share` or `.give`. `x.share.give` is the same as `x.share`
+- [x] `def f(x: mut T) -> () = x.n = 1` had to be on two lines, but `fn(x) => x.n = 1` did not
+- [x] `examples/shop.end` is about structural types. Asking for fields worked well, but making a record with one more field meant copying every
+  field by hand. Now there is `{**order, price}`, also in calls, as in Python. `*` for tuples would only be a shorter `let`, unless functions
+  could take any number of arguments, which is a large change
+- [x] There was no pattern for fields, such as `let {name, city} = customer`. In 7,700 lines, there were only 13 places for one, but 121 that said
+  `name = name` to make a value or call a function. So `{name, city}` now does both. It is not for calls, where `f(name)` goes by position
+
+#### C libraries
+
+Decided on 2026-12-26, and built:
+
+- **C stays in `.c` files, and End gets no pointers.** The other way is that of Rust, with pointers and `unsafe` blocks. It saves the few lines of C
+  for each function, but makes the language larger for everybody, and whoever writes the block has to know the rules of both sides. With a
+  C file, `clang` checks one side against the real header of the library, and the End compiler the other one
+- **Packages use the source**, which they have themselves, or download with a checksum. SQLite was in the repository of this compiler first, which made it
+  2.4 MB larger for one example. A git dependency would not do: the repository of SQLite only has the finished `sqlite3.c` after running scripts.
+  An intermediate product such as LLVM bitcode is already decided for one system (sizes, `#ifdef`), cannot be read by an
+  older `clang`, and was not smaller for SQLite: 2.7 MB, and 2.4 MB for the compressed source. It saved 8 of 26 seconds, once
+- **Handles have a lock**, because every value can be sent to other threads, and most C libraries do not expect that. It costs little if nobody waits
+- [x] C can call functions that are lent to it until its own function is done. The permission says it: without a word, C only borrows them
+- [x] Functions that C keeps, as `f: given (i32) -> ()`. The type already says that such a function changes nothing outside, so C can call it from
+  any thread. They were tried with GTK. As feared, a button whose function closes its window was never released: the window remembers
+  which widget had the focus, also after it was closed. So the package takes windows apart when they are closed
+- [x] `examples/gui` shows real windows with that, through `examples/gui_gtk`. The app did not have to change
+- [ ] C++, whose functions have no plain names, and which has exceptions
+- [x] Windows, with MinGW (2026-12-26). Its headers have `pthread`, everything needed is one download, and most C libraries can be compiled with it. A separate
+  file has all of Windows, so Visual Studio could be added later
+- [ ] Libraries for Windows that are only there for Visual Studio
+
+#### Messages
+
+- [x] Every stage was read as somebody who is new to the language would (2026-12-24): what is wrong, exactly where, and what to write.
+  Names that look alike are suggested, and the syntax of other languages is recognized. `ariadne` is at 0.6
+- `chumsky` is not coming back for that. Good messages came from knowing what was expected and found, which the parser does anyway
+- [x] Notes can show places in other files: the parameter, field, variant or trait that a mistake is about (2026-12-24)
+- [x] If a type lacks a trait or field that a type parameter needs, they show the function or type that asks for it
+- [ ] They cannot show the library, which is no file. Only its name is mentioned
+
+#### Tests
+
+- `def test "..."` is a definition like `def type` and `def trait`, so it needs no attributes or naming rules.
+- Each test has its own process. That costs about a millisecond, and nothing has to be caught: a stop, a deadlock and a full stack
+  are all just programs that end.
+- Builds are not optimized unless `--release` is given. They take a quarter of the time, and most programs are about half as fast.
+- [ ] A test that never ends is not stopped
+
+#### Packages
+
+How they work is in `CLAUDE.md`. What was decided, all open to change:
+
+- **The highest version that anyone asks for**, as in Go. Cargo looks for the newest that fits, which needs a search, and a lock file
+  to say what it found. Here the files say it. The lock file only makes sure that a version is still the same. It also has what
+  was asked for, to tell without a network if it still fits.
+- **One version of each package in a program.** Names are strict, so a `Value` of 1.x would not be one of 2.x.
+- **Only what `mod.end` exports** can be imported by others. So everything else can change without a new major version.
+- The names of packages have to be different within a program, since they are in the names of compiled functions.
+- Modules of a dependency are compiled like all others, in parallel, and come from the same cache.
+
+Not there yet:
+
+- [ ] A package has to be at the top of its repository
+- [ ] No way to replace a dependency by a folder while working on both, other than changing `dacapo.toml` in all that use it
+- [ ] Modules of a dependency are checked and compiled also if nothing uses them
+
+#### Interfaces: `examples/gui` and `examples/todo`
+
+A pattern that the language should support well: views that are described once, and a tree that stays and updates itself. How
+the example does it, all open to change:
+
+- A function that changes a variable cannot be stored, so a button cannot change a local variable. A `State[T]` is a handle
+  like a `Mutex` instead. Copies mean the same one, so functions that use it can be stored, and other threads can change it.
+- A view is made once. Its live parts are functions, and reading a state in one of them is remembered. So a change only
+  computes the parts that read it, and there is no comparison of whole trees as in React.
+- A list compares its items, which takes time for each of them, but only changed rows are computed. Rows keep their nodes and
+  their own state as long as their key is there.
+- A `Binding[T]` is two functions, one to read and one to change. So it can be for a part of a state, and a view does not need
+  to know of what. The one for changes takes a function `(mut T) -> ()`, so nothing outside can keep a reference.
+
+What got in the way:
+
+- [x] A signature could not go on with `for T: type` on the next line
+- [x] `map.mut.at(key, []).mut.push(x)` was an error, and only worked without the second `.mut`
+- [x] What a generic function gives counted as borrowed from all of its arguments
+- [x] The result of a function value counts as borrowed from everything that it captured, if there is a function in it. So
+      `items.map(fn(item) => Row(make = ...))` does not work if the outer function also uses something that changes
+- [x] The first arm of a `match` decides its type. If that is a `ref`, the others have to be as well, or it needs an annotation
+- [x] A function without a result cannot end with a call that has one. It needs a `()` after that, or `let _ =`
+- [x] No timers, and no way to wait for some time
+- [x] `pop` of a list with functions counted as borrowed from the list, so it could not be changed while the result was used
+- [x] A copy of what `first()` or `get(key)` gives still did, if there is a function in it. Now a loan tells if it is a reference, or can be used by
+      a function in the value. A copy only keeps the second kind
+- [x] A function that changes something with functions in it counted as if it put everything that it uses in there
+
+How windows work: `Screen.refresh()` gives a list of changes, such as `Show(id, look)`, and `examples/gui_gtk` keeps a widget for each part. The first
+idea was a trait for toolkits, but values are simpler: nothing is generic, and a test can apply them without any window. A state can change on any
+thread. It then only wakes up the thread of the window, which has the screen as an ordinary variable, so no lock is needed.
+
+How timers work, all open to change:
+
+- They give a `Cleanup` and not a number or a type of their own. Whoever needs a timer keeps it, and it stops with them. A view
+  can keep one with `keep(every(...), view)`, so there is nothing to forget when it is removed.
+- Not keeping a `Cleanup` is an error, since the timer would stop at once. `let _ = ...` stops it at once as well.
+- The time is between the starts of two calls, and delays do not add up. If a call takes longer, the ones in between are left out.
+
+#### Errors
+
+**Decided (2026-12-23):** functions return a `Result`, as in Rust. Structural types combine the errors of several functions, in
+two ways. `{message: String}` is what they have in common, and `NotFound | BadNumber` is one of them.
+
+- `|` works for all types, since a `Result` is a type like any other. An enum is for cases that belong together, and `|` is
+  for types that exist already, often in other modules.
+- At first only types with a name can be in it, and built-in ones. With `{a: i32} | {b: i32}`, a value could be both.
+- Nothing becomes `A | B` by itself. It has to be written, or a mistake would be found far away from where it is.
+
+How `A | B` works, all open to change:
+
+- A name for one, such as `def type LoadError = NotFound | BadNumber`, is not a new type, unlike other definitions. Otherwise, a
+  `NotFound` would not be a `LoadError`, and two modules could not combine their errors without knowing of each other.
+- Each type can only be in it once, whatever its arguments are. `Vec[i32] | Vec[u8]` could not be told apart in a pattern.
+- If a value has several names, the nearest one counts. An `Employee` in a `Person | String` is a `Person`.
+- It implements a trait if all of its types do. Containing types do not get that, but an `A | B` does not contain an `A`, it is
+  one. Methods with two values of the type, such as `equals`, are left out: the values could have different types.
+- With `E | Timeout` in generic code, `E` can be every type. If it is a `Timeout`, both are the same, as in a set. A way to
+  keep them apart would be an enum such as `| Failed(E) | TimedOut`.
+- A call can lead to an `Option[i32] | Option[String]`, which cannot be written. It can be passed on and printed, but no
+  pattern can take it apart.
+
+How the errors of the library work, all open to change:
+
+- `NotFound`, `NoPermission`, `NotText` and `IoError` each have a `path` and a `message`. The path is in the message as well, so
+  that `?` in `main` prints something useful.
+- Signatures only list what can happen: `writeFile` does not fail with `NotText`, and `close` not with `NotFound`.
+- `FileError` is for all of them, so that functions that do several things with files have one name to write.
+- The runtime gives a number, from `errno`, and the library makes the types. So the runtime knows no types.
+
+How `?` works, all open to change:
+
+- It converts the error as an argument would be. There is no trait for conversions, as `From` in Rust. `mapErr` is for those.
+- Passing on a `Result` converts it as well, as an exception to the rule that type arguments do not. Otherwise, every function
+  that only calls `writeFile` would have to say `Ok(writeFile(path, text)?)` if it promises a `FileError`.
+- It does not turn an `Option` into a `Result` or back, since that would invent or lose an error.
+- Ignoring a `Result` is an error and not a warning, because the compiler has no warnings. An `Option` can be ignored, as in
+  `v.mut.pop()`.
+
+How private fields work, all open to change:
+
+- **Decided (2026-12-23):** fields are visible unless they are marked with `private`, each for itself.
+- For other modules, a type does not have its private fields at all. So a function that asks for `{balance: i64}` does not
+  accept an `Account` there. Otherwise, structural types would be a way around it.
+- They can also not make values of the type, because they could not fill in all fields. That is what makes a function like
+  `Account.new` the only way, so whatever it promises is true for every value.
+- Private means private to the module, not to the type or its methods.
+- There is no way to let other modules read a field but not change it, except for a method that borrows it.
+
+How sizes work, all open to change:
+
+- `N: size` is a type parameter, so it is found out like a type: from arguments, the expected type, or written as
+  `f[3]()`. Each size gets its own version of a function, as each type does. That makes matrix multiplication as fast
+  as in C, but a program that uses many sizes gets larger.
+- `Array[T, N]` was added with it, because only something that has a size makes checking one useful. A literal is a
+  `Vec` unless an `Array` is expected.
+- Sizes are computed with `+` and `*`, and compared as sums of products (2026-12-26). There is no `-`: `Array[T, N - 1]` would need a proof that `N` is
+  not 0, or an error that only shows up in the program that calls the function. `rest: Array[T, N + 1] -> Array[T, N]` says the same without that
+- A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body.
+- An `Array` can have at most 1 MB, because variables are on the stack. Assigning and capturing one copies it.
+
+How `Map` works, all open to change:
+
+- It keeps the order in which keys were added, so programs always print the same. Removing one puts the last one in
+  its place, which keeps that fast.
+- It is written in End, with a table of positions next to a `Vec` of keys and one of values. The compiler only knows
+  `m[key]` and loops.
+- `m[key]` stops the program if there is no such key, like an index of a `Vec`. `m.get(key)` gives an `Option`.
+- Its fields are private, since changing the keys would break it. `m.keys()` and `m.values()` borrow them.
+- `f64` cannot be a key, because it has values that do not equal themselves.
+- Hashes are the same in every run, so who chooses the keys can make a map slow. A server should not rely on it yet.
+- Counting numbers takes 1.8 times as long as with `std::unordered_map` in C++, and counting words 1.2 times.
+
+How traits with several type parameters work, all open to change:
+
+- `Iterate[i32]^Countdown` implements `Iterate` for `Countdown`. The arguments of the trait do not have to follow from
+  the type, so `Multiply[f64, Vec2]^Vec2` and `Multiply[Vec2, f64]^Vec2` can exist together.
+- Where only one implementation fits, it decides the unknown arguments. So adding a second one can make code
+  ambiguous that was not before, which is then an error. Nothing silently changes its meaning.
+- An iterator gives `Option[Item]`. An `Item` can be a `ref`, but the loop then counts as its owner: such values cannot
+  be kept in a variable outside of the loop. `collect(...)` can do that.
+
+How functions without a name work, all open to change:
+
+- They have the same type as other functions, `(A) -> B`, so whatever takes one accepts both.
+- Capturing is like `let`: copyable values are copied, and others borrowed. What is borrowed cannot be
+  changed or moved while the function may still be called. Only the fields that are used are captured.
+- A function value has a count of owners and keeps what it captured, so it can be returned or stored, also
+  when it captured a `Vec` that belongs to the function that made it.
+- It cannot move what it captured. Changing it is described below.
+- Its parameters are borrowed, like those of every function that is called through a value.
+- It cannot call itself, since its name is only known after it is made.
+- One that captures nothing needs no memory. The others are one allocation each.
+
+#### Functions that change what they capture
+
+**Decided (2026-12-23): a second function type, `mut (A) -> B`,** and calls are written `f(x)`.
+
+```python
+let total = 0
+v.each(fn(x) =>
+    total = total + x)
+print(total)
+```
+
+The problem is copying. A function value can be copied, stored and returned. If two copies could change the same
+`Vec`, one could change it while the other has borrowed an element, and memory safety would be gone. So a function
+that changes `total` is to `total` what `total.mut` is, and gets the same rules:
+
+- A parameter `f: mut (T) -> ()` accepts it, and also every function that changes nothing. A plain `(A) -> B` stays a
+  promise that calling it changes nothing outside, which running a `map` on several threads will need.
+- It cannot be copied, stored in another type, used as a type argument, or returned.
+- Creating it is a change of what it captures. Calling it, or passing it on, is a change of the function itself.
+- Whether a function changes something follows from its own body, and is not written.
+- What it returns cannot borrow from what it changes, because the next call could change that.
+- It can keep a parameter only if the type says `ref T`. Then the caller knows, and tracks what was borrowed.
+- `f: mut (A) -> B` used to mean that the variable `f` could get another function. It does not any more.
+- The library accepts such functions everywhere, as `map`, `filter` and `sortBy` only call what they get.
+
+This was tested like borrowing in M5. Random programs change a variable in a function while its argument borrows
+from the same variable. With the check turned off, 8% of them read freed memory or give wrong results.
+With it, none did.
+
+What could be better:
+
+- Returning one that owns its state, such as a counter. A type with a method `next` does that today.
+- Whether a value is copied or borrowed depends on its type, so `fn() => t.n` has the number from when it was made.
+- `Vec.map` and others take functions with `T`, so `each(fn(x) => refs.mut.push(x.ref))` is refused. A `for` works.
+
+These were the alternatives:
+
+**Design B: no second type; parameters cannot keep functions unless they say so,** as in Swift. `f: (A) -> B` would
+accept both, and one that keeps `f` needs `f: given (A) -> B`. Nothing has to be written in the common case. But a
+signature no longer says whether something may change, `adder` and `compose` have to change, and an own rule has to
+prevent passing a function to itself.
+
+**Design C: functions own what they change, and copies are independent,** like those of a `Vec`. That suits counters
+and generators. But `total` above would not change, only the copy of it in the function, so it does not solve the
+main case. A type with a method `next` already does this. It could be added to A later, for functions that
+are returned.
+
+**Design D: a trait for each kind of function, as in Rust,** with `for F: ChangingCall[A, B]`. It is the most general and
+avoids calls through pointers. But every function that takes one becomes generic, and code gets larger.
+
+M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
+the ownership work can then be checked by running programs instead of only by reading traces.
+
+## 9. Main risks
+
+- **Borrowing plus structural types is unexplored.** Dada has no structural subtyping. The rule that
+  narrowing to fewer fields copies, and never happens behind `mut` or inside a generic, is what keeps them apart.
+- **Soundness of the borrow rules.** Dada's own model is unfinished, hence the conservative subset.
+- **`ref` as a shallow copy** is costly for large structs. The compiler can pass a pointer when the
+  callee does not store the value; measure before optimizing.
+- **Repeated specialization** across modules can slow builds that use many generics. Measure first.
+- **Code size** from specializing on types and permissions. Owned/borrowed is the only distinction
+  drops need, so copies can be merged later.

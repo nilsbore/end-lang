@@ -1,0 +1,41 @@
+def test "units" =
+    assertEqual(seconds(1.5), milliseconds(1500))
+    assertEqual((minutes(2), hours(1), microseconds(1000)), (seconds(120), minutes(60), milliseconds(1)))
+    assertEqual((milliseconds(1500).toSeconds(), seconds(2).toMilliseconds()), (1.5, 2000.0))
+
+def test "arithmetic" =
+    assertEqual(seconds(1) + milliseconds(500), seconds(1.5))
+    assertEqual(seconds(3) - seconds(1), seconds(2))
+    # Time that is over is not negative
+    assertEqual(seconds(1) - seconds(3), seconds(0))
+    assertEqual((seconds(2) * 1.5, seconds(3) / 2), (seconds(3), seconds(1.5)))
+    assert(seconds(1) < minutes(1) && max(seconds(1), milliseconds(1)) == seconds(1))
+
+def test "for people" =
+    let shown = [0.0, 0.0000005, 0.0000035, 0.02, 0.0123456, 1.0, 1.25, 1.05, 59.999, 60.0, 125.0, 3600.0, 5400.0].map(fn(s) => seconds(s).toString())
+    let expected = ["0 ns", "500 ns", "3.5 µs", "20 ms", "12.34 ms", "1 s", "1.25 s", "1.05 s", "59.99 s", "1 min 0 s", "2 min 5 s", "1 h 0 min", "1 h 30 min"]
+    assertEqual(shown, expected)
+
+def test "a negative duration" =
+    shouldStop("a duration cannot be negative")
+    seconds(-1)
+
+def test "no number at all" =
+    shouldStop("a duration cannot be negative")
+    seconds(0.0 / 0.0)
+
+def test "far too long" =
+    shouldStop("does not fit")
+    hours(1000000000000.0)
+
+def test "nothing between two calls" =
+    shouldStop("the time between two calls must be more than 0")
+    let clock = every(seconds(0), fn() => ())
+
+def test "moments" =
+    let start = Instant.now()
+    sleep(milliseconds(5))
+    let end = Instant.now()
+    assert(end > start && end - start >= milliseconds(5) && start.elapsed() >= end - start)
+    assertEqual(start - end, seconds(0))
+    assert(start + hours(1) > end)

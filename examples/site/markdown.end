@@ -1,0 +1,283 @@
+# Markdown: a text becomes blocks, and those become HTML. HTML in the text is shown as it is written, so no page can break by accident.
+#
+# There are headings, paragraphs, lists in lists, quotes, code, lines, links and images, **strong** and *emphasized* text. A block of code with
+# the language `csv` is a table.
+from std.csv import parseCsv
+from std.regex import regex, Regex
+from std.server import escapeHtml
+
+export def type Inline without copy =
+    | Plain(String)
+    | CodeSpan(String)
+    | Break
+    | Strong(Vec[Inline])
+    | Emphasis(Vec[Inline])
+    | Link(Vec[Inline], String)
+    | Image(String, String)
+
+export def type Block without copy =
+    | Heading(Title)
+    | Paragraph(Vec[Inline])
+    | Code(String, String)
+    | Quote(Vec[Block])
+    | Bullets(Vec[Vec[Block]])
+    # With the number of the first one
+    | Numbers(i64, Vec[Vec[Block]])
+    | Table(Vec[String], Vec[Vec[String]])
+    | Line
+
+# `id` is for links to it, such as `#how-it-works`.
+export def type Title without copy = {level: i32, id: String, words: Vec[Inline]}
+
+# `line` counts from the start of the text.
+export def type MarkdownError = {line: i32, message: String}
+
+def heading: Regex = regex("(#{1,6})\\s+(.+?)[\\s#]*").orPanic()
+def rule: Regex = regex(" {0,3}(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})").orPanic()
+def item: Regex = regex("( {0,3}(?:[-*+]|(\\d{1,9})[.)])\\s+)(.*)").orPanic()
+def fence: Regex = regex("(```+|~~~+)\\s*([^`\\s]*).*").orPanic()
+
+export def parseMarkdown(text: String) -> Result[Vec[Block], MarkdownError] =
+    let ids: Map[String, i32] = Map.new()
+    blocks(numbered(text), ids.mut)
+
+# Each line remembers its number, so that also a mistake in a list in a quote has a place.
+def type Source = {number: i32, text: String}
+def numbered(text: String) -> Vec[Source] = collect(text.lines().items().enumerate().map(fn((at, text)) => Source(number = at + 1, text = text)))
+
+def Source.isEmpty(self: Source) -> bool = self.text.trim().isEmpty()
+
+# The lines that are left
+def type Lines without copy = {all: Vec[Source], at: i32}
+
+def Lines.peek(self: Lines) -> Option[ref Source] = self.all.get(self.at)
+
+# All up to the first one that does not fit
+def Lines.takeWhile(self: mut Lines, fits: (Source) -> bool) -> Vec[Source] =
+    let start = self.at
+    while self.peek().map(fits).or(false): self.at = self.at + 1
+    self.all.slice(start, self.at)
+
+def blocks(lines: given Vec[Source], ids: mut Map[String, i32]) -> Result[Vec[Block], MarkdownError] =
+    let left = Lines(all = lines.give, at = 0)
+    let found: Vec[Block] = []
+    let _ = left.mut.takeWhile(fn(line) => line.isEmpty())
+    while left.peek().isSome():
+        found.mut.push(block(left.mut, ids.mut)?)
+        let _ = left.mut.takeWhile(fn(line) => line.isEmpty())
+    Ok(found)
+
+# There is at least one line, which is not empty.
+def block(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownError] =
+    let first = lines.all[lines.at]
+    let {number, text} = first
+    if fence.fits(text).isSome(): return code(lines.mut)
+    if text.startsWith(">"):
+        let inside = lines.mut.takeWhile(fn(line) => line.text.startsWith(">")).map(fn(line) =>
+            let rest = line.text.slice(1, line.text.len())
+            Source(number = line.number, text = rest.stripPrefix(" ").or(rest)))
+        return Ok(Quote(blocks(inside.give, ids.mut)?))
+    match heading.fits(text):
+    | Some(found) =>
+        lines.at = lines.at + 1
+        let words = inlines(found.group(2).or(""))
+        let id = newId(ids.mut, plainText(words))
+        return Ok(Heading({level = found.group(1).or("").len(), id, words.give}))
+    | None => ()
+    if rule.fits(text).isSome():
+        lines.at = lines.at + 1
+        return Ok(Line)
+    if item.fits(text).isSome(): return list(lines.mut, ids.mut)
+    let start = number
+    let words = lines.mut.takeWhile(fn(line) => line.number == start || !interrupts(line)).items().map(fn(line) => line.text.trimStart())
+    Ok(Paragraph(inlines(words.give.join("\n"))))
+
+# What ends a paragraph without an empty line before it
+def interrupts(line: Source) -> bool = line.isEmpty() || line.text.startsWith(">") || [heading, rule, item, fence].any(fn(kind) => kind.fits(line.text).isSome())
+
+def code(lines: mut Lines) -> Result[Block, MarkdownError] =
+    let first = lines.all[lines.at]
+    let opened = fence.fits(first.text).okOr(MarkdownError(line = first.number, message = "this is no code"))?
+    let (fence, language) = (opened.group(1).or(""), opened.group(2).or(""))
+    lines.at = lines.at + 1
+    let inside = lines.mut.takeWhile(fn(line) => line.text.trimEnd() != fence)
+    if lines.peek().isNone(): return Err({line = first.number, message = "this code never ends. It needs a line with `" + fence + "`"})
+    lines.at = lines.at + 1
+    let text = inside.items().map(fn(line) => line.text + "\n").join("")
+    if language != "csv": return Ok(Code(language, text))
+    # The lines of the table start after the first one.
+    let table = parseCsv(text).mapErr(fn(e) => MarkdownError(line = first.number + e.line, message = e.message))?
+    Ok(Table(table.columns.share, table.rows.map(fn(row) => row.values())))
+
+# An item goes on as long as the lines are empty or indented as much as its text.
+def list(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownError] =
+    let start: Option[String] = None
+    let items: Vec[Vec[Block]] = []
+    let is_open = true
+    while is_open:
+        match lines.peek().map(fn(line) => (line.number, item.fits(line.text))):
+        | Some((number, Some(found))) =>
+            # A list with numbers ends where one without them starts.
+            let own = found.group(2)
+            if !items.isEmpty() && own.isSome() != start.isSome():
+                is_open = false
+            else:
+                if items.isEmpty(): start = own
+                lines.at = lines.at + 1
+                let indent = " ".repeat(found.group(1).or("").len())
+                let more = lines.mut.takeWhile(fn(line) => line.isEmpty() || line.text.startsWith(indent))
+                let inside = [Source(number = number, text = found.group(3).or(""))]
+                inside.mut.extend(more.map(fn(line) => Source(number = line.number, text = line.text.stripPrefix(indent).or(""))))
+                items.mut.push(blocks(inside.give, ids.mut)?)
+        | _ => is_open = false
+    match start:
+    | Some(number) => Ok(Numbers(number.toInt().or(1), items.give))
+    | None => Ok(Bullets(items.give))
+
+# Small letters, digits and `-`. A second heading with the same words gets a number.
+def newId(ids: mut Map[String, i32], words: String) -> String =
+    let parts = regex("\\W+").orPanic().split(words.toLower()).filter(fn(part) => !part.isEmpty())
+    let id = if parts.isEmpty(): "part" else: join(parts, "-")
+    let count = ids.mut.at(id, 0)
+    count = count + 1
+    if count == 1: id else: id + "-" + count.toString()
+
+# Parts of a line
+
+def inlines(text: String) -> Vec[Inline] =
+    let found: Vec[Inline] = []
+    let (start, at) = (0, 0)
+    while at < text.len():
+        let rest = text.slice(at, text.len())
+        match special(rest):
+        | Some((part, size)) =>
+            if start < at: found.mut.push(Plain(text.slice(start, at)))
+            found.mut.push(part.give)
+            at = at + size
+            start = at
+        | None => at = at + rest.chars().peek().map(fn(c) => c.utf8Len()).or(1)
+    if start < at: found.mut.push(Plain(text.slice(start, at)))
+    found
+
+# Whether the text starts with something else than a letter, and how long that is
+def special(text: String) -> Option[(Inline, i32)] =
+    if text.startsWith("\n"): return Some((Break, 1))
+    if text.startsWith("\\") && text.len() > 1:
+        let next = text.slice(1, text.len()).chars().peek()?
+        return if next.isAlphanumeric(): None else: Some((Plain(next.toString()), 1 + next.utf8Len()))
+    if text.startsWith("`"): return between(text, "`").map(fn(inside) => (CodeSpan(inside), inside.len() + 2))
+    if text.startsWith("**"): return between(text, "**").map(fn(inside) => (Strong(inlines(inside)), inside.len() + 4))
+    if text.startsWith("*"): return between(text, "*").map(fn(inside) => (Emphasis(inlines(inside)), inside.len() + 2))
+    if text.startsWith("!["):
+        let (words, url, size) = target(text.slice(1, text.len()))?
+        return Some((Image(words, url), size + 1))
+    if text.startsWith("["):
+        let (words, url, size) = target(text)?
+        return Some((Link(inlines(words), url), size))
+    None
+
+# The text up to the same mark. ` * ` is no emphasis.
+def between(text: String, mark: String) -> Option[String] =
+    let rest = text.slice(mark.len(), text.len())
+    let inside = rest.slice(0, rest.find(mark)?)
+    if inside.trim() != inside || inside.isEmpty(): None else: Some(inside)
+
+# The words and the address of `[words](address)`, and how long it is
+def target(text: String) -> Option[(String, String, i32)] =
+    let depth = 0
+    for (at, c) in text.charIndices():
+        if c == '[': depth = depth + 1
+        elif c == ']':
+            depth = depth - 1
+            if depth == 0:
+                let rest = text.slice(at + 1, text.len()).stripPrefix("(")?
+                let url = rest.slice(0, rest.find(")")?)
+                return Some((text.slice(1, at), url.trim(), at + url.len() + 3))
+    None
+
+# What others want to know
+
+export def plainText(words: Vec[Inline]) -> String = words.items().map(fn(part) => match part:
+    | Plain(text) => text
+    | CodeSpan(text) => text
+    | Break => " "
+    | Strong(inside) => plainText(inside)
+    | Emphasis(inside) => plainText(inside)
+    | Link(inside, _) => plainText(inside)
+    | Image(words, _) => words).join("")
+
+# All words, such as for a search
+export def Block.text(self: Block) -> String = match self:
+    | Heading(title) => plainText(title.words)
+    | Paragraph(words) => plainText(words)
+    | Code(_, text) => text
+    | Quote(inside) => textOfAll(inside)
+    | Bullets(items) => items.items().map(fn(item) => textOfAll(item)).join(" ")
+    | Numbers(_, items) => items.items().map(fn(item) => textOfAll(item)).join(" ")
+    | Table(columns, rows) => join(columns, " ") + " " + rows.items().map(fn(row) => join(row, " ")).join(" ")
+    | Line => ""
+
+export def textOfAll(all: Vec[Block]) -> String = all.items().map(fn(block) => block.text()).join(" ")
+
+# Calls `f` with every part of a line, also those in lists, quotes and other parts.
+export def eachInline(all: Vec[Block], f: mut (Inline) -> ()) -> () = for block in all: match block:
+    | Heading(title) => eachIn(title.words, f)
+    | Paragraph(words) => eachIn(words, f)
+    | Quote(inside) => eachInline(inside, f)
+    | Bullets(items) => for item in items: eachInline(item, f)
+    | Numbers(_, items) => for item in items: eachInline(item, f)
+    | _ => ()
+
+def eachIn(words: Vec[Inline], f: mut (Inline) -> ()) -> () = for part in words:
+    f(part)
+    match part:
+    | Strong(inside) => eachIn(inside, f)
+    | Emphasis(inside) => eachIn(inside, f)
+    | Link(inside, _) => eachIn(inside, f)
+    | _ => ()
+
+# Headings are only at the top, or in a quote or list, which nobody lists in a table of contents.
+export def titles(all: Vec[Block]) -> Vec[ref Title] =
+    let found: Vec[ref Title] = []
+    for block in all: match block:
+        | Heading(title) => found.mut.push(title.ref)
+        | _ => ()
+    found
+
+# HTML
+
+# `link` gives the address that a link or image has on the page.
+export def toHtml(all: Vec[Block], link: (String) -> String) -> String = all.items().map(fn(block) => html(block, link)).join("")
+
+def html(block: Block, link: (String) -> String) -> String = match block:
+    | Heading({level, id, words}) =>
+        let tag = "h" + level.toString()
+        "<" + tag + " id=\"" + escapeHtml(id) + "\">" + inlineHtml(words, link) + "</" + tag + ">\n"
+    | Paragraph(words) => "<p>" + inlineHtml(words, link) + "</p>\n"
+    | Code(language, text) =>
+        let kind = if language.isEmpty(): "" else: " class=\"language-" + escapeHtml(language) + "\""
+        "<pre><code" + kind + ">" + escapeHtml(text) + "</code></pre>\n"
+    | Quote(inside) => "<blockquote>\n" + toHtml(inside, link) + "</blockquote>\n"
+    | Bullets(items) => "<ul>\n" + itemsHtml(items, link) + "</ul>\n"
+    | Numbers(first, items) => (if first == 1: "<ol>\n" else: "<ol start=\"" + first.toString() + "\">\n") + itemsHtml(items, link) + "</ol>\n"
+    | Table(columns, rows) => "<table>\n" + rowHtml("th", columns) + rows.items().map(fn(row) => rowHtml("td", row)).join("") + "</table>\n"
+    | Line => "<hr>\n"
+
+# An item with only one paragraph is a line, and not a paragraph of its own.
+def itemsHtml(items: Vec[Vec[Block]], link: (String) -> String) -> String = items.items().map(fn(item) =>
+    let inside = match item.first():
+        | Some(Paragraph(words)) => inlineHtml(words, link) + (if item.len() == 1: "" else: "\n" + toHtml(item.slice(1, item.len()), link))
+        | _ => toHtml(item, link)
+    "<li>" + inside + "</li>\n").join("")
+
+def rowHtml(tag: String, cells: Vec[String]) -> String =
+    "<tr>" + cells.items().map(fn(cell) => "<" + tag + ">" + escapeHtml(cell) + "</" + tag + ">").join("") + "</tr>\n"
+
+def inlineHtml(words: Vec[Inline], link: (String) -> String) -> String = words.items().map(fn(part) => match part:
+    | Plain(text) => escapeHtml(text)
+    | CodeSpan(text) => "<code>" + escapeHtml(text) + "</code>"
+    | Break => "\n"
+    | Strong(inside) => "<strong>" + inlineHtml(inside, link) + "</strong>"
+    | Emphasis(inside) => "<em>" + inlineHtml(inside, link) + "</em>"
+    | Link(inside, url) => "<a href=\"" + escapeHtml(link(url)) + "\">" + inlineHtml(inside, link) + "</a>"
+    | Image(words, url) => "<img src=\"" + escapeHtml(link(url)) + "\" alt=\"" + escapeHtml(words) + "\">").join("")

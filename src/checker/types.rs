@@ -1,0 +1,991 @@
+//! Types and definitions after names have been resolved.
+
+use crate::ast::{Permission, Place};
+use super::index::Index;
+use crate::diagnostics::Span;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// Ids are a module and a position in it, so modules can hand them out independently.
+macro_rules! ids {
+    ($($name:ident),*) => {$(
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name {
+            pub module: usize,
+            pub index: usize,
+        }
+    )*};
+}
+ids!(TypeId, TraitId, FuncId, ConstId, ImplId);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Prim {
+    Bool,
+    Char,
+    String,
+    /// Bits and signedness.
+    Int(u8, bool),
+    Float(u8),
+}
+
+impl Prim {
+    pub fn from_name(name: &str) -> Option<Prim> {
+        Some(match name {
+            "bool" => Prim::Bool,
+            "char" => Prim::Char,
+            "String" => Prim::String,
+            "i8" => Prim::Int(8, true),
+            "i16" => Prim::Int(16, true),
+            "i32" => Prim::Int(32, true),
+            "i64" => Prim::Int(64, true),
+            "u8" => Prim::Int(8, false),
+            "u16" => Prim::Int(16, false),
+            "u32" => Prim::Int(32, false),
+            "u64" => Prim::Int(64, false),
+            "f32" => Prim::Float(32),
+            "f64" => Prim::Float(64),
+            _ => return None,
+        })
+    }
+
+    pub fn is_number(self) -> bool {
+        matches!(self, Prim::Int(..) | Prim::Float(_))
+    }
+
+    fn name(self) -> String {
+        match self {
+            Prim::Bool => "bool".to_string(),
+            Prim::Char => "char".to_string(),
+            Prim::String => "String".to_string(),
+            Prim::Int(bits, signed) => format!("{}{}", if signed { "i" } else { "u" }, bits),
+            Prim::Float(bits) => format!("f{}", bits),
+        }
+    }
+}
+
+/// A type parameter, as its position in the parameters of the definition it belongs to.
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub index: usize,
+    pub name: Arc<str>,
+}
+
+impl PartialOrd for Param {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Param {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.index.cmp(&other.index)
+    }
+}
+
+impl PartialEq for Param {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+impl Eq for Param {}
+
+impl Hash for Param {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.index.hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Ty {
+    Prim(Prim),
+    Tuple(Vec<Ty>),
+    Func(Vec<Ty>, Box<Ty>),
+    Param(Param),
+    Named(TypeId, Vec<Ty>),
+    /// Not a type, but what a type parameter like `N: size` stands for.
+    Size(u64),
+    /// Such as `N + 2 * M + 1`: how often each product of parameters is there, and the number that is added. Only made by `Polynomial::size`, so
+    /// that sizes which are always the same look the same.
+    Sum(Vec<(Vec<Ty>, u64)>, u64),
+    /// What `^` and `{...}` build: any number of named types, and fields.
+    Meet(Meet),
+    /// `A | B`, one of these types. Only made by `Ty::union`, so that the order in which they were
+    /// written does not matter.
+    Union(Vec<Ty>),
+    /// `ref T` inside another type, which can be copied freely. Or `mut (A) -> B`.
+    Held(Hold, Box<Ty>),
+    /// Not known yet. Only exists while a body is being checked.
+    Meta(usize),
+    /// The type of `return`, which never produces a value.
+    Never,
+    /// Stands in after an error was reported, and is compatible with everything.
+    Error,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Hold {
+    /// Borrowed from a variable, which cannot be changed as long as this is used.
+    Ref,
+    /// Only for functions, which can change what they captured. There is never a second one that
+    /// changes the same, so it cannot be copied, or be inside of another type.
+    Mut,
+    /// Only for the parameters of a function type, as in `(mut Vec[i32]) -> ()`. The function gets a
+    /// pointer to a variable of the caller, which makes a difference also when a program runs.
+    MutParam,
+}
+
+/// How to call a module in messages: `toml/mod` is what others import as `toml`.
+pub fn shown_module(path: &str) -> String {
+    path.strip_suffix("/mod").unwrap_or(path).replace('/', ".")
+}
+
+/// The parts are kept as written. `Infer::facts` adds what the named types imply.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Meet {
+    pub named: BTreeMap<TypeId, Vec<Ty>>,
+    pub fields: BTreeMap<String, Ty>,
+}
+
+/// Arithmetic with sizes: how often each product of parameters is there, where the product of none is 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polynomial(BTreeMap<Vec<Ty>, i128>);
+
+impl Polynomial {
+    pub fn number(number: i128) -> Polynomial {
+        Polynomial::from([(Vec::new(), number)])
+    }
+
+    fn from(terms: impl IntoIterator<Item = (Vec<Ty>, i128)>) -> Polynomial {
+        Polynomial(terms.into_iter().filter(|(_, count)| *count != 0).collect())
+    }
+
+    /// `None` if this is not a size.
+    pub fn of(ty: &Ty) -> Option<Polynomial> {
+        Some(match ty {
+            Ty::Size(size) => Polynomial::number(*size as i128),
+            Ty::Param(_) | Ty::Meta(_) => Polynomial::from([(vec![ty.clone()], 1)]),
+            Ty::Sum(products, rest) => {
+                let products = products.iter().map(|(factors, count)| (factors.clone(), *count as i128));
+                Polynomial::from(products.chain([(Vec::new(), *rest as i128)]))
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn plus(&self, other: &Polynomial, times: i128) -> Polynomial {
+        let mut terms = self.0.clone();
+        for (factors, count) in &other.0 {
+            let sum = terms.entry(factors.clone()).or_default();
+            *sum = sum.saturating_add(count.saturating_mul(times));
+        }
+        Polynomial::from(terms)
+    }
+
+    pub fn times(&self, other: &Polynomial) -> Polynomial {
+        let mut all = Polynomial(BTreeMap::new());
+        for (factors, count) in &self.0 {
+            let product = other.0.iter().map(|(others, other)| {
+                let mut factors: Vec<Ty> = factors.iter().chain(others).cloned().collect();
+                factors.sort();
+                (factors, count.saturating_mul(*other))
+            });
+            all = all.plus(&Polynomial::from(product), 1);
+        }
+        all
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether this can be zero, if every parameter can be any size: not if everything adds up to more or to less.
+    pub fn can_be_zero(&self) -> bool {
+        let sign = self.0.values().next().map_or(0, |count| count.signum());
+        let number = self.0.get(&Vec::new()).copied().unwrap_or(0);
+        number == 0 || self.0.values().any(|count| count.signum() != sign)
+    }
+
+    /// Those that are not known yet.
+    pub fn unknown(&self) -> BTreeSet<Ty> {
+        self.0.keys().flatten().filter(|ty| matches!(ty, Ty::Meta(_))).cloned().collect()
+    }
+
+    /// What `ty` has to be so that this is zero. `None` if there is no such size, or more than one could be.
+    pub fn solved_for(&self, ty: &Ty) -> Option<Ty> {
+        let (with, without): (Vec<_>, Vec<_>) = self.0.iter().partition(|(factors, _)| factors.contains(ty));
+        let mut factor = BTreeMap::new();
+        for (factors, count) in with {
+            let mut others = factors.clone();
+            others.remove(others.iter().position(|other| other == ty)?);
+            if others.contains(ty) {
+                return None;
+            }
+            factor.insert(others, *count);
+        }
+        let factor = Polynomial(factor);
+        let rest = Polynomial(without.into_iter().map(|(factors, count)| (factors.clone(), -count)).collect());
+        let found = rest.divided_by(&factor)?;
+        found.size()
+    }
+
+    /// Only if nothing is left over.
+    fn divided_by(&self, other: &Polynomial) -> Option<Polynomial> {
+        // Longer products come first, so that each step leaves less.
+        let leading = |polynomial: &Polynomial| {
+            let terms = polynomial.0.iter().map(|(factors, count)| (factors.clone(), *count));
+            terms.max_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)))
+        };
+        let (divisor, times) = leading(other)?;
+        let (mut left, mut found) = (self.clone(), Polynomial(BTreeMap::new()));
+        // A size with more parts than this is a mistake.
+        for _ in 0..1000 {
+            let Some((mut factors, count)) = leading(&left) else { return Some(found) };
+            for factor in &divisor {
+                factors.remove(factors.iter().position(|ty| ty == factor)?);
+            }
+            if count % times != 0 {
+                return None;
+            }
+            let part = Polynomial::from([(factors, count / times)]);
+            left = left.plus(&part.times(other), -1);
+            found = found.plus(&part, 1);
+        }
+        None
+    }
+
+    /// `None` if it could be less than nothing.
+    pub fn size(&self) -> Option<Ty> {
+        // More than any size, so that whoever needs one says that it is too large.
+        const MOST: i128 = 1 << 40;
+        if self.0.values().any(|count| *count < 0) {
+            return None;
+        }
+        let count = |count: &i128| (*count).min(MOST) as u64;
+        let rest = self.0.get(&Vec::new()).map_or(0, count);
+        let products: Vec<_> = self.0.iter().filter(|(factors, _)| !factors.is_empty()).map(|(factors, number)| (factors.clone(), count(number))).collect();
+        Some(match &products[..] {
+            [] => Ty::Size(rest),
+            [(factors, 1)] if factors.len() == 1 && rest == 0 => factors[0].clone(),
+            _ => Ty::Sum(products, rest),
+        })
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// Whatever is put in for the unknown part has to be found again.
+    #[test]
+    fn equations_are_solved() {
+        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into() });
+        let unknown = Ty::Meta(0);
+        let of = |ty: &Ty| Polynomial::of(ty).unwrap();
+        let number = |n: i128| Polynomial::number(n);
+        let sizes = [
+            number(0),
+            number(1),
+            number(7),
+            of(&param(0)),
+            of(&param(0)).plus(&number(1), 1),
+            of(&param(0)).times(&of(&param(1))).plus(&of(&param(2)).times(&number(2)), 1).plus(&number(3), 1),
+        ];
+        for solution in &sizes {
+            for factor in &sizes[1..] {
+                for rest in &sizes {
+                    // factor * _ + rest
+                    let value = factor.times(solution).plus(rest, 1);
+                    let equation = factor.times(&of(&unknown)).plus(rest, 1).plus(&value, -1);
+                    assert_eq!(equation.solved_for(&unknown), solution.size(), "{:?}", equation);
+                }
+            }
+        }
+        // 2 * _ = 3, _ + 2 = 1, _ + 1 = N, and _ * _ = 4
+        let double = of(&unknown).times(&number(2));
+        assert_eq!(double.plus(&number(3), -1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).plus(&number(1), 1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).plus(&number(1), 1).plus(&of(&param(0)), -1).solved_for(&unknown), None);
+        assert_eq!(of(&unknown).times(&of(&unknown)).plus(&number(4), -1).solved_for(&unknown), None);
+        // N + 1 + 2 * M cannot be nothing, but N + 1 can be 2 * M.
+        let sum = of(&param(0)).plus(&number(1), 1);
+        assert!(!sum.plus(&of(&param(1)), 2).can_be_zero() && sum.plus(&of(&param(1)), -2).can_be_zero());
+        // It does not matter in which order something is written.
+        let (a, b) = (of(&param(0)).plus(&number(1), 1), of(&param(1)).plus(&number(2), 1));
+        assert_eq!(a.times(&b).size(), b.times(&a).size());
+    }
+}
+
+impl Ty {
+    pub fn unit() -> Ty {
+        Ty::Tuple(Vec::new())
+    }
+
+    pub fn is_unit(&self) -> bool {
+        matches!(self, Ty::Tuple(items) if items.is_empty())
+    }
+
+    pub fn held(hold: Hold, ty: Ty) -> Ty {
+        if hold == Hold::MutParam {
+            return Ty::Held(hold, Box::new(ty));
+        }
+        match ty {
+            // These can always be copied, and nothing is borrowed twice.
+            Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
+            Ty::Func(..) if hold != Hold::Mut => ty,
+            Ty::Tuple(_) if hold != Hold::Mut && ty.is_copied(&|_| false) => ty,
+            ty => Ty::Held(hold, Box::new(ty)),
+        }
+    }
+
+    /// Can always be copied, whatever is known about types with a name. `is_known` decides about the others.
+    pub fn is_copied(&self, is_known: &dyn Fn(&Ty) -> bool) -> bool {
+        match self {
+            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Held(Hold::Ref, _) => true,
+            Ty::Tuple(items) => items.iter().all(|item| item.is_copied(is_known)),
+            ty => is_known(ty),
+        }
+    }
+
+    /// The type itself, when it is behind a `ref`.
+    pub fn unheld(&self) -> &Ty {
+        match self {
+            Ty::Held(_, ty) => ty.unheld(),
+            ty => ty,
+        }
+    }
+
+    /// For a parameter of a function type: its type, and whether the function changes it.
+    pub fn as_param(&self) -> (&Ty, bool) {
+        match self {
+            Ty::Held(Hold::MutParam, ty) => (ty, true),
+            ty => (ty, false),
+        }
+    }
+
+    /// One of these types, or the only one that is left. They can be an `A | B` themselves.
+    pub fn union(types: impl IntoIterator<Item = Ty>) -> Ty {
+        let types = types.into_iter().flat_map(|ty| ty.members().to_vec());
+        let types: BTreeSet<Ty> = types.collect();
+        let mut types: Vec<Ty> = types.into_iter().collect();
+        if types.len() == 1 { types.remove(0) } else { Ty::Union(types) }
+    }
+
+    /// The types that a value can have: those of an `A | B`, or only this one.
+    pub fn members(&self) -> &[Ty] {
+        match self {
+            Ty::Union(types) => types,
+            ty => std::slice::from_ref(ty),
+        }
+    }
+
+    /// How patterns name the types of an `A | B`.
+    pub fn head(&self) -> Option<Head> {
+        match self {
+            Ty::Named(id, _) => Some(Head::Named(*id)),
+            Ty::Prim(prim) => Some(Head::Prim(*prim)),
+            Ty::Param(param) => Some(Head::Param(param.index)),
+            Ty::Held(_, ty) => ty.head(),
+            _ => None,
+        }
+    }
+
+    /// Without any `ref`, which makes no difference when a program runs.
+    pub fn erased(&self) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Held(Hold::MutParam, inner) => Some(Ty::held(Hold::MutParam, inner.erased())),
+            Ty::Held(_, inner) => Some(inner.erased()),
+            _ => None,
+        })
+    }
+
+    /// Replace every type parameter by the argument at its position.
+    pub fn subst(&self, args: &[Ty]) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Param(param) => Some(args.get(param.index).cloned().unwrap_or(Ty::Error)),
+            _ => None,
+        })
+    }
+
+    /// Rebuild a type, replacing the parts for which `replace` returns something.
+    pub fn map(&self, replace: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Ty {
+        if let Some(ty) = replace(self) {
+            return ty;
+        }
+        match self {
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Union(items) => Ty::union(items.iter().map(|ty| ty.map(replace))),
+            Ty::Func(params, result) => Ty::Func(
+                params.iter().map(|ty| ty.map(replace)).collect(),
+                Box::new(result.map(replace)),
+            ),
+            Ty::Named(id, args) => Ty::Named(*id, args.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Meet(meet) => {
+                let mut result = Meet::default();
+                for (id, args) in &meet.named {
+                    let args = args.iter().map(|ty| ty.map(replace)).collect();
+                    result.named.insert(*id, args);
+                }
+                for (name, ty) in &meet.fields {
+                    result.fields.insert(name.clone(), ty.map(replace));
+                }
+                Ty::Meet(result)
+            }
+            Ty::Held(hold, ty) => Ty::held(*hold, ty.map(replace)),
+            Ty::Sum(products, rest) => {
+                let mut sum = Polynomial::number(*rest as i128);
+                for (factors, count) in products {
+                    let mut product = Polynomial::number(*count as i128);
+                    for factor in factors {
+                        // After an error, it can be anything.
+                        let Some(factor) = Polynomial::of(&factor.map(replace)) else { return Ty::Error };
+                        product = product.times(&factor);
+                    }
+                    sum = sum.plus(&product, 1);
+                }
+                sum.size().unwrap_or(Ty::Error)
+            }
+            Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => self.clone(),
+        }
+    }
+
+    pub fn any(&self, test: &mut dyn FnMut(&Ty) -> bool) -> bool {
+        if test(self) {
+            return true;
+        }
+        match self {
+            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
+            Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
+            Ty::Meet(meet) => {
+                meet.named.values().flatten().any(|ty| ty.any(test))
+                    || meet.fields.values().any(|ty| ty.any(test))
+            }
+            Ty::Held(_, ty) => ty.any(test),
+            Ty::Sum(products, _) => products.iter().flat_map(|(factors, _)| factors).any(|ty| ty.any(test)),
+            Ty::Prim(_) | Ty::Size(_) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => false,
+        }
+    }
+
+    /// A function that can change what it captured.
+    pub fn is_changing(&self) -> bool {
+        matches!(self, Ty::Held(Hold::Mut, _))
+    }
+
+    /// The parameters of a function type, also if the function can change what it captured.
+    pub fn function_params(&self) -> &[Ty] {
+        match self {
+            Ty::Func(params, _) => params,
+            Ty::Held(_, ty) => ty.function_params(),
+            _ => &[],
+        }
+    }
+
+    pub fn has_hold(&self) -> bool {
+        self.any(&mut |ty| matches!(ty, Ty::Held(..)))
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.any(&mut |ty| matches!(ty, Ty::Error))
+    }
+}
+
+/// A trait with its arguments, as in `Iterate[i32]`. The type that implements it is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitRef {
+    pub id: TraitId,
+    pub args: Vec<Ty>,
+}
+
+impl TraitRef {
+    pub fn subst(&self, args: &[Ty]) -> TraitRef {
+        TraitRef { id: self.id, args: self.args.iter().map(|ty| ty.subst(args)).collect() }
+    }
+
+    pub fn erased(&self) -> TraitRef {
+        TraitRef { id: self.id, args: self.args.iter().map(Ty::erased).collect() }
+    }
+
+    /// The arguments for all type parameters of the trait, when this type implements it.
+    pub fn with(&self, ty: &Ty) -> Vec<Ty> {
+        std::iter::once(ty).chain(&self.args).cloned().collect()
+    }
+}
+
+/// What a type parameter's argument must provide.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Bound {
+    pub ty: Option<Ty>,
+    pub traits: Vec<TraitRef>,
+}
+
+impl Bound {
+    pub fn subst(&self, args: &[Ty]) -> Bound {
+        Bound {
+            ty: self.ty.as_ref().map(|ty| ty.subst(args)),
+            traits: self.traits.iter().map(|trait_| trait_.subst(args)).collect(),
+        }
+    }
+
+    pub fn erased(&self) -> Bound {
+        Bound { ty: self.ty.as_ref().map(Ty::erased), traits: self.traits.iter().map(TraitRef::erased).collect() }
+    }
+}
+
+/// Where something is written, only for errors. So two things that differ in nothing else are the same.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub module: usize,
+    pub span: Span,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenericParam {
+    pub name: Arc<str>,
+    pub bound: Bound,
+    /// `N: size`
+    pub is_size: bool,
+    /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
+    /// the function needs to know the exact type.
+    pub is_implicit: bool,
+    pub written: Written,
+}
+
+/// Claims made by the types written in a signature. They need the implementations of all
+/// modules, so they are collected here and checked after the merge.
+#[derive(Debug, Default)]
+pub struct Claims {
+    /// Type arguments must satisfy their bounds, and intersections must not conflict.
+    pub types: Vec<(Ty, Span)>,
+    /// `Person^Printable` claims that `Person` implements `Printable`.
+    pub traits: Vec<(Ty, TraitRef, Span)>,
+    /// The arguments of a trait must satisfy its bounds, when it is implemented for this type.
+    pub trait_args: Vec<(Ty, TraitRef, Span)>,
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub name: String,
+    pub values: Vec<Ty>,
+}
+
+/// What a pattern distinguishes: the variants of an enum, or the types of an `A | B`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cases {
+    Enum(TypeId),
+    Union(Vec<Ty>),
+}
+
+#[derive(Debug)]
+pub enum TypeBody {
+    /// Declared with `pass`, or invalid.
+    Opaque,
+    /// Everything that the definition says holds for the named type.
+    Is(Ty),
+    Enum(Vec<Variant>),
+}
+
+#[derive(Debug)]
+pub struct TypeDef {
+    pub name: String,
+    pub span: Span,
+    pub generics: Vec<GenericParam>,
+    pub without_copy: bool,
+    /// Something that C makes and releases.
+    pub is_foreign: bool,
+    pub body: TypeBody,
+    /// Where its fields and variants are, for errors.
+    pub places: BTreeMap<String, Span>,
+    /// Fields that only the module of the type can see.
+    pub private: BTreeSet<String>,
+    /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
+    /// before a value of the type can be built.
+    pub required_traits: Vec<TraitRef>,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct TraitMember {
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<ParamDef>,
+    pub result: Ty,
+    pub result_permission: Option<Permission>,
+    /// As in `FuncDef`.
+    pub origins: Option<Vec<Place>>,
+}
+
+/// Type parameter 0 is the type that implements the trait. The others are its arguments.
+#[derive(Debug)]
+pub struct TraitDef {
+    pub name: String,
+    pub span: Span,
+    pub generics: Vec<GenericParam>,
+    pub members: Vec<TraitMember>,
+    /// Every member only takes the implementing type as a plain parameter, not `mut`. An implementation
+    /// for a type then also works for its subtypes.
+    pub inheritable: bool,
+    /// Types with an implementation that changes them have to say this.
+    pub without_copy: bool,
+    pub claims: Claims,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamDef {
+    pub name: Option<String>,
+    pub span: Span,
+    pub ty: Ty,
+    pub permission: Option<Permission>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Owner {
+    Module,
+    /// A method of this type.
+    Type(Ty),
+    Impl(ImplId),
+}
+
+#[derive(Debug)]
+pub struct FuncDef {
+    pub name: String,
+    pub span: Span,
+    pub exported: bool,
+    pub is_test: bool,
+    pub must_use: bool,
+    pub owner: Owner,
+    /// Includes the parameters of the surrounding `open`, which come first.
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<ParamDef>,
+    pub result: Ty,
+    pub result_permission: Option<Permission>,
+    /// The parameters that a borrowed result, or a `ref` in it, comes from. `None` if it can be
+    /// any of them.
+    pub origins: Option<Vec<Place>>,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct ConstDef {
+    pub name: String,
+    pub span: Span,
+    pub ty: Ty,
+    pub claims: Claims,
+}
+
+#[derive(Debug)]
+pub struct ImplDef {
+    pub trait_: TraitRef,
+    pub generics: Vec<GenericParam>,
+    pub target: Ty,
+    pub methods: BTreeMap<String, FuncId>,
+    pub span: Span,
+    pub claims: Claims,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Symbol {
+    Type(TypeId),
+    Trait(TraitId),
+    Func(FuncId),
+    Const(ConstId),
+}
+
+/// What a method belongs to, and what tells the types of an `A | B` apart.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Head {
+    Named(TypeId),
+    Prim(Prim),
+    /// A type parameter, which can only be in an `A | B`.
+    Param(usize),
+}
+
+/// Everything that other code may depend on in one module. Never depends on a function body.
+#[derive(Debug, Default)]
+pub struct Interface {
+    pub types: Vec<TypeDef>,
+    pub traits: Vec<TraitDef>,
+    pub funcs: Vec<FuncDef>,
+    pub consts: Vec<ConstDef>,
+    pub impls: Vec<ImplDef>,
+    /// The path and name of the module, for messages and symbols.
+    pub path: String,
+    /// Names that other modules can import. All of those of the prelude are in scope everywhere.
+    pub exported: BTreeSet<String>,
+    /// Names that can be used inside the module, including imports.
+    pub scope: BTreeMap<String, Symbol>,
+    /// Enum variants that can be used without naming their type.
+    pub variants: BTreeMap<String, Vec<(TypeId, usize)>>,
+    /// It has a C file, for what is `= c`.
+    pub has_c: bool,
+    /// What the names in signatures refer to, if somebody wants to know.
+    pub index: Index,
+}
+
+/// The interfaces of all modules. Read-only while bodies are checked.
+#[derive(Debug, Default)]
+pub struct Env {
+    /// Module 0 is the prelude.
+    pub modules: Vec<Interface>,
+    pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// Types whose definition leads back to them. Their values are on the heap.
+    pub recursive: BTreeSet<TypeId>,
+    /// Types with a `ref` or function somewhere in their definition.
+    pub borrowing: BTreeSet<TypeId>,
+    /// Those of them that have a `ref` in them.
+    pub referring: BTreeSet<TypeId>,
+    /// Methods that do not belong to a trait.
+    pub methods: BTreeMap<(Head, String), FuncId>,
+    /// `Vec` of the prelude, which the compiler knows about.
+    pub vec: Option<TypeId>,
+    /// `Array`, whose elements are part of the value.
+    pub array: Option<TypeId>,
+    /// `Task`, `Sender`, `Receiver`, `Cleanup` and `Timer`, and those that are `= c`. Copies of these all mean the same one.
+    pub handles: Vec<TypeId>,
+    /// `Cleanup`, which calls a function when it is released.
+    pub cleanup: Option<TypeId>,
+    /// The traits that have a member with this name.
+    pub traits_with: BTreeMap<String, Vec<TraitId>>,
+}
+
+pub const PRELUDE: usize = 0;
+
+impl Env {
+    pub fn type_(&self, id: TypeId) -> &TypeDef {
+        &self.modules[id.module].types[id.index]
+    }
+
+    pub fn is_recursive(&self, id: TypeId) -> bool {
+        self.recursive.contains(&id)
+    }
+
+    /// Whether values can contain something borrowed.
+    pub fn is_borrowing(&self, ty: &Ty) -> bool {
+        ty.any(&mut |ty| match ty {
+            // A function can hold what it borrowed from the place where it was made.
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) => true,
+            Ty::Named(id, _) => self.borrowing.contains(id),
+            Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
+            _ => false,
+        })
+    }
+
+    /// Whether they say so with a `ref`, and not only have functions that can borrow something.
+    pub fn is_referring(&self, ty: &Ty) -> bool {
+        ty.any(&mut |ty| match ty {
+            Ty::Held(Hold::Ref, _) => true,
+            Ty::Named(id, _) => self.referring.contains(id),
+            Ty::Meet(meet) => meet.named.keys().any(|id| self.referring.contains(id)),
+            _ => false,
+        })
+    }
+
+    /// Whether a program can notice when a value of this type is released, because there is a `Cleanup`
+    /// in it. Variables of such types keep their values until the end of their block.
+    pub fn is_cleaning(&self, ty: &Ty) -> bool {
+        self.finds_cleanup(ty, &mut BTreeSet::new())
+    }
+
+    fn finds_cleanup(&self, ty: &Ty, seen: &mut BTreeSet<TypeId>) -> bool {
+        let mut named = |id: TypeId, args: &[Ty]| {
+            if self.cleanup == Some(id) || self.type_(id).is_foreign {
+                return true;
+            }
+            // What is on its way through a channel does not belong to who has an end of it.
+            let is_other_handle = self.handles.contains(&id) && self.type_(id).name != "Task";
+            if is_other_handle || !seen.insert(id) {
+                return false;
+            }
+            let found = match &self.type_(id).body {
+                // Such as a `Vec`.
+                TypeBody::Opaque => args.iter().any(|ty| self.finds_cleanup(ty, seen)),
+                TypeBody::Is(ty) => self.finds_cleanup(&ty.subst(args), seen),
+                TypeBody::Enum(variants) => {
+                    let mut values = variants.iter().flat_map(|variant| &variant.values);
+                    values.any(|ty| self.finds_cleanup(&ty.subst(args), seen))
+                }
+            };
+            // The same type can come up again with other arguments.
+            seen.remove(&id);
+            found
+        };
+        match ty {
+            Ty::Named(id, args) => named(*id, args),
+            Ty::Meet(meet) => {
+                meet.named.iter().any(|(id, args)| named(*id, args))
+                    || meet.fields.values().any(|ty| self.finds_cleanup(ty, seen))
+            }
+            Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, seen)),
+            Ty::Held(_, ty) => self.finds_cleanup(ty, seen),
+            _ => false,
+        }
+    }
+
+    pub fn trait_(&self, id: TraitId) -> &TraitDef {
+        &self.modules[id.module].traits[id.index]
+    }
+
+    pub fn func(&self, id: FuncId) -> &FuncDef {
+        &self.modules[id.module].funcs[id.index]
+    }
+
+    pub fn const_(&self, id: ConstId) -> &ConstDef {
+        &self.modules[id.module].consts[id.index]
+    }
+
+    pub fn impl_(&self, id: ImplId) -> &ImplDef {
+        &self.modules[id.module].impls[id.index]
+    }
+
+    /// Whether it comes with the compiler. Then the compiler can supply bodies.
+    pub fn is_library(&self, module: usize) -> bool {
+        module == PRELUDE || self.modules[module].path.starts_with(crate::library::PREFIX)
+    }
+
+    pub fn lookup(&self, module: usize, name: &str) -> Option<Symbol> {
+        let prelude = &self.modules[PRELUDE];
+        let shared = || prelude.scope.get(name).filter(|_| prelude.exported.contains(name));
+        self.modules[module].scope.get(name).or_else(shared).copied()
+    }
+
+    pub fn prelude_trait(&self, name: &str) -> Option<TraitId> {
+        match self.lookup(PRELUDE, name) {
+            Some(Symbol::Trait(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// A type that the prelude defines.
+    pub fn prelude_type(&self, name: &str) -> Option<TypeId> {
+        match self.lookup(PRELUDE, name) {
+            Some(Symbol::Type(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn is_prelude_func(&self, id: FuncId, name: &str) -> bool {
+        id.module == PRELUDE && self.func(id).name == name
+    }
+
+    /// Variants that can be used in a module without naming their enum.
+    pub fn variants_named(&self, module: usize, name: &str) -> &[(TypeId, usize)] {
+        let own = self.modules[module].variants.get(name);
+        own.or_else(|| self.modules[PRELUDE].variants.get(name)).map_or(&[], |found| found)
+    }
+
+    /// The name and number of values of each case.
+    pub fn cases(&self, cases: &Cases) -> Vec<(String, usize)> {
+        match cases {
+            Cases::Enum(id) => {
+                let variants = self.variants(*id).unwrap_or_default().iter();
+                variants.map(|variant| (variant.name.clone(), variant.values.len())).collect()
+            }
+            Cases::Union(types) => types.iter().map(|ty| (self.head_name(ty), 1)).collect(),
+        }
+    }
+
+    /// The name of a type without its arguments, as it is in a pattern.
+    pub fn head_name(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Named(id, _) => self.type_(*id).name.clone(),
+            Ty::Held(_, ty) => self.head_name(ty),
+            ty => self.show(ty),
+        }
+    }
+
+    /// The full name of a type, which is the same in all modules.
+    pub fn symbol(&self, ty: &Ty) -> String {
+        let list = |items: &[Ty]| items.iter().map(|ty| self.symbol(ty)).collect::<Vec<_>>().join(",");
+        let named = |id: &TypeId, args: &[Ty]| {
+            let name = format!("{}.{}", self.modules[id.module].path, self.type_(*id).name);
+            if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
+        };
+        match ty {
+            Ty::Tuple(items) => format!("({})", list(items)),
+            Ty::Union(items) => format!("<{}>", list(items)),
+            Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
+            Ty::Named(id, args) => named(id, args),
+            Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
+            Ty::Meet(meet) => {
+                let names = meet.named.iter().map(|(id, args)| named(id, args));
+                let fields = meet.fields.iter().map(|(name, ty)| format!("{}:{}", name, self.symbol(ty)));
+                let names = names.collect::<Vec<_>>().join("^");
+                format!("{}{{{}}}", names, fields.collect::<Vec<_>>().join(","))
+            }
+            _ => self.show(ty),
+        }
+    }
+
+    pub fn variants(&self, id: TypeId) -> Option<&[Variant]> {
+        match &self.type_(id).body {
+            TypeBody::Enum(variants) => Some(variants),
+            _ => None,
+        }
+    }
+
+    /// A trait with its arguments. Leaves them out when none is known.
+    pub fn show_trait(&self, trait_: &TraitRef) -> String {
+        let name = &self.trait_(trait_.id).name;
+        if trait_.args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
+            return name.clone();
+        }
+        let args: Vec<_> = trait_.args.iter().map(|ty| self.show(ty)).collect();
+        format!("{}[{}]", name, args.join(", "))
+    }
+
+    /// A type as the programmer would write it.
+    pub fn show(&self, ty: &Ty) -> String {
+        let list = |items: &[Ty]| {
+            items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(", ")
+        };
+        let named = |id: TypeId, args: &[Ty]| match args {
+            [] => self.type_(id).name.clone(),
+            args => format!("{}[{}]", self.type_(id).name, list(args)),
+        };
+        match ty {
+            Ty::Prim(prim) => prim.name(),
+            Ty::Tuple(items) => match &items[..] {
+                [item] => format!("({},)", self.show(item)),
+                items => format!("({})", list(items)),
+            },
+            Ty::Union(items) => items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(" | "),
+            Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
+            Ty::Param(param) => param.name.to_string(),
+            Ty::Size(size) => size.to_string(),
+            Ty::Sum(products, rest) => {
+                let product = |(factors, count): &(Vec<Ty>, u64)| {
+                    let count = Some(count.to_string()).filter(|_| *count != 1);
+                    count.into_iter().chain(factors.iter().map(|ty| self.show(ty))).collect::<Vec<_>>().join(" * ")
+                };
+                let rest = Some(rest.to_string()).filter(|_| *rest != 0);
+                products.iter().map(product).chain(rest).collect::<Vec<_>>().join(" + ")
+            }
+            Ty::Named(id, args) => named(*id, args),
+            Ty::Meet(meet) => {
+                let mut parts: Vec<_> =
+                    meet.named.iter().map(|(id, args)| named(*id, args)).collect();
+                if !meet.fields.is_empty() || parts.is_empty() {
+                    let fields: Vec<_> = meet
+                        .fields
+                        .iter()
+                        .map(|(name, ty)| format!("{}: {}", name, self.show(ty)))
+                        .collect();
+                    parts.push(format!("{{{}}}", fields.join(", ")));
+                }
+                parts.join("^")
+            }
+            Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
+            Ty::Held(Hold::Mut | Hold::MutParam, ty) => format!("mut {}", self.show(ty)),
+            Ty::Meta(_) => "_".to_string(),
+            Ty::Never => "no value".to_string(),
+            Ty::Error => "unknown".to_string(),
+        }
+    }
+}

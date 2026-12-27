@@ -1,0 +1,35 @@
+# A server like that of `std.server`, but encrypted, for others than programs on this computer:
+#
+#     from std.server import routes, Response
+#     from std.https import startSecureServer
+#     from std.tls import Identity
+#
+#     let identity = Identity.of(readFile(path("chain.pem"))?, readFile(path("key.pem"))?)?
+#     let server = startSecureServer("0.0.0.0", 443, identity, routes([("GET", "/", fn(_) => Response.text("hello"))]))?
+#
+# Browsers use HTTP/2 with it, where many requests go through one connection at the same time. Authorities such as Let's Encrypt give certificates for a
+# name in the internet.
+from std.server import startServerThrough, Server, Limits, Request, Response
+from std.headers import Wire
+from std.net import Unreachable
+from std.tls import answerTlsFor, Identity
+export from std.net import Unreachable
+export from std.tls import Identity
+
+export def startSecureServer(host: String, port: u16, identity: Identity, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
+    startSecureServerWith(host, port, Limits.usual(), fn() => identity.share, answer.give)
+
+# `identity` is asked for each connection, so that a new certificate can take the place of one that ends soon.
+export def startSecureServerWith(
+    host: String,
+    port: u16,
+    limits: Limits,
+    identity: given () -> Identity,
+    answer: given (Request) -> Response,
+) -> Result[Server, Unreachable] = startServerThrough(host, port, limits, fn(connection) -> Option[Wire] =>
+    match answerTlsFor(connection.share, identity(), limits.time, ["h2", "http/1.1"]):
+    # Somebody who does not know TLS, or does not trust the certificate
+    | Err(_) => None
+    | Ok(secure) =>
+        let secure = secure.give.within(limits.time)
+        Some({read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}), answer.give)

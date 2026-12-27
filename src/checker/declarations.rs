@@ -1,0 +1,228 @@
+//! Step 4: check the signatures of a module, and that its implementations are complete.
+
+use super::infer::{needed_by, Infer};
+use super::permissions::{copyable, is_mut, passing, Passing};
+use super::types::*;
+use crate::diagnostics::{Diagnostic, Note, Span};
+
+pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
+    let interface = &env.modules[module];
+    let mut errors = Vec::new();
+    let mut claims = |generics: &[GenericParam], claims: &Claims| {
+        let problems = Infer::new(env, generics).check_claims(claims);
+        errors.extend(problems.into_iter().map(|(message, span)| Diagnostic::new(message, span)));
+    };
+    for def in &interface.types {
+        claims(&def.generics, &def.claims);
+    }
+    for def in &interface.traits {
+        claims(&def.generics, &def.claims);
+    }
+    for def in &interface.consts {
+        claims(&[], &def.claims);
+    }
+    for def in &interface.funcs {
+        claims(&def.generics, &def.claims);
+    }
+    for def in &interface.impls {
+        claims(&def.generics, &def.claims);
+    }
+    for def in &interface.impls {
+        implementation(env, def, &mut errors);
+        errors.extend(can_be_copied(env, module, def));
+    }
+    for (index, def) in interface.types.iter().enumerate() {
+        if let Some(reason) = moves_silently(env, TypeId { module, index }) {
+            let message = format!("`{}` has to say `without copy`, because its values move: {}", def.name, reason);
+            errors.push(Diagnostic::new(message, def.span.clone()));
+        }
+    }
+    errors
+}
+
+/// With `for T: type without copy`, a copy of a `T` would be a mistake, such as one of an iterator. A function that gets one only moves
+/// the copy forward. That does not matter if the value itself never changes.
+fn can_be_copied(env: &Env, module: usize, def: &ImplDef) -> Option<Diagnostic> {
+    let trait_ = env.trait_(def.trait_.id);
+    let changes = |id: &FuncId| {
+        let func = env.func(*id);
+        func.params.iter().any(|param| param.ty == def.target && passing(param) == Passing::Mut)
+    };
+    let args: Vec<Ty> = def.generics.iter().map(|param| if param.is_size { Ty::Size(1) } else { Ty::Prim(Prim::Bool) }).collect();
+    let Ty::Named(id, _) = &def.target else { return None };
+    if !trait_.without_copy || !def.methods.values().any(changes) || !copyable(env, &def.target.subst(&args)) {
+        return None;
+    }
+    let name = &env.type_(*id).name;
+    if id.module == module {
+        let message = format!("`{}` has to say `without copy`, because `{}` asks for it. Otherwise, a function could change only a copy", name, trait_.name);
+        let note = Note::within("it is implemented here", def.span.clone(), module);
+        return Some(Diagnostic { notes: vec![note], ..Diagnostic::new(message, env.type_(*id).span.clone()) });
+    }
+    let message = format!("`{}` can only be implemented for types that are `without copy`, and `{}` is not", trait_.name, name);
+    let note = Note::within("it is defined here", env.type_(*id).span.clone(), id.module);
+    Some(Diagnostic { notes: vec![note], ..Diagnostic::new(message, def.span.clone()) })
+}
+
+/// Why values of a type move, if its definition does not say it. With type parameters, whatever they stand for decides,
+/// so only the rest counts.
+fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
+    let def = env.type_(id);
+    if def.without_copy || matches!(def.body, TypeBody::Opaque) {
+        return None;
+    }
+    let args: Vec<Ty> = def.generics.iter().map(|param| if param.is_size { Ty::Size(1) } else { Ty::Prim(Prim::Bool) }).collect();
+    if copyable(env, &Ty::Named(id, args.clone())) {
+        return None;
+    }
+    let moves = |ty: &&Ty| !copyable(env, &ty.subst(&args));
+    let contains = |ty: &Ty| format!("it is a `{}`", env.show(ty));
+    match &def.body {
+        TypeBody::Enum(variants) => {
+            let found = variants.iter().find_map(|variant| Some((variant, variant.values.iter().find(moves)?)));
+            found.map(|(variant, ty)| format!("`{}` contains `{}`", variant.name, env.show(ty)))
+        }
+        TypeBody::Is(ty @ Ty::Meet(meet)) => {
+            let field = meet.fields.iter().find(|(_, ty)| moves(ty));
+            field.map(|(name, ty)| format!("`{}` is `{}`", name, env.show(ty))).or(Some(format!("it is based on `{}`", env.show(ty))))
+        }
+        TypeBody::Is(ty @ Ty::Named(..)) => Some(format!("it is based on `{}`", env.show(ty))),
+        TypeBody::Is(ty) => Some(contains(ty)),
+        TypeBody::Opaque => None,
+    }
+}
+
+fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
+    let mut error = |message: String, span: &Span, notes: Vec<Note>| {
+        errors.push(Diagnostic { notes, ..Diagnostic::new(message, span.clone()) })
+    };
+    let trait_ = env.trait_(def.trait_.id);
+    let place = |note: &str, span: &Span| vec![Note::within(note, span.clone(), def.trait_.id.module)];
+    let target = env.show(&def.target);
+    let mut infer = Infer::new(env, &def.generics);
+    let self_type = def.trait_.with(&def.target);
+
+    if let Some(param) = trait_.generics.first() {
+        if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)) {
+            error(needed_by(&problem, &trait_.name), &def.span, Vec::new());
+        }
+    }
+
+    // Whoever uses the implementation has to be able to tell what its type parameters are.
+    let mut known = vec![false; def.generics.len()];
+    let mark = |known: &mut Vec<bool>, ty: &Ty| {
+        ty.any(&mut |ty| {
+            if let Ty::Param(param) = ty {
+                known[param.index] = true;
+            }
+            false
+        })
+    };
+    self_type.iter().for_each(|ty| {
+        mark(&mut known, ty);
+    });
+    for _ in 0..def.generics.len() {
+        for index in 0..def.generics.len() {
+            if known[index] {
+                let args = def.generics[index].bound.traits.iter().flat_map(|trait_| &trait_.args);
+                args.for_each(|ty| {
+                    mark(&mut known, ty);
+                });
+            }
+        }
+    }
+    if let Some(index) = known.iter().position(|known| !known) {
+        let message = format!("nothing decides what `{}` is in this implementation", def.generics[index].name);
+        error(message, &def.span, Vec::new());
+    }
+
+    let is_missing = |member: &&TraitMember| !def.methods.contains_key(&member.name);
+    let first_missing = trait_.members.iter().find(is_missing);
+    let missing: Vec<_> = trait_
+        .members
+        .iter()
+        .filter(is_missing)
+        .map(|member| format!("`{}`", member.name))
+        .collect();
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        error(format!("`{}` for `{}` is missing {}", trait_.name, target, missing), &def.span, first_missing.map_or(Vec::new(), |member| place("the trait asks for it here", &member.span)));
+    }
+
+    for (name, id) in &def.methods {
+        let func = env.func(*id);
+        let Some(member) = trait_.members.iter().find(|member| member.name == *name) else {
+            error(
+                format!(
+                    "`{0}` is not a member of the trait `{1}`. End its block with `close {1}^{2}` \
+                     before defining other functions",
+                    name, trait_.name, target
+                ),
+                &func.span,
+                place(&format!("`{}` is defined here", trait_.name), &trait_.span),
+            );
+            continue;
+        };
+        if func.generics != def.generics {
+            error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
+            continue;
+        }
+        // A function that only reads also does where it could change something.
+        let fits = |actual: Passing, asked: Passing| actual == asked || (actual, asked) == (Passing::Borrow, Passing::Mut);
+        let mut pairs = func.params.iter().map(passing).zip(member.params.iter().map(passing));
+        if func.params.len() == member.params.len() && !pairs.all(|(actual, asked)| fits(actual, asked)) {
+            let message = format!(
+                "`{}` must have the same permissions on its parameters as in `{}`, such as `mut` or `given`",
+                name, trait_.name
+            );
+            error(message, &func.span, place("the trait asks for it here", &member.span));
+            continue;
+        }
+        if is_mut(&func.result_permission) != is_mut(&member.result_permission) {
+            error(format!("`{}` must give a `mut` exactly if it does in `{}`", name, trait_.name), &func.span, place("the trait asks for it here", &member.span));
+            continue;
+        }
+        // Generic code relies on what the trait says.
+        if let Some(allowed) = &member.origins {
+            let index = |params: &[ParamDef], place: &crate::ast::Place| {
+                params.iter().position(|param| param.name.as_ref() == Some(&place.root))
+            };
+            let allowed: Vec<_> = allowed.iter().filter_map(|place| index(&member.params, place)).collect();
+            let fits = |place| index(&func.params, place).map_or(false, |index| allowed.contains(&index));
+            let is_borrowing = func.result_permission.is_some() || env.is_borrowing(&func.result);
+            if is_borrowing && !func.origins.as_ref().map_or(false, |origins| origins.iter().all(fits)) {
+                let names: Vec<_> = allowed.iter().filter_map(|index| func.params.get(*index)?.name.clone()).collect();
+                let kind = if is_mut(&func.result_permission) { "mut" } else { "ref" };
+                let message = format!(
+                    "what `{}` gives can only be borrowed from {}. Write `{}[{}]` in its result",
+                    name,
+                    names.iter().map(|name| format!("`{}`", name)).collect::<Vec<_>>().join(" and "),
+                    kind,
+                    names.join(", ")
+                );
+                error(message, &func.span, place("the trait says so here", &member.span));
+                continue;
+            }
+        }
+        let params: Vec<_> = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
+        let result = member.result.subst(&self_type);
+        let actual: Vec<_> = func.params.iter().map(|param| param.ty.clone()).collect();
+        if !infer.unify_all(&params, &actual) || !infer.unify(&result, &func.result) {
+            let show = |params: Vec<Ty>, result: &Ty| {
+                env.show(&Ty::Func(params, Box::new(result.clone())))
+            };
+            let (needed, found) = (Ty::Func(params.clone(), Box::new(result.clone())), &func.result);
+            let found = Ty::Func(actual.clone(), Box::new(found.clone()));
+            let difference = infer.namesakes(&needed, &found).unwrap_or_default();
+            let message = format!(
+                "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
+                name,
+                show(params, &result),
+                trait_.name,
+                show(actual, &func.result),
+                difference
+            );
+            error(message, &func.span, place("the trait asks for it here", &member.span));
+        }
+    }
+}

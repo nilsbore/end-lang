@@ -1,0 +1,230 @@
+# All of a site, from the files in its directory to those that a server needs.
+#
+#     site.toml          the title and the address
+#     content/           pages, and files next to them
+#     templates/         `page.html`, and others that pages can ask for
+#     static/            files that are only copied. In a template, `{{style.css}}` is the address of `static/style.css`
+from markdown import Block, toHtml, titles, plainText, textOfAll
+from page import Page, Mistake, parsePage, mistake, urlOf, summary, words
+from template import Template, TemplateError, Value, parseTemplate
+from std.date import Date, Zone, today
+from std.encoding import urlPath, fromUrlPart
+from std.files import walk
+from std.hash import sha256File
+from std.json import Json, object, ToJson
+from std.server import escapeHtml
+from std.toml import parseToml, TomlError, Missing, WrongType
+from std.url import Url, BadUrl, parseUrl
+
+export def type Settings = {title: String, about: String, language: String, url: Url}
+
+# A file that is only copied. `address` changes with its content, so that browsers can keep it forever.
+export def type File = {source: Path, name: String, address: String}
+
+export def type Site without copy = {settings: Settings, pages: Vec[Page], templates: Map[String, Template], files: Vec[File]}
+
+# What the author has to change, all at once
+export def type Mistakes without copy = {all: Vec[Mistake], message: String}
+
+def mistakes(all: Vec[Mistake]) -> Mistakes =
+    let sorted = all.share
+    sorted.mut.sort()
+    {message = sorted.items().map(fn(one) => one.message).join("\n"), all = sorted.give}
+
+# Reading
+
+export def readSite(directory: Path, with_drafts: bool) -> Result[Site, Mistakes | AccessError] =
+    let file = directory / "site.toml"
+    let settings = readFile(file).mapErr(fn(e) => mistakes([mistake(file, 0, "every site needs this file, with its `title` and `url`")]))?
+    let settings = readSettings(settings).mapErr(fn(e) => mistakes([match e:
+        | TomlError({line, message}) => mistake(file, line, message)
+        | _ => mistake(file, 0, e.message)]))?
+    let (content, fixed) = (directory / "content", directory / "static")
+    let found = filesIn(content)?
+    # Each page has its own mistakes, and the author wants to see all of them.
+    let pages: Result[Vec[Page], Vec[Mistake]] = gatherAll(found.filter(isPage).parallelMap(fn(file) => readPage(file, content)).give.taken())
+    let templates: Result[Map[String, Template], Vec[Mistake]] = gatherAll(filesIn(directory / "templates")?.map(readTemplate).give.taken())
+    let copied = found.filter(fn(file) => !isPage(file)).map(fn(file) => (file, content))
+    copied.mut.addAll(filesIn(fixed)?.items().map(fn(file) => (file.share, fixed)))
+    let files: Result[Vec[File], Vec[Mistake]] = gatherAll(copied.parallelMap(fn((file, start)) => readCopied(file, start)).give.taken())
+    match (pages.give, templates.give, files.give):
+    | (Ok(pages), Ok(templates), Ok(files)) =>
+        let pages: Vec[Page] = gather(pages.give.taken().filter(fn(page) => with_drafts || !page.is_draft))
+        Ok({settings, pages.give, templates.give, files.give})
+    | (pages, templates, files) => Err(mistakes([pages.give.err().or([]), templates.give.err().or([]), files.give.err().or([])].flatten()))
+
+def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
+    let root = parseToml(text)?.root()
+    root.only(["title", "about", "language", "url"])?
+    let address = root.get("url")?
+    let url = parseUrl(address.text()?).mapErr(fn(e) => WrongType(path = "url", message = "url: " + e.message))?
+    if url.path != "/": return Err(WrongType(path = "url", message = "url: a site has to be at the start of its address, and not in `" + url.path + "`"))
+    Ok({
+        title = root.get("title")?.text()?,
+        about = root.optional("about", fn(part) => part.text())?.or(""),
+        language = root.optional("language", fn(part) => part.text())?.or("en"),
+        url,
+    })
+
+def isPage(file: Path) -> bool = file.extension() == Some("md")
+
+# Nothing if there is no such directory. Those that start with a `.` are for editors and others.
+def filesIn(directory: Path) -> Result[Vec[Path], AccessError] =
+    if !directory.exists(): return Ok([])
+    let all: Vec[Path] = gatherOk(walk(directory)?.give)?
+    Ok(all.filter(fn(file) => file.isFile() && !nameIn(file, directory).split("/").any(fn(part) => part.startsWith("."))))
+
+def nameIn(file: Path, directory: Path) -> String = file.relativeTo(directory).orPanic("this file is in the directory").toString()
+
+def readPage(file: Path, content: Path) -> Result[Page, Mistake] = match readFile(file):
+    | Ok(text) => parsePage(file, nameIn(file, content), text)
+    | Err({message}) => Err({path = file, line = 0, message})
+
+def readTemplate(file: Path) -> Result[(String, Template), Mistake] =
+    let name = file.name().stripSuffix(".html").or(file.name())
+    let text = readFile(file).mapErr(fn({message}) => Mistake(path = file, line = 0, message = message))?
+    Ok((name, parseTemplate(name, text).mapErr(fn(e) => mistake(file, e.line, e.message))?.give))
+
+def readCopied(file: Path, start: Path) -> Result[File, Mistake] =
+    let name = nameIn(file, start)
+    let sum = sha256File(file).mapErr(fn({message}) => Mistake(path = file, line = 0, message = message))?
+    Ok({source = file, name, address = "/" + urlPath(name) + "?v=" + sum.toString().slice(0, 12)})
+
+# Links
+
+# Where a link in a page leads: `other.md#part` and `photo.jpg` are files next to the one of the page.
+export def Site.address(self: Site, page: {name: String}, link: String) -> Result[Url, BadUrl] =
+    let place = self.settings.url
+    place.path = "/" + urlPath(page.name)
+    let found = place.resolve(link)?
+    if found.origin() == self.settings.url.origin() && found.path.endsWith(".md"):
+        let name = fromUrlPart(found.path).or(found.path)
+        found.path = urlPath(urlOf(name.slice(1, name.len())))
+    Ok(found)
+
+# Writing
+
+# One file of the finished site, such as `blog/first/index.html`
+export def type Output without copy = {name: String, bytes: Vec[u8]}
+
+def output(name: String, text: String) -> Output = {name, bytes = text.bytes()}
+
+# The file that a server gives for an address
+export def fileOf(url: String) -> String =
+    let name = url.stripPrefix("/").or(url)
+    if name.isEmpty() || name.endsWith("/"): name + "index.html" else: name
+
+# What a server shows if there is no such page. Nobody should find it.
+def notFound: String = "404.md"
+
+# Everything but the files that are only copied. `script` comes at the end of every page.
+export def Site.render(self: Site, script: String) -> Result[Vec[Output], Mistakes] =
+    let {settings} = self
+    let posts = self.posts()
+    let tags = self.tags()
+    let common: Map[String, Value] = toMap([
+        ("site", Text(settings.title)),
+        ("about", Text(settings.about)),
+        ("language", Text(settings.language)),
+        ("script", Html(script)),
+        ("pages", List(self.pages.map(entry))),
+        ("posts", List(posts.map(fn(post) => entry(post)))),
+        ("tags", List(tags.map(fn((tag, _)) => tagEntry(tag)))),
+    ])
+    common.mut.addAll(self.files.items().map(fn(file) => (file.name, Value::Text(file.address))))
+    # What a page says about itself comes before what is the same everywhere.
+    let fill = fn(name: String, url: String, source: Path, own: Map[String, Value]) -> Result[Output, Mistake] =>
+        let template = self.templates.get(name).okOr(mistake(source, 0, "there is no `templates/" + name + ".html`"))?
+        let text = template.fill(self.templates, fn(name) => match own.get(name):
+            | Some(value) => Some(value.share)
+            | None => common.get(name).shared())
+        Ok(output(fileOf(url), text.mapErr(fn({name, line, message}) => mistake(path("templates") / (name + ".html"), line, message + ", for " + source.toString()))?))
+    let pages = self.pages.parallelMap(fn(page) =>
+        let own = entry(page)
+        own.mut.set("content", Html(toHtml(page.blocks, fn(link) => self.shownAddress(page, link))))
+        own.mut.set("contents", List(titles(page.blocks).map(fn(title) => toMap([
+            ("title", Text(plainText(title.words))),
+            ("url", Text("#" + title.id)),
+            ("level", Text(title.level.toString())),
+        ]))))
+        own.mut.set("minutes", Text(max(1, words(page) / 200).toString()))
+        fill(page.template, page.url, page.source, own))
+    let tagged = if !self.templates.contains("tag"): []
+    else: tags.map(fn((tag, posts)) => fill("tag", tagUrl(tag), path("templates/tag.html"), toMap([
+        ("title", Text(tag)),
+        ("posts", List(posts.map(fn(post) => entry(post)))),
+    ])))
+    let all: Result[Vec[Output], Vec[Mistake]] = gatherAll([pages.give, tagged.give].flatten().give.taken())
+    let all = all.give.mapErr(mistakes)?.give
+    all.mut.push(output("feed.xml", feed(settings, posts)))
+    all.mut.push(output("sitemap.xml", sitemap(settings.url, self.pages.filter(fn(page) => page.name != notFound))))
+    all.mut.push(output("search.json", self.pages.filter(fn(page) => page.name != notFound).map(searchEntry).toJson().toString()))
+    Ok(all)
+
+# Pages with a date, the newest first
+def Site.posts(self: Site) -> Vec[ref Page] =
+    let posts = collect(self.pages.items().filter(fn(page) => page.date.isSome()))
+    posts.mut.sortBy(fn(post) => (post.date, post.title))
+    posts.mut.reverse()
+    posts
+
+# All tags in the order of the alphabet, with their pages
+def Site.tags(self: Site) -> Vec[(String, Vec[ref Page])] =
+    let found: Map[String, Vec[ref Page]] = Map.new()
+    for page in self.posts():
+        for tag in page.tags: found.mut.at(tag, []).push(page)
+    let all: Vec[(String, Vec[ref Page])] = collect(found.give.taken())
+    all.mut.sortBy(fn((tag, _)) => tag.toLower())
+    all
+
+def tagUrl(tag: String) -> String = "/tags/" + urlPath(tag.toLower().replace(" ", "-")) + "/"
+def tagEntry(tag: String) -> Map[String, Value] = toMap([("name", Text(tag)), ("url", Text(tagUrl(tag)))])
+
+# What templates know about a page in a list
+def entry(page: Page) -> Map[String, Value] = toMap([
+    ("title", Text(page.title)),
+    ("url", Text(page.url)),
+    ("date", Text(page.date.map(fn(date) => date.toString()).or(""))),
+    ("summary", Text(summary(page))),
+    ("tags", List(page.tags.map(tagEntry))),
+])
+
+# These only ask for what they need, so tests do not have to make whole pages.
+def searchEntry(page: {title: String, url: String, blocks: Vec[Block]}) -> Json = object([
+    ("title", page.title.toJson()),
+    ("url", page.url.toJson()),
+    ("text", textOfAll(page.blocks).toJson()),
+])
+
+export def sitemap(url: Url, pages: Vec[T]) -> String for T: {url: String} =
+    let places = pages.items().map(fn(page) => "  <url><loc>" + escapeHtml(url.origin() + page.url) + "</loc></url>\n").join("")
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" + places + "</urlset>\n"
+
+# For programs that tell their users about new pages, as Atom
+export def feed(settings: {title: String, url: Url}, posts: Vec[T]) -> String for T: {title: String, url: String, date: Option[Date], blocks: Vec[Block]} =
+    let start = settings.url.origin()
+    let time = fn(date: Option[Date]) => date.or(today(Utc)).toString() + "T00:00:00Z"
+    let entries = posts.items().take(20).map(fn(post) => join([
+        "  <entry>",
+        "    <title>" + escapeHtml(post.title) + "</title>",
+        "    <id>" + escapeHtml(start + post.url) + "</id>",
+        "    <link href=\"" + escapeHtml(start + post.url) + "\"/>",
+        "    <updated>" + time(post.date) + "</updated>",
+        "    <summary>" + escapeHtml(summary(post)) + "</summary>",
+        "  </entry>",
+    ], "\n") + "\n").join("")
+    join([
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+        "<feed xmlns=\"http://www.w3.org/2005/Atom\">",
+        "  <title>" + escapeHtml(settings.title) + "</title>",
+        "  <id>" + escapeHtml(start) + "/</id>",
+        "  <author><name>" + escapeHtml(settings.title) + "</name></author>",
+        "  <updated>" + time(posts.first().map(fn(post) => post.date).or(None)) + "</updated>",
+    ], "\n") + "\n" + entries + "</feed>\n"
+
+# Links that a page shows only have the path, so that the site works at every address.
+def Site.shownAddress(self: Site, page: {name: String}, link: String) -> String = match self.address(page, link):
+    | Ok(url) => if url.origin() != self.settings.url.origin(): link
+    else: url.target() + url.fragment.map(fn(part) => "#" + part).or("")
+    # Such as `mailto:`
+    | Err(_) => link

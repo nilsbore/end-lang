@@ -1,0 +1,3024 @@
+use super::{check, typed::Checked, Source};
+use crate::parser::parse_program;
+
+/// Check modules given as (path, source). Errors are `path:line: message`.
+fn run(modules: &[(&str, &str)], threads: usize) -> Result<Checked, Vec<String>> {
+    let programs: Vec<_> = modules
+        .iter()
+        .map(|(_, source)| parse_program(source).expect("the test program should parse"))
+        .collect();
+    let sources: Vec<_> = modules
+        .iter()
+        .zip(&programs)
+        .map(|((path, _), program)| Source { path: path.to_string(), imports: Default::default(), has_c: false, program })
+        .collect();
+    check(&sources, threads).map_err(|errors| {
+        let show = |(module, error): (usize, crate::diagnostics::Diagnostic)| {
+            let (path, source) = modules[module];
+            let (line, _) = crate::diagnostics::line_and_column(source, error.span.start);
+            format!("{}:{}: {}", path, line, error.message)
+        };
+        errors.into_iter().map(show).collect()
+    })
+}
+
+pub fn accepts(source: &str) {
+    accepts_modules(&[("", source)]);
+}
+
+pub fn rejects(source: &str, message: &str) {
+    rejects_modules(&[("", source)], message);
+}
+
+fn accepts_modules(modules: &[(&str, &str)]) {
+    if let Err(errors) = run(modules, 2) {
+        panic!("should be accepted, but:\n{}", errors.join("\n"));
+    }
+}
+
+/// For tests about what can change, where it does not matter if something uses the new value.
+fn accepts_changes(source: &str) {
+    let errors = run(&[("", source)], 2).err().unwrap_or_default();
+    let others: Vec<_> = errors.iter().filter(|error| !error.contains("this has no effect, because nothing uses")).collect();
+    assert!(others.is_empty(), "should be accepted, but:\n{:#?}", others);
+}
+
+fn rejects_modules(modules: &[(&str, &str)], message: &str) {
+    match run(modules, 2) {
+        Ok(_) => panic!("should be rejected with: {}", message),
+        // That one is easily forgotten in a test about something else.
+        Err(errors) => assert!(
+            errors.iter().any(|error| error.contains(message))
+                && (message.contains("without copy") || !errors.iter().any(|error| error.contains("has to say `without copy`"))),
+            "expected: {}\nfound:\n{}",
+            message,
+            errors.join("\n")
+        ),
+    }
+}
+
+/// Definitions that many tests use.
+const COMMON: &str = "
+def type Person = {name: String, age: i32}
+def type Pet = {name: String, age: i32}
+def type Option for T: type = | None | Some(T)
+def trait Show for T: type = {show: (T) -> String}
+def trait Add for T: type = {add: (T, T) -> T}
+open Show^Person
+def show(p: Person) -> String = p.name
+close Show^Person
+";
+
+fn accepts_with_common(source: &str) {
+    accepts(&format!("{}{}", COMMON, source));
+}
+
+fn rejects_with_common(source: &str, message: &str) {
+    rejects(&format!("{}{}", COMMON, source), message);
+}
+
+// Numbers
+
+#[test]
+fn literals_take_the_type_they_are_used_as() {
+    accepts(
+        "
+def a(x: u8) -> u8 = x + 1
+def b(x: f64) -> f64 = 2 * x
+def c() -> i64 =
+    let x = 1
+    let y: i64 = x
+    x + y
+def d(n: u32) -> () =
+    let i = 0
+    while i < n:
+        i = i + 1
+def e() -> f32 = 1 + 2.5
+def f() -> (u8, f64) = (1, 2)
+",
+    );
+    rejects("def a(x: i64, y: i32) -> i64 = x + y", "`+` cannot be applied to `i64` and `i32`");
+    rejects("def a() -> i32 = 1.5", "found a number with a decimal point");
+    rejects("def a() -> i32 =\n    let x = 1\n    let y: i64 = x\n    x", ":4: expected `i32`, found `i64`");
+}
+
+#[test]
+fn literals_must_fit() {
+    accepts("def a: u8 = 255\ndef b: i8 = -128\ndef c: u64 = 18446744073709551615");
+    rejects("def a: u8 = 256", "`256` does not fit in `u8`");
+    rejects("def a: i8 = 128", "`128` does not fit in `i8`");
+    rejects("def a: i8 = -129", "`-129` does not fit in `i8`");
+    rejects("def a: u8 = -1", "`-1` does not fit in `u8`");
+    rejects("def a() -> i32 =\n    let x = 3000000000\n    1", "does not fit in `i32`");
+    rejects("def a(x: u8) -> u8 = -x", "`u8` cannot be negative");
+}
+
+#[test]
+fn operators_need_matching_operands() {
+    accepts("def a(x: String) -> bool = x + \"!\" == \"hi!\" && 'a' < 'b' && true != false");
+    accepts("def a(x: bool) -> bool = x < true && max(x, false)");
+    rejects("def a(x: bool) -> bool = x + true", "`+` cannot be applied to `bool`");
+    rejects("def a(x: i32) -> bool = (1 < x) < 3", "`<` cannot be applied to `bool` and an integer");
+    rejects("def a(x: String) -> String = x - x", "`-` cannot be applied to `String`");
+    rejects("def a(x: i32) -> bool = x && true", "expected `bool`, found `i32`");
+    rejects("def a(x: i32) -> bool = !x", "expected `bool`, found `i32`");
+    rejects("def a(x: String) -> String = -x", "`-` needs a number");
+    rejects_with_common("def f(a: Person, b: Person) -> bool = a == b", "`==` cannot be applied");
+}
+
+#[test]
+fn operators_on_other_types_are_methods() {
+    let vector = "
+def type V = {x: i32}
+open Add^V
+def add(a: V, b: V) -> V = V(x = a.x + b.x)
+close Add^V
+def V.multiply(self: V, by: i32) -> V = V(x = self.x * by)
+";
+    accepts_with_common(&format!("{}def f(a: V) -> V = a + a * 2 + a", vector));
+    accepts_with_common("def double(x: T) -> T for T: Add = x + x");
+    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "calls a method `subtract`");
+    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "calls a method `add`");
+}
+
+// Structure and names
+
+#[test]
+fn names_are_strict_and_fields_are_not() {
+    accepts_with_common(
+        "
+def name(x: {name: String}) -> String = x.name
+def f(a: Person, b: Pet) -> String = name(a) + name(b) + name({name = \"c\"})
+def g(a: Person) -> {age: i32} = a
+",
+    );
+    rejects_with_common(
+        "def f(a: Pet) -> Person = a",
+        "expected `Person`, found `Pet`. It has the fields, but it was not declared as `Person`",
+    );
+    rejects_with_common(
+        "def f() -> Person =\n    let a = {name = \"a\", age = 1}\n    a",
+        "it was not declared as `Person`",
+    );
+    rejects_with_common("def f(a: {name: String}) -> {age: i32} = a", "which has no field `age`");
+    rejects_with_common("def f(a: Person) -> {name: i32} = a", "field `name` must be `i32`, not `String`");
+}
+
+#[test]
+fn fields_inside_fields_convert_too() {
+    accepts_with_common(
+        "
+def type House = {owner: Person, rooms: i32}
+def f(h: House) -> {owner: {name: String}} = h
+",
+    );
+}
+
+#[test]
+fn type_arguments_do_not_convert() {
+    rejects_with_common(
+        "def f(a: Option[Person]) -> Option[{name: String}] = a",
+        "expected `Option[{name: String}]`, found `Option[Person]`",
+    );
+    rejects_with_common("def f(a: (Person, i32)) -> ({name: String}, i32) = a", "expected `({name: String}, i32)`");
+    rejects_with_common("def f(a: Option[(Person) -> i32]) -> Option[({age: i32}) -> i32] = a", "found `Option[(Person) -> i32]`");
+    // A literal is checked part by part, so its parts do convert.
+    accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = (Some(a), a)");
+}
+
+#[test]
+fn intersections_combine_names_and_fields() {
+    accepts_with_common(
+        "
+def type Tagged = {tag: i32}
+def f(x: Person^Tagged) -> String = x.name + x.tag.toString()
+def g(x: Tagged^Person) -> String = f(x)
+def h(x: Person^{tag: i32}) -> i32 = x.tag
+def i(x: Person^{name: String}) -> Person = x
+def j(x: Option[Person]) -> Option[Person^{name: String}] = x
+def make() -> Person^Tagged = {name = \"a\", age = 1, tag = 2}
+def both() -> String = f(make()) + make().show()
+",
+    );
+    rejects_with_common(
+        "def type Tagged = {tag: i32}\ndef f(x: Person^{tag: i32}) -> Person^Tagged = x",
+        "it was not declared as `Tagged`",
+    );
+    rejects("def type A = {x: i32}\ndef f(a: A^{x: String}) -> i32 = 1", "field `x` cannot be both");
+    rejects("def f(a: i32^String) -> i32 = 1", "no value can have both");
+    rejects_with_common("def f(a: Option[i32]^Option[String]) -> i32 = 1", "no value can have both");
+    rejects_with_common("def f(a: Option[i32]^{x: i32}) -> i32 = 1", "cannot have fields");
+    rejects_with_common("def f(a: i32^{x: i32}) -> i32 = 1", "cannot be combined");
+}
+
+#[test]
+fn a_type_defined_from_another_is_new() {
+    let point = "
+def type Point for T: type = {x: T, y: T}
+def type Point2D = Point[f64]
+";
+    accepts(&format!("{}def f(p: Point2D) -> Point[f64] = p\ndef g() -> Point2D = {{x = 1, y = 2}}", point));
+    accepts(&format!("{}def f(p: Point2D) -> f64 = p.x + Point2D(x = 1.0, y = 2.0).y", point));
+    rejects(&format!("{}def f(p: Point[f64]) -> Point2D = p", point), "it was not declared as `Point2D`");
+    rejects(&format!("{}def f(p: Point2D) -> Point[f32] = p", point), "expected `Point[f32]`");
+}
+
+#[test]
+fn types_can_name_a_number_or_tuple() {
+    let metres = "def type Metres = f64\ndef type Pair = (i32, String)\n";
+    accepts(&format!(
+        "{}
+def a: Metres = 3.5
+def b(x: f64) -> Metres = Metres(x)
+def c(x: Metres) -> f64 = x + 1.0
+def d(x: Metres) -> String = x.toString()
+def e: Pair = (1, \"a\")
+def f(x: Pair) -> (i32, String) = x
+def g: Metres = -2
+",
+        metres
+    ));
+    rejects(&format!("{}def b(x: f64) -> Metres = x", metres), "expected `Metres`, found `f64`");
+    rejects(&format!("{}def b(x: Metres) -> Metres = x + x", metres), "expected `Metres`, found `f64`");
+    rejects(&format!("{}def b: Metres = \"a\"", metres), "expected `Metres`, found `String`");
+    rejects(&format!("{}def b() -> Metres = Metres(1.0, 2.0)", metres), "built from exactly one value");
+}
+
+#[test]
+fn object_literals_have_exactly_the_fields() {
+    rejects_with_common("def a: Person = {name = \"a\"}", "missing field `age` of `Person`");
+    rejects_with_common("def a: Person = {name = \"a\", age = 1, x = 2}", "`Person` has no field `x`");
+    rejects_with_common("def a: Person = {name = \"a\", age = 1, age = 2}", "field `age` is repeated");
+    rejects_with_common("def a() -> Person = Person(\"a\", 1)", "name the fields of `Person`");
+    rejects_with_common("def a() -> Person = Person", "`Person` is a type, not a value");
+    rejects_with_common("def a() -> i32 = {name = 1}", "expected `i32`");
+}
+
+#[test]
+fn bad_definitions() {
+    rejects("def type A = B\ndef type B without copy = A", "`A` is defined as itself");
+    rejects("def type A = A^{x: i32}", "`A` is defined as itself");
+    rejects("def type A = {x: i32}\ndef type A = {y: i32}", ":2: `A` is already defined");
+    rejects("def f() -> i32 = 1\ndef f: i32 = 1", "`f` is already defined");
+    rejects("def type A = {x: i32, x: i32}", "field `x` is repeated");
+    rejects("def type A = | B | B", "variant `B` is repeated");
+    rejects("def f(a: i32, a: i32) -> i32 = a", "parameter `a` is repeated");
+    rejects("def f(a: Nope) -> i32 = 1", "type `Nope` is not defined");
+    rejects("def f(a: int) -> i32 = 1", "`int` does not say how large it is");
+    rejects("def f(a: i32[i32]) -> i32 = 1", "takes 0 type arguments, but 1 was given");
+    rejects_with_common("def f(a: Option) -> i32 = 1", "`Option` takes 1 type argument, but 0 were given");
+    rejects_with_common("def f(a: Show) -> i32 = 1", "`Show` is a trait, not a type");
+    rejects_with_common("def f(a: Option[Show]) -> i32 = 1", "`Show` is a trait, not a type");
+    rejects("def f(a: i32) -> ref[b] String = \"\"", "`b` is not a parameter");
+    rejects("def type A = {x: mut String}", "`mut` cannot be used inside another type yet");
+}
+
+#[test]
+fn types_can_contain_themselves() {
+    accepts_with_common(
+        "
+def type List for T: type without copy = | End | Item(T, List[T])
+def type Tree without copy = {value: i32, children: List[Tree], parent: Option[Tree]}
+def sum(list: List[i32]) -> i32 = match list:
+    | End => 0
+    | Item(first, rest) => first + sum(rest)
+def count(tree: Tree) -> i32 = tree.value + forest(tree.children)
+def forest(trees: List[Tree]) -> i32 = match trees:
+    | End => 0
+    | Item(first, rest) => count(first) + forest(rest)
+def three: i32 = sum(Item(1, Item(2, End)))
+",
+    );
+}
+
+// Generics
+
+#[test]
+fn type_arguments_are_inferred() {
+    accepts_with_common(
+        "
+def same(x: given T) -> T for T: type = x
+def pair(x: given T, y: given U) -> (T, U) for T: type, U: type = (x.give, y.give)
+def or(x: given Option[T], y: given T) -> T for T: type = match x:
+    | None => y
+    | Some(z) => z
+def a() -> i64 = same(5)
+def b() -> (Option[u8], String) = pair(Some(3), \"a\")
+def c() -> Person = or(None, Person(name = \"a\", age = 1))
+def d() -> Option[Person] = Some({name = \"a\", age = 1})
+def e() -> i64 = same[i64](1)
+def f() -> i32 =
+    let x = None
+    or(x, 1)
+def g() -> (i32) -> i32 = same
+",
+    );
+    rejects_with_common("def f() -> i32 =\n    let x = None\n    1", "cannot tell what `T` of `Option` is here");
+    rejects_with_common(
+        "def f(a: Option[i32], b: Option[String]) -> i32 = 1\ndef g() -> i32 =\n    let x = None\n    f(x, x)",
+        "expected `Option[String]`, found `Option[i32]`",
+    );
+    rejects("def f(x: T, y: T) -> T for T: type = x\ndef g() -> i32 = f(1, \"a\")", "expected an integer, found `String`");
+    rejects("def f(x: T) -> T for T: type = x\ndef g() -> i32 = f[i32, i32](1)", "`f` takes 1 type argument, but 2 were");
+}
+
+#[test]
+fn a_type_parameter_is_only_itself() {
+    rejects("def f(x: T) -> T for T: type = 1", "expected `T`, found an integer");
+    rejects("def f(x: T) -> U for T: type, U: type = x", "expected `U`, found `T`");
+    rejects_with_common("def f(x: T) -> T for T: Person = Person(name = \"a\", age = 1)", "expected `T`, found `Person`");
+    accepts_with_common("def f(x: T) -> Person for T: Person = x");
+    accepts_with_common("def f(x: T) -> String for T: Person^Show = x.name + x.show()");
+    rejects_with_common("def f(x: T) -> String for T: type = x.name", "`T` has no field `name`");
+    rejects_with_common("def f(x: T) -> String for T: type = x.show()", "`T` has no method `show`");
+}
+
+#[test]
+fn circular_bounds_and_types_end() {
+    rejects("def f(a: T) -> T for T: T = a", "a type parameter cannot be the bound");
+    rejects("def f(a: T) -> i32 for T: U, U: T = a", "a type parameter cannot be the bound");
+    rejects("def type Same for T: type = T\ndef f(a: T) -> i32 for T: Same[T] = a", "expected `i32`, found `T`");
+    accepts_with_common(
+        "
+def type A without copy = {x: i32, next: Option[A^{x: i32}]}
+def f(a: given A, b: given Option[A]) -> Option[A^{x: i32}] = if a.x > 0: a.next
+else: b
+",
+    );
+}
+
+#[test]
+fn bounds_are_checked_at_calls() {
+    let f = "def f(x: T) -> String for T: Show^{name: String} = x.name + x.show()\n";
+    accepts_with_common(&format!("{}def g(a: Person) -> String = f(a)", f));
+    rejects_with_common(&format!("{}def g(a: Pet) -> String = f(a)", f), "`Pet` does not implement `Show`");
+    rejects_with_common(&format!("{}def g() -> String = f(1)", f), "expected `{name: String}`, found `i32`");
+    rejects_with_common(
+        &format!("{}def g(x: U) -> String for U: {{name: String}} = f(x)", f),
+        "`U` does not implement `Show`",
+    );
+    rejects_with_common(&format!("{}def g() -> (Pet) -> String = f", f), "`Pet` does not implement `Show`");
+    rejects_with_common(
+        "def type Box for T: Show = {value: T}\ndef f(x: Box[i32]) -> i32 = 1",
+        "`i32` does not implement `Show` (needed by `Box`)",
+    );
+    rejects_with_common(
+        "def type Box for T: Show = {value: T}\ndef f() -> i32 =\n    let x = Box(value = 1)\n    1",
+        "`i32` does not implement `Show`",
+    );
+}
+
+// Traits
+
+#[test]
+fn implementations_must_match_the_trait() {
+    rejects_with_common("open Show^Pet\nclose Show^Pet", "`Show` for `Pet` is missing `show`");
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: Pet) -> i32 = 1\nclose Show^Pet",
+        "`show` must have the type `(Pet) -> String` to implement `Show`, not `(Pet) -> i32`",
+    );
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: {name: String}) -> String = p.name\nclose Show^Pet",
+        "`show` must have the type",
+    );
+    rejects_with_common(
+        "open Show^Pet\ndef show(p: Pet) -> String = \"\"\ndef main() -> i32 = 1",
+        "End its block with `close Show^Pet`",
+    );
+    rejects_with_common(
+        "open Show^Person\ndef show(p: Person) -> String = \"\"\nclose Show^Person",
+        "`show` is already defined",
+    );
+    rejects_with_common("open Show\nclose Show", "expected a type to implement `Show` for");
+    rejects_with_common("open Show^Pet\nclose Show^Person", "expected `close Show^Pet`, found `close Show^Person`");
+    rejects_with_common("close Show^Person", "has no matching `open`");
+}
+
+#[test]
+fn a_trait_can_be_implemented_method_by_method() {
+    let trait_ = "def trait Two for T: type = {one: (T) -> i32, two: (T, T) -> T}\n";
+    accepts_with_common(&format!(
+        "{}def Two^Pet.one(p: Pet) -> i32 = p.age\ndef Two^Pet.two(a: Pet, b: Pet) -> Pet = b\n\
+         def f(p: Pet) -> i32 = p.two(p).one()",
+        trait_
+    ));
+    rejects_with_common(&format!("{}def Two^Pet.one(p: Pet) -> i32 = p.age", trait_), "is missing `two`");
+}
+
+#[test]
+fn generic_implementations_have_conditions() {
+    let show = "
+open Show^Option[T] for T: Show
+def show(x: Option[T]) -> String = match x:
+    | None => \"none\"
+    | Some(y) => y.show()
+close Show^Option[T]
+";
+    accepts_with_common(&format!("{}def f(x: Option[Option[Person]]) -> String = x.show()", show));
+    rejects_with_common(&format!("{}def f(x: Option[Pet]) -> String = x.show()", show), "has no method `show`");
+    rejects_with_common(
+        &format!("{}open Show^Option[i32]\ndef show(x: Option[i32]) -> String = \"\"\nclose Show^Option[i32]", show),
+        "`Show` is already implemented for `Option[T]`",
+    );
+}
+
+#[test]
+fn traits_can_require_traits() {
+    let traits = "
+def trait Print for T: Show = {print: (T) -> ()}
+def twice(x: T) -> String for T: Print = x.show() + x.show()
+";
+    accepts_with_common(&format!(
+        "{}open Print^T for T: Show\ndef print(x: T) -> () = pass\nclose Print^T\ndef f(p: Person) -> String = twice(p)",
+        traits
+    ));
+    rejects_with_common(
+        &format!("{}open Print^Pet\ndef print(x: Pet) -> () = pass\nclose Print^Pet", traits),
+        "`Pet` does not implement `Show` (needed by `Print`)",
+    );
+}
+
+#[test]
+fn a_subtype_uses_the_implementation_of_its_supertype() {
+    let student = "
+def type Student = Person^{school: String}
+def shout(x: T) -> String for T: Show = x.show() + \"!\"
+open Add^Person
+def add(a: Person, b: Person) -> Person = a
+close Add^Person
+def sum(a: T, b: T) -> T for T: Add = a.add(b)
+";
+    accepts_with_common(&format!("{}def f(s: Student) -> String = s.show() + shout(s)", student));
+    accepts_with_common(&format!("{}def f(s: Student) -> Person = s + s", student));
+    // `sum` promises to return a `Student`, but adding gives a `Person`.
+    rejects_with_common(
+        &format!("{}def f(s: Student) -> Student = sum(s, s)", student),
+        "`Student` does not implement `Add`. `Person` does",
+    );
+}
+
+#[test]
+fn competing_implementations_are_errors() {
+    rejects_with_common(
+        "
+open Show^Pet
+def show(p: Pet) -> String = \"\"
+close Show^Pet
+def f(x: Person^Pet) -> String = x.show()
+",
+        "implements `Show` in several ways: for `Person` and `Pet`",
+    );
+    rejects_with_common(
+        "
+def trait Display for T: type = {show: (T) -> String}
+open Display^Person
+def show(p: Person) -> String = \"\"
+close Display^Person
+def f(x: Person) -> String = x.show()
+",
+        "`Person` has several methods `show`, from the traits `Show` and `Display`",
+    );
+}
+
+#[test]
+fn a_type_can_require_traits_of_itself() {
+    let traits = "def type Shown = Pet^Show\n";
+    accepts_with_common(traits);
+    rejects_with_common(
+        &format!("{}def a() -> Shown = {{name = \"a\", age = 1}}", traits),
+        "`Shown` does not implement `Show`",
+    );
+    rejects_with_common("def f(x: Pet^Show) -> i32 = 1", "`Pet` does not implement `Show`");
+    rejects_with_common("def f(x: {name: String}^Show) -> i32 = 1", "does not implement `Show`");
+}
+
+#[test]
+fn functions_of_types() {
+    accepts_with_common(
+        "
+def trait Zero for T: type = {zero: () -> T}
+open Zero^i32
+def zero() -> i32 = 0
+close Zero^i32
+def Person.new(name: String) -> Person = {name = name, age = 0}
+def Option[T].empty() -> Option[T] for T: type = None
+def zero_or(x: given Option[T]) -> T for T: Zero = match x:
+    | None => T.zero()
+    | Some(y) => y
+def f() -> i32 = i32.zero() + zero_or(None) + (zero_or(None) + 1) + Person.new(\"a\").age
+def g() -> Option[u8] = Option[u8].empty()
+",
+    );
+    rejects_with_common("def f() -> i32 = Person.new()", "`Person` has no function `new`");
+    rejects_with_common(
+        "def Person.new() -> Person = {name = \"\", age = 0}\ndef f(p: Person) -> Person = p.new()",
+        "cannot be called on a value",
+    );
+}
+
+#[test]
+fn methods_and_fields() {
+    accepts(
+        "
+def type Button = {label: String, action: (i32) -> i32}
+def Button.press(self: Button, times: i32) -> i32 = self.action(times)
+def f(b: Button) -> i32 = b.press(times = 2) + b.press(1)
+def g() -> String = 5.toString() + 1.5.toString()
+",
+    );
+    rejects_with_common("def f(p: Person) -> String = p.show", "`show` is a method, call it with `show(...)`");
+    rejects_with_common("def f(p: Person) -> String = p.name()", "this is `String`, and not a function");
+    rejects_with_common(
+        "def Person.a(self: Person) -> i32 = 1\ndef Person.a(self: Person) -> i32 = 2",
+        "`Person` already has a method `a`",
+    );
+    rejects("def i32.double(self: i32) -> i32 = self * 2", "can only be added to a type defined in this module");
+}
+
+// Bodies
+
+#[test]
+fn arguments() {
+    accepts("def f(a: i32, b: String) -> i32 = a\ndef g() -> i32 = f(b = \"x\", a = 1) + f(1, b = \"\")");
+    rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f(b = 1)", "`f` has no parameter `b`");
+    rejects("def f(a: i32, b: i32) -> i32 = a\ndef g() -> i32 = f(1, a = 1)", "argument `a` is given twice");
+    rejects("def f(a: i32) -> i32 = a\ndef g() -> i32 = f()", "`f` takes 1 argument, but 0 were given");
+    rejects("def f() -> i32 = 1(2)", "this is an integer, and not a function");
+}
+
+#[test]
+fn every_path_gives_the_result() {
+    accepts(
+        "
+def a(x: bool) -> i32 =
+    if x:
+        return 1
+    2
+def b(x: bool) -> i32 =
+    if x: return 1
+    else: return 2
+def c(x: bool) -> i32 =
+    let y = if x: 1
+    else: return 2
+    y
+def d() -> () =
+    return
+",
+    );
+    rejects("def a() -> i32 =\n    let x = 1", "expected a value of type `i32` at the end of this block");
+    rejects("def a(x: bool) -> i32 =\n    if x: 1", "but there is no `else`");
+    rejects("def a() -> i32 =\n    return", "expected a value of type `i32` to return");
+    rejects("def a() -> () = 5", "expected no value, found an integer");
+    rejects("def a(x: bool) -> i32 =\n    while x: 1", "expected `i32`, found no value");
+    rejects("def a() -> i32 =\n    return \"a\"\n    1", "expected `i32`, found `String`");
+}
+
+#[test]
+fn variables() {
+    rejects("def a() -> i32 =\n    let x = x\n    1", ":2: `x` is not defined");
+    rejects("def a: i32 = 1\ndef b() -> () =\n    a = 2", "`a` is not a variable");
+    rejects_with_common("def f(p: Person) -> () =\n    p.nope = 2", "`Person` has no field `nope`");
+    rejects_with_common("def f(p: Person) -> () =\n    p.name = 2", "expected `String`, found an integer");
+    rejects("def f() -> i32 = i32", "`i32` is a type, not a value");
+    rejects("def f(x: T) -> i32 for T: type = T", "`T` is a type, not a value");
+    rejects_with_common("def f() -> i32 = Show", "`Show` is a trait, not a value");
+}
+
+#[test]
+fn an_error_is_reported_once() {
+    let errors = run(&[("", "def f() -> i32 =\n    let x = nope\n    let y = x.a + 1\n    y.b(x)")], 1);
+    assert_eq!(errors.unwrap_err(), [":2: `nope` is not defined"]);
+    let errors = run(&[("", "def f(x: Nope) -> Nope = x.a(1) + 2")], 1).unwrap_err();
+    assert_eq!(errors.len(), 2, "{:?}", errors);
+}
+
+#[test]
+fn conversions() {
+    accepts(
+        "
+def f(x: i32, y: f64, c: char) -> f64 =
+    let n = 3
+    let m = u8(n)
+    let k: i32 = n
+    f64(x) + y * f64(i64(y)) + f64(u32(c)) + f64(3) + f64(f32(1.5))
+def a: u8 = u8(255)
+def b: i64 = i64(3000000000)
+",
+    );
+    rejects("def f() -> u8 = u8(256)", "`256` does not fit in `u8`");
+    rejects("def f(x: i32) -> i64 = x", "expected `i64`, found `i32`");
+    rejects("def f() -> i32 = i32(\"1\")", "`String` cannot be converted to `i32`. For the number in a text, use `.toInt()`");
+    rejects("def f() -> String = String(1)", "Use `.toString()`");
+    rejects("def f() -> i32 = i32(1, 2)", "`i32` converts exactly one value");
+    rejects("def f(x: bool) -> i32 = i32(x)", "cannot be converted");
+}
+
+#[test]
+fn vecs() {
+    accepts_with_common(
+        "
+def a: Vec[i64] = [1, 2]
+def b() -> Vec[Person] = [{name = \"a\", age = 1}, Person(name = \"b\", age = 2)]
+def c(v: Vec[Vec[i32]], i: i32) -> i32 = v[i][i + 1] + v[v[0][0]][0]
+def d(p: {items: Vec[Person]}, i: u8) -> String = p.items[i].name
+def e() -> Vec[u8] = []
+def f(v: Vec[(Person, i32)]) -> i32 =
+    let sum = 0
+    for (p, n) in v: sum = sum + p.age * n
+    sum
+def g: i32 = a.len() + [1, 2][0]
+def type Names without copy = Vec[String]
+def h(n: Names) -> String = n[0]
+def i() -> Names = [\"a\"]
+def j(v: Vec[String]) -> Names = Names(v.share)
+",
+    );
+    rejects("def f(v: Vec[i32]) -> i32 = v[true]", "an index must be an integer, not `bool`");
+    rejects("def f(v: Vec[i32]) -> i32 = v[1.5]", "an index must be an integer");
+    rejects("def f(v: String) -> char = v[0]", "this is `String`, which has no elements to index. Use `.chars()` for its characters");
+    rejects("def f(v: Vec[i32], i: i32) -> i32 = v[i, i]", "there can only be one index");
+    rejects("def f(v: Vec[i32]) -> i32 = v[(i32, i32)]", "`i32` is a type, not a value");
+    rejects("def f() -> i32 = [1, \"a\"][0]", "found `String`");
+    rejects("def f() -> i32 =\n    let v = []\n    1", "cannot tell what the type of the elements is here");
+    rejects("def f() -> i32 = Vec[0]", "`Vec` is a type, not a value");
+    rejects_with_common("def f(v: Vec[i32]) -> Option[i32] = v.first()", "The first `Option` is the one of the main module, the second the built-in one");
+}
+
+#[test]
+fn vecs_are_borrowed_and_changed_like_fields() {
+    let with = |lines: &[&str]| format!("{}def g(v: given Vec[Tree], w: Vec[Tree], i: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "));
+    accepts(&with(&["v[i].n = 2", "change(v[0].mut)", "v[i] = leaf()", "see(v[i])", "eat(v[i].share)", "v.mut.push(leaf())"]));
+    accepts_changes(&with(&["let t = v[0]", "see(t)", "v[1] = leaf()"]));
+    rejects(&with(&["let t = v[0]", "v[1] = leaf()", "see(t)"]), "`v[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = v[0]", "v.mut.push(leaf())", "see(t)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["eat(v[0].give)"]), "`v[...]` cannot be moved out, because the other elements stay");
+    rejects(&with(&["eat(v[0])"]), "`v[...]` gets a new owner here");
+    rejects(&with(&["w[0] = leaf()"]), "`w` can only be read here");
+    rejects(&with(&["for t in v: v.mut.push(t.share)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["for t in v: t.n = 1"]), "`t` is only borrowed here");
+    accepts(&with(&["for t in v.mut: t.n = 1", "for t in v.give:", "    t.n = 2", "    see(t)"]));
+    rejects(&with(&["for t in v.give: see(t)", "see(v[0])"]), "is used after `v` was moved");
+    rejects(&with(&["let u = v"]).replace("    1", "    v.mut.push(leaf())\n    u.len()"), "`v` cannot be changed");
+    accepts(&with(&["match v.pop_it():"]).replace("match v.pop_it():", "let last = v.mut.pop()"));
+}
+
+#[test]
+fn operators_use_traits() {
+    accepts(
+        "
+def type P = {x: i32}
+def Equal^P.equals(a: P, b: P) -> bool = a.x == b.x
+def Order^P.compare(a: P, b: P) -> i32 = a.x - b.x
+def f(a: P, b: P) -> bool = a == b || a != b || a < b || a >= b
+def largest(v: Vec[T]) -> Option[ref T] for T: Order =
+    if v.len() == 0: return None
+    let best = v[0].ref
+    for x in v:
+        if x > best: best = x.ref
+    Some(best)
+",
+    );
+    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
+}
+
+#[test]
+fn many_constant_conditions_are_fast() {
+    let conditions = vec!["(true && false) || true"; 100].join(" && ");
+    accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
+}
+
+#[test]
+fn threads() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree without copy = {{n: i32, kids: Vec[Tree]}}
+def type Job = {{name: String, task: Task[i32]}}
+def f(t: given Tree, v: given Vec[i32], job: Job) -> () =
+    let n = 0
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    // A task sees what was there when it was made, so changes after that do not matter.
+    accepts_changes(&with(&["let a = spawn(fn() => t.kids.len() + v.len())", "t.kids = []", "v.mut.push(1)", "print(a.wait() + a.wait())"]));
+    accepts(&with(&["let other = job", "print(other.task.wait() + job.task.wait())"]));
+    accepts(&with(&["let (a, b) = both(fn() => v.len(), fn() => \"b\")", "print(b + a.toString())"]));
+    accepts(&with(&["print(v.parallelMap(fn(x) => (x, t.n)))"]));
+    accepts(&with(&["let (put, get) = channel()", "spawn(fn() => put.put(t.share))", "for tree in get: print(tree.n)"]));
+    let changes = "this function changes `n`, so it can only be called";
+    rejects(&with(&["let a = spawn(fn() =>", "    n = 1)"]), changes);
+    rejects(&with(&["let a = v.parallelMap(fn(x) =>", "    n = x)"]), changes);
+    rejects(&with(&["let a = both(fn() => 1, fn() =>", "    n = 1)"]), changes);
+    // What a result borrows from still cannot change.
+    rejects(&with(&["let a = spawn(fn() => t.ref)", "t.n = 1", "print(a.wait().n)"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let (put, get) = channel()", "put.put(v)", "get.get()", "print(1)"]), "`v` gets a new owner here");
+    rejects(&with(&["let (put, get) = channel()", "put.put(1)", "put.put(true)"]), "expected `i32`, found `bool`");
+    rejects(&with(&["let c = channel()"]), "cannot tell what `T` of `channel` is here");
+}
+
+#[test]
+fn mut_parameters_of_function_types() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree without copy = {{n: i32, kids: Vec[Tree]}}
+def leaf(n: i32) -> Tree = {{n = n, kids = []}}
+def on(t: mut Tree, f: (mut Tree) -> U) -> U for U: type = f(t.mut)
+def first(t: mut Tree) -> Option[ref Tree] = t.kids.first()
+def keep(refs: mut Vec[ref Tree], t: Tree) -> () = refs.mut.push(t.ref)
+def through(f: (mut Vec[ref Tree], Tree) -> (), refs: mut Vec[ref Tree], t: Tree) -> () = f(refs.mut, t)
+def g(t: given Tree, v: given Vec[i32], refs: given Vec[ref Tree]) -> () =
+    let m = Mutex.new([leaf(1)])
+    let n = 0
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts(&with(&["on(t.mut, fn(x) => x.n = 2)", "print(on(t.mut, fn(x) => x.share).n)"]));
+    accepts(&with(&["let f = fn(a: mut Vec[i32], (b, _): mut (i32, bool)) => a.mut.push(b)", "let p = (1, true)", "f(v.mut, p.mut)"]));
+    accepts(&with(&["v.mut.parallelEach(fn(x) => x = x + n)", "m.change(fn(ts) => ts.mut.push(t.share))", "print(m.get().len())"]));
+    accepts_changes(&with(&["through(keep, refs.mut, t)", "print(refs.len())", "t.n = 1"]));
+
+    // While it can be changed, nothing else uses it.
+    rejects(&with(&["v.mut.parallelEach(fn(x) => x = v.len())"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["let q = t.kids", "on(t.mut, fn(x) => x.kids = [])", "print(q.len())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(a: mut Vec[i32], b: mut Vec[i32]) => a.mut.push(1)", "f(v.mut, v.mut)"]), "`v` is passed as `mut` twice in one call");
+    rejects(&with(&["let f = fn(a: mut Vec[i32], b: Vec[i32]) => a.mut.push(1)", "f(v.mut, v)"]), "`v` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(a: mut Vec[i32]) => a.mut.push(1)", "f(v)"]), "it must be passed as `");
+
+    // It does not leave the function.
+    let lent = "is only lent to this function while it runs, so the result cannot borrow from it";
+    rejects(&with(&["let r = on(t.mut, fn(x) => x.ref)"]), lent);
+    rejects(&with(&["let r = m.change(fn(ts) => ts.first())"]), lent);
+    rejects(&with(&["let r = on(t.mut, fn(x) =>", "    fn() => x.kids.len())"]), lent);
+    rejects(&with(&["let r = on(t.mut, fn(x) => x)"]), "`x` belongs to the caller, so it cannot be moved");
+    rejects(&with(&["let r = on(t.mut, first)"]), "the result of `first` can borrow from what it changes");
+    rejects(&with(&["let f = fn(r: mut Vec[ref Tree], x: Tree) => r.mut.push(x.ref)"]), "`x` is only lent to this function while it runs, so it cannot be kept");
+
+    // What it puts into a parameter is known to the caller.
+    rejects(&with(&["through(keep, refs.mut, t)", "t.n = 1", "print(refs.len())"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(r: mut Vec[ref Tree]) => r.mut.push(t.ref)", "f(refs.mut)", "t.n = 1", "print(refs.len())"]), "`t.n` cannot be changed while it is borrowed");
+
+    rejects(&with(&["v.mut.parallelEach(fn(x) => n = x)"]), "this function changes `n`");
+    rejects(&with(&["let f = fn(x: i32) => print(x)", "v.mut.parallelEach(f)"]), "expected `(mut i32) -> ()`, found `(i32) -> ()`");
+    rejects("def f(g: () -> mut i32) -> () = ()", "`mut` cannot be used inside another type yet");
+    rejects("def f(g: (mut (i32) -> i32) -> ()) -> () = ()", "`mut` cannot be used inside another type yet");
+}
+
+#[test]
+fn question_marks() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def a() -> Result[i32, A] = Ok(1)
+def b() -> Result[i64, B] = Ok(1)
+def text() -> Result[i32, String] = Ok(1)
+def maybe() -> Option[i32] = None
+def id(x: given T) -> Result[T, String] for T: type = Ok(x.give)
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    // Different errors become what the function fails with, if they have all of its fields.
+    accepts("def f() -> Result[i64, {message: String}] = Ok(i64(a()?) + b()?)");
+    rejects("def f() -> Result[i32, B] = Ok(a()?)", "this fails with `A`, but the function with `B`");
+    accepts("def f() -> Result[i32, String] = Ok(a().mapErr(fn(e) => e.message)?)");
+    // The expected type goes through.
+    accepts("def f() -> Result[(), String] =\n    let x: Array[i64, 2] = id([1, 2])?\n    Ok(())");
+    accepts("def f() -> Option[i32] = Some(maybe()? + text().ok()?)");
+    accepts("def f() -> Result[i32, String] = Ok(maybe().okOr(\"none\")?)");
+    rejects("def f() -> Option[i32] = Some(text()?)", "Use `.ok()?` to leave out the error");
+    rejects("def f() -> Result[i32, String] = Ok(maybe()?)", "Use `.okOr(...)?` to say what the error is");
+    rejects("def f() -> i32 = text()?", "`?` returns the error, but this function gives `i32`");
+    rejects("def f(x: i32) -> Result[i32, String] = Ok(x?)", "`?` is for an `Option` or a `Result`, not for `i32`");
+    rejects("def x: i32 = text()?", "`?` returns from a function, and this is a constant");
+    // Without it, a `Result` converts in the same way, but not if it is inside of another type.
+    accepts("def f() -> Result[i32, {message: String}] = a()");
+    accepts("def f() -> Result[i32, B | A] = a()\ndef g(r: Result[i32, A | B | i32]) -> () = ()\ndef h() -> () = g(a())");
+    rejects("def f() -> Result[i32, B] = a()", "expected `Result[i32, B]`, found `Result[i32, A]`");
+    rejects("def f() -> Vec[Result[i32, A]] = []\ndef g() -> Vec[Result[i32, A | B]] = f()", "expected `Vec[Result[i32, A | B]]`");
+    let borrowed = "def f(r: Result[Vec[i32], A]) -> Result[Vec[i32], A | B] = r";
+    rejects(borrowed, "`r` is only borrowed here");
+    // It returns from the function without a name that it is in.
+    accepts("def f(v: Vec[i32]) -> Vec[Result[i32, String]] = v.map(fn(x) => Ok(text()? + x))");
+    rejects("def f(v: Vec[i32]) -> Result[Vec[i32], String] = Ok(v.map(fn(x) -> i32 => text()? + x))", "gives `i32`");
+    // It moves the value out.
+    let twice = "def f(r: given Result[Vec[i32], String]) -> Result[i32, String] =\n    let v = r.give?\n    Ok(r?.len() + v.len())";
+    rejects(twice, "`r`");
+}
+
+#[test]
+fn one_of_several_types() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def type C = {c: String}
+def type E = | X(i32) | Y
+def type AB = A | B
+def ab() -> Result[i32, AB] = Ok(1)
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    // The order does not matter, and neither does a name.
+    accepts("def f(x: given Vec[A | B]) -> Vec[B | A] = x\ndef g(x: given Vec[B | A | A]) -> Vec[AB] = x");
+    accepts("def f(x: A | B) -> C | B | A = x");
+    rejects("def f(x: A | B | C) -> AB = x", "expected `A | B`, found `A | B | C`, which can also be `C`");
+    rejects("def f(x: A | B) -> A = x", "Find out which one it is with `match`");
+    rejects("def f(x: C) -> A | B = x", "expected `A | B`, found `C`");
+    rejects("def f(x: Vec[A]) -> Vec[A | B] = x", "expected `Vec[A | B]`, found `Vec[A]`");
+    // Literals become the only type that fits, or the usual one.
+    accepts("def f() -> AB = {message = \"\", a = 1}");
+    rejects("def f() -> AB = {message = \"\"}", "Say which one it is, as in `A(...)`");
+    accepts("def f() -> i32 | f64 | u8 = 1\ndef g() -> f64 | String = 1\ndef h() -> Vec[i32 | Option[u8]] = [1, None, Some(2)]");
+    rejects("def f() -> u8 | i64 = 1", "expected `u8 | i64`, found an integer");
+    // Nothing becomes one of several types by itself.
+    rejects("def f(b: bool) -> () =\n    let x = if b: 1 else: \"a\"\n    print(1)", "expected an integer, found `String`");
+
+    // Fields that all of them have.
+    accepts("def f(x: AB) -> String = x.message\ndef g(x: AB) -> {message: String} = x");
+    accepts("def f() -> Result[i32, {message: String}] = Ok(ab()?)");
+    rejects("def f(x: A | C) -> String = x.message", "`C` has no field `message`");
+    rejects("def type D = {a: String}\ndef f(x: A | D) -> () = print(x.a)", "field `a` is `i32` in `A`, but `String` in `D`");
+    rejects("def f(x: given AB) -> () =\n    x.message = \"\"", "the fields of an `A | B` can only be read");
+    // Generic code finds the field of each type, but an `A | B` inside of something is not a `{message: String}` where it is.
+    let generic = "def g(x: T) -> String for T: {message: String} = x.message\n";
+    accepts(&format!("{}def f(x: AB) -> String = g(x.share)", generic));
+    let nested = "def g(x: T) -> String for T: {e: {message: String}} = x.e.message\n";
+    rejects(&format!("{}def f(x: AB) -> String = g({{e = x.give}})", nested), "Convert it first");
+
+    // Patterns.
+    accepts("def f(x: AB | i32) -> i32 = match x:\n    | A(a) => a.a\n    | i32(n) => n\n    | B => 0");
+    rejects("def f(x: AB) -> i32 = match x:\n    | A(a) => a.a", "this `match` does not cover `B(_)`");
+    rejects("def f(x: AB) -> i32 = match x:\n    | A => 1\n    | B => 2\n    | _ => 3", "the arms above already cover this");
+    rejects("def f(x: AB) -> i32 = match x:\n    | C(c) => 1\n    | _ => 2", "`C` is not one of the types in `A | B`");
+    rejects("def f(x: E | i32) -> i32 = match x:\n    | X(n) => n\n    | _ => 2", "Write `E(X(...))`");
+    accepts("def f(x: E | i32) -> i32 = match x:\n    | E(X(n)) => n\n    | E(Y) => 0\n    | i32(n) => n");
+    // A variable is what the arms above leave over.
+    accepts("def f(x: AB | C) -> AB = match x:\n    | C(c) => {message = c.c, a = 1}\n    | rest => rest");
+    accepts("def f(x: AB) -> B = match x:\n    | A(a) => {message = \"\", b = a.a}\n    | rest => rest");
+    accepts("def f(r: Result[i32, AB]) -> Result[i32, B] = match r:\n    | Ok(n) => Ok(n)\n    | Err(A) => Ok(0)\n    | Err(b) => Err(b)");
+    rejects("def f(x: E | i32) -> i32 = match x:\n    | E(Y) => 0\n    | rest => rest", "expected `i32`, found `i32 | E`");
+
+    // A trait that all of them implement, if its methods only read one value of the type.
+    let traits = "def trait Show for T: type = {show: (T) -> String}\ndef trait Same for T: type = {same: (T, T) -> bool}
+def Show^A.show(x: A) -> String = \"\"\ndef Show^B.show(x: B) -> String = \"\"
+def Same^A.same(x: A, y: A) -> bool = true\ndef Same^B.same(x: B, y: B) -> bool = true
+def g(x: T) -> String for T: Show = x.show()\ndef s(x: T) -> bool for T: Same = true\n";
+    accepts(&format!("{}def f(x: AB) -> String = x.show() + g(x.give)", traits));
+    rejects(&format!("{}def f(x: AB | C) -> String = g(x.give)", traits), "`A | B | C` does not implement `Show`");
+    rejects(&format!("{}def f(x: AB) -> bool = s(x.give)", traits), "`A | B` does not implement `Same`");
+
+    // What can be in one.
+    rejects("def f(x: {a: i32} | i32) -> () = ()", "only types with a name can be in an `A | B`");
+    rejects("def f(x: Vec[i32] | Vec[u8]) -> () = ()", "cannot have the same type with different arguments");
+    rejects("def f(x: T) -> () for T: i32 | String = ()", "cannot be combined with other types or bounds");
+    rejects("def f(x: T) -> () for T: AB = ()", "an `A | B` cannot be a bound");
+    rejects("def AB.f(self: AB) -> () = ()", "an `A | B` cannot have methods of its own");
+    rejects("def type J without copy = i32 | Vec[J]", "`J` is defined as itself. Use an enum");
+    rejects("def type J without copy = i32 | K\ndef type K = String | J", "`K` is defined as itself. Use an enum");
+    accepts("def type J without copy = {value: i32 | String | Vec[J]}");
+}
+
+#[test]
+fn one_of_several_types_in_generic_code() {
+    const COMMON: &str = "
+def type A = {message: String, a: i32}
+def type B = {message: String, b: i32}
+def a() -> Result[i32, A] = Ok(1)
+def add(r: given Result[T, E]) -> Result[T, E | B] for T: type, E: type = Ok(r.give?)
+def with(x: given E | B) -> E | B for E: type = x.give
+";
+    let accepts = |code: &str| accepts(&format!("{}{}", COMMON, code));
+    let rejects = |code: &str, message: &str| rejects(&format!("{}{}", COMMON, code), message);
+    accepts("def f() -> Result[i32, B | A] = add(a())\ndef g() -> Result[i32, A | B] = add(add(a()))");
+    accepts("def f() -> Result[i32, {message: String}] = add(a())");
+    rejects("def f() -> Result[i32, B] = add(a())", "found `Result[i32, A | B]`");
+    // If all of it is a `B`, it is a `B`.
+    accepts("def f(r: given Result[i32, B]) -> Result[i32, B] = add(r.give)\ndef g(b: B) -> B = with[B](b)");
+    // The type parameter is what is left over.
+    accepts("def f(x: A | B | i32) -> A | B | i32 = with(x)");
+    rejects("def f() -> () =\n    let x = with(B(message = \"\", b = 1))\n    print(1)", "cannot tell what `E` of `with` is");
+
+    // Patterns can name it, or leave it for a variable.
+    accepts("def f(x: given E | B) -> Option[E] for E: type = match x.give:\n    | B => None\n    | rest => Some(rest.give)");
+    accepts("def f(x: given E | B) -> Option[E] for E: type = match x.give:\n    | E(e) => Some(e.give)\n    | B => None");
+    rejects("def f(x: E | B) -> i32 for E: type = match x:\n    | B => 1", "this `match` does not cover `E(_)`");
+    rejects("def f(x: given E | B) -> E for E: type = x.give", "expected `E`, found `E | B`");
+    rejects("def f(x: given E, y: given F | B) -> E | B for E: type, F: type = y.give", "which can also be `F`");
+    // What is known about it still counts.
+    accepts("def f(x: E | B) -> String for E: {message: String} = x.message");
+    rejects("def f(x: E | B) -> String for E: type = x.message", "`E` has no field `message`");
+    accepts("def f(x: E | i32) -> String for E: ToString = x.toString()");
+    rejects("def f(x: E | i32) -> String for E: type = x.toString()", "has no method `toString`");
+    // A caller can end up with types that a pattern cannot tell apart, but not write that.
+    let options = "def g(x: given E) -> E | Option[i32] for E: type = x.give\ndef h() -> i32 = ";
+    accepts(&format!("{}match g(Some(\"\")):\n    | _ => 1", options));
+    rejects(&format!("{}match g(Some(\"\")):\n    | Option => 1\n    | _ => 2", options), "several types `Option`");
+    rejects("def f(x: N | i32) -> () for N: size = ()", "`N` is a size, not a type");
+}
+
+#[test]
+fn parts_of_a_result_move_by_themselves() {
+    accepts("def f(a: given Vec[i32], b: Vec[i32]) -> Option[(i32, Vec[i32])] = Some((a.len() + b.len(), a))");
+    accepts("def type P without copy = {a: Vec[i32], b: Vec[i32]}\ndef f(p: given P) -> P = {a = p.b, b = p.a}");
+    accepts("def f(a: given Vec[i32], b: bool) -> Option[Vec[i32]] =\n    if b: return Some(a)\n    Some(a)");
+    // Not if something still needs them.
+    rejects("def f(a: given Vec[i32]) -> (Vec[i32], i32) = (a, a.len())", "`a` gets a new owner here");
+    rejects("def f(a: given Vec[i32]) -> (Vec[i32], Vec[i32]) = (a, a)", "`a` gets a new owner here");
+    rejects("def type P without copy = {a: Vec[i32]}\ndef f(p: given P) -> (Vec[i32], P) = (p.a, p)", "`p.a` gets a new owner here");
+    rejects("def f(a: Vec[i32]) -> Option[Vec[i32]] = Some(a)", "`a` is only borrowed here");
+    rejects("def f(a: given Vec[Vec[i32]]) -> Option[Vec[i32]] = Some(a[0])", "`a[...]` cannot be moved out");
+    rejects("def f(a: given Vec[i32]) -> (ref[a] Vec[i32], Vec[i32]) = (a.ref, a)", "cannot be moved while it is borrowed");
+    // Only where the function ends.
+    rejects("def f() -> () =\n    let a = [1]\n    let b = Some(a)\n    print(1)", "`a` gets a new owner here");
+}
+
+#[test]
+fn literal_patterns() {
+    let with = |ty: &str, arms: &str| {
+        let arms: Vec<_> = arms.split(';').map(|arm| format!("    | {} => 1\n", arm)).collect();
+        format!("def type Age = i32\ndef f(x: {}) -> i32 = match x:\n{}", ty, arms.concat())
+    };
+    accepts(&with("i32", "1;-1;_"));
+    accepts(&with("Age", "1;_"));
+    accepts(&with("String", "\"a\";\"\";rest"));
+    accepts(&with("(bool, Option[char])", "(true, _);(false, Some('a'));(_, Some(_));(false, None)"));
+    accepts(&with("i32 | String", "1;\"1\";i32(2);i32(_);String"));
+    rejects(&with("i32", "1;2"), "this `match` only covers some values");
+    rejects(&with("Option[i32]", "None;Some(1)"), "this `match` does not cover `Some(_)`");
+    rejects(&with("(bool, bool)", "(true, _);(_, true)"), "does not cover `(false, false)`");
+    rejects(&with("bool", "true;false;_"), "the arms above already cover this");
+    rejects(&with("String", "\"a\";\"b\";\"a\";_"), "the arms above already cover this");
+    rejects(&with("i32", "0;-0;_"), "the arms above already cover this");
+    rejects(&with("String", "1;_"), "this is a pattern for `integer`, but the value is `String`");
+    rejects(&with("u8", "256;_"), "`256` does not fit in `u8`");
+    rejects(&with("u8", "-1;_"), "`-1` does not fit in `u8`");
+    rejects(&with("f64", "1.5;_"), "Compare it with `<` or `>`");
+    rejects("def f() -> i32 =\n    let (1, b) = (1, 2)\n    b", "use `match` instead");
+}
+
+#[test]
+fn control_as_a_value() {
+    accepts("def g(x: i64, y: Option[i32]) -> i64 = x\ndef f(b: bool) -> i64 = g(if b: 1 else: 2, if b: None else: Some(1)) + (if b: 1 else: 2)");
+    accepts("def f(b: bool) -> Vec[i32 | String] = [if b: 1 else: \"a\", match b:\n    | true => 1\n    | false => \"\"]");
+    rejects("def f(b: bool) -> Vec[i32] = [if b: 1 else: \"a\"]", "expected `i32`, found `String`");
+    rejects("def g(x: i32) -> () = ()\ndef f(b: bool) -> () = g(if b: 1)", "there is no `else`");
+    // What happens in one argument counts for the others.
+    let with = |code: &str| {
+        format!("def g(x: Vec[i32], y: i32) -> () = ()\ndef f(v: given Vec[i32]) -> () =\n    g(v, match 1:\n        | _ =>\n            {}\n            1)", code)
+    };
+    accepts(&with("print(v)"));
+    rejects(&with("v = [1]"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("let w = v.give"), "`v` cannot be moved while it is borrowed");
+}
+
+#[test]
+fn unknown_types_only_come_from_where_they_are_mentioned() {
+    let with = |code: &str| {
+        format!(
+            "def type Box without copy = {{items: Vec[i32], f: () -> i32}}
+def pick(self: mut Box, compute: () -> T) -> T for T: type = compute()
+def through(self: mut Box, v: given T, f: (T) -> U) -> U for T: type, U: type = f(v.give)
+def f(b: given Box, v: given Vec[i32], k: i32) -> i32 =\n    let g = {}\n    g()",
+            code
+        )
+    };
+    // Not from the box, so that can be changed while `g` is still used.
+    accepts(&with("pick(b.mut, fn() => fn() => k)\n    b.items.mut.push(1)"));
+    rejects(&with("pick(b.mut, fn() => fn() => v.len())\n    v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("through(b.mut, v.ref, fn(v) => fn() => v.len())\n    v.mut.push(1)"), "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn results_of_functions_only_hold_what_they_can_give() {
+    let with = |code: &str| {
+        let code = code.replace('\n', "\n    ");
+        format!(
+            "def type Row = {{name: String, make: () -> i32}}
+def wrap(f: () -> T) -> () -> T for T: type = f
+def call(f: () -> T) -> T for T: type = f()
+def put(all: mut Vec[() -> i32], f: () -> i32) -> () = all.mut.push(f)
+def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
+            code
+        )
+    };
+    let changed = "`v` cannot be changed while it is borrowed";
+    // `v` is used, but only while the function runs.
+    accepts(&with("let rows = [1].map(fn(i) => Row(name = v.len().toString(), make = fn() => i))\nlet g = rows[0].make"));
+    accepts(&with("let h = fn() => v.len()\nlet g = call(fn() =>\n    let n = h()\n    fn() => n)"));
+    rejects(&with("let rows = [1].map(fn(i) => Row(name = \"\", make = fn() => v.len()))\nlet g = rows[0].make"), changed);
+    // The function itself still needs it.
+    rejects(&with("let h = fn(i: i32) =>\n    let n = v.len()\n    fn() => n + i\nlet g = fn() => h(1)()"), changed);
+    // Ways to get it out.
+    rejects(&with("let h = fn() => v.len()\nlet g = (fn() => h)()"), changed);
+    rejects(&with("let h = fn() => v.len()\nlet g = wrap(fn() => h)()"), changed);
+    rejects(&with("let g = (fn() -> () -> i32 =>\n    if b: return fn() => v.len()\n    fn() => 1)()"), changed);
+    rejects(&with("let all = (fn() =>\n    let all: Vec[() -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
+    rejects(&with("let g = [1].fold(fn() => 0, fn(a, i) => fn() => a() + v.len())"), changed);
+    // The second call gives what the first one stored.
+    rejects(
+        &with("let last: Vec[() -> i32] = [fn() => 0]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = fn() => v.len()\n    old\nlet a = next()\nlet g = next()"),
+        changed,
+    );
+}
+
+#[test]
+fn borrowed_values_that_are_copied_have_the_type_itself() {
+    let common = "def first(v: Vec[T]) -> Option[ref T] for T: type = v.first()\ndef same(a: ref T, b: Option[ref T]) -> () for T: type = ()\n";
+    let with = |code: &str| format!("{}def f(v: Vec[String], n: Vec[i32], t: Vec[Vec[i32]]) -> () =\n    {}\n    print(1)", common, code);
+    for code in [
+        "let a: bool = v.first().isNone()",
+        "let a: Option[String] = first(v)",
+        "let a: Vec[Option[i32]] = [n.first(), n.last(), first(n), Some(1)]",
+        "let a: Vec[Option[i32]] = [first([1]), Some(1)]",
+        "let a: Option[i32] = v.first().map(fn(x) => x.len())",
+        "let a: bool = t.first().isNone()",
+        "let a: Vec[Option[ref Vec[i32]]] = [t.first(), t.last()]",
+        "same(1, Some(2))",
+        "same(v[0], first(v))",
+        "same(t[0], first(t))",
+        "let a: Option[Vec[i32]] = t.first().map(fn(x) => x.share)",
+    ] {
+        accepts(&with(code));
+    }
+    rejects(&with("let a: Option[Vec[i32]] = t.first()"), "expected `Option[Vec[i32]]`, found `Option[ref Vec[i32]]`");
+    rejects(&with("let a: Option[i32] = v.first()"), "expected `Option[i32]`, found `Option[String]`");
+    rejects(&with("same(1, first(v))"), "expected");
+}
+
+#[test]
+fn tests_are_checked_like_functions() {
+    accepts("def f() -> i32 = 1\ndef test \"f\" = assertEqual(f(), 1)\ndef test \"g\" -> Result[(), FileError] =\n    readFile(path(\"a\"))?\n    Ok(())");
+    rejects("def test \"a\" = assertEqual(1, \"a\")", "expected");
+    rejects("def test \"a\" = ()\ndef test \"a\" = ()", "`\"a\"` is already defined");
+    rejects("def type P = {x: i32}\nopen P\ndef test \"a\" = ()\nclose P", "a test cannot be in an `open` block");
+}
+
+#[test]
+fn endless_loops_need_no_value_after_them() {
+    accepts("def f(n: given i32) -> i32 =\n    while true:\n        n = n + 1\n        if n > 5: return n");
+    accepts("def f(n: i32) -> i32 =\n    if n > 1: 1\n    else:\n        while true: print(1)");
+    accepts("def f() -> () =\n    while true: print(1)\ndef g() -> () =\n    f()\n    spawn(fn() =>\n        while true: print(1)).wait()");
+    // It can end
+    rejects("def f(b: bool) -> i32 =\n    while b: return 1", "expected `i32`, found no value");
+    rejects("def f() -> i32 =\n    while true: return 1\n    print(1)", "expected `i32`");
+    rejects("def f() -> i32 =\n    while true: return \"a\"", "expected `i32`, found `String`");
+    // Nothing is used after the loop, but it is used again inside
+    let with = |code: &str| format!("def take(v: given Vec[i32]) -> () = print(v.len())\ndef f(v: given Vec[i32]) -> i32 =\n    while true:\n        {}", code);
+    accepts(&with("if v.isEmpty():\n            take(v.give)\n            return 1"));
+    rejects(&with("take(v.give)"), "moved");
+    rejects(
+        "def f() -> ref Vec[i32] =\n    let v: Vec[i32] = [1]\n    while true: return v",
+        "borrow",
+    );
+}
+
+#[test]
+fn types_without_copy_are_moved() {
+    let with = |code: &str| {
+        format!(
+            "def type Random without copy = {{state: i32}}
+def type Game without copy = {{name: String, random: Random}}
+def type Better without copy = Random^{{extra: i32}}
+def type Card without copy = | One(i32) | None_
+def next(r: mut Random) -> i32 = r.state
+def look(r: Random) -> i32 = r.state
+def number(r: {{state: i32}}) -> i32 = r.state
+def take(r: given Random) -> i32 = r.state
+def same(x: given T) -> T for T: type = x
+def f(r: given Random, g: given Game, c: given Card, b: given Better, a: given Array[Random, 2]) -> () =
+    {}
+    print(1)",
+            code
+        )
+    };
+    for code in [
+        "print((next(r.mut), look(r), number(r) + r.state))\n    print(take(r.give))",
+        "print((take(r.share), take(r.give)))",
+        "let n = r.state\n    r.state = n + 1",
+        "let v = [r.give]\n    print(take(v[0].share))",
+        "let only: {state: i32} = r\n    print(take(r.give) + only.state)",
+        "print(same(r.give).state)",
+        "print(look(g.random))\n    let h = g.give",
+    ] {
+        accepts_changes(&with(code));
+    }
+    for (code, message) in [
+        ("print(take(r))", "Write `r.give` to move it, or `r.share` to keep it too"),
+        ("print((take(r.give), look(r)))", "`r` is used after it was moved"),
+        ("let v = [r, r]", "`r` gets a new owner here"),
+        ("let s = r\n    r.state = 1\n    print(s.state)", "cannot be changed while it is borrowed"),
+        ("print(same(r).state)", "`r` gets a new owner here"),
+        // What contains one, or is one of them.
+        ("let v = [g]", "`g` gets a new owner here"),
+        ("let v = [c]", "`c` gets a new owner here"),
+        ("let v = [b]", "`b` gets a new owner here"),
+        ("let v = [a]", "`a` gets a new owner here"),
+        ("let v = [(r, 1)]", "`r` gets a new owner here"),
+    ] {
+        rejects(&with(code), message);
+    }
+    rejects("def type A = {x: i32}\ndef type B = {y: i32}\ndef type C without copy = A | B", "`C` is only a name for these types");
+}
+
+#[test]
+fn types_say_that_their_values_move() {
+    let says = |source: &str, reason: &str| rejects(source, &format!("has to say `without copy`, because its values move: {}", reason));
+    says("def type A = {n: i32, all: Vec[i32]}", "`all` is `Vec[i32]`");
+    says("def type A = {x: (i32, Option[Vec[i32]])}", "`x` is `(i32, Option[Vec[i32]])`");
+    says("def type A = | X | Y(i32, Map[i32, i32])", "`Y` contains `Map[i32, i32]`");
+    says("def type List = | End | Item(i32, List)", "`Item` contains `List`");
+    says("def type Names = Vec[String]", "it is based on `Vec[String]`");
+    says("def type A = (i32, Vec[i32])", "it is a `(i32, Vec[i32])`");
+    says("def type A without copy = {n: i32}\ndef type B = {a: A}", "`a` is `A`");
+    says("def type A without copy = {n: i32}\ndef type B = A^{m: i32}", "it is based on");
+    says("def type A for T: type = {x: T, all: Vec[T]}", "`all` is `Vec[T]`");
+    says("def type A for T: type, N: size = {x: Array[Vec[T], N]}", "`x` is `Array[Vec[T], N]`");
+    rejects_modules(&[("a", "export def type A without copy = {private n: i32}"), ("", "from a import A\ndef type B = {a: A}")], "`B` has to say `without copy`");
+    // Only one error for each, also in a circle
+    let errors = run(&[("", "def type A = {b: Option[B]}\ndef type B = {a: Option[A]}")], 1).unwrap_err();
+    assert_eq!(errors.len(), 2, "{:?}", errors);
+    for source in [
+        "def type A = {n: i32, name: String, f: (Vec[i32]) -> Vec[i32], t: Task[Vec[i32]]}",
+        // It depends on what they stand for.
+        "def type A for T: type = {x: T}\ndef type B for T: type = | X(T) | Y(Option[T])\ndef type C without copy = {a: A[Vec[i32]]}",
+        "def type A for N: size = {x: Array[i32, N]}",
+        "def type A = NotFound | IoError\ndef type B = {error: A}",
+        "def type A without copy = {n: i32}",
+    ] {
+        accepts(source);
+    }
+}
+
+#[test]
+fn one_of_several_types_can_have_the_fields_of_a_bound() {
+    let common = "def type A = {message: String, a: i32}\ndef type B without copy = {message: String, list: Vec[i32]}\ndef type C without copy = {message: i32, list: Vec[i32]}\n\
+        def told(e: E) -> String for E: {message: String} = e.message\ndef lists(e: E) -> i32 for E: {list: Vec[i32]} = e.list.len()\n";
+    accepts(&format!("{}def f(x: given A | B) -> String = told(x.give)", common));
+    accepts(&format!("{}def f(x: given Result[i32, A | B]) -> Result[i32, Problem] = x.give.context(\"x\")", common));
+    rejects(&format!("{}def f(x: given A | C) -> String = told(x.give)", common), "expected `{message: String}`, found `A | C`");
+    // It could be moved out, which would leave a part of a `B`.
+    rejects(&format!("{}def f(x: given B | C) -> i32 = lists(x.give)", common), "expected `{list: Vec[i32]}`, found `B | C`");
+}
+
+#[test]
+fn shares_are_checked_like_other_values() {
+    let with = |lines: &[&str]| format!("def main() -> () =\n    let a = [[1], [2]]\n    let b = a.share\n    {}", lines.join("\n    "));
+    accepts(&with(&["let first = b[0].ref", "a.mut.clear()", "print(first)"]));
+    let borrowed = "`b` cannot be changed while it is borrowed";
+    rejects(&with(&["let first = b[0].ref", "b.mut.clear()", "print(first)"]), borrowed);
+    rejects(&with(&["let c = b", "b.mut.clear()", "print(c)"]), borrowed);
+    rejects(&with(&["for x in b: b.mut.push(x.share)"]), borrowed);
+    rejects(&with(&["let f = fn() => b.len()", "b.mut.clear()", "print(f())"]), borrowed);
+    // The list is another one, but what is in it is still borrowed.
+    let refs = ["let x = [1]", "let refs = [x.ref]", "let more = refs.share", "x.mut.push(1)", "print(more.len())"];
+    rejects(&with(&refs), "`x` cannot be changed while it is borrowed");
+    rejects(&with(&["let n = 0", "let f = fn() => n = n + 1", "let g = f.share"]), "is used without `.share`");
+}
+
+#[test]
+fn collections_can_be_looped_over() {
+    let bag = |name: &str| format!(
+        "def type {0} without copy = {{things: Vec[Vec[i32]]}}\nopen Collection[Vec[i32], i32]^{0}\n\
+         def nextPlace(self: {0}, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)\n\
+         def itemAt(self: {0}, place: i32) -> ref[self] Vec[i32] = self.things.itemAt(place)\n\
+         close Collection[Vec[i32], i32]^{0}\n", name);
+    let common = bag("Bag") + &bag("Other") + "def CollectionMut[Vec[i32], i32]^Bag.changeAt(self: mut Bag, place: i32) -> mut[self] Vec[i32] = self.things.mut.changeAt(place)\n\
+        def total(items: I) -> i32 for I: Iterate[i32] = 0\n";
+    let with = |line: &str| format!("{}def main() -> () =\n    let b: Bag = {{things = [[1]]}}\n    let o: Other = {{things = [[1]]}}\n    {}", common, line);
+    accepts(&with("for x in b: print(x.len())\n    for x in b.mut: x.mut.push(1)\n    b.things.mut.clear()"));
+    accepts(&with("for x in b: print(x.len())\n    for x in o.items(): print(x.len())"));
+    rejects(&with("for x in b: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
+    rejects(&with("for x in b.mut: b.things.mut.clear()"), "`b.things` cannot be changed while it is borrowed");
+    rejects(&with("for x in b: x.mut.push(1)"), "`x` is only borrowed here, so it cannot be changed");
+    rejects(&with("for x in o.mut: x.mut.push(1)"), "a loop cannot change what is in a `Other`, because it does not implement `CollectionMut`");
+    rejects(&with("for x in b.give: print(x.len())"), "a loop cannot take what is in a `Bag`, because it does not implement `CollectionGive`. Write it without `.give`");
+    rejects(&with("for x in 1: print(x)"), "or a type that implements `Collection` or `Iterate`");
+    // An element comes from the collection, and not from the loop.
+    accepts(&format!("{}def find(b: Bag) -> Option[ref Vec[i32]] =\n    for x in b: if x.len() == 1: return Some(x)\n    None", common));
+    accepts("def find(c: ref C) -> Option[ref T] for C: Collection[T, P], T: type, P: type =\n    for x in c: return Some(x)\n    None");
+    rejects(&format!("{}def find() -> Option[ref Vec[i32]] =\n    let b: Bag = {{things = []}}\n    for x in b: return Some(x)\n    None", common), "which ends with the function");
+    // Functions ask for an iterator.
+    accepts(&with("print(total([1].items()) + total(toSet([1]).items()))"));
+    rejects(&with("print(total([1]))"), "`Vec[i32]` does not implement `Iterate[i32]`. Its `.items()` does");
+    accepts("def sum(items: I) -> i32 for I: Iterate[(i32, String)] = 0\ndef f(m: Map[i32, String]) -> i32 = sum(m.items())");
+}
+
+#[test]
+fn traits_can_ask_for_without_copy() {
+    let next = |mode: &str| format!("def Iterate[i32]^A.next(self: {}A) -> Option[i32] = None\n", mode);
+    accepts(&("def type A without copy = {n: i32}\n".to_string() + &next("mut ")));
+    rejects(&("def type A = {n: i32}\n".to_string() + &next("mut ")), "`A` has to say `without copy`, because `Iterate` asks for it");
+    // One that does not change itself can be copied.
+    accepts(&("def type A = {n: i32}\n".to_string() + &next("")));
+    accepts("def f(r: Receiver[i32]) -> Receiver[i32] = r");
+    // With type parameters, what they stand for does not count.
+    let pair = |word: &str| format!("def type P for T: type{} = {{inner: T}}\ndef Iterate[T]^P[T].next(self: mut P[T]) -> Option[T] for T: type = None", word);
+    accepts(&pair(" without copy"));
+    rejects(&pair(""), "`P` has to say `without copy`");
+    // One mistake gives one error.
+    rejects("def type A = {v: Vec[i32]}\ndef Iterate[i32]^A.next(self: mut A) -> Option[i32] = None", "`A` has to say `without copy`, because its values move: `v` is `Vec[i32]`");
+    // Own traits
+    let own = "def trait Reset for T: type without copy, U: type = {reset: (mut T, U) -> (), show: (T) -> U}\n";
+    let done = "open Reset[i32]^A\ndef reset(self: mut A, to: i32) -> () = self.n = to\ndef show(self: A) -> i32 = self.n\nclose Reset[i32]^A\n".replace("-> () = self.n = to", "-> () =\n    self.n = to");
+    accepts(&format!("{}def type A without copy = {{n: i32}}\n{}def f(x: mut T) -> () for T: Reset[i32] = x.mut.reset(1)", own, done));
+    rejects(&format!("{}def type A = {{n: i32}}\n{}", own, done), "`A` has to say `without copy`, because `Reset` asks for it");
+    rejects_modules(
+        &[("a", "export def type A = {n: i32}"), ("", "from a import A\ndef trait R for T: type without copy = {r: (mut T) -> ()}\ndef R^A.r(self: mut A) -> () = ()")],
+        "`R` can only be implemented for types that are `without copy`, and `A` is not",
+    );
+    // A range is one too.
+    accepts("def f() -> () =\n    let r = range(0, 3)\n    for i in r: print(i)\n    for i in r: print(i)\n    print(r.share.count() + r.give.count())");
+    rejects("def f() -> () =\n    let r = range(0, 3)\n    print(r.count() + r.count())", "`r` gets a new owner here. Write `r.give` to move it, or `r.share` to keep it too");
+}
+
+#[test]
+fn loops_use_up_iterators() {
+    let with = |line: &str| format!("def f(it: given Items[Vec[i32], i32], theirs: mut Items[Vec[i32], i32], c: given Chars) -> () =\n    {}", line);
+    accepts(&with("for x in it.share: print(x)\n    for x in it.give: print(x)\n    for x in theirs.mut: print(x)\n    for x in theirs.share: print(x)"));
+    rejects(&with("for x in it.mut: print(x)"), "this loop uses up `it`, so write `it.give`. `.mut` is for an iterator that belongs to somebody else");
+    rejects(&with("for x in it: print(x)"), "this loop uses up `it`. Write `it.give` if nothing else needs it, or `it.share`");
+    rejects(&with("for x in it.give: print(x)\n    for x in it.give: print(x)"), "`it` is used after it was moved");
+    rejects(&with("for x in theirs: print(x)"), "this loop moves `theirs` forward, which belongs to the caller. Write `theirs.mut` to do that, or `theirs.share`");
+    rejects(&with("for x in theirs.give: print(x)"), "`theirs` belongs to the caller");
+    accepts("def f(items: given I) -> () for I: Iterate[i32] = for x in items.give: print(x)");
+    rejects("def f(items: given I) -> () for I: Iterate[i32] = for x in items.mut: print(x)", "so write `items.give`");
+    // A share goes its own way, but still needs the list.
+    let own = |line: &str| format!("def f(v: mut Vec[Vec[i32]]) -> () =\n    let it = v.items()\n    {}", line);
+    accepts(&own("let other = it.share\n    it.mut.next()\n    print(other.give.count())"));
+    accepts(&own("let theirs = it.mut\n    let other = theirs.share\n    it.mut.next()\n    print(other.give.count())"));
+    rejects(&own("let other = it.share\n    v.mut.clear()\n    print(other.give.count())"), "`v` cannot be changed while it is borrowed");
+    rejects(&own("let theirs = it.mut\n    let other = theirs.share\n    v.mut.clear()\n    print(other.give.count())"), "`v` cannot be changed while it is borrowed");
+    rejects("def f() -> Items[Vec[i32], i32] =\n    let v = [1]\n    let it = v.items()\n    it.share", "which ends with the function");
+    accepts("def f(v: Vec[i32]) -> Items[Vec[i32], i32] =\n    let it = v.items()\n    it.share");
+    // An iterator in something else belongs to whoever has that.
+    let state = "def type S without copy = {items: Items[Vec[i32], i32], n: i32}\n";
+    accepts(&format!("{}def f(s: mut S) -> () = for x in s.items.mut: s.n = s.n + x", state));
+    rejects(&format!("{}def f(s: given S) -> () = for x in s.items.mut: print(x)", state), "so write `s.items.give`");
+    // Collections stay, and only their elements change.
+    accepts("def f(v: given Vec[i32]) -> () =\n    for x in v.mut: x = x + 1\n    for x in v.mut: x = x + 1\n    print(v)");
+    // Nobody else moves with a copy.
+    let skip = "def skip(c: given Chars) -> () = c.mut.next()\n";
+    rejects(&(skip.to_string() + &with("skip(c)")), "`c` gets a new owner here. Write `c.give` to move it, or `c.share` to keep it too");
+    accepts(&with("c.mut.next()\n    print(c.share.take(2).count())\n    print(c.rest())"));
+}
+
+#[test]
+fn every_iterator_has_map_and_filter() {
+    let with = |line: &str| format!("def f(v: Vec[i32], w: mut Vec[i32]) -> () =\n    {}", line);
+    accepts(&with("print(collect(v.items().filter(fn(n) => n > 1).map(fn(n) => (n, n.toString()))))"));
+    accepts(&with("for (i, (n, c)) in v.items().zip(\"abc\".chars()).skip(1).take(5).enumerate(): print(i + n)"));
+    accepts(&with("let sum = 0\n    print(range(0, 3).any(fn(n) =>\n        sum = sum + n\n        false))\n    print(range(0, 3).fold(\"\", fn(text, n) => text + n.toString()))"));
+    accepts("def total(items: given I) -> i32 for I: Iterate[i32] = items.give.map(fn(n) => n * 2).fold(0, fn(a, b) => a + b)");
+    accepts("def evens(v: Vec[i32], limit: i32) -> Filtered[Items[Vec[i32], i32], i32] = v.items().filter(fn(n) => n > limit)");
+    // Also over references
+    accepts("def f(v: Vec[Vec[i32]]) -> () =\n    let refs = [v[0].ref]\n    print(refs.items().map(fn(x) => x.len()).max())\n    print(collect(refs.items().filter(fn(x) => x.len() > 1)).len())");
+    // Nothing would happen.
+    rejects(&with("range(0, 3).map(fn(n) => print(n))"), "a `Mapped` has to be used, but nothing is done with this one");
+    // It still needs what it goes through.
+    rejects(&with("let big = w.items().filter(fn(n) => n > 1)\n    w.mut.clear()\n    print(big.give.count())"), "`w` cannot be changed while it is borrowed");
+    rejects("def f() -> Mapped[Items[Vec[i32], i32], i32, i32] =\n    let v = [1]\n    v.items().map(fn(n) => n)", "which ends with the function");
+    // The function keeps what it uses, as when it is returned alone. But that cannot be changed in the meantime.
+    accepts("def f() -> Mapped[Range, i32, i32] =\n    let k = [1]\n    range(0, 3).map(fn(n) => n + k[0])");
+    rejects(&with("let it = range(0, 3).filter(fn(n) => n > w[0]).take(1).enumerate()\n    w.mut.push(1)\n    print(collect(it.give))"), "`w` cannot be changed while it is borrowed");
+    rejects(&with("let n = 0\n    print(collect(range(0, 3).map(fn(x) =>\n        n = n + x\n        n)))"), "this function changes `n`");
+    accepts(&with("let twice = v.items().map(fn(n) => n * 2)\n    for n in twice.share: print(n)\n    print(twice.share.count())\n    for n in twice.give: print(n)"));
+    rejects(&with("let twice = v.items().map(fn(n) => n * 2)\n    for (i, n) in twice.enumerate(): print(n)"), "`twice` gets a new owner here. Write `twice.give` to move it, or `twice.share` to keep it too");
+    // What to write instead.
+    rejects(&with("print(v.enumerate())"), "`Vec[i32]` has no method `enumerate`. Iterators have it, so write `.items().enumerate(...)`");
+    rejects(&with("print(v.take(1))"), "so write `.items().take(...)`");
+    rejects(&with("print(5.count())"), "`i32` has no method `count`. Iterators have it, such as the `items()` of a collection");
+    rejects("def f(x: T) -> i32 for T: type = x.count()", "Iterators have it, which are types with `Iterate`");
+    rejects(&with("print(v.items().map(fn(n) => n))"), "does not implement `ToString`. This is an iterator. Use `collect(...)` for a `Vec` with its items");
+    rejects(&with("print(v.max())"), "so write `.items().max(...)`");
+    rejects(&with("print(v.items().join(\"\"))"), "Only iterators over texts have it");
+    rejects("def type P = {n: i32}\ndef f(v: Vec[P]) -> () = print(v.items().max().isSome())", "Only iterators whose items have `Order` have it");
+    // The names are still free for others.
+    accepts("def trait HasTake for I: type = {take: (I) -> i32}\ndef HasTake^Range.take(self: Range) -> i32 = 1\ndef f() -> i32 = range(0, 3).take()");
+    accepts("def type R without copy = {n: i32}\ndef Iterate[i32]^R.next(self: mut R) -> Option[i32] = None\ndef R.count(self: R) -> String = \"\"\ndef f(r: R) -> String = r.count()");
+}
+
+#[test]
+fn items_that_can_be_errors_are_gathered() {
+    let common = "def type A = {message: String}\ndef type B = {message: String, b: i32}\ndef type C = {c: i32}\n\
+        def one(s: String) -> Result[i32, A] = Ok(1)\ndef two(s: String) -> Result[i32, A | B] = Ok(1)\n";
+    let with = |line: &str| format!("{}{}", common, line);
+    accepts(&with("def f(v: Vec[String]) -> Result[Vec[i32], A] = gatherOk(v.items().map(fn(s) => one(s)))"));
+    // The error converts like that of every other `Result`.
+    accepts(&with("def f(v: Vec[String]) -> Result[Set[i32], A | B | C] = gatherOk(v.items().map(fn(s) => two(s)))"));
+    accepts(&with("def f(v: Vec[String]) -> Result[i32, {message: String}] =\n    let all: Vec[i32] = gatherOk(v.items().map(fn(s) => two(s)))?\n    Ok(all.len())"));
+    rejects(&with("def f(v: Vec[String]) -> Result[Vec[i32], A] = gatherOk(v.items().map(fn(s) => two(s)))"), "expected `Result[Vec[i32], A]`, found `Result[Vec[i32], A | B]`");
+    rejects(&with("def f(v: Vec[String]) -> Result[Vec[String], A] = gatherOk(v.items().map(fn(s) => one(s)))"), "does not implement `Iterate[Result[String, A]]`, only `Iterate[Result[i32, A]]");
+    // What is expected still decides for an error that is passed, for functions without a name, and if nothing else does.
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, A] = x.okOr({message = \"none\"})"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, A | C] = x.okOr(A(message = \"none\"))"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, {message: String}] = x.okOr(B(message = \"none\", b = 1))"));
+    accepts(&with("def run(f: () -> Result[T, E]) -> Result[T, E] for T: type, E: type = f()\ndef g(x: bool) -> Result[i32, A | C] = run(fn() => if x: Err(A(message = \"\")) else: Err(C(c = 1)))"));
+    accepts(&with("def none() -> Result[T, E] for T: type, E: type = none()\ndef g() -> Result[i32, A | C] = none()"));
+}
+
+#[test]
+fn iterators_can_become_any_collection() {
+    let common = "def type Bag without copy = {things: Vec[String]}\nopen CollectionFrom[String]^Bag\n\
+        def empty() -> Bag = {things = []}\ndef addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)\n\
+        close CollectionFrom[String]^Bag\n";
+    let with = |line: &str| format!("{}def f(b: mut Bag, v: mut Vec[i32], w: given Vec[Vec[i32]]) -> () =\n    {}", common, line);
+    accepts(&with("let s: Set[i32] = gather(v.items())\n    let m: Map[i32, String] = gather([(1, \"a\")].items())\n    let c: Bag = gather(b.things.items())"));
+    accepts(&with("b.mut.addAll([\"a\"].items())\n    v.mut.addAll(range(0, 3))\n    let all: Vec[Vec[i32]] = gather(w.give.taken())"));
+    accepts(&format!("{}def f(v: Vec[String]) -> Bag = gather(v.items())", common));
+    accepts("def f(items: given I) -> C for C: CollectionFrom[T], I: Iterate[T], T: type = gather(items.give)");
+    rejects(&with("let s = gather(v.items())"), "cannot tell what `C` of `gather` is here. Add a type annotation");
+    rejects(&with("let s: Set[String] = gather(v.items())"), "`Set[String]` does not implement `CollectionFrom[i32]`, only `CollectionFrom[String]^Set[String]`");
+    rejects(&with("let s: Set[i32] = gather(v)"), "does not implement `Iterate[i32]`. Its `.items()` does");
+    rejects(&with("let a: Vec[Vec[i32]] = gather(w.items())"), "The items are only borrowed. Write `values.items().shared()` for a share of each, or `values.give.taken()` to take them");
+    rejects(&with("v.mut.addAll(v.items())"), "`v` cannot be");
+    rejects(&with("v.addAll(range(0, 3))"), "must be passed as `v.mut`");
+    rejects(&with("let a: Array[i32, 2] = gather(range(0, 2))"), "`Array[i32, 2]` does not implement `CollectionFrom[i32]`");
+}
+
+#[test]
+fn loops_can_take_what_is_in_a_collection() {
+    let common = "def type Bag without copy = {things: Vec[Vec[i32]]}\n\
+        def CollectionGive[Taken[Vec[i32]]]^Bag.taken(self: given Bag) -> Taken[Vec[i32]] = self.things.give.taken()\n\
+        def keep(v: given Vec[i32]) -> i32 = v.len()\n";
+    let with = |line: &str| format!("{}def f(b: given Bag, lent: Bag, v: given Vec[Vec[i32]], m: given Map[i32, Vec[i32]], s: given Set[i32]) -> () =\n    {}", common, line);
+    accepts(&with("for x in b.give: keep(x.give)\n    for x in v.give: keep(x.give)\n    for (k, x) in m.give: keep(x.give)\n    for x in s.give: print(x)"));
+    accepts(&with("for x in b.things.give:\n        x.mut.push(1)\n        keep(x.give)"));
+    accepts(&with("for x in lent.share.give: keep(x.give)"));
+    rejects(&with("for x in b.give: keep(x.give)\n    print(b.things.len())"), "is used after `b` was moved");
+    rejects(&with("for x in v.give: keep(x.give)\n    print(v.len())"), "`v` is used after it was moved");
+    rejects(&with("for x in lent.give: keep(x.give)"), "`lent` is only borrowed here, so it cannot be moved");
+    rejects(&with("for x in b.give:\n        keep(x.give)\n        print(x.len())"), "`x` is used after it was moved");
+    rejects(&with("while true: for x in v.give: keep(x.give)"), "moved");
+    // Generic code, and what the trait asks for.
+    accepts("def all(c: given C) -> Vec[T] for C: CollectionGive[I], I: Iterate[T], T: type =\n    let found: Vec[T] = []\n    for x in c.give: found.mut.push(x.give)\n    found");
+    let wrong = "def type C without copy = {n: i32}\ndef CollectionGive[i32]^C.taken(self: given C) -> i32 = 1\ndef f(c: given C) -> () = for x in c.give: print(1)";
+    rejects(wrong, "`taken` of `C` gives a `i32`, which does not implement `Iterate`");
+}
+
+#[test]
+fn what_an_iterator_gives_is_not_borrowed_from_it() {
+    let common = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef type Nodes without copy = {next_: Vec[ref Tree], own: Tree}\n\
+        def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =\n    if self.next_.isEmpty(): return None\n    \
+        let node: ref Tree = self.next_[self.next_.len() - 1]\n    self.next_.mut.pop()\n    Some(node)\n\
+        def Tree.nodes(self: Tree) -> Nodes = {next_ = [self.ref], own = {n = 0, kids = []}}\n\
+        def leaf() -> Tree = {n = 0, kids = []}\n";
+    let with = |code: &str| format!("{}{}", common, code);
+    let found = "-> Option[ref Tree] =";
+    accepts(&with(&format!("def f(t: Tree) {}\n    for x in t.nodes(): if x.n == 1: return Some(x)\n    None", found)));
+    accepts(&with(&format!("def f(t: Tree) {}\n    let nodes = t.nodes()\n    for x in nodes.share: return Some(x)\n    nodes.mut.next()", found)));
+    accepts(&with(&format!("def f(t: Vec[Tree]) {}\n    for x in t.items(): return Some(x)\n    None", found)));
+    accepts(&with("def f(t: Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    let b = nodes.mut.next()\n    print((a.isSome(), b.isSome()))"));
+    // The tree must stay as it is, and be there.
+    let changed = "cannot be changed while it is borrowed";
+    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    let a = nodes.mut.next()\n    t.kids.mut.clear()\n    print(a.isSome())"), changed);
+    rejects(&with("def f(t: mut Tree) -> () =\n    let nodes = t.nodes()\n    for x in nodes.give:\n        t.n = 2\n        print(x.n)"), changed);
+    rejects(&with(&format!("def f() {}\n    let t = leaf()\n    for x in t.nodes(): return Some(x)\n    None", found)), "which ends with the function");
+    rejects(&with(&format!("def f(t: Tree, u: Tree) -> Option[ref[t] Tree] =\n    for x in u.nodes(): return Some(x)\n    None")), "its type only names `t`");
+    let twice = "def f(t: Tree) -> () =\n    let a: Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        a = own.nodes().mut.next()\n    print(a.isSome())";
+    rejects(&with(twice), "");
+    let nested = "def f(t: Tree) -> () =\n    let a: Option[ref Tree] = None\n    if true:\n        let own = leaf()\n        let nodes = own.nodes()\n        a = nodes.mut.next()\n    print(a.isSome())";
+    rejects(&with(nested), "ends with its block");
+    // An iterator that gives its own things.
+    let own = |result: &str| format!("def type Own without copy = {{all: Vec[Tree]}}\ndef Iterate[ref Tree]^Own.next(self: mut Own) -> {} = Some(self.all[0].ref)", result);
+    let wrong = "`next` cannot give something that is borrowed from `self.all[...]`, since the trait `Iterate` does not say so";
+    rejects(&with(&own("Option[ref Tree]")), wrong);
+    rejects(&with(&own("Option[ref[self] Tree]")), wrong);
+    rejects(&with(&own("Option[ref Tree]").replace("Some(self.all[0].ref)", "\n    let all = self.all\n    all.first()")), "`next` cannot give something");
+    // Any trait works like that, and can say otherwise.
+    let get = |param: &str| format!("def trait Get for C: type, T: type = {{get: ({}) -> T}}\ndef Get[Option[ref Tree]]^Tree.get(self: Tree) {} self.kids.first()\n", param, found);
+    rejects(&with(&get("C")), "`get` cannot give something that is borrowed from `self.kids`, since the trait `Get` does not say so");
+    accepts(&with(&get("ref C")));
+    rejects(&with(&(get("ref C") + "def f(t: mut Tree) -> () =\n    let a = t.get()\n    t.n = 1\n    print(a.isSome())")), changed);
+    rejects(&with("def f(v: given Vec[Tree]) -> () =\n    let all = v.items()\n    v.mut.clear()\n    print(collect(all.give).len())"), changed);
+}
+
+#[test]
+fn traits_say_what_a_result_borrows_from() {
+    let common = "def trait At for C: type, T: type = {at: (c: C, other: C) -> ref[c] T}\ndef type A without copy = {v: Vec[i32]}\n";
+    let with = |line: &str| format!("{}{}", common, line);
+    accepts(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref[self] Vec[i32] = self.v"));
+    accepts(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> Vec[i32] = [1]"));
+    accepts(&with("def f(a: ref C, b: ref C) -> ref[a] T for C: At[T], T: type = a.at(b)"));
+    rejects(&with("def f(a: ref C, b: ref C) -> ref[b] T for C: At[T], T: type = a.at(b)"), "its type only names `b`");
+    let wrong = "what `at` gives can only be borrowed from `self`. Write `ref[self]` in its result";
+    rejects(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref Vec[i32] = self.v"), wrong);
+    rejects(&with("def At[Vec[i32]]^A.at(self: A, other: A) -> ref[other] Vec[i32] = other.v"), wrong);
+    rejects("def trait At for C: type = {at: (c: C) -> ref[d] C}", "`d` is not a parameter");
+    rejects("def trait At for C: type = {at: (c: C, c: C) -> i32}", "parameter `c` is repeated");
+    // Without names, it can be from all of them.
+    let open = "def trait At for C: type, T: type = {at: (C, C) -> ref T}\ndef f(a: ref C, b: ref C) -> ref[a] T for C: At[T], T: type = a.at(b)";
+    rejects(open, "its type only names `a`");
+}
+
+#[test]
+fn an_implementation_can_need_less_than_its_trait() {
+    let trait_ = "def trait S for T: type = {s: (mut T) -> i32}\ndef type A = {x: i32}\n";
+    accepts(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: A) -> i32 = a.s()\ndef g(a: given T) -> i32 for T: S = a.mut.s()", trait_));
+    rejects(&format!("{}def S^A.s(a: A) -> i32 =\n    a.x = 1\n    1", trait_), "can only be read here");
+    rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef f(a: mut A) -> i32 = a.mut.s()", trait_), "passed without `.mut`");
+    rejects(&format!("{}def S^A.s(a: A) -> i32 = a.x\ndef g(a: T) -> i32 for T: S = a.s()", trait_), ".mut");
+    rejects(&format!("{}def S^A.s(a: given A) -> i32 = a.x", trait_), "the same permissions");
+}
+
+#[test]
+fn one_mistake_gives_one_error() {
+    for (source, message) in [
+        ("def type P = {birthYear: i32}\ndef f() -> P = P(birthyear = 1)", ":2: `P` has no field `birthyear`. Did you mean `birthYear`?"),
+        ("from nowhere import a, B\ndef f(b: B) -> () = print(a(b))", ":1: there is no module `nowhere`"),
+        ("def type C = Red | Green\ndef f(c: C) -> i32 = 1", ":1: there are no types `Red` and `Green`. For an enum, start with a `|`, as in `| Red | Green`"),
+        ("def f() -> Vecc[i32] = []", ":1: type `Vecc` is not defined. Did you mean `Vec`?"),
+        ("def f() -> ref Vec[i32] =\n    let a = [1]\n    a.ref", ":3: this borrows from `a`, which ends with the function"),
+    ] {
+        assert_eq!(run(&[("", source)], 1).err(), Some(vec![message.to_string()]), "{}", source);
+    }
+}
+
+#[test]
+fn what_tuples_can_do() {
+    accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
+    accepts("def f(a: (T, T, T, T, T, T, T, T), b: (T,)) -> u64 for T: Hash = a.hash() + b.hash()");
+    let nine = "(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+    for (code, message) in [
+        (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
+        (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
+        ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
+        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
+        ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
+        ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
+    ] {
+        rejects(&format!("def main() -> () =\n    {}", code), message);
+    }
+}
+
+#[test]
+fn traits_without_a_body() {
+    let common = "def trait Marker for T: type = {}\ndef marked(x: T) -> i32 for T: Marker = 1\n";
+    accepts(&format!("{}def type P = {{x: i32}}\ndef Marker^P\ndef f() -> i32 = marked(P(x = 1))", common));
+    accepts(&format!("{}def Marker^Vec[T] for T: type\ndef f() -> i32 = marked([1])", common));
+    accepts(&format!("{}def Marker^i32\ndef f() -> i32 = marked(1)", common));
+    rejects(&format!("{}def f() -> i32 = marked(1)", common), "does not implement `Marker`");
+    rejects("def type P = {x: i32}\ndef ToString^P", "`ToString` for `P` is missing `toString`");
+    rejects("def type P = {x: i32}\ndef Nothing^P", "type `Nothing` is not defined");
+    rejects("def ToString^i32", "either the trait or the type must be defined in this module");
+
+    // `==` for all parts
+    let with = |ty: &str, code: &str| format!("{}\ndef f(a: ref X, b: ref X) -> bool = {}", ty, code);
+    for ty in [
+        "def type X = {n: i32, name: String, private t: (i32, bool)}\ndef Equal^X",
+        "def type X = | Red | Green\ndef Equal^X",
+        "def type X = | Only(i32)\ndef X^Equal",
+        "def type X without copy = {n: i32, kids: Vec[X]}\ndef Equal^X",
+        "def type X without copy = | End | Item(i32, X)\ndef Equal^X",
+        "def type Y = {n: i32}\ndef type X = Y^{m: Option[f64]}\ndef Equal^X",
+        "def type P for T: type, U: type = {x: T, y: U}\ndef Equal^P[T, U] for T: Equal, U: Equal\ndef type X = P[i32, String]",
+        "def type V for N: size = {x: Array[i32, N]}\ndef Equal^V[N] for N: size\ndef type X = V[3]",
+    ] {
+        accepts(&with(ty, "a == b && !(a != b)"));
+    }
+    for (ty, message) in [
+        ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
+        ("def type X = {n: i32, f: () -> i32}\ndef Equal^X", "`f` is `() -> i32`, which cannot be compared"),
+        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal^X", "`B` has a `Y`, which cannot be compared"),
+        ("def type P for T: type = {x: T}\ndef Equal^P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which cannot be compared. Write `for T: Equal`"),
+        ("def type X = i32\ndef Equal^X", "`X` has no fields or variants to compare, so write `equals`"),
+        ("def type X = {n: i32}\ndef Equal^X\ndef Equal^X", "`equals` is already defined"),
+        ("def type X = {n: i32}\ndef Equal^X\ndef Equal^X.equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
+        ("def type X = {n: i32}\ndef Equal^Nope", "type `Nope` is not defined"),
+    ] {
+        rejects(&with(ty, "a == b"), message);
+    }
+    let other = "export def type Secret = {private code: i32}";
+    rejects_modules(
+        &[("other", other), ("main", "from other import Secret\ndef type X = Secret^{m: i32}\ndef Equal^X")],
+        "`code` is private to another module, so write `equals`",
+    );
+    let union = "def type A = {x: i32}\ndef type B = {y: i32}\ndef type E = A | B\ndef Equal^E";
+    assert_eq!(run(&[("main", union)], 1).err().map(|errors| errors.len()), Some(1));
+    // An own trait with this name has nothing to do with that.
+    rejects("def trait Equal for T: type = {same: (T) -> bool}\ndef type X = {n: i32}\ndef Equal^X", "`Equal` for `X` is missing `same`");
+}
+
+#[test]
+fn values_that_must_be_used() {
+    let with = |code: &str| {
+        format!(
+            "def type Change = | Insert(String) | Nothing
+def MustUse^Change
+def type Special = {{n: i32}}
+def type Step = {{n: i32}}
+def MustUse^Step
+def type Better = Step^{{m: i32}}
+def better() -> Better = {{n = 1, m = 2}}
+def change() -> Change = Nothing
+def either() -> Step | Special = Special(n = 1)
+def pure(n: i32) -> i32^MustUse = n
+def T_pure(x: given T) -> T^MustUse for T: type = x
+def f(words: given Vec[String]) -> () =
+    {}
+    print(1)",
+            code
+        )
+    };
+    for code in ["let _ = change()", "let c = change()", "print([change()].len())", "print(pure(1))", "let _ = pure(1)", "[1].each(fn(x) => print(pure(x)))",
+        // Whatever is done with it, it is only an `i32` then.
+        "let v: Vec[i32] = [pure(1)]\n    let n = pure(1)\n    let w: Vec[i32] = [n]"] {
+        accepts(&with(code));
+    }
+    for (code, message) in [
+        ("change()", "a `Change` has to be used, but nothing is done with this one"),
+        ("if words.isEmpty(): change()", "a `Change` has to be used"),
+        ("for w in words: change()", "a `Change` has to be used"),
+        ("[1].each(fn(x) => change())", "a `Change` has to be used"),
+        ("either()", "a `Step` has to be used"),
+        ("better()", "a `Better` has to be used"),
+        ("pure(1)", "`pure` only gives a result, and nothing is done with that"),
+        ("T_pure(\"a\")", "`T_pure` only gives a result"),
+        ("words[0].replace(\"-\", \"+\")", "`replace` only gives a result"),
+        ("words.map(fn(w) => print(w))", "`map` only gives a result"),
+        ("words.filter(fn(w) => w != \"\")", "`filter` only gives a result"),
+    ] {
+        rejects(&with(code), message);
+    }
+    rejects("def f() -> ()^MustUse = ()", "`f` has no result that could be used");
+    accepts("def f(v: Vec[i32]) -> ref[v] Vec[i32]^MustUse = v\ndef g() -> Result[i32, String]^MustUse = Ok(1)");
+    // Only calls know that, so it means nothing elsewhere.
+    rejects("def f(x: i32^MustUse) -> i32 = x", "`i32` does not implement `MustUse`");
+    // One with the same name is an ordinary trait.
+    rejects("def trait MustUse for T: type = {}\ndef f() -> i32^MustUse = 1", "`i32` does not implement `MustUse`");
+}
+
+#[test]
+fn values_with_a_cleanup_are_moved() {
+    let with = |code: &str| format!("def f(file: given Writer, all: given Vec[Writer], input: given Reader) -> Result[(), FileError] =\n    {}\n    Ok(())", code);
+    accepts(&with("for line in input: file.write(line)\n    file.give.close()?\n    input.give.close()?"));
+    accepts(&with("file.share.close()?\n    file.give.close()?"));
+    accepts(&with("all.mut.push(file.give)\n    for file in all: file.write(\"a\")"));
+    accepts(&with("let other = file\n    other.write(\"a\")\n    file.give.close()?"));
+    accepts(&with("spawn(fn() => file.write(\"a\")).wait()\n    file.give.close()?"));
+    rejects(&with("file.close()?"), "Write `file.give` to move it");
+    rejects(&with("file.give.close()?\n    file.write(\"late\")"), "`file` is used after it was moved");
+    rejects(&with("let other = file\n    file.give.close()?\n    other.write(\"a\")"), "`file` cannot be moved while it is borrowed");
+    rejects(&with("all.mut.push(file)"), "gets a new owner here");
+    accepts(&with("for line in input: print(line)\n    print(input.readLine())"));
+    rejects(&with("for line in input.mut: print(line)"), "this loop does not change the `Reader`. Write it without `.mut`");
+    let own = "def type Temp without copy = {path: String, cleanup: Cleanup}\ndef keep(t: Temp) -> Temp = t";
+    rejects(own, "`t` is only borrowed here");
+}
+
+#[test]
+fn arms_after_an_error_are_not_blamed() {
+    let messages = run(&[("", "def f(v: Vec[i32]) -> i32 = match (v.gett(0), 1):\n    | (Some(1), _) => 1\n    | (Some(2), 2) => 2\n    | _ => 3")], 1).unwrap_err();
+    assert_eq!(messages.len(), 1, "{:?}", messages);
+}
+
+#[test]
+fn cleanups_need_an_owner() {
+    let with = |code: &str| format!("def f() -> () =\n    {}\n    print(1)", code);
+    accepts(&with("let timer = every(seconds(1.0), fn() => print(2))"));
+    rejects(&with("every(seconds(1.0), fn() => print(2))"), "nobody has this `Cleanup`");
+    rejects(&with("onRelease(fn() => print(2))"), "nobody has this `Cleanup`");
+    accepts("def f(r: Receiver[i32]) -> Result[i32, TimedOut | Closed] = r.getWithin(seconds(1.5))");
+}
+
+#[test]
+fn endings_without_a_result() {
+    let with = |code: &str| format!("def g() -> i32 = 1\ndef r() -> Result[i32, String] = Ok(1)\ndef u(x: ()) -> () = ()\ndef f(b: bool) -> () = {}", code);
+    accepts(&with("g()"));
+    accepts(&with("\n    if b: g()\n    else: print(1)"));
+    accepts(&with("[1].each(fn(x) => g())"));
+    accepts(&with("max(1, 2)"));
+    rejects(&with("5"), "expected no value, found an integer");
+    rejects(&with("b"), "expected no value, found `bool`");
+    rejects(&with("u(g())"), "expected no value, found `i32`");
+    rejects(&with("\n    return g()"), "expected no value, found `i32`");
+    rejects(&with("r()"), "this can fail, but nothing is done then");
+    rejects(&with("[1].each(fn(x) => r())"), "this can fail, but nothing is done then");
+}
+
+#[test]
+fn branches_copy_what_is_behind_a_ref() {
+    let with = |ty: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef f(v: given Vec[{0}], other: given {0}) -> () =
+    let x = match v.first():\n        | Some(x) => x\n        | None => other\n    v.mut.clear()\n    let y: {0} = x.share",
+            ty
+        )
+    };
+    accepts(&with("P"));
+    rejects(&with("Vec[i32]"), "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn what_a_call_gives_can_be_changed() {
+    let with = |code: &str| format!("def f(m: given Map[i32, Vec[i32]], s: Vec[i32]) -> () =\n    {}", code);
+    accepts(&with("m.mut.at(1, []).mut.push(2)\n    m.mut.at(1, []).push(2)"));
+    rejects(&with("m.keys().mut.push(1)"), "only a variable or its fields can be changed");
+    rejects(&with("print(m.mut.len())"), "the function does not change this, so it is passed without `.mut`");
+}
+
+#[test]
+fn results_are_not_ignored() {
+    let ignored = "this can fail, but nothing is done then";
+    let with = |code: &str| format!("def g() -> Result[i32, String] = Ok(1)\ndef f() -> () =\n    {}", code);
+    rejects(&with("g()\n    print(1)"), ignored);
+    rejects(&with("print(1)\n    g()"), ignored);
+    rejects(&with("if true: g()\n    print(1)"), ignored);
+    rejects(&with("for i in range(0, 2):\n        g()\n        print(i)"), ignored);
+    rejects(&with("let h = fn() =>\n        g()\n        1\n    print(h())"), ignored);
+    accepts(&with("let _ = g()\n    print(g().isOk())"));
+}
+
+#[test]
+fn private_fields() {
+    const BANK: &str = "
+export def type Account without copy = {owner: String, private balance: i64, private log: Vec[String]}
+export def Account.new(owner: String) -> Account = {owner = owner, balance = 0, log = []}
+export def Account.balance(self: Account) -> i64 = self.balance
+export def balance_of(x: {balance: i64}) -> i64 = x.balance
+export def inside(a: Account) -> i64 = balance_of(a) + Account(owner = \"\", balance = 1, log = []).balance
+export def type Token = {private secret: i32}
+";
+    let with = |code: &str| {
+        let main = "from bank import Account, balance_of, inside, Token\n";
+        format!("{}def type Sub without copy = Account^{{n: i32}}\ndef f(a: given Account) -> () =\n    {}", main, code)
+    };
+    let accepts = |code: &str| accepts_modules(&[("", &with(code)), ("bank", BANK)]);
+    let rejects = |code: &str, message: &str| rejects_modules(&[("", &with(code)), ("bank", BANK)], message);
+    accepts("a.owner = \"x\"\n    print(a.balance() + inside(a))\n    let b: {owner: String} = a\n    let c = Account.new(\"y\")");
+    rejects("print(a.log.len())", "field `log` of `Account` is private to the module `bank`");
+    rejects("a.balance = 1", "is private to the module `bank`. There is also a method `balance(...)`");
+    rejects("a.log.mut.push(\"\")", "field `log` of `Account` is private");
+    rejects("let g = fn() => a.log.len()", "field `log` of `Account` is private");
+    let make = "`Account` has private fields, so only the module `bank` can make one. Use `Account.new`";
+    rejects("let b = Account(owner = \"\", balance = 1, log = [])", make);
+    rejects("let b = Account(owner = \"\")", make);
+    rejects("let b: Account = {owner = \"\", balance = 1, log = []}", make);
+    rejects("let b: Sub = {owner = \"\", n = 1}", make);
+    rejects("let t = Token(secret = 1)", "so only the module `bank` can make one");
+    // Types that only ask for fields do not get at them either.
+    let hidden = "expected `{balance: i64}`, found `Account`, whose field `balance` is private";
+    rejects("print(balance_of(a))", hidden);
+    rejects("let b: {balance: i64} = a", hidden);
+    rejects("print(toMap([(1, 2)]).allKeys)", "field `allKeys` of `Map` is private to the library");
+
+    // In its own module, a private field is like any other.
+    super::tests::accepts("def type T = {private x: i32}\ndef f(t: T) -> i32 = t.x + T(x = 1).x");
+    let misplaced = "only the fields in the definition of a type can be private";
+    super::tests::rejects("def f(x: {private a: i32}) -> () = ()", misplaced);
+    super::tests::rejects("def type T = {a: {private b: i32}}", misplaced);
+}
+
+const TENSORS: &str = "
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+def tensor[T, M, N].build(f: mut (i32, i32) -> T) -> tensor[T, M, N] for T: type, M: size, N: size =
+    {rows = Array.build(fn(i) => Array.build(fn(j) => f(i, j)))}
+def mmul(a: tensor[T, M, N], b: tensor[T, N, L]) -> tensor[T, M, L] for T: type, L: size, M: size, N: size =
+    tensor.build(fn(i, j) => a.rows[i][0].share)
+def same(a: Array[i32, N], b: Array[i32, N]) -> i32 for N: size = N
+";
+
+#[test]
+fn sizes() {
+    let with = |code: &str| format!("{}{}", TENSORS, code);
+    accepts(&with(
+        "
+def a: tensor[f64, 2, 3] = {rows = [[1, 2, 3], [4, 5, 6]]}
+def b: tensor[i32, 1, 2] = tensor.build(fn(i, j) => i + j)
+def c() -> tensor[i32, 1, 4] = mmul(b, tensor.build(fn(i, j) => i * j))
+def d() -> i32 = same([1, 2], [3, 4]) + same[1]([1], [2])
+def e() -> i32 for N: size =
+    let f = fn(x: i32) => x + N
+    if N > 3: f(N) else: N
+def g: i32 = e[3]()
+def type Shape for N: size = | Polygon(Array[f64, N]) | Dot
+def h(s: Shape[N]) -> i32 for N: size = match s:
+    | Polygon(points) => points.len()
+    | Dot => N
+def trait Flat for A: type, T: type, N: size = {flat: (A) -> Array[T, N]}
+def Flat[T, 2]^tensor[T, 2, 1].flat(a: tensor[T, 2, 1]) -> Array[T, 2] for T: type = [a.rows[0][0].share, a.rows[1][0].share]
+def i(size: i32) -> i32 = size
+".replace("if N > 3: f(N) else: N", "if N > 3: f(N)\n    else: N").as_str(),
+    ));
+    rejects(&with("def f(a: tensor[f64, 2, 3]) -> tensor[f64, 2, 3] = mmul(a, a)"), "found `tensor[f64, 2, 3]`");
+    rejects(&with("def f() -> i32 = same([1, 2], [1, 2, 3])"), "expected 2 elements, found 3");
+    rejects(&with("def f: tensor[i32, 2, 2] = {rows = [[1, 2], [3]]}"), "expected 2 elements, found 1");
+    rejects(&with("def f: Array[i32, 1] = []"), "expected 1 element, found 0");
+    rejects(&with("def f(a: Array[i32, N]) -> () for N: size =\n    let b: Array[i32, N] = [1, 2]"), "expected `N` elements, found 2");
+    rejects(&with("def f(a: Array[i32, i32]) -> () = ()"), "expected a size, such as `3` or a parameter `N: size`, found `i32`");
+    rejects(&with("def f(a: Array[i32, T]) -> () for T: type = ()"), "expected a size, such as `3` or a parameter `N: size`, found `T`");
+    rejects(&with("def f() -> i32 = same[i32]([1], [2])"), "expected a size");
+    rejects(&with("def f(a: Vec[N]) -> () for N: size = ()"), "`N` is a size, not a type");
+    rejects(&with("def f(a: Array[3, 3]) -> () = ()"), "`3` is a size, not a type");
+    rejects(&with("def f(a: 3) -> () = ()"), "`3` is a size, not a type");
+    rejects(&with("def f(a: Array[i32, 3000000000]) -> () = ()"), "a size can be at most 2147483647");
+    rejects(&with("def f() -> () for N: size =\n    N = 3"), "`N` is a size, so it cannot be changed");
+    rejects(&with("def f() -> i32 for N: size = N\ndef g() -> i32 = f()"), "cannot tell what `N` of `f` is here");
+    rejects("def trait Q for N: size = {q: (i32) -> i32}", "a trait is implemented for a type, not for a size");
+    rejects(
+        "def trait Q for T: type = {q: (T) -> i32}\ndef Q^Array[i32, 2].q(a: Array[i32, 2]) -> i32 = 2\ndef Q^Array[i32, N].q(a: Array[i32, N]) -> i32 for N: size = 3",
+        "`Q` is already implemented for `Array[i32, 2]`",
+    );
+}
+
+#[test]
+fn arrays_are_values() {
+    let with = |lines: &[&str]| {
+        format!("def f(v: given Array[i32, 3], s: given Array[Vec[i32], 2]) -> () =\n    {}", lines.join("\n    "))
+    };
+    accepts(&with(&["let w = v", "v[0] = 1", "print(w)", "for x in v.mut: x = 2", "let e = s[0].mut", "e.mut.push(1)", "print(s)"]));
+    rejects(&with(&["print(v[3])"]), "index 3 is outside of an `Array` with 3 elements");
+    rejects(&with(&["for x in v: v[0] = x"]), "`v[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = s", "s[0] = []", "print(t)"]), "`s[...]` cannot be changed while it is borrowed");
+    rejects(&with(&["let t = (s, 1)"]), "`s` gets a new owner here");
+    rejects(&with(&["let e = s[0].give"]), "cannot be moved out");
+    rejects(&with(&["let a = v[0].mut", "let b = v[1].mut", "a = 1"]), "`v[...]` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn maps() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type P = {{x: i32}}
+def type Q = {{x: i32}}
+def Equal^Q.equals(a: Q, b: Q) -> bool = a.x == b.x
+def Hash^Q.hash(q: Q) -> u64 = q.x.hash()
+def f(m: given Map[String, Vec[i32]], c: given Map[String, i32], s: Set[i32]) -> () =
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts_changes(&with(&["c[\"a\"] = 1", "c[\"a\"] = c[\"a\"] + 1", "m[\"b\"] = []", "m[\"b\"].mut.push(1)", "m[\"b\"][0] = 2"]));
+    accepts(&with(&["for (k, v) in c: print(k + v.toString())", "for (_, v) in m.mut: v.mut.push(1)", "for x in s: print(x)"]));
+    accepts(&with(&["let t: Map[(i32, Q), Map[i32, bool]] = Map.new()", "let q = Q(x = 1)", "t[(1, q)] = Map.new()", "t[(1, q)][2] = true"]));
+    accepts(&with(&["let v = m.get(\"a\")", "print(m[\"b\"])", "print(v)", "m[\"c\"] = []"]));
+    accepts(&with(&["for (k, v) in toMap([(1, 2)]): print(k + v)", "print(toMap([(1, 2)])[1])"]));
+    rejects(&with(&["print(c[1])"]), "expected `String`, found an integer");
+    rejects(&with(&["c[\"a\"] = true"]), "expected `i32`, found `bool`");
+    rejects(&with(&["let v = [1]", "m[\"a\"] = v"]), "`v` gets a new owner here");
+    rejects(&with(&["let v = m[\"a\"]", "m[\"c\"] = []", "print(v)"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["let v = m.get(\"a\")", "m[\"c\"] = []", "print(v)"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["for (k, v) in m: m[k] = []"]), "`m` cannot be changed while it is borrowed");
+    rejects(&with(&["for (k, _) in c: c.mut.remove(k)"]), "`c` cannot be changed while it is borrowed");
+    rejects(&with(&["for entry in c: print(1)"]), "write `for (key, value) in ...`");
+    rejects(&with(&["for x in s.mut: print(x)"]), "what is in a `Set` cannot be changed");
+    rejects(&with(&["let t: Map[P, i32] = Map.new()", "t[P(x = 1)] = 1"]), "`P` does not implement `Hash`");
+    rejects(&with(&["let t = toMap([(1.5, 1)])"]), "`f64` does not implement `Hash`");
+    rejects("def type P = {x: i32}\ndef Hash^P.hash(p: P) -> u64 = 1", "`P` does not implement `Equal` (needed by `Hash`)");
+    rejects("def f(m: Map[i32, i32]) -> () =\n    m[1] = 2", "`m` can only be read here");
+}
+
+const COUNTDOWN: &str = "
+def type Countdown = {n: i32}
+def Iterate[i32]^Countdown.next(self: Countdown) -> Option[i32] = None
+def trait Into for A: type, B: type = {into: (A) -> B}
+def Into[i32]^Countdown.into(a: Countdown) -> i32 = 1
+def Into[String]^Countdown.into(a: Countdown) -> String = \"\"
+def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
+def Multiply[f64, Countdown]^Countdown.multiply(a: Countdown, b: f64) -> Countdown = a
+def Multiply[Countdown, f64]^Countdown.multiply(a: Countdown, b: Countdown) -> f64 = 1.0
+def Multiply[Countdown, bool]^f64.multiply(a: f64, b: Countdown) -> bool = true
+";
+
+#[test]
+fn traits_with_arguments() {
+    let with = |code: &str| format!("{}{}", COUNTDOWN, code);
+    accepts(&with(
+        "
+def a(c: Countdown) -> Vec[i32] = collect(c)
+def b(x: given I) -> Option[T] for I: Iterate[T], T: type =
+    let own: I = x.give
+    own.mut.next()
+def c(c: Countdown) -> Option[i32] = b(c)
+def d(c: Countdown) -> f64 = c * c
+def e(c: Countdown) -> f64 = (c * 2.0) * (c * 2)
+def f(c: Countdown) -> bool = 2.0 * c
+def g(c: Countdown) -> String = c.into()
+def h(x: T) -> i32 for T: Into[i32]^Into[String] = x.into()
+def i(c: Countdown) -> i32 = h(c)
+def type Twice for I: type without copy = {values: I}
+def Iterate[(T, T)]^Twice[I].next(self: mut Twice[I]) -> Option[(T, T)] for I: Iterate[T], T: type =
+    match self.values.mut.next():
+    | Some(x) => Some((x.share, x.share))
+    | None => None
+def j(c: Countdown) -> i32 =
+    for ((a, b), (c, d)) in Twice(values = Twice(values = c)): return a + b + c + d
+    0
+",
+    ));
+    rejects(&with("def f(x: T) -> () for T: Iterate = ()"), "`Iterate` takes 1 type argument, but 0 were given");
+    rejects(&with("def f(x: T) -> () for T: Equal[i32] = ()"), "`Equal` takes 0 type arguments, but 1 was given");
+    rejects(&with("def f(x: Iterate[i32]) -> () = ()"), "`Iterate[i32]` is a trait, not a type");
+    rejects(
+        &with("def f(x: T) -> () for T: Iterate[String] = ()\ndef g(c: Countdown) -> () = f(c)"),
+        "`Countdown` does not implement `Iterate[String]`, only `Iterate[i32]^Countdown`",
+    );
+    rejects(&with("def f(c: Countdown) -> () =\n    let x = c.into()"), "Nothing here tells which one is meant");
+    rejects(&with("def f(c: Countdown) -> f64 = c * true"), "None of them takes these arguments");
+    rejects(&with("def Into[B]^Countdown.into(a: Countdown) -> B for B: type = panic(\"\")"), "is already implemented for `Countdown`");
+    rejects(&with("def Into[ref Countdown]^i32.into(a: i32) -> ref Countdown = panic(\"\")\ndef Into[Countdown]^i32.into(a: i32) -> Countdown = panic(\"\")"), "is already implemented for `i32`");
+    rejects(&with("def type D without copy = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[String] = None"), "must have the type `(D) -> Option[i32]`");
+    rejects(
+        &with("def type Option for T: type = | None | Some(T)\ndef type D without copy = {n: i32}\ndef Iterate[i32]^D.next(self: mut D) -> Option[i32] = None"),
+        "The first `Option` is the built-in one, the second the one of the main module",
+    );
+    rejects(&with("def Equal^Countdown.equals(a: Countdown, b: Countdown) -> bool for U: type = true"), "nothing decides what `U` is");
+    rejects(&with("def trait P for T: type, U: Order = {p: (T) -> U}\ndef f(x: T) -> () for T: P[Countdown] = ()"), "`Countdown` does not implement `Order` (needed by `P`)");
+}
+
+#[test]
+fn loops_over_own_types() {
+    let with = |lines: &[&str]| {
+        format!(
+            "
+def type Tree without copy = {{n: i32, kids: Vec[Tree]}}
+def type Kids without copy = {{of: ref Tree, at: i32}}
+def Iterate[ref Tree]^Kids.next(self: mut Kids) -> Option[ref Tree] = Some(self.of.kids[0].ref)
+def Tree.items(self: Tree) -> Kids = {{of = self, at = 0}}
+def type Queue without copy = {{waiting: Vec[i32]}}
+def Iterate[i32]^Queue.next(self: mut Queue) -> Option[i32] = self.waiting.mut.pop()
+def f(t: given Tree, q: given Queue) -> () =
+    {}
+",
+            lines.join("\n    ")
+        )
+    };
+    accepts_changes(&with(&["for k in t.items(): print(k.n)", "t.n = 2"]));
+    accepts(&with(&["for x in q.share: print(x)", "for x in q.give: print(x)"]));
+    rejects(&with(&["for k in t.items(): t.n = 2"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["let all = collect(t.items())", "t.n = 2", "print(all.len())"]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in q: print(x)"]), "this loop uses up `q`. Write `q.give` if nothing else needs it, or `q.share` to go through the same items again later");
+    rejects(&with(&["for x in q.mut: print(x)"]), "so write `q.give`");
+    rejects(&with(&["for x in q.give: q.waiting.mut.push(x)"]), "after `q` was moved");
+    rejects(&(with(&[]) + "    ()\ndef g(q: mut Queue) -> () = for x in q.mut: q.waiting.mut.push(x)"), "`q.waiting` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in q.give: print(x)", "print(q.waiting.len())"]), "was moved");
+    let kept = ["let all: Vec[ref Tree] = []", "for k in t.items(): all.mut.push(k)", "print(all.len())"];
+    accepts(&with(&kept));
+    rejects(&with(&[kept[0], kept[1], "t.n = 2", kept[2]]), "`t.n` cannot be changed while it is borrowed");
+    rejects(&with(&["for x in t: print(1)"]), "cannot loop over `Tree`");
+}
+
+#[test]
+fn closures() {
+    accepts(
+        "
+def type Op = (i32) -> i32
+def apply(f: (T) -> U, x: T) -> U for T: type, U: type = f(x)
+def a: Op = fn(x) => x + 1
+def b(n: i32) -> (i32) -> i32 = fn(x) => x + n
+def c() -> String = apply(fn(x) => x.toString(), 1)
+def d() -> i32 = apply(fn(x: i32) => apply(fn(y) => x + y, 2), 1)
+def e(v: Vec[(i32, String)]) -> Vec[String] = v.map(fn((n, s)) => s + n.toString())
+def f() -> i64 =
+    let g = fn(x) => x
+    g(3000000000)
+def g(x: T) -> () -> T for T: type = fn() => x.share
+def h(v: Vec[i32]) -> Vec[i32] = v.filter(fn(x) =>
+    if x < 0: return false
+    x % 2 == 0
+)
+def i() -> i32 = (fn(x) => x + 1)(2)
+def j: () -> i32 = fn() => panic(\"no\")
+def k() -> () =
+    let never = fn() => panic(\"no\")
+    never()
+",
+    );
+    rejects("def f() -> () =\n    let g = fn(x) => x", "cannot tell what the type of `x` is here");
+    rejects("def f(v: Vec[i32]) -> Vec[bool] = v.map(fn(x) => x)", "expected `bool`, found `i32`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x: String) => 1)", "expected `mut (i32) -> i32`, found `(String) -> i32`");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x, y) => 1)", "this function has 2 parameters, but it is called with 1 value");
+    rejects("def f() -> i32 = (fn(a: i32, a: i32) => a)(1, 2)", "parameter `a` is repeated");
+    rejects("def f(v: Vec[i32]) -> Vec[i32] = v.map(fn(x) => y)", "`y` is not defined");
+}
+
+#[test]
+fn closures_borrow_what_they_capture() {
+    let with = |lines: &[&str]| {
+        format!("{}def g(t: given Tree, w: Tree, n: i32) -> i32 =\n    {}\n    1", TREES, lines.join("\n    "))
+    };
+    accepts(&with(&["let f = fn() => see(t)", "print(f())", "change(t.mut)"]));
+    accepts(&with(&["let f = fn() => eat(t.share)", "print(f())"]));
+    accepts(&with(&["let m = 1", "let f = fn() => m + n", "m = 2", "print(f())"]));
+    rejects(&with(&["let f = fn() => see(t)", "change(t.mut)", "print(f())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn() => see(t)", "eat(t.give)", "print(f())"]), "`t` cannot be moved while it is borrowed");
+    rejects(&with(&["let f = (1, fn() => see(t))", "change(t.mut)", "let (_, g) = f", "print(g())"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: i32) => fn(b: i32) => see(t) + a + b", "let g = f(1)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn(a: Tree) => fn(b: i32) => see(a) + b", "let g = f(t)", "change(t.mut)", "print(g(2))"]), "`t` cannot be changed");
+    rejects(&with(&["let f = fn() => eat(t.give)"]), "`t` is borrowed from the function around this one");
+    rejects(&with(&["let f = fn() => eat(t)"]), "`t` is borrowed from the function around this one");
+    // Only the fields that they use. Numbers are copied.
+    accepts_changes(&with(&["let f = fn() => t.n", "t.n = 2", "print(f())"]));
+    accepts_changes(&with(&["let f = fn() => t.left.ref", "t.n = 2", "f()"]));
+    rejects(&with(&["let f = fn() => t.left.ref", "t.left = None", "f()"]), "`t.left` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn(a: Tree) => eat(a.give)"]), "`a` is only borrowed here, so it cannot be moved");
+    rejects(&with(&["let f = fn(a: Tree) => change(a.mut)"]), "`a`");
+    rejects(&with(&["let f = fn(a: Tree) =>", "    a.n = 2"]), "`a`");
+}
+
+#[test]
+fn closures_can_leave_the_function() {
+    let with = |code: &str| format!("{}{}", TREES, code);
+    // They keep what they capture.
+    accepts(&with("def g(t: given Tree) -> () -> i32 = fn() => t.n"));
+    accepts(&with("def g() -> () -> i32 =\n    let t = leaf()\n    fn() => t.n"));
+    accepts(&with("def g(t: Tree) -> () -> i32 = fn() => see(t)"));
+    // Nothing may change them all the same.
+    rejects(
+        &with("def g(t: Tree) -> () -> i32 = fn() => see(t)\ndef h(t: given Tree) -> i32 =\n    let f = g(t)\n    change(t.mut)\n    f()"),
+        "`t` cannot be changed while it is borrowed",
+    );
+    rejects(
+        &with("def g(fs: mut Vec[() -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push(fn() => see(t))\n    change(t.mut)\n    print(fs[0]())"),
+        "`t` cannot be changed while it is borrowed",
+    );
+    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] () -> i32 = fn() => see(b)"), "its type only names `a`");
+    rejects(&with("def g(t: given Tree) -> () -> i32 =\n    let o = (t.ref, 1)\n    fn() =>\n        let (x, _) = o\n        x.n"), "this borrows from `t`, which ends with the function");
+}
+
+#[test]
+fn closures_can_change_variables() {
+    let with = |lines: &[&str]| {
+        format!(
+            "{}
+def two(f: mut () -> (), g: mut () -> ()) -> () =
+    f()
+    g()
+def pure(f: () -> ()) -> () = f()
+def lend(f: mut (ref Tree) -> (), t: Tree) -> () = f(t.ref)
+def type Lists without copy = {{a: Vec[i32], b: Vec[i32]}}
+def g(t: given Tree, w: Tree, n: i32) -> i32 =
+    let out: Vec[i32] = []
+    let refs: Vec[ref Tree] = []
+    let s: Lists = Lists(a = [], b = [])
+    let m = 1
+    {}
+    1",
+            TREES,
+            lines.join("\n    ")
+        )
+    };
+    let push = "let f = fn() => out.mut.push(1)";
+    accepts(&with(&[push, "f()", "f()", "print(out)"]));
+    accepts(&with(&["let f = fn(x: i32) -> i32 =>", "    m = m + x", "    m", "print(f(f(1)))", "print(m)"]));
+    accepts(&with(&[push, "let g = f", "g()", "f()", "let h = fn() => f()", "h()", "f()"]));
+    accepts(&with(&["let f: mut () -> () = fn() => print(1)", "two(f, fn() => change(t.mut))", "see(t)"]));
+    accepts(&with(&["let f = fn() => print(1)", "two(f, f)"]));
+    accepts(&with(&["s.a.each(fn(x) => s.b.mut.push(x))", "print(s.b)"]));
+
+    // Nothing else uses a variable while such a function does.
+    rejects(&with(&[push, "print(out)", "f()"]), "`out` cannot be used while something else can change it");
+    rejects(&with(&[push, "let o = out.give", "f()"]), "`out` cannot be moved while it is borrowed");
+    rejects(&with(&["out.each(fn(x) => out.mut.push(x))"]), "`out` cannot be changed while it is borrowed");
+    rejects(&with(&["s.a.each(fn(x) =>", "    s = Lists(a = [], b = []))"]), "`s` cannot be changed while it is borrowed");
+    rejects(&with(&["two(fn() => out.mut.push(1), fn() => out.mut.push(2))"]), "`out` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = if m == 1:", "    let v = [1]", "    fn() => v.mut.push(1)", "else: fn() => out.mut.push(1)", "f()"]), "`v` ends with its block");
+    // It is never used twice at the same time.
+    let twice = "`f` can change something, so it cannot be used twice at the same time";
+    rejects(&with(&[push, "two(f, f)"]), twice);
+    rejects(&with(&[push, "let g = f", "two(f, g)"]), twice);
+    rejects(&with(&[push, "let g = f", "f()", "g()"]), twice);
+    rejects(&with(&[push, "two(fn() => f(), fn() => f())"]), twice);
+    rejects(&with(&[push, "let g = f", "two(g, g)"]), "`g` can change something");
+
+    // It cannot be stored or copied.
+    let stored = "this function changes `out`, so it can only be called, or passed to a parameter of the type `mut () -> ()`";
+    for value in ["(1, F)", "[F]", "{f = F}", "pure(F)", "min(F, F)", "Some(F)"] {
+        let value = value.replace('F', "fn() => out.mut.push(1)");
+        rejects(&with(&[&format!("let x = {}", value)]), stored);
+    }
+    rejects(&with(&[push, "pure(f)"]), "`f` changes what it captured, so it can only be called");
+    rejects(&with(&["let f = fn() => fn() => out.mut.push(1)"]), stored);
+    rejects(&with(&[push, "let g = f.share"]), "is used without `.share`");
+    rejects(&with(&[push, "two(f.mut, f)"]), "is used without `.mut`");
+    rejects(&with(&[push, "f = fn() => out.mut.push(2)"]), "the variable cannot get another one");
+    rejects(&with(&["let f = two"]), "`two` takes a function that can change something, so it cannot be used as a value yet");
+
+    // What cannot be changed directly cannot be changed by a function either.
+    rejects(&with(&["two(fn() => change(w.mut), fn() => print(1))"]), "`w` can only be read here");
+    rejects(&with(&["let f = fn() =>", "    n = 2"]), "`n` can only be read here. Use `let n = n` first to change a copy");
+    rejects(&with(&["let f = fn() => eat(t.give)"]), "so it cannot be moved");
+
+    // References to what it changes, and to what is only lent to it, do not leave it.
+    rejects(&with(&["let f = fn() =>", "    change(t.mut)", "    t.ref"]), "this borrows from `t`, which this function can change when it is called again");
+    rejects(&with(&["let f = fn() =>", "    change(t.mut)", "    refs.mut.push(t.ref)"]), "this borrows from `t`, which this function can change");
+    rejects(&with(&["[leaf()].each(fn(x) => refs.mut.push(x.ref))"]), "`x` is only lent to this function while it runs");
+    accepts(&with(&["lend(fn(x) => refs.mut.push(x), t)", "print(refs.len())", "change(t.mut)"]));
+    rejects(&with(&["lend(fn(x) => refs.mut.push(x), t)", "change(t.mut)", "print(refs.len())"]), "`t` cannot be changed while it is borrowed");
+    rejects(&with(&["let f = fn() => refs.mut.push(t.ref)", "f()", "change(t.mut)", "print(refs.len())"]), "`t` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn functions_that_change_things_have_their_own_type() {
+    accepts("def f(g: mut (i32) -> i32) -> i32 = g(g(1))\ndef h() -> i32 = f(fn(x) => x + 1)");
+    accepts("def trait Each for T: type = {go: (T, mut (i32) -> ()) -> ()}\ndef Each^i32.go(t: i32, f: mut (i32) -> ()) -> () = f(t)\ndef use(x: T, f: mut (i32) -> ()) -> () for T: Each = x.go(f)");
+    rejects("def f() -> mut () -> () = fn() => print(1)", "cannot be returned yet");
+    rejects("def type T = {f: mut () -> ()}", "`mut` cannot be used inside another type yet");
+    rejects("def f(v: Vec[mut () -> ()]) -> () = ()", "`mut` cannot be used inside another type yet");
+    rejects(&format!("{}def g(f: mut (ref Tree) -> ()) -> () =\n    let t = leaf()\n    f(t.ref)", TREES), "this borrows from `t`, which ends before what it is stored in");
+}
+
+#[test]
+fn panic_and_exit_never_return() {
+    accepts("def f(x: i32) -> i32 =\n    if x > 0: x\n    else: panic(\"negative\")\ndef g() -> i32 = exit(1)");
+    accepts(&body(&["if x:", "    eat(a.give)", "    exit(1)", "eat(a.give)"]));
+}
+
+#[test]
+fn loops() {
+    accepts("def f() -> i32 =\n    let sum = 0\n    for i in range(0, 5):\n        sum = sum + i\n    sum");
+    rejects("def f() -> () =\n    for i in 5: pass", "cannot loop over `integer`, only over a `Vec`, `range(...)`, or a type that implements `Collection` or `Iterate`");
+}
+
+// Mut
+
+#[test]
+fn only_variables_that_may_change_are_passed_to_mut() {
+    let bump = "
+def type P = {n: i32, name: String}
+def type S = P^{school: String}
+def bump(p: mut P) -> () =
+    p.n = p.n + 1
+def count(n: mut i32) -> () =
+    n = n + 1
+def P.up(self: mut P) -> () = bump(self.mut)
+";
+    let with = |source: &str| format!("{}{}", bump, source);
+    accepts_changes(&with(
+        "
+def f(a: mut P, b: given P, c: given T, d: mut T) -> () for T: P =
+    bump(a.mut)
+    a.mut.up()
+    bump(b.mut)
+    count(c.n.mut)
+    c.n = 1
+    d.n = 1
+    let e = P(n = 1, name = \"\")
+    count(e.n.mut)
+",
+    ));
+    rejects(&with("def f(a: mut P) -> () = bump(a)"), "it must be passed as `");
+    rejects(&with("def f(a: mut P) -> () = a.up()"), "it must be passed as `");
+    rejects(&with("def f(a: P) -> () = bump(a.mut)"), "`a` can only be read here");
+    rejects(&with("def f(a: P) -> () = count(a.n.mut)"), "`a` can only be read here");
+    rejects(&with("def f(a: P) -> () =\n    a.n = 1"), "`a` can only be read here");
+    rejects(&with("def f() -> () = bump(P(n = 1, name = \"\").mut)"), "only a variable");
+    rejects(&with("def f(a: mut S) -> () = bump(a.mut)"), "must have exactly the type");
+    rejects(&with("def f(a: mut P) -> P = a.mut"), "`.mut` is for arguments, results and variables");
+    rejects(&with("def f(a: mut P) -> i32 =\n    let b: mut P = a\n    1"), "its value must be written as `x.mut`");
+    rejects(&with("def f() -> (P) -> () = bump"), "expected `(P) -> ()`, found `(mut P) -> ()`");
+    rejects(&with("def f(a: mut P) -> mut P = a"), "the result can be changed by the caller, so it must be a variable with `.mut`");
+}
+
+#[test]
+fn a_field_that_could_be_more_specific_stays() {
+    // `T` can be a type whose `home` has more fields, which this would lose.
+    rejects(
+        "def type A = {x: i32}\ndef f(t: mut T, a: A) -> () for T: {home: A} =\n    t.home = a",
+        "field `home` of a `T` cannot be changed",
+    );
+}
+
+#[test]
+fn mut_parameters_can_ask_for_fields() {
+    let rename = "
+def type A = {name: String, n: i32}
+def type B = {name: String, inner: A}
+def rename(x: mut {name: String}, name: String) -> () =
+    x.name = name
+def both(x: mut {n: i32}, y: mut {name: String}, z: given T) -> T for T: type =
+    x.n = x.n + 1
+    rename(y.mut, x.n.toString())
+    z
+";
+    let with = |source: &str| format!("{}{}", rename, source);
+    accepts(&with("def f(a: mut A, b: mut B) -> i32 =\n    rename(a.mut, \"x\")\n    rename(b.inner.mut, \"y\")\n    both[i32](a.mut, b.mut, 1)"));
+    rejects(&with("def f(a: mut {n: i32}) -> () = rename(a.mut, \"\")"), "has no field `name`");
+    rejects(&with("def f(a: mut {name: String}) -> () =\n    a = {name = \"\"}"), "expected `{name: String}`");
+    rejects(&with("def f(b: mut {inner: A}, a: A) -> () =\n    b.inner = a"), "its exact type is not known");
+}
+
+#[test]
+fn implementations_agree_on_mut() {
+    let trait_ = "def type A = {x: i32}\ndef trait R for T: type = {r: (mut T) -> ()}\n";
+    accepts(&format!("{}def R^A.r(a: mut A) -> () = pass", trait_));
+    // One that only reads is fine too, but not the other way around.
+    accepts(&format!("{}def R^A.r(a: A) -> () = pass", trait_));
+    let reads = trait_.replace("(mut T)", "(T)");
+    rejects(&format!("{}def R^A.r(a: mut A) -> () = pass", reads), "must have the same permissions on its parameters");
+    rejects(
+        &format!(
+            "{}def R^A.r(a: mut A) -> () = pass\ndef type B = A^{{y: i32}}\n\
+             def f(x: mut T) -> () for T: R = x.mut.r()\ndef g(b: mut B) -> () = f(b.mut)",
+            trait_
+        ),
+        "`B` does not implement `R`. `A` does",
+    );
+}
+
+// Moves
+
+/// `Tree` cannot be copied without saying so, because it contains itself.
+const TREES: &str = "
+def type Option for T: type = | None | Some(T)
+def type Tree without copy = {n: i32, left: Option[Tree], right: Option[Tree]}
+def type Plain = {n: i32, name: String}
+def leaf() -> Tree = {n = 1, left = None, right = None}
+def eat(t: given Tree) -> i32 = t.n
+def see(t: Tree) -> i32 = t.n
+def change(t: mut Tree) -> () =
+    t.n = 1
+def change_two(a: mut Tree, b: mut Tree) -> () = pass
+";
+
+/// A function body, with `a: given Tree`, `b: Tree`, `c: mut Tree` and `x: bool`.
+fn body(lines: &[&str]) -> String {
+    let lines = lines.join("\n    ");
+    format!("{}def f(a: given Tree, b: Tree, c: mut Tree, x: bool) -> i32 =\n    {}\n    1", TREES, lines)
+}
+
+#[test]
+fn values_are_moved_once() {
+    accepts(&body(&["eat(a.give)"]));
+    accepts(&body(&["eat(a.share)", "eat(a.give)"]));
+    accepts(&body(&["see(a)", "let t = a.give", "see(t)", "eat(t.give)"]));
+    accepts(&body(&["eat(a.give)", "a = leaf()", "eat(a.give)"]));
+    accepts(&body(&["eat(leaf())"]));
+    rejects(&body(&["eat(a.give)", "see(a)"]), "`a` is used after it was moved");
+    rejects(&body(&["eat(a.give)", "eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["let t = a.give", "a.n = 2"]), "`a` is used after it was moved");
+    rejects(&body(&["eat(a)"]), "`a` gets a new owner here. Write `a.give` to move it, or `a.share`");
+    rejects(&body(&["let t: Option[Tree] = Some(a)"]), "`a` gets a new owner here");
+    rejects(&body(&["a = b"]), "`b` is only borrowed here, so it cannot be moved. Use `b.share` for another owner, or take `b: given ...`");
+    // Moving something that could be copied is still a move.
+    rejects("def f(s: given String) -> i32 =\n    let t = s.give\n    print(s)\n    1", "`s` is used after it was moved");
+}
+
+#[test]
+fn moves_follow_the_flow_of_control() {
+    accepts(&body(&["if x: eat(a.give)", "else: eat(a.give)"]));
+    accepts(&body(&["if x:", "    eat(a.give)", "    return 1", "eat(a.give)"]));
+    accepts(&body(&["for i in range(0, 3):", "    let t = leaf()", "    eat(t.give)"]));
+    accepts(&body(&["while x:", "    eat(a.give)", "    a = leaf()"]));
+    accepts(&body(&["while x:", "    eat(a.give)", "    return 1"]));
+    rejects(&body(&["if x: eat(a.give)", "see(a)"]), "`a` is used after it was moved");
+    rejects(&body(&["while x:", "    eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["for i in range(0, 3):", "    see(a)", "    eat(a.give)"]), "`a` is used after it was moved");
+    rejects(&body(&["let t = x && eat(a.give) == 1", "see(a)"]), "`a` is used after it was moved");
+    let errors = run(&[("", &body(&["while x:", "    eat(a.give)"]))], 1).unwrap_err();
+    assert_eq!(errors.len(), 1, "{:?}", errors);
+}
+
+#[test]
+fn fields_move_on_their_own() {
+    accepts(&body(&["let l = a.left.give", "let r = a.right.give", "see(a.left.share.n.toString() == \"\")"]).replace("see(a.left.share.n.toString() == \"\")", "print(a.n)"));
+    accepts(&body(&["let l = a.left.give", "a.left = None", "eat(a.give)"]));
+    rejects(&body(&["let l = a.left.give", "see(a)"]), "`a` is used after `a.left` was moved");
+    rejects(&body(&["let l = a.left.give", "let m = a.left.give"]), "`a.left` is used after it was moved");
+    rejects(&body(&["eat(a.give)", "print(a.n)"]), "`a.n` is used after `a` was moved");
+    rejects(&body(&["eat(a.give)", "a.left = None"]), "`a` is used after it was moved");
+}
+
+#[test]
+fn only_owners_can_move() {
+    accepts(&body(&["eat(b.share)", "eat(c.share)", "let n = c.n.give"]));
+    rejects(&body(&["eat(b.give)"]), "`b` is only borrowed here");
+    rejects(&body(&["eat(c.give)"]), "`c` belongs to the caller");
+    rejects(&body(&["let l = c.left.give"]), "`c.left` belongs to the caller");
+    rejects(&body(&["let t = a", "eat(t.give)"]), "`t` is only borrowed here");
+    rejects(&body(&["let t = b", "t.n = 1"]), "`t` is only borrowed here, so it cannot be changed");
+    accepts(&body(&["let t: Tree = a.share", "t.n = 1"]));
+
+    // What `.share` gives belongs to the variable, whatever it is a share of.
+    for value in ["a.share", "a.share.give", "b.share", "c.share", "leaf().share", "b.ref.share"] {
+        accepts(&body(&[&format!("let t = {}", value), "t.n = 1", "change(t.mut)", "eat(t.share)", "eat(t.give)", "see(b)"]));
+    }
+    rejects(&body(&["let t = a.share", "eat(t)"]), "`t` gets a new owner here. Write `t.give` to move it, or `t.share`");
+    rejects(&body(&["let t = a.share", "eat(t.give)", "see(t)"]), "`t` is used after it was moved");
+    accepts(&body(&["match b.left.share:\n    | Some(t) =>\n        t.n = 2\n        eat(t.give)\n    | None => 0"]));
+    rejects(&body(&["let t = if x: a.share\n    else: b", "t.n = 1"]), "`t` is only borrowed here");
+    // A type that is written changes nothing about who owns it.
+    rejects(&body(&["let t: Tree = a", "eat(t.give)"]), "`t` is only borrowed here");
+}
+
+#[test]
+fn results_move_by_themselves() {
+    let with = |source: &str| format!("{}{}", TREES, source);
+    accepts(&with("def f(a: given Tree) -> Tree = a"));
+    accepts(&with("def f(a: given Tree, x: bool) -> Tree =\n    if x: return a\n    let b = a.give\n    b"));
+    accepts(&with("def f(a: given Tree) -> Option[Tree] = a.left"));
+    accepts(&with("def f() -> Tree =\n    let b =\n        let c = leaf()\n        c\n    b"));
+    accepts(&with("def f(a: Tree) -> Tree = a.share\ndef g(a: Plain) -> Plain = a"));
+    rejects(&with("def f(a: Tree) -> Tree = a"), "`a` is only borrowed here");
+    rejects(&with("def f(a: Tree) -> Option[Tree] =\n    let b = a.left\n    b"), "`b` is only borrowed here");
+    accepts(&with("def f(a: Tree, b: Tree, x: bool) -> ref[a, b] Tree =\n    if x: a\n    else: b"));
+    rejects(
+        &with("def f(a: Tree) -> ref[a] Tree = a\ndef g(a: Tree) -> Tree = f(a)"),
+        "this is only borrowed, use `.share`",
+    );
+}
+
+#[test]
+fn patterns_move_parts() {
+    let with = |source: &str| format!("{}{}", TREES, source);
+    accepts(&with("def f(o: given Option[Tree]) -> Tree = match o:\n    | None => leaf()\n    | Some(t) => t"));
+    rejects(
+        &with("def f(o: Option[Tree]) -> Tree = match o:\n    | None => leaf()\n    | Some(t) => t"),
+        "`t` is only borrowed here",
+    );
+    accepts(&with("def f() -> i32 =\n    let t = match Some(leaf()):\n        | None => leaf()\n        | Some(t) => t\n    eat(t.give)"));
+    let two = "def type Two without copy = | Two(Tree, Tree)\n";
+    accepts(&with(&format!("{}def f(t: given Two) -> i32 = match t:\n    | Two(a, b) => eat(a.give) + eat(b.give)", two)));
+    rejects(
+        &with(&format!(
+            "{}def f(t: given Two) -> i32 =\n    match t:\n    | Two(a, b) => eat(a.give)\n    match t:\n    | Two(a, b) => see(a)",
+            two
+        )),
+        "`t` is used after it was moved",
+    );
+    rejects(
+        &with(&format!(
+            "{}def g(t: given Two) -> i32 = 1\ndef f(t: given Two) -> i32 = match t:\n    | Two(a, b) => g(t.give) + eat(a.give)",
+            two
+        )),
+        "`t` was already moved",
+    );
+}
+
+#[test]
+fn a_call_changes_each_value_once() {
+    accepts(&body(&["change_two(a.mut, c.mut)"]));
+    rejects(&body(&["change_two(a.mut, a.mut)"]), "`a` is passed as `mut` twice in one call");
+    rejects(
+        &format!("{}def g(a: mut Tree, b: given Tree) -> () = pass\ndef f(a: given Tree) -> () = g(a.mut, a.give)", TREES),
+        "`a` is used after it was moved",
+    );
+}
+
+#[test]
+fn type_parameters_may_not_be_copyable() {
+    rejects("def f(x: given T) -> (T, T) for T: type = (x, x)", "`x` gets a new owner here");
+    accepts("def f(x: given T) -> (T, T) for T: type = (x.share, x.give)");
+    // Every parameter is borrowed, whatever its type is.
+    for ty in ["T", "ref T", "Vec[T]"] {
+        let source = format!("def f(x: {}) -> {} for T: type = x", ty, ty.trim_start_matches("ref "));
+        rejects(&source, "`x` is only borrowed here, so it cannot be moved. Use `x.share` for another owner, or take `x: given ...`");
+    }
+    let show = "def show(x: T) -> () for T: ToString = print(x)\ndef keep(x: given T) -> T for T: type = x\n";
+    accepts(&format!("{}def f(v: Vec[i32]) -> () =\n    show(v)\n    show(v)\n    print(keep(v.share))", show));
+    rejects(&format!("{}def f(v: given Vec[i32]) -> () = print(keep(v))", show), "`v` gets a new owner here");
+    // So it can also be in the result, and in what the function changes. The caller knows.
+    accepts("def f(a: T, b: T) -> ref[a, b] T for T: Order = if a < b: b\nelse: a");
+    rejects("def f(a: given T, b: T) -> ref[a, b] T for T: Order = if a < b: b\nelse: a", "this borrows from `a`, which ends with the function");
+    let put = "def put(all: mut Vec[ref T], x: T) -> () for T: type = all.mut.push(x.ref)\ndef f(v: Vec[i32]) -> () =\n    let all: Vec[ref Vec[i32]] = []\n";
+    accepts(&format!("{}    put(all.mut, v)\n    print(all.len())", put));
+    rejects(&format!("{}    let own = [1]\n    put(all.mut, own)\n    own.mut.push(2)\n    print(all.len())", put), "`own` cannot be changed while it is borrowed");
+    rejects(&format!("{}    if true:\n        let own = [1]\n        put(all.mut, own)\n    print(all.len())", put), "`own` ends with its block");
+    // The receiver of a method is no exception.
+    accepts(
+        "def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef A.twice(self: T) -> i32 for T: S = self.s() + self.s()",
+    );
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef type A = {x: i32}\ndef S^A.s(a: given A) -> i32 = 1", "the same permissions");
+}
+
+// Borrows
+
+/// More to borrow with. `body` has `a: given Tree`, `b: Tree`, `c: mut Tree` and `x: bool`.
+const BORROWING: &str = "
+def type View = {tree: ref Tree, n: i32}
+def type Pair for T: type = {one: T, two: T}
+def pick(a: Tree, b: Tree) -> ref[a] Tree = a
+def left(t: mut Tree) -> mut[t] Option[Tree] = t.left.mut
+def eat_two(a: given Tree, b: given Tree) -> i32 = 1
+def with_view(v: View) -> i32 = v.tree.n
+def see_two(a: Tree, b: Tree) -> i32 = 1
+def give_view(t: Tree) -> View = {tree = t, n = 1}
+def put(v: mut View, t: ref Tree) -> () =
+    v.tree = t
+";
+
+fn borrow_accepts(lines: &[&str]) {
+    accepts_changes(&format!("{}{}", body(lines), BORROWING));
+}
+
+fn borrow_rejects(lines: &[&str], message: &str) {
+    rejects(&format!("{}{}", body(lines), BORROWING), message);
+}
+
+#[test]
+fn borrowed_values_do_not_change() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    borrow_rejects(&["let t = a", "change(a.mut)", "see(t)"], changed);
+    borrow_rejects(&["let t = a", "a = leaf()", "see(t)"], changed);
+    borrow_rejects(&["let t = a", "a.n = 2", "see(t)"], "`a.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let t = a", "eat(a.give)", "see(t)"], "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["let t = a.left", "eat(a.give)", "print(t == t)"], "cannot be applied");
+    // It is only borrowed as long as it is used.
+    borrow_accepts(&["let t = a", "see(t)", "change(a.mut)", "eat(a.give)"]);
+    borrow_accepts(&["let t = a", "t = b.share", "change(a.mut)", "see(t)"]);
+    // Copies and other owners are not borrowed.
+    borrow_accepts(&["let n = a.n", "a.n = 2", "print(n)"]);
+    borrow_accepts(&["let t = a.share", "change(a.mut)", "see(t)"]);
+    // A borrow of a borrow is a borrow of the original.
+    borrow_rejects(&["let t = a", "let u = t", "change(a.mut)", "see(u)"], changed);
+}
+
+#[test]
+fn other_fields_can_change() {
+    let look = "match t:\n    | None => 0\n    | Some(u) => u.n";
+    borrow_accepts(&["let t = a.left", "a.right = None", "a.n = 1", look]);
+    borrow_rejects(&["let t = a.left", "a.left = None", look], "`a.left` cannot be changed while it is borrowed");
+    borrow_rejects(&["let t = a.left", "a = leaf()", look], "`a` cannot be changed while it is borrowed");
+    borrow_rejects(&["match a.left:", "| None => ()", "| Some(u) =>", "    a.left = None", "    print(u.n)"], "`a.left` cannot be changed");
+    borrow_accepts(&["match a.left:", "| None => ()", "| Some(u) =>", "    print(u.n)", "    a.left = None"]);
+}
+
+#[test]
+fn borrows_follow_the_flow_of_control() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    // S5 of the review of Dada: each branch starts from the same state, and either may have run.
+    borrow_accepts(&["let t = a", "if x: change(a.mut)", "else: see(t)"]);
+    borrow_rejects(&["let t = a", "if x: change(a.mut)", "see(t)"], changed);
+    borrow_rejects(&["let t = b", "if x: t = a.share", "else: ()", "let u = if x: a", "else: b", "change(a.mut)", "see(u)"], changed);
+    borrow_rejects(&["let t = a", "while x:", "    see(t)", "    change(a.mut)"], changed);
+    borrow_accepts(&["while x:", "    let t = a", "    see(t)", "    change(a.mut)"]);
+    borrow_accepts(&["let t = a", "if x:", "    change(a.mut)", "    return 1", "see(t)"]);
+}
+
+#[test]
+fn values_under_construction_keep_their_borrows() {
+    let with = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+    // S1 of the review of Dada: a later part destroys what an earlier one borrowed.
+    let lines = with(&["let p = Pair(one = a.ref, two = {", "    n = eat(a.give), left = None, right = None", "}.ref)", "see(p.one)"]);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    borrow_rejects(&lines, "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["let p = (a.ref, eat(a.give))", "print(1)"], "`a` cannot be moved while it is borrowed");
+    borrow_rejects(&["see_two(a, pick(a, leaf()).share)", "let r = a.ref", "print(eat(a.give) + see(r))"], "`a` cannot be moved");
+    borrow_rejects(&["change_two(a.mut, a.mut)"], "passed as `mut` twice");
+    borrow_accepts(&["let p = (a.ref, a.ref)", "print(1)"]);
+    borrow_accepts(&["let p = Pair(one = a.ref, two = b.ref)", "print(see(p.one) + see(p.two))", "change(a.mut)"]);
+}
+
+#[test]
+fn borrows_end_before_their_owners() {
+    // S2 of the review of Dada: a borrow leaves the block of its owner.
+    borrow_rejects(
+        &["let r = b.ref", "if x:", "    let t = leaf()", "    r = t.ref", "see(r)"],
+        "`t` ends with its block, but what was borrowed from it is still used",
+    );
+    borrow_rejects(&["let r =", "    let t = leaf()", "    t.ref", "see(r)"], "`t` ends with its block");
+    borrow_accepts(&["let r =", "    let t = a.ref", "    t", "see(r)"]);
+    borrow_accepts(&["let r =", "    let t = leaf()", "    t", "see(r)"]);
+    rejects(
+        &format!("{}def f(a: Tree) -> ref[a] Tree =\n    let t = leaf()\n    let u = t\n    u", TREES),
+        "this borrows from `t`, which ends with the function",
+    );
+    rejects(&format!("{}def f(a: given Tree) -> ref[a] Tree = a", TREES), "this borrows from `a`, which ends with the function");
+    rejects(
+        &format!("{}def f(a: Tree, b: Tree) -> ref[a] Tree = b", TREES),
+        "this borrows from `b`, but its type only names `a`",
+    );
+    rejects(&format!("{}def f(a: Tree) -> ref[a.left] Option[Tree] = a.right", TREES), "but its type only names `a.left`");
+    accepts(&format!("{}def f(a: Tree, b: Tree) -> ref Tree = b", TREES));
+}
+
+#[test]
+fn calls_pass_borrows_on() {
+    let changed = "`a` cannot be changed while it is borrowed";
+    borrow_rejects(&["let t = pick(a, b)", "change(a.mut)", "see(t)"], changed);
+    // The result only borrows from the first.
+    borrow_accepts(&["let t = pick(b, a)", "change(a.mut)", "see(t)"]);
+    borrow_rejects(&["let v = give_view(a)", "change(a.mut)", "with_view(v)"], changed);
+    borrow_accepts(&["let v = give_view(a)", "with_view(v)", "change(a.mut)"]);
+    borrow_rejects(&["let v = View(tree = a, n = 1)", "let w = v", "change(a.mut)", "with_view(w)"], changed);
+    // Something borrowed is put into `v` by the call.
+    borrow_rejects(&["let v = View(tree = b, n = 1)", "put(v.mut, a.ref)", "change(a.mut)", "with_view(v)"], changed);
+    borrow_rejects(&["let o = Some(a.ref)", "change(a.mut)", "match o:", "| None => ()", "| Some(r) => print(r.n)"], changed);
+    rejects(
+        &format!("{}{}def f(v: mut View) -> () =\n    let t = leaf()\n    v.tree = t.ref", TREES, BORROWING),
+        "this borrows from `t`, which ends before what it is stored in",
+    );
+    let generic = "def keep(list: mut Option[T], x: T) -> () for T: type =\n    list = Some(x.give)\n";
+    rejects(
+        &format!("{}\n{}{}", body(&["let o = Some(b.ref)", "keep(o.mut, a.ref)", "change(a.mut)", "match o:", "| None => ()", "| Some(r) => print(r.n)"]), generic, BORROWING),
+        changed,
+    );
+}
+
+#[test]
+fn pointers_are_exclusive() {
+    borrow_accepts(&["let l = left(a.mut)", "l = None", "see(a)"]);
+    borrow_accepts(&["let m = a.mut", "change(m.mut)", "m.n = 3", "print(m.n)", "a.n = 4"]);
+    borrow_rejects(&["let m = a.mut", "see(a)", "m.n = 1"], "`a` cannot be used while something else can change it");
+    borrow_rejects(&["let m = a.mut", "a.n = 1", "m.n = 1"], "`a.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let l = left(a.mut)", "see(a)", "l = None"], "`a` cannot be used while something else can change it");
+    borrow_accepts(&["let l = a.left.mut", "let r = a.right.mut", "l = None", "r = None"]);
+    borrow_rejects(&["let m = a.mut", "let n = m.mut", "m.n = 1", "n.n = 1"], "`m.n` cannot be changed while it is borrowed");
+    borrow_rejects(&["let m = b.mut"], "`b` can only be read here");
+    borrow_rejects(&["let m: mut Tree = a"], "its value must be written as `x.mut`");
+    borrow_rejects(&["match a.left.mut:", "| None => ()", "| Some(l) =>", "    see(a)", "    l.n = 1"], "`a` cannot be used");
+    borrow_accepts(&["match a.left.mut:", "| None => ()", "| Some(l) => l.n = 1", "see(a)"]);
+    rejects(&format!("{}def f(t: mut Tree) -> mut[t] Tree = t", TREES), "it must be a variable with `.mut`");
+    rejects(&format!("{}def f(t: mut Tree) -> mut[t] Tree =\n    let a = leaf()\n    a.mut", TREES), "which ends with the function");
+    rejects(&format!("{}def f(t: mut Tree, u: mut Tree) -> mut[t] Tree = u.mut", TREES), "but its type only names `t`");
+}
+
+#[test]
+fn tuples_borrow_and_move_like_other_values() {
+    borrow_accepts(&["let p = (a.give, leaf())", "let (t, u) = p.give", "eat(t.give) + eat(u.give)"]);
+    borrow_rejects(&["let p = (a.give, leaf())", "let (t, u) = p", "eat(t.give)"], "`t` is only borrowed here");
+    borrow_rejects(&["let p = (a.give, 1)", "let (t, u) = p", "p = (leaf(), 2)", "see(t)"], "`p` cannot be changed while it is borrowed");
+    borrow_accepts(&["let p = (a.give, 1)", "let (t, u) = p.mut", "u = u + 1", "t.n = u", "p = (leaf(), 2)"]);
+    borrow_rejects(&["let r = a.left.ref", "match r:", "| None => ()", "| Some(t) => print(eat(t.give))"], "`t` is only borrowed here");
+}
+
+#[test]
+fn nothing_changes_or_moves_through_a_ref() {
+    borrow_rejects(&["let v = give_view(a)", "v.tree.n = 1"], "this is behind a `ref`");
+    borrow_rejects(&["let v = give_view(a)", "eat(v.tree)"], "this is only borrowed, use `.share`");
+    borrow_rejects(&["let v = give_view(a)", "let l = v.tree.left.give"], "`v.tree.left` is only borrowed here");
+    borrow_accepts(&["let v = give_view(a)", "eat(v.tree.share)", "v.n = 2", "v.tree = b.ref"]);
+    borrow_accepts(&["let r = a.ref", "see(r)", "print(r.n)", "let s = a.share", "eat(s.give)"]);
+    // Not even when the field has a type with fewer fields.
+    rejects(&format!("{}def type P = {{t: ref Tree}}\ndef f(p: P) -> {{t: Tree}} = p", TREES), "expected `{t: Tree}`, found `P`");
+}
+
+#[test]
+fn variables_can_say_what_they_borrow_from() {
+    borrow_accepts(&["let t: ref[a] Tree = a", "see(t)"]);
+    borrow_accepts(&["let t: ref[a, b] Tree = pick(b, a)", "see(t)"]);
+    borrow_rejects(&["let t: ref[b] Tree = a", "see(t)"], "this borrows from `a`, but its type only names `b`");
+}
+
+#[test]
+fn a_changed_part_is_taken_out() {
+    borrow_rejects(
+        &["let o = Some(leaf())", "match o:", "| None => ()", "| Some(t) => t.n = 5", "match o:", "| None => ()", "| Some(t) => print(t.n)"],
+        "`o` is used after it was moved",
+    );
+}
+
+#[test]
+fn errors_explain_borrows() {
+    let program = parse_program(&body(&["let t = a", "change(a.mut)", "see(t)"])).unwrap();
+    let error = check(&[Source { path: String::new(), imports: Default::default(), has_c: false, program: &program }], 1).unwrap_err().remove(0).1;
+    let notes: Vec<_> = error.notes.iter().map(|note| note.message.as_str()).collect();
+    assert_eq!(notes, ["borrowed here", "and used later here"]);
+}
+
+// Match
+
+#[test]
+fn matches_must_cover_everything() {
+    let match_ = |arms: &str| {
+        format!("def f(x: Option[Option[i32]], y: i32) -> i32 =\n    match x:\n    {}", arms.replace('/', "\n    "))
+    };
+    accepts_with_common(&match_("| None => 0/| Some(None) => 1/| Some(Some(z)) => z"));
+    accepts_with_common(&match_("| Some(Some(z)) => z/| other => 0"));
+    accepts_with_common(&match_("| _ => 0"));
+    rejects_with_common(&match_("| None => 0/| Some(Some(z)) => z"), "does not cover `Some(None)`");
+    rejects_with_common(&match_("| Some(None) => 0"), "does not cover `None`, `Some(Some(_))`");
+    rejects_with_common(&match_("| None => 0/| Some(_) => 1/| Some(None) => 2"), "already cover this");
+    rejects_with_common(&match_("| x => 0/| None => 1"), "already cover this");
+    rejects_with_common(&match_("| Nome => 0"), "`Option[Option[i32]]` has no variant `Nome`");
+    rejects_with_common(&match_("| None => 0/| Some => 1"), "`Some` has 1 value, but 0 were given");
+    rejects_with_common(&match_("| None => \"\"/| Some(_) => 1"), "expected `i32`, found `String`");
+}
+
+#[test]
+fn tuples_can_be_taken_apart() {
+    accepts_with_common(
+        "
+def type Pair = (i32, (String, bool))
+def f(p: Pair) -> String =
+    let (n, (s, _)) = p
+    let (m, n) = (n, s)
+    n + m.toString()
+def g(o: Option[(i32, Option[i32])]) -> i32 = match o:
+    | None => 0
+    | Some((n, None)) => n
+    | Some((n, Some(m))) => n + m
+def h(p: (i32,)) -> i32 =
+    let (n,) = p
+    n
+",
+    );
+    rejects("def f() -> i32 =\n    let (a, b) = (1, 2, 3)\n    a", "this tuple has 3 values, but 2 were given");
+    rejects("def f() -> i32 =\n    let (a, b) = 1\n    a", "and not a tuple");
+    rejects("def f() -> i32 =\n    let (a, a) = (1, 2)\n    a", "`a` is already used in this pattern");
+    rejects_with_common("def f(p: (Option[i32], i32)) -> i32 =\n    let (Some(a), b) = p\n    a", "this does not cover `(None, _)`");
+    rejects_with_common("def f(p: (Option[i32], bool)) -> i32 = match p:\n    | (Some(a), _) => a", "does not cover `(None, _)`");
+}
+
+#[test]
+fn matches_with_several_values() {
+    let source = |arms: &str| {
+        format!(
+            "def type Pair = | P(Option[i32], Option[i32])\ndef f(x: Pair) -> i32 =\n    match x:\n    {}",
+            arms.replace('/', "\n    ")
+        )
+    };
+    accepts_with_common(&source("| P(None, _) => 0/| P(_, None) => 1/| P(Some(a), Some(b)) => a + b"));
+    rejects_with_common(&source("| P(None, _) => 0/| P(_, None) => 1"), "does not cover `P(Some(_), Some(_))`");
+    rejects_with_common(&source("| P(a, a) => 0"), "`a` is already used in this pattern");
+}
+
+#[test]
+fn variants_with_the_same_name() {
+    let enums = "def type Light = | Red | Green\ndef type Fruit = | Red | Apple\n";
+    accepts(&format!(
+        "{}def a: Light = Red\ndef b: Fruit = Red\ndef c() -> i32 =\n    let x = Light::Red\n    match x:\n    | Red => 1\n    | Green => 2",
+        enums
+    ));
+    rejects(&format!("{}def a() -> i32 =\n    let x = Red\n    1", enums), "`Red` can mean `Light::Red` or `Fruit::Red`");
+    rejects(&format!("{}def a: Light = Light::Apple", enums), "`Light` has no variant `Apple`");
+}
+
+// Modules
+
+#[test]
+fn modules_can_import_each_other() {
+    accepts_modules(&[
+        ("a", "from b import B\nexport def type A = {b: i32}\nexport def f(x: B) -> i32 = x.a.b"),
+        ("b", "from a import A, f\nexport def type B = {a: A}\ndef g(x: B) -> i32 = f(x)"),
+    ]);
+}
+
+#[test]
+fn a_variant_cannot_be_imported_alone() {
+    rejects_modules(
+        &[("other", "export def type Zone = | Utc | Local"), ("main", "from other import Local")],
+        "module `other` does not define `Local`. It comes with its type: import `Zone`",
+    );
+}
+
+#[test]
+fn importing_a_type_brings_its_variants() {
+    accepts_modules(&[
+        ("colors", "export def type Color = | Red | Green"),
+        ("", "from colors import Color\ndef a: Color = Red"),
+    ]);
+}
+
+#[test]
+fn exports_carry_generics_traits_and_methods() {
+    accepts_modules(&[
+        (
+            "lib",
+            "
+export def trait Show for T: type = {show: (T) -> String}
+export def type Box for T: type = {value: T}
+export def shout(x: T) -> String for T: Show = x.show()
+open Show^Box[T] for T: Show
+def show(x: Box[T]) -> String = x.value.show()
+close Show^Box[T]
+export def Box[T].get(self: given Box[T]) -> T for T: type = self.value
+",
+        ),
+        (
+            "",
+            "
+from lib import Show, Box, shout
+def type A = {x: i32}
+open Show^A
+def show(a: A) -> String = \"A\"
+close Show^A
+def f(b: Box[A]) -> String = shout(b) + b.show() + b.get().show()
+",
+        ),
+    ]);
+}
+
+#[test]
+fn sizes_can_be_computed() {
+    let with = |code: &str| {
+        let rest = "def rest(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1])\n\
+                    def both(a: Array[i32, N], b: Array[i32, M]) -> Array[i32, N + M] for N: size, M: size = a + b\n\
+                    def split(a: Array[i32, N + M]) -> (Array[i32, N], Array[i32, M]) for N: size, M: size = a.split()\n";
+        format!("{}{}", rest, code)
+    };
+    // What is always the same is the same, however it is written.
+    accepts(&with("def f(a: Array[i32, N], b: Array[i32, M + 1]) -> Array[i32, 1 + M + N] for N: size, M: size = both(a, b)"));
+    accepts(&with("def f(a: Array[i32, 2 * (N + M)]) -> Array[i32, M * 2 + N + N] for N: size, M: size = a"));
+    accepts(&with("def f(a: Array[i32, N + 3]) -> Array[i32, N + 1] for N: size = rest(rest(a))"));
+    accepts(&with("def f() -> Array[i32, 5] = both(rest([1, 2, 3]), [1, 2, 3])"));
+    // Only what is found out later says how large the parts are.
+    accepts(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    let d: Array[i32, 2] = b\n    let e: Array[i32, 3] = c\n    d.len() + e.len()"));
+    rejects(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    b.len()"), "cannot tell what `N` of `split` is here");
+    rejects(&with("def f(a: Array[i32, 5]) -> i32 =\n    let (b, c) = split(a)\n    let d: Array[i32, 2] = b\n    let e: Array[i32, 2] = c\n    1"), "expected `Array[i32, 2]`, found `Array[i32, 3]`");
+    rejects(&with("def f(a: Array[i32, N]) -> Array[i32, N] for N: size = rest(a)"), "`N` could be 0, so if it never is, write `N + 1` in the signature");
+    rejects(&with("def f() -> () =\n    let a: Array[i32, 0] = []\n    let b = rest(a)"), "expected `Array[i32, _ + 1]`, found `Array[i32, 0]`");
+    rejects(&with("def f(a: Array[i32, N], b: Array[i32, M]) -> Array[i32, N * M] for N: size, M: size = both(a, b)"), "found `Array[i32, N + M]`");
+    rejects(&with("def f(a: Array[i32, 2 * N]) -> i32 for N: size = N\ndef g() -> i32 = f([1, 2, 3])"), "expected `2 * _` elements, found 3");
+    rejects("def f(a: Array[i32, N - 1]) -> () for N: size = ()", "sizes cannot be subtracted");
+    rejects("def f(a: Vec[N + 1]) -> () for N: size = ()", "`N + 1` is a size, not a type");
+    rejects("def f(a: Array[i32, 2147483647 * 2]) -> () = ()", "a size can be at most 2147483647");
+    rejects(
+        "def trait Q for T: type = {q: (T) -> i32}\ndef Q^Array[i32, N + 1].q(a: Array[i32, N + 1]) -> i32 for N: size = N",
+        "a trait is implemented for one size, or for all as `N`",
+    );
+}
+
+#[test]
+fn a_function_can_be_one_assignment() {
+    accepts("def type T = {n: i32}\ndef f(x: mut T) -> () = x.n = x.n + 1\ndef g(v: mut Vec[i32]) -> () = v[0] = 1");
+    rejects("def type T = {n: i32}\ndef f(x: T) -> () = x.n = 1", "declare it as `x: mut ...`");
+    rejects("def f(x: mut i32) -> i32 = x = 1", "expected a value of type `i32` at the end of this block");
+    rejects("def f(a: i32, b: i32) -> bool = a = b", "To compare, write `==`");
+}
+
+#[test]
+fn patterns_for_fields_ask_for_what_they_list() {
+    let types = "def type A = {x: i32, s: String}\ndef type B = {y: i32, s: String}\n";
+    // Every type with these fields, type parameters, and what all of an `A | B` have
+    accepts(&format!("{}def f(e: A | B, t: T) -> String for T: {{s: String}} =\n    let {{s}} = e\n    let {{s = other}} = t\n    s + other", types));
+    rejects(&format!("{}def f(t: T) -> i32 for T: {{s: String}} =\n    let {{x}} = t\n    x", types), "has no field `x`");
+    rejects(&format!("{}def f(e: A | B) -> i32 =\n    let {{x}} = e\n    x", types), "`B` has no field `x`");
+    rejects(&format!("{}def f(a: A) -> i32 = match a:\n    | {{x = 1}} => 1\n    | {{s = \"\"}} => 2", types), "only covers some values");
+    accepts(&format!("{}def f(e: A | B) -> i32 = match e:\n    | A({{x = 1}}) => 1\n    | {{s = \"\"}} => 2\n    | A(_) => 3\n    | B({{y}}) => y", types));
+    rejects(&format!("{}def f(e: A | B) -> i32 = match e:\n    | {{s}} => 1\n    | A(_) => 3", types), "the arms above already cover this");
+    // Fields that others do not see
+    let bank = ("bank", "export def type Account = {owner: String, private balance: i64}\nexport def Account.new() -> Account = {owner = \"\", balance = 0}");
+    let uses = |pattern: &str| format!("from bank import Account\ndef f(a: Account) -> () =\n    let {} = a\n    ()", pattern);
+    accepts_modules(&[bank, ("", &uses("{owner}"))]);
+    rejects_modules(&[bank, ("", &uses("{balance}"))], "field `balance` of `Account` is private");
+}
+
+#[test]
+fn patterns_for_fields_borrow_like_tuples() {
+    let types = "def type P without copy = {a: Vec[i32], b: Vec[i32]}\ndef eat(v: given Vec[i32]) -> () = ()\n";
+    let conflict = "`p` cannot be changed while it is borrowed";
+    rejects(&format!("{}def f(p: mut P) -> () =\n    let {{a}} = p\n    p = {{a = [], b = []}}\n    print(a)", types), conflict);
+    rejects(&format!("{}def f(p: given P) -> () =\n    let {{a}} = p\n    eat(a.give)", types), "`a` is only borrowed here");
+    rejects(&format!("{}def f(p: given P) -> () =\n    let {{a}} = p.give\n    eat(a.give)\n    print(p.b)", types), "`p` was moved");
+    accepts(&format!("{}def f(p: given P) -> () =\n    let {{a, b}} = p.give\n    eat(a.give)\n    eat(b.give)", types));
+    accepts(&format!("{}def f(p: mut P) -> () =\n    let {{a, b}} = p.mut\n    a.mut.push(1)\n    b.mut.push(a.len())", types));
+    rejects(&format!("{}def f(p: mut P) -> () =\n    let {{a}} = p.mut\n    print(p.b)\n    a.mut.push(1)", types), "`p.b` cannot be used while something else can change it");
+}
+
+#[test]
+fn a_cleanup_is_not_left_out_by_accident() {
+    let file = "def type File without copy = {path: String, cleanup: Cleanup}\ndef made() -> File = {path = \"\", cleanup = onRelease(fn() => ())}\n";
+    let message = "this would release `cleanup` right away";
+    rejects(&format!("{}def f() -> String =\n    let {{path}} = made()\n    path", file), message);
+    rejects(&format!("{}def f(all: given Vec[File]) -> () =\n    for {{path}} in all.give: print(path)", file), message);
+    rejects(&format!("{}def f() -> String = match Some(made()):\n    | Some({{path}}) => path\n    | None => \"\"", file), message);
+    accepts(&format!("{}def f() -> String =\n    let {{path, cleanup = _}} = made()\n    path", file));
+    // It stays where it is.
+    accepts(&format!("{}def f(file: File) -> String =\n    let {{path}} = file\n    path", file));
+    accepts(&format!("{}def f() -> String =\n    let file = made()\n    let {{path}} = file\n    path", file));
+}
+
+#[test]
+fn what_is_taken_out_is_not_borrowed() {
+    let job = "def type Job = {run: () -> i32}\n";
+    accepts(&format!(
+        "{}def f(all: mut Vec[Job]) -> Option[Job] =\n    let a = all.mut.pop()\n    all.mut.pop()\n    a",
+        job
+    ));
+    // The rule for that is checked where the function is written.
+    rejects(
+        "def f(x: mut Vec[i32]) -> () -> i32 = fn() => x.len()",
+        "`f` cannot give a function that borrows from `x`, which it can change",
+    );
+    accepts("def f(x: mut Vec[i32]) -> () -> i32 =\n    let own = x.share\n    fn() => own.len()");
+    // What a function in the list uses is still borrowed.
+    rejects(
+        &format!(
+            "{}def f() -> i32 =\n    let v = [1]\n    let all: Vec[Job] = [{{run = fn() => v.len()}}]\n    let a = all.mut.pop()\n    v.mut.push(2)\n    \
+             match a:\n    | Some(job) => job.run()\n    | None => 0",
+            job
+        ),
+        "`v` cannot be changed while it is borrowed",
+    );
+    // Also through a function that changes something, whose result is kept.
+    rejects(
+        "def add(all: mut Vec[() -> i32], make: mut () -> (() -> i32)) -> () = all.mut.push(make())\n\
+         def f() -> () =\n    let (v, n) = ([1], 0)\n    let all: Vec[() -> i32] = []\n    add(all.mut, fn() =>\n        n = n + 1\n        \
+         fn() => v.len())\n    v.mut.push(2)\n    print(all[0]())",
+        "`v` cannot be changed while it is borrowed",
+    );
+    rejects(
+        "def add(all: mut Vec[() -> i32], v: Vec[i32]) -> Option[() -> i32] =\n    all.mut.push(fn() => v.len())\n    all.mut.pop()\n\
+         def f(all: mut Vec[() -> i32]) -> i32 =\n    let v = [1]\n    let a = add(all.mut, v)\n    v.mut.push(2)\n    \
+         match a:\n    | Some(f) => f()\n    | None => 0",
+        "`v` cannot be changed while it is borrowed",
+    );
+}
+
+#[test]
+fn a_name_can_be_used_and_passed_on() {
+    let lib = ("lib", "export def one() -> i32 = 1");
+    let between = ("between", "from lib import one\nexport from lib import one\ndef two() -> i32 = one() + one()");
+    accepts_modules(&[lib, between, ("", "from between import one\ndef f() -> i32 = one()")]);
+}
+
+#[test]
+fn private_names_stay_private() {
+    let lib = ("lib", "def secret() -> i32 = 1\nexport def type A = {x: i32}\ndef A.hidden(self: A) -> i32 = 1");
+    rejects_modules(&[lib, ("", "from lib import secret")], "`secret` is private to module `lib`");
+    rejects_modules(&[lib, ("", "from lib import nope")], "module `lib` does not define `nope`");
+    rejects_modules(&[lib, ("", "from nope import a")], "there is no module `nope`");
+    rejects_modules(&[lib, ("", "from lib import A\ndef f(a: A) -> i32 = a.hidden()")], "method `hidden` is private");
+    rejects_modules(&[lib, ("", "from lib import A\ndef type A = {y: i32}")], "`A` is already defined");
+}
+
+#[test]
+fn implementations_live_with_the_trait_or_the_type() {
+    let traits = ("traits", "export def trait Show for T: type = {show: (T) -> String}");
+    let types = ("types", "export def type A = {x: i32}");
+    let show = "open Show^A\ndef show(a: A) -> String = \"\"\nclose Show^A";
+    let both = format!("from traits import Show\nfrom types import A\n{}", show);
+    rejects_modules(&[traits, types, ("", &both)], "either the trait or the type must be defined in this module");
+    rejects_modules(
+        &[types, ("", "from types import A\ndef A.f(self: A) -> i32 = 1")],
+        "can only be added to a type defined in this module",
+    );
+    // An implementation applies everywhere, also where nothing imports its module.
+    let types = format!("from traits import Show\nexport def type A = {{x: i32}}\n{}", show);
+    accepts_modules(&[
+        traits,
+        ("types", &types),
+        ("", "from types import A\nfrom types import Show^A\ndef f(a: A) -> String = a.show()"),
+    ]);
+    rejects_modules(&[traits, ("", "from traits import Show^i32")], "does not implement `Show^i32`");
+}
+
+#[test]
+fn own_names_hide_built_in_ones() {
+    accepts("def print(x: i32) -> i32 = x\ndef range: i32 = print(1)\ndef type Range = {a: i32}\ndef r: Range = {a = 1}");
+    accepts("def f() -> () =\n    print(1)\n    print(\"a\")\n    pass");
+    rejects_with_common("def f(p: Person) -> () = print(p)", "`Person` does not implement `ToString`");
+}
+
+#[test]
+fn errors_are_in_order_of_position() {
+    let source = "def a: i32 = \"\"\ndef f(x: Nope) -> i32 = 1\ndef b: i32 = \"\"";
+    let modules = [("a", source), ("b", source)];
+    let expected = run(&modules, 1).unwrap_err();
+    let lines: Vec<_> = expected.iter().map(|error| &error[..4]).collect();
+    assert_eq!(lines, ["a:1:", "a:2:", "a:3:", "b:1:", "b:2:", "b:3:"]);
+    for threads in [2, 3, 8] {
+        assert_eq!(run(&modules, threads).unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn fields_can_be_spread() {
+    let with = |code: &str| {
+        format!(
+            "def type Order = {{id: i32, count: i32}}\ndef type Priced = Order^{{price: i32}}\n\
+             def type Box without copy = {{tags: Vec[i32], n: i32}}\ndef type E = | A(i32) | B\n\
+             def worth(count: i32, price: i32) -> i32 = count * price\ndef keep(tags: given Vec[i32]) -> i32 = tags.len()\n\
+             def change(n: mut i32) -> () = print(n)\n{}",
+            code
+        )
+    };
+    accepts(&with("def f(o: Order) -> Priced = {**o, price = 1}"));
+    accepts(&with("def f(o: Order) -> Priced = Priced(price = 1, **o)"));
+    accepts(&with("def f(p: Priced) -> i32 = worth(**p)"));
+    accepts(&with("def f(p: Priced) -> i32 = worth(2, **{price = 1})"));
+    accepts(&with("def f(p: Priced) -> Order = {**p}"));
+    accepts(&with("def f(o: Order) -> i32 =\n    let p = {**o, extra = 1}\n    p.id + p.extra"));
+    accepts(&with("def f(all: Vec[T]) -> i32 for T: {count: i32, price: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))"));
+    // Only what the bound names is there
+    rejects(&with("def f(x: T) -> i32 for T: {count: i32} = worth(**x)"), "`worth` also needs `price: i32`");
+    rejects(&with("def f(o: Order) -> i32 = worth(**o)"), "`worth` also needs `price: i32`");
+    rejects(&with("def f(o: Order) -> Priced = {**o}"), "missing field `price` of `Priced`");
+    // Nothing is overwritten
+    rejects(&with("def f(p: Priced) -> Priced = {**p, price = 1}"), "`price` is given twice, because `**p` has it too");
+    rejects(&with("def f(p: Priced) -> Order = {**p, **{id = 1}}"), "`id` is given twice");
+    rejects(&with("def f(p: Priced) -> i32 = worth(1, **p)"), "`count` is given twice");
+    rejects(&with("def f(p: Priced) -> i32 = worth(1, 2, **{x = 1})"), "`**value` has no field that is needed here");
+    rejects(&with("def f() -> i32 = worth(**5)"), "`**` is for a value with fields");
+    rejects(&with("def f() -> E = A(**{n = 1})"), "`A` has no names for its arguments");
+    rejects(&with("def f(g: (i32) -> i32) -> i32 = g(**{n = 1})"), "this function has no names for its arguments");
+    rejects(&with("def f() -> i32 = i32(**{n = 1})"), "`i32` converts exactly one value");
+    // The usual rules about owners
+    accepts(&with("def f(b: Box) -> Box = {**b.share}"));
+    accepts(&with("def f(b: given Box) -> Box = {**b.give}"));
+    // A result moves by itself
+    accepts(&with("def f(b: given Box) -> Box = {**b}"));
+    rejects(&with("def f(b: given Box) -> i32 =\n    let c = Box(**b)\n    c.n"), "field `tags` gets a new owner here. Write `**b.give` to move the fields, or `**b.share` to keep them too");
+    rejects(&with("def f(b: Box) -> Box = {**b.give}"), "field `tags` cannot be moved from here. Write `**b.share` for another owner");
+    rejects(&with("def f(b: Vec[Box]) -> Box = {**b[0]}"), "Write `**b[...].share`");
+    rejects(&with("def f(b: given Box) -> i32 = keep(**b.give) + b.tags.len()"), "`b.tags` is used after it was moved");
+    accepts(&with("def f(b: given Box) -> i32 = keep(**b.give) + b.n"));
+    rejects(&with("def f(b: mut Box) -> () = change(**b)"), ".mut");
+    rejects(&with("def f(b: mut Box) -> () = change(**b.mut)"), "`**` cannot be used with `.mut`");
+    // Private fields of others stay private
+    rejects("from std.date import Date\ndef f(d: Date) -> Date = {**d}", "");
+}
+
+#[test]
+fn errors_know_what_they_should_become() {
+    let with = |code: &str| format!("def type Bad = {{message: String}}\ndef one(n: i32) -> Result[i32, {{message: String}}] = Ok(n)\n{}", code);
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, Bad] =\n    let n = x.okOr({message = \"none\"})?\n    Ok(n)"));
+    accepts(&with("def f(x: Option[i32]) -> Result[i32, Bad] = Ok(x.okOr({message = \"none\"})? + 1)"));
+    rejects(&with("def f() -> Result[i32, Bad] = Ok(one(1)?)"), "this fails with `{message: String}`, but the function with `Bad`");
+    let unknown = "def f() -> Result[(), {message: String}] =\n    let all = gatherOk(range(0, 3).map(fn(n) => one(n)))?\n    for x in all: print(x)\n    Ok(())";
+    rejects(&with(unknown), "the type must be known before a loop. Add a type annotation");
+}
+
+#[test]
+fn values_of_a_map_can_be_lent() {
+    let with = |code: &str| {
+        format!(
+            "def scale(all: mut C, by: i32) -> () for C: CollectionMut[i32, P], P: type =\n    for x in all.mut: x = x * by\n\
+             def f(m: mut Map[String, i32]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("scale(m.mut.valuesMut(), 2)"));
+    accepts(&with("scale(m.mut.valuesMut().mut, 2)"));
+    accepts(&with("for x in m.mut.valuesMut(): x = x + 1"));
+    rejects(&with("scale(m.mut, 2)"), "The keys of a `Map` cannot change, but its values can. Pass `map.mut.valuesMut()`");
+    rejects(&with("m.mut.valuesMut().push(1)"), "`Values[i32]` has no method `push`");
+    rejects(&with("for x in m.valuesMut(): x = 1"), "must be passed as `m.mut`");
+    rejects(&with("for x in m.mut.valuesMut(): m[\"a\"] = x"), "`m` cannot be changed while it is borrowed");
+    rejects(&with("for x in m.mut.valuesMut(): print(m.len() + x)"), "`m` cannot be used while something else can change it");
+    rejects(&with("m.mut.valuesMut().all.mut.clear()"), "private");
+}
+
+#[test]
+fn changing_an_item_of_a_loop_has_an_effect() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{name: String, age: i32}}\ndef f(v: Vec[i32], ps: Vec[P], m: Map[String, i32], vv: Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    let nothing = |name: &str, advice: &str| format!("this has no effect, because nothing uses `{}` after it{}", name, advice);
+    let list = |name: &str| format!(". To change what is in `{0}`, loop over `{0}.mut`", name);
+    rejects(&with("for x in v: x = 0"), &nothing("x", &list("v")));
+    rejects(&with("for x in v: x = x * 2"), &nothing("x", &list("v")));
+    rejects(&with("for p in ps: p.age = p.age + 1"), &nothing("p", &list("ps")));
+    rejects(&with("for w in vv: w = [2]"), &nothing("w", &list("vv")));
+    rejects(&with("for (_, x) in m: x = 2"), &nothing("x", &list("m")));
+    rejects(&with("for (k, x) in m: k = \"b\""), &nothing("k", ". The keys of a `Map` cannot change"));
+    rejects(&with("for x in m.values(): x = 2"), &nothing("x", ". To change the values, loop over `m.mut.valuesMut()`"));
+    rejects(&with("for i in range(0, 3): i = i + 1"), &nothing("i", ". A loop over a `range` always goes on with the next number"));
+    rejects(&with("for x in v.share.give: x = 0"), &nothing("x", ""));
+    rejects(&with("for x in v:\n        if x == 1: x = 5\n        elif x == 2:\n            print(x)\n            x = 6"), "nothing uses `x`");
+    rejects(&with("spawn(fn() =>\n        for x in [1]: x = 3)"), "nothing uses `x`");
+    rejects("def f(c: C) -> () for C: Collection[i32, P], P: type = for x in c: x = 1", "nothing uses `x`");
+    // A variable of its own that is used later
+    accepts(&with("for x in v:\n        x = x * 2\n        print(x)"));
+    accepts(&with("for x in v:\n        if x == 1: x = 5\n        print(x)"));
+    accepts(&with("for x in v: while x > 0: x = x - 1"));
+    accepts(&with("let out: Vec[P] = []\n    for p in ps:\n        p.age = 5\n        out.mut.push(p)"));
+    accepts(&with("for x in v:\n        let f = fn() => x = x + 1\n        f()"));
+    accepts("def f(v: mut Vec[i32], m: mut Map[i32, i32]) -> () =\n    for x in v.mut: x = 1\n    for (_, x) in m.mut: x = 2\n    for x in m.mut.valuesMut(): x = 3");
+    // Replacing a `Cleanup` calls the one before
+    accepts("def f(v: Vec[Cleanup]) -> () = for c in v.share.give: c = onRelease(fn() => print(1))");
+}
+
+#[test]
+fn replacing_a_parameter_has_an_effect() {
+    let nothing = |name: &str, advice: &str| format!("this has no effect, because nothing uses `{}` after it. {}", name, advice);
+    let caller = |name: &str, ty: &str| nothing(name, &format!("To change the one of the caller, write `{}: mut {}`", name, ty));
+    let own = nothing("x", "It only belongs to this function, and not to the caller");
+    rejects("def f(n: i32) -> () = n = 0", &caller("n", "i32"));
+    rejects("def f(s: ref String) -> () = s = \"a\"", &caller("s", "String"));
+    rejects("def f(v: given Vec[i32]) -> () = v = []", &caller("v", "Vec[i32]"));
+    rejects("def f(v: given Vec[i32]) -> () = v[0] = 1", &caller("v", "Vec[i32]"));
+    rejects("def f(x: given T, y: T) -> () for T: type = x = y.share", &caller("x", "T"));
+    rejects("def f(n: i32) -> i32 =\n    let m = n\n    n = 5\n    m", &caller("n", "i32"));
+    // The trait or the caller decides about these.
+    rejects("def trait Q for T: type = {q: (T, i32) -> ()}\ndef type P = {age: i32}\ndef Q^P.q(self: P, x: i32) -> () = x = 1", &own);
+    rejects("def f(v: Vec[i32]) -> () = v.each(fn(x) => x = x + 1)", &own);
+    accepts("def f(n: i32, s: String) -> i32 =\n    n = n + 1\n    s = s.trim()\n    n + s.len()");
+    accepts("def f(n: i32) -> () = while n > 0: n = n - 1");
+    accepts("def f(n: mut i32, v: mut Vec[i32]) -> () =\n    n = 1\n    v.mut.parallelEach(fn(x) => x = 2)");
+    // Replacing a `Cleanup` calls the one before
+    accepts("def f(c: given Cleanup) -> () = c = onRelease(fn() => print(1))");
+}
+
+#[test]
+fn changing_a_copy_has_an_effect() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{age: i32}}\ndef type Q = {{p: P}}\ndef type E = | A(P) | B(i32)\n\
+             def f(ps: mut Vec[P], q: Q, m: Map[String, P], o: Option[i32], e: E, pair: mut (P, i32)) -> () =\n    {}",
+            code
+        )
+    };
+    let copy = |name: &str, of: &str| {
+        format!("nothing uses `{}` after it. This is a copy of `{}`. Write `.mut` after that to change the original", name, of)
+    };
+    rejects(&with("let p = ps[0]\n    p.age = 5"), &copy("p", "ps[...]"));
+    rejects(&with("let p = q.p\n    p.age = 5"), &copy("p", "q.p"));
+    rejects(&with("let p = m[\"a\"]\n    p.age = 5"), &copy("p", "m[...]"));
+    rejects(&with("let (p, _) = pair\n    p.age = 5"), &copy("p", "pair"));
+    accepts(&with("let p = ps[0]\n    p.age = 5\n    print(p.age)"));
+    accepts(&with("let p = ps[0].mut\n    p.age = 5\n    let (r, _) = pair.mut\n    r.age = 5"));
+    // Nobody expects these to change something else
+    accepts(&with("let n = o\n    n = None\n    let p = P(age = 1)\n    p.age = 5"));
+
+    let part = |name: &str, of: &str| format!("nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of);
+    rejects(&with("match o:\n    | Some(x) => x = 2\n    | None => ()"), &part("x", "o"));
+    rejects(&with("match e:\n    | A(p) => p.age = 2\n    | B(_) => ()"), &part("p", "e"));
+    rejects(&with("match (o, 1):\n    | (Some(x), _) => x = 2\n    | _ => ()"), "nothing uses `x` after it");
+    accepts(&with("match o:\n    | Some(x) =>\n        x = x + 1\n        print(x)\n    | None => ()"));
+    accepts("def f(o: mut Option[i32]) -> () = match o.mut:\n    | Some(x) => x = 2\n    | None => ()");
+}
+
+#[test]
+fn functions_with_a_name_as_values() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{name: String, age: i32}}\ndef label(x: {{name: String}}) -> String = x.name\ndef size(v: Vec[i32]) -> i32 = v.len()\n\
+             def grow(p: mut P) -> () = p.age = 1\ndef keep(p: given Vec[i32]) -> i32 = p.len()\n\
+             def f(ps: Vec[P], vs: Vec[Vec[i32]], ns: Vec[i32]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("print(ps.map(label))"));
+    accepts(&with("print(collect(ps.items().map(label)))"));
+    accepts(&with("print(collect(vs.items().map(size)))"));
+    accepts(&with("let g: (P) -> String = label\n    print(g(ps[0]))"));
+    rejects(&with("print(ns.map(label))"), "expected `mut (i32) -> String`, found `({name: String}) -> String`");
+    rejects(&with("print(ps.map(size))"), "found `(Vec[i32]) -> i32`");
+    rejects(&with("ps.each(grow)"), "expected `mut (P) -> ()`, found `(mut P) -> ()`");
+    rejects(&with("let g: (P, P) -> String = label\n    print(g(ps[0], ps[0]))"), "found `({name: String}) -> String`");
+}
+
+#[test]
+fn an_unknown_type_is_no_second_error() {
+    rejects("def f() -> () =\n    let a = missing(fn(x) => x.name).filter(fn((a, b)) => a.len() > 1)\n    print(a)", "`missing` is not defined");
+    rejects("def g() -> Vec[Missing] = []\ndef f() -> () = print(g().map(fn(x) => (x, 1)).filter(fn((a, b)) => a.len() > 1))", "`Missing` is not defined");
+    rejects("def f() -> () =\n    let g = fn(x) => x.name", "the type must be known before `.name`");
+}
+
+#[test]
+fn what_is_borrowed_can_be_shared() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef type F = {{call: () -> i32}}\ndef type W for I: type without copy = {{inner: I}}\n\
+             def Iterate[T]^W[I].next(self: mut W[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()\n{}",
+            code
+        )
+    };
+    accepts(&with("def f(ps: Vec[P]) -> Option[P] = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[Vec[i32]]) -> Option[Vec[i32]] = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[T]) -> Option[T] for T: type = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[P]) -> Vec[P] = collect(ps.items().filter(fn(p) => p.n > 1).shared())"));
+    accepts(&with("def f(ps: Vec[P]) -> Vec[P] = collect(W(inner = ps.items()))"));
+    // It is another owner, so the original can change
+    accepts(&with("def f(ps: mut Vec[P]) -> i32 =\n    let p = ps.first().shared()\n    ps.mut.pop()\n    p.map(fn(p) => p.n).or(0)"));
+    // What a function has borrowed stays borrowed.
+    let borrowed = "def f() -> () =\n    let v = [1]\n    let fs = [F(call = fn() => v.len())]\n    let f = fs.first().shared()\n    v.mut.push(1)\n    print(f.map(fn(f) => f.call()))";
+    rejects(&with(borrowed), "`v` cannot be changed while it is borrowed");
+
+    rejects(&with("def f(ps: Vec[P]) -> Option[P] = ps.first()"), "The value in it is only borrowed. Write `.shared()` after it for one of your own");
+    rejects(&with("def f(ps: Vec[P]) -> Vec[P] =\n    let all = collect(ps.items())\n    all"), "`collect(v.items().shared())` has a share of each");
+    rejects(&with("def f(ps: Vec[P]) -> Vec[P] = collect(ps.items())"), "this iterator gives `ref P`, which is only borrowed, and not `P`. Write `.shared()`");
+    rejects(
+        &with("def f(ps: Vec[P]) -> Vec[(P, i32)] = collect(ps.items().map(fn(p) => (p, 1)))"),
+        "gives `(ref P, i32)`, which is only borrowed, and not `(P, i32)`. Write `.share` where the `P` is put in, as in `(x.share, 1)`",
+    );
+    rejects(&with("def f(p: Option[P]) -> Option[P] = p.shared()"), "It is your own already");
+    rejects(&with("def f(ps: given Vec[P]) -> Vec[P] = collect(ps.give.taken().shared())"), "That is only for iterators whose items are borrowed");
+    rejects(&with("def f(ps: Vec[P]) -> () =\n    ps.items().shared()\n    ()"), "has to be used");
+}
+
+#[test]
+fn a_name_for_several_types_in_a_pattern() {
+    let with = |code: &str| {
+        format!(
+            "def type A = {{n: i32}}\ndef type B = {{n: i32, b: bool}}\ndef type C = {{n: i32}}\ndef type AB = A | B\ndef type D = {{n: i32}}\n\
+             def type DE = D | String\ndef type ABD = AB | D\ndef f(x: A | B | C) -> i32 = match x:\n    {}",
+            code
+        )
+    };
+    accepts(&with("| AB(y) => y.n\n    | C(c) => c.n"));
+    accepts(&with("| AB => 1\n    | C => 2"));
+    accepts(&with("| AB({n = 1}) => 1\n    | AB({n}) => n\n    | _ => 2"));
+    // Not all of its types have to be possible.
+    accepts(&with("| ABD(y) => y.n\n    | C => 2"));
+    // Only what the arms above leave over
+    accepts(&with("| A => 1\n    | AB(y) => if y.b: y.n else: 2\n    | C => 3"));
+    rejects(&with("| AB(y) => y.n"), "does not cover `C(_)`");
+    rejects(&with("| AB({n = 1}) => 1\n    | C => 2"), "does not cover `A(_)`, `B(_)`");
+    rejects(&with("| A => 1\n    | B => 2\n    | AB => 3\n    | C => 4"), "the arms above already cover this");
+    rejects(&with("| DE => 1\n    | _ => 2"), "none of the types in `DE` is one of `A | B | C`");
+    rejects(&with("| AB(y) => if y.b: 1 else: 2\n    | C => 1"), "`A` has no field `b`");
+    rejects(&with("| AB(y, z) => 1\n    | _ => 1"), "`AB` stands for types here, and has one value: `AB(x)`");
+}
+
+#[test]
+fn functions_in_variables_can_ask_for_less() {
+    let with = |code: &str| format!("def type P = {{name: String, age: i32}}\ndef type E = {{message: String}}\ndef f(ps: Vec[P], text: String) -> () =\n    {}", code);
+    accepts(&with("let name = fn(p: {name: String}) => p.name\n    print(ps.map(name))\n    print(collect(ps.items().map(name)))"));
+    accepts(&with("let wrong = fn(e: {message: String}) => E(message = e.message)\n    let _ = readFile(path(text)).mapErr(wrong)"));
+    rejects(&with("let name = fn(p: {nick: String}) => p.nick\n    print(ps.map(name))"), "expected `mut (P) -> String`, found `({nick: String}) -> String`");
+    rejects(
+        "def g(ps: Vec[{name: String}]) -> () = ()\ndef type P = {name: String, age: i32}\ndef f(ps: Vec[P]) -> () = g(ps)",
+        "A function for all types with these fields takes a `T`, with `for T: {name: String}`",
+    );
+}

@@ -1,0 +1,23 @@
+# `_` never keeps a value: what nobody can use is released right away.
+def type C without copy = {n: i32, cleanup: Cleanup}
+def make(n: i32) -> C = {n, cleanup = onRelease(fn() => print("gone " + n.toString()))}
+def main() -> () =
+    let _ = make(1)
+    print("after new")
+    let c = make(2)
+    let _ = c.give
+    print("after give")
+    let d = make(3)
+    let (_, _) = (d.give, 1)
+    print("after tuple")
+    let e = (make(4), 1)
+    let (_, _) = e.give
+    print("after moved tuple")
+    let f = make(5)
+    let {n, cleanup = _} = f.give
+    print("after fields")
+    let g = make(6)
+    match g.give:
+    | _ => print("in match")
+    print("after match")
+    for _ in [make(7), make(8)].give: print("in loop")

@@ -1,0 +1,63 @@
+# Functions of the program that C keeps, and calls from threads of its own.
+def type Clock without copy = c
+def type Window without copy = c
+
+# Calls `f` so many times on each of some threads, and lets go of it then
+def onTick(clock: Clock, threads: i32, times: i32, f: given (i32, String) -> bool) -> () = c
+def makeClock() -> Clock = c
+def finish(clock: Clock) -> i32 = c
+# Calls it once, and does not keep it
+def once(f: given () -> i32) -> i32 = c
+# Stays until it is replaced
+def setHandler(f: Option[Clock], g: given (i32) -> ()) -> () = c
+def callHandler(n: i32) -> () = c
+def clearHandler() -> () = c
+
+def makeWindow(name: String) -> Window = c
+def nameOf(window: Window) -> String = c
+
+def type Named without copy = {name: String, cleanup: Cleanup}
+
+def show(named: Named, n: i32) -> () = print(named.name + n.toString())
+
+def main() -> () =
+    let sum = Mutex.new(0)
+    let clock = makeClock()
+    onTick(clock, 4, 250, fn(n, text) =>
+        sum.change(fn(all) => all = all + n + text.len())
+        true)
+    print(finish(clock))
+    print(sum.get())
+
+    # Waits for C, although no thread of the program could go on by itself
+    let (put, get) = channel()
+    onTick(clock, 1, 3, fn(n, _) =>
+        put.put(n)
+        n < 2)
+    print((get.get(), get.get()))
+    print(finish(clock))
+
+    # What it uses stays as long as C has it, and no longer
+    if true:
+        let named = Named(name = "first".repeat(1), cleanup = onRelease(fn() => print("first is gone")))
+        setHandler(None, fn(n) => show(named, n))
+    callHandler(1)
+    print("replace it")
+    setHandler(None, fn(n) => print(spawn(fn() => n * 2).wait()))
+    callHandler(2)
+    clearHandler()
+    callHandler(3)
+    print(once(fn() => sum.get()))
+
+    # Only for this thread. A task can have it, but is not the one that releases it
+    let window = makeWindow("window")
+    print(nameOf(window))
+    let (started, start) = channel()
+    let task = spawnWith(window.give, fn(own) => started.put(1))
+    # Waiting for this lets another thread run it
+    print(start.get())
+    task.wait()
+    print("still there")
+    let other = makeWindow("other")
+    print(nameOf(other))
+    print("end")

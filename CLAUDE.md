@@ -11,85 +11,560 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Structural typing with nominal anchoring**: Types are compared structurally but retain nominal identity
 - **Intersection types**: The `^` operator creates intersections like `i32^Add` (a type that is both i32 AND has the Add trait)
 - **Retroactive trait implementation**: Types can gain new capabilities after definition through open/close blocks
-- **Compositional type propagation**: When a base type implements a trait, structural types containing that base type automatically leverage that implementation
+- **Strict names**: A type name in a signature asks for that name. A function that only needs fields asks for them: `p: {name: String}`
+- **No automatic trait propagation**: Generic code can use a field's trait implementation, but the containing type does not implement the trait itself
 - **Full type annotations at function boundaries**: All function parameters and return types must be explicitly annotated - no type inference across function boundaries
-- **Complete type information at module boundaries**: All top-level definitions (types, functions, constants, traits) require explicit type annotations, enabling a fully-typed module registry that supports forward references and retroactive trait implementation
-- **Tuple-first collection literals**: `[1, 2, 3]` creates tuple expressions using square bracket syntax - there are no built-in list types
+- **Complete type information at module boundaries**: All top-level definitions have explicit types, so modules can be checked independently
+- **Tuples look the same everywhere**: `(a, b)` is a tuple as a value, as a type and in a pattern. `[a, b]` is a `Vec`
+
+## Programs
+
+- `endc` is the compiler (`src/bin/endc.rs`): `endc hello.end` makes `hello`. It takes a file or a directory with modules
+- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test`, `format` and `lsp`. It takes files too
+- Both are thin, and share everything in `src/lib.rs`. `dacapo` does not start `endc`
+- Neither is called `end`, because that is a reserved word in zsh and fish
 
 ## Architecture Overview
 
 ### Core Components
 
-1. **Lexer** (`src/lexer.rs`): Two-stage lexer that first creates token trees, then flattens them into a token stream
-   - Handles delimited expressions (parentheses, brackets, braces, blocks)
-   - Creates proper token hierarchy before parsing
+1. **Lexer** (`src/lexer.rs`): Hand-written and indentation-aware
+   - Emits `Newline`, `Indent` and `Dedent` tokens, except inside brackets and after an operator or comma
+   - A line that starts with an operator, `.` or the `for` of a signature continues the one before, if it is indented more
+   - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
+   - Spans count characters, not bytes
 
-2. **Parser** (`src/parser.rs`): Recursive descent parser using the `chumsky` crate
-   - Builds AST from flattened token stream
-   - Handles complex syntax like qualified types, generics, and open/close blocks
+2. **Parser** (`src/parser.rs`): Hand-written recursive descent. `parse_program(source)` is the only entry point
+   - An error abandons its definition and parsing resumes at the next one
+   - There is no partial tree: a program with syntax errors is never type checked
 
 3. **AST** (`src/ast.rs`): Abstract Syntax Tree definitions
    - Contains all language constructs: expressions, statements, types, traits
    - Uses spanned types for error reporting
 
-4. **Module Symbol Registry** (`src/checker.rs`): Complete fully-typed registry of all module symbols
-   - Collects ALL module definitions: types, functions, constants, traits with complete type information
-   - Enables forward references within modules and retroactive trait implementation
-   - Three-phase architecture: symbol collection → enhancement application → type checking
+4. **Type checker** (`src/checker/`): Takes parsed modules, returns a typed tree or errors with locations
+   - `mod.rs` runs the steps, `names.rs` and `interface.rs` collect definitions, `body.rs` checks function bodies
+   - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
+   - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
+   - `captures.rs` finds out what functions without a name use, and which of it they change
+   - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
+   - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
+   - `declarations.rs` checks signatures, and if implementations are complete. `patterns.rs` finds what a `match` does not cover
+   - `foreign.rs` has the border to C, and `index.rs` what editors want to know
+   - `tests.rs` has the tests, and `ported_tests.rs` those of an older type checker
+   - `verify.rs` re-checks every typed tree in debug builds
+   - `prelude.end` is the library that every module can use. Mostly written in End, except what is `builtin`
 
-5. **Type Checker** (`src/checker.rs`): Bidirectional type checking with contexts
-   - Implements complex type inference for intersection types and structural subtyping
-   - Uses ordered context for existential types and constraint solving
-   - Works with enhanced types from the fully-populated registry
+5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
+   - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
+   - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
+   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
+   - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
+   - `src/codegen/system.h` says what differs between systems, `posix.c` and `windows.c` do it
+   - `src/link.rs` runs `clang` on all modules in parallel and links them
 
-6. **Types** (`src/types.rs`): Core type system definitions
-   - Basic types (Bool, Nat, Int, Real, Char, Str)
-   - Composite types (Object, List, Dict, Tuple, Func)
+6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
 
-7. **Module System** (`src/module_system.rs`): Complete multi-module compilation system
-   - Module discovery and parsing from directory structures
-   - Export/import resolution with Python-style import syntax
-   - Three-phase compilation: Interface Collection → Dependency Resolution → Implementation Compilation
-   - Cross-module type checking with enhanced intersection types
+   - `src/library.rs` adds the modules of the library that are imported, such as `std.random`. They are in `src/library`, and part of the
+     compiler. In there they are called `std/random`, like a module of a package
+   - `src/native.rs` reads `[c]` of `dacapo.toml`, and says which C files are compiled and how
+   - `src/packages.rs` reads `dacapo.toml`, chooses versions, runs `git` and writes `dacapo.lock`. Modules of a dependency are called
+     `toml/parse`, those of the program itself `parse`. `Imports` has what each package can import
+
+7. **Diagnostics** (`src/diagnostics.rs`): Spans, and errors, which `ariadne` draws
+   - `src/hints.rs` finds names that look alike, and knows what people write in other languages
+
+8. **Tests** (`src/testing.rs`): Runs them and shows what went wrong
+
+9. **Language server** (`src/lsp.rs`): `dacapo lsp` for editors. It checks the whole program again after each change
+   - `src/checker/index.rs`: if `Names::is_indexing` is set, the checker notes what every name refers to, also in programs with
+     mistakes. New places where names are looked up in `body.rs` need a `refers`, or renaming misses them
+   - For completion, the program is checked with a marker at the cursor, and `suggest_members` or `suggest_names` sees it
+   - With a syntax error anywhere, only those are shown. `parse_partly` gives the definitions without one
+   - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
+
+10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
+    works on tokens, and refuses a result with other tokens or comments, or that means something else (`shape`). New syntax may need a rule in `has_space`
+
+11. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
 - **Type definitions**: `def type Person = { name: String, age: u8 }`
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
-- **Traits**: `def trait Print for T: type = { print: (T) -> str }`
+- **Traits**: `def trait Print for T: type = { print: (T) -> String }`
+- **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32]^Countdown`
 - **Trait implementation**: Open/close blocks for retroactive implementation
 - **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
+- **One of several types**: `NotFound | BadNumber`, taken apart with `match`
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
-- **Tuple literals**: `[1, 2, 3]` creates tuple expressions (square brackets, not lists)
+- **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
 - **Module system**: Export-at-definition with `export def`, Python-style imports with `from module import item`
 - **Cross-module type checking**: Full intersection type system works across module boundaries
 
-### Tuple Design Philosophy
+### Tuples
 
-End-lang uses a distinctive approach to collection literals with different syntax for types vs expressions:
+```python
+def divide(a: i32, b: i32) -> (i32, i32) = (a / b, a % b)
 
-- **Tuple expressions**: `[1, 2, 3]` creates tuple values using square bracket syntax
-- **Tuple types**: `(i32, i32, i32)` defines tuple types using parentheses syntax
-- **No built-in lists**: There is no built-in `List[T]` type - collections must be user-defined
-- **Type annotations**: Tuples have explicit arity - `[1, 2, 3]: (i32, i32, i32)` not `List[i32]`
-- **Parser design**: Square brackets `[...]` map to `Expr::Tuple`, parentheses `(...)` map to `Type::Tuple`
-- **Structural typing**: Tuples participate in the intersection type system like other types
-
-**Key Distinction - Expression vs Type Syntax**:
-```rust
-# Type definitions use parentheses
-def type Dataset = {values: (Number, Number, Number), count: i32}
-
-# Expressions use square brackets
-def dataset: Dataset = Dataset(values = [Number(value = 1), Number(value = 2), Number(value = 3)], count = 3)
-
-# Complete example
-def coordinates: (f64, f64, f64) = [1.0, 2.0, 3.0]  # Correct
-def invalid: List[i32] = [1, 2, 3]                  # Error: List undefined
+def main() -> () =
+    let (quotient, rest) = divide(17, 5)
 ```
 
-**Rationale**: This design emphasizes explicit typing and structural composition over convenient but potentially ambiguous collection types, while maintaining clear separation between type and expression syntax.
+- `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
+- `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
+- Tuples with up to 8 values can be printed, compared, sorted and used as keys, if all of their values can. Longer ones need a type
+  with names. The library lists every length, since a trait cannot be implemented for all of them at once
+- Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
+- `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
+
+### Matching and Choosing Values
+
+```python
+def describe(n: i32, unit: String) -> String = match (n, unit):
+    | (0, _) => "nothing"
+    | (1, "day") => "a day"
+    | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
+```
+
+- Patterns can be numbers, texts, characters, `true` and `false`, but no numbers with a decimal point. Something has to cover
+  all other values, which the compiler checks
+- Inside of brackets, there are no blocks, but an arm or `else` still belongs to the `match` or `if` above it whose column fits
+- `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
+  need parentheses
+
+### Errors
+
+```python
+def type BadNumber = {line: i32, message: String}
+def load(path: String) -> Result[String, NotFound] = ...
+def parse(text: String) -> Result[i32, BadNumber] = ...
+
+def total(path: String) -> Result[i32, {message: String}] =
+    let text = load(path)?
+    Ok(parse(text)? + 1)
+
+def main() -> Result[(), {message: String}] =
+    print(total("numbers.txt")?)
+    Ok(())
+```
+
+- `x?` is the value of a `Result` or `Option`. Without one, the function returns the error or `None`. In a function without
+  a name, it returns from that one
+- The error becomes the type that the function fails with. Above, both have the field that it asks for
+- A `Result` that is passed on converts in the same way, as in `def save() -> Result[(), FileError] = writeFile(path, text)`
+- `r.orPanic()` stops the program if there is an error. It is for what can only fail if the program is wrong, such as `regex("[a-z]+").orPanic()`,
+  and for tests. For an `Option`, it says what is missing: `words.first().orPanic("there is a word")`
+- `r.mapErr(fn(e) => ...)?` changes the error, `option.okOr(error)?` adds one, and `r.ok()?` leaves it out
+- A `Result` that nothing is done with is an error. `let _ = f()` says that it does not matter
+- `r.context("settings.toml")?` puts what it is about in front of the message, and makes it a `Problem`, which has nothing else
+- If `main` returns an error, the program prints it to the error output and ends with code 1. It needs `ToString`, or a
+  field `message: String`
+
+### One of Several Types
+
+```python
+def type LoadError = NotFound | BadNumber          # a name for them
+
+def total(path: String) -> Result[i32, LoadError] = Ok(parse(load(path)?)? + 1)
+
+def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
+    | Ok(n) => Ok(n)
+    | Err(NotFound) => Ok(0)                       # or `NotFound(e)`, where `e` is a `NotFound`
+    | Err(rest) => Err(rest)                       # `rest` is a `BadNumber`
+```
+
+- `A | B` is the same as `B | A`. An `A` can be used where it is expected, and so can an `A | B` where `A | B | C` is
+- It works for all types with a name, and built-in ones such as `i32 | String`. In a pattern, `i32(n)` is for the `i32`
+- A field that all of them have can be read, as in `e.message`. An `A | B` is also a `{message: String}` then
+- A variable in a pattern has the types that the arms above leave over
+- A name such as `LoadError` can be in a pattern too: `| Err(StoreError(e)) => ...` is for all types that it stands for, as far as they are possible there, and
+  `e` is a `StoreError`
+- It has to be written. `if b: 1 else: "a"` is an error, unless an `i32 | String` is expected
+- A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
+- It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
+  so there is no `==`
+- It cannot be the bound of a type parameter. For a bound such as `{message: String}` it can be the argument, if the fields are always copied
+- It can contain a type parameter:
+
+```python
+def retry(times: i32, f: () -> Result[T, E]) -> Result[T, E | Timeout] for T: type, E: type = ...
+
+def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: type, E: type = match r.give:
+    | Ok(x) => Ok(x.give)
+    | Err(Timeout) => Ok(other.give)
+    | Err(rest) => Err(rest.give)                  # an `E`
+```
+
+- `E` can be any type, also an `A | B`, or one with a `Timeout` in it. Then a `Timeout` of `f` cannot be told apart from
+  another, and the result is still only an `E | Timeout`. The first arm that fits is used
+
+### Values That Move, and Values That Must Be Used
+
+```python
+def type Random without copy = {private state: i32}
+def type Change = | Insert(String) | Delete(i32)
+def MustUse^Change
+export def String.replace(self: String, part: String, other: String) -> String^MustUse = ...
+```
+
+- `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. It is for types where a
+  copy would be a mistake, although they only contain numbers or texts
+- What contains one moves too, and has to say it as well: `def type Game without copy = {random: Random}`. That includes types with
+  a `Vec` or `Map` in them, and trees. So every definition tells if its values move. For `Option[T]` and other types with type
+  parameters, it depends on what those stand for, and only the rest counts. Editors can add the words
+- `MustUse` is a trait without methods. It is an error to call a function that gives a value of such a type, and do nothing with it.
+  `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
+- Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
+  `MustUse`, and `Cleanup` both. The compiler has no list of such types
+- `def trait Iterate for T: type without copy, ...` asks for it: a type whose implementation changes it (`mut self`) has to be `without copy`.
+  Otherwise a function that got a copy would move only that one forward. Generic code does not have to say anything
+- `without` and `copy` are ordinary names everywhere else
+- Why one is a trait and the other is not: a value can always be used as one with fewer facts, so a trait has to be something that
+  can be forgotten. `without copy` takes something away, so it belongs to the name of the type
+
+### Traits Without a Body
+
+```python
+def type Color = | Red | Green | Mixed(i32, String)
+def Equal^Color                                  # compares all parts
+def Equal^Pair[T, U] for T: Equal, U: Equal
+def MustUse^Change                               # there is nothing to write
+```
+
+- `def Trait^Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
+  `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
+
+### Spreading Fields
+
+```python
+def type Order = {id: i32, item: String, count: i32}
+def type Priced = Order^{price: i64}
+
+def withPrice(order: Order, price: i64) -> Priced = {**order, price}
+def worth(price: i64, count: i32) -> i64 = price * i64(count)
+def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(sum, x) => sum + worth(**x))
+```
+
+- `**value` stands for all fields of a value that are needed there, by their names: in a call, in `Priced(...)` and in `{...}`. If nothing says
+  what is needed, those are all fields
+- Nothing is overwritten: a field that is there twice is an error. To change one, change a copy
+- `**x.give` moves the fields, and `**x.share` shares them, if they are not always copied. Only those that are needed move
+- For a type parameter, only the fields of its bound are there, and private fields of other modules never are
+- There is no `*` for tuples, and there are no functions with any number of arguments. The arguments of a function value and the values of a variant have
+  no names, so `**` is not for them
+
+### Fields by Their Names
+
+```python
+def withPrice(order: Order, price: i64) -> Priced = {**order, price}      # price = price
+let {name, age} = person
+let {name = who, address = {city}} = person     # another variable, and nested
+
+match event:
+    | NotFound({path}) => ...
+    | Moved({from_x = 0, to_x}) => ...          # a field with a certain value
+
+for {shop, part} in batches: ...
+people.map(fn({name, age}) => name + age.toString())
+```
+
+- `{name}` stands for `{name = name}`, and `{tags.give}` for `{tags = tags.give}`, also with `.share` and `.ref`. That is only for variables, and only in braces
+- A pattern works for every value that has these fields: any type, a type parameter with such a bound, or an `A | B` if all types have them.
+  Private fields of other modules are not there
+- It borrows, moves and changes like one for a tuple: `= person`, `= person.give` and `= person.mut`
+- If a value is new or moves, a `Cleanup` in it that the pattern does not list is an error, because it would be released right away. `cleanup = _` says that this is fine
+- Parameters of a `def` have a name and a type, and no patterns
+
+### Private Fields
+
+```python
+# bank.end
+export def type Account = {owner: String, private balance: i64}
+export def Account.new(owner: String) -> Account = {owner, balance = 0}
+export def Account.balance(self: Account) -> i64 = self.balance
+```
+
+- Other modules do not see a field that is marked `private`. They cannot read, change or ask for it, as with
+  `{balance: i64}`, and only the module itself can make values of such a type
+- In the same module, `private` makes no difference
+- Inside its module, `x.balance` is the field, also if there is a method with the same name
+
+### Sizes
+
+```python
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+def same(a: Array[i32, N], b: Array[i32, N]) -> i32 for N: size = N
+
+def main() -> () =
+    let t = tensor(rows = [[1, 2, 3], [4, 5, 6]])  # tensor[i32, 2, 3]
+```
+
+- `N: size` is a type parameter that stands for a number. In a function it is an `i32`, as in `range(0, N)`
+- `Array[T, N]` has N elements, which are part of the value. Where one is expected, `[a, b]` is an `Array[T, 2]`
+- Sizes can be computed with `+` and `*`:
+
+```python
+def push(a: Array[T, N], x: T) -> Array[T, N + 1] for T: type, N: size = a.with(x)
+def rest(a: Array[T, N + 1]) -> Array[T, N] for T: type, N: size = a.rest()     # never an empty one
+def type Grid for T: type, W: size, H: size = {cells: Array[T, W * H]}
+```
+
+- There is no `-`, since there could be less than nothing. A function that takes something away writes the larger size with a `+`, and then cannot be called
+  with an array that may be too small
+- `N + 1` and `1 + N` are the same. If a call needs `N + 1` elements and gets 4, `N` is 3. For `a.split()`, the expected type says where
+- An `Array` has `with(x)`, `a + b`, `rest()`, `split()`, `flatten()`, and `first()` and `last()`, which are only there if it cannot be empty
+
+### Functions Without a Name
+
+```python
+def adder(n: i32) -> (i32) -> i32 = fn(x) => x + n
+
+def main() -> () =
+    print([1, 2, 3].map(adder(10)))
+    let sum = [1, 2, 3].fold(0, fn(total, x) =>
+        let double = x * 2
+        total + double)
+```
+
+- `fn x => ...` is short for `fn(x) => ...`. Types can be written, as in `fn(x: i32) -> i32 => ...`, and must be
+  if nothing says what they are
+- They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
+  Only the fields that are used count, such as `self.items`
+- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
+- They can be returned and stored, because they keep what they use. They cannot move it
+
+One that changes a variable around it has the type `mut (A) -> B`:
+
+```python
+def twice(f: mut () -> ()) -> () =
+    f()
+    f()
+
+def main() -> () =
+    let total = 0
+    twice(fn() =>
+        total = total + 1)
+```
+
+- A `mut (A) -> B` parameter also takes functions that change nothing. An `(A) -> B` one does not take those that do
+- It can be called, kept in a variable and passed on, as `f` without `.mut`. It cannot be copied, stored or returned
+- While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
+- Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
+
+A function type can also have `mut` parameters, as in `(mut T) -> ()`. They work like those of other functions:
+
+```python
+def twice(x: mut T, f: (mut T) -> ()) -> () for T: type =
+    f(x.mut)
+    f(x.mut)
+
+def main() -> () =
+    let n = 1
+    twice(n.mut, fn(x) => x = x * 2)
+```
+
+- The result cannot borrow from a `mut` parameter. A function whose signature allows that cannot be used as a value
+
+### Threads
+
+```python
+def main() -> () =
+    let data: Vec[i32] = [1, 2, 3]
+    let task = spawn(fn() => data.fold(0, fn(a, b) => a + b))
+    data.mut.push(4)                                # the task still sees the old data
+    print(task.wait())
+    print(data.parallelMap(fn(x) => x * 2))         # in the same order
+    let (put, get) = channel()
+    spawn(fn() => data.each(fn(x) => put.put(x)))
+    for x in get: print(x)                          # ends when nobody has `put` any more
+```
+
+- Only functions that change nothing outside can run on other threads, which their type `(A) -> B` says. So there are no
+  data races, and every type can be sent
+- `spawnWith(data.give, fn(own) => ...)` gives a value to the task, which can change it as `own` without copying it, and releases it.
+  To give it away again in there, such as to close a file, pass it as an `Option` and take it out with `replace(own.mut, None)`
+- `v.mut.parallelEach(fn(x) => x = x * 2)` changes the elements in place, on several threads
+- `Mutex.new(value)` is for something that several tasks change. `m.change(fn(value) => ...)` is the only way to it, so
+  it is always unlocked again, and nothing can keep a reference to it. `m.get()` is a copy. Only one task can use it at
+  a time, so it is for tasks that do most of their work without it
+- `both(f, g)` calls two functions at the same time. `boundedChannel(n)` makes senders wait when `n` values are on the way
+- A `Task`, `Sender` or `Receiver` can be copied, and all copies mean the same one
+- `sleep(milliseconds(5))` lets other tasks use the thread. `after(seconds(1), f)` calls a function later, and `every(seconds(1), f)` again and
+  again, until nobody has the `Cleanup` that they give. So a timer in a variable stops at the end of the block, and one in a
+  value with that. A function never runs twice at the same time, and timers do not keep a program from ending
+- `receiver.getWithin(seconds(1))` is a `Result[T, TimedOut | Closed]`
+- The program waits for all tasks before it ends. A `panic` in a task stops it. So does a state where all threads wait
+- `END_THREADS` sets how many threads work at the same time, instead of the number of cores
+- Handing something to another thread takes around a microsecond, up to 16 for a tiny task. Give tasks more to do
+
+### Library
+
+`src/checker/prelude.end` is short and readable, and lists everything. The main parts:
+
+- `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
+  `sortBy`, `each`, `fold`, `any`, `all`, `zip`, `flatten`, ...
+- `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
+- `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
+  and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
+- `Set[T]`: `add`, `remove`, `contains`, `for x in set`, and `toSet(items)`
+- `String`: `split`, `splitOnce`, `lines`, `trim`, `contains`, `startsWith`, `stripPrefix`, `replace`, `repeat`, `toUpper`,
+  `toLower`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
+- `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
+  valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
+  a `message` that starts with it
+- A `Path` is not a text: `path("reports") / "may.csv"`, and `args().map(path)`. It has `name()`, `parent()`, `extension()`, `exists()`, `relativeTo(directory)`, ...
+  A variable called `path` hides the function
+- `listDirectory(path)` gives whole paths in order, and `makeDirectory(path)` also makes the ones around it. `removeDirectory(path)` is only for empty ones
+- `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file` reads,
+  `file.write(text)` writes, `readBytes(most)` and `writeBytes` are for what is no text, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
+  any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
+- A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `microseconds`, `minutes`, `hours`. It is never negative, and can be added, compared,
+  multiplied and printed. `let start = Instant.now()` and `start.elapsed()` measure time
+- `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
+  clean up after its values, usually in a function like `TempFile.new`:
+  `{path, cleanup = onRelease(fn() => removeFile(path))}`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
+- `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
+- `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
+  A `ref` of a record is never the record itself, even if it is always copied
+- `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
+- Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
+  `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
+- Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
+  `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
+  `Vec` passes them on, as in `self.things.itemAt(place)`. `tests/run/collections.end` has some
+- Implement `CollectionGive[I]` for `for x in c.give`, where every `x` belongs to the loop. Its `taken` gives an iterator that has the
+  elements, such as `self.things.give.taken()`. Each is released after its turn, and what is left when the loop ends early
+- `let words: Set[String] = gather(iterator)` makes the collection that is expected, and `c.mut.addAll(iterator)` adds to one. That works
+  for all that implement `CollectionFrom[T]`, with `empty` and `addItem`: `Vec`, `Set`, `Map` from pairs, and own types. For items that
+  can be an error, `gatherOk(iterator)?` gives all values, or the first error, and `gatherAll(iterator)` all errors, in a `Vec`
+- Every iterator has `map`, `filter`, `take(n)`, `skip(n)`, `enumerate()` and `zip(other)`, which give another iterator. It does nothing until
+  somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
+  cannot change variables outside. `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
+  but `text.chars().map(...)` is an iterator
+- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop always uses up an iterator,
+  since there is no `break`. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
+  belongs to the caller, who can go on with it if the function returns early. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+  `collect(it)` makes a `Vec`
+- `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
+  those with `.give`. Nobody can see that, except for `for (key, value) in map.mut`, which can change values. In generic code, a pair with a
+  part that can be changed is not a type, so a `Map` is not a `CollectionMut`. Pass `map.mut.valuesMut()`, which is one, and nothing else
+
+A definition of the program with the same name hides the one of the library.
+
+Other parts have to be imported, so that programs without them do not need to check them. `src/library` has these modules:
+
+- `from std.random import Random`: `Random.new()`, or `Random.seeded(1)` for the same numbers each time. `random.mut.within(range(1, 7))`,
+  `fraction()`, `chance(0.5)`, `pick(items)`, `shuffle(items.mut)`. A `Random` moves. `random.share` would give the same numbers again,
+  so use `random.mut.split()` for another task. `secretText(32)` is for passwords and tokens, since nobody can guess it
+
+- `from std.process import command`: `command("git", ["status"]).output()?` gives what it writes, `run()?` shows it, and `capture()?` has
+  everything without showing it, and `status()?` is the code. There is no shell. `inside(directory)`, `input(text)`, `variable(name, value)`, `within(seconds(5))`, and `file(path)` for an argument
+  that is never an option. `environment("HOME")` reads a variable
+- `from std.json import parseJson, object, ToJson`: `parseJson(text)?.root()` is a `Part`, with `get(key)?`, `find(key)?`, `text()?`, `integer()?`,
+  `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
+  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
+  people. A number is kept as it is written
+- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
+- `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
+  `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
+- `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
+  `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`, `moment.earlier(hours(1))`. Everything between the two needs a `Zone`
+- `from std.math import pi, round`: also `radians`, `degrees`, `clamp`, `modulo`, `gcd`, `power`, ..., and with it `x.abs()`, `[1, 2].sum()` and `mean()`.
+  They take ordinary numbers. Too many types would be in the way there
+
+- `from std.files import copyFile, moveFile, replaceFile, walk`: `copyFile(a, b)?` and `moveFile(a, b)?` fail with `Exists` if there is something, unlike
+  `copyOver` and `moveOver`. `replaceFile(path, text)?` never leaves half a file. `fileInfo(path)?` has the `size`, when it was `modified`, and the `permissions`, which look like
+  `rw-r--r--`. `setPermissions(path, p)?` and `setModified(path, moment)?` change these. `linkTarget(path)?` is `None` if it is no link.
+  For a link that leads nowhere, `fileInfo` is an error, so ask `linkTarget` first where that matters.
+  `for item in walk(directory)?.give` goes through a tree, and `temporaryDirectory()?` is one that is removed when nobody has it any more
+- `from std.encoding import toBase64, fromBase64, toHex, fromHex, urlPart, toQuery, parseQuery`: `fromBase64(text)?` gives bytes
+- `from std.hash import sha256, sha256File, signature, hashPassword, checkPassword`: a `Digest` prints as hexadecimal digits, and `parseDigest(text)?` reads them.
+  `Sha256.new()` is for data that comes bit by bit. `signature(message, key)` is an HMAC
+- `from std.csv import parseCsv, toCsv, csvRows`: `for row in parseCsv(text)?.rows`, with `row.text("name")?`, `row.integer("count")?` and errors with the line.
+  `csvRows(File.open(path)?.give)?` does not keep all of it
+- `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
+  has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
+  is a text as a pattern
+- `from std.net import connect, listen, Udp`: a `Connection` has `readLine()?`, `read()?`, `write(text)?`, `lines()` and `within(seconds(10))`, without which it
+  waits forever. `listener.serve(100, fn(connection) => ...)` answers each in a task, until `listener.stop()`
+- `from std.tls import connectTls`: the same, encrypted. The other side always has to prove who it is. `Trust.only(pem)?` is for own certificates, and
+  `answerTls` for servers
+- `from std.http import get, request`: `get(url)?.text()?`, or `request("POST", url)?.header(name, value).json(text).within(seconds(5)).send()?`. An answer such as 404
+  is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file, `receive(fn(bytes) => ...)?` and `receiveLines` give it bit by bit, and
+  `upload(kind, path)` sends a file. `Client.new()` keeps connections for its next requests, also for several tasks, and uses HTTP/2 if the server knows it. Then
+  all requests at the same time go through one connection. `connectWebSocket("wss://...")?` is the client for WebSockets
+- `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
+  answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
+  `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory.
+  `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless `webSocketFrom` names them
+- `from std.https import startSecureServer, Identity`: the same, encrypted and with HTTP/2. It is a module of its own, so that others do not need the library for TLS
+- `from std.websocket import Message`: `for message in socket.messages()` gives a `Text(text)` or `Binary(bytes)`, and `socket.receive()?` also says what went wrong.
+  `send(text)?`, `sendBytes(bytes)?`, `close()`. One task can receive while others send a `.share`. The other side is asked now and then if it is still there
+- `from std.url import parseUrl`: `url.host`, `url.with("q", text)`, `url / "part"` and `url.resolve(link)?`. The parts stay as they are written
+- `from std.compress import gzip, gunzip, gunzipFile, readZip, makeZip`: always with a limit for how large something can get.
+  `readZip(bytes.give)?.extract(directory)?` never writes outside of the directory
+
+`std.http2`, `std.hpack` and `std.headers` are only for the others. `Protocol` in `std.http2` has the rules without waiting for anything, so tests can give it any bytes. `Http2`
+reads and writes: whoever waits for something reads for all, so a `Client` has no task that would keep the program from ending. Whoever reads never waits until something
+is sent, since the other side can be waiting for this one to read (`flushLater`). The same goes for `std.tls` and the pings of `std.websocket`. What strangers send must never
+lead to a `panic`, and everything that costs them nothing is counted (`annoy`).
+
+They can have `builtin` functions, like the prelude, or a C file next to them, which is for more than a few lines of C. New modules go into `MODULES` in
+`src/library.rs`, which also says if they have C code, and what would be the `[c]` of a package. So a large C library is only downloaded for programs
+that import the module, and `tls.toml` and `compress.toml` name their versions. Those fix security problems, so look for newer ones now and then. No other module or package can be called `std`.
+
+The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
+prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
+function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
+
+### Tests
+
+```python
+def test "an empty text has no words" =
+    assertEqual(words(""), [])
+
+def test "settings are read" -> Result[(), FileError] =
+    assert(readFile(path("settings.toml"))?.contains("port"))
+    Ok(())
+
+def test "an empty list has no first element" =
+    shouldStop("index 0 is outside of the 0 elements")
+    first([])
+```
+
+- They can be in every module, where they also see private functions, or in the directory `tests` of a package, for example as
+  `tests/words.end`. Only `test` and `check` look at that directory. `build` and `run` leave out all tests
+- `dacapo test` runs all of them, each in a process of its own, at the same time. So one can stop, end or block the program.
+  Files are read from the directory of the package. `dacapo test -- words empty` only runs those with one of these in the name
+- `assertEqual(found, expected)` needs `Equal` and `ToString`. `assert(condition)` shows the line
+- After `shouldStop(message)`, the test has to stop the program with a message that has this in it
+- Tests of a dependency are ignored
+
+### Texts
+
+```python
+let text = "Grüße"
+text.len()                                    # 7, since it is in bytes, as in Rust
+text.chars().count()                          # 5
+for (at, c) in text.charIndices(): ...        # `at` is a position in bytes
+text.slice(4, 6)                              # "ß". `text.slice(0, 3)` stops the program, since it cuts the `ü`
+text.get(0, 3)                                # None
+fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{fffd}` for what is wrong
+```
+
+- A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
+- Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
+- `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
+  since a function that got a copy would not move yours forward. `chars.share` looks ahead
+- `isAlphabetic` and so on, upper and lower case are those of Unicode, and of Rust. `"ß".toUpper()` is `"SS"`
+- What people see as one character can be several, such as `é` with an accent of its own, a flag, or a family of emojis.
+  `text.graphemes()` goes through those, as texts, and is a cursor like `chars()`. Use it for the width of a column, or a
+  backspace. Two ways to write `é` are still not equal
+- `readBytes` and `writeBytes` are for files that are not texts
 
 ## Module System Architecture
 
@@ -100,24 +575,140 @@ End-lang features a complete multi-module compilation system that supports the f
 **Directory Structure**:
 ```
 examples/module_system/
-├── main.alg                    # Root module
+├── main.end                    # Root module
 ├── math/
-│   ├── mod.alg                 # math module
+│   ├── mod.end                 # math module
 │   ├── geometry/
-│   │   └── mod.alg            # math.geometry module
-│   ├── statistics.alg          # math.statistics module
+│   │   └── mod.end            # math.geometry module
+│   ├── statistics.end          # math.statistics module
 │   └── utils/
-│       ├── mod.alg            # math.utils module
-│       └── helpers.alg        # math.utils.helpers module
+│       ├── mod.end            # math.utils module
+│       └── helpers.end        # math.utils.helpers module
 └── graphics/
-    └── mod.alg                 # graphics module
+    └── mod.end                 # graphics module
 ```
+
+### Packages
+
+```toml
+# dacapo.toml
+name = "report"
+version = "0.1.0"
+
+[dependencies]
+gui = { path = "../gui" }
+toml = { git = "https://github.com/someone/end-toml", version = "1.2.0" }
+```
+
+```python
+from toml import parseToml, Value       # the name on the left in [dependencies]
+
+# mod.end of the package `toml`: all that others can import
+export from value import Value, Part
+export from parse import parseToml
+```
+
+- A package is a directory with a `dacapo.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
+  directories without a `dacapo.toml` still work, but have no dependencies
+- Methods of a type come along with it, if they are exported. `export from` works in every module
+- Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
+  The highest that any package asks for is used, never a newer one. 1.x and 2.x together are an error
+- `dacapo.lock` has the commits, and belongs into the repository of the program. With it, builds need no network once everything is in
+  the cache, and a tag that was moved is an error. `dacapo add URL` gets the newest version
+- A dependency cannot run anything while it is compiled. There is no registry, and there are no features or build scripts
+
+### C Code
+
+```python
+# counter.end, with counter.c next to it
+def type Handle without copy = c                       # something that only C can use and release
+def make(name: String) -> Handle = c
+def find(name: String) -> Option[Handle] = c           # NULL is `None`
+def next(counter: Handle) -> i32 = c
+def divide(a: i32, b: i32) -> {quotient: i32, rest: i32} = c
+```
+
+```c
+#include "counter.end.h"    // made by the compiler, with `src/codegen/foreign.h` in front
+#include "some_library.h"
+counter_Handle *counter_make(const end_text *name) { return end_make_handle(some_new(end_c_text(name)), some_free); }
+int32_t counter_next(counter_Handle *counter) { return some_next(end_pointer(counter)); }
+void counter_divide(int32_t a, int32_t b, counter_divide_result *result) { ... }
+```
+
+- There is no `unsafe`, and there are no pointers. Everything that can go wrong with memory is in `.c` files. `clang` checks them against the
+  header, and some warnings are errors there. `= c` is only for functions without a type, which are usually private. Without a C file, or with
+  something called `c`, it is an ordinary name
+- Numbers, `bool`, `char`, `String`, a `Vec` of numbers and handles can cross, and results can be a record of these. Arguments are only
+  borrowed. Texts for C end with a zero, and `end_c_text` stops the program if there is another one inside
+- A handle is released when nobody has it any more. A variable keeps it until the end of its block. `end_make_handle_in(whole, ...)` is for
+  a part of something, which keeps that alive. While C runs with a handle, no other thread is in a function with the same one
+- A package says that it has C code. It has the source, or says where it is. That is compiled for each system, always with `-O2`, and only again
+  after changes:
+
+```toml
+[c]
+sources = ["sqlite3.c"]             # besides those next to modules. From the package, or else from the download
+include = ["include"]
+define = { SQLITE_DQS = "0" }
+
+[c.download]
+url = "https://sqlite.org/2024/sqlite-amalgamation-3460000.zip"    # or a list, with others for when it cannot be reached
+sha256 = "712a7d09..."              # without it, the error says what it is
+
+[c.linux]                           # also macos and windows
+pkg-config = ["gtk4"]               # installed libraries that `pkg-config` knows. `PKG_CONFIG` names another one
+link = ["ssl"]                      # `libssl.so` of the computer. On macOS, there are `frameworks`
+```
+
+- A download is a `zip` or `tar` archive, and stays in the cache. `check` does not need it. The directory in it is also where headers are looked for.
+  It is for released archives with finished C files, since nothing in there runs
+- There are no other options for `clang`, and no build scripts. So a dependency still cannot run anything while it is compiled. Libraries that
+  need `configure` have to bring what it makes
+- `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed. For Windows, see below
+- C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut (i32) -> bool) -> () = c`, until its own one is done. For C, that
+  is `bool raw_each_f(struct raw_each_f *f, int32_t value1)`. It can pass `f` through a library as the `void *` that comes with a callback.
+  Such a function can use the same handles again, and gives a number, `bool`, `char` or nothing
+- C can keep a function whose parameter is `given`, as in `def onClick(button: Widget, f: given () -> ()) -> () = c`. `end_keep(&f->kept)` keeps it, and
+  `end_drop(f)` lets go of it, which most libraries call themselves if they get it as the cleanup function. Any thread can call such a function, also
+  one that C has started. As its type says, it changes nothing outside, except through a `Mutex` or a handle. While C keeps one, no deadlock is
+  reported, because C could still call it
+- A function that uses the handle which keeps it is never released, unless the library lets go of it when something is closed. `examples/gtk` does
+- `end_make_handle_here` is for what only works on the thread that made it, such as windows. Using it on another one stops the program. If the last
+  owner is on another thread, it is released on its own one, the next time that this calls C or is called
+- A C function that waits for something outside calls `end_start_waiting()` before and `end_stop_waiting()` after that, so that other tasks can run
+- There is no C++. For events, C can also put them into a queue, and End asks for the next one
+- `examples/sqlite` is a package with all of SQLite, which its tests download from sqlite.org
+
+### Windows
+
+- Programs work on Windows 10 and later, and so do the compiler and `dacapo`. That needs `llvm-mingw` from https://github.com/mstorsjo/llvm-mingw/releases,
+  with its `bin` in `PATH`, or `CLANG` with the path of its `clang`. Other kinds of `clang` need Visual Studio, for which there is nothing here
+- On Linux, `--target=x86_64-w64-mingw32` makes them, with `gcc-mingw-w64-x86-64-posix`. `END_RUNNER` names what runs programs for another system in
+  `dacapo run` and `dacapo test`, such as a script that calls `wine64`. Wine crashes with some variables of the environment, so use `env -i`
+- Everything is the same as on other systems: UTF-8 everywhere, `\n` for line ends, `/` in paths. `path("C:\\a")` is `C:/a`, and `C:/` is a start like `/`
+- `command("npm", [])` finds `npm.cmd` too. A `.bat` or `.cmd` file is run by `cmd`, for which nothing makes a `%`, `"` or line break safe. So such an argument
+  is `NotStarted`. The current directory is not searched
+- What stays different: a file that another program uses can be `NoPermission`, and links need rights that most users do not have. `sleep` can take up to 16 ms more
+- Windows is asked for each connection if it trusts the certificate, because its list only has those that were needed before
+
+### macOS
+
+- It works with the `clang` of Apple. GitHub runs all tests on it, since there is no way to try it on Linux
+- `posix.c` is for both systems. `shutdown` does nothing to a socket that listens there, and `sigaltstack` remembers what was disabled
+
+### Downloads
+
+- `.github/workflows/release.yml` makes them for Linux, macOS and Windows, and tries each on other machines, as somebody who has just downloaded it
+- A tag such as `v0.1.0` publishes them. `version` in `Cargo.toml` has to be the same. Changes to that file or to `.github/release` only try it out
+- `README.md` says that there is no release yet. With the first one, it has to say where to get it
+- The programs for Linux are built with a glibc of 2018. With musl, checking a program took ten times as long, because of how it allocates memory
 
 ### Export/Import Syntax
 
 **Export-at-definition syntax**:
 ```rust
-# math/mod.alg
+# math/mod.end
 export def type Number = {value: i32}
 export def add(x: Number, y: Number) -> Number = Number(value = x.value + y.value)
 export def multiply(x: Number, y: Number) -> Number = Number(value = x.value * y.value)
@@ -125,7 +716,7 @@ export def multiply(x: Number, y: Number) -> Number = Number(value = x.value * y
 
 **Python-style import syntax**:
 ```rust
-# main.alg
+# main.end
 from math import Number, add, multiply, subtract
 from graphics import Color, Shape, Drawable
 
@@ -135,73 +726,69 @@ def main() -> i32 =
     result.value
 ```
 
-### Three-Phase Compilation
+### Steps
 
-The module system uses a three-phase compilation architecture:
+1. **Parse** each module, in parallel
+2. **Names**: list what each module defines, in parallel (`names.rs`)
+3. **Interfaces**: resolve signatures, types, traits and implementations, in parallel (`interface.rs`)
+4. **Merge** the interfaces, serially: overlapping implementations, types defined as themselves
+5. **Check** every signature and body against the merged interfaces, in parallel
+6. **Generate** LLVM code for each module, in parallel
+7. **Compile** each with `clang`, in parallel, and link
 
-1. **Phase 1: Interface Collection**
-   - Collect module interfaces from all modules in parallel
-   - Extract exports: types, functions, constants, traits
-   - Build complete module registry without dependencies
+No step waits for another module's bodies, so modules can import each other, and definitions can be used
+before they appear. The output does not depend on the number of threads.
 
-2. **Phase 2: Dependency Resolution**
-   - Resolve import statements across modules
-   - Build dependency graph and topological ordering
-   - Validate import/export compatibility
+### Rules
 
-3. **Phase 3: Implementation Compilation**
-   - Compile modules in dependency order (levels)
-   - Type check with full cross-module symbol resolution
-   - Apply retroactive trait implementations globally
-
-### Key Features
-
-**Cross-Module Type Checking**:
-- Full intersection type system works across modules
-- Enhanced types from one module are available in importing modules
-- Retroactive trait implementations apply globally
-
-**Forward References**:
-- Modules can reference types/functions defined later in the same module
-- Cross-module forward references work through interface collection
-
-**Enhanced Type Propagation**:
-- Trait implementations in one module enhance types visible to importing modules
-- `open Add^Counter` in module A affects `Counter` usage in module B
+- A module sees its own names, its imports, then the prelude. Importing an enum also brings its variants
+- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type
+- Methods without a trait must be in the module of their type, and are private unless exported
 
 ### Important Implementation Details
 
-**Preprocessing Consistency**:
-- Both single-file and multi-module parsing use the same `preprocess_src()` function
-- Located in `src/utils.rs` and applied consistently in `src/main.rs` and `src/module_system.rs`
-- Critical for let statements in function bodies and proper block syntax handling
-
 **Parser Features**:
-- **Chained member access**: `r.end.value` fully supported through recursive parsing
-- **Tuple syntax**: Square brackets `[]` for expressions, parentheses `()` for types
+- **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
+- **Definition words**: `open`, `close`, `from` and `import` can be names after a dot, as in `File.open(path)`
+- **Permission words**: `mut`, `give`, `given`, `share` and `ref` are reserved, so they cannot be names
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
-- Complete end-to-end module system testing with `examples/module_system/`
-- All 8 modules parse and type check successfully
-- Complex features: imports, exports, chained member access, let statements in function bodies
+- `examples/module_system/` has 7 modules that parse and type check
 
 ## Development Commands
 
 ### Build and Run
 ```bash
 cargo build                    # Build the project
-cargo run <file.alg>           # Parse and analyze a single source file
-cargo run <directory>          # Parse and analyze a module collection
+cargo run -- check <path>      # Check a file, or all modules in a directory. `cargo run` is `dacapo`
+cargo run -- run <path>        # Compile and run. Needs clang 15 or later
+cargo run -- run <path> -- a b # Pass arguments to the program
+cargo run -- build -o x <path> # Compile to the executable x
+cargo run -- build             # Compile the package here, to target/debug/NAME
+cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `run` and `test`
+cargo run -- test <path>       # Run the tests of a file, directory or package
+cargo run -- new NAME [--lib]  # Make a package
+cargo run -- format [--check]  # Give all files the same layout, or list those that need it. The examples have to
+cargo run -- lsp               # The language server. `editors/vscode/README.md` says how to use it
+cargo run -- run               # The package around the current directory
+cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
+cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
+cargo run -- build --target=NAME <path>    # For another system, such as aarch64-linux-gnu
+cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
+cargo run -- check --threads=1 <p>         # Do not run anything in parallel
+cargo run --bin endc -- <path>             # Only the compiler
+cargo run --bin endc -- --parse-only <p>   # Stop after parsing
+cargo run --bin endc -- --check --trace <p>  # Also print the syntax tree and the typed tree
 ```
 
 ### Module System Examples
 ```bash
 # Single file mode
-cargo run examples/syntax.alg
+cargo run -- check examples/struct.end
 
 # Module collection mode
-cargo run examples/module_system    # Complete module system with 8 modules
+cargo run -- check examples/module_system    # A program with 7 modules
 ```
 
 ### Testing
@@ -210,13 +797,68 @@ cargo test           # Run all tests
 cargo check          # Fast syntax/type checking
 ```
 
+Tests of the library are written in End, in `tests/library`, and those of packages in `examples/*/tests`. `cargo test` runs them
+with `dacapo test`, in `packages_pass_their_tests`. A new example with tests has to be in `PACKAGES` of `tests/programs.rs`, or `all_packages_are_tested` fails. New tests of what a program computes belong there. The ones for the compiler
+are in Rust, or programs with an expected output.
+
+Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
+- A `tests/fail` program lists its expected errors as `# error: line: text`
+- A `tests/run` program must print its `.out` file, and end with the code in `# exit: N`
+- `memory_is_released` runs the same programs under valgrind, if it is installed
+- `tests/messages` has the drawn errors for each stage. Look at them after changing a message:
+  `UPDATE_MESSAGES=1 cargo test --test programs messages` writes them again
+- A `tests/build_fail` program passes the type checker, but cannot be compiled
+- `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
+- `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.
+  The sanitizers of `clang` look for races and wrong use of memory in them, and for races in the programs of `tests/run` with threads.
+  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. It always makes the same 3 programs, so after a change to ownership,
+  run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
+  belongs into `Maker::what`
+- `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
+  starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
+- `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
+- `tests/packages.rs` makes packages and git repositories in a temporary directory
+- `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
+- `cargo test --test programs -- --nocapture` lists the known failures
+
 ### Example Files
 The `examples/` directory contains various language examples:
-- `syntax.alg` - Main syntax examples (most up-to-date single file)
-- `types.alg`, `struct.alg`, `enum.alg` - Type system examples
-- `trait.alg` - Trait definition and implementation examples
-- `generic_*.alg` - Generic programming examples
-- `module_system/` - Complete multi-module system with 8 modules demonstrating:
+- `syntax_complete.end` - The reference for the language's syntax
+- `syntax.end` - More syntax
+- `word_count.end` - A small program that reads files
+- `errors.end` - Different types of errors, also of the library, `?` and `A | B`
+- `log_lines.end` - Reads and writes files line by line
+- `pipeline.end` - Counts words of files on several threads, with channels
+- `site/` - Makes a website from Markdown, with templates, a feed, a check for dead links, and a server whose pages load themselves again after
+  each change. It uses more of the library than anything else here, and has functions that only ask for some fields of a page
+- `backup/` - Makes backups, in a directory or on another computer with `serve`. The best example of handling errors: few kinds of them, by what to do
+  about them, trying again only where that helps, and `tests/failures.end`, where everything fails at random and every backup still has to be whole
+- `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
+  results that do not depend on timing
+- `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
+  stays and only updates what depends on a changed state. `refresh()` gives the changes as values, so it knows of no window. `todo/` is an app that
+  uses it in the terminal
+- `gui_gtk/` - Shows such views with `gtk/`. `todo_gtk/` is the same app in a window
+- `toml.end` - A tool that checks TOML files and turns them into JSON, with `std.cli`, `std.toml` and `std.json`
+- `settings/` - A package that reads its settings into types with `std.toml`
+- `runner/` - Runs the tasks of a project in parallel, like `make`. The largest use of the library: settings, options, other programs,
+  threads, a history in JSON, dates and statistics
+- `shop.end` - The books of a shop. The best example of structural types: functions that only ask for the fields they need, for orders,
+  refunds and purchases, and records that get more fields on their way
+- `sqlite/` - A package for databases, which downloads the source of SQLite. `raw.end` and `raw.c` are the border to C, and `mod.end` makes it hard to use
+  wrongly
+- `gtk/` - A package for windows with the GTK 4 of the computer, and a small program. Its tests need a display
+- `links.end` - Finds links of a page that lead nowhere, with `std.http` and `std.regex`
+- `chat.end` - A chat in the browser with WebSockets, where a slow guest does not keep the others waiting
+- `notes.end` - A small website with a form and JSON, with `std.server`
+- `matrix.end` - Matrices with sizes that are checked
+- `iterator.end` - A trait with several type parameters, and loops over an own type
+- `simplified.end` - A sketch of an older syntax. Does not parse
+- `types.end`, `struct.end`, `enum.end` - Type system examples
+- `trait.end` - Trait definition and implementation examples
+- `const.end`, `fn.end`, `fn_type.end`, `impl.end`, `object.end`, `complex_type.end` - One thing each, in a few lines
+- `generic_*.end` - Generic programming examples
+- `module_system/` - A program with 7 modules demonstrating:
   - Cross-module imports and exports
   - Complex type definitions and trait implementations
   - Chained member access and let statements in function bodies
@@ -238,447 +880,243 @@ End-lang enforces a clear distinction between **module boundaries** and **local 
 - **Let bindings**: `let x = value` or `let x: T = value` - type inference allowed within functions
 - **Local variables**: Type inference provides flexibility within function bodies
 
-**Rationale**: This design enables the fully-typed module registry while maintaining ergonomic local programming. Module boundaries require complete type information to support forward references, retroactive trait implementation, and cross-module imports.
+**Rationale**: Interfaces are known without looking at any body, while code inside functions stays light.
 
-### Parser Architecture
-The parser uses a two-stage approach:
-1. **Lexing**: Creates token trees with proper delimiter matching
-2. **Parsing**: Flattens token trees and builds AST using recursive descent
+### How Types Work
 
-### Type System Implementation
-- **Bidirectional typing**: Uses contexts for constraint-based type inference
-- **Structural subtyping**: Types are compared by structure while maintaining nominal identity
-- **Intersection handling**: The `^` operator creates complex subtyping relationships
+A type is a set of facts: the names it carries and the fields it has. `def type Person = {name: String}` gives
+values the name `Person` and a field `name`.
+
+- **`coerce(from, to)`**: `from` must provide every fact of `to`. Used for arguments, results, fields and
+  annotated variables. It adds a conversion that keeps only the needed fields
+- **`unify(a, b)`**: the types must be the same. Used inside type arguments, tuples and function types, so
+  `Option[Person]` is not an `Option[{name: String}]`
+- **Checking is bidirectional**: `check` has an expected type, `expr` finds one and takes the expected type as a hint
+- **Bounds are checked at the end of a body**, when all types are known
+- **`Ty::Error`** stands in after a reported error and fits everything, so one mistake gives one message
+
+Rules that are easy to miss:
+
+- Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
+- `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
+  `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
+- The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
+- All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
+- `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
+- A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
+  such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
+- A `ref` of a built-in value or a function is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
+  is not known yet, `Infer::shallow` does that later. For a record it stays a `ref`, also if that is always copied. `PLAN.md` says why
+- If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
+- Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
+  of the value, and does not work inside other types
+- `src/checker/foreign.rs` has all about `= c`: what can cross, and the header for C. `FunctionWriter::foreign` in `emit.rs` calls such a
+  function, and `ModuleWriter::bridge` makes what C calls for an argument that is a function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
+- `Pattern::Several` is for a name of some types of an `A | B | C`. What is in it is a pattern for only those (`part`), which are read where they are
+- `wrapped_function` in `body.rs` makes `fn(x) => f(x)` from `f`, if its type does not fit but calling it would. An `(A) -> B` fits a `(ref A) -> B`
+  without that (`Infer::coerce_functions`)
+- An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
+- `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
+  put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
+- `Pattern::Fields` has the type that it is for, since `check_left_out` in `permissions.rs` looks for a `Cleanup` that is not listed. In `patterns.rs`, all
+  fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
+- In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
+- `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
+- While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
+- `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
+  other `Infer` sees all fields, since layouts and copies need them. `private` is only a special word in front of a name
+- `A | B` is a `Ty::Union`, sorted by the `head` of its types, so that equal ones look the same. `Resolver::expand` replaces
+  the names of such types. In the typed tree, `A` becomes an `A | B` with `ExprKind::OneOf`. Everything names
+  its types and never their positions, which can be others once type parameters are known
+- A type parameter in an `A | B` can become several types or one of the others, so `Ty::union` puts types into order again
+  whenever they are replaced. `Infer::unify_unions` finds out what such a parameter is: everything that has no other place
+- While `Infer::in_place` is set, nothing converts to an `A | B` or from it. Bounds need that, since generic code reads the
+  fields of an argument where its type has them
+- A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
+  fields that are always copied
+- How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
+- A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
+  never are the type of a value. `size` is only a special word as the bound of a type parameter
+- `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown
+  part, and others wait in `Infer::waiting` until more is known. A trait cannot be implemented for an `Array[T, N + 1]`
+- An `Array` is copyable if its elements are. A loop over one borrows it all the same
+- If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
+  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+- What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
+  at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
+- `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
+  `Map` or `Set` goes through positions. `m[key] = value` calls `set`
+- `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
+- The body of `def Equal^T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
+  function, which `names.rs` ignores if `Equal` is not the one of the library
+- Only calls know about the `^MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
+- Arguments that are functions without a name are checked last, since the others can tell their parameter types
+- The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
+  implement a trait several times with different ones. If only one implementation fits, it decides types that are not
+  known yet. Otherwise the arguments of the call choose, then the expected type
+- Implementations that only differ in `ref` count as the same, because compiled programs do not have it
+- A method of an implementation can read a parameter that is `mut` in the trait, such as `Reader.next`, which only moves the file. Calls
+  for a known type go by the implementation, and generic code by the trait. `FunctionWriter::call` passes the value then
+- `items()`, `addAll`, `map` and so on are methods of all iterators or collections. Each is in a trait with one implementation for every
+  `I` with `Iterate[T]`, so there cannot be a second one. A method of the type, or a trait of the program, is found first
+- Changing an item of a loop, or a field of one, is an error if nothing uses the variable after that (`Event::Assigned` in `borrows.rs`), since
+  only `for x in v.mut` changes what is in `v`. `Local::item` has the advice. The same goes for the variables of a `match`, and for fields of a
+  copy such as `let p = people[0]` (`Local::copy_of`), and for parameters without `mut`, as in `def reset(n: i32) -> () = n = 0`. Those with a `Cleanup` are left out, as releasing one
+  does something
+- A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
+- `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
+  another map. If there are too few then, using a key without a value stops the program
+- A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
+- A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
+  and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
+- An argument that is always copied, such as a number, cannot be borrowed by what a function stores, and a `mut` function can only leave what it gives
+- The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[() -> i32]`:
+  the result is not borrowed from the `Vec` (`Inside::of_changed`)
+- A copy of a value with functions in it only borrows what those functions captured, and not what it was copied from. `HeldLoan::is_captured` marks
+  such loans, and whatever is not clear counts as captured (`Builder::captured`). Without a type, `let f = list.first().or(g)` is a reference, and no copy
+- What a function without a name puts into what it changes, or has in its result, is found out from its body (`Gives` in `borrows.rs`)
+- What a trait gives without a `ref`, as in `next: (mut T) -> Option[Item]`, is not borrowed from the `T` itself, but can be from what that
+  refers to. With `(ref T)`, it can be from both. `Inside` in `borrows.rs` checks implementations for that, and calls rely on it. To
+  the checker, what a parameter refers to is a loan that `is_outside`
+- A `ref` of a tuple is the tuple itself if all of its parts are always copied, such as `(String, ref Tree)`
+- Small functions of the library that are not generic cannot be inlined into programs, since each module is compiled on its own
+- `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
+- Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
+  block lasts until the end of the file
+- A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
+  trait's methods do not return the type itself
+- The body of a function can be a single assignment in the same line, as in `def reset(c: mut Counter) -> () = c.n = 0`. Constants and `let` cannot
+- After a `while true:`, which only a `return` ends, there is no value. There is no `break`
+- A function or branch without a result can end with a call that has one, as in `def f() -> () = set.mut.add(1)`. If nothing
+  says so, write `fn() -> () => ...`. After `return`, there must be no value
+- If the first branch of an `if` or `match` gives a `ref` of something copyable, the result is a copy
+- In a pattern, a name that starts with a capital letter must be a variant
+- An argument can contain a whole block, and so change variables. `changes` in `lower.rs` finds out if a value has to be read before.
+  Fields next to each other are independent, unless they are on the heap, where changing one can copy the others. Reading a value
+  before makes another owner, which costs a lot in a loop: it kept `Items.next` from being inlined
+- Reading a variable borrows it. Making it part of another value, or passing it to a `given` parameter, needs
+  `x.give` (moves) or `x.share` (adds an owner). `return x` and a last expression move by themselves, also for
+  variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
+  is still needed, so that is an error
+- While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
+  Different fields do not conflict. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
+  `Reader`, `Task` or `Cleanup`, both mean the same one
+- Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
+  gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
+  share sees, has no `mut`, such as `Writer.write`
+- A `let` has no `given`. It owns what is new, moved or shared, and borrows everything else. Only what comes from a constant is `Mode::Shared`,
+  which can be passed on without a word, but not changed
+- `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
+- A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
+  can borrow from every parameter
+- `match x.mut` binds variables that change parts of `x`
+- That only matters for types `without copy` such as `Vec` and `Cleanup`, those that contain themselves such as trees, type
+  parameters, and types with one of these in them, such as `Reader`. All other types are copyable, also with strings in them
+- Parameters are borrowed, whatever their type is: `p: Tree` and `x: T`. Those that own say `given`, as in `x: given T`. In a function,
+  `x: ref T` is the same as `x: T`. In a trait, it allows a result to be borrowed from the `x` itself
+- A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
+  Only `mut` and `given` parameters can be changed.
+  `x: mut {name: String}` accepts every type with that field
+- A trait is not a type: write `x: T` with `for T: Show`
+
+### How Compiled Programs Work
+
+- Values larger than a register are passed as pointers. The caller releases what it passes to a borrowed
+  parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
+- Strings, a `Vec`, and types that contain themselves are on the heap behind a count of their owners. Constants have a
+  count of zero, which never changes
+- A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
+  last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
+  changes, it only knows the address, and such a function is on the stack if it owns nothing
+- Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a
+  count of one is the only owner. After copying a value to change it, the old one may have no owner left
+- `src/codegen/unicode.c` has tables about characters, which `tests/unicode.rs` makes from Rust and compares with it.
+  `UPDATE_UNICODE=1 cargo test --test unicode` writes them again
+- Nothing but `posix.c` and `windows.c` calls the system, apart from what C has everywhere. New functions go into `system.h`, and into both. The C files of the
+  library can include it, and those that need more have a part for each, such as `files_posix.h` and `files_windows.h`. No other file may include
+  `windows.h`, which has names for thousands of things
+- On Windows, a full stack is an exception. `on_exception` has hardly any space left, so it lets the thread go on in `after_overflow`, over calls that never return
+- `src/codegen/runtime.c` has the threads. One lock protects tasks and channels. `running` counts the threads that do not
+  wait, and is raised by whoever wakes one up, so that it is zero only if nothing can go on any more
+- Timers are in a sorted list. One thread, `run_clock`, waits for the next one and puts a task for it into the queue. `sleeping`
+  counts threads that go on by themselves after some time, so that it is no deadlock if all others wait
+- Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what
+  was printed is written out
+- A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
+- `changeElements` of the library is trusted: it changes elements without checking that the `Vec` has one owner.
+  `parallelEach` makes sure of that first, and gives each thread other elements
+- The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
+- Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
+- `push` and `takeLast` are a part of the program as long as a `Vec` has one owner and enough room (`vec_end` in `emit.rs`), and only call the
+  runtime otherwise. Functions that get a function have an `inlinehint`, since `map` is slow if it calls one for each element
+- Before writing into a box or `Vec` with other owners, a program copies it. So changes are only visible through the
+  variable that was changed
+- `let _ = x.give` moves `x` into a variable that nobody uses, so it is released right there
+- Variables release what they hold after their last use, not at the end of their block. Those with a `Cleanup` somewhere
+  in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
+  inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
+  path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
+- Nothing is cleaned up after a `panic` or `exit`, but files are saved
+- An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
+  can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does
+- Fields are laid out in the order of their names, so types with the same fields have the same layout
+- Functions of the library that can stop the program get the position of their call as a last parameter (`Signature::is_placed`), so
+  that messages are about the program. Functions without a name in the library do not have it
+- `dacapo test` makes one program with all tests, which runs the one whose number is its argument (`Start::Tests`)
+- Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
+- A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
+  functions touch every page of the stack that they use, so that none can skip the protected page after it
+- Constants are computed when first used
+- After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
+- A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
+  The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found
+- Threads that C has started only count as running between `end_enter` and `end_leave`, around calls of functions that C can keep
+- `c_object` in `link.rs` remembers which files a C file includes, and compiles it again if one of them has changed
+- Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
+- Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
 
 ### Error Reporting
-Uses the `ariadne` crate for rich error reporting with:
-- Colored output and span highlighting
-- Detailed error messages for parsing failures
-- Recovery parsing to continue after errors
+Errors are printed with the `ariadne` crate, or as `path:line:column: error: message` with
+`--error-format=short`. They are ordered by file and position. Any error exits with status 1.
 
-## Registry Architecture and Type Information
-
-### Complete Type Information Storage
-
-End-lang's registry stores **complete type information** for all module-boundary definitions, enabling the intersection type system's advanced features like forward references and retroactive trait implementation.
-
-### ModuleSymbolTable Structure (`src/checker.rs:154-177`)
-
-```rust
-struct ModuleSymbolTable {
-    type_definitions: HashMap<String, Type>,     // Complete intersection types
-    function_signatures: HashMap<String, Type>,  // Full function type signatures  
-    constants: HashMap<String, Type>,            // Declared constant types
-    traits: HashMap<String, TraitDefinition>,    // Complete trait definitions with all members
-    enhancements: HashMap<String, Vec<String>>,  // Retroactive trait enhancement registry
-    // ... orphan rule and method tracking ...
-}
-```
-
-### What Gets Stored
-
-#### 1. **Types** → **Complete Intersection Types**
-- **Source**: `def type Person = {name: String, age: i32}` (required type annotation)
-- **Registry Entry**: `"Person" → Person^{name: String}^{age: i32}`
-- **Why**: Automatic nominal+structural intersection creation enables seamless subtyping
-
-#### 2. **Functions** → **Full Type Signatures**  
-- **Source**: `def add(x: i32, y: i32) -> i32` (required parameter and return type annotations)
-- **Registry Entry**: `"add" → (i32, i32) -> i32`
-- **Why**: Complete signatures enable forward references and method dispatch
-
-#### 3. **Constants** → **Declared Types**
-- **Source**: `def answer: i32 = 42` (required type annotation) 
-- **Registry Entry**: `"answer" → i32`
-- **Why**: Explicit types prevent inference ambiguity at module boundaries
-
-#### 4. **Traits** → **Complete Definitions with Member Types**
-- **Source**: `def trait Add for T: type = { add: (T, T) -> T }`
-- **Registry Entry**: Complete `TraitDefinition` with all member types and kinds
-- **Why**: Full trait information enables retroactive implementation and method resolution
-
-### Why Complete Type Information Matters
-
-#### **Forward References Work**
-```rust
-def useCounter(c: Counter) -> i32 = c.value  // ✅ Works before Counter is defined
-def type Counter = {value: i32}              // Defined later
-```
-**How**: Registry collects all type names in Pass 1, complete definitions in Pass 2
-
-#### **Retroactive Enhancement Possible**
-```rust
-def type Counter = {value: i32}              // Initially: Counter^{value: i32}
-open Add^Counter                             // Enhancement: Counter^{value: i32}^Add
-def add(a: Counter, b: Counter) -> Counter   // Function can use enhanced type
-close Add^Counter
-```
-**How**: Registry stores complete type information, then applies enhancements in-place
-
-#### **Method Dispatch Ready (Phase 4)**
-```rust
-def counter: Counter = {value = 5}
-def result: Counter = counter.add(other)     // Future: method call through enhanced type
-```
-**How**: Registry has complete trait member information for method resolution
-
-### Module Boundary vs Local Scope Design
-
-| **Context** | **Typing** | **Registry** | **Rationale** |
-|-------------|------------|--------------|---------------|
-| **Functions** | `def func(x: T) -> U` | Full signature | Clear interfaces, forward references |
-| **Constants** | `def name: T = value` | Complete type | Module interface clarity |
-| **Types** | `def type A = {fields...}` | Full intersection | Retroactive enhancement |
-| **Traits** | `def trait T = {members...}` | All member types | Method dispatch capability |
-| **Let bindings** | `let x = value` or `let x: T = value` | Not stored | Local inference flexibility |
-
-### Three-Phase Architecture Benefits
-
-1. **Phase 1 - Symbol Collection**: Complete registry enables forward references
-2. **Phase 2 - Enhancement Application**: Full type information allows retroactive modification  
-3. **Phase 3 - Type Checking**: Enhanced registry provides all types for bidirectional checking
-
-This design makes end-lang's intersection type system both **powerful** (retroactive traits, forward references) and **safe** (complete type information, orphan rule compliance).
+- A message is `problem. Advice`: the first sentence is the headline, and the others are drawn as `Help:`. A `.` in code between
+  backticks does not count. The advice says what to write, and has to be true, so try it
+- The place is the smallest one that is wrong, such as the name of a module and not the whole import. `Diagnostic::label` says what
+  is there, and `notes` show other places. If a type was expected, `explain_since` in `body.rs` says why
+- A `Note` with a `file` is in another one. In the checker, that is the number of the module, which `check_all` turns into that of the
+  file. Notes about the library are dropped there. Definitions keep their places in the interfaces for this
+- One mistake gives one error. What follows from it is left out: `Ty::Error` fits everything, and names of an import that failed
+  are not reported again
+- `Parser::advice` is for the syntax of other languages, by what was expected and what was found
 
 ## Key Files to Understand
 
-- `lang-design-summary.md` - Comprehensive language design document
-- `examples/syntax.alg` - Most current syntax examples
-- `src/main.rs` - Entry point showing parsing pipeline
+- `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
+- `lang-design-summary.md` - The language as it is, in a few pages. A test checks its examples. Update it when the language changes
+- `examples/syntax_complete.end` - Most current syntax examples
+- `src/lib.rs` - Both programs, with their options and all steps
 - `src/ast.rs` - Complete AST definitions
-- `src/parser.rs` - Parser implementation using chumsky
-- `src/checker.rs` - Bidirectional type checker
+- `src/parser.rs` - Parser implementation
+- `src/checker/mod.rs` - Entry point of the type checker
 
-## Type Checker Implementation Status
+## Status
 
-### Current Working Features ✅
-- **Bidirectional type checking** with synthesis and checking modes
-- **Basic types**: literals (Nat, Bool, Str), built-in types (i32, f64, bool, String, etc.)
-- **Binary operations**: arithmetic (+, -, *, /) and comparisons (==, <, >, etc.) with proper type synthesis
-- **Variable resolution**: function parameters and local variables
-- **Intersection types**: `A^B` with proper subtyping rules (`A^B <: A` and `A^B <: B`)
-- **Complete intersection-first type system**: ALL types are intersections internally ✅
-  - **Parser desugaring**: `{x: i32, y: i32}` parses to `{x: i32}^{y: i32}` field intersections
-  - **Automatic nominal intersections**: `def type Person = {name: String, age: i32}` creates `Person^{name: String}^{age: i32}`
-  - **Field constraint subtyping**: Object literals `{name = "Alice", age = 30}` work with nominal types
-  - **Complete field validation**: Missing or mismatched fields are properly caught
-- **Complete module symbol registry**: Collects ALL module symbols (types, functions, constants, traits)
-- **Forward reference support**: Variables and functions can reference later-defined types within same module
-- **Retroactive trait implementation**: `open Add^Counter` makes ALL existing `Counter` variables become `Counter^{value: i32}^Add`
-- **In-place type enhancement**: Enhancement registry directly modifies type definitions for true global transformation
-- **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections with correct timing
-- **Enhanced type resolution**: Type checker uses complete registry for all lookups from start
-- **Structural typing with nominal anchoring**: `Person^{name: String, age: i32}`
-- **Generic functions**: basic support for `def func(x: T) -> T for T: type`
-- **Function type checking**: parameters are properly added to context
-- **Subtyping**: Nat literals can subtype to integer types (i32, u32, i64, etc.)
-- **Member access**: Full field lookup for structs, intersection types, and nominal types (`person.name`, `obj.field`)
-- **Object literals**: Complete synthesis working seamlessly with nominal types
-- **Function calls**: Comprehensive support for nullary `func()`, single-argument `func(x)`, and multi-argument `func(a, b)` calls using tuple-based approach
-- **Real-world program support**: Successfully type checks `examples/syntax.alg` with complex features
+`PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
+M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-### Key Entry Points for Type Checker Work
-
-If you want to work on the type checker, start here:
-
-1. **Main entry point**: `check_program()` in `src/checker.rs:1521`
-   - This is called from `main.rs` and processes entire programs
-   - **Three-phase approach**: 
-     - Phase 1: Complete module symbol collection (`collect_module_symbols()`)
-     - Phase 1.5: In-place retroactive enhancement (`symbols.apply_all_enhancements()`)
-     - Phase 2: Enhanced type checking with complete registry
-
-2. **Module Symbol Registry**: `ModuleSymbolTable` struct at `src/checker.rs:154`
-   - **Complete registry**: Collects ALL module symbols (types, functions, constants, traits)
-   - **Two-pass collection**: Pass 1 collects type/trait names, Pass 2 processes definitions
-   - **Enhancement registry**: Tracks trait implementations from open/close blocks
-   - **Orphan rule validation**: Prevents implementation of foreign type intersections
-
-3. **Core bidirectional functions**:
-   - `synthesizes_to()` at `src/checker.rs:672` - infers types from expressions
-   - `checks_against()` at `src/checker.rs:178` - checks expressions against expected types
-   - `subtype()` at `src/checker.rs:494` - establishes subtyping relationships
-
-4. **Context management**: `Context` struct at `src/checker.rs:31`
-   - Ordered context with existentials, type variables, and solved types
-   - Enhanced with complete registry information from Phase 1
-   - Critical for constraint-based type inference
-
-### Priority Areas for Development
-
-The type checker now has **comprehensive support for intersection types with retroactive trait implementation**. The remaining development areas focus on advanced language constructs:
-
-1. **Method Dispatch Through Enhanced Intersection Types** (Phase 4)
-   - Method calls on enhanced types: `counter.add(counter)` where `counter: Counter^Add`
-   - Trait method resolution using registry information
-   - Integration with existing function call infrastructure
-
-2. **Cross-Module Registry Support** (Phase 4)
-   - Export/import complete module registries between modules
-   - Cross-module type checking with enhanced intersection types
-   - Module-scoped enhancement validation and propagation
-
-3. **Let Expressions** (`TODO` at `src/checker.rs:732`)
-   - AST support exists but type checker implementation needed
-   - Local variable binding with type inference: `let x = expr in body`
-   - Requires context management for locally scoped variables
-
-4. **Control Flow Expressions**
-   - If/else expressions with type checking for both branches
-   - Match expressions with exhaustiveness checking for sum types
-   - Loop expressions (for, while) with proper type analysis
-
-5. **Named Function Arguments** (`TODO` at `src/checker.rs:907`)
-   - Function calls with named parameters: `func(x: value, y: other)`
-   - Parameter name validation and reordering
-   - Integration with current tuple-based multi-argument system
-
-6. **Advanced Generic Constraints**
-   - Beyond basic `for T: type` constraints
-   - Trait bounds: `for T: Trait` constraint checking
-   - Higher-kinded types and complex generic relationships
-   - Generic function instantiation with constraint solving
-
-7. **Pattern Matching and Destructuring**
-   - Tuple destructuring: `let (a, b) = tuple`
-   - Struct destructuring: `let {name, age} = person`
-   - Enum pattern matching with exhaustiveness checking
-
-8. **Parser Enhancements**
-   - Floating point literal support for `examples/syntax_complete.alg`
-   - Complex control flow syntax parsing
-   - Advanced pattern matching syntax
-
-### Implementation Architecture
-
-The type checker follows the **Complete and Easy Bidirectional Typechecking** paper:
-
-**Reference**: Dunfield & Krishnaswami, "Complete and Easy Bidirectional Typechecking for Higher-Rank Polymorphism" (2019)
-- arXiv: https://arxiv.org/abs/1908.05839
-- Implements algorithmic bidirectional typing with existential types
-
-**Key concepts implemented**:
-- **Synthesis mode**: `expr ⇒ type` (infer type from expression)
-- **Checking mode**: `expr ⇐ type` (check expression against expected type)  
-- **Subtyping**: `type <: type` with constraint solving
-- **Context**: ordered list of type variables, existentials, and solved types
-- **Existential instantiation**: `instantiate_l()` and `instantiate_r()` functions
-
-**Critical Design Decision**: End-lang requires **full type annotations at function boundaries**. This means:
-- All function parameters must have explicit type annotations: `def func(x: i32, y: String) -> bool`
-- All function return types must be explicitly declared  
-- No type inference occurs across function calls - the type checker uses the declared types
-- This simplifies the implementation significantly and provides clear interface contracts
-- Local variables within functions can still use type inference
-
-### Understanding Type Checker Output
-
-When running `cargo run examples/syntax.alg`, you'll see debug output like:
-```
-check    Literal(Nat(42)) | i32    [context...]    Sub
-synth    Literal(Nat(42)) |        [context...]    1I=>  
-subtype  Nat | i32                 [context...]    <:NatToInt
-```
-
-This shows:
-- **check**: Checking expression against expected type (checking mode)
-- **synth**: Synthesizing type from expression (synthesis mode)
-- **subtype**: Establishing subtyping relationship
-- **Context**: `[...]` shows current typing context
-- **Rules**: `Sub`, `1I=>`, `<:NatToInt` are type checking rules applied
-
-### Debugging Tips
-
-1. **Enable detailed output**: The checker already prints debug traces
-2. **Context inspection**: Look at the `[context...]` to see available variables/types
-3. **Rule tracing**: Each rule application is logged (e.g., `Binary`, `Var`, `Sub`)
-4. **Panic locations**: Check the line numbers in `src/checker.rs` for unimplemented cases
-
-### Testing the Type Checker
-
-The type checker includes comprehensive test coverage. Run tests with:
-
-```bash
-cargo test           # Run all built-in tests (52+ test cases)
-cargo run examples/syntax.alg         # ✅ Real-world end-lang program (type checks successfully)
-cargo run examples/syntax_complete.alg # ❌ Has parsing issues with float literals (3.14159)
-```
-
-**Test Results**:
-- **Unit tests**: 52+ test cases covering intersection types, retroactive enhancement, forward references, orphan rule validation
-- **Real-world programs**: `examples/syntax.alg` with complex features type checks successfully
-- **Integration tests**: Complete module registry, enhancement application, and type resolution working
-
-**Implemented Test Cases Cover:**
-- ✅ **Basic constants**: `def answer: i32 = 42`
-- ✅ **Binary operations**: `def result: i32 = 2 + 3`, `def isEqual: bool = 5 == 3`
-- ✅ **Struct definitions**: `def type Person = { name: String, age: i32 }`
-- ✅ **Member access**: `def getName(p: Person) -> String = p.name`
-- ✅ **Object literals**: `def person: PersonType = { name = "Alice", age = 30 }`
-- ✅ **Function calls**: `def result: i32 = add(5, 3)` (multi-argument support)
-- ✅ **Generic functions**: `def times(a: T, b: T) -> T for T: type = a * b`
-- ✅ **Intersection types**: Nominal types get proper `Person^{fields}` intersection types
-- ✅ **Complete module registry**: All symbols (types, functions, constants, traits) collected
-- ✅ **Forward references**: `useCounter(c: Counter) -> i32` works before `Counter` is defined
-- ✅ **Retroactive trait implementation**: `open Add^Counter` enhances ALL existing `Counter` variables
-- ✅ **In-place type enhancement**: Registry directly modifies type definitions
-- ✅ **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections
-- ✅ **Enhanced type resolution**: Context uses complete registry information
-- ✅ **Real-world program support**: `examples/syntax.alg` with complex features type checks successfully
-- ✅ **Trait definitions and open/close blocks**: Full support for retroactive trait implementation
-- ✅ **Multiple enhancements**: Types can have multiple traits like `Counter^Add^Display`
-- ✅ **Subtyping**: Nat literals subtype to integer types (`42` → `i32`)
-- ✅ **Error handling**: Proper failures for missing fields, type mismatches, orphan rule violations
-- ✅ **Field intersection parsing**: `{x: i32, y: i32}` creates field constraint intersections
-- ✅ **Automatic nominal intersections**: All type definitions become intersections internally
-- ✅ **Field constraint validation**: Complete checking of field requirements and types
-- ✅ **Object literal → nominal subtybing**: `{name = "Alice"}: Person` type checking works
-- ✅ **Error detection**: Field mismatches, missing fields, and orphan rule violations properly caught
-
-**Example Working Programs:**
-```rust
-// Multi-parameter functions with tuple arguments
-def add(x: i32, y: i32) -> i32 = x + y
-def result: i32 = add(5, 3)
-
-// Object literals with computed expressions  
-def computedObject: ComputedType = {
-    sum = 5 + 3,
-    comparison = 10 > 5,
-    value = 42,
-}
-
-// Member access on intersection types
-def type Address = { street: String, city: String }
-def type Person = { name: String, address: Address }
-def getCity(p: Person) -> String = p.address.city
-```
-
-### Related Academic Work
-
-- **MLsub**: Stephen Dolan's work on algebraic subtyping
-- **Effekt**: Effects system with structural typing
-- **TypeScript**: Structural typing in practice
-- **OCaml**: Nominal typing with structural comparison
-- **Rust traits**: Retroactive implementation concepts
-
-## Dependencies
-
-- `chumsky` - Parser combinator library
-- `ariadne` - Error reporting and diagnostics  
-- `internment` - String interning (partially used)
-
-The type checker now provides **comprehensive support for end-lang's intersection-first type system**. **Major milestone achieved**: intersection types are now the fundamental primitive throughout the parser and type checker. 
-
-## Current Implementation Status (2024)
-
-### Phase 1-3 Complete ✅ - Major Milestone Achieved
-
-The type checker has achieved a **major milestone** with complete intersection-first type system and retroactive trait implementation:
-
-**Key achievements:**
-- **Complete module symbol registry**: ALL symbols (types, functions, constants, traits) collected with forward reference support
-- **Retroactive trait implementation**: `open Add^Counter` makes ALL existing `Counter` variables become `Counter^{value: i32}^Add`
-- **In-place type enhancement**: Registry directly modifies type definitions for true global transformation
-- **Two-pass orphan rule validation**: Prevents implementation of foreign type intersections with correct timing
-- **Enhanced type resolution**: Type checker uses complete registry for all lookups from start
-- **Real-world program support**: Successfully type checks `examples/syntax.alg` with complex features
-- **52+ passing tests**: Full coverage of intersection types, retroactive enhancement, and forward references
-
-### Technical Evidence
-
-**Debug Output from `examples/syntax.alg`**:
-```
-Type definitions: ["Vec3", "Option", "Person"]
-Enhancement registry: {"ScreenPrint": ["T"], "i32": ["Add"], "Vec": ["Add"]...}
-Applying retroactive enhancements...
-[Vec3: Vec3^{z: T}^{y: T}^{x: T}, Person: Person^{age: u8}^{address: String}^{name: String}, ...]
-Type checking completed successfully!
-```
-
-This shows the complete intersection-first type system working with:
-- Complete registry collecting all module symbols
-- Enhancement registry tracking trait implementations  
-- In-place retroactive enhancement applied
-- Enhanced intersection types throughout the context
-- Successful type checking of complex real-world programs
-
-### Architecture Achievement
-
-The implementation demonstrates that **intersection types can serve as the core primitive** for a practical programming language while maintaining ergonomic syntax. The type checker successfully handles:
-- Complex structural typing scenarios with proper bidirectional inference
-- Retroactive trait implementation across entire module scope
-- Forward references within modules
-- Orphan rule compliance preventing conflicting implementations
-- Real-world program complexity with multiple types, traits, and enhancements
-
-### Phase 4 Complete ✅ - Multi-Module System Achieved
-
-The compiler has achieved **complete multi-module compilation** with full intersection type system support:
-
-**Phase 4 achievements:**
-- **Complete module system**: 8-module examples/module_system fully working
-- **Three-phase compilation**: Interface Collection → Dependency Resolution → Implementation Compilation
-- **Cross-module type checking**: Full intersection types work across module boundaries
-- **Export/import resolution**: Python-style `from module import item` syntax fully implemented
-- **Enhanced type propagation**: Retroactive trait implementations apply globally across modules
-- **Directory-based module discovery**: Automatic module path resolution from filesystem
-- **Preprocessing consistency**: Single-file and multi-module parsing use identical preprocessing
-- **Parser enhancements**: Chained member access (`r.end.value`) and correct tuple syntax
-- **End-to-end validation**: All parsing, type checking, and compilation phases working
-
-**Technical Evidence from `examples/module_system`**:
-```
-Module collection mode: parsing directory "examples/module_system"
-Found 8 modules
-Successfully parsed 8 modules
-=== Phase 1: Interface Collection ===
-Phase 1 complete: Collected 8 module interfaces
-=== Phase 2: Dependency Resolution ===
-Phase 2 complete: Resolved dependencies for 8 modules
-=== Phase 3: Implementation Compilation ===
-Phase 3 complete: All modules compiled successfully
-Module collection compiled successfully!
-```
-
-**Current Status**: End-lang now has a **complete multi-module intersection type system** with full parsing, type checking, and compilation support. The implementation successfully demonstrates intersection types as a practical foundation for a modern programming language with advanced module system capabilities.
-
-**Next priorities**: Method dispatch through enhanced intersection types, advanced pattern matching, and performance optimizations.
+**Not supported yet**, and reported as errors: returning functions that change what they captured, and `mut` inside other types.
 
 ## Contributor Guidelines
 
-### Module System Development
-
-**Critical Implementation Details for Contributors**:
-
-1. **Preprocessing Consistency**: Any changes to parsing logic MUST maintain consistency between single-file and multi-module modes:
-   - Single file: `parse()` in `src/main.rs` uses `preprocess_src()` from `src/utils.rs`
-   - Multi-module: `parse_module_source()` in `src/module_system.rs` uses the same `preprocess_src()`
-   - **Never** modify parsing without ensuring both paths use identical preprocessing
-
-2. **Tuple Syntax Rules**:
-   - **Type definitions**: Always use parentheses `(T, U, V)` for tuple types
-   - **Expressions**: Always use square brackets `[value1, value2, value3]` for tuple values
-   - **Parser mapping**: `[...]` → `Expr::Tuple`, `(...)` → `Type::Tuple`
-
-3. **Member Access Parsing**:
-   - Chained access like `obj.field.subfield` is supported through recursive `.repeated()` parsing
-   - Located in `src/parser.rs` around lines 107-125
-   - Avoid breaking the chain by ensuring left-recursion is handled properly
-
-4. **Module System Architecture**:
-   - **Three phases must remain separate**: Interface Collection, Dependency Resolution, Implementation Compilation
-   - **Cross-module types**: Enhanced intersection types from one module affect all importing modules
-   - **Registry consistency**: `ModuleSymbolTable` must contain complete type information for cross-module resolution
-
-5. **Testing Requirements**:
-   - Any parser changes must pass both `cargo run examples/syntax.alg` (single file) and `cargo run examples/module_system` (multi-module)
-   - New language features should be tested in both modes
-   - Module system tests are integration tests - they validate the entire compilation pipeline
-
-### Common Pitfalls
-
-- **Forgetting preprocessing**: Adding new parsing logic without applying `preprocess_src()` will break let statements in function bodies
-- **Mixing tuple syntax**: Using `[T, U, V]` in type definitions or `(value1, value2, value3)` in expressions will fail parsing
-- **Breaking member access chains**: Modifying member access parsing without considering recursion will break `obj.field.subfield` syntax
-- **Incomplete registry information**: The module system requires complete type information at module boundaries - partial type information will break cross-module resolution
+- **Nothing may depend on a function body** other than the checking of that body. That is what allows
+  modules to be compiled in parallel
+- **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
+  to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
+- **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
+- Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
+- `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes
+  cancelled for that. Warnings of Rust are errors there
+- **Tests that pass at once** may test nothing. Plant a mistake, and see if they notice
+- **Documents:** what somebody has to know to work here goes into this file, the language into `lang-design-summary.md`, and decisions with their reasons and
+  what is missing into `PLAN.md`. A new module of the library is in the lists of the first two, and a new example in the one here
+- Run `cargo test` before committing. It covers the examples, single files and module collections

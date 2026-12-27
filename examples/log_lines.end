@@ -1,0 +1,30 @@
+# Copies the lines of a file that contain a word to another file, without reading all of it at once.
+#
+#     dacapo run examples/log_lines.end -- word from.txt to.txt
+
+def copy_lines(word: String, source: Path, target: Path) -> Result[i32, FileError] =
+    let input = File.open(source)?
+    # Closes the file as well, and fails if not everything could be written
+    let count = writeTo(target, fn(output) =>
+        let count = 0
+        for line in input:
+            if line.contains(word):
+                output.write(line + "\n")
+                count = count + 1
+        count)?
+    # Lines that are no text end the loop, which only this tells
+    input.give.close()?
+    Ok(count)
+
+def main() -> i32 =
+    let words = args()
+    if words.len() != 3:
+        printError("usage: log_lines word from.txt to.txt")
+        return 2
+    match copy_lines(words[0], path(words[1]), path(words[2])):
+    | Ok(count) =>
+        print(count.toString() + " lines")
+        0
+    | Err(error) =>
+        printError(error.message)
+        1

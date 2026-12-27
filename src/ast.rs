@@ -1,63 +1,37 @@
 use std::fmt;
 
-use crate::utils::*;
-// use internment::Intern;
-
-/*
-#[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Ident(Intern<String>);
-
-impl Ident {
-    pub fn new<S: ToString>(s: S) -> Self { Self(Intern::new(s.to_string())) }
-    pub fn as_ref(self) -> &'static String { self.0.as_ref() }
-}
-
-impl Deref for Ident {
-    type Target = String;
-    fn deref(&self) -> &Self::Target { &self.0 }
-}
-*/
+use crate::diagnostics::{Span, Spanned};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     Neg,
     Not,
-    //Propagate,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
-    // Sum
     Add,
     Sub,
-    // Product
     Mul,
     Div,
     Rem,
-    // Equality
     Eq,
     NotEq,
-    // Comparison
     Less,
     LessEq,
     Greater,
     GreaterEq,
-    // Logical
     And,
     Or,
-    Xor,
-    // Lists
-    //Join,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Literal {
     Bool(bool),
     Nat(u64),
-    Int(i64),
     Real(f64),
     Char(char),
-    Str(String), //Intern<String>),
+    Str(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,27 +42,16 @@ pub struct Generics {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub name: String,
+    pub name_span: Span,
     pub ty: Spanned<Type>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Struct {
-    // pub name: Spanned<String>,
-    // pub generics: Option<Generics>,
-    pub members: Vec<Item>,
+    /// Only for a field: other modules do not see it.
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumVariant {
     pub name: Spanned<String>,
     pub values: Vec<Spanned<Type>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Enum {
-    // pub name: Spanned<String>,
-    // pub generics: Option<Generics>,
-    pub variants: Vec<EnumVariant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,99 +61,161 @@ pub enum LiteralType {
     Int,
     Real,
     Char,
-    Str, //Intern<String>),
+    Str,
 }
 
 impl fmt::Display for LiteralType {
     fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
         match self {
-            LiteralType::Char => write!(f, "Char"),
-            LiteralType::Str => write!(f, "String"),
-            LiteralType::Int => write!(f, "Int"),
-            LiteralType::Nat => write!(f, "Nat"),
-            LiteralType::Real => write!(f, "Real"),
-            LiteralType::Bool => write!(f, "Bool"),
+            LiteralType::Char => write!(f, "char"),
+            LiteralType::Str => write!(f, "str"),
+            LiteralType::Int => write!(f, "int"),
+            LiteralType::Nat => write!(f, "nat"),
+            LiteralType::Real => write!(f, "real"),
+            LiteralType::Bool => write!(f, "bool"),
         }
+    }
+}
+
+/// A variable, or a field reached through one: `p.address.city`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub root: String,
+    pub fields: Vec<String>,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
+        write!(f, "{}", self.root)?;
+        self.fields.iter().try_for_each(|field| write!(f, ".{}", field))
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PermissionKind {
+    Given,
+    Ref,
+    Mut,
+}
+
+/// What the holder of a value may do with it. `origins` are the places a `ref` or `mut` was
+/// borrowed from, and are empty when not written out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Permission {
+    pub kind: PermissionKind,
+    pub origins: Vec<Spanned<Place>>,
+}
+
+impl fmt::Display for Permission {
+    fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
+        write!(
+            f,
+            "{}",
+            match self.kind {
+                PermissionKind::Given => "given",
+                PermissionKind::Ref => "ref",
+                PermissionKind::Mut => "mut",
+            }
+        )?;
+        if !self.origins.is_empty() {
+            let origins: Vec<_> = self.origins.iter().map(|o| o.0.to_string()).collect();
+            write!(f, "[{}]", origins.join(", "))?;
+        }
+        Ok(())
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Type {
-    // Generated only by parser errors.
-    Error,
-    Unknown,
-    //Named(String),
-    // Named(String, Vec<Spanned<Self>>),
+    /// `bool`, `str` and other names that are keywords.
     Literal(LiteralType),
     Ident(QualifiedType),
-    // List(Box<Spanned<Self>>),
-    // Dict(Box<Spanned<Self>>, Box<Spanned<Self>>),
-    Intersection(Box<Self>, Box<Self>),
+    /// The bound in `for T: type`.
     UniverseType,
+    /// The bound in `for N: size`.
+    AnySize,
+    /// A number as a type argument, as in `Array[f64, 3]`.
+    Size(u64),
+    /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
+    Arithmetic(Box<Spanned<Self>>, char, Box<Spanned<Self>>),
+    /// `pass`: a type that is declared but not defined yet.
+    Opaque,
     Tuple(Vec<Spanned<Self>>),
-    Enum(Vec<EnumVariant>),
     Struct(Vec<Item>),
-    FieldConstraint(String, Box<Spanned<Self>>),  // {field: Type} constraint
-    Func(Box<Spanned<Self>>, Box<Spanned<Self>>),
-    Existential(String),               // unknown variable, to be decided!
-    Quantification(String, Option<Box<Self>>, Box<Self>), // generics with optional constraint: ∀T: Constraint. Body
+    Enum(Vec<EnumVariant>),
+    /// `A^B`
+    Intersection(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    /// `A | B`, a value of one of these types.
+    Union(Vec<Spanned<Type>>),
+    /// Parameters and result.
+    Func(Vec<Spanned<Self>>, Box<Spanned<Self>>),
+    Permission(Permission, Box<Spanned<Self>>),
 }
 
-impl Type {
-    // what about existentials? can they not resolve to quantification?
-    fn is_monotype(&self) -> bool {
-        match self {
-            Type::Quantification(..) => false,
-            Type::Func(args, rtn) => {
-                // args.into_iter().fold(true, |a, b| a && b.0.is_monotype()) && rtn.0.is_monotype()
-                args.0.is_monotype() && rtn.0.is_monotype()
-            }
-            Type::Ident(ident) => ident
-                .type_args
-                .iter()
-                .fold(true, |a, b| a && b.0.is_monotype()),
-            Type::Tuple(elements) => elements
-                .into_iter()
-                .fold(true, |a, b| a && b.0.is_monotype()),
-            Type::Struct(items) => items
-                .into_iter()
-                .fold(true, |a, b| a && b.ty.0.is_monotype()),
-            Type::FieldConstraint(_, ty) => ty.0.is_monotype(),
-            Type::Enum(variants) => variants.into_iter().fold(true, |a, b| {
-                a && b
-                    .values
-                    .clone()
-                    .into_iter()
-                    .fold(true, |c, d| c && d.0.is_monotype())
-            }),
-            Type::Intersection(a, b) => a.is_monotype() && b.is_monotype(),
-            _ => true,
+fn write_list<T>(
+    f: &mut fmt::Formatter,
+    items: &[T],
+    mut item: impl FnMut(&mut fmt::Formatter, &T) -> fmt::Result,
+) -> fmt::Result {
+    for (index, value) in items.iter().enumerate() {
+        if index > 0 {
+            write!(f, ", ")?;
         }
+        item(f, value)?;
     }
+    Ok(())
 }
 
 impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Type::Error => write!(f, "Error!"),
-            Type::Unknown => write!(f, "Unknown!"),
-            Type::Ident(ident) => write!(f, "{}", ident),
-            Type::UniverseType => write!(f, "Universe type"),
-            Type::Tuple(elements) => write!(f, "({:?})", elements),
-            Type::Enum(variants) => write!(f, "{:?}", variants),
-            Type::Struct(members) => write!(f, "{:?}", members),
-            Type::FieldConstraint(field, ty) => write!(f, "{{{}: {}}}", field, ty.0),
-            Type::Func(rtn, args) => write!(f, "({}) -> {}", rtn.0, args.0),
             Type::Literal(literal) => write!(f, "{}", literal),
-            Type::Existential(ex) => write!(f, "{}^", ex),
-            Type::Quantification(a, constraint, ty) => {
-                if let Some(c) = constraint {
-                    write!(f, "(∀{}: {}. {})", a, c, ty)
-                } else {
-                    write!(f, "(∀{}. {})", a, ty)
-                }
+            Type::Ident(ident) => write!(f, "{}", ident),
+            Type::UniverseType => write!(f, "type"),
+            Type::AnySize => write!(f, "size"),
+            Type::Size(size) => write!(f, "{}", size),
+            Type::Arithmetic(left, operator, right) => {
+                let part = |ty: &Type| match ty {
+                    Type::Arithmetic(_, '+' | '-', _) if *operator == '*' => format!("({})", ty),
+                    ty => ty.to_string(),
+                };
+                write!(f, "{} {} {}", part(&left.0), operator, part(&right.0))
             }
-            Type::Intersection(a, b) => write!(f, "{}^{}", a, b),
+            Type::Opaque => write!(f, "pass"),
+            Type::Tuple(items) => {
+                write!(f, "(")?;
+                write_list(f, items, |f, ty| write!(f, "{}", ty.0))?;
+                write!(f, ")")
+            }
+            Type::Struct(fields) => {
+                write!(f, "{{")?;
+                write_list(f, fields, |f, field| write!(f, "{}: {}", field.name, field.ty.0))?;
+                write!(f, "}}")
+            }
+            Type::Enum(variants) => {
+                for variant in variants {
+                    write!(f, "| {}", variant.name.0)?;
+                    if !variant.values.is_empty() {
+                        write!(f, "(")?;
+                        write_list(f, &variant.values, |f, ty| write!(f, "{}", ty.0))?;
+                        write!(f, ")")?;
+                    }
+                }
+                Ok(())
+            }
+            Type::Intersection(a, b) => write!(f, "{}^{}", a.0, b.0),
+            Type::Union(types) => {
+                for (index, ty) in types.iter().enumerate() {
+                    write!(f, "{}{}", if index == 0 { "" } else { " | " }, ty.0)?;
+                }
+                Ok(())
+            }
+            Type::Func(parameters, result) => {
+                write!(f, "(")?;
+                write_list(f, parameters, |f, ty| write!(f, "{}", ty.0))?;
+                write!(f, ") -> {}", result.0)
+            }
+            Type::Permission(permission, ty) => write!(f, "{} {}", permission, ty.0),
         }
     }
 }
@@ -199,6 +224,8 @@ impl fmt::Display for Type {
 pub struct DefType {
     pub name: Spanned<String>,
     pub generics: Option<Generics>,
+    /// `without copy`: values move, so there is never a second one by accident.
+    pub without_copy: Option<Span>,
     pub ty: Spanned<Type>,
     pub exported: bool,
 }
@@ -210,30 +237,13 @@ pub struct QualifiedType {
 }
 
 impl fmt::Display for QualifiedType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
-        if self.path.len() > 0 {
-            write!(
-                f,
-                "{}",
-                self.path
-                    .clone()
-                    .into_iter()
-                    .map(|s| s.0)
-                    .collect::<Vec<String>>()
-                    .join("::")
-            )?;
-        }
-        if self.type_args.len() > 0 {
-            write!(
-                f,
-                "[{}]",
-                self.type_args
-                    .clone()
-                    .into_iter()
-                    .map(|s| format!("{}", s.0))
-                    .collect::<Vec<String>>()
-                    .join(", ")
-            )?;
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let path: Vec<_> = self.path.iter().map(|part| part.0.as_str()).collect();
+        write!(f, "{}", path.join("::"))?;
+        if !self.type_args.is_empty() {
+            write!(f, "[")?;
+            write_list(f, &self.type_args, |f, ty| write!(f, "{}", ty.0))?;
+            write!(f, "]")?;
         }
         Ok(())
     }
@@ -246,6 +256,14 @@ pub struct Open {
     pub exported: bool,
 }
 
+/// `def MustUse^Change`: the type has this trait, and there is nothing to write for it.
+#[derive(Debug)]
+pub struct Implement {
+    pub open: Open,
+    /// For something that is called `Equal`, the method that compares all parts.
+    pub equals: Option<Func>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Close {
     pub ty: Spanned<Type>,
@@ -254,13 +272,22 @@ pub struct Close {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FromImport {
     pub module_path: Vec<String>,
+    pub module_span: Span,
     pub items: Vec<String>,
+    pub item_spans: Vec<Span>,
+    pub span: Span,
+    /// Whether others can import the names from this module as well.
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectImport {
     pub module_path: Vec<String>,
+    pub module_span: Span,
     pub item: String,
+    pub item_span: Span,
+    pub span: Span,
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -269,39 +296,49 @@ pub enum ImportStatement {
     Direct(DirectImport),
 }
 
-// #[derive(Debug)]
-// pub enum LExpr<TExpr> {
-//     Error,
-//     Ident(QualifiedIdent),
-//     Call(Box<Spanned<TExpr>>, Vec<Spanned<Expr>>),
-//     Member(Box<Spanned<TExpr>>, Spanned<String>),
-// }
-
-// pub struct LLExpr {
-//     expr: Spanned<LExpr<LLExpr>>,
-// }
-
-// An expression node in the AST. Children are spanned so we can generate useful runtime errors.
 #[derive(Clone, Debug)]
 pub enum Expr {
-    Error,
     Literal(Literal),
     Tuple(Vec<Spanned<Self>>),
-    Object(Vec<(Spanned<String>, Spanned<Self>)>),
-    //Local(String),
-    // Ident(Spanned<String>),
+    /// `[a, b]`: a `Vec`.
+    List(Vec<Spanned<Self>>),
+    /// `{x = 1, **other}`. What has no name is a `Spread`.
+    Object(Vec<(Option<Spanned<String>>, Spanned<Self>)>),
     QualifiedIdent(QualifiedType),
-    //Let(String, Box<Spanned<Self>>, Box<Spanned<Self>>),
-    //Then(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    Unary(UnaryOp, Box<Spanned<Self>>),
     Binary(Box<Spanned<Self>>, BinaryOp, Box<Spanned<Self>>),
     Call(
         Box<Spanned<Self>>,
         Vec<(Option<Spanned<String>>, Spanned<Self>)>,
     ),
+    /// `**value` in a call or an `Object`: all fields that are needed there, by their names.
+    Spread(Box<Spanned<Self>>),
     Member(Box<Spanned<Self>>, Spanned<String>),
-    //If(Box<Spanned<Self>>, Box<Spanned<Self>>, Box<Spanned<Self>>),
-    //Print(Box<Spanned<Self>>),
-    Annotation(Box<Self>, Type),
+    /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
+    Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    Access(Box<Spanned<Self>>, AccessOp),
+    /// `value?` returns from the function if there is no value.
+    Try(Box<Spanned<Self>>),
+    Closure(Box<Closure>),
+    /// An `if` or `match` inside of brackets.
+    Control(Box<BlockExpr>),
+}
+
+/// `fn(x, y: i32) => x + y`
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub params: Vec<(Pattern, Option<Spanned<Type>>)>,
+    pub result: Option<Spanned<Type>>,
+    pub body: AssignExpr,
+}
+
+/// How a value is taken from a place: `x.give`, `x.share`, `x.ref`, `x.mut`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccessOp {
+    Give,
+    Share,
+    Ref,
+    Mut,
 }
 
 #[derive(Debug)]
@@ -309,70 +346,81 @@ pub struct Trait {
     pub name: Spanned<String>,
     pub generics: Generics,
     pub members: Vec<Item>,
+    /// Whoever implements it has to say this too, if a method changes the value.
+    pub without_copy: Option<Span>,
+    /// The names of the parameters of each member, or none.
+    pub params: Vec<Vec<Spanned<String>>>,
     pub exported: bool,
-}
-
-#[derive(Debug)]
-pub struct Impl {
-    pub name: Spanned<String>,
-    pub generic_args: Vec<Spanned<Type>>,
-    pub funcs: Vec<Func>,
 }
 
 #[derive(Debug)]
 pub struct Const {
-    pub name: Spanned<String>, //SrcNode<Ident>,
+    pub name: Spanned<String>,
     pub ty: Spanned<Type>,
     pub generics: Option<Generics>,
-    pub value: Box<Spanned<Expr>>, //SrcNode<Expr>,
+    pub value: Box<Spanned<Expr>>,
     pub exported: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Assign {
-    pub name: Spanned<String>,  //SrcNode<Ident>,
-    pub value: Box<AssignExpr>, //SrcNode<Expr>,
+    /// A variable or a field of one. The parser accepts nothing else.
+    pub target: Spanned<Expr>,
+    pub value: Box<AssignExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Let {
-    pub name: Spanned<String>, //SrcNode<Ident>,
+    pub pattern: Pattern,
     pub ty: Option<Spanned<Type>>,
-    pub value: Box<AssignExpr>, //SrcNode<Expr>,
+    pub value: Box<AssignExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ForExpr {
-    pub ident: Spanned<String>,
+    pub pattern: Pattern,
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct WhileExpr {
     pub expr: Box<Spanned<Expr>>,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
-pub struct Pattern {
-    pub ident: Spanned<String>,
-    pub members: Option<Vec<Self>>,
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    /// `_`, a variable, or a variant with patterns for its values.
+    Name(Spanned<String>, Option<Vec<Self>>),
+    /// A number, which can be negative, a text, a character or a `bool`.
+    Literal { value: Literal, negative: bool, span: Span },
+    Tuple(Vec<Self>, Span),
+    /// `{name, age = 3}`. Of `name`, there is also a pattern for a variable, with the same place.
+    Fields(Vec<(Spanned<String>, Self)>, Span),
 }
 
-#[derive(Debug)]
+impl Pattern {
+    pub fn span(&self) -> &Span {
+        match self {
+            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct MatchBranch {
     pub pattern: Pattern,
     pub body: Box<ControlExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatchExpr {
     pub expr: Box<Spanned<Expr>>,
     pub branches: Vec<MatchBranch>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct IfExpr {
     pub main_expr: Box<Spanned<Expr>>,
     pub main_body: Box<ControlExpr>,
@@ -380,20 +428,20 @@ pub struct IfExpr {
     pub else_body: Box<Option<ControlExpr>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Statement {
-    Error,
     Expr(Box<AssignExpr>),
     Let(Box<Let>),
     Assign(Box<Assign>),
+    Return(Option<Box<AssignExpr>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Block {
-    pub body: Vec<Statement>,
+    pub body: Vec<Spanned<Statement>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum BlockExpr {
     For(ForExpr),
     While(WhileExpr),
@@ -402,47 +450,43 @@ pub enum BlockExpr {
     Block(Block),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ControlExpr {
     Expr(Box<Spanned<Expr>>),
     Block(Block),
-    //Stmts(Vec<Statement>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum AssignExpr {
     Expr(Box<Spanned<Expr>>),
-    BlockExpr(Box<BlockExpr>),
-    //Stmts(Vec<Statement>),
+    BlockExpr(Box<BlockExpr>, Span),
 }
 
 #[derive(Debug)]
 pub struct Func {
-    // pub name: Spanned<String>, //SrcNode<Ident>,
     pub ty: Option<Spanned<Type>>,
     pub ident: String,
-    //pub generics: Generics,
-    //pub ty_hint: SrcNode<Type>,
+    pub ident_span: Span,
     pub args: Vec<Item>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
-    //body: Spanned<Expr>,
-    //pub body: Vec<Spanned<Expr>>, //SrcNode<Expr>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
+    /// The compiler writes the body.
+    pub is_derived: bool,
+    /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
+    pub is_test: bool,
 }
 
 #[derive(Debug)]
 pub enum Def {
     Func(Func),
-    // Enum(Enum),
-    // Struct(Struct),
     Type(DefType),
-    // Impl(Impl),
     Trait(Trait),
     Const(Const),
     Open(Open),
     Close(Close),
+    Implement(Implement),
     Import(ImportStatement),
 }
 

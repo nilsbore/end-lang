@@ -1,0 +1,53 @@
+# Every parameter is borrowed unless it says `given`, also if its type is a type parameter.
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def ToString^Tree.toString(self: Tree) -> String = self.name + self.kids.toString()
+
+def show(x: T) -> () for T: ToString = print(x)
+def copied(x: T) -> T for T: type = x.share
+def lent(x: T) -> ref[x] T for T: type = x
+def pick(first: bool, a: T, b: T) -> ref[a, b] T for T: type = if first: a
+else: b
+def put(all: mut Vec[ref T], x: T) -> () for T: type = all.mut.push(x.ref)
+def keep(all: mut Vec[T], x: given T) -> () for T: type = all.mut.push(x.give)
+def pairs(x: T, y: T) -> Vec[(ref T, ref T)] for T: type = [(x.ref, y.ref), (y.ref, x.ref)]
+
+def leaf(name: String) -> Tree = {name = name.repeat(2), kids = []}
+
+def main() -> () =
+    let t = Tree(name = "top ".repeat(1), kids = [leaf("a"), leaf("b")])
+    show(t)
+    show(leaf("temporary"))
+    show("a".repeat(3))
+    show(5)
+
+    # A copy is independent
+    let other = copied(t)
+    other.kids.mut.push(leaf("c"))
+    other.name = "other "
+    show(t)
+    show(other)
+
+    # Borrowed through a generic function
+    show(lent(lent(t).kids)[1])
+    show(pick(true, t, other))
+    show(pick(false, t.kids, other.kids))
+    let refs: Vec[ref Tree] = []
+    put(refs.mut, t)
+    put(refs.mut, other.kids[2])
+    show(refs)
+    for (a, b) in pairs(t.kids[0], other): print(a.name + b.name)
+
+    # Kept, with a share for whoever still needs it
+    let all: Vec[Tree] = []
+    keep(all.mut, other.share)
+    keep(all.mut, t.give)
+    all[0].name = "changed "
+    show(all)
+    show(other)
+
+    # A type parameter can also be a `ref`
+    let inner = copied(refs_of(all))
+    show(copied(inner[0]))
+    show(inner.len())
+
+def refs_of(all: Vec[Tree]) -> Vec[ref Tree] = all.map(fn(t) => t.ref)

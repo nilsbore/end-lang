@@ -1,0 +1,104 @@
+# Shows the views of `examples/gui` in windows of GTK. The views do not know about that.
+#
+#     from gui_gtk import showWindow
+#
+#     def main() -> Result[(), {message: String}] = showWindow("Todos", 480, 400, todoApp)
+from gui import Ui, View, Screen, Change, Look, Use
+from gtk import startGtk, handleEvents, wakeUp, scroll, NoDisplay, Window, Shown, Label, Button, Entry, Check, Box
+
+# Shows what `make` gives, until the window is closed.
+export def showWindow(title: String, width: i32, height: i32, make: (Ui) -> View) -> Result[(), NoDisplay] =
+    startGtk()?
+    let ui = Ui.new(wakeUp)
+    let content = Content.new(ui, make(ui))
+    let window = Window.new(title, width, height)
+    window.setContent(scroll(content.shown()))
+    window.show()
+    while handleEvents(): content.mut.refresh()
+    Ok(())
+
+def type Part without copy =
+    | Text(Label)
+    | Press(Button)
+    | Input(Entry)
+    | Switch(Check)
+    | Group(Box)
+
+def Part.shown(self: Part) -> Shown = {widget = match self:
+    | Text(it) => it.widget.share
+    | Press(it) => it.widget.share
+    | Input(it) => it.widget.share
+    | Switch(it) => it.widget.share
+    | Group(it) => it.widget.share}
+
+# The widgets for a screen
+export def type Content without copy = {
+    private screen: Screen,
+    private parts: Map[i32, Part],
+    # What the user has changed since the last time. The program could have decided for something else
+    private touched: Mutex[Vec[i32]],
+}
+
+export def Content.new(ui: Ui, view: View) -> Content =
+    let content: Content = {screen = Screen.new(ui, view), parts = Map.new(), touched = Mutex.new([])}
+    content.mut.refresh()
+    content
+
+export def Content.shown(self: Content) -> Shown = self.parts[self.screen.root()].shown()
+
+export def Content.refresh(self: mut Content) -> () =
+    for change in self.screen.mut.refresh().give: self.mut.apply(change.give)
+    for id in self.touched.change(fn(touched) => replace(touched.mut, [])):
+        match self.screen.look(id):
+        | Some(look) => self.show(id, look)
+        | None => ()
+
+def Content.apply(self: mut Content, change: given Change) -> () = match change:
+    | Make(id, look, use) =>
+        self.parts[id] = self.make(id, look, use)
+        self.show(id, look)
+    | Show(id, look) => self.show(id, look)
+    | Arrange(id, children) => match self.parts[id]:
+        | Group(box) => box.arrange(children.map(fn(child) => self.parts[child].shown()))
+        | _ => ()
+    | Remove(id) => match self.parts.mut.remove(id):
+        | Some(part) => part.shown().remove()
+        | None => ()
+
+def Content.make(self: Content, id: i32, look: Look, use: Use) -> Part =
+    let touched = self.touched
+    let touch = fn() => touched.change(fn(all) => all.mut.push(id))
+    match look:
+    | Label(text) => Text(Label.new(text))
+    | Press(label) =>
+        let button = Button.new(label)
+        button.onClick(use.press)
+        Press(button)
+    | Input(label, text) =>
+        let entry = Entry.new(text)
+        entry.setHint(label)
+        entry.onChange(fn(text) =>
+            use.enter(text)
+            touch())
+        Input(entry)
+    | Check(label, on) =>
+        let check = Check.new(label, on)
+        check.onToggle(fn(_) =>
+            use.press()
+            touch())
+        Switch(check)
+    | Group(is_row) => Group(Box.new(is_row))
+
+def Content.show(self: Content, id: i32, look: Look) -> () = match self.parts[id]:
+    | Text(label) => match look:
+        | Label(text) => label.set(text)
+        | _ => ()
+    | Input(entry) => match look:
+        | Input(_, text) => entry.set(text)
+        | _ => ()
+    | Switch(check) => match look:
+        | Check(_, on) => check.set(on)
+        | _ => ()
+    # These never change
+    | Press(_) => ()
+    | Group(_) => ()

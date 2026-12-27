@@ -1,0 +1,14 @@
+(Err(timeout 1), Err(A a[1]), Ok(done))
+Err(timeout 100)
+7
+(Ok(other), Err(A a[1]))
+Ok(5)
+(Some(B 9), None)
+B 9
+(5, true, x)
+B 4
+(<B 9>, <timeout 2>)
+(1, t)
+[1, 2]
+(timeout 3, A e[1, 2], 1)
+(A q[], Some(B 2))
