@@ -1,0 +1,41 @@
+# Moving a part of a value does not release the rest
+def type T without copy = {name: String, tags: Vec[String], cleanup: Cleanup}
+def type W for X: type without copy = {inner: X, cleanup: Cleanup}
+
+def T.new(name: String) -> T = {name, tags = [name.repeat(2)], cleanup = onRelease(fn() => print("released " + name))}
+def show(tags: given Vec[String]) -> () =
+    tags.mut.push("more")
+    print(tags)
+def shut(cleanup: given Cleanup) -> () = print("shut")
+def take(w: given W[X]) -> X for X: type =
+    let x = w.inner.give
+    print("taken")
+    x
+def tagsOf(t: given T) -> {tags: Vec[String]} = {tags = t.tags}
+def maybe(t: given T, b: bool) -> () =
+    if b: show(t.tags.give)
+    print("end of maybe")
+
+def main() -> () =
+    let a = T.new("a")
+    show(a.tags.give)
+    print("1")
+    let b = T.new("b")
+    shut(b.cleanup.give)
+    print("2")
+    let o = Some(T.new("c"))
+    match o:
+        | Some(c) => show(c.tags.give)
+        | None => ()
+    print("3")
+    let w: W[T] = {inner = T.new("d"), cleanup = onRelease(fn() => print("released w"))}
+    let d = take(w.give)
+    print("4 " + d.name)
+    print(tagsOf(T.new("e")).tags)
+    maybe(T.new("f"), true)
+    maybe(T.new("g"), false)
+    for i in range(0, 2):
+        let t = T.new(i.toString())
+        show(t.tags.give)
+        print("end of round")
+    print("end")

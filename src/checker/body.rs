@@ -1655,6 +1655,9 @@ impl<'a> BodyChecker<'a> {
                     values.push((found.len(), value));
                     // Nobody wrote this name, so there is nothing to rename.
                     found.push((Some((name, arg.1.end..arg.1.end)), (ast::Expr::Tuple(Vec::new()), arg.1.clone())));
+                } else if let Some(whole) = self.part_of_new(&value).filter(|_| self.env.is_cleaning(&self.infer.resolve(&value.ty))) {
+                    self.error(permissions::released(self.env, &whole), &arg.1);
+                    is_fine = false;
                 }
             }
             if !is_used {
@@ -1675,6 +1678,13 @@ impl<'a> BodyChecker<'a> {
         // Another value could be at the same address later.
         found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
         result
+    }
+
+    /// For a field of what `fields_after_spread` has put into a variable, the type of that.
+    fn part_of_new(&self, field: &Expr) -> Option<Ty> {
+        let ExprKind::Access(ast::AccessOp::Give, place) = &field.kind else { return None };
+        let whole = &self.frame.locals[permissions::Path::of(place)?.root];
+        whole.name.is_empty().then(|| self.infer.resolve(&whole.ty))
     }
 
     /// The fields of a value after `**`, and how to write that value.

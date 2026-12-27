@@ -95,6 +95,7 @@ def main() -> () =
 ```
 
 If a new or moved value has a `Cleanup` that the pattern does not mention, it would be released at once. So that has to be written, as `cleanup = _`.
+The same goes for using only a part of it, as in `temporaryDirectory()?.path`, or as a type without the `Cleanup`: keep it in a variable first.
 
 ### Sum Types (Algebraic Data Types)
 ```python

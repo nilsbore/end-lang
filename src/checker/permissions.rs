@@ -427,14 +427,17 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
                 // Keeping only parts that can be copied leaves the original alone.
-                if self.copyable(&expr.ty) {
-                    self.expr(inner, Need::Read);
-                    return Mode::Owned;
-                }
-                self.expr(inner, need)
+                let is_copied = self.copyable(&expr.ty);
+                let mode = self.expr(inner, if is_copied { Need::Read } else { need });
+                self.check_kept(inner, mode, &|name| Infer::new(self.env, &[]).facts(&expr.ty).fields.contains_key(name));
+                if is_copied { Mode::Owned } else { mode }
             }
             // A part of a new value.
-            ExprKind::Field(object, _) => self.expr(object, Need::Read),
+            ExprKind::Field(object, name) => {
+                let mode = self.expr(object, Need::Read);
+                self.check_kept(object, mode, &|other| other == name);
+                mode
+            }
             ExprKind::Index(object, index) => {
                 let mode = self.expr(object, Need::Read);
                 self.expr(index, Need::Read);
@@ -1208,6 +1211,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The same if only some fields of a new or moved value are used. A share leaves the original.
+    fn check_kept(&mut self, value: &Expr, mode: Mode, is_kept: &dyn Fn(&str) -> bool) {
+        if mode != Mode::Owned || matches!(value.ty, Ty::Held(..)) || matches!(value.kind, ExprKind::Access(AccessOp::Share, _)) {
+            return;
+        }
+        if cleaning_field(self.env, &value.ty, is_kept).is_none() {
+            return;
+        }
+        let place = match &unconverted(value).kind {
+            ExprKind::Access(AccessOp::Give, place) => place,
+            _ => value,
+        };
+        let variable = Path::of(unconverted(place)).filter(|path| !self.locals[path.root].name.is_empty());
+        let message = match variable {
+            Some(path) => format!(
+                "this would release the rest of `{}` right away. Only move the fields that are needed, and it keeps the others",
+                self.show(&path)
+            ),
+            None => released(self.env, &value.ty),
+        };
+        self.fail(message, &value.span);
+    }
+
     /// What a pattern does not mention is released once the value is taken apart. For a `Cleanup`, that has to be written.
     fn check_left_out(&mut self, pattern: &Pattern) {
         match pattern {
@@ -1216,19 +1242,31 @@ impl<'a> Checker<'a> {
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().for_each(|value| self.check_left_out(value)),
             Pattern::Fields { of, fields, span } => {
                 fields.iter().for_each(|(_, value)| self.check_left_out(value));
-                let infer = Infer::new(self.env, &[]);
-                let all = of.members().iter().flat_map(|ty| infer.facts(ty).fields);
-                let mut left = all.filter(|(name, ty)| self.env.is_cleaning(ty) && fields.iter().all(|(other, _)| other != name));
-                if let Some((name, _)) = left.next() {
-                    let message = format!(
-                        "this would release `{0}` right away. Keep the whole value in a variable and take that apart, or write `{0} = _`",
-                        name
-                    );
+                if let Some(name) = cleaning_field(self.env, of, &|name| fields.iter().any(|(other, _)| other == name)) {
+                    let message = format!("this would release `{}` right away. Keep the whole value in a variable and take that apart", name);
+                    // Other modules cannot write the name of a private one.
+                    let mut named = of.members().iter().flat_map(|ty| Infer::new(self.env, &[]).facts(ty).named);
+                    let message = match named.any(|(id, ..)| self.env.type_(id).private.contains(&name)) {
+                        true => message,
+                        false => format!("{}, or write `{} = _`", message, name),
+                    };
                     self.error(Diagnostic::new(message, span.clone()));
                 }
             }
         }
     }
+}
+
+/// A field with a `Cleanup` in it that is not kept.
+pub fn cleaning_field(env: &Env, ty: &Ty, is_kept: &dyn Fn(&str) -> bool) -> Option<String> {
+    let infer = Infer::new(env, &[]);
+    let mut fields = ty.members().iter().flat_map(|ty| infer.facts(ty).fields);
+    fields.find(|(name, ty)| !is_kept(name) && env.is_cleaning(ty)).map(|(name, _)| name)
+}
+
+/// The error for using a part of a new value with a `Cleanup`.
+pub fn released(env: &Env, ty: &Ty) -> String {
+    format!("this would release the `{}` right away, before its parts are used. Keep it in a variable first", env.show(ty))
 }
 
 /// Why something cannot be changed that is not a variable or a part of one.

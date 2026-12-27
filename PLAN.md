@@ -614,6 +614,10 @@ as in Rust, every generic function would have to say whether it shares its value
 
 How it works, all open to change:
 
+- **Decided (2026-12-27):** a new or moved value cannot lose its `Cleanup` by being used as something smaller. `temporaryDirectory()?.path` was the path of a
+  directory that was gone. Types where all fields are private were considered instead. But a method `path()` has the same problem, and functions that ask for a
+  `{path: Path}` could not even borrow such a value
+- In generic functions, a `Cleanup` still runs after the last use, and not at the end of the block. To change that, `release.rs` would have to know the types
 - Memory is released after the last use, which nobody can tell. A variable whose type has a `Cleanup` in it keeps its value
   until the end of the block instead. Otherwise, `let guard = onRelease(...)` would run at once, and after
   `let path = temp.path`, the file would be gone while `path` is still needed.

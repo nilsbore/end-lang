@@ -275,6 +275,7 @@ people.map(fn({name, age}) => name + age.toString())
   Private fields of other modules are not there
 - It borrows, moves and changes like one for a tuple: `= person`, `= person.give` and `= person.mut`
 - If a value is new or moves, a `Cleanup` in it that the pattern does not list is an error, because it would be released right away. `cleanup = _` says that this is fine
+- So is everything else that only keeps a part of such a value: `made().name`, a type without the `Cleanup`, or `**made()`. A variable keeps it: `let file = made()`
 - Parameters of a `def` have a name and a type, and no patterns
 
 ### Private Fields
@@ -921,7 +922,9 @@ Rules that are easy to miss:
 - An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
-- `Pattern::Fields` has the type that it is for, since `check_left_out` in `permissions.rs` looks for a `Cleanup` that is not listed. In `patterns.rs`, all
+- `check_left_out` in `permissions.rs` looks for a `Cleanup` that a pattern does not list, and `check_kept` does for fields and conversions. A method of a new
+  value is fine, as in `File.open(p)?.readLine()`, although `made().title()` can give something that needs the value. Nothing in a signature says that
+- `Pattern::Fields` has the type that it is for, for `check_left_out`. In `patterns.rs`, all
   fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -1067,6 +1070,7 @@ Rules that are easy to miss:
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
   path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
+- If only a part without a `Cleanup` is given away, as in `file.tags.give`, the variable still keeps the rest until the end of its block (`Lowering::place`)
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
   can only be an `A` or a `B` can be read as an `A | B` where it is, which `Step::As` does

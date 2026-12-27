@@ -2744,6 +2744,59 @@ fn a_cleanup_is_not_left_out_by_accident() {
 }
 
 #[test]
+fn a_cleanup_is_not_lost() {
+    let with = |code: &str| {
+        format!(
+            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\ndef type Two without copy = {{file: File, n: i32}}\n\
+             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\ndef load() -> Result[File, String] = Ok(made())\n\
+             def look(x: {{name: String}}) -> () = print(x.name)\ndef look_any(x: T) -> () for T: {{name: String}} = print(x.name)\n\
+             def eat(x: given {{tags: Vec[String]}}) -> () = ()\ndef File.size(self: File) -> i32 = self.tags.len()\ndef lent(x: File) -> ref[x] File = x\n{}",
+            code
+        )
+    };
+    let new = "this would release the `File` right away, before its parts are used. Keep it in a variable first";
+    for code in [
+        "def f() -> String = made().name",
+        "def f() -> Result[String, String] = Ok(load()?.name)",
+        "def f() -> () = for x in made().tags: print(x)",
+        "def f(b: bool) -> String = (if b: made() else: made()).name",
+        "def f() -> () =\n    let x: {name: String} = made()\n    print(x.name)",
+        "def f() -> {name: String} = made()",
+        "def f() -> Result[{name: String}, String] = load()",
+        "def f() -> () = look(made())",
+        "def put(name: String) -> () = print(name)\ndef f() -> () = put(**made())",
+    ] {
+        rejects(&with(code), new);
+    }
+    let moved = "this would release the rest of `x` right away. Only move the fields that are needed, and it keeps the others";
+    rejects(&with("def f(x: given File) -> () = eat(x.give)"), moved);
+    rejects(&with("def f(x: given File) -> {tags: Vec[String]} = x"), moved);
+    accepts(&with("def f(x: given File) -> () = eat({tags = x.tags.give})\ndef g(x: given File) -> {tags: Vec[String]} = {tags = x.tags}"));
+
+    // Something still has it, or gets it
+    for code in [
+        "def f(x: File) -> () = look(x)",
+        "def f() -> () =\n    let x = made()\n    let y: {name: String} = x\n    print(y.name + x.name)",
+        "def f(x: File) -> String = lent(x).name",
+        "def f(x: File) -> {tags: Vec[String]} = x.share",
+        "def f() -> () = look_any(made())",
+        "def f() -> i32 = made().size()",
+        "def f() -> Cleanup = made().cleanup",
+        "def f(x: given Two) -> i32 =\n    let y = x.file.give\n    y.size() + x.n",
+        "def f() -> {name: String, cleanup: Cleanup} = made()",
+        "def f() -> File | i32 = made()",
+        "def f() -> Two = {file = made(), n = 1}",
+        "def f() -> Two = {**{file = made(), n = 1}}",
+    ] {
+        accepts(&with(code));
+    }
+    // Nobody else can write `cleanup = _` for a private field
+    let library = "export def type File without copy = {name: String, private cleanup: Cleanup}\nexport def made() -> File = {name = \"\", cleanup = onRelease(fn() => ())}";
+    let messages = run(&[("", "from files import made\ndef f() -> () =\n    let {name} = made()\n    print(name)"), ("files", library)], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("Keep the whole value in a variable and take that apart"), "{:?}", messages);
+}
+
+#[test]
 fn what_is_taken_out_is_not_borrowed() {
     let job = "def type Job = {run: () -> i32}\n";
     accepts(&format!(
