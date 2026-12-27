@@ -525,7 +525,8 @@ The library is meant to be hard to use wrongly. For something new, think about w
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
 function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
 If a type has a `Cleanup`, and what a method gives is only good as long as the value is there, its result is a `ref[self]`, also for a text or number. Then
-`make().name()` is an error, since the value would be gone.
+`make().name()` is an error, since the value would be gone. A function that a method gives has to use the whole value to keep it, as in `fn() => self.read()`,
+since it only captures the fields that it uses.
 
 ### Tests
 

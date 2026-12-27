@@ -100,6 +100,8 @@ A method can be called on a new value, as in `File.open(p)?.readLine()`, unless 
 Who writes a type with a `Cleanup` says with `ref[self]` which results are only good as long as the value is there. That is also for texts and
 numbers, where nothing else can tell: a copied path is still a text after its file was removed. A method that makes a function only says `-> () -> String`:
 what that can use stays borrowed anyway. With `ref[self]`, it would be a function that was there before.
+A function only keeps the fields that it uses. If it needs the `Cleanup` to wait for it, it has to use the whole value, such as by calling a method:
+`fn() => self.read()` keeps `self`, and `fn() => self.path` only a path.
 
 ### Sum Types (Algebraic Data Types)
 ```python

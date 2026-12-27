@@ -620,8 +620,9 @@ How it works, all open to change:
 - **Decided (2026-12-27):** a call cannot give something that is borrowed from a new value with a `Cleanup`, going by its signature. Not chosen: keeping new
   values until the end of the statement, as in Rust, since `let s = make().name()` would still be wrong, or until the end of the block, since nobody sees that a
   file stays open. If the result is a copy, as with `-> Path`, nothing tells if it needs the value. That is up to whoever writes the type, who also
-  wrote the `Cleanup`, and can say `ref[self]`. The same goes for functions: an error for
-  those found 13 places in the examples and tests, such as `Screen.new(ui, todoApp(ui))`
+  wrote the `Cleanup`, and can say `ref[self]`. If the result is a function,
+  that can keep the value itself: `fn() => self.read()` uses all of `self`, and `fn() => self.path` only a field. So this is up to the author as well. An
+  error for functions found 13 places in the examples and tests, such as `Screen.new(ui, todoApp(ui))`
 - In generic functions, a `Cleanup` still runs after the last use, and not at the end of the block. To change that, `release.rs` would have to know the types
 - Memory is released after the last use, which nobody can tell. A variable whose type has a `Cleanup` in it keeps its value
   until the end of the block instead. Otherwise, `let guard = onRelease(...)` would run at once, and after
