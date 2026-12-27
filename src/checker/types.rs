@@ -751,6 +751,7 @@ pub struct Env {
     pub handles: Vec<TypeId>,
     /// `Cleanup`, which calls a function when it is released.
     pub cleanup: Option<TypeId>,
+    pub mutex: Option<TypeId>,
     /// The traits that have a member with this name.
     pub traits_with: BTreeMap<String, Vec<TraitId>>,
 }
@@ -790,12 +791,19 @@ impl Env {
     /// Whether a program can notice when a value of this type is released, because there is a `Cleanup`
     /// in it. Variables of such types keep their values until the end of their block.
     pub fn is_cleaning(&self, ty: &Ty) -> bool {
-        self.finds_cleanup(ty, &mut BTreeSet::new())
+        self.finds_cleanup(ty, false, &mut BTreeSet::new())
     }
 
-    fn finds_cleanup(&self, ty: &Ty, seen: &mut BTreeSet<TypeId>) -> bool {
+    /// Whether variables of this type keep their values until the end of their block. Besides those with a `Cleanup`, these are the ones
+    /// with a `Mutex`, because a `Weak` tells when that is gone. Nothing is lost if such a value is released early, so there are no
+    /// errors about it as for a `Cleanup`.
+    pub fn is_kept(&self, ty: &Ty) -> bool {
+        self.finds_cleanup(ty, true, &mut BTreeSet::new())
+    }
+
+    fn finds_cleanup(&self, ty: &Ty, or_mutex: bool, seen: &mut BTreeSet<TypeId>) -> bool {
         let mut named = |id: TypeId, args: &[Ty]| {
-            if self.cleanup == Some(id) || self.type_(id).is_foreign {
+            if self.cleanup == Some(id) || self.type_(id).is_foreign || or_mutex && self.mutex == Some(id) {
                 return true;
             }
             // What is on its way through a channel does not belong to who has an end of it.
@@ -805,11 +813,11 @@ impl Env {
             }
             let found = match &self.type_(id).body {
                 // Such as a `Vec`.
-                TypeBody::Opaque => args.iter().any(|ty| self.finds_cleanup(ty, seen)),
-                TypeBody::Is(ty) => self.finds_cleanup(&ty.subst(args), seen),
+                TypeBody::Opaque => args.iter().any(|ty| self.finds_cleanup(ty, or_mutex, seen)),
+                TypeBody::Is(ty) => self.finds_cleanup(&ty.subst(args), or_mutex, seen),
                 TypeBody::Enum(variants) => {
                     let mut values = variants.iter().flat_map(|variant| &variant.values);
-                    values.any(|ty| self.finds_cleanup(&ty.subst(args), seen))
+                    values.any(|ty| self.finds_cleanup(&ty.subst(args), or_mutex, seen))
                 }
             };
             // The same type can come up again with other arguments.
@@ -820,10 +828,10 @@ impl Env {
             Ty::Named(id, args) => named(*id, args),
             Ty::Meet(meet) => {
                 meet.named.iter().any(|(id, args)| named(*id, args))
-                    || meet.fields.values().any(|ty| self.finds_cleanup(ty, seen))
+                    || meet.fields.values().any(|ty| self.finds_cleanup(ty, or_mutex, seen))
             }
-            Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, seen)),
-            Ty::Held(_, ty) => self.finds_cleanup(ty, seen),
+            Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, or_mutex, seen)),
+            Ty::Held(_, ty) => self.finds_cleanup(ty, or_mutex, seen),
             _ => false,
         }
     }

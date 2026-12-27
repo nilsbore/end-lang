@@ -1089,10 +1089,10 @@ typedef struct {
     Waiter *first, **last;
 } Waiters;
 
-// What a `Task`, `Sender`, `Receiver`, `Cleanup` or `Timer` points at. The count is that of the owners.
+// What a `Task`, `Sender`, `Receiver`, `Cleanup`, `Timer` or `Weak` points at. The count is that of the owners.
 typedef struct {
     int64_t count;
-    enum { TASK, SENDER, RECEIVER, CLEANUP, TIMER, FOREIGN } kind;
+    enum { TASK, SENDER, RECEIVER, CLEANUP, TIMER, FOREIGN, WEAK } kind;
 } Handle;
 
 // A function value of the program. Its captures come after the count, code and release function.
@@ -1554,9 +1554,14 @@ typedef struct Channel {
     bool has_receiver, has_sender;
     Message *first, **last;
     int64_t length, limit;
+    // How many `Weak` point here. The memory stays for them, but not what is in it.
+    int64_t weak;
     Release *release;
     Waiters receiving, sending;
 } Channel;
+
+// With the lock.
+static bool is_unused(const Channel *channel) { return !channel->has_sender && !channel->has_receiver && !channel->weak; }
 
 static Channel *of_sender(Handle *sender) { return (Channel *)((char *)sender - offsetof(Channel, sender)); }
 
@@ -1644,6 +1649,55 @@ Vec *end_channelGet(Handle *receiver) { return get_until(receiver, FOREVER); }
 
 // Gives `timed_out` if nothing comes in this time.
 Vec *end_channelGetWithin(Handle *receiver, double seconds) { return get_until(receiver, time_after(seconds)); }
+
+// For what must never be mixed up in the whole program. There are enough for centuries.
+int64_t end_uniqueNumber(void) {
+    static int64_t last;
+    return __atomic_add_fetch(&last, 1, __ATOMIC_RELAXED);
+}
+
+// Knows a `Mutex`, which is a channel, but does not own it.
+typedef struct {
+    Handle handle;
+    Channel *channel;
+} Weak;
+
+// The fields of a `Mutex` in End, in the order of their names.
+typedef struct {
+    Handle *back, *value;
+} Mutex;
+
+void *end_weakOf(const Mutex *mutex) {
+    Weak *weak = malloc(sizeof(Weak));
+    if (!weak) end_panic("out of memory");
+    *weak = (Weak){{1, WEAK}, (Channel *)mutex->value};
+    pthread_mutex_lock(&lock);
+    weak->channel->weak++;
+    pthread_mutex_unlock(&lock);
+    return weak;
+}
+
+// Another owner, but only if there is one. Without any, somebody is releasing it or has done so, and it must not come back.
+static bool try_add_owner(int64_t *count) {
+    int64_t now = __atomic_load_n(count, __ATOMIC_RELAXED);
+    while (now) {
+        if (__atomic_compare_exchange_n(count, &now, now + 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
+    }
+    return false;
+}
+
+// A `Vec` with the `Mutex`, or an empty one. A `Mutex` has both ends of its channel, and another thread can be in the middle of releasing them.
+Vec *end_strongOf(const Weak *weak) {
+    Channel *channel = weak->channel;
+    if (!try_add_owner(&channel->sender.count)) return &no_elements;
+    if (!try_add_owner(&channel->receiver.count)) {
+        if (drop_owner(&channel->sender.count)) end_release_handle(&channel->sender);
+        return &no_elements;
+    }
+    Vec *found = end_vec_new(1, sizeof(Mutex));
+    *(Mutex *)found->elements = (Mutex){&channel->sender, &channel->receiver};
+    return found;
+}
 
 // Calls a function when it is released.
 typedef struct {
@@ -1895,6 +1949,16 @@ void end_release_handle(void *pointer) {
         free(pointer);
         return;
     }
+    if (handle->kind == WEAK) {
+        Channel *channel = ((Weak *)pointer)->channel;
+        free(pointer);
+        pthread_mutex_lock(&lock);
+        channel->weak--;
+        bool is_last = is_unused(channel);
+        pthread_mutex_unlock(&lock);
+        if (is_last) free(channel);
+        return;
+    }
     if (handle->kind == TASK) {
         Task *task = pointer;
         release_vec(task->result, task->release);
@@ -1913,7 +1977,7 @@ void end_release_handle(void *pointer) {
         channel->first = NULL;
         wake_all(&channel->sending);
     }
-    bool is_last = !channel->has_sender && !channel->has_receiver;
+    bool is_last = is_unused(channel);
     Release *release = channel->release;
     pthread_mutex_unlock(&lock);
     if (is_last) free(channel);
@@ -1927,26 +1991,29 @@ void end_release_handle(void *pointer) {
 
 // Constants
 //
-// They are computed when first used, by one thread. It can use other constants for that.
+// They are computed when first used, by one thread, and others that need the same one wait. Another one can be computed in the meantime, since
+// a task that this one waits for can need it. No constant depends on itself, so they never wait for each other. This also counts while there
+// is only one thread, because a constant can start the others.
+
+enum { NOT_COMPUTED, COMPUTED, IS_COMPUTED_NOW };
 
 static Waiters constants;
-static pthread_t constant_owner;
-static int constant_depth;
 
-void end_enter_constant(void) {
-    if (!end_threads) return;
+// Whether this thread has to compute it.
+bool end_enter_constant(char *state) {
     pthread_mutex_lock(&lock);
-    while (constant_depth && !pthread_equal(constant_owner, pthread_self())) block(&constants);
-    constant_owner = pthread_self();
-    constant_depth++;
+    while (__atomic_load_n(state, __ATOMIC_RELAXED) == IS_COMPUTED_NOW) block(&constants);
+    bool is_first = __atomic_load_n(state, __ATOMIC_RELAXED) == NOT_COMPUTED;
+    if (is_first) __atomic_store_n(state, IS_COMPUTED_NOW, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&lock);
+    return is_first;
 }
 
-void end_leave_constant(void) {
-    if (!end_threads) return;
+void end_leave_constant(char *state) {
     pthread_mutex_lock(&lock);
-    // The first thread can have started before there were others.
-    if (constant_depth && --constant_depth == 0) wake_all(&constants);
+    // Programs look at it without the lock, and then have to see the value.
+    __atomic_store_n(state, COMPUTED, __ATOMIC_RELEASE);
+    wake_all(&constants);
     pthread_mutex_unlock(&lock);
 }
 

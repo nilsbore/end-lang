@@ -531,6 +531,10 @@ Other parts have to be imported, so that programs without them do not need to ch
   `Sha256.new()` is for data that comes bit by bit. `signature(message, key)` is an HMAC
 - `from std.csv import parseCsv, toCsv, csvRows`: `for row in parseCsv(text)?.rows`, with `row.text("name")?`, `row.integer("count")?` and errors with the line.
   `csvRows(File.open(path)?.give)?` does not keep all of it
+- `from std.cycles import Pool, Id, Weak`: for data that refers to itself. A `Pool[T]` has values that know each other by an `Id[T]`: `let id = pool.mut.add(x)`,
+  `pool.get(id)` is an `Option`, `let x = pool.mut.at(id)` can change it, `remove(id)`, `keepReachable(roots, links)`, `merge(other.give)`, and `for (id, x) in pool`. No two ids are the same, so one
+  whose value is gone, or of another pool, gives `None`. `pool.share` is a snapshot. For values in a `Mutex`, `Weak.of(mutex)` does not keep it, and
+  `weak.get()` is an `Option[Mutex[T]]`. Two values that have each other through a `Mutex` are never released otherwise
 - `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
   has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
   is a text as a pattern
@@ -1121,6 +1125,11 @@ Rules that are easy to miss:
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
   path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
+- Variables with a `Mutex` in their type keep their value until the end in the same way (`Env::is_kept`), because a `Weak` tells when it is gone. But they have
+  none of the errors for a `Cleanup`, which `Env::is_cleaning` is for
+- A `Mutex` is a channel, and a `Weak` in the runtime points at that. `end_strongOf` only adds owners to both of its ends if they still have some, and the memory stays until
+  the last `Weak` is gone. Ordinary values never have a `Weak`, so one that sees a count of one is still the only owner. In modules of the library
+  other than the prelude, a type that is `= pass` is such a handle of the runtime
 - If only a part without a `Cleanup` is given away, as in `file.tags.give`, the variable still keeps the rest until the end of its block (`Lowering::place`)
 - Nothing is cleaned up after a `panic` or `exit`, but files are saved
 - An `A | B` has a tag that is a hash of the type's name, and its value always starts at byte 8. So an `A | B | C` that
@@ -1132,7 +1141,7 @@ Rules that are easy to miss:
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
-- Constants are computed when first used
+- Constants are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

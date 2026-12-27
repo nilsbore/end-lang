@@ -43,6 +43,7 @@ const MODULES: &[Module] = &[
     module!("cli"),
     module!("compress", c, native),
     module!("csv"),
+    module!("cycles"),
     module!("date"),
     module!("encoding"),
     Module { more: &[("files_posix.h", include_str!("library/files_posix.h")), ("files_windows.h", include_str!("library/files_windows.h"))], ..module!("files", c) },
