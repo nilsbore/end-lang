@@ -374,6 +374,15 @@ pub struct Let {
     pub pattern: Pattern,
     pub ty: Option<Spanned<Type>>,
     pub value: Box<AssignExpr>,
+    /// `let Some(x) = value else: ...`, which has to leave the function if the pattern does not fit.
+    pub otherwise: Option<ControlExpr>,
+}
+
+/// Something that has to be true or, as in `let Some(x) = value`, a pattern that has to fit.
+#[derive(Clone, Debug)]
+pub struct Condition {
+    pub pattern: Option<Pattern>,
+    pub value: Spanned<Expr>,
 }
 
 #[derive(Clone, Debug)]
@@ -385,7 +394,8 @@ pub struct ForExpr {
 
 #[derive(Clone, Debug)]
 pub struct WhileExpr {
-    pub expr: Box<Spanned<Expr>>,
+    /// More than one only if there is a pattern.
+    pub conditions: Vec<Condition>,
     pub body: Box<ControlExpr>,
 }
 
@@ -422,9 +432,8 @@ pub struct MatchExpr {
 
 #[derive(Clone, Debug)]
 pub struct IfExpr {
-    pub main_expr: Box<Spanned<Expr>>,
-    pub main_body: Box<ControlExpr>,
-    pub elif_expr_body: Vec<(Spanned<Expr>, ControlExpr)>,
+    /// The `if`, and every `elif`. There are only several conditions if one has a pattern.
+    pub branches: Vec<(Vec<Condition>, ControlExpr)>,
     pub else_body: Box<Option<ControlExpr>>,
 }
 

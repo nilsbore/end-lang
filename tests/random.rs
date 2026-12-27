@@ -239,6 +239,12 @@ enum What {
     Plain(Vec<String>, Run),
     If(Place, Vec<Statement>, Vec<Statement>),
     Twice(Vec<Statement>),
+    /// `if let Some(name) = option && ...`, with one of `.mut`, `.give` and so on, and something that has an even sum
+    IfLet { option: Place, way: &'static str, name: String, even: Place, yes: Vec<Statement>, no: Vec<Statement> },
+    /// `while count < 3 && let Some(name) = list.mut.pop() && ...`
+    WhileLet { list: Place, name: String, count: String, inner: Vec<Statement> },
+    /// `let Some(name) = option else: return`
+    LetElse { option: Place, way: &'static str, name: String },
 }
 
 /// The variables that can be used.
@@ -425,7 +431,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(52) {
+        Some(match self.random.below(58) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -818,6 +824,37 @@ impl Maker {
                     }
                 }))
             }
+            52 | 53 if depth < 2 => {
+                let (option, even, name) = (self.place(&[O])?, self.any(), self.name("w"));
+                let way = self.random.pick(&["", ".mut", ".give", ".share"]);
+                let mut no = self.inner(depth);
+                // It can be gone there, or be changed again.
+                if self.random.chance(50) {
+                    let option = option.clone();
+                    let what = plain(format!("print(changedO({}.mut))", option.text), move |world| {
+                        world.change(&option).grow();
+                        world.print(world.get(&option).sum())
+                    });
+                    no.insert(0, Statement { id: self.id(), what });
+                }
+                self.names.values.push((name.clone(), T));
+                let yes = self.inner(depth);
+                self.names.values.pop();
+                What::IfLet { option, way, name, even, yes, no }
+            }
+            54 | 55 if depth < 2 => {
+                let (list, name, count) = (self.place(&[K])?, self.name("w"), self.name("c"));
+                self.names.values.push((name.clone(), list.kind.item()));
+                let inner = self.inner(depth);
+                self.names.values.pop();
+                What::WhileLet { list, name, count, inner }
+            }
+            56 => {
+                let (option, name) = (self.place(&[O])?, self.name("w"));
+                let way = self.random.pick(&["", ".mut", ".give", ".share"]);
+                self.names.values.push((name.clone(), T));
+                What::LetElse { option, way, name }
+            }
             _ => self.print(),
         })
     }
@@ -867,18 +904,70 @@ fn write(statements: &[Statement], depth: usize, rejected: &HashSet<usize>, line
                 write(inner, depth + 1, rejected, lines);
                 lines.push(line("    ()"));
             }
+            What::IfLet { option, way, name, even, yes, no } => {
+                lines.push(line(&format!("if let Some({}) = {}{} && sum{:?}({}) % 2 == 0:", name, option.text, way, even.kind, even.text)));
+                write(yes, depth + 1, rejected, lines);
+                lines.extend([line("    ()"), line("else:")]);
+                write(no, depth + 1, rejected, lines);
+                lines.push(line("    ()"));
+            }
+            What::WhileLet { list, name, count, inner } => {
+                let sum = format!("sum{:?}({})", list.kind.item(), name);
+                lines.push(line(&format!("let {} = 0", count)));
+                lines.push(line(&format!("while {} < 3 && let Some({}) = {}.mut.pop() && {} % 3 != 0:", count, name, list.text, sum)));
+                lines.push(line(&format!("    {} = {0} + 1", count)));
+                write(inner, depth + 1, rejected, lines);
+                lines.push(line("    ()"));
+            }
+            What::LetElse { option, way, name } => {
+                lines.push(line(&format!("let Some({}) = {}{} else: return", name, option.text, way)));
+            }
         }
     }
 }
 
-fn run(statements: &[Statement], rejected: &HashSet<usize>, world: &mut World) {
-    for Statement { what, .. } in statements.iter().filter(|statement| !rejected.contains(&statement.id)) {
-        match what {
-            What::Plain(_, act) => act(world),
-            What::If(place, yes, no) => run(if world.get(place).sum() % 2 == 0 { yes } else { no }, rejected, world),
-            What::Twice(inner) => (0..2).for_each(|_| run(inner, rejected, world)),
-        }
+/// Give a name to the tree in an option, if there is one.
+fn find(world: &mut World, option: &Place, way: &str, name: &str) -> bool {
+    let Some(tree) = world.get(option).parts.pop() else { return false };
+    if way == ".mut" {
+        let mut target = world.resolve(option);
+        target.path.push(0);
+        world.slots.insert(name.to_string(), Slot::Pointer(target));
+    } else {
+        world.set(name, tree);
     }
+    true
+}
+
+/// Whether the function goes on after that.
+fn run(statements: &[Statement], rejected: &HashSet<usize>, world: &mut World) -> bool {
+    statements.iter().filter(|statement| !rejected.contains(&statement.id)).all(|Statement { what, .. }| match what {
+        What::Plain(_, act) => {
+            act(world);
+            true
+        }
+        What::If(place, yes, no) => run(if world.get(place).sum() % 2 == 0 { yes } else { no }, rejected, world),
+        What::Twice(inner) => (0..2).all(|_| run(inner, rejected, world)),
+        What::IfLet { option, way, name, even, yes, no } => {
+            let fits = find(world, option, way, name) && world.get(even).sum() % 2 == 0;
+            run(if fits { yes } else { no }, rejected, world)
+        }
+        What::WhileLet { list, name, inner, .. } => {
+            for _ in 0..3 {
+                let Some(item) = world.change(list).parts.pop() else { break };
+                let fits = item.sum() % 3 != 0;
+                world.set(name, item);
+                if !fits {
+                    break;
+                }
+                if !run(inner, rejected, world) {
+                    return false;
+                }
+            }
+            true
+        }
+        What::LetElse { option, way, name } => find(world, option, way, name),
+    })
 }
 
 // Running them

@@ -69,6 +69,7 @@ fn lower_body(
         result: RESULT,
         closures: Vec::new(),
         kept: Vec::new(),
+        leaving: Vec::new(),
     };
     let builtin = matches!(body.value.kind, ExprKind::Builtin);
     if !builtin {
@@ -138,6 +139,8 @@ struct Lowering<'a> {
     closures: Vec<Function>,
     /// Variables of the blocks around this point that keep their values until the end of those.
     kept: Vec<LocalId>,
+    /// For each `Otherwise` around this, where its second part starts, and how many variables were kept before it.
+    leaving: Vec<(BlockId, usize)>,
 }
 
 /// Whether evaluating an expression can change a place, or move it.
@@ -616,7 +619,7 @@ impl<'a> Lowering<'a> {
                     _ => self.store(value, Place::local(*id)),
                 }
             }
-            ExprKind::Destructure(pattern, value) => {
+            ExprKind::Destructure(pattern, value, otherwise) => {
                 let exact = unconverted_place(value).map_or(false, can_be_borrowed);
                 // In `let _ = x.give`, nothing else would use the value, and `x` would release it after its last use before that.
                 if matches!((pattern, &value.kind), (Pattern::Any, ExprKind::Access(AccessOp::Give, _))) {
@@ -625,6 +628,13 @@ impl<'a> Lowering<'a> {
                     return;
                 }
                 let value = self.place(unconverted(value));
+                if let Some(otherwise) = otherwise {
+                    let (no, fits) = (self.new_block(), self.new_block());
+                    self.test(pattern, &value, no);
+                    self.end_then(End::Goto(fits), no);
+                    self.effect(otherwise);
+                    self.end_then(End::Unreachable, fits);
+                }
                 self.bind(pattern, &value, span, exact);
             }
             ExprKind::Assign(variable, value) => {
@@ -661,6 +671,22 @@ impl<'a> Lowering<'a> {
                     self.branch(otherwise, &expr.ty, &target);
                 }
                 self.end_then(End::Goto(done), done);
+            }
+            ExprKind::Otherwise(first, second) => {
+                let (no, done) = (self.new_block(), self.new_block());
+                self.leaving.push((no, self.kept.len()));
+                self.branch(first, &expr.ty, &target);
+                self.leaving.pop();
+                self.end_then(End::Goto(done), no);
+                self.branch(second, &expr.ty, &target);
+                self.end_then(End::Goto(done), done);
+            }
+            ExprKind::Leave => {
+                let (no, outside) = *self.leaving.last().expect("there is an `Otherwise` around this");
+                let kept = self.kept.clone();
+                self.end_kept(outside);
+                self.kept = kept;
+                self.end(End::Goto(no));
             }
             // An endless loop has an end here as well. What the block keeps until its end stays that long.
             ExprKind::While(condition, body) => {

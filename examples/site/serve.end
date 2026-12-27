@@ -58,15 +58,10 @@ def answer(request: Request, directory: Path, readers: Readers) -> Response =
 # When each file changed. That is enough to see that something is different, without reading any of them.
 def snapshot(directory: Path) -> Map[Path, (Moment, i64)] =
     let found: Map[Path, (Moment, i64)] = Map.new()
-    let files = match walk(directory):
-        | Ok(files) => files
-        | Err(_) => return found
+    let Ok(files) = walk(directory) else: return found
     # A file can be gone before anybody looks at it.
-    for file in files.give: match file:
-        | Ok(file) => match fileInfo(file):
-            | Ok(info) => found.mut.set(file, (info.modified, info.size))
-            | Err(_) => ()
-        | Err(_) => ()
+    for file in files.give: if let Some(file) = file.ok():
+        if let Some(info) = fileInfo(file).ok(): found.mut.set(file, (info.modified, info.size))
     found
 
 export def serve(directory: Path, port: u16, with_drafts: bool) -> Result[(), FileError | Unreachable] =

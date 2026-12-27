@@ -718,6 +718,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   `ps.items().shared()` make shares, and the messages say so. Texts, numbers and tuples of what is always copied have no fields to change, so they need no `ref`
 - [x] `examples/backup`, a program that is mostly about what can go wrong (2026-12-27). It showed what was missing: a name for several types in a pattern, functions in
   variables that ask for less, names of errors that `std.http` did not pass on, `Cli.eachParsed` and `Cli.problem`, and `Moment.earlier`
+- [x] `if let`, `let ... else` and `while let`, with several conditions (2026-12-27). In the examples, 42 of 217 `match` had an arm that did nothing. **Decided:** without an `else`, they
+  cannot ignore a value of a type with `MustUse`. So the rule is not about `Result`, and `.ok()` and `.err()` already say what does not matter. An exception for
+  an ignored `()`, as in `if let Err(e) = save()`, would make it depend on the type of the value if a caller compiles. It could still be added later
 - [x] `std.files` can read where a link leads, and read and change permissions and times (2026-12-27)
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says

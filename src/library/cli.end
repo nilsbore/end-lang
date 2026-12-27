@@ -173,9 +173,7 @@ export def Cli.option(self: mut Cli, names: String, about: String) -> Option[Str
 # An integer that is in the range, which does not include its end.
 export def Cli.number(self: mut Cli, names: String, about: String, numbers: Range) -> Option[i32] =
     let text = self.mut.option(names, about)?
-    match text.toInt():
-    | Some(n) => if n >= i64(numbers.start) && n < i64(numbers.end): return Some(i32(n))
-    | None => ()
+    if let Some(n) = text.toInt() && n >= i64(numbers.start) && n < i64(numbers.end): return Some(i32(n))
     let allowed = numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
     self.problems.mut.push("`" + names.split(" ")[0] + "` should be a number from " + allowed + ", not `" + text + "`")
     None
@@ -257,6 +255,5 @@ export def Cli.rest(self: mut Cli, name: String, about: String) -> Vec[String] =
     self.shown.mut.push((name, about))
     let found: Vec[String] = []
     while true:
-        match self.mut.next():
-        | Some(word) => found.mut.push(word)
-        | None => return found
+        let Some(word) = self.mut.next() else: return found
+        found.mut.push(word)

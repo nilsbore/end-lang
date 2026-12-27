@@ -38,9 +38,7 @@ def talk(room: Room, socket: WebSocket) -> () =
         for text in before: own.send(text).or(())
         for text in heard: if own.send(text).isErr(): return)
     for message in socket.messages():
-        match message:
-        | Text(text) => if !text.trim().isEmpty() && text.len() <= 500: room.say(text.trim())
-        | Binary(_) => ()
+        if let Text(text) = message && !text.trim().isEmpty() && text.len() <= 500: room.say(text.trim())
     # The task ends when nobody can say anything to it any more.
     let _ = leave.give
     sending.wait()

@@ -1,0 +1,60 @@
+Error: a `Result` has to be used, but this ignores one that does not fit
+   ╭─[ tests/messages/conditions.end:5:12 ]
+   │
+ 5 │     if let Ok(size) = save(): print(size)
+   │            ────────┬────────
+   │                    ╰────────── here
+   │
+   │ Help: Add an `else`. If the error does not matter, write `let Some(...) = value.ok()`
+───╯
+
+Error: a `Result` has to be used, but this ignores one that does not fit
+   ╭─[ tests/messages/conditions.end:6:31 ]
+   │
+ 6 │     if let Some(m) = n && let Err(e) = save(): print((m, e))
+   │                               ───────┬───────
+   │                                      ╰───────── here
+   │
+   │ Help: Add an `else`. If only the error matters, write `let Some(...) = value.err()`
+───╯
+
+Error: a `Result` has to be used, but this ignores one that does not fit
+   ╭─[ tests/messages/conditions.end:7:15 ]
+   │
+ 7 │     while let Ok(size) = save(): print(size)
+   │               ────────┬────────
+   │                       ╰────────── here
+   │
+   │ Help: Use a `match` in the loop. If the error does not matter, write `let Some(...) = value.ok()`
+───╯
+
+Error: this pattern fits every value, so it is no condition
+   ╭─[ tests/messages/conditions.end:8:12 ]
+   │
+ 8 │     if let size = n: print(size)
+   │            ──┬─
+   │              ╰─── here
+   │
+   │ Help: Write the `let` in a line of its own
+───╯
+
+Error: without the value, this cannot go on
+    ╭─[ tests/messages/conditions.end:11:27 ]
+    │
+ 11 │     let Some(m) = n else: print("none")
+    │                           ──────┬──────
+    │                                 ╰──────── here
+    │
+    │ Help: End the `else` with a `return` or `panic(...)`
+────╯
+
+Error: `m` is only borrowed here, so it cannot be changed
+    ╭─[ tests/messages/conditions.end:15:25 ]
+    │
+ 15 │     if let Some(m) = n: m.mut.push(1)
+    │                         ┬
+    │                         ╰── here
+    │
+    │ Help: To change what is in `n`, take `n.mut` apart
+────╯
+

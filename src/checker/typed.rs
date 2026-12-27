@@ -118,8 +118,8 @@ pub enum ExprKind {
     /// The value is that of the last expression, or none if the block has the type `()`.
     Block(Vec<Expr>),
     Let(LocalId, Box<Expr>),
-    /// `let (a, b) = value`. The pattern matches every value.
-    Destructure(Pattern, Box<Expr>),
+    /// `let (a, b) = value`. If the pattern does not match every value, the last expression is for the others, and never finishes.
+    Destructure(Pattern, Box<Expr>, Option<Box<Expr>>),
     /// The first is a `Local` or a `Field` of one.
     Assign(Box<Expr>, Box<Expr>),
     Return(Option<Box<Expr>>),
@@ -128,6 +128,11 @@ pub enum ExprKind {
     /// The iterated value is a `Range` or a `Vec`.
     For(LocalId, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
+    /// The first, but the second where that gets to a `Leave`. For conditions that share an `else`, and for the end of a `while let`.
+    Otherwise(Box<Expr>, Box<Expr>),
+    /// Go to the second part of the `Otherwise` around this. In between are only `If`, `Match` and `While`, and no variables but
+    /// those of patterns.
+    Leave,
     /// The body of a prelude function that the compiler supplies.
     Builtin,
     /// An error was reported here.
@@ -208,6 +213,7 @@ impl Expr {
             | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
+            | ExprKind::Leave
             | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Tuple(items)
@@ -227,15 +233,19 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
-            | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Index(a, b)
             | ExprKind::Assign(a, b)
+            | ExprKind::Otherwise(a, b)
             | ExprKind::While(a, b)
             | ExprKind::For(_, a, b) => {
                 each(a);
                 each(b);
+            }
+            ExprKind::Destructure(_, value, otherwise) => {
+                each(value);
+                otherwise.iter().for_each(|expr| each(expr));
             }
             ExprKind::If(condition, then, otherwise) => {
                 each(condition);
@@ -264,6 +274,7 @@ impl Expr {
             | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
+            | ExprKind::Leave
             | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Tuple(items)
@@ -283,15 +294,19 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
-            | ExprKind::Destructure(_, inner)
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Index(a, b)
             | ExprKind::Assign(a, b)
+            | ExprKind::Otherwise(a, b)
             | ExprKind::While(a, b)
             | ExprKind::For(_, a, b) => {
                 each(a);
                 each(b);
+            }
+            ExprKind::Destructure(_, value, otherwise) => {
+                each(value);
+                otherwise.iter_mut().for_each(|expr| each(expr));
             }
             ExprKind::If(condition, then, otherwise) => {
                 each(condition);
@@ -330,7 +345,7 @@ impl Expr {
                 on_type(&mut closure.result);
             }
             ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.types(on_type)),
-            ExprKind::Destructure(pattern, _) => pattern.types(on_type),
+            ExprKind::Destructure(pattern, ..) => pattern.types(on_type),
             _ => {}
         }
         on_type(&mut self.ty);

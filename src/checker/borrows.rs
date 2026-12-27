@@ -245,6 +245,8 @@ fn solver<'a>(
         ends: Vec::new(),
         loans: Vec::new(),
         count: body.locals.len(),
+        found_by_patterns: Vec::new(),
+        leaving: Vec::new(),
     };
     builder.add(Event::Join);
     builder.params();
@@ -272,6 +274,10 @@ struct Builder<'a> {
     loans: Vec<Loan>,
     /// Variables so far, with the ones for values in between.
     count: usize,
+    /// The variables of the patterns around this.
+    found_by_patterns: Vec<LocalId>,
+    /// For each `Otherwise` around this, how many of these there were before it, and the ends that lead to its second part.
+    leaving: Vec<(usize, Vec<NodeId>)>,
 }
 
 impl<'a> Builder<'a> {
@@ -578,9 +584,14 @@ impl<'a> Builder<'a> {
                 }
                 Vec::new()
             }
-            ExprKind::Destructure(pattern, value) => {
+            ExprKind::Destructure(pattern, value, otherwise) => {
                 let sources = self.value(value);
                 let held = self.hold(sources);
+                if let Some(otherwise) = otherwise {
+                    let before = self.ends.clone();
+                    self.value(otherwise);
+                    self.ends = before;
+                }
                 let mut variables = Vec::new();
                 bound(pattern, &mut variables);
                 for id in variables {
@@ -623,6 +634,23 @@ impl<'a> Builder<'a> {
                     branches.add(self, otherwise);
                 }
                 branches.finish(self, expr)
+            }
+            ExprKind::Otherwise(first, second) => {
+                let mut branches = Branches::new(self);
+                self.leaving.push((self.found_by_patterns.len(), Vec::new()));
+                branches.add(self, first);
+                self.ends = self.leaving.pop().expect("it was just added").1;
+                branches.add(self, second);
+                branches.finish(self, expr)
+            }
+            ExprKind::Leave => {
+                let (outside, mut ends) = self.leaving.pop().expect("there is an `Otherwise` around this");
+                for id in self.found_by_patterns[outside..].to_vec() {
+                    self.end(id, span);
+                }
+                ends.append(&mut self.ends);
+                self.leaving.push((outside, ends));
+                Vec::new()
             }
             ExprKind::While(condition, body) => {
                 let start = self.add(Event::Join);
@@ -1069,7 +1097,10 @@ impl<'a> Builder<'a> {
                 };
                 self.add(Event::Define(*id, sources));
             }
+            let outside = self.found_by_patterns.len();
+            self.found_by_patterns.extend(&variables);
             branches.add_ending(self, body, &variables);
+            self.found_by_patterns.truncate(outside);
         }
         branches.finish(self, expr)
     }

@@ -387,16 +387,14 @@ def Request.exchange(
     let refusal = ""
     # A server that takes only a few requests at the same time has not looked at one that it refuses.
     for _ in range(0, 10):
-        match self.client.takeShared(url, self.trust):
-        | None => ()
-        | Some(connection) => match askShared(connection.give, method, url, headers, body, file, self.limit):
+        if let Some(connection) = self.client.takeShared(url, self.trust):
+            match askShared(connection.give, method, url, headers, body, file, self.limit):
             | Ok(found) => return Ok(found.give)
             | Err(NotAccepted) => ()
             | Err(ConnectionLost(e)) => if !can_repeat: return Err(e)
             | Err(e) => return Err(e)
-        match self.client.take(url, self):
-        | None => ()
-        | Some(link) => match link.mut.once(method, url, headers, body, file, true):
+        if let Some(link) = self.client.take(url, self):
+            match link.mut.once(method, url, headers, body, file, true):
             | Ok(found) =>
                 let (status, found, can_stay) = found.share
                 return Ok((link.give, status, found.give, can_stay))
@@ -420,9 +418,7 @@ def Request.open(self: Request, url: Url) -> Result[Opened, HttpError] =
     let found: Option[Result[Opened, HttpError]] = if gate.is_open.get(): None else: gate.turn.change(fn(_) =>
         # Another one can have found out something while this one was waiting.
         if gate.is_open.get(): return None
-        match self.client.takeShared(url, self.trust):
-        | Some(connection) => return Some(Ok(Newer(connection.give)))
-        | None => ()
+        if let Some(connection) = self.client.takeShared(url, self.trust): return Some(Ok(Newer(connection.give)))
         let opened = open_(url, self, true)
         # Also after a problem, since all others would have to wait for the same one, each after the other.
         let is_newer = match opened.ref:
@@ -462,9 +458,7 @@ def askShared(
         # The first ones are only about a connection.
         if !["connection", "keep-alive", "upgrade", "te", "transfer-encoding", "proxy-connection", "host", "content-length"].contains(name):
             all.mut.push((name, value.trim()))
-    match size:
-    | Some(size) => all.mut.push(("content-length", size.toString()))
-    | None => ()
+    if let Some(size) = size: all.mut.push(("content-length", size.toString()))
     let has_body = size.or(0) > 0
     let exchange = connection.give.ask(all.give, !has_body).mapErr(fn(e) => named(e))?
     match (body.ref, file):
@@ -570,9 +564,7 @@ def Link.ask(self: Link, method: String, url: Url, headers: Headers, body: Optio
     let host = if headers.get("Host").isSome(): "" else: "Host: " + url.authority() + "\r\n"
     let end = "Connection: " + after + "\r\n\r\n"
     let all = (method + " " + target + " HTTP/1.1\r\n" + host + headers.text() + self.extra.text() + length + end).bytes()
-    match body:
-    | Some(body) => all.mut.extend(body)
-    | None => ()
+    if let Some(body) = body: all.mut.extend(body)
     self.write(all)?
     match file:
     | None => Ok(())

@@ -134,6 +134,24 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
 
+### Patterns as Conditions
+
+```python
+def first(words: Vec[String]) -> Result[i64, String] =
+    let Some(word) = words.first() else: return Err("no words")
+    if let Some(n) = word.toInt() && n > 0: Ok(n)
+    else: Err("`" + word + "` is no positive number")
+
+while let Some(line) = readLine(): print(line)
+```
+
+- `if let`, `elif let` and `while let` are for one pattern, where a `match` would have an arm `| _ => ()`. With `&&`, there can be more patterns and
+  conditions, which can use the variables of those before. If one of them fails, the `else` comes next. A `||` needs parentheses
+- The `else` of a `let` has to leave the function. The variables belong to the rest of the block, like those of every other `let`
+- `if let` moves, borrows and changes like a `match`: `= x`, `= x.give` and `= x.mut`
+- Without an `else`, nothing happens to a value that does not fit. So that is an error for every type with `MustUse`, such as a `Result`. `.ok()` and `.err()` say which
+  half does not matter: `if let Some(e) = save().err(): print(e)`
+
 ### Errors
 
 ```python
@@ -215,7 +233,8 @@ export def String.replace(self: String, part: String, other: String) -> String^M
   a `Vec` or `Map` in them, and trees. So every definition tells if its values move. For `Option[T]` and other types with type
   parameters, it depends on what those stand for, and only the rest counts. Editors can add the words
 - `MustUse` is a trait without methods. It is an error to call a function that gives a value of such a type, and do nothing with it.
-  `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter. It does not look inside of other types, or at unused variables
+  `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter.
+  An `if let` without an `else` cannot ignore such a value either. It does not look inside of other types, or at unused variables
 - Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
   `MustUse`, and `Cleanup` both. The compiler has no list of such types
 - `def trait Iterate for T: type without copy, ...` asks for it: a type whose implementation changes it (`mut self`) has to be `without copy`.
@@ -931,6 +950,8 @@ Rules that are easy to miss:
 - `Pattern::Fields` has the type that it is for, for `check_left_out`. In `patterns.rs`, all
   fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
+- `if let` becomes a `match` in the typed tree. With several conditions, it is an `ExprKind::Otherwise` with those in each other, and a `Leave` wherever one fails, so
+  that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

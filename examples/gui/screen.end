@@ -110,13 +110,11 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
     id
 
 def Screen.unmount(self: mut Screen, id: i32) -> () =
-    match self.nodes.mut.remove(id):
-    | Some(node) =>
+    if let Some(node) = self.nodes.mut.remove(id):
         self.ui.forget(id, node.reads, Set.new())
         self.changes.mut.push(Remove(id))
         for child in node.children: self.mut.unmount(child)
         self.work.removed = self.work.removed + 1
-    | None => ()
 
 def Screen.compute(self: mut Screen, id: i32) -> () = match self.nodes[id].live:
     | Fixed => ()
@@ -174,13 +172,9 @@ def in_order(positions: Vec[i32]) -> i32 =
 def Equal^Look
 
 # What a user does. Everything that can be used has a number, from top to bottom.
-export def Screen.press(self: Screen, number: i32) -> () = match self.usable(number):
-    | Some(node) => node.use.press()
-    | None => ()
+export def Screen.press(self: Screen, number: i32) -> () = if let Some(node) = self.usable(number): node.use.press()
 
-export def Screen.enter(self: Screen, number: i32, text: String) -> () = match self.usable(number):
-    | Some(node) => node.use.enter(text)
-    | None => ()
+export def Screen.enter(self: Screen, number: i32, text: String) -> () = if let Some(node) = self.usable(number): node.use.enter(text)
 
 def Screen.usable(self: Screen, number: i32) -> Option[ref[self] Node] =
     let ids: Vec[i32] = []

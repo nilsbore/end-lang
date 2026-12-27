@@ -227,11 +227,9 @@ export def routes(all: given Vec[(String, String, (Request) -> Response)]) -> (R
     fn(request) =>
         let others: Vec[String] = []
         for (method, path, answer) in all:
-            match fits(path.split("/"), request.segments):
-            | Some(found) =>
+            if let Some(found) = fits(path.split("/"), request.segments):
                 if method == request.method: return answer(request.share.withParts(found.share))
                 if !others.contains(method): others.mut.push(method)
-            | None => ()
         if others.isEmpty(): Response.of(404)
         else: Response.of(405).header("Allow", others.items().join(", "))
 
@@ -361,9 +359,8 @@ export def startServerThrough(
             else: all.waiting.mut.remove(id)
             !all.is_over)
         # Also while the two sides greet each other
-        if waits(true): match wrap(limited).give:
-        | Some(wire) => converse(wire.give, connection.peer, limits, answer, {waits, end = fn() => connection.abort()})
-        | None => ()
+        if waits(true): if let Some(wire) = wrap(limited).give:
+            converse(wire.give, connection.peer, limits, answer, {waits, end = fn() => connection.abort()})
         waits(false)
         ()))
     let last = listener.share
@@ -406,15 +403,13 @@ def converse(wire: given Wire, peer: Address, limits: Limits, answer: (Request) 
             goes_on = keeps
             let is_head = request.method == "HEAD"
             let response = answer(request.share.asGet())
-            match response.takes:
-            | Some(take) =>
+            if let Some(take) = response.takes:
                 let headers = response.headers.share
                 headers.mut.set("Connection", "Upgrade")
                 if write(("HTTP/1.1 101 Switching Protocols\r\n" + headers.text() + "\r\n").bytes()).isErr(): return
                 # `stop` does not wait for it.
                 if waits(true): take(source.give.toWire())
                 return
-            | None => ()
             if send(write, response, is_head, keeps, request.is_old, fn() => !waits(false)).isErr(): return
         | Err(BadMessage(e)) =>
             # Nobody knows where the next request would start.
@@ -437,9 +432,7 @@ def readRequest(
     peer: Address,
     most: i64,
 ) -> Result[Found, Lost | BadMessage] =
-    let (line, headers) = match source.mut.head()?.give:
-        | None => return Ok(Ended)
-        | Some(head) => head.give
+    let Some((line, headers)) = source.mut.head()?.give else: return Ok(Ended)
     let bad = fn(message: String) => BadMessage(status = 400, message = message)
     if line == "PRI * HTTP/2.0" && headers.toVec().isEmpty(): return Ok(NewerVersion)
     let words = line.split(" ")
@@ -495,11 +488,9 @@ def converseNewer(wire: given Wire, peer: Address, limits: Limits, answer: (Requ
                 let next = Some(request.share)
                 let is_idle = false
                 while next.isSome():
-                    match next.share:
-                    | Some((id, headers, body)) =>
+                    if let Some((id, headers, body)) = next.share:
                         let is_fine = answerNewer(own, id, headers, body, peer, limits.time, answer, fn() => !waits(false)).isOk()
                         is_idle = own.done(id, !is_fine)
-                    | None => ()
                     next = own.heldRequest()
                 # After `stop`, nobody else would tell the task that reads.
                 if is_idle && !waits(true): end())
@@ -555,9 +546,7 @@ def requestNewer(method: String, headers: Vec[(String, String)], peer: Address) 
         if name == "cookie": cookies.mut.push(value)
         elif !name.startsWith(":"): found.mut.add(name, value)
     if !cookies.isEmpty(): found.mut.set("Cookie", cookies.items().join("; "))
-    match first(headers, ":authority"):
-    | Some(host) => found.mut.set("Host", host)
-    | None => ()
+    if let Some(host) = first(headers, ":authority"): found.mut.set("Host", host)
     if found.all("Host").len() != 1: return Err({status = 400, message = "there has to be one `Host`"})
     requestOf(method, first(headers, ":path").or("/"), found.give, peer)
 
@@ -569,9 +558,7 @@ def headersOf(response: Response) -> (Headers, Option[i64], bool) =
     # These never have a body, and a length would confuse the other side.
     let has_body = response.status != 204 && response.status != 304
     let length = if response.parts.isSome(): response.length else: Some(i64(response.body.len()))
-    match length:
-    | Some(length) => if has_body: headers.mut.set("Content-Length", length.toString())
-    | None => ()
+    if let Some(length) = length && has_body: headers.mut.set("Content-Length", length.toString())
     (headers, length, has_body)
 
 def send(

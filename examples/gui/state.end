@@ -61,11 +61,9 @@ export def type State for T: type = {private id: i32, private ui: Ui, private va
 export def State[T].get(self: State[T]) -> T for T: type =
     # Before the value is read. If another thread changes it from now on, the reader hears of it
     self.ui.core.change(fn(core) -> () =>
-        match core.reads.mut:
-        | Some(reads) =>
+        if let Some(reads) = core.reads.mut:
             reads.mut.add(self.id)
-            core.readers.mut.at(self.id, Set.new()).mut.add(core.current)
-        | None => ())
+            core.readers.mut.at(self.id, Set.new()).mut.add(core.current))
     self.value.get()
 
 # Nothing else can change it in between, also on other threads. Gives what `f` gives.
@@ -86,9 +84,7 @@ export def State[T].set(self: State[T], value: T) -> () for T: Equal =
 def State[T].changed(self: State[T]) -> () for T: type =
     let is_first = self.ui.core.change(fn(core) =>
         let was_empty = core.outdated.isEmpty()
-        match core.readers.get(self.id):
-        | Some(readers) => core.outdated.mut.addAll(readers.items())
-        | None => ()
+        if let Some(readers) = core.readers.get(self.id): core.outdated.mut.addAll(readers.items())
         was_empty && !core.outdated.isEmpty())
     # Once is enough until somebody takes care of it
     if is_first: self.ui.wake()

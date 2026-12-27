@@ -17,11 +17,7 @@ def add_line(counts: mut Map[String, i32], line: String) -> () =
             times = times + 1
 
 def add_input(counts: mut Map[String, i32]) -> () =
-    let going = true
-    while going:
-        match readLine():
-        | None => going = false
-        | Some(line) => add_line(counts.mut, line)
+    while let Some(line) = readLine(): add_line(counts.mut, line)
 
 def add_file(counts: mut Map[String, i32], path: Path) -> () = match readFile(path):
     | Ok(text) =>

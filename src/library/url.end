@@ -128,11 +128,9 @@ def withoutDots(path: String) -> String =
 export def Url.resolve(self: Url, link: String) -> Result[Url, BadUrl] =
     let (before, fragment) = cut(link, "#")
     # A scheme comes before everything else.
-    match before.splitOnce(":"):
-    | Some((scheme, rest)) => if isScheme(scheme.toLower()):
+    if let Some((scheme, rest)) = before.splitOnce(":") && isScheme(scheme.toLower()):
         if rest.startsWith("//"): return parseUrl(link)
         return Err(BadUrl(message = "`" + link + "` does not lead to another page"))
-    | None => ()
     let end = fragment.map(fn(text) => "#" + text).or("")
     if before.startsWith("//"): return parseUrl(self.scheme + ":" + link)
     if before.isEmpty(): return parseUrl(self.origin() + self.target() + end)

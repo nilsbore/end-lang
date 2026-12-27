@@ -31,9 +31,8 @@ export def deadLinks(site: Site, outputs: Vec[Output]) -> Vec[Mistake] =
             let name = if url.path.endsWith("/"): url.path + "index.html" else: url.path
             let part = url.fragment.map(fn(part) => fromUrlPart(part).or(part))
             if !files.contains(name): wrong.mut.push(mistake(page, 0, "`" + link + "` leads to nothing"))
-            else: match (part, ids.get(url.path)):
-                | (Some(part), Some(ids)) => if !ids.contains(part): wrong.mut.push(mistake(page, 0, "`" + link + "` leads to a page without this heading"))
-                | _ => ()
+            else: if let (Some(part), Some(ids)) = (part, ids.get(url.path)) && !ids.contains(part):
+                wrong.mut.push(mistake(page, 0, "`" + link + "` leads to a page without this heading"))
     wrong
 
 # Asks other sites, each address only once and several at the same time.
@@ -47,9 +46,8 @@ export def deadLinksOutside(site: Site, client: Client) -> Vec[Mistake] =
     let all = collect(outside.give.taken())
     let problems = all.parallelMap(fn((address, _)) => problem(client, address))
     let found: Vec[Mistake] = []
-    for ((_, places), problem) in all.items().zip(problems.items()): match problem:
-        | Some(problem) => found.mut.addAll(places.items().map(fn(one) => mistake(one.page, 0, "`" + one.link + "`: " + problem)))
-        | None => ()
+    for ((_, places), problem) in all.items().zip(problems.items()): if let Some(problem) = problem:
+        found.mut.addAll(places.items().map(fn(one) => mistake(one.page, 0, "`" + one.link + "`: " + problem)))
     found
 
 # Many servers do not answer a `HEAD` as they should, so only another problem counts then.

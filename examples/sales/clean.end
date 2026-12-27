@@ -65,11 +65,8 @@ def customer_of(text: String) -> String =
     else: join(text.split(" ").filter(fn(part) => !part.isEmpty()), " ")
 
 def quantity_of(text: String) -> Result[i32, Missing | Invalid] =
-    match required(text, "quantity")?.toInt():
-    | Some(n) =>
-        if n < 1 || n > 10000: Err(Invalid(column = "quantity", text = text))
-        else: Ok(i32(n))
-    | None => Err(Invalid(column = "quantity", text = text))
+    if let Some(n) = required(text, "quantity")?.toInt() && n >= 1 && n <= 10000: Ok(i32(n))
+    else: Err(Invalid(column = "quantity", text = text))
 
 # `1234.5`, `EUR 1,234.50` or `12.50 EUR`
 export def cents_of(text: String) -> Result[i64, Missing | Invalid] =

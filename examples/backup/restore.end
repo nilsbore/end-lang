@@ -34,9 +34,7 @@ export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Res
     # Those inside of others come first.
     let folders = snapshot.directories.share
     folders.mut.reverse()
-    for folder in folders: match finish(target / folder.path, folder):
-        | Ok(_) => ()
-        | Err({message}) => done.failed.mut.push({path = folder.path, message})
+    for folder in folders: if let Some({message}) = finish(target / folder.path, folder).err(): done.failed.mut.push({path = folder.path, message})
     Ok(done.give)
 
 # What a file or directory has besides its content
@@ -48,9 +46,7 @@ def type FileProblem = {message: String}
 
 def restoreFile(store: Store, file: Saved, place: Path) -> Result[(), FileProblem | NotStored | Damaged | StoreError] =
     let wrong = fn(e: {message: String}) => FileProblem(message = e.message)
-    match place.parent():
-    | Some(directory) => makeDirectory(directory).mapErr(wrong)?
-    | None => ()
+    if let Some(directory) = place.parent(): makeDirectory(directory).mapErr(wrong)?
     # With another name until all of it is there, so that nobody takes half a file for a whole one.
     let part = path(place.toString() + ".part")
     let written = writeParts(store, file, part)

@@ -1,0 +1,15 @@
+# `if let` and `let ... else`
+def save() -> Result[i32, String] = Ok(1)
+
+def ignores(n: Option[i32]) -> () =
+    if let Ok(size) = save(): print(size)
+    if let Some(m) = n && let Err(e) = save(): print((m, e))
+    while let Ok(size) = save(): print(size)
+    if let size = n: print(size)
+
+def goes_on(n: Option[i32]) -> i32 =
+    let Some(m) = n else: print("none")
+    m
+
+def lost(n: Option[Vec[i32]]) -> () =
+    if let Some(m) = n: m.mut.push(1)

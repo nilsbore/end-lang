@@ -42,9 +42,8 @@ export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Res
         | Ok(file) => saved.mut.push(file.give)
         | Err(Skipped(e)) => skipped.mut.push(e)
         | Err(problem) => return Err(problem)
-    match skipped.first():
-    | Some(problem) => if saved.isEmpty() && links.isEmpty(): return Err(NotMade(message = "none of the files could be stored, such as " + problem.message))
-    | None => ()
+    if let Some(problem) = skipped.first() && saved.isEmpty() && links.isEmpty():
+        return Err(NotMade(message = "none of the files could be stored, such as " + problem.message))
     let (count, link_count) = (saved.len(), links.len())
     let bytes = saved.fold(0, fn(sum, file) => sum + file.size)
     let snapshot = Snapshot(made = made, source = source.toString(), files = saved.give, directories = directories.give, links = links.give, skipped = skipped.map(fn(e) => e.message))
@@ -74,9 +73,7 @@ def look(place: Path, name: String) -> Result[Item, String] =
     let message = fn(e: {message: String}) => e.message
     if !isInside(name): return Err(place.toString() + ": other systems could not have a file with this name")
     # It can lead nowhere, so this comes first.
-    match linkTarget(place).mapErr(message)?:
-    | Some(target) => return Ok(OneLink({path = name, target = target.toString()}))
-    | None => ()
+    if let Some(target) = linkTarget(place).mapErr(message)?: return Ok(OneLink({path = name, target = target.toString()}))
     let {kind, modified, permissions} = fileInfo(place).mapErr(message)?
     match kind:
     | RegularFile => Ok(OneFile)
@@ -95,20 +92,16 @@ def lastOf(store: Store, source: String) -> Result[Map[String, Saved], StoreErro
     Ok(Map.new())
 
 def save(work: Work, name: String, before: Option[ref Saved]) -> Result[Saved, Skipped | StoreError] =
-    match work.problem.get():
-    | Some(problem) => return Err(problem)
-    | None => ()
+    if let Some(problem) = work.problem.get(): return Err(problem)
     let place = work.directory / name
     let skipped = fn(message: String) => Skipped(path = name, message = message)
     let tries = 0
     while tries < 3:
         tries = tries + 1
         let start = fileInfo(place).mapErr(fn(e) => skipped(e.message))?
-        match before:
-        | Some(old) =>
+        if let Some(old) = before:
             let is_same = old.size == start.size && old.modified == start.modified
             if is_same && work.known.change(fn(known) => old.sums.all(fn(sum) => known.contains(sum))): return Ok({path = name, size = start.size, modified = start.modified, permissions = start.permissions, sums = old.sums.share})
-        | None => ()
         let sums = match store(work, place):
             | Ok(sums) => sums.give
             | Err(StoreError(problem)) => return Err(problem)
@@ -132,9 +125,7 @@ def store(work: Work, place: Path) -> Result[Vec[String], AccessError | NotText 
             known.mut.add(sum)
             is_new)
         if is_new:
-            match writeObject(work.store, sum, bytes):
-            | Ok(_) => ()
-            | Err(problem) =>
+            if let Some(problem) = writeObject(work.store, sum, bytes).err():
                 work.problem.change(fn(first) => if first.isNone(): first = Some(problem))
                 return Err(problem)
             work.new_bytes.change(fn(count) => count = count + i64(bytes.len()))

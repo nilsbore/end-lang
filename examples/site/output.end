@@ -29,9 +29,7 @@ export def writeSite(site: {files: Vec[File]}, outputs: Vec[Output], target: Pat
 # Whether it is new or different
 def write(file: Path, bytes: Vec[u8]) -> Result[bool, AccessError] =
     if file.isFile() && readBytes(file)? == bytes: return Ok(false)
-    match file.parent():
-    | Some(directory) => makeDirectory(directory)?
-    | None => ()
+    if let Some(directory) = file.parent(): makeDirectory(directory)?
     replaceBytes(file, bytes)?
     Ok(true)
 

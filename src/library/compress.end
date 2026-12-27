@@ -151,9 +151,7 @@ export def Zip.extractAtMost(self: Zip, directory: Path, most: i64) -> Result[()
         let target = directory / entry.name
         if entry.isDirectory: makeDirectory(target)?
         else:
-            match target.parent():
-            | Some(around) => makeDirectory(around)?
-            | None => ()
+            if let Some(around) = target.parent(): makeDirectory(around)?
             writeBytes(target, self.read(entry)?)?
     Ok(())
 

@@ -51,11 +51,9 @@ def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
     let workers = collect(range(0, tasks)).map(fn(_) => spawn(fn() =>
         let bad = 0
         for url in waiting:
-            match problem(client, url):
-            | Some(message) =>
+            if let Some(message) = problem(client, url):
                 bad = bad + 1
                 print(message)
-            | None => ()
         bad))
     let bad = workers.fold(0, fn(sum, worker) => sum + worker.wait())
     print(all.len().toString() + " links, " + bad.toString() + " lead nowhere")

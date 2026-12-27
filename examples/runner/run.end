@@ -67,14 +67,12 @@ export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forc
                 else: later.mut.push(job.give)
         waiting = later.give
         if running > 0:
-            match outcomes.get():
-            | Some((job, outcome)) =>
+            if let Some((job, outcome)) = outcomes.get():
                 running = running - 1
                 match outcome:
                 | Broke(_, _) => failed.mut.add(job.name)
                 | _ => worked.mut.add(job.name)
                 report(job, outcome)
-            | None => ()
     failed.isEmpty()
 
 def outcome(job: Job, before: Option[String]) -> Outcome = match fingerprint(job):

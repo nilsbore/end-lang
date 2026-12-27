@@ -55,9 +55,7 @@ def main() -> Result[(), Problems] =
         # They are wrong, but not a reason to keep everything else from the readers.
         for {message} in deadLinks(site, outputs): printError(message)
         let {changed, same, removed} = writeSite(site, outputs, target)?
-        match zip:
-        | Some(file) => writeZip(file, site, outputs)?
-        | None => ()
+        if let Some(file) = zip: writeZip(file, site, outputs)?
         print(changed.toString() + " new, " + same.toString() + " the same, " + removed.toString() + " removed, in " + start.elapsed().toString())
         Ok(())
     | Check(outside) =>
