@@ -77,13 +77,11 @@ def block(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, Markdown
             let rest = line.text.slice(1, line.text.len())
             Source(number = line.number, text = rest.stripPrefix(" ").or(rest)))
         return Ok(Quote(blocks(inside.give, ids.mut)?))
-    match heading.fits(text):
-    | Some(found) =>
+    if let Some(found) = heading.fits(text):
         lines.at = lines.at + 1
         let words = inlines(found.group(2).or(""))
         let id = newId(ids.mut, plainText(words))
         return Ok(Heading({level = found.group(1).or("").len(), id, words.give}))
-    | None => ()
     if rule.fits(text).isSome():
         lines.at = lines.at + 1
         return Ok(Line)
@@ -239,9 +237,7 @@ def eachIn(words: Vec[Inline], f: mut (Inline) -> ()) -> () = for part in words:
 # Headings are only at the top, or in a quote or list, which nobody lists in a table of contents.
 export def titles(all: Vec[Block]) -> Vec[ref Title] =
     let found: Vec[ref Title] = []
-    for block in all: match block:
-        | Heading(title) => found.mut.push(title.ref)
-        | _ => ()
+    for block in all: if let Heading(title) = block: found.mut.push(title.ref)
     found
 
 # HTML

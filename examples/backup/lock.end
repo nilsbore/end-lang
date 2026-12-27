@@ -19,6 +19,4 @@ export def lock(store: Store, what: String) -> Result[Cleanup, Locked | StoreErr
         | Err(NotStored) => return Err(Locked(message = store.name + " was in use until now. Try it again"))
         | Err(other) => return Err(other)
     | Err(other) => return Err(other)
-    Ok(onRelease(fn() => match store.remove("lock"):
-        | Ok(_) => ()
-        | Err(e) => printError("the lock is still there, so use `unlock`: " + e.message)))
+    Ok(onRelease(fn() => if let Some(e) = store.remove("lock").err(): printError("the lock is still there, so use `unlock`: " + e.message)))

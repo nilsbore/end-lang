@@ -1,0 +1,133 @@
+# `if let`, `let ... else` and `while let`, and when they release what they found.
+
+def type Tree without copy = | Leaf | Node(Tree, String, Tree)
+def type Thing without copy = {name: String, cleanup: Cleanup}
+def type Change = | Insert(String) | Delete(i32)
+def MustUse^Change
+
+def leaf(name: String) -> Tree = Node(Leaf, name, Leaf)
+
+def thing(name: String) -> Thing = {name, cleanup = onRelease(fn() => print("released " + name))}
+
+def lookup(name: String) -> Option[Thing] = if name == "": None else: Some(thing(name))
+
+def number(text: String) -> Result[i64, String] =
+    let Some(n) = text.toInt() else: return Err("`" + text + "` is no number")
+    Ok(n)
+
+# The parts of what is only borrowed stay where they are.
+def leftmost(tree: Tree) -> String =
+    let Node(left, name, _) = tree else: return "nothing"
+    if let Node(_, _, _) = left: leftmost(left)
+    else: name
+
+# A variable of the pattern moves by itself at the end, like every other.
+def own(tree: given Option[Tree]) -> Tree =
+    let Some(found) = tree.give else:
+        print("no tree")
+        return Leaf
+    found
+
+def describe(a: Option[i32], b: Option[i32]) -> String =
+    if let Some(x) = a && x > 3 && let Some(y) = b: "both " + (x + y).toString()
+    elif let Some(x) = a && let Some(x) = Some(x * 10): "first " + x.toString()
+    elif a.isNone() && b.isNone(): "none"
+    elif let Some(3) = b: "three"
+    else: "second"
+
+# What an earlier condition found is released before the `else`, and what a later one makes never is there.
+def chain(a: String, b: String) -> () =
+    if let Some(one) = lookup(a) && one.name != "bad" && let Some(two) = lookup(b):
+        print("with " + one.name + " and " + two.name)
+    else:
+        print("without")
+    print("after")
+
+def early(name: String) -> i32 =
+    let _outer = 1
+    let Some(one) = lookup(name) else:
+        print("leaving")
+        return 0
+    print("has " + one.name)
+    one.name.len()
+
+# The tree moves only if all conditions before that are met.
+def put(target: mut Vec[Tree], tree: given Tree, a: Option[i32]) -> () =
+    if let Some(n) = a && n > 0: target.mut.push(tree.give)
+    else: target.mut.insert(0, tree.give)
+
+def change(value: mut Option[Vec[i32]]) -> () =
+    if let Some(list) = value.mut && list.len() < 3: list.mut.push(list.len())
+    else: value = None
+
+def grow(value: mut Option[Vec[i32]]) -> i32 =
+    let Some(list) = value.mut else: return -1
+    list.mut.push(7)
+    list.len()
+
+def loops() -> () =
+    let trees = [leaf("a"), leaf("b"), Leaf, leaf("c")]
+    while let Some(tree) = trees.mut.pop() && let Node(_, name, _) = tree: print(name)
+    print(trees.len())
+    let names = ["x", "y", ""]
+    # Each is released after its turn.
+    while let Some(name) = names.mut.pop():
+        if let Some(one) = lookup(name) && one.name != "y": print("turn of " + one.name)
+    let n = 0
+    while n < 5 && let Some(m) = Some(n) && m != 3: n = m + 1
+    print(n)
+
+def inLoop(names: Vec[String]) -> String =
+    for name in names:
+        let Some(one) = lookup(name) else: return "an empty one"
+        while let Some(two) = lookup(one.name + "+"):
+            if two.name == "b+": return two.name.share
+            if let Some(three) = lookup("") && three.name == "": print("never")
+            one.name = "b"
+    "none"
+
+def nested(a: Option[Option[i32]]) -> i32 =
+    if let Some(b) = a && (if let Some(c) = b: c > 1 else: false): 1
+    elif let Some(None) = a: 2
+    else: 3
+
+def both(left: Option[T], right: Option[T]) -> Vec[T] for T: type =
+    if let Some(a) = left && let Some(b) = right: [a.share, b.share]
+    else: []
+
+def main() -> () =
+    print(number("12").or(0))
+    print(number("x").err().or(""))
+    print(leftmost(Node(Node(Leaf, "low", Leaf), "high", Leaf)) + ", " + leftmost(Leaf))
+    print(leftmost(own(Some(leaf("mine")))) + ", " + leftmost(own(None)))
+    for (a, b) in [(Some(5), Some(1)), (Some(5), None), (Some(1), Some(1)), (None, None), (None, Some(3)), (None, Some(4))]:
+        print(describe(a, b))
+    chain("one", "two")
+    chain("one", "")
+    chain("bad", "two")
+    chain("", "two")
+    print(early("thing"))
+    print(early(""))
+    let row: Vec[Tree] = []
+    put(row.mut, leaf("p"), Some(1))
+    put(row.mut, leaf("q"), Some(0))
+    put(row.mut, leaf("r"), None)
+    print(row.map(fn(tree) => leftmost(tree)))
+    let value = Some([1, 2])
+    let before = value.share
+    change(value.mut)
+    print(value.share.or([]))
+    print(grow(value.mut))
+    change(value.mut)
+    print(value.isNone())
+    print(grow(value.mut))
+    print(before.give.or([]))
+    loops()
+    print(inLoop(["a", ""]))
+    print([nested(Some(Some(2))), nested(Some(None)), nested(None), nested(Some(Some(1)))])
+    print(both(Some([1]), Some([2, 3])).len() + both(Some("a"), None).len())
+    let change = Insert("a")
+    if let Insert(text) = change: print(text)
+    else: print("deleted")
+    let say = fn(x: Option[i32]) => if let Some(n) = x: print(n)
+    [Some(8), None, Some(9)].each(say)

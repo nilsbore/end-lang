@@ -303,7 +303,7 @@ Values have an owner, and a value like a list is not copied without a word. The 
 
 Without `.mut`, `x` is a variable of its own, as in `line = line.trim()`. If nothing uses it after it was changed, that is an error, because
 it would have no effect. The same goes for the variables of a `match`, and for the fields of a copy, as in `let p = people[0]`.
-To change what is in `x`, there is `match x.mut`.
+To change what is in `x`, there is `match x.mut`, and `if let Some(y) = x.mut`.
 A parameter without `mut` can also get another value, but only if the function uses it after that.
 
 Iterators that do not change themselves need no word. A file is one, since the system knows how far it was read: `for line in file`.
@@ -527,6 +527,8 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 
 - `if`/`elif`/`else` and `match` are values, and `while` and `for` are not
 - `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
+- `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
+  pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter
 - `let` makes a variable, which can be changed with `=`. There is no `break`, but `return` ends the function from everywhere
 
 ```python
@@ -535,11 +537,21 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
     | (1, "day") => "a day"
     | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
 
+def total(lines: Vec[String]) -> Result[i64, String] =
+    let Some(title) = lines.first() else: return Err("there are no lines")
+    let sum: i64 = 0
+    for line in lines.slice(1, lines.len()):
+        if let Some((_, amount)) = line.splitOnce(": ") && let Some(n) = amount.toInt(): sum = sum + n
+        else: return Err(title + " has a line without a number")
+    Ok(sum)
+
 def main() -> () =
     let left = 3
     while left > 0:
         print(describe(left, "day"))
         left = left - 1
+    if let Some(e) = total(["Costs", "tea"]).err(): print(e)
+    while let Some(line) = readLine() && line != "end": print(line)
 ```
 
 ## Threads

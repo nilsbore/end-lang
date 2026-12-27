@@ -349,6 +349,8 @@ mod tests {
             "def f() -> i32 = match a:\n    |{ b,c=1 }=>b\n    | D( {b} )=>fn( {b} )=>b",
             "def f() -> i32 = match a:\n    | {b, c = 1} => b\n    | D({b}) => fn({b}) => b\n",
         );
+        becomes("def f() -> i32 =\n  let (a,Some (b))=c  else :return -1\n", "def f() -> i32 =\n    let (a, Some(b)) = c else: return -1\n");
+        becomes("def f() -> () = if let A (x)=a&&let ( b,_ )=c :g()", "def f() -> () = if let A(x) = a && let (b, _) = c: g()\n");
         becomes("def f() -> P = { ** a,x=1 }", "def f() -> P = {**a, x = 1}\n");
         becomes("def f() -> i32 =\n    a()\n    -1\n", "def f() -> i32 =\n    a()\n    -1\n");
         becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");

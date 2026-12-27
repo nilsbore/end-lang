@@ -115,9 +115,7 @@ def test "what is restored is right, or reported" =
     let reported = 0
     for step in range(0, 60):
         let target = place.directory.path / ("try" + step.toString())
-        match restore(flaky(place.store, step, 0.6), snapshot, target):
-        | Err(_) => ()
-        | Ok(done) => reported = reported + done.failed.len()
+        if let Some(done) = restore(flaky(place.store, step, 0.6), snapshot, target).ok(): reported = reported + done.failed.len()
         # Whatever is there has the right content. Nothing is half.
         for (name, text) in content(target): if !name.endsWith("/"): assertEqual((name, Some(text)), (name, expected.get(name)))
     assert(reported > 0)
@@ -179,9 +177,8 @@ def test "a damaged snapshot" =
 def test "only one at a time" =
     let place = newPlace()
     let lock = lock(place.store, "somebody").orPanic()
-    match makeBackup(place.store, place.source, []):
-    | Err(Locked({message})) => assert(message.contains("somebody since"))
-    | _ => panic("it is locked")
+    let Err(Locked({message})) = makeBackup(place.store, place.source, []) else: panic("it is locked")
+    assert(message.contains("somebody since"))
     let _ = lock.give
     assert(makeBackup(place.store, place.source, []).isOk())
 
@@ -243,9 +240,8 @@ def test "files that cannot be stored" =
 
 def test "nothing to store is a mistake" =
     let place = newPlace()
-    match makeBackup(place.store, place.source / "empty", []):
-    | Err(NotMade({message})) => assert(message.contains("there are no files in"))
-    | _ => panic("there is nothing")
+    let Err(NotMade({message})) = makeBackup(place.store, place.source / "empty", []) else: panic("there is nothing")
+    assert(message.contains("there are no files in"))
     assert(!(place.directory.path / "store").exists())
 
 def test "large files have several parts" =
@@ -294,9 +290,8 @@ def test "no file could be stored" =
         removeFile(source / "a").or(())
         place.store.list(start)
     makeBackup(place.store, place.source, []).orPanic()
-    match makeBackup(store, source, []):
-    | Err(NotMade({message})) => assert(message.startsWith("none of the files could be stored"))
-    | _ => panic("there is no file")
+    let Err(NotMade({message})) = makeBackup(store, source, []) else: panic("there is no file")
+    assert(message.startsWith("none of the files could be stored"))
     assertEqual(place.store.list(snapshots).orPanic().len(), 1)
 
 # Somebody else could have made the store.

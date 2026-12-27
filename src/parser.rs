@@ -194,6 +194,9 @@ impl Parser {
             ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
                 "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
             }
+            ("an expression", _, Token::Let) => {
+                "In a condition, it is directly after `if`, `elif`, `while` or an `&&` between conditions, and never next to `||`".to_string()
+            }
             ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if`, in the same column".to_string(),
             ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
             // Conditions
@@ -919,9 +922,9 @@ impl Parser {
                 Token::Match => BlockExpr::Match(parser.match_()?),
                 Token::While => {
                     parser.advance();
-                    let expr = Box::new(parser.expression()?);
+                    let conditions = parser.conditions()?;
                     let body = Box::new(parser.body()?);
-                    BlockExpr::While(WhileExpr { expr, body })
+                    BlockExpr::While(WhileExpr { conditions, body })
                 }
                 Token::For => {
                     parser.advance();
@@ -970,7 +973,8 @@ impl Parser {
                 };
                 self.expect(Token::Assign)?;
                 let value = Box::new(self.block_or_expression()?);
-                Statement::Let(Box::new(Let { pattern, ty, value }))
+                let otherwise = if self.eat(&Token::Else) { Some(self.body()?) } else { None };
+                Statement::Let(Box::new(Let { pattern, ty, value, otherwise }))
             }
             Token::Return => {
                 self.advance();
@@ -1046,24 +1050,46 @@ impl Parser {
     fn if_(&mut self) -> Parse<IfExpr> {
         let column = self.columns[self.pos].0;
         self.advance();
-        let main_expr = Box::new(self.expression()?);
-        let main_body = Box::new(self.body()?);
-        let mut elif_expr_body = Vec::new();
+        let mut branches = vec![(self.conditions()?, self.body()?)];
         while !self.is_outside(column) && self.eat_continuation(&Token::Elif) {
-            let condition = self.expression()?;
-            elif_expr_body.push((condition, self.body()?));
+            branches.push((self.conditions()?, self.body()?));
         }
         let else_body = Box::new(if !self.is_outside(column) && self.eat_continuation(&Token::Else) {
             Some(self.body()?)
         } else {
             None
         });
-        Ok(IfExpr {
-            main_expr,
-            main_body,
-            elif_expr_body,
-            else_body,
-        })
+        Ok(IfExpr { branches, else_body })
+    }
+
+    /// An expression, or several and patterns as in `a && let Some(x) = b && x > 1`.
+    fn conditions(&mut self) -> Parse<Vec<Condition>> {
+        let mut found: Vec<Condition> = Vec::new();
+        loop {
+            let pattern = if self.eat(&Token::Let) {
+                let pattern = self.pattern()?;
+                self.expect(Token::Assign)?;
+                Some(pattern)
+            } else {
+                None
+            };
+            // An `&&` after a pattern belongs to the condition, and not to the value.
+            let lowest = if pattern.is_some() { COMPARISON } else { 2 };
+            let start = self.span().start;
+            let mut value = self.nested(|parser| parser.binary(lowest))?;
+            let is_or = self.at(&Token::OrOr) && !self.is_after_block();
+            if is_or && pattern.is_none() && found.is_empty() {
+                value = self.nested(|parser| parser.binary_after(value, start, 1))?;
+            }
+            let is_chain = !found.is_empty() || pattern.is_some() || self.at(&Token::AndAnd);
+            if is_or && is_chain {
+                return Err(Diagnostic::new("a `||` cannot be next to a `let`, because nothing would say if the pattern fits. Put what belongs to the `||` in parentheses", value.1));
+            }
+            found.push(Condition { pattern, value });
+            if !self.eat(&Token::AndAnd) {
+                return Ok(found);
+            }
+        }
     }
 
     /// Inside of brackets, there are no blocks. So a line that is indented less than `column` belongs to something around this.
@@ -1174,6 +1200,8 @@ impl Parser {
     fn variable(&mut self) -> Parse<Pattern> {
         match self.peek() {
             Token::LParen | Token::LBrace | Token::Wildcard => self.pattern(),
+            // `let Some(x) = value else: ...`, also for a type such as `i32(n)`
+            Token::Ident(name) if name.starts_with(char::is_uppercase) || *self.peek_at(1) == Token::LParen => self.pattern(),
             _ => Ok(Pattern::Name(self.name("a variable name")?, None)),
         }
     }
@@ -1234,9 +1262,16 @@ impl Parser {
 
     fn binary(&mut self, min_precedence: u8) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
-        let mut left = self.unary()?;
+        let left = self.unary()?;
+        self.binary_after(left, start, min_precedence)
+    }
+
+    /// The operators after `left`, which starts at `start`.
+    fn binary_after(&mut self, mut left: Spanned<Expr>, start: usize, min_precedence: u8) -> Parse<Spanned<Expr>> {
         while let Some((op, precedence)) = binary_operator(self.peek()) {
-            if precedence < min_precedence || self.is_after_block() {
+            // `a && let Some(x) = b` is for `conditions`.
+            let is_chain = op == BinaryOp::And && *self.peek_at(1) == Token::Let;
+            if precedence < min_precedence || is_chain || self.is_after_block() {
                 break;
             }
             self.advance();
@@ -2155,6 +2190,42 @@ def localHelper() -> i32 = 42
             "only a variable or a field can be assigned to @ g()"
         );
         assert!(error("def f() -> i32 =\n    a b\n").starts_with("expected end of line"));
+    }
+
+    #[test]
+    fn conditions_with_patterns() {
+        let conditions = |source: &str| {
+            let statements = body(&[source, "z"]);
+            let Statement::Expr(expr) = &statements[0] else { panic!("{}", source) };
+            match &**expr {
+                AssignExpr::BlockExpr(block, _) => match &**block {
+                    BlockExpr::If(if_) => if_.branches[0].0.iter().map(|condition| condition.pattern.is_some()).collect::<Vec<_>>(),
+                    BlockExpr::While(while_) => while_.conditions.iter().map(|condition| condition.pattern.is_some()).collect(),
+                    _ => panic!("{}", source),
+                },
+                _ => panic!("{}", source),
+            }
+        };
+        assert_eq!(conditions("if a && b || c: ()"), [false]);
+        assert_eq!(conditions("if let A(x) = a: ()"), [true]);
+        assert_eq!(conditions("if let A(x) = a && b == c && d: ()"), [true, false]);
+        assert_eq!(conditions("if a && b && let A(x) = c: ()"), [false, true]);
+        assert_eq!(conditions("if (a || b) && let A = c && (d || e): ()"), [false, true, false]);
+        assert_eq!(conditions("while let {b = 1} = a && let (x, _) = f(b): ()"), [true, true]);
+        for source in ["a || b && let A(x) = c", "a || f(b) && let A(x) = c", "let A(x) = a || b", "let A(x) = a && b || c"] {
+            assert!(error(&format!("def f() -> () =\n    if {}: ()", source)).starts_with("a `||` cannot be next to a `let`"), "{}", source);
+        }
+        assert!(error("def f() -> bool = a && (let A(x) = b)").starts_with("expected an expression, found `let`"));
+
+        let has_else = |lines: &[&str]| match &body(lines)[0] {
+            Statement::Let(let_) => let_.otherwise.is_some(),
+            _ => panic!("{:?}", lines),
+        };
+        assert!(has_else(&["let Some(x) = a else: return", "x"]));
+        assert!(has_else(&["let i32(x) = a else:", "    f()", "    return", "x"]));
+        // The first `else` belongs to the `if`.
+        assert!(!has_else(&["let x = if a: b else: c", "x"]));
+        assert!(has_else(&["let A(x) = if a: b else: c else: return", "x"]));
     }
 
     #[test]

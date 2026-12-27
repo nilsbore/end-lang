@@ -118,6 +118,7 @@ pub fn check(
         copyable: HashMap::new(),
         moves: HashSet::new(),
         given_away: Gives::new(),
+        leaving: Vec::new(),
         captured: HashMap::new(),
         errors: Vec::new(),
     };
@@ -297,6 +298,8 @@ struct Checker<'a> {
     copyable: HashMap<Ty, bool>,
     moves: HashSet<*const Expr>,
     given_away: Gives,
+    /// For each `Otherwise` around this, the state where its second part starts.
+    leaving: Vec<State>,
     captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
     errors: Vec<Diagnostic>,
 }
@@ -474,9 +477,14 @@ impl<'a> Checker<'a> {
                 self.let_(*id, value);
                 Mode::Owned
             }
-            ExprKind::Destructure(pattern, value) => {
+            ExprKind::Destructure(pattern, value, otherwise) => {
                 let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
                 let mode = self.expr(value, if is_mut { Need::Change } else { Need::Read });
+                if let Some(otherwise) = otherwise {
+                    let before = self.state.clone();
+                    self.expr(otherwise, Need::Read);
+                    self.state = before;
+                }
                 self.bind(pattern, mode, &None);
                 let mut variables = Vec::new();
                 bound(pattern, &mut variables);
@@ -511,6 +519,22 @@ impl<'a> Checker<'a> {
                 }
                 self.join(after);
                 mode
+            }
+            ExprKind::Otherwise(first, second) => {
+                let need = if expr.ty.is_unit() { Need::Read } else { need };
+                self.leaving.push(State { moved: Vec::new(), unreachable: true });
+                let mode = self.expr(first, need);
+                let left = self.leaving.pop().expect("it was just added");
+                let after = std::mem::replace(&mut self.state, left);
+                let other = self.expr(second, need);
+                self.join(after);
+                weakest((&first.ty, mode), (&second.ty, other))
+            }
+            ExprKind::Leave => {
+                let left = self.leaving.pop().expect("there is an `Otherwise` around this");
+                self.leaving.push(left.join(self.state.clone()));
+                self.state.unreachable = true;
+                Mode::Owned
             }
             ExprKind::While(condition, body) => {
                 self.repeat(|checker| {
@@ -871,7 +895,7 @@ impl<'a> Checker<'a> {
         };
         let by_change = moved.by_change;
         let message = match &by_change {
-            Some(whole) => format!("{}. To change what is in `{}`, write `match {1}.mut`", message, whole),
+            Some(whole) => format!("{}. To change what is in `{}`, take `{1}.mut` apart", message, whole),
             None => message,
         };
         let error = Diagnostic::new(message, span.clone());
@@ -1330,7 +1354,7 @@ pub fn declared(item: &Expr) -> Vec<LocalId> {
     let mut found = Vec::new();
     match &item.kind {
         ExprKind::Let(id, _) => found.push(*id),
-        ExprKind::Destructure(pattern, _) => bound(pattern, &mut found),
+        ExprKind::Destructure(pattern, ..) => bound(pattern, &mut found),
         _ => {}
     }
     found
@@ -1346,6 +1370,7 @@ fn can_be_mut(expr: &Expr) -> bool {
                 | ExprKind::Block(_)
                 | ExprKind::If(..)
                 | ExprKind::Match(..)
+                | ExprKind::Otherwise(..)
                 | ExprKind::Return(_)
         )
 }

@@ -43,9 +43,7 @@ export def parseTemplate(name: String, text: String) -> Result[Template, Templat
         at = found.end
     let tags = Tags(name = name, all = tags.give, at = 0)
     let (parts, end) = tags.mut.parts()?.give
-    match end:
-    | Some(end) => return Err(broken(name, end.line, "there is nothing that `" + end.word + "` belongs to"))
-    | None => ()
+    if let Some(end) = end: return Err(broken(name, end.line, "there is nothing that `" + end.word + "` belongs to"))
     parts.mut.push(Words(text.slice(at, text.len())))
     Ok({name, parts.give})
 

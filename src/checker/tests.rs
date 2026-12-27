@@ -956,7 +956,7 @@ fn literal_patterns() {
     rejects(&with("u8", "256;_"), "`256` does not fit in `u8`");
     rejects(&with("u8", "-1;_"), "`-1` does not fit in `u8`");
     rejects(&with("f64", "1.5;_"), "Compare it with `<` or `>`");
-    rejects("def f() -> i32 =\n    let (1, b) = (1, 2)\n    b", "use `match` instead");
+    rejects("def f() -> i32 =\n    let (1, b) = (1, 2)\n    b", "Use `match`, or `let ... else: return`");
 }
 
 #[test]
@@ -2459,7 +2459,7 @@ fn variables_can_say_what_they_borrow_from() {
 fn a_changed_part_is_taken_out() {
     borrow_rejects(
         &["let o = Some(leaf())", "match o:", "| None => ()", "| Some(t) => t.n = 5", "match o:", "| None => ()", "| Some(t) => print(t.n)"],
-        "`o` is used after it was moved. To change what is in `o`, write `match o.mut`",
+        "`o` is used after it was moved. To change what is in `o`, take `o.mut` apart",
     );
     // Then it is not about changing `o`
     let given = "let o = Some([1])\n    match o:\n        | None => ()\n        | Some(v) =>\n            v.mut.push(5)\n            keep(v.give)\n    print(o)";
@@ -2515,7 +2515,7 @@ fn a_changed_part_is_not_lost() {
         )
     };
     let lost = |name: &str, of: &str| {
-        format!("this change is lost, because nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of)
+        format!("this change is lost, because nothing uses `{}` after it. To change what is in `{}`, take `{1}.mut` apart", name, of)
     };
     let option = |of: &str, arm: &str| with(&format!("match {}:\n    | None => ()\n    | Some(x) =>{}", of, arm));
     rejects(&option("o", " x.mut.push(1)"), &lost("x", "o"));
@@ -3116,7 +3116,7 @@ fn changing_a_copy_has_an_effect() {
     // Nobody expects these to change something else
     accepts(&with("let n = o\n    n = None\n    let p = P(age = 1)\n    p.age = 5"));
 
-    let part = |name: &str, of: &str| format!("nothing uses `{}` after it. To change what is in `{}`, write `match {1}.mut`", name, of);
+    let part = |name: &str, of: &str| format!("nothing uses `{}` after it. To change what is in `{}`, take `{1}.mut` apart", name, of);
     rejects(&with("match o:\n    | Some(x) => x = 2\n    | None => ()"), &part("x", "o"));
     rejects(&with("match e:\n    | A(p) => p.age = 2\n    | B(_) => ()"), &part("p", "e"));
     rejects(&with("match (o, 1):\n    | (Some(x), _) => x = 2\n    | _ => ()"), "nothing uses `x` after it");
@@ -3239,4 +3239,123 @@ fn functions_in_variables_can_ask_for_less() {
         "def g(ps: Vec[{name: String}]) -> () = ()\ndef type P = {name: String, age: i32}\ndef f(ps: Vec[P]) -> () = g(ps)",
         "A function for all types with these fields takes a `T`, with `for T: {name: String}`",
     );
+}
+
+#[test]
+fn conditions_with_patterns() {
+    let with = |code: &str| {
+        format!(
+            "def type T without copy = | Leaf | Node(T, i32, T)\ndef type E = | A(i32) | B(String)\ndef eat(t: given T) -> () = ()\n\
+             def f(o: Option[i32], p: Option[i32], e: E, t: given Option[T], v: mut Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("if let Some(n) = o: print(n)"));
+    accepts(&with("if let Some(n) = o && n > 1 && let Some(m) = p && m > n: print(n + m)\n    elif let A(n) = e: print(n)\n    else: print(0)"));
+    accepts(&with("if (o == p || p == o) && let Some(n) = o: print(n)"));
+    accepts(&with("let s: String = if let A(n) = e: n.toString() else: \"none\"\n    print(s)"));
+    accepts(&with("while let Some(x) = v.mut.pop() && let Some(y) = x.first(): print(y)"));
+    // The variables of a pattern are there for what comes after it, up to the end of the branch.
+    rejects(&with("if n > 1 && let Some(n) = o: print(n)"), "`n` is not defined");
+    rejects(&with("if let Some(n) = o: print(n)\n    else: print(n)"), "`n` is not defined");
+    rejects(&with("if let Some(n) = o: print(n)\n    print(n)"), "`n` is not defined");
+    accepts(&with("if let Some(n) = o && let Some(n) = Some(n.toString()): print(n + \"\")"));
+
+    rejects(&with("if let n = o: print(n)"), "this pattern fits every value, so it is no condition");
+    rejects(&with("while let (a, b) = (o, p): print(a == b)"), "this pattern fits every value, so it is no condition");
+    rejects(&with("if let Same(n) = o: print(n)"), "has no variant `Same`");
+    rejects(&with("if let Some(n) = o && n: print(n)"), "expected `bool`");
+    rejects(&with("let n: i32 = if let Some(n) = o: n"), "there is no `else`");
+    // One mistake in an `else` that several conditions share is one error.
+    let errors = run(&[("", &with("if let Some(n) = o && let Some(m) = p && n > m: print(n)\n    else: print(missing)"))], 1).unwrap_err();
+    assert_eq!(errors.len(), 1, "{:?}", errors);
+}
+
+#[test]
+fn conditions_move_and_borrow() {
+    let with = |code: &str| {
+        format!(
+            "def type T without copy = | Leaf | Node(T, i32, T)\ndef eat(t: given T) -> () = ()\ndef all(t: given Option[T]) -> () = ()\n\
+             def f(c: bool, t: given Option[T], v: mut Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    accepts(&with("if let Some(x) = t.give: eat(x.give)"));
+    accepts(&with("if let Some(x) = t && c: eat(x.give)\n    else: all(t.give)"));
+    accepts(&with("if c && let Some(x) = t.give: eat(x.give)"));
+    // It is only gone if `c` is true, but nobody knows that.
+    rejects(&with("if c && let Some(x) = t.give && let Node(_, _, _) = x: eat(x.give)\n    else: all(t.give)"), "`t` is used after it was moved");
+    rejects(&with("if let Some(x) = t.give && c: eat(x.give)\n    all(t.give)"), "`t` is used after it was moved");
+    rejects(&with("while let Some(x) = t.give && c: eat(x.give)"), "`t` is used after it was moved");
+    rejects(&with("while let Some(x) = t && c: eat(x.give)"), "`t` is used after it was moved");
+    rejects(&with("let Some(x) = t.give else: return all(t.give)\n    eat(x.give)"), "`t` is used after it was moved");
+    accepts(&with("let Some(x) = t.give else: return\n    eat(x.give)"));
+    accepts(&with("let Some(x) = v.first() else:\n        v.mut.push([1])\n        return\n    print(x)"));
+    // A `return` in the `else` does not count for what comes after it.
+    accepts(&with("let Some(x) = v.first() else: return all(t.give)\n    print(x)\n    all(t.give)"));
+
+    accepts(&with("if let Some(x) = v.first() && x.len() > 1: print(x)\n    else: v.mut.push([1])"));
+    rejects(&with("if let Some(x) = v.first() && let Some(y) = v.mut.pop(): print((x.len(), y.len()))"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("if let Some(x) = v.first():\n        v.mut.push([1])\n        print(x)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("while let Some(x) = v.first():\n        v.mut.pop()\n        print(x)"), "`v` cannot be changed while it is borrowed");
+    rejects(&with("let Some(x) = v.first() else: return\n    v.mut.push([1])\n    print(x)"), "`v` cannot be changed while it is borrowed");
+    // What a pattern found ends before the `else`, also if something outside still refers to it.
+    let kept = |last: &str| {
+        with(&format!(
+            "let refs: Vec[ref Vec[i32]] = []\n    let empty = [1]\n    refs.mut.push(empty.ref)\n    \
+             if let Some(x) = v.mut.pop() && add(refs.mut, x) && c: print(1)\n    else: {}\n\
+             def add(refs: mut Vec[ref Vec[i32]], x: ref Vec[i32]) -> bool =\n    refs.mut.push(x)\n    true",
+            last
+        ))
+    };
+    rejects(&kept("print(refs.len())"), "`x`");
+    accepts(&kept("print(2)"));
+    let result = "def f(v: Vec[Vec[i32]], other: Vec[i32]) -> ref[v] Vec[i32] =\n    if let Some(x) = v.first() && x.len() > 1: x\n    else: ";
+    accepts(&format!("{}v[0]", result));
+    rejects(&format!("{}other", result), "`other`");
+
+    accepts("def f(o: mut Option[i32]) -> () =\n    if let Some(x) = o.mut && x > 1: x = 2");
+    rejects("def f(o: Option[i32]) -> () =\n    if let Some(x) = o && x > 1: x = 2", "To change what is in `o`, take `o.mut` apart");
+    accepts("def f(o: mut Option[i32]) -> () =\n    let Some(x) = o.mut else: return\n    x = 2");
+}
+
+#[test]
+fn let_with_an_else() {
+    let with = |code: &str| format!("def type T without copy = | Leaf | Node(T, i32, T)\ndef f(o: Option[i32], r: Result[i32, String]) -> i32 =\n    {}", code);
+    accepts(&with("let Some(n) = o else: return 1\n    n"));
+    accepts(&with("let Some(n): Option[i32] = o else:\n        print(1)\n        panic(\"none\")\n    n"));
+    accepts(&with("let Ok(n) = r else: return 1\n    n"));
+    accepts(&with("let (Some(n), Ok(m)) = (o, r) else: return 1\n    n + m"));
+    rejects(&with("let Some(n) = o else: print(1)\n    n"), "without the value, this cannot go on. End the `else` with a `return`");
+    rejects(&with("let Some(n) = o else:\n        if o == None: return 1\n    n"), "without the value, this cannot go on");
+    rejects(&with("let Some(n) = o else: return n\n    n"), "`n` is not defined");
+    rejects(&with("let n = o else: return 1\n    1"), "this fits every value, so the `else` would never be used");
+    rejects(&with("let (n, m) = (o, r) else: return 1\n    1"), "this fits every value, so the `else` would never be used");
+    rejects(&with("let Some(n) = o\n    n"), "this does not cover `None`. Use `match`, or `let ... else: return`");
+    // It owns what it finds, like every `let`.
+    accepts("def type T without copy = | Leaf | Node(T, i32, T)\ndef f(o: given Option[T]) -> T =\n    let Some(t) = o.give else: return Leaf\n    t");
+}
+
+#[test]
+fn what_must_be_used_needs_an_else() {
+    let with = |code: &str| {
+        format!(
+            "def type Change = | Insert(String) | Delete(i32)\ndef MustUse^Change\ndef type Plain = | X(i32) | Y\n\
+             def risky() -> Result[i32, String] = Err(\"x\")\ndef f(c: Change, p: Plain, r: Result[i32, String], b: bool) -> () =\n    {}",
+            code
+        )
+    };
+    let result = "a `Result` has to be used, but this ignores one that does not fit";
+    rejects(&with("if let Ok(n) = risky(): print(n)"), &format!("{}. Add an `else`. If the error does not matter, write `let Some(...) = value.ok()`", result));
+    rejects(&with("if let Err(e) = risky(): print(e)"), &format!("{}. Add an `else`. If only the error matters, write `let Some(...) = value.err()`", result));
+    rejects(&with("if let Ok(n) = r: print(n)"), result);
+    rejects(&with("if b && let Ok(n) = r && n > 1: print(n)\n    elif b: print(1)"), result);
+    rejects(&with("while let Ok(n) = risky(): print(n)"), &format!("{}. Use a `match` in the loop", result));
+    // Any type can say it.
+    rejects(&with("if let Insert(s) = c: print(s)"), "a `Change` has to be used, but this ignores one that does not fit. Add an `else`");
+    accepts(&with("if let X(n) = p: print(n)"));
+    accepts(&with("if let Ok(n) = risky() && n > 1: print(n)\n    else: print(1)"));
+    accepts(&with("if let Insert(s) = c: print(s)\n    else: ()"));
+    accepts(&with("if let Some(n) = risky().ok(): print(n)\n    if let Some(e) = r.err(): print(e)\n    while let Some(n) = risky().ok(): print(n)"));
+    accepts(&with("let Ok(n) = risky() else: return\n    print(n)"));
 }

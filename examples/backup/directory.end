@@ -49,12 +49,11 @@ def tidy(directory: Path, before: Moment) -> Result[(), Refused] =
     for file in walk(directory).mapErr(refused)?.give:
         let file = file.mapErr(refused)?
         # Only those that `replaceBytes` and `create` make. Everything else could belong to somebody.
-        if (file.name().startsWith(".end-part-") || file.name().startsWith(".new-")) && file.isFile(): match fileInfo(file):
-            | Ok(info) => if info.modified < before: match removeFile(file):
-                | Ok(_) => ()
-                | Err(NotFound) => ()
-                | Err(e) => return Err(refused(e))
-            | Err(_) => ()
+        if (file.name().startsWith(".end-part-") || file.name().startsWith(".new-")) && file.isFile(): if let Some(info) = fileInfo(file).ok() && info.modified < before:
+            match removeFile(file):
+            | Ok(_) => ()
+            | Err(NotFound) => ()
+            | Err(e) => return Err(refused(e))
     Ok(())
 
 def list(directory: Path, start: String) -> Result[Vec[String], Refused] =

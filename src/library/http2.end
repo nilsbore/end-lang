@@ -275,9 +275,7 @@ export def Protocol.write(self: mut Protocol, id: i32, bytes: Vec[u8], ends: boo
 
 # Nobody needs this stream any more. If something is missing, the other side should stop. `failed` is for an answer that went wrong in the middle.
 export def Protocol.forget(self: mut Protocol, id: i32, failed: bool) -> () =
-    match self.streams.mut.remove(id).give:
-    | None => ()
-    | Some(stream) =>
+    if let Some(stream) = self.streams.mut.remove(id).give:
         # What nobody has taken still counts for the connection.
         self.mut.free(stream.kept)
         if self.trouble.isSome() || stream.trouble.isSome(): return
@@ -500,11 +498,9 @@ def Protocol.onMessage(self: mut Protocol, id: i32, headers: Vec[(String, String
         else: self.mut.start(id, headers, ends)
 
 def Protocol.start(self: mut Protocol, id: i32, headers: Vec[(String, String)], ends: bool) -> () =
-    match problemWith(headers, self.is_server):
-    | Some(problem) =>
+    if let Some(problem) = problemWith(headers, self.is_server):
         self.mut.failStream(id, protocolError, problem)
         return
-    | None => ()
     let status = first(headers, ":status").or("")
     # Such as `100 Continue`, after which comes the real one
     if status.startsWith("1") && !ends:
@@ -724,9 +720,7 @@ def Http2.until(self: Http2, id: i32, needs_room: bool, limit: Duration, find: m
                     protocol.waiting.mut.push({id, needs_room, wake})
                     (None, Some(WaitFor(sleeping)))).give
         self.flushLater()
-        match found.give:
-        | Some(found) => return Ok(found.give)
-        | None => ()
+        if let Some(found) = found.give: return Ok(found.give)
         match turn:
         | Some(Read) => self.read()
         | Some(WaitFor(sleeping)) => sleeping.getWithin(limit).or(())
@@ -805,9 +799,7 @@ def Http2.write(self: Http2) -> () =
             protocol.mut.passRoom()
             protocol.mut.takeOutput())
         if bytes.isEmpty(): return
-        match self.wire.write(bytes):
-        | Ok(_) => ()
-        | Err(e) => self.state.change(fn(protocol) => protocol.mut.end(Gone(e.message)))
+        if let Some(e) = self.wire.write(bytes).err(): self.state.change(fn(protocol) => protocol.mut.end(Gone(e.message)))
 
 # Whether a client can start a request with it. Also finds out if the server has ended it in the meantime, for which `isQuiet` says if nothing has
 # arrived.
@@ -868,11 +860,9 @@ def Http2.writeTo(self: Http2, id: i32, bytes: Vec[u8], ends: bool, limit: Durat
             protocol.mut.write(id, bytes.slice(start, end), ends && end == bytes.len())
             Some(Some(end)))?
         self.flush()
-        match part:
-        | None => return Ok(())
-        | Some(end) =>
-            at = end
-            if at == bytes.len(): return Ok(())
+        let Some(end) = part else: return Ok(())
+        at = end
+        if at == bytes.len(): return Ok(())
 
 # For servers
 
@@ -928,6 +918,5 @@ export def Http2.waitForAnswers(self: Http2) -> () =
             let (wake, sleeping) = channel()
             protocol.waiting.mut.push({id = everything, needs_room = false, wake})
             Some(sleeping))
-        match sleeping:
-        | None => return
-        | Some(sleeping) => sleeping.getWithin(seconds(1)).or(())
+        let Some(sleeping) = sleeping else: return
+        sleeping.getWithin(seconds(1)).or(())

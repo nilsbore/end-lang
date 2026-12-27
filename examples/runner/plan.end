@@ -18,15 +18,13 @@ def add(name: String, known: Map[String, Job], around: Vec[String], done: mut Se
     let path = around.share
     path.mut.push(name)
     if around.contains(name): return Err(BadPlan(message = "these need each other: " + join(path, " -> ")))
-    match known.get(name):
-    | None =>
+    let Some(job) = known.get(name) else:
         let who = around.last().map(fn(other) => ", which `" + other + "` needs").or("")
-        Err(BadPlan(message = "there is no job `" + name + "`" + who + suggestion(name, known.keys())))
-    | Some(job) =>
-        for need in job.needs: add(need, known, path, done.mut, ordered.mut)?
-        done.mut.add(name)
-        ordered.mut.push(job.share)
-        Ok(())
+        return Err(BadPlan(message = "there is no job `" + name + "`" + who + suggestion(name, known.keys())))
+    for need in job.needs: add(need, known, path, done.mut, ordered.mut)?
+    done.mut.add(name)
+    ordered.mut.push(job.share)
+    Ok(())
 
 def job(name: String, needs: Vec[String]) -> Job =
     {name, words = ["true"], needs.share, inputs = [], limit = None, retries = 0}

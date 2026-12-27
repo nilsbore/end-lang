@@ -146,9 +146,7 @@ export def WebSocket.closeWith(self: given WebSocket, code: i32, reason: String)
     # The other side says goodbye too. If the connection was closed before, it could miss the last messages. Another task that receives finds out itself.
     if self.receiving.get() == 0: self.incoming.change(fn(incoming) =>
         while !incoming.is_over:
-            match self.next(incoming.mut):
-            | Ok(_) => ()
-            | Err(_) => incoming.is_over = true)
+            if self.next(incoming.mut).isErr(): incoming.is_over = true)
 
 def isCode(code: i32) -> bool = code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006 || code >= 3000 && code <= 4999
 
@@ -220,16 +218,14 @@ def WebSocket.next(self: WebSocket, incoming: mut Incoming) -> Result[Option[Mes
                 let is_text = incoming.kind == text
                 incoming.kind = 0
                 if !is_text: return Ok(Some(Binary(whole.give)))
-                match fromUtf8(whole):
-                | Ok(text) => return Ok(Some(Text(text)))
-                | Err(_) => return Err(self.fail(incoming.mut, 1007, "a text that is not valid UTF-8"))
+                let Ok(text) = fromUtf8(whole) else: return Err(self.fail(incoming.mut, 1007, "a text that is not valid UTF-8"))
+                return Ok(Some(Text(text)))
 
 def WebSocket.ended(self: WebSocket, incoming: mut Incoming, bytes: Vec[u8]) -> Result[Option[Message], SocketError] =
     let code = if bytes.len() < 2: 0 else: i32(bytes[0]) * 256 + i32(bytes[1])
     if bytes.len() == 1 || code != 0 && !isCode(code): return Err(self.fail(incoming.mut, 1002, "a goodbye with a wrong code"))
-    let reason = match fromUtf8(bytes.slice(min(bytes.len(), 2), bytes.len())):
-        | Ok(reason) => reason
-        | Err(_) => return Err(self.fail(incoming.mut, 1007, "a reason that is not valid UTF-8"))
+    let Ok(reason) = fromUtf8(bytes.slice(min(bytes.len(), 2), bytes.len())) else:
+        return Err(self.fail(incoming.mut, 1007, "a reason that is not valid UTF-8"))
     incoming.is_over = true
     sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, "").or(())
     if code == 0 || code == 1000 || code == 1001: return Ok(None)

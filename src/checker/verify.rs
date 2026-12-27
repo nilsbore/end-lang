@@ -228,9 +228,13 @@ impl<'a> Verifier<'a> {
                 self.expr(value);
                 self.gives(value, &self.locals[*id].ty);
             }
-            ExprKind::Destructure(pattern, value) => {
+            ExprKind::Destructure(pattern, value, otherwise) => {
                 self.expr(value);
                 self.pattern(pattern, &value.ty);
+                if let Some(otherwise) = otherwise {
+                    self.expr(otherwise);
+                    assert_eq!(otherwise.ty, Ty::Never);
+                }
             }
             ExprKind::Assign(target, value) => {
                 let mut root = &**target;
@@ -267,6 +271,13 @@ impl<'a> Verifier<'a> {
                     None => assert!(ty.is_unit()),
                 }
             }
+            ExprKind::Otherwise(first, second) => {
+                self.expr(first);
+                self.branch(first, ty);
+                self.expr(second);
+                self.branch(second, ty);
+            }
+            ExprKind::Leave => assert_eq!(*ty, Ty::Never),
             ExprKind::While(condition, body) => {
                 self.expr(condition);
                 self.gives(condition, &bool_);

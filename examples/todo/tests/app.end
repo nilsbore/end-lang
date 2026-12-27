@@ -30,9 +30,7 @@ def test "loading goes on in another thread" =
     let screen = Screen.new(ui, todoApp(ui))
     screen.press(3)
     while !shows(screen.mut, "loaded 3\n"):
-        match changed.getWithin(seconds(10)):
-        | Ok(_) => ()
-        | Err(_) => panic("nothing says that the screen is outdated")
+        if changed.getWithin(seconds(10)).isErr(): panic("nothing says that the screen is outdated")
     assert(shows(screen.mut, "Todos (3 open)") && shows(screen.mut, "loaded 1"))
 
 def test "a view appears when it is needed" =

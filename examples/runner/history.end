@@ -35,9 +35,7 @@ export def readHistory(file: Path) -> Result[Vec[Run], FileError | Problem] =
     Ok(runs)
 
 export def addRun(file: Path, run: Run) -> Result[(), FileError] =
-    match file.parent():
-    | Some(directory) => makeDirectory(directory)?
-    | None => ()
+    if let Some(directory) = file.parent(): makeDirectory(directory)?
     let out = File.append(file)?
     out.write(run.line() + "\n")
     Ok(out.give.close()?)

@@ -62,9 +62,8 @@ export def csvRows(lines: given I) -> Result[CsvRows[I], CsvError] for I: Iterat
 export def csvRowsWith(lines: given I, separator: char) -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
     if separator == '"' || separator == '\n' || separator == '\r': panic("this cannot be between values")
     let rows = CsvRows(lines = lines.give, separator = separator.toString(), line = 0, columns = [])
-    let columns = match rows.mut.values()?:
-        | Some(values) => values
-        | None => return Err(mistake(1, "there is no line with the names of the columns"))
+    let Some(columns) = rows.mut.values()? else:
+        return Err(mistake(1, "there is no line with the names of the columns"))
     # Programs of Microsoft write this in front of a text.
     columns[0] = columns[0].stripPrefix("\u{feff}").or(columns[0])
     for (at, name) in columns.items().enumerate():
@@ -96,9 +95,7 @@ def Iterate[Result[Row, CsvError]]^CsvRows[I].next(self: mut CsvRows[I]) -> Opti
 def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvError] for I: Iterate[String] =
     let line = self.mut.nextLine()
     while line == Some(""): line = self.mut.nextLine()
-    let rest = match line:
-        | Some(line) => line
-        | None => return Ok(None)
+    let Some(rest) = line else: return Ok(None)
     let first = self.line
     if !rest.contains("\""): return Ok(Some(rest.split(self.separator)))
     let values: Vec[String] = []
@@ -133,9 +130,8 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
                 | None => (rest, None)
             if value.contains("\""): return Err(mistake(self.line, "a value with a `\"` inside has to start with one"))
             values.mut.push(value)
-            match after:
-            | Some(after) => rest = after
-            | None => return Ok(Some(values))
+            let Some(after) = after else: return Ok(Some(values))
+            rest = after
 
 def CsvRows[I].nextLine(self: mut CsvRows[I]) -> Option[String] for I: Iterate[String] =
     let line = self.lines.mut.next()?

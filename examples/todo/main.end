@@ -75,7 +75,5 @@ def bench() -> () =
     change("add one", fn(todos) => todos.mut.push({id = size, title = "last", done = false}))
     change("remove one", fn(todos) => todos.mut.remove(0))
     change("move the last to the front", fn(todos) =>
-        match todos.mut.pop():
-        | Some(todo) => todos.mut.insert(0, todo)
-        | None => ())
+        if let Some(todo) = todos.mut.pop(): todos.mut.insert(0, todo))
     change("turn the list around", fn(todos) => todos.mut.reverse())

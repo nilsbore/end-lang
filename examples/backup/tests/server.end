@@ -47,17 +47,13 @@ def test "what the answers mean" =
     store.remove("format").orPanic()
     # It would not be what its name says.
     let sum = sumOf("a".bytes())
-    match store.write(nameOf(sum), gzip("b".bytes())):
-    | Err(Refused({message})) => assert(message.contains("422"))
-    | _ => panic("this is damaged")
+    let Err(Refused({message})) = store.write(nameOf(sum), gzip("b".bytes())) else: panic("this is damaged")
+    assert(message.contains("422"))
     let stranger = remoteStore(addressOf(server), "another secret").orPanic()
-    match stranger.list(""):
-    | Err(Refused({message})) => assert(message.contains("401"))
-    | _ => panic("this is the wrong password")
+    let Err(Refused({message})) = stranger.list("") else: panic("this is the wrong password")
+    assert(message.contains("401"))
     server.give.stop()
-    match store.list(""):
-    | Err(Unavailable) => ()
-    | _ => panic("nobody is there")
+    let Err(Unavailable) = store.list("") else: panic("nobody is there")
 
 def test "strangers get nothing" =
     let place = temporaryDirectory().orPanic()

@@ -209,10 +209,8 @@ def PatternReader.repeated(self: mut PatternReader) -> Result[Node, BadRegex] =
             (least, most)
         else: return Ok(node)
     let is_greedy = !self.mut.eat('?')
-    match self.chars.peek():
-    | Some(c) => if c == '*' || c == '+' || c == '?' || c == '{':
+    if let Some(c) = self.chars.peek() && (c == '*' || c == '+' || c == '?' || c == '{'):
         return Err(bad(self.chars.offset(), "this repeats something that repeats already. Put `(?:...)` around that"))
-    | None => ()
     Ok(Times(node.give, least, most, is_greedy))
 
 def PatternReader.number(self: mut PatternReader) -> Result[i32, BadRegex] =

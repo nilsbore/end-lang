@@ -57,9 +57,7 @@ def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result
     let last: Map[String, String] = gather(runs.items().filter(fn(run) => run.is_fine).map(fn(run) => (run.job, run.inputs)))
     let clock = Instant.now()
     let problems: Vec[FileError] = []
-    let remember = fn(run: Run) => match addRun(log, run):
-        | Ok(_) => ()
-        | Err(e) => problems.mut.push(e)
+    let remember = fn(run: Run) => if let Some(e) = addRun(log, run).err(): problems.mut.push(e)
     let is_fine = runAll(jobs, limit, last, is_forced, fn(job, outcome) => match outcome:
         | Worked(run, text) =>
             print("ok       " + job.name + "  " + run.time.toString())
@@ -71,9 +69,7 @@ def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result
             remember(run)
         | Unchanged => print("same     " + job.name)
         | LeftOut(need) => print("left out " + job.name + ", since " + need + " did not work"))
-    match problems.first():
-    | Some(problem) => return Err(problem)
-    | None => ()
+    if let Some(problem) = problems.first(): return Err(problem)
     print("done in " + clock.elapsed().toString())
     if is_fine: Ok(()) else: Err(Problem(message = "not all tasks worked"))
 
