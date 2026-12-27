@@ -214,13 +214,13 @@ Error: `Color` has no variant `Rde`
     │ Help: Did you mean `Red`?
 ────╯
 
-Error: `break` is not defined
-    ╭─[ tests/messages/names.end:31:9 ]
+Error: `beak` is not defined
+    ╭─[ tests/messages/names.end:30:17 ]
     │
- 31 │         break
-    │         ──┬──
-    │           ╰──── here
+ 30 │     while true: beak
+    │                 ──┬─
+    │                   ╰─── here
     │
-    │ Help: Loops always go on. Put this one into a function, and use `return` to leave it
+    │ Help: Did you mean `break`?
 ────╯
 

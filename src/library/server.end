@@ -478,22 +478,18 @@ def converseNewer(wire: given Wire, peer: Address, limits: Limits, answer: (Requ
     | _ => return
     let connection = Http2.new(Protocol.server(limits.bytes), source.give.toWire())
     let {waits, end} = host
-    let goes_on = true
-    while goes_on:
-        match connection.nextRequest(waits).give:
-        | None => goes_on = false
-        | Some(request) =>
-            let own = connection.share
-            let _ = spawn(fn() =>
-                let next = Some(request.share)
-                let is_idle = false
-                while next.isSome():
-                    if let Some((id, headers, body)) = next.share:
-                        let is_fine = answerNewer(own, id, headers, body, peer, limits.time, answer, fn() => !waits(false)).isOk()
-                        is_idle = own.done(id, !is_fine)
-                    next = own.heldRequest()
-                # After `stop`, nobody else would tell the task that reads.
-                if is_idle && !waits(true): end())
+    while let Some(request) = connection.nextRequest(waits).give:
+        let own = connection.share
+        let _ = spawn(fn() =>
+            let next = Some(request.share)
+            let is_idle = false
+            while next.isSome():
+                if let Some((id, headers, body)) = next.share:
+                    let is_fine = answerNewer(own, id, headers, body, peer, limits.time, answer, fn() => !waits(false)).isOk()
+                    is_idle = own.done(id, !is_fine)
+                next = own.heldRequest()
+            # After `stop`, nobody else would tell the task that reads.
+            if is_idle && !waits(true): end())
     connection.waitForAnswers()
 
 def answerNewer(

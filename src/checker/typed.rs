@@ -133,6 +133,14 @@ pub enum ExprKind {
     /// Go to the second part of the `Otherwise` around this. In between are only `If`, `Match` and `While`, and no variables but
     /// those of patterns.
     Leave,
+    /// A loop that a `Break` can stop, with what happens if none does. The value is that of the `Break`, or of the second part.
+    Loop(Box<Expr>, Option<Box<Expr>>),
+    /// The body of a loop, which a `Continue` ends.
+    Round(Box<Expr>),
+    /// Leave the `Loop` around this, with a value if that has one.
+    Break(Option<Box<Expr>>),
+    /// Go to the end of the `Round` around this.
+    Continue,
     /// The body of a prelude function that the compiler supplies.
     Builtin,
     /// An error was reported here.
@@ -214,6 +222,8 @@ impl Expr {
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
+            | ExprKind::Continue
+            | ExprKind::Break(None)
             | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Tuple(items)
@@ -233,6 +243,8 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
+            | ExprKind::Round(inner)
+            | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Index(a, b)
@@ -243,7 +255,7 @@ impl Expr {
                 each(a);
                 each(b);
             }
-            ExprKind::Destructure(_, value, otherwise) => {
+            ExprKind::Destructure(_, value, otherwise) | ExprKind::Loop(value, otherwise) => {
                 each(value);
                 otherwise.iter().for_each(|expr| each(expr));
             }
@@ -275,6 +287,8 @@ impl Expr {
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
+            | ExprKind::Continue
+            | ExprKind::Break(None)
             | ExprKind::Builtin
             | ExprKind::Error => {}
             ExprKind::Tuple(items)
@@ -294,6 +308,8 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
+            | ExprKind::Round(inner)
+            | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
             | ExprKind::Index(a, b)
@@ -304,7 +320,7 @@ impl Expr {
                 each(a);
                 each(b);
             }
-            ExprKind::Destructure(_, value, otherwise) => {
+            ExprKind::Destructure(_, value, otherwise) | ExprKind::Loop(value, otherwise) => {
                 each(value);
                 otherwise.iter_mut().for_each(|expr| each(expr));
             }

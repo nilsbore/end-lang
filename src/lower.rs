@@ -70,6 +70,8 @@ fn lower_body(
         closures: Vec::new(),
         kept: Vec::new(),
         leaving: Vec::new(),
+        loops: Vec::new(),
+        rounds: Vec::new(),
     };
     let builtin = matches!(body.value.kind, ExprKind::Builtin);
     if !builtin {
@@ -141,6 +143,10 @@ struct Lowering<'a> {
     kept: Vec<LocalId>,
     /// For each `Otherwise` around this, where its second part starts, and how many variables were kept before it.
     leaving: Vec<(BlockId, usize)>,
+    /// The same for each `Loop` and what comes after it, with its type and where its value goes.
+    loops: Vec<(BlockId, usize, Ty, Place)>,
+    /// The same for the end of each `Round`.
+    rounds: Vec<(BlockId, usize)>,
 }
 
 /// Whether evaluating an expression can change a place, or move it.
@@ -373,6 +379,14 @@ impl<'a> Lowering<'a> {
         for id in self.kept.split_off(outside).into_iter().rev() {
             self.blocks[self.current].statements.push(Statement::Keep(id));
         }
+    }
+
+    /// Leave all blocks around this up to one that had only this many variables which are kept.
+    fn jump(&mut self, to: BlockId, outside: usize) {
+        let kept = self.kept.clone();
+        self.end_kept(outside);
+        self.kept = kept;
+        self.end(End::Goto(to));
     }
 
     /// Evaluate an expression and ignore its value.
@@ -683,10 +697,41 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Leave => {
                 let (no, outside) = *self.leaving.last().expect("there is an `Otherwise` around this");
-                let kept = self.kept.clone();
-                self.end_kept(outside);
-                self.kept = kept;
-                self.end(End::Goto(no));
+                self.jump(no, outside);
+            }
+            ExprKind::Loop(loop_, otherwise) => {
+                let done = self.new_block();
+                self.loops.push((done, self.kept.len(), expr.ty.clone(), target.clone()));
+                self.effect(loop_);
+                self.loops.pop();
+                if let Some(otherwise) = otherwise {
+                    self.branch(otherwise, &expr.ty, &target);
+                }
+                if loop_.ty == Ty::Never {
+                    // Only a `break` leads out of this, so there is no value here. What the blocks around it keep stays until then.
+                    let from = self.current;
+                    self.jump(done, 0);
+                    self.blocks[from].end = End::Unreachable;
+                }
+                self.end_then(End::Goto(done), done);
+            }
+            ExprKind::Break(value) => {
+                let (done, outside, ty, target) = self.loops.last().expect("there is a loop around this").clone();
+                if let Some(value) = value {
+                    self.branch(value, &ty, &target);
+                }
+                self.jump(done, outside);
+            }
+            ExprKind::Round(body) => {
+                let end = self.new_block();
+                self.rounds.push((end, self.kept.len()));
+                self.effect(body);
+                self.rounds.pop();
+                self.end_then(End::Goto(end), end);
+            }
+            ExprKind::Continue => {
+                let (end, outside) = *self.rounds.last().expect("there is a loop around this");
+                self.jump(end, outside);
             }
             // An endless loop has an end here as well. What the block keeps until its end stays that long.
             ExprKind::While(condition, body) => {

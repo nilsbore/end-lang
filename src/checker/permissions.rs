@@ -119,6 +119,9 @@ pub fn check(
         moves: HashSet::new(),
         given_away: Gives::new(),
         leaving: Vec::new(),
+        loops: Vec::new(),
+        rounds: Vec::new(),
+        stopped: HashSet::new(),
         captured: HashMap::new(),
         errors: Vec::new(),
     };
@@ -282,6 +285,19 @@ impl State {
     }
 }
 
+/// A loop with a `break`.
+struct LoopState {
+    /// What is needed from its value.
+    need: Need,
+    has_value: bool,
+    /// Its variables.
+    inside: HashSet<LocalId>,
+    /// The state after a `break`.
+    after: State,
+    /// The type of the values so far, and what may be done with all of them.
+    value: (Ty, Mode),
+}
+
 struct Checker<'a> {
     env: &'a Env,
     locals: &'a [Local],
@@ -300,6 +316,11 @@ struct Checker<'a> {
     given_away: Gives,
     /// For each `Otherwise` around this, the state where its second part starts.
     leaving: Vec<State>,
+    loops: Vec<LoopState>,
+    /// For each `Round` around this, the state at its end after a `continue`.
+    rounds: Vec<State>,
+    /// The iterators of loops with a `break`.
+    stopped: HashSet<LocalId>,
     captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
     errors: Vec<Diagnostic>,
 }
@@ -334,6 +355,20 @@ impl<'a> Checker<'a> {
         let mode = self.expr(expr, self.gives);
         if self.gives == Need::Result {
             self.must_own(expr, mode);
+        }
+    }
+
+    /// Whether all variables that become this value, or a part of it, are among these and own what they have.
+    fn is_from(&mut self, value: &Expr, inside: &HashSet<LocalId>) -> bool {
+        if let Some(path) = value_path(value) {
+            return self.copyable(&value.ty) || inside.contains(&path.root) && self.modes[path.root] == Mode::Owned;
+        }
+        match &value.kind {
+            ExprKind::Record(fields) => fields.iter().all(|(_, value)| self.is_from(value, inside)),
+            ExprKind::Coerce(inner) | ExprKind::Name(inner) => self.is_from(inner, inside),
+            // The variables in there are not only parts of the value.
+            ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(_) | ExprKind::Otherwise(..) | ExprKind::Loop(..) => false,
+            _ => value.parts().iter().all(|part| self.is_from(part, inside)),
         }
     }
 
@@ -530,6 +565,57 @@ impl<'a> Checker<'a> {
                 self.join(after);
                 weakest((&first.ty, mode), (&second.ty, other))
             }
+            ExprKind::Loop(loop_, otherwise) => {
+                let need = if expr.ty.is_unit() { Need::Read } else { need };
+                let mut inside = HashSet::new();
+                variables(loop_, &mut inside);
+                if let ExprKind::Block(items) = &loop_.kind {
+                    self.stopped.extend(items.first().map(declared).unwrap_or_default());
+                }
+                let after = State { moved: Vec::new(), unreachable: true };
+                self.loops.push(LoopState { need, has_value: !expr.ty.is_unit(), inside, after, value: (Ty::Never, Mode::Owned) });
+                self.expr(loop_, Need::Read);
+                let LoopState { after, value: (ty, mut mode), .. } = self.loops.pop().expect("it was just added");
+                if let Some(otherwise) = otherwise {
+                    let other = self.expr(otherwise, need);
+                    mode = weakest((&ty, mode), (&otherwise.ty, other));
+                }
+                self.join(after);
+                mode
+            }
+            ExprKind::Break(value) => {
+                if let Some(value) = value {
+                    let loop_ = self.loops.pop().expect("there is a loop around this");
+                    let (need, has_value) = (loop_.need, loop_.has_value);
+                    // Variables of the loop end here, so they can be moved out like results.
+                    let is_movable = self.is_from(value, &loop_.inside);
+                    self.loops.push(loop_);
+                    let mode = self.expr(value, if is_movable && has_value { Need::Result } else { need });
+                    let loop_ = self.loops.last_mut().expect("there is a loop around this");
+                    let mode = weakest((&loop_.value.0, loop_.value.1), (&value.ty, mode));
+                    if value.ty != Ty::Never {
+                        loop_.value = (value.ty.clone(), mode);
+                    }
+                }
+                let state = self.state.clone();
+                let loop_ = self.loops.last_mut().expect("there is a loop around this");
+                loop_.after = std::mem::take(&mut loop_.after).join(state);
+                self.state.unreachable = true;
+                Mode::Owned
+            }
+            ExprKind::Round(body) => {
+                self.rounds.push(State { moved: Vec::new(), unreachable: true });
+                self.expr(body, Need::Read);
+                let left = self.rounds.pop().expect("it was just added");
+                self.join(left);
+                Mode::Owned
+            }
+            ExprKind::Continue => {
+                let left = self.rounds.pop().expect("there is a loop around this");
+                self.rounds.push(left.join(self.state.clone()));
+                self.state.unreachable = true;
+                Mode::Owned
+            }
             ExprKind::Leave => {
                 let left = self.leaving.pop().expect("there is an `Otherwise` around this");
                 self.leaving.push(left.join(self.state.clone()));
@@ -621,9 +707,9 @@ impl<'a> Checker<'a> {
             self.fail("this variable is `mut`, so its value must be written as `x.mut`", &value.span);
         }
         if let ExprKind::Access(AccessOp::Mut, place) = &value.kind {
-            // There is no way out of a loop but the end and `return`. So it always uses up an iterator that belongs to this function,
+            // Without a `break`, there is no way out of a loop but the end and `return`. So it always uses up an iterator that belongs to this function,
             // and another loop over it would do nothing.
-            let path = Path::of(place).filter(|path| self.locals[id].name == LOOP && !self.locals[path.root].is_captured);
+            let path = Path::of(place).filter(|path| self.locals[id].name == LOOP && !self.stopped.contains(&id) && !self.locals[path.root].is_captured);
             if let Some(path) = path.filter(|path| self.mode_of(path, place) == Mode::Owned) {
                 let message = format!(
                     "this loop uses up `{}`, so write `{0}.give`. `.mut` is for an iterator that belongs to somebody else, who can go on with it",
@@ -1358,6 +1444,21 @@ pub fn declared(item: &Expr) -> Vec<LocalId> {
         _ => {}
     }
     found
+}
+
+/// All variables that are declared in an expression.
+fn variables(expr: &Expr, found: &mut HashSet<LocalId>) {
+    found.extend(declared(expr));
+    match &expr.kind {
+        ExprKind::For(id, ..) => drop(found.insert(*id)),
+        ExprKind::Match(_, arms) => {
+            let mut variables = Vec::new();
+            arms.iter().for_each(|(pattern, _)| bound(pattern, &mut variables));
+            found.extend(variables);
+        }
+        _ => {}
+    }
+    expr.children(&mut |child| variables(child, found));
 }
 
 /// Whether the value could be changed through the result: a `.mut`, or something that ends in one.

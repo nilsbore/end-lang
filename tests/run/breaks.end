@@ -1,0 +1,205 @@
+# `break`, with and without a value, and `continue`, in every kind of loop. What a round has is released on every way out.
+
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def type Thing without copy = {name: String, cleanup: Cleanup}
+
+def thing(name: String) -> Thing = {name, cleanup = onRelease(fn() => print("released " + name))}
+
+def leaf(name: String) -> Tree = {name, kids = []}
+
+def type Countdown without copy = {n: i32}
+def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
+    if self.n == 0: return None
+    self.n = self.n - 1
+    Some(self.n)
+
+# A collection of the program
+def type Row without copy = {things: Vec[Tree]}
+def Collection[Tree, i32]^Row.nextPlace(self: Row, before: given Option[i32]) -> Option[i32] = self.things.nextPlace(before)
+def Collection[Tree, i32]^Row.itemAt(self: Row, place: i32) -> ref[self] Tree = self.things.itemAt(place)
+
+def position(words: Vec[String], wanted: String) -> Option[i32] =
+    for (i, word) in words.items().enumerate():
+        if word == wanted: break Some(i)
+    else: None
+
+# The tree stays where it is.
+def named(trees: Vec[Tree], other: Tree, name: String) -> ref[trees, other] Tree =
+    for tree in trees:
+        if tree.name == name: break tree
+    else: other
+
+# This one is taken out of the loop.
+def take(trees: given Vec[Tree], name: String) -> Tree =
+    for tree in trees.give:
+        if tree.name != name: continue
+        break tree
+    else: leaf("none")
+
+def inRow(row: Row, name: String) -> String =
+    let found = for tree in row:
+        if tree.name == name: break tree.kids.len()
+    else: -1
+    found.toString()
+
+def firstOver(limit: i32) -> i32 =
+    let n = 1
+    while true:
+        n = n * 3
+        if n % 2 == 0: continue
+        if n > limit: break n
+
+def last(items: given Vec[T], other: given T) -> T for T: type =
+    let found = while let Some(x) = items.mut.pop():
+        break x
+    else: other.give
+    found
+
+def things() -> () =
+    let outside = thing("outside")
+    for name in ["a", "b", "c", "d"]:
+        let one = thing(name)
+        if name == "a": continue
+        let two = thing(name + name)
+        if name == "c": break
+        print("end of " + one.name + " " + two.name)
+    print("after " + outside.name)
+    let kept = while true:
+        let one = thing("kept")
+        let _two = thing("not kept")
+        break one
+    print("has " + kept.name)
+    for one in [thing("x"), thing("y"), thing("z")].give:
+        if one.name == "y": break
+        print("saw " + one.name)
+    print("done")
+
+def nested() -> i32 =
+    let sum = 0
+    for i in range(0, 5):
+        for j in range(0, 5):
+            if j == i: break
+            if j == 1: continue
+            sum = sum + 10 * i + j
+        else: sum = sum + 1000
+        if i == 3: break
+    sum
+
+# The inner loop is the value, and the `break` in its `else` is for the outer one.
+def through(rows: Vec[Vec[i32]]) -> i32 =
+    let sum = 0
+    for row in rows:
+        let n = for x in row:
+            if x > 10: break x
+        else: break
+        sum = sum + n
+    sum
+
+# In the middle of an expression
+def add(n: i32, m: i32) -> i32 = n + m
+
+def sums(all: Vec[Option[i32]]) -> i32 =
+    let sum = 0
+    for one in all:
+        let own = thing("own")
+        sum = sum + add(1, (match one:
+            | Some(0) => continue
+            | Some(n) => n
+            | None => break))
+        print("added " + own.name)
+    sum
+
+def part() -> Thing =
+    let found = while true:
+        let one = thing("part")
+        if one.name.isEmpty(): continue
+        break Some(one)
+    print("found")
+    found.give.orPanic("there is one")
+
+def main() -> () =
+    print((position(["a", "b"], "b"), position([], "b")))
+    let trees = [leaf("a"), {name = "b", kids = [leaf("c"), leaf("d")]}]
+    let other = leaf("other")
+    print(named(trees, other, "b").kids.len())
+    print(named(trees, other, "x").name)
+    print(take(trees.share, "b").kids.len())
+    print(take(trees.share, "x").name)
+    print(inRow(Row(things = trees.share), "b") + " " + inRow({things = []}, "b"))
+    print(firstOver(100))
+    print(last(["p", "q"], "r") + last([], "r") + last([leaf("t")], leaf("u")).name)
+    things()
+    print(nested())
+    print(through([[1, 20], [30, 5], [1], [40]]))
+
+    # Numbers, maps, sets, iterators and what is changed on the way
+    let ages = toMap([("Ada", 36), ("Bo", 7), ("Cy", 12)])
+    let child = for (name, age) in ages:
+        if age < 10: break name
+    else: "nobody"
+    print(child)
+    for (_, age) in ages.mut:
+        if age == 7: break
+        age = age + 1
+    print(ages.values())
+    for x in toSet([1, 2, 3]):
+        if x == 2: continue
+        print(x)
+    let numbers = [1, 2, 3, 4]
+    for x in numbers.mut:
+        if x == 2: continue
+        if x == 4: break
+        x = x * 10
+    print(numbers)
+
+    # An own iterator goes on after a `break`.
+    let count = Countdown(n = 5)
+    for n in count.mut:
+        if n == 3: break
+    print(collect(count.give))
+    let letters = "abcdef".chars()
+    for c in letters.mut:
+        if c == 'c': break
+    print(letters.rest())
+
+    # In arms, conditions, and functions without a name
+    let words = ["1", "x", "2", "end", "3"]
+    let sum: i64 = 0
+    for word in words: match word:
+        | "end" => break
+        | word =>
+            let Some(n) = word.toInt() else: continue
+            sum = sum + n
+    print(sum)
+    let ends = [[1, 2], [], [3]].map(fn(v) =>
+        for x in v:
+            if x > 1: break "large"
+        else: "small")
+    print(ends)
+    let either: i32 | String = for word in words:
+        if word == "x": break word
+    else: 0
+    print(either)
+    for word in words: if word == "none": break
+    else: print("no none")
+    for word in words: if word == "x": break
+    else: print("never printed")
+    let n = 0
+    while n < 10:
+        n = n + 1
+        if n % 2 == 0: continue
+        if n > 6: break
+    else: print("never printed")
+    print(n)
+    let _ = while n > 0:
+        n = n - 1
+        if n == 100: break
+    else: print("down to " + n.toString())
+    print(sums([Some(3), Some(0), Some(4), None, Some(9)]))
+    let mine = part()
+    print(mine.name + "!")
+    let functions: Vec[() -> i32] = []
+    for i in range(0, 5):
+        if i == 3: break
+        functions.mut.push(fn() => i)
+    print(functions.map(fn(f) => f()))

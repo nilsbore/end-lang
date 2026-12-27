@@ -167,6 +167,13 @@ def lastHalf(numbers: Vec[i32]) -> Option[i32] =
 
 def halfOf(n: i32) -> Option[i32] = if n % 2 == 0: Some(n / 2) else: None
 
+# `break` can give a loop a value. The `else` is for when nothing stops it
+def firstOver(numbers: Vec[i32], limit: i32) -> i32 =
+    for n in numbers:
+        if n < 0: continue
+        if n > limit: break n
+    else: limit
+
 def quarterOf(n: i32) -> Option[i32] =
     let Some(half) = halfOf(n) else: return None
     halfOf(half)

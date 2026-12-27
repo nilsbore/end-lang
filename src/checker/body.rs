@@ -54,11 +54,29 @@ struct Frame {
     /// What a function without a name uses of the one around it: the variable there, the variable
     /// here, and where.
     captures: Vec<(LocalId, LocalId, Span)>,
+    /// The loops around this.
+    loops: Vec<Loop>,
+}
+
+struct Loop {
+    /// Each `break` and the `else`.
+    branches: Branches,
+    /// It never ends without a `break`, or has an `else`. So it always has a value.
+    is_covered: bool,
+    /// Not in what it goes through, or its conditions.
+    is_in_body: bool,
+    /// While the value of a `break` is checked.
+    is_in_break: bool,
+    has_break: bool,
+    has_continue: bool,
+    /// A `break` with a value, and one without.
+    given: Option<Span>,
+    plain: Option<Span>,
 }
 
 impl Frame {
     fn new(result: Ty) -> Self {
-        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new() }
+        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new(), loops: Vec::new() }
     }
 
     fn find(&self, name: &str) -> Option<LocalId> {
@@ -1417,7 +1435,7 @@ impl<'a> BodyChecker<'a> {
                 let item = if *name == "allValues" { checker.item.clone() } else { ". The keys of a `Map` cannot change".to_string() };
                 checker.mark_items(first, &item);
             }
-            items.push(checker.control(&for_.body, span, Want::Nothing));
+            items.push(checker.round(&for_.body, span));
             checker.frame.scopes.pop();
             let body = unit_expr(ExprKind::Block(items), span);
             let loop_ = unit_expr(ExprKind::For(index, Box::new(positions), Box::new(body)), span);
@@ -3135,30 +3153,178 @@ impl<'a> BodyChecker<'a> {
             BlockExpr::If(if_) => self.if_(if_, span, want),
             BlockExpr::Match(match_) => self.match_(match_, span, want),
             BlockExpr::While(while_) => {
-                let [ast::Condition { pattern: None, value: condition }] = &while_.conditions[..] else {
-                    let value = self.while_let(while_, span);
-                    return self.wanted(value, &want);
+                let is_endless = match &while_.conditions[..] {
+                    [ast::Condition { pattern: None, value }] => matches!(value.0, ast::Expr::Literal(ast::Literal::Bool(true))),
+                    _ => false,
                 };
-                let is_endless = matches!(condition.0, ast::Expr::Literal(ast::Literal::Bool(true)));
-                let condition = Box::new(self.check(condition, &Ty::Prim(Prim::Bool)));
-                let body = Box::new(self.control(&while_.body, span, Want::Nothing));
-                // This only ends together with the function, so it does not need a value.
-                let mut value = unit_expr(ExprKind::While(condition, body), span);
-                if let (true, Want::Type(ty)) = (is_endless, &want) {
-                    if !self.infer.coerce(&Ty::unit(), ty) {
-                        value.ty = Ty::Never;
-                    }
-                }
-                self.wanted(value, &want)
+                self.loop_(want, while_.otherwise.as_ref(), is_endless, span, |checker| {
+                    let [ast::Condition { pattern: None, value: condition }] = &while_.conditions[..] else {
+                        return checker.while_let(while_, span);
+                    };
+                    let condition = Box::new(checker.check(condition, &Ty::Prim(Prim::Bool)));
+                    let body = Box::new(checker.round(&while_.body, span));
+                    unit_expr(ExprKind::While(condition, body), span)
+                })
             }
-            BlockExpr::For(for_) => {
-                let value = self.for_(for_, span);
-                self.wanted(value, &want)
-            }
+            BlockExpr::For(for_) => self.loop_(want, for_.otherwise.as_ref(), false, span, |checker| checker.for_(for_, span)),
         }
     }
 
-    /// Without a `break`, this is a loop that ends where a condition is not met:
+    /// A loop has a value if each `break` gives one, and the `else`, or if it never ends without a `break`.
+    fn loop_(
+        &mut self,
+        want: Want,
+        otherwise: Option<&ControlExpr>,
+        is_endless: bool,
+        span: &Span,
+        check: impl FnOnce(&mut Self) -> Expr,
+    ) -> Expr {
+        self.frame.loops.push(Loop {
+            branches: Branches::new(want.clone()),
+            is_covered: is_endless || otherwise.is_some(),
+            is_in_body: false,
+            is_in_break: false,
+            has_break: false,
+            has_continue: false,
+            given: None,
+            plain: None,
+        });
+        let mut value = check(self);
+        let Loop { mut branches, is_covered, has_break, given, plain, .. } = self.frame.loops.pop().expect("it was just added");
+        if value.ty.has_error() {
+            return value;
+        }
+        if let (Some(otherwise), true) = (otherwise, is_endless || !has_break) {
+            let message = match is_endless {
+                true => "this loop never ends without a `break`, so the `else` would never be used. Leave it out",
+                false => "there is no `break` in this loop, so the `else` would always be used. Write what is in it after the loop",
+            };
+            let place = control_span(otherwise).unwrap_or(span.clone());
+            return self.failed(message, &place);
+        }
+        if !has_break {
+            // This only ends together with the function, so it does not need a value.
+            if let (true, Want::Type(ty)) = (is_endless, &want) {
+                if !self.infer.coerce(&Ty::unit(), ty) {
+                    value.ty = Ty::Never;
+                }
+            }
+            return self.wanted(value, &want);
+        }
+        if is_endless {
+            value.ty = Ty::Never;
+        }
+        // A `break` in there belongs to the loop around this one.
+        let otherwise = otherwise.map(|body| Box::new(branches.check(self, |checker, want| checker.control(body, span, want))));
+        if let (Some(given), false) = (given, is_covered) {
+            // Otherwise, there is an error about the `break` without a value.
+            if plain.is_none() {
+                let message = "this loop can also end without a `break`, and there is no value then. Add an `else` to the loop, in the same column";
+                self.error(message, &given);
+            }
+            return error_expr(span);
+        }
+        let ty = if is_covered { branches.ty() } else { Ty::unit() };
+        let value = Expr { kind: ExprKind::Loop(Box::new(value), otherwise), ty, span: span.clone() };
+        self.wanted(value, &want)
+    }
+
+    /// The body of a loop, in which there can be `break` and `continue`.
+    fn round(&mut self, body: &ControlExpr, span: &Span) -> Expr {
+        let set = |checker: &mut Self, is_in_body: bool| {
+            checker.frame.loops.last_mut().expect("this is a loop").is_in_body = is_in_body
+        };
+        set(self, true);
+        let body = self.control(body, span, Want::Nothing);
+        set(self, false);
+        match self.frame.loops.last().map_or(false, |loop_| loop_.has_continue) {
+            true => unit_expr(ExprKind::Round(Box::new(body)), span),
+            false => body,
+        }
+    }
+
+    /// The loop that a `break` or `continue` is for.
+    fn this_loop(&mut self, word: &str, span: &Span) -> Option<&mut Loop> {
+        let message = match self.frame.loops.last() {
+            Some(loop_) if loop_.is_in_break => format!("a `{}` cannot be in the value of a `break`", word),
+            Some(loop_) if loop_.is_in_body => return self.frame.loops.last_mut(),
+            Some(_) => format!("this is before the body of the loop, where a `{}` is not possible. Put it into the body, or find out the value before the loop", word),
+            None if self.outer.iter().any(|frame| !frame.loops.is_empty()) => {
+                format!("a function without a name cannot leave the loop around it, so `{}` is not possible here", word)
+            }
+            None => format!("there is no loop around this `{}`. To leave the function, write `return`", word),
+        };
+        self.error(message, span);
+        None
+    }
+
+    fn break_(&mut self, value: Option<&AssignExpr>, span: &Span) -> Expr {
+        const NOT_ALL: &str = "every `break` of this loop has to give a value, or none of them";
+        let Some(loop_) = self.this_loop("break", span) else { return error_expr(span) };
+        loop_.has_break = true;
+        let (is_covered, given, plain) = (loop_.is_covered, loop_.given.clone(), loop_.plain.clone());
+        let never = |value: Option<Expr>| Expr { kind: ExprKind::Break(value.map(Box::new)), ty: Ty::Never, span: span.clone() };
+        let Some(value) = value else {
+            loop_.plain.get_or_insert(span.clone());
+            if let Some(given) = given {
+                self.error(NOT_ALL, span);
+                self.add_note(Some(Note::new("this one has a value", given)));
+                return error_expr(span);
+            }
+            if !is_covered {
+                return never(None);
+            }
+            return self.in_break(|checker, branches| {
+                let ty = match &branches.want {
+                    Want::Type(ty) if !checker.infer.coerce(&Ty::unit(), ty) => Some(ty.clone()),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    let message = format!("this loop has a value of type `{}`, so its `break` needs one too, as in `break x`", checker.show(&ty));
+                    return checker.failed(message, span);
+                }
+                branches.check(checker, |_, _| unit_expr(ExprKind::Block(Vec::new()), span));
+                never(None)
+            });
+        };
+        let place = match value {
+            AssignExpr::Expr(value) => value.1.clone(),
+            AssignExpr::BlockExpr(_, place) => place.clone(),
+        };
+        self.in_break(|checker, branches| {
+            let before = checker.errors.len();
+            let found = match is_covered && plain.is_none() {
+                true => branches.check(checker, |checker, want| checker.assigned(value, want)),
+                false => checker.assigned(value, Want::Value),
+            };
+            // `break f()` is fine if that gives nothing.
+            if checker.infer.shallow(&found.ty).is_unit() || matches!(found.ty, Ty::Never) {
+                return never(Some(found));
+            }
+            let is_fine = checker.errors.len() == before;
+            if let Some(plain) = plain.filter(|_| is_fine) {
+                checker.error(NOT_ALL, &place);
+                checker.add_note(Some(Note::new("this one has none", plain)));
+                return error_expr(span);
+            }
+            checker.frame.loops.last_mut().expect("this is in a loop").given.get_or_insert(place.clone());
+            never(Some(found))
+        })
+    }
+
+    /// The loop needs all of its types while the value of a `break` is checked, which can use everything else.
+    fn in_break(&mut self, check: impl FnOnce(&mut Self, &mut Branches) -> Expr) -> Expr {
+        let loop_ = self.frame.loops.last_mut().expect("this is in a loop");
+        let mut branches = std::mem::replace(&mut loop_.branches, Branches::new(Want::Nothing));
+        loop_.is_in_break = true;
+        let value = check(self, &mut branches);
+        let loop_ = self.frame.loops.last_mut().expect("this is in a loop");
+        loop_.branches = branches;
+        loop_.is_in_break = false;
+        value
+    }
+
+    /// This is a loop that ends where a condition is not met:
     ///
     ///     while true:
     ///         match value:
@@ -3167,7 +3333,7 @@ impl<'a> BodyChecker<'a> {
     fn while_let(&mut self, while_: &ast::WhileExpr, span: &Span) -> Expr {
         let (tests, body) = self.scoped(|checker| {
             let tests = checker.tests(&while_.conditions, Some("Use a `match` in the loop"));
-            (tests, checker.control(&while_.body, span, Want::Nothing))
+            (tests, checker.round(&while_.body, span))
         });
         let never = |kind| Expr { kind, ty: Ty::Never, span: span.clone() };
         let body = tested(tests, body, &never(ExprKind::Leave), &Ty::unit());
@@ -3258,7 +3424,8 @@ impl<'a> BodyChecker<'a> {
                     let otherwise = self.control(otherwise, span, Want::Nothing);
                     if otherwise.ty != Ty::Never && !otherwise.ty.has_error() {
                         let place = last(&otherwise).span.clone();
-                        self.error("without the value, this cannot go on. End the `else` with a `return` or `panic(...)`", &place);
+                        let ways = if self.frame.loops.is_empty() { "a `return`" } else { "a `return`, `break`, `continue`" };
+                        self.error(format!("without the value, this cannot go on. End the `else` with {} or `panic(...)`", ways), &place);
                     }
                     otherwise
                 });
@@ -3283,6 +3450,12 @@ impl<'a> BodyChecker<'a> {
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
             Statement::Assign(assign) => self.assign(assign, span),
+            Statement::Break(value) => return self.break_(value.as_deref(), span),
+            Statement::Continue => {
+                let Some(loop_) = self.this_loop("continue", span) else { return error_expr(span) };
+                loop_.has_continue = true;
+                return Expr { kind: ExprKind::Continue, ty: Ty::Never, span: span.clone() };
+            }
             Statement::Return(value) => {
                 let result = self.frame.result.clone();
                 let before = self.errors.len();
@@ -3741,7 +3914,7 @@ impl<'a> BodyChecker<'a> {
             let id = self.declare(name.clone(), ty);
             self.declared(id, name_span);
             self.mark_items(first, &item);
-            return (id, self.control(&for_.body, span, Want::Nothing));
+            return (id, self.round(&for_.body, span));
         }
         let id = self.declare(String::new(), ty.clone());
         let place = for_.pattern.span();
@@ -3752,7 +3925,7 @@ impl<'a> BodyChecker<'a> {
         };
         let take_apart = self.destructure(&for_.pattern, value, None, place);
         self.mark_items(first, &item);
-        let body = self.control(&for_.body, span, Want::Nothing);
+        let body = self.round(&for_.body, span);
         (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
     }
 
@@ -4493,6 +4666,13 @@ fn unit_expr(kind: ExprKind, span: &Span) -> Expr {
     Expr { kind, ty: Ty::unit(), span: span.clone() }
 }
 
+fn control_span(value: &ControlExpr) -> Option<Span> {
+    match value {
+        ControlExpr::Expr(value) => Some(value.1.clone()),
+        ControlExpr::Block(block) => Some(block.body.first()?.1.start..block.body.last()?.1.end),
+    }
+}
+
 /// The expressions that decide what this is, one for each branch.
 fn results(value: &AssignExpr) -> Vec<Span> {
     fn block(value: &BlockExpr, found: &mut Vec<Span>) {
@@ -4506,7 +4686,9 @@ fn results(value: &AssignExpr) -> Vec<Span> {
                 if_.else_body.iter().for_each(|body| control(body, found));
             }
             BlockExpr::Match(match_) => match_.branches.iter().for_each(|branch| control(&branch.body, found)),
-            BlockExpr::For(_) | BlockExpr::While(_) => {}
+            BlockExpr::For(ast::ForExpr { otherwise, .. }) | BlockExpr::While(ast::WhileExpr { otherwise, .. }) => {
+                otherwise.iter().for_each(|body| control(body, found))
+            }
         }
     }
     fn control(value: &ControlExpr, found: &mut Vec<Span>) {
