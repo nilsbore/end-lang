@@ -479,7 +479,7 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.files import copyFile, moveFile, replaceFile, walk`: `copyFile(a, b)?` and `moveFile(a, b)?` fail with `Exists` if there is something, unlike
   `copyOver` and `moveOver`. `replaceFile(path, text)?` never leaves half a file. `fileInfo(path)?` has the `size`, when it was `modified`, and the `permissions`, which look like
   `rw-r--r--`. `setPermissions(path, p)?` and `setModified(path, moment)?` change these. `linkTarget(path)?` is `None` if it is no link.
-  For a link that leads nowhere, `fileInfo` is an error, so ask `linkTarget` first where that matters
+  For a link that leads nowhere, `fileInfo` is an error, so ask `linkTarget` first where that matters.
   `for item in walk(directory)?.give` goes through a tree, and `temporaryDirectory()?` is one that is removed when nobody has it any more
 - `from std.encoding import toBase64, fromBase64, toHex, fromHex, urlPart, toQuery, parseQuery`: `fromBase64(text)?` gives bytes
 - `from std.hash import sha256, sha256File, signature, hashPassword, checkPassword`: a `Digest` prints as hexadecimal digits, and `parseDigest(text)?` reads them.
@@ -1098,8 +1098,6 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 - `src/ast.rs` - Complete AST definitions
 - `src/parser.rs` - Parser implementation
 - `src/checker/mod.rs` - Entry point of the type checker
-
-`intersection-overhaul.md`, `intersection-plan.md` and `hierarchical_module_system.md` are designs for an older compiler, of which nothing is left. Do not go by them.
 
 ## Status
 
