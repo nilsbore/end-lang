@@ -365,6 +365,8 @@ Choices made on the way, all open to change:
 - Integer overflow and division by zero stop the program with a message, the position and exit code 101.
 - Integer division rounds towards zero, and the remainder has the sign of the left operand.
 - A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
+  With threads, each has its own state (2026-12-27). There was one lock for all: a task that a constant waited for could not use another one, and
+  a constant that started the first task let two threads compute the same one
 - `main` gives `i32`, the exit code, or `()`.
 - Values of all sizes are copied. A `ref` is not a borrow yet, but a copy looks the same to the program.
 
@@ -728,6 +730,8 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   - Ids are numbers that are unique in the whole program. With a position and how often it was used, two copies of a pool would give out the same ones
   - A variable with a `Mutex` keeps it until the end of its block now. After its last use, `Weak.of(m).get()` would have been `None` at once. As for a `Cleanup`, that is not so in
     generic functions that do not know the type
+  - `merge` takes over another pool, so tasks can make parts of a graph. For what both have, since one started as a share of the other, the pool keeps its own, and
+    gives the ids. Stopping would be in the way of tasks that all start from the same pool
   - `pool.mut.at(id).name = "a"` is an error, since only variables and fields can be changed. It needs a `let` first
   - What is missing: a list of everything that was not released at the end, to find cycles, and a `Weak` for channels and handles of C
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs

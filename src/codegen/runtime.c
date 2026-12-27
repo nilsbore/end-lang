@@ -1991,26 +1991,29 @@ void end_release_handle(void *pointer) {
 
 // Constants
 //
-// They are computed when first used, by one thread. It can use other constants for that.
+// They are computed when first used, by one thread, and others that need the same one wait. Another one can be computed in the meantime, since
+// a task that this one waits for can need it. No constant depends on itself, so they never wait for each other. This also counts while there
+// is only one thread, because a constant can start the others.
+
+enum { NOT_COMPUTED, COMPUTED, IS_COMPUTED_NOW };
 
 static Waiters constants;
-static pthread_t constant_owner;
-static int constant_depth;
 
-void end_enter_constant(void) {
-    if (!end_threads) return;
+// Whether this thread has to compute it.
+bool end_enter_constant(char *state) {
     pthread_mutex_lock(&lock);
-    while (constant_depth && !pthread_equal(constant_owner, pthread_self())) block(&constants);
-    constant_owner = pthread_self();
-    constant_depth++;
+    while (__atomic_load_n(state, __ATOMIC_RELAXED) == IS_COMPUTED_NOW) block(&constants);
+    bool is_first = __atomic_load_n(state, __ATOMIC_RELAXED) == NOT_COMPUTED;
+    if (is_first) __atomic_store_n(state, IS_COMPUTED_NOW, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&lock);
+    return is_first;
 }
 
-void end_leave_constant(void) {
-    if (!end_threads) return;
+void end_leave_constant(char *state) {
     pthread_mutex_lock(&lock);
-    // The first thread can have started before there were others.
-    if (constant_depth && --constant_depth == 0) wake_all(&constants);
+    // Programs look at it without the lock, and then have to see the value.
+    __atomic_store_n(state, COMPUTED, __ATOMIC_RELEASE);
+    wake_all(&constants);
     pthread_mutex_unlock(&lock);
 }
 

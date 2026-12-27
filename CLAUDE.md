@@ -510,7 +510,7 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.csv import parseCsv, toCsv, csvRows`: `for row in parseCsv(text)?.rows`, with `row.text("name")?`, `row.integer("count")?` and errors with the line.
   `csvRows(File.open(path)?.give)?` does not keep all of it
 - `from std.cycles import Pool, Id, Weak`: for data that refers to itself. A `Pool[T]` has values that know each other by an `Id[T]`: `let id = pool.mut.add(x)`,
-  `pool.get(id)` is an `Option`, `let x = pool.mut.at(id)` can change it, `remove(id)`, `keepReachable(roots, links)`, and `for (id, x) in pool`. No two ids are the same, so one
+  `pool.get(id)` is an `Option`, `let x = pool.mut.at(id)` can change it, `remove(id)`, `keepReachable(roots, links)`, `merge(other.give)`, and `for (id, x) in pool`. No two ids are the same, so one
   whose value is gone, or of another pool, gives `None`. `pool.share` is a snapshot. For values in a `Mutex`, `Weak.of(mutex)` does not keep it, and
   `weak.get()` is an `Option[Mutex[T]]`. Two values that have each other through a `Mutex` are never released otherwise
 - `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
@@ -1117,7 +1117,7 @@ Rules that are easy to miss:
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
-- Constants are computed when first used
+- Constants are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

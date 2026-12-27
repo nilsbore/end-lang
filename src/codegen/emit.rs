@@ -795,8 +795,8 @@ impl<'a> ModuleWriter<'a> {
             false => String::new(),
         };
         // Only one thread computes it.
-        self.runtime("void @end_enter_constant()");
-        self.runtime("void @end_leave_constant()");
+        self.runtime("i1 @end_enter_constant(ptr)");
+        self.runtime("void @end_leave_constant(ptr)");
         let align = layout.align;
         let (result, params, call, give) = match layout.scalar() {
             Some(ty) => (
@@ -820,11 +820,9 @@ impl<'a> ModuleWriter<'a> {
             "{stored} = internal global [{size} x i8] zeroinitializer, align {align}\n\
              {ready} = internal global i8 0\n\
              define {result} {name}({params}) nounwind \"probe-stack\"=\"inline-asm\" {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
-             %is_ready = icmp ne i8 %ready, 0\n  br i1 %is_ready, label %use, label %enter\nenter:\n  \
-             call void @end_enter_constant()\n  %again = load atomic i8, ptr {ready} acquire, align 1\n  \
-             %was_ready = icmp ne i8 %again, 0\n  br i1 %was_ready, label %leave, label %compute\ncompute:\n{call}  \
-             store atomic i8 1, ptr {ready} release, align 1\n  br label %leave\nleave:\n  \
-             call void @end_leave_constant()\n  br label %use\nuse:\n{retain}{give}}}\n",
+             %is_ready = icmp eq i8 %ready, 1\n  br i1 %is_ready, label %use, label %enter\nenter:\n  \
+             %is_first = call i1 @end_enter_constant(ptr {ready})\n  br i1 %is_first, label %compute, label %use\ncompute:\n{call}  \
+             call void @end_leave_constant(ptr {ready})\n  br label %use\nuse:\n{retain}{give}}}\n",
             size = layout.size,
             name = quote(symbol),
         );

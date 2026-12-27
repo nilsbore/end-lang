@@ -58,6 +58,15 @@ export def Pool[T].at(self: mut Pool[T], id: Id[T]) -> mut[self] T for T: type =
 # Others can still have its `Id`, for which there is nothing from now on.
 export def Pool[T].remove(self: mut Pool[T], id: Id[T]) -> Option[T] for T: type = self.items.mut.remove(id.number)
 
+# Take over everything from another pool, such as parts of a graph that several tasks have made. All ids go on to work. For values that both
+# have, because one pool started as a `.share` of the other, those of this pool stay as they are. The result has the ids of these.
+export def Pool[T].merge(self: mut Pool[T], other: given Pool[T]) -> Vec[Id[T]] for T: type =
+    let both: Vec[Id[T]] = []
+    for (number, item) in other.items.give:
+        if self.items.contains(number): both.mut.push({number})
+        else: self.items.mut.set(number, item.give)
+    both
+
 # All of them at this moment, so the pool can change while a loop goes through them.
 export def Pool[T].ids(self: Pool[T]) -> Vec[Id[T]] for T: type = self.items.keys().map(fn(number) => {number})
 

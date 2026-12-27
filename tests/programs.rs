@@ -315,7 +315,7 @@ fn the_word_count_example_counts() {
 fn threads_give_the_same_results() {
     let directory = tempfile::tempdir().unwrap();
     let root = env!("CARGO_MANIFEST_DIR");
-    for name in ["threads", "mut_params", "weak"] {
+    for name in ["threads", "mut_params", "weak", "constants_and_threads"] {
         let executable = directory.path().join(name);
         let source = format!("tests/run/{}.end", name);
         let mut build = compiler();

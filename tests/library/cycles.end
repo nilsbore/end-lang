@@ -90,6 +90,35 @@ def test "what cannot be reached is removed" =
     assertEqual(people.mut.keepReachable([eve], links), 2)
     assert(people.isEmpty())
 
+def test "pools can be merged" =
+    # Tasks make parts of a graph, which refer to each other and to what was there before.
+    let people: Pool[Person] = Pool.new()
+    let root = add(people.mut, "root", [])
+    let base = people.share
+    let parts = ["a", "b", "c", "d"].parallelMap(fn(name) =>
+        let part = base.share
+        let first = add(part.mut, name + "1", [root])
+        let second = add(part.mut, name + "2", [first])
+        befriend(part.mut, first, second)
+        # That is lost, since the pool has its own.
+        befriend(part.mut, root, first)
+        (first, part))
+    let firsts: Vec[Id[Person]] = []
+    for (first, part) in parts.give:
+        firsts.mut.push(first)
+        assertEqual(people.mut.merge(part.give), [root])
+    assertEqual((people.len(), people.get(root).map(fn(person) => person.friends.len())), (9, Some(0)))
+    let namesOfFriends = fn(id: Id[Person]) => match people.get(id):
+        | Some(person) => person.friends.map(fn(friend) => nameOf(people, friend))
+        | None => []
+    assertEqual(firsts.map(namesOfFriends), [["root", "a2"], ["root", "b2"], ["root", "c2"], ["root", "d2"]])
+    # Nothing in common
+    let other: Pool[Person] = Pool.new()
+    let eve = add(other.mut, "Eve", [root])
+    assertEqual(other.mut.merge(Pool.new()), [])
+    assertEqual(people.mut.merge(other.give), [])
+    assertEqual((nameOf(people, eve), people.len()), ("Eve", 10))
+
 def test "ids are keys" =
     let pool: Pool[String] = Pool.new()
     let (a, b) = (pool.mut.add("a"), pool.mut.add("b"))
