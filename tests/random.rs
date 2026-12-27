@@ -238,11 +238,16 @@ struct Statement {
 enum What {
     Plain(Vec<String>, Run),
     If(Place, Vec<Statement>, Vec<Statement>),
-    Twice(Vec<Statement>),
+    /// Two rounds, of a `for` or, with the name of a counter, of a `while true:` that only a `break` ends
+    Twice(Vec<Statement>, Option<String>),
     /// `if let Some(name) = option && ...`, with one of `.mut`, `.give` and so on, and something that has an even sum
     IfLet { option: Place, way: &'static str, name: String, even: Place, yes: Vec<Statement>, no: Vec<Statement> },
     /// `while count < 3 && let Some(name) = list.mut.pop() && ...`
     WhileLet { list: Place, name: String, count: String, inner: Vec<Statement> },
+    /// `for name in list: ...`, whose items are also borrowed, changed or taken
+    For { list: Place, way: &'static str, name: String, inner: Vec<Statement> },
+    /// `if ...: break`, or `continue`, in one of the loops
+    Stop { even: Place, is_break: bool },
     /// `let Some(name) = option else: return`
     LetElse { option: Place, way: &'static str, name: String },
 }
@@ -264,6 +269,8 @@ struct Maker {
     random: Random,
     names: Names,
     count: usize,
+    /// How many loops there are around the next statement.
+    loops: usize,
 }
 
 impl Maker {
@@ -402,6 +409,18 @@ impl Maker {
         made
     }
 
+    /// The same for the body of a loop.
+    fn round(&mut self, depth: usize) -> Vec<Statement> {
+        self.loops += 1;
+        let mut made = self.inner(depth);
+        self.loops -= 1;
+        if self.random.chance(40) {
+            let (at, id) = (self.random.below(made.len() + 1), self.id());
+            made.insert(at, Statement { id, what: What::Stop { even: self.any(), is_break: self.random.chance(60) } });
+        }
+        made
+    }
+
     fn statement(&mut self, depth: usize) -> Statement {
         let id = self.id();
         for _ in 0..20 {
@@ -431,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(58) {
+        Some(match self.random.below(69) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -713,7 +732,10 @@ impl Maker {
                 let place = self.any();
                 What::If(place, self.inner(depth), self.inner(depth))
             }
-            35 if depth < 2 => What::Twice(self.inner(depth)),
+            35 if depth < 2 => {
+                let count = if self.random.chance(60) { Some(self.name("c")) } else { None };
+                What::Twice(self.round(depth), count)
+            }
             // Functions in lists. A copy of one is independent of the list
             36..=42 if self.names.lists.is_empty() => {
                 let (place, name) = (self.any(), self.name("l"));
@@ -845,7 +867,7 @@ impl Maker {
             54 | 55 if depth < 2 => {
                 let (list, name, count) = (self.place(&[K])?, self.name("w"), self.name("c"));
                 self.names.values.push((name.clone(), list.kind.item()));
-                let inner = self.inner(depth);
+                let inner = self.round(depth);
                 self.names.values.pop();
                 What::WhileLet { list, name, count, inner }
             }
@@ -854,6 +876,49 @@ impl Maker {
                 let way = self.random.pick(&["", ".mut", ".give", ".share"]);
                 self.names.values.push((name.clone(), T));
                 What::LetElse { option, way, name }
+            }
+            58 | 59 if depth < 2 => {
+                let (list, name) = (self.place(&[K, W])?, self.name("w"));
+                let way = self.random.pick(&["", ".mut", ".give", ".share.give"]);
+                self.names.values.push((name.clone(), list.kind.item()));
+                let inner = self.round(depth);
+                self.names.values.pop();
+                What::For { list, way, name, inner }
+            }
+            60..=63 if self.loops > 0 => What::Stop { even: self.any(), is_break: self.random.chance(60) },
+            // A loop with a value
+            64..=67 => {
+                let list = self.place(&[K, W])?;
+                let kind = list.kind.item();
+                let (other, name, item) = (self.place(&[kind])?, self.name("x"), self.name("w"));
+                let way = self.random.pick(&["", ".give", ".share.give"]);
+                let ways = ["", ".give", ".share"];
+                let (taken, given) = (self.random.pick(&ways), self.random.pick(&ways));
+                // A list of references is only good as long as what they refer to.
+                if kind == T && self.random.chance(60) {
+                    self.names.refs.push((name.clone(), kind));
+                    let lines = vec![
+                        format!("let {} = for {} in {}{}:", name, item, list.text, way),
+                        format!("    if sumT({}) % 2 == 0: break [{0}.ref]", item),
+                        format!("else: [{}.ref]", other.text),
+                    ];
+                    return Some(What::Plain(lines, Box::new(move |world| {
+                        let found = world.get(&list).parts.into_iter().find(|item| item.sum() % 2 == 0);
+                        let value = found.unwrap_or_else(|| world.get(&other));
+                        world.set(&name, Value::new(K, vec![value]))
+                    })));
+                }
+                self.names.values.push((name.clone(), kind));
+                let lines = vec![
+                    format!("let {} = for {} in {}{}:", name, item, list.text, way),
+                    format!("    if sum{:?}({}) % 2 == 0: break {1}{}", kind, item, taken),
+                    format!("else: {}{}", other.text, given),
+                ];
+                What::Plain(lines, Box::new(move |world| {
+                    let found = world.get(&list).parts.into_iter().find(|item| item.sum() % 2 == 0);
+                    let value = found.unwrap_or_else(|| world.get(&other));
+                    world.set(&name, value)
+                }))
             }
             _ => self.print(),
         })
@@ -899,8 +964,16 @@ fn write(statements: &[Statement], depth: usize, rejected: &HashSet<usize>, line
                 write(no, depth + 1, rejected, lines);
                 lines.push(line("    ()"));
             }
-            What::Twice(inner) => {
-                lines.push(line("for _ in range(0, 2):"));
+            What::Twice(inner, count) => {
+                match count {
+                    Some(count) => lines.extend([
+                        line(&format!("let {} = 0", count)),
+                        line("while true:"),
+                        line(&format!("    {} = {0} + 1", count)),
+                        line(&format!("    if {} > 2: break", count)),
+                    ]),
+                    None => lines.push(line("for _ in range(0, 2):")),
+                }
                 write(inner, depth + 1, rejected, lines);
                 lines.push(line("    ()"));
             }
@@ -918,6 +991,15 @@ fn write(statements: &[Statement], depth: usize, rejected: &HashSet<usize>, line
                 lines.push(line(&format!("    {} = {0} + 1", count)));
                 write(inner, depth + 1, rejected, lines);
                 lines.push(line("    ()"));
+            }
+            What::For { list, way, name, inner } => {
+                lines.push(line(&format!("for {} in {}{}:", name, list.text, way)));
+                write(inner, depth + 1, rejected, lines);
+                lines.push(line("    ()"));
+            }
+            What::Stop { even, is_break } => {
+                let word = if *is_break { "break" } else { "continue" };
+                lines.push(line(&format!("if sum{:?}({}) % 2 == 0: {}", even.kind, even.text, word)));
             }
             What::LetElse { option, way, name } => {
                 lines.push(line(&format!("let Some({}) = {}{} else: return", name, option.text, way)));
@@ -939,35 +1021,87 @@ fn find(world: &mut World, option: &Place, way: &str, name: &str) -> bool {
     true
 }
 
-/// Whether the function goes on after that.
-fn run(statements: &[Statement], rejected: &HashSet<usize>, world: &mut World) -> bool {
-    statements.iter().filter(|statement| !rejected.contains(&statement.id)).all(|Statement { what, .. }| match what {
+/// What comes after a statement.
+#[derive(Copy, Clone, PartialEq)]
+enum Next {
+    GoOn,
+    Break,
+    Continue,
+    Return,
+}
+
+fn run(statements: &[Statement], rejected: &HashSet<usize>, world: &mut World) -> Next {
+    for Statement { what, .. } in statements.iter().filter(|statement| !rejected.contains(&statement.id)) {
+        let next = step(what, rejected, world);
+        if next != Next::GoOn {
+            return next;
+        }
+    }
+    Next::GoOn
+}
+
+/// One round after the other, each of which first says if there is one.
+fn rounds(inner: &[Statement], rejected: &HashSet<usize>, world: &mut World, mut start: impl FnMut(&mut World) -> bool) -> Next {
+    while start(world) {
+        match run(inner, rejected, world) {
+            Next::GoOn | Next::Continue => {}
+            Next::Break => break,
+            Next::Return => return Next::Return,
+        }
+    }
+    Next::GoOn
+}
+
+fn step(what: &What, rejected: &HashSet<usize>, world: &mut World) -> Next {
+    match what {
         What::Plain(_, act) => {
             act(world);
-            true
+            Next::GoOn
         }
         What::If(place, yes, no) => run(if world.get(place).sum() % 2 == 0 { yes } else { no }, rejected, world),
-        What::Twice(inner) => (0..2).all(|_| run(inner, rejected, world)),
+        What::Twice(inner, _) => {
+            let mut count = 0..2;
+            rounds(inner, rejected, world, |_| count.next().is_some())
+        }
         What::IfLet { option, way, name, even, yes, no } => {
             let fits = find(world, option, way, name) && world.get(even).sum() % 2 == 0;
             run(if fits { yes } else { no }, rejected, world)
         }
         What::WhileLet { list, name, inner, .. } => {
-            for _ in 0..3 {
-                let Some(item) = world.change(list).parts.pop() else { break };
+            let mut count = 0..3;
+            rounds(inner, rejected, world, |world| {
+                let item = count.next().and_then(|_| world.change(list).parts.pop());
+                let Some(item) = item else { return false };
                 let fits = item.sum() % 3 != 0;
                 world.set(name, item);
-                if !fits {
-                    break;
-                }
-                if !run(inner, rejected, world) {
-                    return false;
-                }
-            }
-            true
+                fits
+            })
         }
-        What::LetElse { option, way, name } => find(world, option, way, name),
-    })
+        What::For { list, way, name, inner } => {
+            let target = world.resolve(list);
+            let mut items = world.get(list).parts.into_iter().enumerate();
+            rounds(inner, rejected, world, |world| {
+                let Some((index, item)) = items.next() else { return false };
+                if *way == ".mut" {
+                    let mut target = target.clone();
+                    target.path.push(index);
+                    world.slots.insert(name.clone(), Slot::Pointer(target));
+                } else {
+                    world.set(name, item);
+                }
+                true
+            })
+        }
+        What::Stop { even, is_break } => match (world.get(even).sum() % 2, is_break) {
+            (0, true) => Next::Break,
+            (0, false) => Next::Continue,
+            _ => Next::GoOn,
+        },
+        What::LetElse { option, way, name } => match find(world, option, way, name) {
+            true => Next::GoOn,
+            false => Next::Return,
+        },
+    }
 }
 
 // Running them
@@ -986,7 +1120,7 @@ struct Program {
 }
 
 fn make(seed: u64, path: &Path) -> Result<Program, String> {
-    let mut maker = Maker { random: Random(seed), names: Names::default(), count: 0 };
+    let mut maker = Maker { random: Random(seed), names: Names::default(), count: 0, loops: 0 };
     let cases: Vec<_> = (0..CASES).map(|_| maker.case()).collect();
     let mut rejected = HashSet::new();
     loop {

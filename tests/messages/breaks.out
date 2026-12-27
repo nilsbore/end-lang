@@ -1,0 +1,57 @@
+Error: this loop can also end without a `break`, and there is no value then
+   ╭─[ tests/messages/breaks.end:5:25 ]
+   │
+ 5 │         if n > 1: break n
+   │                         ┬
+   │                         ╰── here
+   │
+   │ Help: Add an `else` to the loop, in the same column
+───╯
+
+Error: every `break` of this loop has to give a value, or none of them
+   ╭─[ tests/messages/breaks.end:8:9 ]
+   │
+ 7 │         if n > 1: break n
+   │                         ┬
+   │                         ╰── this one has a value
+ 8 │         break
+   │         ──┬──
+   │           ╰──── here
+───╯
+
+Error: this loop has a value of type `i32`, so its `break` needs one too, as in `break x`
+    ╭─[ tests/messages/breaks.end:10:30 ]
+    │
+ 10 │     let c: i32 = while true: break
+    │                              ──┬──
+    │                                ╰──── here
+────╯
+
+Error: there is no `break` in this loop, so the `else` would always be used
+    ╭─[ tests/messages/breaks.end:12:11 ]
+    │
+ 12 │     else: print("done")
+    │           ──────┬──────
+    │                 ╰──────── here
+    │
+    │ Help: Write what is in it after the loop
+────╯
+
+Error: a function without a name cannot leave the loop around it, so `break` is not possible here
+    ╭─[ tests/messages/breaks.end:14:41 ]
+    │
+ 14 │         numbers.each(fn(n) => if n > 1: break)
+    │                                         ──┬──
+    │                                           ╰──── here
+────╯
+
+Error: there is no loop around this `continue`
+    ╭─[ tests/messages/breaks.end:15:27 ]
+    │
+ 15 │     if numbers.isEmpty(): continue
+    │                           ────┬───
+    │                               ╰───── here
+    │
+    │ Help: To leave the function, write `return`
+────╯
+

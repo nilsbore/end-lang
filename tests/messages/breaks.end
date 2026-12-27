@@ -1,0 +1,15 @@
+# `break` and `continue`
+def main() -> () =
+    let numbers = [1, 2, 3]
+    let a = for n in numbers:
+        if n > 1: break n
+    let b = for n in numbers:
+        if n > 1: break n
+        break
+    else: 0
+    let c: i32 = while true: break
+    for n in numbers: print(n)
+    else: print("done")
+    while true:
+        numbers.each(fn(n) => if n > 1: break)
+    if numbers.isEmpty(): continue

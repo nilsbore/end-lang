@@ -3359,3 +3359,120 @@ fn what_must_be_used_needs_an_else() {
     accepts(&with("if let Some(n) = risky().ok(): print(n)\n    if let Some(e) = r.err(): print(e)\n    while let Some(n) = risky().ok(): print(n)"));
     accepts(&with("let Ok(n) = risky() else: return\n    print(n)"));
 }
+
+#[test]
+fn loops_that_stop() {
+    let with = |code: &str| format!("def f(v: Vec[i32], o: Option[i32], c: bool) -> () =\n    {}", code);
+    let value = |code: &str| format!("def f(v: Vec[i32], o: Option[i32], c: bool) -> i32 =\n    {}", code);
+    accepts(&with("for x in v:\n        if c: break\n        print(x)"));
+    accepts(&with("while let Some(x) = o:\n        if x > 1: continue\n        break"));
+    accepts(&with("for x in v:\n        if c: break\n    else: print(1)"));
+    accepts(&with("for x in v:\n        if c: break x\n    else: 0\n    ()"));
+    accepts(&value("for x in v:\n        if c: break x\n    else: 0"));
+    accepts(&value("for x in v:\n        if c: break x\n    else: return 1"));
+    accepts(&value("while true:\n        if c: break 1"));
+    accepts(&value("while true:\n        if c: return 1"));
+    accepts(&value("while true:\n        if c: break\n    1"));
+    accepts(&value("let n = while true: break if c: 1 else: 2\n    n"));
+    accepts(&value("let n = while true:\n        let Some(n) = o else: continue\n        break n\n    n"));
+    // It has the type that is expected, like the branches of an `if`.
+    accepts("def f(v: Vec[i64]) -> i64 | String = for x in v:\n    if x > 1: break x\nelse: \"none\"");
+    accepts("def f(v: Vec[i32]) -> Option[i64] =\n    let n: Option[i64] = for x in v:\n        if x > 1: break Some(2)\n    else: None\n    n");
+
+    // After a `break`, there is no value.
+    rejects(&value("while true:\n        if c: break"), "this loop has a value of type `i32`, so its `break` needs one too, as in `break x`");
+    rejects(&value("for x in v:\n        if c: break\n    else: 1"), "this loop has a value of type `i32`, so its `break` needs one too");
+    rejects(&value("for x in v:\n        if c: break x"), "this loop can also end without a `break`, and there is no value then. Add an `else` to the loop");
+    rejects(&with("for x in v:\n        if c: break x"), "this loop can also end without a `break`");
+    for mixed in ["if c: break x\n        break", "if c: break\n        break x"] {
+        for end in ["    else: 0\n    ()", ""] {
+            let errors = run(&[("", &with(&format!("for x in v:\n        {}\n{}", mixed, end)))], 1).unwrap_err();
+            assert!(errors.len() == 1 && errors[0].contains("every `break` of this loop has to give a value, or none of them"), "{:?}", errors);
+        }
+    }
+    rejects(&with("let n = for x in v:\n        if c: break x\n    else: \"a\"\n    print(n)"), "expected `i32`");
+    rejects(&with("let n = while true:\n        if c: break 1\n        break \"a\"\n    print(n)"), "expected an integer, found `String`");
+    rejects(&with("for x in v: print(x)\n    else: print(1)"), "there is no `break` in this loop, so the `else` would always be used");
+    rejects(&with("while true:\n        if c: break\n    else: print(1)"), "this loop never ends without a `break`, so the `else` would never be used");
+
+    rejects(&with("break"), "there is no loop around this `break`. To leave the function, write `return`");
+    rejects(&with("if c: continue"), "there is no loop around this `continue`");
+    rejects(&with("for x in v: v.each(fn(y) => if y == x: break)"), "a function without a name cannot leave the loop around it");
+    accepts(&with("for x in v: v.each(fn(y) =>\n        for z in v: if z == y: break)"));
+    rejects(&with("for x in (match o:\n        | Some(n) => [n]\n        | None => break): print(x)"), "this is before the body of the loop");
+    rejects(&with("while true: break (if c: break 1\n        else: 2)"), "cannot be in the value of a `break`");
+    // In the `else`, it is for the loop around both.
+    accepts(&with("for x in v:\n        for y in v:\n            if c: break\n        else: break"));
+    rejects(&with("for y in v:\n        if c: break\n    else: break"), "there is no loop around this `break`");
+    rejects(&with("for x in v:\n        let Some(n) = o else: print(1)\n        print(n)"), "End the `else` with a `return`, `break`, `continue` or `panic(...)`");
+    // A value that must be used is used by a `break`, but not if nobody wants the value of the loop.
+    let risky = "def r() -> Result[i32, String] = Ok(1)\n";
+    accepts(&format!("{}def f() -> Result[i32, String] = while true: break r()", risky));
+    rejects(&format!("{}def f() -> () =\n    while true: break r()\n    ()", risky), "this can fail, but nothing is done then");
+}
+
+#[test]
+fn breaks_move_and_borrow() {
+    let with = |code: &str| {
+        format!(
+            "def type T without copy = {{v: Vec[i32], kids: Vec[T]}}\ndef eat(t: given T) -> () = ()\n\
+             def f(c: bool, t: given T, w: mut Vec[T]) -> () =\n    {}",
+            code
+        )
+    };
+    // It can only happen once.
+    accepts(&with("while c:\n        eat(t.give)\n        break"));
+    accepts(&with("while true:\n        if c:\n            eat(t.give)\n            break"));
+    rejects(&with("while c:\n        eat(t.give)\n        if c: break"), "`t` is used after it was moved");
+    rejects(&with("while c:\n        eat(t.give)\n        continue"), "`t` is used after it was moved");
+    rejects(&with("while true:\n        if c:\n            eat(t.give)\n            break\n    eat(t.give)"), "`t` is used after it was moved");
+    rejects(&with("for x in w:\n        if c:\n            eat(t.give)\n            break\n    else: ()\n    print(t.v)"), "`t.v` is used after `t` was moved");
+    // The `else` is only reached if that did not happen.
+    accepts(&with("for x in w:\n        if c:\n            eat(t.give)\n            break\n    else: eat(t.give)"));
+    accepts(&with("for x in w:\n        if c: continue\n        print(x.v)\n    eat(t.give)"));
+
+    // Variables of the loop move by themselves, also as a part of the value, but not others.
+    accepts(&with("let r = while true:\n        let own = [1]\n        break Some((own, 1))\n    print(r.give.isSome())"));
+    accepts(&with("let r = for x in w.share.give:\n        if c: break {x, n = 1}\n    else: return\n    eat(r.x.give)"));
+    rejects(&with("let r = while true: break Some(t)\n    print(r.isSome())"), "`t` gets a new owner here");
+    rejects(&with("let r = while true:\n        let own = [1]\n        break (own, own.len(), t)\n    let (a, _, _) = r\n    print(a)"), "gets a new owner here");
+    rejects(&with("let r = for x in w:\n        if c: break Some(x)\n    else: None\n    print(r.isSome())"), "`x`");
+    // What a round has ends with it.
+    rejects(&with("let r = while true:\n        let own = [1]\n        break own.ref\n    print(r)"), "`own`");
+    rejects(&with("let r = for x in w.share.give:\n        break x.v.ref\n    else: t.v.ref\n    print(r)"), "`x`");
+    rejects(
+        &with("let refs = [t.ref]\n    for x in w.share.give:\n        refs.mut.push(x.ref)\n        break\n    print(refs.len())"),
+        "`x`",
+    );
+    rejects(
+        &with("let refs = [t.ref]\n    for x in w.share.give:\n        refs.mut.push(x.ref)\n        continue\n    print(refs.len())"),
+        "`x`",
+    );
+    // An element of a borrowed list stays there, so the list cannot change.
+    let found = "let r = for x in w:\n        if c: break x\n    else: t\n    ";
+    accepts(&with(&format!("{}print(r.v)", found)));
+    rejects(&with(&format!("{}w.mut.pop()\n    print(r.v)", found)), "`w` cannot be changed while it is borrowed");
+    rejects(&with(&format!("{}eat(t.give)\n    print(r.v)", found)), "`t` cannot be moved while it is borrowed");
+    rejects(&with(&format!("{}eat(r.give)", found)), "`r` is only borrowed");
+    accepts(&with(&format!("{}print(r.v)\n    w.mut.pop()\n    eat(t.give)", found)));
+    rejects(&with("for x in w:\n        w.mut.pop()\n        print(x.v)"), "`w` cannot be changed while it is borrowed");
+    accepts(&with("for x in w:\n        w.mut.pop()\n        break"));
+
+    let result = |code: &str| format!("def type T without copy = {{v: Vec[i32]}}\ndef f(c: bool, a: Vec[T], b: T) -> ref[a] T =\n    {}", code);
+    accepts(&result("for x in a:\n        if c: break x\n    else: a[0]"));
+    rejects(&result("for x in a:\n        if c: break x\n    else: b"), "`b`");
+    rejects(&result("for x in a:\n        if c: break b\n    else: a[0]"), "`b`");
+    let owned = |code: &str| format!("def type T without copy = {{v: Vec[i32]}}\ndef f(c: bool, a: Vec[T], b: given T) -> T =\n    {}", code);
+    accepts(&owned("for x in a.share.give:\n        if c: break x\n    else: b"));
+    rejects(&owned("for x in a:\n        if c: break x\n    else: b"), "`x`");
+}
+
+#[test]
+fn iterators_after_a_break() {
+    let with = |code: &str| format!("def f(v: Vec[String]) -> () =\n    let it = v.items()\n    {}", code);
+    accepts(&with("for x in it.mut:\n        if x == \"\": break\n    for x in it.give: print(x)"));
+    rejects(&with("for x in it.mut: print(x)"), "this loop uses up `it`, so write `it.give`");
+    // The `break` is for another loop.
+    rejects(&with("while true:\n        for x in it.mut: print(x)\n        break"), "this loop uses up `it`, so write `it.give`");
+    rejects(&with("for x in it.mut:\n        for y in v: break"), "this loop uses up `it`, so write `it.give`");
+}

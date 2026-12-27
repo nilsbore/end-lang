@@ -308,8 +308,8 @@ A parameter without `mut` can also get another value, but only if the function u
 
 Iterators that do not change themselves need no word. A file is one, since the system knows how far it was read: `for line in file`.
 
-There is no `break`. A loop ends when nothing is left, or with the function. So a loop always uses up an iterator, and one over an own
-iterator has to say `.give`. A second loop over it is an error then, and does not do nothing silently.
+A loop without a `break` always uses up an iterator, so one over an own iterator has to say `.give`. A second loop over it is an error then, and does not
+do nothing silently. With a `break`, `.mut` leaves the rest for later.
 
 ### Traits for Collections
 
@@ -525,11 +525,13 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 
 ## Control Flow
 
-- `if`/`elif`/`else` and `match` are values, and `while` and `for` are not
+- `if`/`elif`/`else` and `match` are values, and so are loops with a `break x`
 - `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
   pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter
-- `let` makes a variable, which can be changed with `=`. There is no `break`, but `return` ends the function from everywhere
+- `let` makes a variable, which can be changed with `=`. `return` ends the function from everywhere
+- `break` stops the closest loop, and `continue` goes on with its next round. The `else` of a loop is for when nothing stopped it
+- With `break x`, a loop has a value. Then it needs an `else`, unless it is a `while true:`
 
 ```python
 def describe(n: i32, unit: String) -> String = match (n, unit):
@@ -545,7 +547,14 @@ def total(lines: Vec[String]) -> Result[i64, String] =
         else: return Err(title + " has a line without a number")
     Ok(sum)
 
+def firstOver(words: Vec[String], limit: i32) -> String =
+    let found = for word in words:
+        if word.len() > limit: break word
+    else: "none"
+    "longer than " + limit.toString() + ": " + found
+
 def main() -> () =
+    print(firstOver(["a", "tea"], 2))
     let left = 3
     while left > 0:
         print(describe(left, "day"))

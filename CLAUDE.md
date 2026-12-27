@@ -152,6 +152,28 @@ while let Some(line) = readLine(): print(line)
 - Without an `else`, nothing happens to a value that does not fit. So that is an error for every type with `MustUse`, such as a `Result`. `.ok()` and `.err()` say which
   half does not matter: `if let Some(e) = save().err(): print(e)`
 
+### Leaving Loops
+
+```python
+def position(words: Vec[String], wanted: String) -> Option[i32] =
+    for (i, word) in words.items().enumerate():
+        if word == wanted: break Some(i)
+    else: None
+
+let line = while true:
+    let Some(line) = readLine() else: break ""
+    if line.isEmpty(): continue
+    break line
+```
+
+- `break` stops the closest loop, and `continue` goes on with its next round. There are no labels, so use `return` to leave several loops
+- The `else` of a loop is for when no `break` stopped it. In there, a `break` is for the loop around this one
+- `break x` gives the loop a value. Then every `break` needs one, and an `else` too, unless the loop is a `while true:`. The types have to fit like those of an `if`
+- The `else` belongs to a loop at the start of its line, or after `=`, `return` or `break`, also if there is an `if` in the same line as the loop. After
+  `if c: for x in v: ...`, it belongs to the `if`
+- They cannot leave a function without a name. So they do not work in `v.each(fn(x) => ...)`
+- Variables of the loop end at a `break`, and what has a `Cleanup` is released. They move out by themselves, as in `break line` or `break Some(line)`
+
 ### Errors
 
 ```python
@@ -468,9 +490,9 @@ def main() -> () =
   somebody asks for the items, so no list is made in between: `gather(words.items().map(fn(w) => (w, w.len())))`. The functions
   cannot change variables outside. `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through it right away. `v.map(...)` of a `Vec` makes a `Vec`,
   but `text.chars().map(...)` is an iterator
-- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop always uses up an iterator,
-  since there is no `break`. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
-  belongs to the caller, who can go on with it if the function returns early. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+- `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop without a `break`
+  always uses up an iterator. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
+  belongs to the caller, who can go on with it if the function returns early, and for a loop with a `break`. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
 - `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
   those with `.give`. Nobody can see that, except for `for (key, value) in map.mut`, which can change values. In generic code, a pair with a
@@ -952,6 +974,8 @@ Rules that are easy to miss:
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `if let` becomes a `match` in the typed tree. With several conditions, it is an `ExprKind::Otherwise` with those in each other, and a `Leave` wherever one fails, so
   that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
+- Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
+  the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
@@ -1023,7 +1047,7 @@ Rules that are easy to miss:
 - A subtype uses the trait implementations of its supertypes. As a type argument it can only do so when the
   trait's methods do not return the type itself
 - The body of a function can be a single assignment in the same line, as in `def reset(c: mut Counter) -> () = c.n = 0`. Constants and `let` cannot
-- After a `while true:`, which only a `return` ends, there is no value. There is no `break`
+- After a `while true:`, which only a `return` ends, there is no value. With a `break` in it, the program goes on after that
 - A function or branch without a result can end with a call that has one, as in `def f() -> () = set.mut.add(1)`. If nothing
   says so, write `fn() -> () => ...`. After `return`, there must be no value
 - If the first branch of an `if` or `match` gives a `ref` of something copyable, the result is a copy

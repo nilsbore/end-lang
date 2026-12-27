@@ -31,12 +31,14 @@ struct Verifier<'a> {
     infer: Infer<'a>,
     locals: &'a [Local],
     result: &'a Ty,
+    /// The types of the loops around this that a `break` can leave.
+    loops: Vec<Ty>,
 }
 
 impl<'a> Verifier<'a> {
     fn run(env: &'a Env, generics: &'a [GenericParam], result: &'a Ty, body: &'a Body) {
         let infer = Infer::new(env, generics);
-        let mut verifier = Verifier { env, infer, locals: &body.locals, result };
+        let mut verifier = Verifier { env, infer, locals: &body.locals, result, loops: Vec::new() };
         body.locals.iter().for_each(|local| verifier.known(&local.ty));
         verifier.expr(&body.value);
         verifier.gives(&body.value, result);
@@ -277,7 +279,31 @@ impl<'a> Verifier<'a> {
                 self.expr(second);
                 self.branch(second, ty);
             }
-            ExprKind::Leave => assert_eq!(*ty, Ty::Never),
+            ExprKind::Leave | ExprKind::Continue => assert_eq!(*ty, Ty::Never),
+            ExprKind::Loop(loop_, otherwise) => {
+                self.loops.push(ty.clone());
+                self.expr(loop_);
+                self.loops.pop();
+                match otherwise {
+                    Some(otherwise) => {
+                        self.expr(otherwise);
+                        self.branch(otherwise, ty);
+                    }
+                    None => self.branch(loop_, ty),
+                }
+            }
+            ExprKind::Round(body) => self.expr(body),
+            ExprKind::Break(value) => {
+                assert_eq!(*ty, Ty::Never);
+                let result = self.loops.last().expect("a loop around this").clone();
+                match value {
+                    Some(value) => {
+                        self.expr(value);
+                        self.branch(value, &result);
+                    }
+                    None => assert!(result.is_unit() || result == Ty::Never),
+                }
+            }
             ExprKind::While(condition, body) => {
                 self.expr(condition);
                 self.gives(condition, &bool_);
