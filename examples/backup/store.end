@@ -1,0 +1,72 @@
+# Where backups are kept: names, and the bytes that belong to them. That is a directory (`directory.end`) or another computer (`remote.end`).
+#
+#     objects/ab/ab12...           a part of a file, compressed. The name is the checksum of what is in it
+#     snapshots/20240501T...       what was in the directory at that time, see `snapshot.end`
+#     lock                         is only there while somebody changes something
+#     format                       says that this is a store
+#
+# There are few kinds of errors, by what to do about them. What a file system or server says becomes one of these right where it happens.
+from std.date import Moment
+from std.random import Random
+from std.regex import regex, Regex
+
+# There is no such name.
+export def type NotStored = {message: String}
+
+# It may work in a moment, such as after a lost connection.
+export def type Unavailable = {message: String}
+
+# It will not work until somebody does something, such as with a full disk or a wrong password.
+export def type Refused = {message: String}
+
+# There is something with this name already.
+export def type Taken = {message: String}
+
+export def type StoreError = Unavailable | Refused
+
+export def type Store = {
+    # For messages
+    name: String,
+    read: (String) -> Result[Vec[u8], NotStored | StoreError],
+    # Whoever reads it sees all of it or nothing, also if the power fails.
+    write: (String, Vec[u8]) -> Result[(), StoreError],
+    # Only if there is nothing yet. If several do it at the same time, only one of them can.
+    create: (String, Vec[u8]) -> Result[(), Taken | StoreError],
+    # Also fine if it is gone already
+    remove: (String) -> Result[(), StoreError],
+    # All names that start with this, in order
+    list: (String) -> Result[Vec[String], StoreError],
+    # Removes what was left before this time by programs that were stopped in the middle. It has no name, so it is only in the way.
+    tidy: (Moment) -> Result[(), StoreError],
+}
+
+def names: Regex = regex("objects/[0-9a-f]{2}/[0-9a-f]{64}|snapshots/\\d{8}T\\d{9}Z-[0-9a-f]{16}|lock|format").orPanic()
+
+# Everything else is refused, so that a name never leads to a file outside of the store.
+export def isName(text: String) -> bool = names.fits(text).isSome()
+
+# Again
+
+# Tries again while something is not available, and waits longer each time: `wait`, then twice as long, and so on. A part of that is random, so
+# that many who wait for the same thing do not all come back at once.
+export def retry(tries: i32, wait: Duration, work: () -> Result[T, E | Unavailable]) -> Result[T, E | Unavailable] for T: type, E: type =
+    let random = Random.new()
+    let pause = wait
+    for _ in range(1, tries):
+        match work():
+        | Err(Unavailable) => ()
+        | other => return other.give
+        sleep(pause * (0.5 + random.mut.fraction()))
+        pause = pause * 2.0
+    work()
+
+# A store that does not give up right away
+export def patient(store: Store, tries: i32, wait: Duration) -> Store = {
+    name = store.name,
+    read = fn(name) => retry(tries, wait, fn() => store.read(name)),
+    write = fn(name, bytes) => retry(tries, wait, fn() => store.write(name, bytes)),
+    create = fn(name, bytes) => retry(tries, wait, fn() => store.create(name, bytes)),
+    remove = fn(name) => retry(tries, wait, fn() => store.remove(name)),
+    list = fn(start) => retry(tries, wait, fn() => store.list(start)),
+    tidy = fn(before) => retry(tries, wait, fn() => store.tidy(before)),
+}

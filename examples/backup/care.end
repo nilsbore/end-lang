@@ -1,0 +1,61 @@
+# Looks after a store: finds damage, and removes what nobody needs.
+from lock import lock, Locked
+from objects import readObject, nameOf, sumIn, Damaged
+from snapshot import Snapshot, snapshots, readSnapshot
+from store import Store, StoreError, NotStored, Refused
+from std.date import Moment
+
+export def type Report without copy = {snapshots: i32, objects: i32, problems: Vec[String], removed: i32}
+
+# Reads everything. With `repairs`, damaged objects are removed. Then the next backup stores them again, if the file is still the same.
+export def check(store: Store, repairs: bool) -> Result[Report, Locked | StoreError] =
+    let lock = if repairs: Some(lock(store, "check --repair")?) else: None
+    let names = store.list("objects/")?
+    let results = names.parallelMap(fn(name) => match readObject(store, sumIn(name)):
+        | Ok(_) => Ok(None)
+        | Err(StoreError(e)) => Err(e)
+        | Err({message}) => Ok(Some(message)))
+    let found: Vec[Option[String]] = gatherOk(results.give.taken())?
+    let good: Set[String] = Set.new()
+    let report = Report(snapshots = 0, objects = names.len(), problems = [], removed = 0)
+    for (name, problem) in names.items().zip(found.items()): match problem:
+        | None => good.mut.add(sumIn(name))
+        | Some(message) =>
+            report.problems.mut.push(message)
+            if repairs:
+                store.remove(name)?
+                report.removed = report.removed + 1
+    for name in store.list(snapshots)?:
+        report.snapshots = report.snapshots + 1
+        match readSnapshot(store, name):
+        | Ok(snapshot) => for file in snapshot.files:
+            if !file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(name + ": " + file.path + " cannot be restored completely")
+        | Err(StoreError(e)) => return Err(e)
+        | Err({message}) => report.problems.mut.push(message)
+    let _ = lock.give
+    Ok(report)
+
+export def type Pruned = {snapshots: i32, objects: i32}
+
+# Keeps the newest snapshots of each directory. Nothing is removed if one of those that stay cannot be read, because nobody knows then what it needs.
+export def prune(store: Store, keep: i32) -> Result[Pruned, Locked | NotStored | Damaged | StoreError] =
+    let lock = lock(store, "prune")?
+    let names = store.list(snapshots)?
+    names.mut.reverse()
+    let kept: Map[String, i32] = Map.new()
+    let needed: Set[String] = Set.new()
+    let old: Vec[String] = []
+    for name in names:
+        let snapshot = readSnapshot(store, name)?
+        let count = kept.mut.at(snapshot.source, 0)
+        count = count + 1
+        if count > keep: old.mut.push(name)
+        else: for file in snapshot.files: needed.mut.addAll(file.sums.items())
+    let unused = store.list("objects/")?.filter(fn(name) => !needed.contains(sumIn(name)))
+    # Snapshots first. If this stops in the middle, there are objects that nobody needs, but no snapshot without its objects.
+    for name in old: store.remove(name)?
+    for name in unused: store.remove(name)?
+    # Nobody takes that long for one of them, not even over a slow connection.
+    store.tidy(Moment.now().earlier(hours(24)))?
+    let _ = lock.give
+    Ok({snapshots = old.len(), objects = unused.len()})

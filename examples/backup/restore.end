@@ -1,0 +1,55 @@
+# Brings files back. What is damaged is reported, and all others are there afterwards.
+from objects import readObject, Damaged
+from snapshot import Snapshot, Saved
+from store import Store, StoreError, NotStored
+from std.files import moveFile
+
+# Why nothing was restored
+export def type NotRestored = {message: String}
+
+export def type Restored without copy = {files: i32, bytes: i64, failed: Vec[{path: String, message: String}]}
+
+# Into a new or empty directory, so that nothing can be lost there.
+export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Restored, NotRestored | StoreError] =
+    let wrong = fn(e: {message: String}) => NotRestored(message = e.message)
+    makeDirectory(target).mapErr(wrong)?
+    if !listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = target.toString() + " is not empty, so nothing was restored"))
+    for name in snapshot.directories: makeDirectory(target / name).mapErr(wrong)?
+    let results = snapshot.files.parallelMap(fn(file) => restoreFile(store, file, target / file.path))
+    let done = Restored(files = 0, bytes = 0, failed = [])
+    for (file, result) in snapshot.files.items().zip(results.items()): match result:
+        | Ok(_) =>
+            done.files = done.files + 1
+            done.bytes = done.bytes + file.size
+        # Nobody can be reached, or lets us in. The others would fail as well.
+        | Err(StoreError(e)) => return Err(e)
+        | Err({message}) => done.failed.mut.push({path = file.path, message = file.path + ": " + message})
+    Ok(done.give)
+
+def type FileProblem = {message: String}
+
+def restoreFile(store: Store, file: Saved, place: Path) -> Result[(), FileProblem | NotStored | Damaged | StoreError] =
+    let wrong = fn(e: {message: String}) => FileProblem(message = e.message)
+    match place.parent():
+    | Some(directory) => makeDirectory(directory).mapErr(wrong)?
+    | None => ()
+    # With another name until all of it is there, so that nobody takes half a file for a whole one.
+    let part = path(place.toString() + ".part")
+    let written = writeParts(store, file, part)
+    match written:
+    | Ok(_) => moveFile(part, place).mapErr(wrong)
+    | Err(e) =>
+        removeFile(part).or(())
+        Err(e)
+
+def writeParts(store: Store, file: Saved, place: Path) -> Result[(), FileProblem | NotStored | Damaged | StoreError] =
+    let wrong = fn(e: {message: String}) => FileProblem(message = e.message)
+    let out = File.create(place).mapErr(wrong)?
+    let size: i64 = 0
+    for sum in file.sums:
+        let bytes = readObject(store, sum)?
+        size = size + i64(bytes.len())
+        out.writeBytes(bytes)
+    # Such as a full disk
+    out.give.close().mapErr(wrong)?
+    if size == file.size: Ok(()) else: Err(FileProblem(message = "it has " + size.toString() + " bytes instead of " + file.size.toString()))

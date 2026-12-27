@@ -1,0 +1,32 @@
+# Finds the store that somebody means, and makes sure that it is one.
+from directory import directoryStore
+from remote import remoteStore
+from store import Store, StoreError, NotStored, Refused, Taken, patient
+from std.process import environment
+
+def format: String = "end-backup 1\n"
+
+export def token() -> Result[String, Refused] = match environment("BACKUP_TOKEN"):
+    | Some(token) => if token.len() >= 16: Ok(token) else: Err(Refused(message = "BACKUP_TOKEN needs at least 16 characters"))
+    | None => Err(Refused(message = "the variable BACKUP_TOKEN has to be the password of the server"))
+
+# A directory, or the address of a server
+def anyStore(place: String) -> Result[Store, Refused] =
+    if !place.startsWith("http://") && !place.startsWith("https://"): return Ok(directoryStore(path(place)))
+    # Around 15 seconds in all
+    Ok(patient(remoteStore(place, token()?)?, 5, seconds(1)))
+
+# A wrong directory would look like a store without any backups.
+export def openStore(place: String) -> Result[Store, StoreError] =
+    let store = anyStore(place)?
+    match store.read("format"):
+    | Ok(bytes) => if bytes == format.bytes(): Ok(store) else: Err(Refused(message = place + " was made by a newer version of this program"))
+    | Err(NotStored) => Err(Refused(message = "there is no store in " + place + ". Use `init` to make one"))
+    | Err(StoreError(e)) => Err(e)
+
+export def initStore(place: String) -> Result[Store, Taken | StoreError] =
+    let store = anyStore(place)?
+    store.create("format", format.bytes()).mapErr(fn(e) => match e:
+        | Taken => Taken(message = place + " is a store already")
+        | StoreError(e) => e)?
+    Ok(store)

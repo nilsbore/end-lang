@@ -128,6 +128,8 @@ def main() -> () = match check("abcdefgh"):
     | Err(e) => print(e.message)
 ```
 
+A name for several types is of use in a pattern too: `| Err(StoreError(e)) => ...` is for all of them, and `e` is one of these.
+
 ### Tuples and Sizes
 `(1, "a")` has the type `(i32, String)`. An `Array[T, N]` has a size that is a part of its type, and functions can have sizes as parameters.
 They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-`, since every size

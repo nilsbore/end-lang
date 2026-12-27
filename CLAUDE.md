@@ -176,6 +176,8 @@ def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
 - It works for all types with a name, and built-in ones such as `i32 | String`. In a pattern, `i32(n)` is for the `i32`
 - A field that all of them have can be read, as in `e.message`. An `A | B` is also a `{message: String}` then
 - A variable in a pattern has the types that the arms above leave over
+- A name such as `LoadError` can be in a pattern too: `| Err(StoreError(e)) => ...` is for all types that it stands for, as far as they are possible there, and
+  `e` is a `StoreError`
 - It has to be written. `if b: 1 else: "a"` is an error, unless an `i32 | String` is expected
 - A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
 - It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
@@ -327,7 +329,7 @@ def main() -> () =
   if nothing says what they are
 - They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
   Only the fields that are used count, such as `self.items`
-- A function with a name can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
+- A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then
 - They can be returned and stored, because they keep what they use. They cannot move it
 
 One that changes a variable around it has the type `mut (A) -> B`:
@@ -464,9 +466,9 @@ Other parts have to be imported, so that programs without them do not need to ch
   people. A number is kept as it is written
 - `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
-  `rest` and `command`. `readArgs` shows the help, or all mistakes at once, and ends the program then
+  `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
 - `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
-  `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`. Everything between the two needs a `Zone`
+  `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`, `moment.earlier(hours(1))`. Everything between the two needs a `Zone`
 - `from std.math import pi, round`: also `radians`, `degrees`, `clamp`, `modulo`, `gcd`, `power`, ..., and with it `x.abs()`, `[1, 2].sum()` and `mean()`.
   They take ordinary numbers. Too many types would be in the way there
 
@@ -822,6 +824,8 @@ The `examples/` directory contains various language examples:
 - `pipeline.end` - Counts words of files on several threads, with channels
 - `site/` - Makes a website from Markdown, with templates, a feed, a check for dead links, and a server whose pages load themselves again after
   each change. It uses more of the library than anything else here, and has functions that only ask for some fields of a page
+- `backup/` - Makes backups, in a directory or on another computer with `serve`. The best example of handling errors: few kinds of them, by what to do
+  about them, trying again only where that helps, and `tests/failures.end`, where everything fails at random and every backup still has to be whole
 - `sales/` - A pipeline with 5 modules that cleans CSV files on several threads, with a bounded channel, workers, and
   results that do not depend on timing
 - `gui/` - A package for interfaces in the style of SwiftUI: `State`, `Binding`, views that are described once, and a tree that
@@ -900,6 +904,7 @@ Rules that are easy to miss:
   of the value, and does not work inside other types
 - `src/checker/foreign.rs` has all about `= c`: what can cross, and the header for C. `FunctionWriter::foreign` in `emit.rs` calls such a
   function, and `ModuleWriter::bridge` makes what C calls for an argument that is a function. Its symbol comes from an `asm` label in the header, so that packages can have modules with the same name
+- `Pattern::Several` is for a name of some types of an `A | B | C`. What is in it is a pattern for only those (`part`), which are read where they are
 - `wrapped_function` in `body.rs` makes `fn(x) => f(x)` from `f`, if its type does not fit but calling it would. An `(A) -> B` fits a `(ref A) -> B`
   without that (`Infer::coerce_functions`)
 - An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)

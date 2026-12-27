@@ -694,6 +694,9 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
 - [x] **Decided (2026-12-27):** a `ref` of a record stays a `ref`, also if the record is always copied. Making them the same type would work, and compiled programs do not
   know the difference. But then `ref P` would not mean what it says, and it would depend on what is in the record. Instead, `ps.first().shared()` and
   `ps.items().shared()` make shares, and the messages say so. Texts, numbers and tuples of what is always copied have no fields to change, so they need no `ref`
+- [x] `examples/backup`, a program that is mostly about what can go wrong (2026-12-27). It showed what was missing: a name for several types in a pattern, functions in
+  variables that ask for less, names of errors that `std.http` did not pass on, `Cli.eachParsed` and `Cli.problem`, and `Moment.earlier`
+- [ ] A backup cannot keep links, permissions and times, since `std.files` can neither read where a link leads nor set these
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be

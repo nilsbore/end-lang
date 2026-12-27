@@ -1,0 +1,24 @@
+# Only one program can change a store at a time. Otherwise, `prune` could remove what a backup still needs.
+from store import Store, StoreError, NotStored, Taken
+from std.date import Moment, Zone
+from std.random import secretText
+
+# Somebody else changes the store.
+export def type Locked = {message: String}
+
+# Until nobody has the `Cleanup` any more
+export def lock(store: Store, what: String) -> Result[Cleanup, Locked | StoreError] =
+    let own = what + " since " + Moment.now().text(Local) + ", " + secretText(16)
+    match store.create("lock", own.bytes()):
+    | Ok(_) => ()
+    | Err(Taken) => match store.read("lock"):
+        | Ok(bytes) =>
+            let other = fromUtf8Lossy(bytes)
+            # If an answer was lost, the second try finds the lock of the first.
+            if other != own: return Err(Locked(message = store.name + " is in use: " + other + ". If that one does not run any more, use `unlock`"))
+        | Err(NotStored) => return Err(Locked(message = store.name + " was in use until now. Try it again"))
+        | Err(other) => return Err(other)
+    | Err(other) => return Err(other)
+    Ok(onRelease(fn() => match store.remove("lock"):
+        | Ok(_) => ()
+        | Err(e) => printError("the lock is still there, so use `unlock`: " + e.message)))

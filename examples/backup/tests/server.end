@@ -1,0 +1,99 @@
+from directory import directoryStore
+from make import makeBackup
+from objects import nameOf, sumOf
+from remote import remoteStore
+from restore import restore
+from serve import serveStore
+from snapshot import snapshots, readSnapshot
+from store import Store, NotStored, Taken, Unavailable, Refused, patient
+from std.compress import gzip
+from std.files import temporaryDirectory
+from std.http import request, BadStatus
+from std.server import Server
+
+def secret: String = "a secret for tests"
+
+def serve(directory: Path, port: u16) -> Server = serveStore(directoryStore(directory), secret, "127.0.0.1", port, None).orPanic()
+def addressOf(server: Server) -> String = "http://" + server.address.toString()
+
+def test "a store on another computer" =
+    let place = temporaryDirectory().orPanic()
+    let server = serve(place.path / "store", 0)
+    let store = remoteStore(addressOf(server), secret).orPanic()
+    makeDirectory(place.path / "data" / "ä ö").orPanic()
+    writeFile(place.path / "data" / "ä ö" / "ü?#%.txt", "hello").orPanic()
+    writeBytes(place.path / "data" / "large", collect(range(0, 2500000).map(fn(i) => u8(i * 7 % 251)))).orPanic()
+    let made = makeBackup(store, place.path / "data", []).orPanic()
+    assertEqual((made.files, made.skipped.len(), store.list(snapshots).orPanic()), (2, 0, [made.name]))
+    let done = restore(store, readSnapshot(store, made.name).orPanic(), place.path / "out").orPanic()
+    assertEqual((done.files, done.failed.len()), (2, 0))
+    assertEqual(readFile(place.path / "out" / "ä ö" / "ü?#%.txt").orPanic(), "hello")
+    assert(readBytes(place.path / "out" / "large").orPanic() == readBytes(place.path / "data" / "large").orPanic())
+    server.give.stop()
+
+def test "what the answers mean" =
+    let place = temporaryDirectory().orPanic()
+    let server = serve(place.path / "store", 0)
+    let store = remoteStore(addressOf(server), secret).orPanic()
+    assert(match store.read("format"):
+        | Err(NotStored) => true
+        | _ => false)
+    store.create("format", [1]).orPanic()
+    assert(match store.create("format", [2]):
+        | Err(Taken) => true
+        | _ => false)
+    assertEqual(store.read("format").orPanic(), [1])
+    store.remove("format").orPanic()
+    store.remove("format").orPanic()
+    # It would not be what its name says.
+    let sum = sumOf("a".bytes())
+    match store.write(nameOf(sum), gzip("b".bytes())):
+    | Err(Refused({message})) => assert(message.contains("422"))
+    | _ => panic("this is damaged")
+    let stranger = remoteStore(addressOf(server), "another secret").orPanic()
+    match stranger.list(""):
+    | Err(Refused({message})) => assert(message.contains("401"))
+    | _ => panic("this is the wrong password")
+    server.give.stop()
+    match store.list(""):
+    | Err(Unavailable) => ()
+    | _ => panic("nobody is there")
+
+def test "strangers get nothing" =
+    let place = temporaryDirectory().orPanic()
+    makeDirectory(place.path / "store").orPanic()
+    writeFile(place.path / "outside", "private").orPanic()
+    let server = serve(place.path / "store", 0)
+    let status = fn(method: String, page: String, token: String) -> i32 =>
+        match request(method, addressOf(server) + page).orPanic().header("Authorization", "Bearer " + token).sendAny():
+        | Ok(response) => response.status
+        | Err(_) => 0
+    assertEqual((status("GET", "/list/", ""), status("GET", "/data/format", "x"), status("DELETE", "/data/format", "x")), (401, 401, 401))
+    for page in ["/data/../outside", "/data/%2e%2e/outside", "/data/..%2foutside", "/data/objects/ab/..%2f..%2f..%2foutside", "/", "/data/", "/data/%00"]:
+        assertEqual((page, status("GET", page, secret)), (page, 404))
+    assertEqual(status("POST", "/data/format", secret), 405)
+    server.give.stop()
+
+# Everybody on the way could read the password.
+def test "no password without encryption" =
+    assert(remoteStore("http://example.org", secret).isErr())
+    assert(remoteStore("https://example.org", secret).isOk())
+    assert(remoteStore("nonsense", secret).isErr())
+
+def test "a server that is away for a moment" =
+    let place = temporaryDirectory().orPanic()
+    let server = serve(place.path / "store", 0)
+    let port = server.address.port
+    let store = patient(remoteStore(addressOf(server), secret).orPanic(), 10, milliseconds(20))
+    makeDirectory(place.path / "data").orPanic()
+    for i in range(0, 60): writeFile(place.path / "data" / i.toString(), "file " + i.toString()).orPanic()
+    let making = spawn(fn() => makeBackup(store, place.path / "data", []).orPanic())
+    # In the middle of it
+    while store.list("objects/").map(fn(names) => names.len()).or(0) < 5: sleep(milliseconds(1))
+    server.give.stop()
+    sleep(milliseconds(100))
+    let again = serve(place.path / "store", port)
+    let made = making.wait()
+    let done = restore(store, readSnapshot(store, made.name).orPanic(), place.path / "out").orPanic()
+    assertEqual((done.files, done.failed.len()), (60, 0))
+    again.give.stop()
