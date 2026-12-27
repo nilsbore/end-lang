@@ -429,6 +429,8 @@ def main() -> () =
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
 - `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
 - `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
+- `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
+  `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
@@ -1012,6 +1014,7 @@ Rules that are easy to miss:
 - Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
   gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
   share sees, has no `mut`, such as `Writer.write`
+- Advice about something that is only borrowed depends on where it comes from (`Checker::origins` in `permissions.rs`)
 - A `let` has no `given`. It owns what is new, moved or shared, and borrows everything else. Only what comes from a constant is `Mode::Shared`,
   which can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`

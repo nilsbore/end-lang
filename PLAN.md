@@ -586,7 +586,9 @@ Gaps:
 - [x] **Decided (2026-12-27):** a function that takes something over cannot be used as a value, unless that is always copied. It got a share of each argument, the
   only place where one was made without a word. With `def roll(r: given Random)`, `generators.map(roll)` gave the same numbers each time. Now it is
   `fn(r) => roll(r.share)`, which the error says
-- `Result[ref T, E]` has no `shared()`, but `Option[ref T]` has
+- [x] `Result[ref T, E]` had no `shared()`, but `Option[ref T]` had
+- [x] Messages about something borrowed always said `.share`, also where `let w = v.give`, `v.mut` or `replace` is what one needs
+- Kept: the fields of a parameter without `mut` cannot change, although the parameter can get another value. `p.n = 5` looks as if the caller would see it
 
 #### Destructors
 

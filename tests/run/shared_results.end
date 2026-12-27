@@ -1,0 +1,24 @@
+# What is found is only borrowed, and `shared` makes it independent
+def type P = {name: String, n: i32}
+def find(v: Vec[P], n: i32) -> Result[ref P, String] =
+    for i in range(0, v.len()): if v[i].n == n: return Ok(v[i].ref)
+    Err("no " + n.toString())
+def firstOf(v: Vec[T]) -> Result[T, Vec[String]] for T: type = v.first().okOr(["nothing".repeat(2)]).shared()
+
+def main() -> () =
+    let people = [P(name = "ab".repeat(2), n = 1)]
+    let found = find(people, 1).shared()
+    let none = find(people, 2).shared()
+    let lists = [["x".repeat(3)], ["y".repeat(2)]]
+    let list = firstOf(lists)
+    let text = ["t".repeat(2)].first().okOr(1).shared()
+    people[0].name = "other"
+    lists[0].mut.push("z")
+    lists.mut.pop()
+    print(found.map(fn(p) => p.name).or("?"))
+    print(none.err())
+    print(list.give.or([]))
+    print(lists)
+    print(text.or("?"))
+    lists.mut.clear()
+    print(firstOf(lists).err())

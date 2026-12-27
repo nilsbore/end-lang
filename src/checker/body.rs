@@ -3421,6 +3421,11 @@ impl<'a> BodyChecker<'a> {
         if !self.infer.attempt(|infer| args.iter().zip(&target).all(|(from, to)| infer.coerce(from, to))) {
             return None;
         }
+        // Then the error is about the types, and says `.shared()`.
+        let (from, to) = (self.infer.resolve(&args[0]), self.infer.resolve(&target[0]));
+        if matches!(from, Ty::Held(Hold::Ref, _)) && !matches!(to, Ty::Held(..)) && !permissions::copyable(self.env, &to) {
+            return None;
+        }
         let span = value.span.clone();
         Some(self.take_apart(value.clone(), id, &args, expected.clone(), &mut |checker, value| {
             let (name, value, ty) = match value {

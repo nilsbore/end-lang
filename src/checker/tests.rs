@@ -2468,6 +2468,43 @@ fn a_changed_part_is_taken_out() {
 }
 
 #[test]
+fn borrowed_variables_say_what_to_write() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef keep(v: given Vec[i32]) -> () = print(v)\n\
+             def f(v: given Vec[i32], o: given (Vec[i32], i32), all: given Vec[Vec[i32]], p: P, w: Vec[i32], b: mut B, m: mut Vec[Vec[i32]]) -> () =\n    {}",
+            code
+        )
+    };
+    // What is wrong, the advice, and a program that keeps to it
+    let cases = [
+        ("let q = v\n    keep(q.give)", "Write `let q = v.give` if nothing else needs `v`, or use `q.share`", "let q = v.give\n    keep(q.give)"),
+        ("let (a, _) = o\n    keep(a.give)", "Take `o.give` apart if nothing else needs `o`, or use `a.share`", "let (a, _) = o.give\n    keep(a.give)"),
+        ("for a in all: keep(a.give)", "Loop over `all.give` if nothing else needs `all`, or use `a.share`", "for a in all.give: keep(a.give)"),
+        ("let q = v\n    q.mut.push(1)", "Write `let q = v.mut` to change `v`, or `let q = v.share` for one of your own", "let q = v.mut\n    q.mut.push(1)"),
+        ("let (a, _) = o\n    a.mut.push(1)", "Take `o.mut` apart to change `o`, or `o.share`", "let (a, _) = o.mut\n    a.mut.push(1)"),
+        ("for a in all: a.mut.push(1)", "To change what is in `all`, loop over `all.mut`", "for a in all.mut: a.mut.push(1)"),
+        ("keep(b.v.give)", "Use `b.v.share` for another owner, or `replace(b.v.mut, ...)`", "keep(replace(b.v.mut, []))"),
+        ("keep(m[0].give)", "Use `.share` for another owner, or take it out with `pop`, `remove` or `replace`", "keep(m.mut.remove(0))"),
+        ("p.n = 5\n    print(p.n)", "Or write `let p = p` first to change a copy", "let p = p\n    p.n = 5\n    print(p.n)"),
+        ("w.mut.push(1)\n    print(w)", "Or write `let w = w.share` first to change one of your own", "let w = w.share\n    w.mut.push(1)\n    print(w)"),
+    ];
+    for (wrong, advice, right) in cases {
+        rejects(&with(wrong), advice);
+        accepts(&with(right));
+    }
+    // A second one would be a mistake
+    let single = "def type R without copy = {n: i32}\ndef up(r: mut R) -> () = r.n = r.n + 1\n";
+    for (code, end) in [("def f(r: R) -> () = up(r.mut)", "declare it as `r: mut ...`"), ("def f(r: mut R) -> () =\n    let q = r\n    up(q.mut)", "Write `let q = r.mut` to change `r`")] {
+        let messages = run(&[("", &format!("{}{}", single, code))], 1).unwrap_err();
+        assert!(messages.len() == 1 && messages[0].ends_with(end), "{:?}", messages);
+    }
+    // `w` belongs to the caller, so `w.give` would be wrong as well
+    let messages = run(&[("", &with("let q = w\n    keep(q.give)"))], 1).unwrap_err();
+    assert!(messages.len() == 1 && messages[0].ends_with("Use `q.share` for another owner"), "{:?}", messages);
+}
+
+#[test]
 fn a_changed_part_is_not_lost() {
     let with = |code: &str| {
         format!(
@@ -3028,6 +3065,15 @@ fn what_is_borrowed_can_be_shared() {
         "gives `(ref P, i32)`, which is only borrowed, and not `(P, i32)`. Write `.share` where the `P` is put in, as in `(x.share, 1)`",
     );
     rejects(&with("def f(p: Option[P]) -> Option[P] = p.shared()"), "It is your own already");
+    // The same for a `Result`, which only converts by itself if the value is always copied
+    let result = |code: &str| with(&format!("def f(v: Vec[Vec[i32]], ps: Vec[P]) -> Result[Vec[i32], String] =\n    {}", code));
+    accepts(&result("v.first().okOr(\"none\").shared()"));
+    accepts(&with("def f(v: Vec[T]) -> Result[T, String] for T: type = v.first().okOr(\"none\").shared()"));
+    accepts(&with("def f(ps: Vec[P]) -> Result[P, String] = ps.first().okOr(\"none\")"));
+    accepts(&with("def f(v: mut Vec[Vec[i32]]) -> bool =\n    let r = v.first().okOr([1]).shared()\n    v.mut.pop()\n    r.isOk()"));
+    rejects(&with("def f(v: mut Vec[Vec[i32]]) -> bool =\n    let r = v.first().okOr([1])\n    v.mut.pop()\n    r.isOk()"), "`v` cannot be changed while it is borrowed");
+    rejects(&result("v.first().okOr(\"none\")"), "The value in it is only borrowed. Write `.shared()` after it for one of your own");
+    rejects(&with("def f(p: Result[P, String]) -> Result[P, String] = p.shared()"), "It is your own already");
     rejects(&with("def f(ps: given Vec[P]) -> Vec[P] = collect(ps.give.taken().shared())"), "That is only for iterators whose items are borrowed");
     rejects(&with("def f(ps: Vec[P]) -> () =\n    ps.items().shared()\n    ()"), "has to be used");
 }

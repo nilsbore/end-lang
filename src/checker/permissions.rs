@@ -111,6 +111,7 @@ pub fn check(
         locals: &body.locals,
         modes: vec![Mode::Owned; body.locals.len()],
         aliases: HashMap::new(),
+        origins: HashMap::new(),
         state: State::default(),
         is_closure: func.map_or(false, |func| func.name.is_empty()),
         gives: Need::Result,
@@ -227,6 +228,23 @@ impl Path {
     }
 }
 
+/// What a variable was borrowed from.
+#[derive(Clone, Debug)]
+struct Origin {
+    shown: String,
+    how: Taken,
+    /// Whether that could have been moved, or changed, instead.
+    can_move: bool,
+    can_change: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Taken {
+    Let,
+    Pattern,
+    Loop,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Moved {
     path: Path,
@@ -269,6 +287,8 @@ struct Checker<'a> {
     modes: Vec<Mode>,
     /// What the variables of a pattern are part of.
     aliases: HashMap<LocalId, Path>,
+    /// Where variables come from that only borrow because nobody wrote a word, for advice.
+    origins: HashMap<LocalId, Origin>,
     state: State,
     /// The function has no name, so its parameters cannot say how they are passed.
     is_closure: bool,
@@ -455,6 +475,9 @@ impl<'a> Checker<'a> {
                 let is_mut = matches!(value.kind, ExprKind::Access(AccessOp::Mut, _));
                 let mode = self.expr(value, if is_mut { Need::Change } else { Need::Read });
                 self.bind(pattern, mode, &None);
+                let mut variables = Vec::new();
+                bound(pattern, &mut variables);
+                self.comes_from(&variables, value, Taken::Pattern);
                 // Whoever shares a value still has all of it.
                 if mode == Mode::Owned && !matches!(value.kind, ExprKind::Access(AccessOp::Share, _)) {
                     self.check_left_out(pattern);
@@ -504,6 +527,7 @@ impl<'a> Checker<'a> {
                 self.repeat(|checker| {
                     let done = checker.state.clone();
                     checker.declare(*id, mode);
+                    checker.comes_from(&[*id], values, Taken::Loop);
                     checker.expr(body, Need::Read);
                     done
                 });
@@ -559,6 +583,7 @@ impl<'a> Checker<'a> {
     fn declare(&mut self, id: LocalId, mode: Mode) {
         self.modes[id] = mode;
         self.aliases.remove(&id);
+        self.origins.remove(&id);
         self.state.moved.retain(|moved| moved.path.root != id);
     }
 
@@ -617,6 +642,25 @@ impl<'a> Checker<'a> {
             _ => mode,
         };
         self.declare(id, mode);
+        self.comes_from(&[id], value, Taken::Let);
+    }
+
+    /// Remember for advice what these variables borrow from.
+    fn comes_from(&mut self, ids: &[LocalId], value: &Expr, how: Taken) {
+        let is_plain = matches!(value.kind, ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let Some(path) = Path::of(value).filter(|_| is_plain && hold_on_the_way(value).is_none()) else { return };
+        let mode = self.modes[path.root];
+        let origin = Origin {
+            shown: self.show(&path),
+            how,
+            can_move: mode == Mode::Owned && !path.is_element(),
+            can_change: matches!(mode, Mode::Owned | Mode::Mut) && !path.is_element(),
+        };
+        for id in ids {
+            if self.modes[*id] == Mode::Borrowed && self.locals[*id].name != LOOP {
+                self.origins.insert(*id, origin.clone());
+            }
+        }
     }
 
     fn block(&mut self, items: &[Expr], ty: &Ty, need: Need) -> Mode {
@@ -709,10 +753,31 @@ impl<'a> Checker<'a> {
                  for another owner",
                 self.show(path)
             ),
-            Mode::Mut if self.is_param(path.root) => format!(
-                "`{}` belongs to the caller, so it cannot be moved. Use `{0}.share` for another owner",
-                self.show(path)
-            ),
+            Mode::Mut => {
+                let why = if self.is_param(path.root) { "belongs to the caller" } else { "is only borrowed here" };
+                let shown = self.show(path);
+                match path.is_element() {
+                    true => format!("`{}` {}, so it cannot be moved. Use `.share` for another owner, or take it out with `pop`, `remove` or `replace`", shown, why),
+                    false => format!(
+                        "`{}` {}, so it cannot be moved. Use `{0}.share` for another owner, or `replace({0}.mut, ...)` to put something else there",
+                        shown, why
+                    ),
+                }
+            }
+            _ if self.origins.get(&path.root).map_or(false, |origin| origin.can_move) => {
+                let Origin { shown, how, .. } = &self.origins[&path.root];
+                let instead = match how {
+                    Taken::Let => format!("Write `let {} = {}.give`", name, shown),
+                    Taken::Pattern => format!("Take `{}.give` apart", shown),
+                    Taken::Loop => format!("Loop over `{}.give`", shown),
+                };
+                format!(
+                    "`{}` is only borrowed here, so it cannot be moved. {} if nothing else needs `{}`, or use `{0}.share` for another owner",
+                    self.show(path),
+                    instead,
+                    shown
+                )
+            }
             _ => format!(
                 "`{}` is only borrowed here, so it cannot be moved. Use `{0}.share` for another owner{}",
                 self.show(path),
@@ -1013,12 +1078,45 @@ impl<'a> Checker<'a> {
             }
             Mode::Shared => format!("`{}` comes from a constant, so it cannot be changed", name),
             Mode::Borrowed if self.is_param(id) && !self.is_closure => {
-                format!("`{0}` can only be read here. To change it, declare it as `{0}: mut ...`", name)
+                // A `ref` would only be copied as one.
+                let is_copied = !matches!(root.ty, Ty::Held(..)) && self.copyable(&root.ty);
+                let own = match is_copied {
+                    true => format!(". Or write `let {0} = {0}` first to change a copy", name),
+                    false if self.is_single(&root.ty) => String::new(),
+                    false => format!(". Or write `let {0} = {0}.share` first to change one of your own", name),
+                };
+                format!("`{0}` can only be read here. To change it, declare it as `{0}: mut ...`{1}", name, own)
             }
-            Mode::Borrowed => format!("`{}` is only borrowed here, so it cannot be changed", name),
+            Mode::Borrowed => format!("`{}` is only borrowed here, so it cannot be changed{}", name, self.how_to_change(id)),
         };
         self.fail(message, &place.span);
         false
+    }
+
+    /// Whether a type is `without copy` although everything in it could be copied, such as `Random`. Then a second one is most likely
+    /// a mistake, and nothing should suggest it.
+    fn is_single(&self, ty: &Ty) -> bool {
+        let facts = Infer::new(self.env, &[]).facts(ty.unheld());
+        !facts.fields.is_empty() && facts.fields.values().all(|ty| copyable(self.env, ty))
+    }
+
+    /// What to write instead, for a variable that only borrows.
+    fn how_to_change(&self, id: LocalId) -> String {
+        let local = &self.locals[id];
+        match self.origins.get(&id).filter(|origin| origin.can_change) {
+            Some(Origin { shown, how: Taken::Let, .. }) => {
+                let own = match self.is_single(&local.ty) {
+                    true => String::new(),
+                    false => format!(", or `let {} = {}.share` for one of your own", local.name, shown),
+                };
+                format!(". Write `let {} = {}.mut` to change `{1}`{}", local.name, shown, own)
+            }
+            Some(Origin { shown, how: Taken::Pattern, .. }) => {
+                format!(". Take `{}.mut` apart to change `{0}`, or `{0}.share` for one of your own", shown)
+            }
+            // Loops and `match` know that already.
+            _ => local.item.clone().unwrap_or_default(),
+        }
     }
 
     fn match_(&mut self, value: &Expr, arms: &[(Pattern, Expr)], ty: &Ty, need: Need) -> Mode {

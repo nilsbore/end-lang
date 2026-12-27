@@ -261,7 +261,12 @@ def main() -> () =
 
 - `without copy` in the definition of a type says that its values move, although they could be copied. A random generator is one, since a
   copy would give the same numbers again
-- A `ref` of a record is not the record itself. `people.first()` gives an `Option[ref Person]`, and `people.first().shared()` one with a person of its own
+- A `ref` of a record is not the record itself. `people.first()` gives an `Option[ref Person]`, and `people.first().shared()` one with a person of its own.
+  `people[0]` has no `ref`, so it is a copy if a `Person` is always copied. Numbers and texts have nothing in them that could be changed, so a `ref` of one is the same
+- `x.share` is another owner of all of `x`, and what is borrowed in it stays borrowed. `x.shared()` is for an `Option`, a `Result` or an iterator with a `ref` in it
+- `q = [7]` gives the variable another value. After `let q = v`, that leaves `v` as it is. After `let q = v.mut`, `q` stands for `v`, so it changes `v`. The same goes
+  for parameters: without `mut`, one can get another value for the function itself. Its fields cannot change, since that looks like a change of what the
+  caller has. `let p = p` makes a copy for that
 - `onRelease(fn() => ...)` calls a function when nobody has a value any more, for files and the like
 - There is no code that turns these checks off
 
