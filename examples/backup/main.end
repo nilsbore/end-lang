@@ -115,7 +115,7 @@ def incomplete(problems: Vec[T]) -> () for T: {message: String} =
 
 def report(store: Store, directory: Path, exclude: Vec[Regex]) -> Result[(), {message: String}] =
     let made = makeBackup(store, directory, exclude)?.give
-    print(made.name.replace(snapshots, "") + ": " + made.files.toString() + " files, " + megabytes(made.bytes) + ", " + megabytes(made.new_bytes) + " of it new")
+    print(made.name.replace(snapshots, "") + ": " + made.files.toString() + " files, " + made.links.toString() + " links, " + megabytes(made.bytes) + ", " + megabytes(made.new_bytes) + " of it new")
     incomplete(made.skipped)
     Ok(())
 
@@ -137,7 +137,7 @@ def bringBack(store: Store, name: Option[String], target: Path) -> Result[(), {m
         | (Some(_), Some(text)) => if names.len() > 1: return Err(Problem(message = names.len().toString() + " backups start with " + text)) else: names[0]
         | (Some(newest), None) => newest
     let done = restore(store, readSnapshot(store, found)?, target)?.give
-    print("restored " + done.files.toString() + " files with " + megabytes(done.bytes) + " to " + target.toString())
+    print("restored " + done.files.toString() + " files and " + done.links.toString() + " links with " + megabytes(done.bytes) + " to " + target.toString())
     incomplete(done.failed)
     Ok(())
 

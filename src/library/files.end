@@ -63,14 +63,60 @@ def ToString^FileKind.toString(self: FileKind) -> String = match self:
     | Directory => "directory"
     | OtherFile => "special file"
 
-# What is known about a file. The size is in bytes. For a link, everything but `isLink` is about what it leads to.
-export def type FileInfo = {kind: FileKind, size: i64, modified: Moment, isLink: bool}
+# What somebody may do. For a directory, `execute` is to go into it, and `read` to see what is in there.
+export def type Access = {read: bool, write: bool, execute: bool}
+def Equal^Access
+
+# Who may use a file: whoever it belongs to, the others in its group, and everybody else. As a text, it is what `ls -l` shows: `rwxr-xr-x` can be read and run
+# by all, and changed by the owner.
+export def type Permissions = {owner: Access, group: Access, others: Access}
+def Equal^Permissions
+
+def ToString^Access.toString(self: Access) -> String = (if self.read: "r" else: "-") + (if self.write: "w" else: "-") + (if self.execute: "x" else: "-")
+def ToString^Permissions.toString(self: Permissions) -> String = self.owner.toString() + self.group.toString() + self.others.toString()
+
+export def type BadPermissions = {message: String}
+def ToString^BadPermissions.toString(self: BadPermissions) -> String = self.message
+
+# Such as `rw-r--r--`, or `644` as for `chmod`.
+export def parsePermissions(text: String) -> Result[Permissions, BadPermissions] =
+    if text.len() == 3 && text.chars().all(fn(c) => c >= '0' && c <= '7'): return Ok(ofMode(text.chars().fold(0, fn(mode, c) => mode * 8 + i32(c) - i32('0'))))
+    let permissions = ofMode(text.chars().fold(0, fn(mode, c) => mode % 512 * 2 + (if c == '-': 0 else: 1)))
+    if permissions.toString() == text: return Ok(permissions)
+    Err({message = "`" + text + "` should look like `rw-r--r--` or `644`"})
+
+# The nine bits that systems have for it
+def ofMode(mode: i32) -> Permissions =
+    let access = fn(bits: i32) => Access(read = bits / 4 % 2 == 1, write = bits / 2 % 2 == 1, execute = bits % 2 == 1)
+    {owner = access(mode / 64), group = access(mode / 8), others = access(mode)}
+
+def modeOf(permissions: Permissions) -> i32 =
+    let bits = fn(access: Access) => (if access.read: 4 else: 0) + (if access.write: 2 else: 0) + (if access.execute: 1 else: 0)
+    bits(permissions.owner) * 64 + bits(permissions.group) * 8 + bits(permissions.others)
+
+# What is known about a file. The size is in bytes. For a link, everything but `isLink` is about what it leads to. If that is nothing, there is only an
+# error, so use `linkTarget` first where that matters.
+export def type FileInfo = {kind: FileKind, size: i64, modified: Moment, permissions: Permissions, isLink: bool}
 
 export def fileInfo(path: Path) -> Result[FileInfo, AccessError] =
     let found = info(path.toString())
     simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
     let kind = if found.kind == 1: RegularFile elif found.kind == 2: Directory else: OtherFile
-    Ok({kind, size = found.size, modified = Moment.ofUnix(found.seconds) + microseconds(f64(found.nanoseconds) / 1000.0), isLink = found.is_link})
+    Ok({kind, size = found.size, modified = Moment.ofUnix(found.seconds) + microseconds(f64(found.nanoseconds) / 1000.0), permissions = ofMode(found.mode), isLink = found.is_link})
+
+# Changes who may use a file or directory. Windows only knows files that nobody may change, so nothing else has an effect there.
+#
+#     let permissions = fileInfo(script)?.permissions
+#     permissions.owner.execute = true
+#     setPermissions(script, permissions)?
+export def setPermissions(path: Path, permissions: Permissions) -> Result[(), AccessError] = simple(setMode(path.toString(), modeOf(permissions)), path, path)
+
+# Says when it was changed for the last time, such as for a copy that should have the time of the original. For a directory, that is when something in there was
+# added or removed, so do it at the end.
+export def setModified(path: Path, moment: Moment) -> Result[(), AccessError] =
+    let second = Moment.ofUnix(moment.toUnix())
+    let rest = min(i32(moment.subtract(second).toSeconds() * 1000000000.0 + 0.5), 999999999)
+    simple(setTime(path.toString(), moment.toUnix(), rest), path, path)
 
 # Goes through everything in a directory, and what is in the directories in there. Gives the directories before what is in them, and
 # otherwise the order of the alphabet. Links are given, but it does not go on behind them.
@@ -130,10 +176,21 @@ export def absolutePath(path: Path) -> Result[Path, AccessError] =
 export def makeLink(link: Path, target: Path) -> Result[(), AccessError | Exists] =
     result(linkTo(link.toString(), target.toString()), link, link)
 
+# Where a link leads, as it was written, or `None` if this is no link. A relative path starts at the directory of the link. There can be nothing.
+export def linkTarget(path: Path) -> Result[Option[Path], AccessError] =
+    let {problem, reason, is_link, target} = readLink(path.toString())
+    simple({problem, reason, is_target = false}, path, path)?
+    Ok(if is_link: Some(pathOf(target)) else: None)
+
+def pathOf(text: String) -> Path = path(text)
+
 def copy(source: String, target: String, replaces: bool) -> {problem: i32, reason: String, is_target: bool} = c
 def move(source: String, target: String, replaces: bool) -> {problem: i32, reason: String, is_target: bool} = c
 def replaceWith(path: String, bytes: Vec[u8]) -> {problem: i32, reason: String, is_target: bool} = c
-def info(path: String) -> {problem: i32, reason: String, kind: i32, size: i64, seconds: i64, nanoseconds: i32, is_link: bool} = c
+def info(path: String) -> {problem: i32, reason: String, kind: i32, size: i64, seconds: i64, nanoseconds: i32, mode: i32, is_link: bool} = c
+def setMode(path: String, mode: i32) -> {problem: i32, reason: String, is_target: bool} = c
+def setTime(path: String, seconds: i64, nanoseconds: i32) -> {problem: i32, reason: String, is_target: bool} = c
+def readLink(path: String) -> {problem: i32, reason: String, is_link: bool, target: String} = c
 def makeTemporary() -> {problem: i32, reason: String, path: String} = c
 def removeAll(path: String) -> {problem: i32, reason: String, place: String} = c
 def workingDirectory() -> String = c

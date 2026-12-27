@@ -49,24 +49,26 @@ export def isName(text: String) -> bool = names.fits(text).isSome()
 
 # Tries again while something is not available, and waits longer each time: `wait`, then twice as long, and so on. A part of that is random, so
 # that many who wait for the same thing do not all come back at once.
-export def retry(tries: i32, wait: Duration, work: () -> Result[T, E | Unavailable]) -> Result[T, E | Unavailable] for T: type, E: type =
+#
+# `tell` gets the problem each time, for somebody who waits and wonders.
+export def retry(tries: i32, wait: Duration, tell: (String) -> (), work: () -> Result[T, E | Unavailable]) -> Result[T, E | Unavailable] for T: type, E: type =
     let random = Random.new()
     let pause = wait
     for _ in range(1, tries):
         match work():
-        | Err(Unavailable) => ()
+        | Err(Unavailable({message})) => tell(message + ". Trying again")
         | other => return other.give
         sleep(pause * (0.5 + random.mut.fraction()))
         pause = pause * 2.0
     work()
 
 # A store that does not give up right away
-export def patient(store: Store, tries: i32, wait: Duration) -> Store = {
+export def patient(store: Store, tries: i32, wait: Duration, tell: (String) -> ()) -> Store = {
     name = store.name,
-    read = fn(name) => retry(tries, wait, fn() => store.read(name)),
-    write = fn(name, bytes) => retry(tries, wait, fn() => store.write(name, bytes)),
-    create = fn(name, bytes) => retry(tries, wait, fn() => store.create(name, bytes)),
-    remove = fn(name) => retry(tries, wait, fn() => store.remove(name)),
-    list = fn(start) => retry(tries, wait, fn() => store.list(start)),
-    tidy = fn(before) => retry(tries, wait, fn() => store.tidy(before)),
+    read = fn(name) => retry(tries, wait, tell, fn() => store.read(name)),
+    write = fn(name, bytes) => retry(tries, wait, tell, fn() => store.write(name, bytes)),
+    create = fn(name, bytes) => retry(tries, wait, tell, fn() => store.create(name, bytes)),
+    remove = fn(name) => retry(tries, wait, tell, fn() => store.remove(name)),
+    list = fn(start) => retry(tries, wait, tell, fn() => store.list(start)),
+    tidy = fn(before) => retry(tries, wait, tell, fn() => store.tidy(before)),
 }

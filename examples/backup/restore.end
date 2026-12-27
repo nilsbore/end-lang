@@ -2,21 +2,24 @@
 from objects import readObject, Damaged
 from snapshot import Snapshot, Saved
 from store import Store, StoreError, NotStored
-from std.files import moveFile
+from std.date import Moment
+from std.files import moveFile, makeLink, setModified, setPermissions, parsePermissions, Permissions
 
 # Why nothing was restored
 export def type NotRestored = {message: String}
 
-export def type Restored without copy = {files: i32, bytes: i64, failed: Vec[{path: String, message: String}]}
+export def type Restored without copy = {files: i32, links: i32, bytes: i64, failed: Vec[{path: String, message: String}]}
 
-# Into a new or empty directory, so that nothing can be lost there.
+# Into a new or empty directory, so that nothing can be lost there. The order matters: links come after all files, so that nothing is ever written
+# through one of them to another place. Directories get their permissions and times at the end, because some allow no changes, and each change
+# would give them a new time.
 export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Restored, NotRestored | StoreError] =
     let wrong = fn(e: {message: String}) => NotRestored(message = e.message)
     makeDirectory(target).mapErr(wrong)?
     if !listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = target.toString() + " is not empty, so nothing was restored"))
-    for name in snapshot.directories: makeDirectory(target / name).mapErr(wrong)?
+    for folder in snapshot.directories: makeDirectory(target / folder.path).mapErr(wrong)?
     let results = snapshot.files.parallelMap(fn(file) => restoreFile(store, file, target / file.path))
-    let done = Restored(files = 0, bytes = 0, failed = [])
+    let done = Restored(files = 0, links = 0, bytes = 0, failed = [])
     for (file, result) in snapshot.files.items().zip(results.items()): match result:
         | Ok(_) =>
             done.files = done.files + 1
@@ -24,7 +27,22 @@ export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Res
         # Nobody can be reached, or lets us in. The others would fail as well.
         | Err(StoreError(e)) => return Err(e)
         | Err({message}) => done.failed.mut.push({path = file.path, message = file.path + ": " + message})
+    for link in snapshot.links: match makeLink(target / link.path, path(link.target)):
+        | Ok(_) => done.links = done.links + 1
+        # Such as on Windows, where not everybody may do that
+        | Err({message}) => done.failed.mut.push({path = link.path, message})
+    # Those inside of others come first.
+    let folders = snapshot.directories.share
+    folders.mut.reverse()
+    for folder in folders: match finish(target / folder.path, folder):
+        | Ok(_) => ()
+        | Err({message}) => done.failed.mut.push({path = folder.path, message})
     Ok(done.give)
+
+# What a file or directory has besides its content
+def finish(place: Path, original: {modified: Moment, permissions: Permissions}) -> Result[(), AccessError] =
+    setModified(place, original.modified)?
+    setPermissions(place, original.permissions)
 
 def type FileProblem = {message: String}
 
@@ -42,8 +60,13 @@ def restoreFile(store: Store, file: Saved, place: Path) -> Result[(), FileProble
         removeFile(part).or(())
         Err(e)
 
+def onlyOwner: Permissions = parsePermissions("rw-------").orPanic()
+
 def writeParts(store: Store, file: Saved, place: Path) -> Result[(), FileProblem | NotStored | Damaged | StoreError] =
     let wrong = fn(e: {message: String}) => FileProblem(message = e.message)
+    # Nobody else can read it while it has not got its own permissions.
+    writeFile(place, "").mapErr(wrong)?
+    setPermissions(place, onlyOwner).mapErr(wrong)?
     let out = File.create(place).mapErr(wrong)?
     let size: i64 = 0
     for sum in file.sums:
@@ -52,4 +75,4 @@ def writeParts(store: Store, file: Saved, place: Path) -> Result[(), FileProblem
         out.writeBytes(bytes)
     # Such as a full disk
     out.give.close().mapErr(wrong)?
-    if size == file.size: Ok(()) else: Err(FileProblem(message = "it has " + size.toString() + " bytes instead of " + file.size.toString()))
+    if size == file.size: finish(place, file).mapErr(wrong) else: Err(FileProblem(message = "it has " + size.toString() + " bytes instead of " + file.size.toString()))

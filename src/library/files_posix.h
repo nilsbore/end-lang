@@ -222,8 +222,34 @@ static int look_at(const char *name, Info *info) {
 #endif
     info->seconds = time.tv_sec;
     info->nanoseconds = (int32_t)time.tv_nsec;
+    info->mode = about.st_mode & 0777;
     info->is_link = S_ISLNK(link.st_mode);
     return 0;
+}
+
+static Outcome set_mode(const char *name, int mode) { return chmod(name, mode & 0777) ? source_error() : FINE; }
+
+static Outcome set_time(const char *name, int64_t seconds, int32_t nanoseconds) {
+    // Not when it was read for the last time
+    struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = seconds, .tv_nsec = nanoseconds}};
+    return utimensat(AT_FDCWD, name, times, 0) ? source_error() : FINE;
+}
+
+static int read_link(const char *name, char **target) {
+    for (size_t size = 256;; size *= 2) {
+        char *text = malloc(size);
+        if (!text) end_stop_with("out of memory");
+        ssize_t length = readlink(name, text, size);
+        int error = errno;
+        if (length >= 0 && (size_t)length < size) {
+            text[length] = 0;
+            *target = text;
+            return 0;
+        }
+        free(text);
+        // This is what it says about other files.
+        if (length < 0) return error == EINVAL ? 0 : error;
+    }
 }
 
 static int make_temporary(char **name) {

@@ -4,6 +4,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0a00
 #include <windows.h>
+#include <winioctl.h>
 #include <io.h>
 
 // Frees the names.
@@ -202,11 +203,77 @@ static int look_at(const char *name, Info *info) {
         int64_t steps = (int64_t)((uint64_t)about.ftLastWriteTime.dwHighDateTime << 32 | about.ftLastWriteTime.dwLowDateTime);
         info->seconds = steps / 10000000 - INT64_C(11644473600);
         info->nanoseconds = (int32_t)(steps % 10000000) * 100;
+        // There is only a mark for files that nobody may change. For directories, it means something else.
+        info->mode = info->kind == 1 && about.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0777;
         info->is_link = is_link(wide);
     }
     if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     free(wide);
     return end_sys_error(error);
+}
+
+static Outcome set_mode(const char *name, int mode) {
+    wchar_t *wide = end_sys_wide_name(name);
+    DWORD known = GetFileAttributesW(wide);
+    if (known == INVALID_FILE_ATTRIBUTES) return outcome_of(false, false, wide, NULL);
+    DWORD attributes = mode & 0222 || known & FILE_ATTRIBUTE_DIRECTORY ? known & ~FILE_ATTRIBUTE_READONLY : known | FILE_ATTRIBUTE_READONLY;
+    return outcome_of(attributes == known || SetFileAttributesW(wide, attributes), false, wide, NULL);
+}
+
+static Outcome set_time(const char *name, int64_t seconds, int32_t nanoseconds) {
+    wchar_t *wide = end_sys_wide_name(name);
+    HANDLE file = CreateFileW(wide, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (file == INVALID_HANDLE_VALUE) return outcome_of(false, false, wide, NULL);
+    // Steps of 100 ns since 1601
+    uint64_t steps = (uint64_t)((seconds + INT64_C(11644473600)) * 10000000 + nanoseconds / 100);
+    FILETIME time = {(DWORD)steps, (DWORD)(steps >> 32)};
+    bool is_fine = SetFileTime(file, NULL, NULL, &time);
+    DWORD error = GetLastError();
+    CloseHandle(file);
+    SetLastError(error);
+    return outcome_of(is_fine, false, wide, NULL);
+}
+
+// What Windows gives for a link. Only its headers for drivers have this.
+typedef struct {
+    DWORD tag;
+    WORD length, unused, substitute_start, substitute_length, print_start, print_length;
+    // For a link, there are flags before the names, but not for a junction.
+    unsigned char rest[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+} LinkData;
+
+static int read_link(const char *name, char **target) {
+    wchar_t *wide = end_sys_wide_name(name);
+    bool is_there = GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+    DWORD error = is_there ? 0 : GetLastError();
+    if (error || !is_link(wide)) {
+        free(wide);
+        return end_sys_error(error);
+    }
+    HANDLE file = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    error = GetLastError();
+    free(wide);
+    if (file == INVALID_HANDLE_VALUE) return end_sys_error(error);
+    LinkData *data = calloc(1, sizeof *data);
+    if (!data) end_stop_with("out of memory");
+    DWORD count = 0;
+    bool is_fine = DeviceIoControl(file, FSCTL_GET_REPARSE_POINT, NULL, 0, data, sizeof *data, &count, NULL);
+    error = GetLastError();
+    CloseHandle(file);
+    if (is_fine) {
+        size_t names = data->tag == IO_REPARSE_TAG_SYMLINK ? 4 : 0;
+        bool has_print = data->print_length > 0;
+        size_t start = names + (has_print ? data->print_start : data->substitute_start);
+        size_t length = has_print ? data->print_length : data->substitute_length;
+        if (start + length > sizeof data->rest) length = 0;
+        wchar_t *text = space_for((DWORD)(length / sizeof(wchar_t)));
+        memcpy(text, data->rest + start, length);
+        // How Windows itself writes whole paths, which nobody else understands
+        if (!wcsncmp(text, L"\\??\\", 4)) text[1] = L'\\';
+        *target = with_slashes(text);
+    }
+    free(data);
+    return is_fine ? 0 : end_sys_error(error);
 }
 
 static int make_temporary(char **name) {

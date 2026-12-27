@@ -34,6 +34,8 @@ typedef struct {
     int kind;
     int64_t size, seconds;
     int32_t nanoseconds;
+    // The nine bits for reading, writing and running, as for `chmod`
+    int32_t mode;
     bool is_link;
 } Info;
 
@@ -82,7 +84,29 @@ void files_info(const end_text *path, files_info_result *result) {
     result->size = info.size;
     result->seconds = info.seconds;
     result->nanoseconds = info.nanoseconds;
+    result->mode = info.mode;
     result->is_link = info.is_link;
+}
+
+void files_setMode(const end_text *path, int32_t mode, files_setMode_result *result) {
+    Outcome outcome = set_mode(end_c_text(path), mode);
+    GIVE(outcome);
+}
+
+void files_setTime(const end_text *path, int64_t seconds, int32_t nanoseconds, files_setTime_result *result) {
+    Outcome outcome = set_time(end_c_text(path), seconds, nanoseconds);
+    GIVE(outcome);
+}
+
+// Without a problem, there is no name if it is not a link.
+void files_readLink(const end_text *path, files_readLink_result *result) {
+    char *target = NULL;
+    int error = read_link(end_c_text(path), &target);
+    result->problem = problem_of(error);
+    result->reason = reason_of(error);
+    result->is_link = target != NULL;
+    result->target = end_make_text_lossy(target ? target : "", -1);
+    free(target);
 }
 
 void files_makeTemporary(files_makeTemporary_result *result) {

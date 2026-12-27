@@ -84,7 +84,7 @@ def test "a server that is away for a moment" =
     let place = temporaryDirectory().orPanic()
     let server = serve(place.path / "store", 0)
     let port = server.address.port
-    let store = patient(remoteStore(addressOf(server), secret).orPanic(), 10, milliseconds(20))
+    let store = patient(remoteStore(addressOf(server), secret).orPanic(), 10, milliseconds(20), fn(_) => ())
     makeDirectory(place.path / "data").orPanic()
     for i in range(0, 60): writeFile(place.path / "data" / i.toString(), "file " + i.toString()).orPanic()
     let making = spawn(fn() => makeBackup(store, place.path / "data", []).orPanic())
