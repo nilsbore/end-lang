@@ -352,6 +352,14 @@ def min(self: given I) -> Option[T] =
     found
 close HasOrder[T]^I
 
+# `items.shared()` gives a `.share` of each item, for a collection of your own: `collect(people.items().shared())`. The items of `items()` are
+# only borrowed. If nobody needs `people` after that, `people.give.taken()` moves them instead.
+export def trait HasShared for I: type = {
+    shared: (given I) -> Shared[I],
+}
+
+def HasShared^I.shared(self: given I) -> Shared[I] for I: Iterate[ref T], T: type = {inner = self.give}
+
 # `words.join(", ")` is one text, with this between the items.
 export def trait HasJoin for I: type = {
     join: (given I, String) -> String,
@@ -388,6 +396,7 @@ export def type Mapped for I: type, T: type, U: type without copy = {private inn
 export def type Limited for I: type without copy = {private inner: I, private left: i32}
 export def type Skipping for I: type without copy = {private inner: I, private left: i32}
 export def type Numbered for I: type without copy = {private inner: I, private position: i32}
+export def type Shared for I: type without copy = {private inner: I}
 export def type Zipped for I: type, J: type without copy = {private left: I, private right: J}
 
 # Without anybody who asks for the items, the functions are never called.
@@ -396,6 +405,7 @@ def MustUse^Mapped[I, T, U] for I: type, T: type, U: type
 def MustUse^Limited[I] for I: type
 def MustUse^Skipping[I] for I: type
 def MustUse^Numbered[I] for I: type
+def MustUse^Shared[I] for I: type
 def MustUse^Zipped[I, J] for I: type, J: type
 
 def Iterate[T]^Filtered[I, T].next(self: mut Filtered[I, T]) -> Option[T] for I: Iterate[T], T: type =
@@ -408,6 +418,8 @@ def Iterate[U]^Mapped[I, T, U].next(self: mut Mapped[I, T, U]) -> Option[U] for 
     match self.inner.mut.next():
     | Some(item) => Some(self.change(item))
     | None => None
+
+def Iterate[T]^Shared[I].next(self: mut Shared[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()
 
 def Iterate[T]^Limited[I].next(self: mut Limited[I]) -> Option[T] for I: Iterate[T], T: type =
     if self.left <= 0: return None
@@ -452,6 +464,11 @@ export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
     | Some(_) => true
 
 export def Option[T].isNone(self: Option[T]) -> bool for T: type = !self.isSome()
+
+# A value of your own, if this one is only borrowed, such as `people.first().shared()`.
+export def Option[ref T].shared(self: Option[ref T]) -> Option[T]^MustUse for T: type = match self:
+    | None => None
+    | Some(value) => Some(value.share)
 
 # The value, or `other` if there is none.
 export def Option[T].or(self: given Option[T], other: given T) -> T for T: type = match self:

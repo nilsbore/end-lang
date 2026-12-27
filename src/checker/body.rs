@@ -2174,6 +2174,7 @@ impl<'a> BodyChecker<'a> {
         } else if let Some(trait_) = self.trait_with(name) {
             message += &match self.infer.shallow(ty).unheld() {
                 Ty::Param(param) => format!(". `{}` has it, so write `for {}: {0}`", trait_, param.name),
+                _ if trait_ == "HasShared" => ". That is only for iterators whose items are borrowed".to_string(),
                 _ => format!(". `{}` has it, which `{}` does not implement", trait_, self.show(ty)),
             };
         }
@@ -3029,7 +3030,7 @@ impl<'a> BodyChecker<'a> {
                             name.0,
                             env.show(owner),
                             self.show(&target)
-                        );
+                        ) + if name.0 == "shared" && id.module == PRELUDE { ". It is your own already" } else { "" };
                         self.infer_args(args);
                         return self.failed(message, &name.1);
                     }

@@ -422,6 +422,8 @@ def main() -> () =
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
 - `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
+- `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
+  A `ref` of a record is never the record itself, even if it is always copied
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`

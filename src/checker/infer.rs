@@ -955,6 +955,12 @@ impl<'a> Infer<'a> {
         found
     }
 
+    /// What an implementation asks of one of its type parameters.
+    fn required(&self, id: ImplId, index: usize) -> Bound {
+        let bound = &self.env.impl_(id).generics[index].bound;
+        if self.erased { bound.erased() } else { bound.clone() }
+    }
+
     /// The type arguments with which an implementation is for exactly this type.
     fn matches(&mut self, id: ImplId, ty: &Ty, trait_args: &[Ty], depth: usize) -> Option<Vec<Ty>> {
         let def = self.env.impl_(id);
@@ -969,7 +975,7 @@ impl<'a> Infer<'a> {
         // A `ref T` is a `ref Tree` if `T` is a `Tree`, but also if it is a `ref Tree`. A bound can tell, such as what is in a collection.
         if own.iter().any(|ty| matches!(ty, Ty::Held(_, inner) if self.is_unknown(inner))) {
             for (index, arg) in args.iter().enumerate().filter(|(_, arg)| self.open_kind(arg).is_none()).collect::<Vec<_>>() {
-                for trait_ in &def.generics[index].bound.subst(&args).traits {
+                for trait_ in &self.required(id, index).subst(&args).traits {
                     let _ = self.implementation_at(arg, trait_, depth + 1);
                 }
             }
@@ -987,7 +993,7 @@ impl<'a> Infer<'a> {
                     waiting.push(index);
                     continue;
                 }
-                let bound = def.generics[index].bound.subst(&args);
+                let bound = self.required(id, index).subst(&args);
                 for trait_ in &bound.traits {
                     self.implementation_at(arg, trait_, depth + 1).ok()?;
                 }
@@ -1046,6 +1052,9 @@ impl<'a> Infer<'a> {
                     }
                 }
                 Err(ways) if ways.is_empty() => {
+                    if let Some(message) = self.borrowed_items(ty, trait_) {
+                        return Some(message);
+                    }
                     let mut message = format!("`{}` does not implement `{}`", shown, name);
                     let args = trait_.args.iter().map(|_| self.fresh_any()).collect();
                     let any = TraitRef { id: trait_.id, args };
@@ -1062,7 +1071,7 @@ impl<'a> Infer<'a> {
                         message += ". The keys of a `Map` cannot change, but its values can. Pass `map.mut.valuesMut()`";
                     }
                     if self.only_borrows(ty, trait_) {
-                        message += ". The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them";
+                        message += ". The items are only borrowed. Write `values.items().shared()` for a share of each, or `values.give.taken()` to take them";
                     }
                     if self.is_iterator(ty) && ["ToString", "Equal"].iter().any(|name| self.env.prelude_trait(name) == Some(trait_.id)) {
                         message += ". This is an iterator. Use `collect(...)` for a `Vec` with its items";
@@ -1094,6 +1103,45 @@ impl<'a> Infer<'a> {
         }
         let Ty::Held(Hold::Ref, item) = self.resolve(&trait_.args[0]) else { return false };
         self.implementation(ty, &TraitRef { id: trait_.id, args: vec![*item] }).is_ok()
+    }
+
+    /// Advice for an iterator whose items would fit if nothing in them was borrowed.
+    fn borrowed_items(&mut self, ty: &Ty, trait_: &TraitRef) -> Option<String> {
+        if Some(trait_.id) != self.env.prelude_trait("Iterate") {
+            return None;
+        }
+        let item = self.fresh_any();
+        self.implementation(ty, &TraitRef { id: trait_.id, args: vec![item.clone()] }).ok()?;
+        let (item, needed) = (self.resolve(&item), self.resolve(&trait_.args[0]));
+        if !self.is_only_borrowed(&item, &needed) {
+            return None;
+        }
+        let advice = match &item {
+            Ty::Held(..) => ". Write `.shared()` after it for a share of each".to_string(),
+            _ => self.borrowed_part(&item),
+        };
+        Some(format!("this iterator gives `{}`, which is only borrowed, and not `{}`{}", self.env.show(&item), self.env.show(&needed), advice))
+    }
+
+    /// Whether `from` would be `to` if nothing in it was borrowed.
+    fn is_only_borrowed(&mut self, from: &Ty, to: &Ty) -> bool {
+        let is_borrowing = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Held(Hold::Ref, _)));
+        let is_different = is_borrowing(from) && !is_borrowing(to);
+        is_different && self.attempt(|infer| infer.unify(&from.erased(), &to.erased()))
+    }
+
+    /// Advice for a value with something borrowed in it, where that has to be its own.
+    fn borrowed_part(&self, ty: &Ty) -> String {
+        let mut part = None;
+        ty.any(&mut |ty| {
+            if let Ty::Held(Hold::Ref, inner) = ty {
+                part.get_or_insert_with(|| self.env.show(inner));
+            }
+            false
+        });
+        part.map_or(String::new(), |part| {
+            format!(". Write `.share` where the `{}` is put in, as in `(x.share, 1)`", part)
+        })
     }
 
     /// Whether this is a collection whose iterator is what is needed.
@@ -1208,6 +1256,16 @@ impl<'a> Infer<'a> {
             if let Some((param, rest)) = empty {
                 return format!(". `{0}` could be 0, so if it never is, write `{0} + {1}` in the signature", param.name, rest);
             }
+        }
+        if self.is_only_borrowed(&from, &to) {
+            let is = |name: &str| matches!(&from, Ty::Named(id, args) if Some(*id) == self.env.prelude_type(name) && matches!(args[0], Ty::Held(Hold::Ref, _)));
+            return if is("Option") {
+                ". The value in it is only borrowed. Write `.shared()` after it for one of your own".to_string()
+            } else if is("Vec") {
+                ". Its elements are only borrowed. `collect(v.items().shared())` has a share of each".to_string()
+            } else {
+                self.borrowed_part(&from)
+            };
         }
         let wrapper = |env: &Env, ty: &Ty| match ty {
             Ty::Named(id, args) if Some(*id) == env.prelude_type("Option") => Some(("Some", args[0].clone())),

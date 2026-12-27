@@ -1336,7 +1336,7 @@ fn iterators_can_become_any_collection() {
     rejects(&with("let s = gather(v.items())"), "cannot tell what `C` of `gather` is here. Add a type annotation");
     rejects(&with("let s: Set[String] = gather(v.items())"), "`Set[String]` does not implement `CollectionFrom[i32]`, only `CollectionFrom[String]^Set[String]`");
     rejects(&with("let s: Set[i32] = gather(v)"), "does not implement `Iterate[i32]`. Its `.items()` does");
-    rejects(&with("let a: Vec[Vec[i32]] = gather(w.items())"), "The items are only borrowed. Write `values.give.taken()` instead of `values.items()` to take them");
+    rejects(&with("let a: Vec[Vec[i32]] = gather(w.items())"), "The items are only borrowed. Write `values.items().shared()` for a share of each, or `values.give.taken()` to take them");
     rejects(&with("v.mut.addAll(v.items())"), "`v` cannot be");
     rejects(&with("v.addAll(range(0, 3))"), "must be passed as `v.mut`");
     rejects(&with("let a: Array[i32, 2] = gather(range(0, 2))"), "`Array[i32, 2]` does not implement `CollectionFrom[i32]`");
@@ -2956,4 +2956,36 @@ fn an_unknown_type_is_no_second_error() {
     rejects("def f() -> () =\n    let a = missing(fn(x) => x.name).filter(fn((a, b)) => a.len() > 1)\n    print(a)", "`missing` is not defined");
     rejects("def g() -> Vec[Missing] = []\ndef f() -> () = print(g().map(fn(x) => (x, 1)).filter(fn((a, b)) => a.len() > 1))", "`Missing` is not defined");
     rejects("def f() -> () =\n    let g = fn(x) => x.name", "the type must be known before `.name`");
+}
+
+#[test]
+fn what_is_borrowed_can_be_shared() {
+    let with = |code: &str| {
+        format!(
+            "def type P = {{n: i32}}\ndef type F = {{call: () -> i32}}\ndef type W for I: type without copy = {{inner: I}}\n\
+             def Iterate[T]^W[I].next(self: mut W[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()\n{}",
+            code
+        )
+    };
+    accepts(&with("def f(ps: Vec[P]) -> Option[P] = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[Vec[i32]]) -> Option[Vec[i32]] = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[T]) -> Option[T] for T: type = ps.first().shared()"));
+    accepts(&with("def f(ps: Vec[P]) -> Vec[P] = collect(ps.items().filter(fn(p) => p.n > 1).shared())"));
+    accepts(&with("def f(ps: Vec[P]) -> Vec[P] = collect(W(inner = ps.items()))"));
+    // It is another owner, so the original can change
+    accepts(&with("def f(ps: mut Vec[P]) -> i32 =\n    let p = ps.first().shared()\n    ps.mut.pop()\n    p.map(fn(p) => p.n).or(0)"));
+    // What a function has borrowed stays borrowed.
+    let borrowed = "def f() -> () =\n    let v = [1]\n    let fs = [F(call = fn() => v.len())]\n    let f = fs.first().shared()\n    v.mut.push(1)\n    print(f.map(fn(f) => f.call()))";
+    rejects(&with(borrowed), "`v` cannot be changed while it is borrowed");
+
+    rejects(&with("def f(ps: Vec[P]) -> Option[P] = ps.first()"), "The value in it is only borrowed. Write `.shared()` after it for one of your own");
+    rejects(&with("def f(ps: Vec[P]) -> Vec[P] =\n    let all = collect(ps.items())\n    all"), "`collect(v.items().shared())` has a share of each");
+    rejects(&with("def f(ps: Vec[P]) -> Vec[P] = collect(ps.items())"), "this iterator gives `ref P`, which is only borrowed, and not `P`. Write `.shared()`");
+    rejects(
+        &with("def f(ps: Vec[P]) -> Vec[(P, i32)] = collect(ps.items().map(fn(p) => (p, 1)))"),
+        "gives `(ref P, i32)`, which is only borrowed, and not `(P, i32)`. Write `.share` where the `P` is put in, as in `(x.share, 1)`",
+    );
+    rejects(&with("def f(p: Option[P]) -> Option[P] = p.shared()"), "It is your own already");
+    rejects(&with("def f(ps: given Vec[P]) -> Vec[P] = collect(ps.give.taken().shared())"), "That is only for iterators whose items are borrowed");
+    rejects(&with("def f(ps: Vec[P]) -> () =\n    ps.items().shared()\n    ()"), "has to be used");
 }

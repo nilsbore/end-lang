@@ -1,0 +1,20 @@
+def type P = {name: String, age: i32}
+def one(ps: Vec[P]) -> Option[P] = ps.first().shared()
+def two(ps: Vec[P]) -> Vec[P] = collect(ps.items().shared())
+def four(ps: Vec[P]) -> Vec[P] = collect(ps.items().filter(fn(p) => p.age > 1).shared())
+def nine(ps: Vec[P]) -> Vec[P] = gather(ps.items().shared())
+def three(ps: Vec[P]) -> Vec[(P, i32)] = collect(ps.items().map(fn(p) => (p.share, 1)))
+def five(ps: Vec[P]) -> Vec[P] =
+    let all = collect(ps.items())
+    collect(all.items().shared())
+def six(ps: Vec[P]) -> (P, i32) = (ps[0].share, 1)
+def main() -> () =
+    let ps = [P(name = "a", age = 1), P(name = "b", age = 2)]
+    let (p, _) = six(ps)
+    print(p.name)
+    print((one(ps).isSome(), two(ps).len(), three(ps).len(), four(ps).len(), five(ps).len(), nine(ps).len()))
+    print(collect(Own(inner = [[1], [2]].items())))
+
+# An own iterator that asks for borrowed items
+def type Own for I: type without copy = {inner: I}
+def Iterate[T]^Own[I].next(self: mut Own[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()

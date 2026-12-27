@@ -62,7 +62,7 @@ def test "the end of a WebSocket" -> Result[(), {message: String}] =
     let url = "ws://" + server.address.toString()
     # Everything arrives before the end.
     let found = collect(connectWebSocket(url + "/count")?.messages())
-    assertEqual((found.len(), shown(Ok(found.last().map(fn(message) => message.share)))), (100, "99"))
+    assertEqual((found.len(), shown(Ok(found.last().shared()))), (100, "99"))
     let ended = connectWebSocket(url + "/code")?
     assert(match ended.receive():
         | Err(EndedWith(e)) => (e.code, e.reason) == (4001, "Grüße")

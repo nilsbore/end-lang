@@ -242,3 +242,18 @@ def test "a value that nobody expected to be missing" =
     shouldStop("there is no first word")
     let words: Vec[String] = []
     print(words.first().orPanic("there is no first word"))
+
+def type Named = {name: String, tags: i32}
+
+def test "shares of what is only borrowed" =
+    let all = [Named(name = "a", tags = 1), Named(name = "b", tags = 2)]
+    let first = all.first().shared()
+    let many = collect(all.items().filter(fn(one) => one.tags > 1).shared())
+    all.mut.clear()
+    assertEqual((first.map(fn(one) => one.name), many.map(fn(one) => one.name)), (Some("a"), ["b"]))
+    let lists = [[1], [2, 3]]
+    let own: Vec[Vec[i32]] = gather(lists.items().shared())
+    own[0].mut.push(9)
+    assertEqual(lists, [[1], [2, 3]])
+    assertEqual(own, [[1, 9], [2, 3]])
+    assertEqual((lists[0].first().shared(), collect(["a"].items().shared())), (Some(1), ["a"]))

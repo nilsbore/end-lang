@@ -387,6 +387,7 @@ def main() -> () =
 - `map`, `filter`, `take`, `skip`, `enumerate` and `zip` give another iterator. They do nothing until somebody asks for the items, so no
   list is made in between. It is an error to do nothing with their result
 - `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through the items right away
+- `items()` only borrows. `people.items().shared()` gives a share of each item, and `people.first().shared()` one of the first
 - `collect(items)` makes a `Vec`, and `gather(items)` the collection that is expected. `gatherOk(items)` is for items that can be an error, and `gatherAll(items)` gives all errors instead of the first. It
   gives a collection of all values, or the first error
 - Functions that take any iterator ask for `for I: Iterate[T], T: type`. They are called with `c.items()`, which says that `c` is only read

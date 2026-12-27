@@ -527,6 +527,10 @@ impl Bound {
             traits: self.traits.iter().map(|trait_| trait_.subst(args)).collect(),
         }
     }
+
+    pub fn erased(&self) -> Bound {
+        Bound { ty: self.ty.as_ref().map(Ty::erased), traits: self.traits.iter().map(TraitRef::erased).collect() }
+    }
 }
 
 /// Where something is written, only for errors. So two things that differ in nothing else are the same.

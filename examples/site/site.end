@@ -137,7 +137,7 @@ export def Site.render(self: Site, script: String) -> Result[Vec[Output], Mistak
         let template = self.templates.get(name).okOr(mistake(source, 0, "there is no `templates/" + name + ".html`"))?
         let text = template.fill(self.templates, fn(name) => match own.get(name):
             | Some(value) => Some(value.share)
-            | None => common.get(name).map(fn(value) => value.share))
+            | None => common.get(name).shared())
         Ok(output(fileOf(url), text.mapErr(fn({name, line, message}) => mistake(path("templates") / (name + ".html"), line, message + ", for " + source.toString()))?))
     let pages = self.pages.parallelMap(fn(page) =>
         let own = entry(page)
