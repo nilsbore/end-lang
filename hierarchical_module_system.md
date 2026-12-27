@@ -1,5 +1,8 @@
 # Hierarchical Module System Design (Revised)
 
+> **This is history.** It is a design for an older compiler, of which nothing is left. The language as it is now is in `lang-design-summary.md`, and how the
+> compiler works in `CLAUDE.md`.
+
 ## Overview
 
 The language uses a hierarchical module system with **explicit imports** and **export-at-definition** syntax. Modules form compilation units with clear interface boundaries, enabling parallel compilation while maintaining end-lang's intersection type system with retroactive trait implementation.

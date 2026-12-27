@@ -1,5 +1,8 @@
 # Intersection Type System Overhaul Plan
 
+> **This is history.** It is a design for an older compiler, of which nothing is left. The language as it is now is in `lang-design-summary.md`, and how the
+> compiler works in `CLAUDE.md`.
+
 ## Understanding the Real Mechanism
 
 From examples/syntax.end lines 88-95:

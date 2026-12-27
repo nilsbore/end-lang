@@ -3,8 +3,8 @@
 Goal: finish (and shrink) the type checker, add a Dada-style ownership model instead of
 a GC, and compile to native binaries through LLVM.
 
-Written 2026-12-23. Section 1 was measured by running the compiler before any work started.
-M0 to M6 (section 8) are done: sections 4, 6 and 7 are built. Section 5 is built
+Written 2026-12-23, and kept up to date since then. Sections 1 and 7 also describe the compiler before any work started, of which nothing is left.
+M0 to M6 (section 8) are done: sections 4, 6 and 7 are built. What came after that is under M7, where an open box is something that is still missing. Section 5 is built
 with the differences listed under M4 and M5.
 Section 3 records the language decisions.
 
@@ -264,9 +264,9 @@ easy to inspect.
 **Principle: a function body never affects anything outside itself.** Signatures are fully annotated,
 so once every module's definitions are collected, every body can be compiled independently.
 
-### What exists
+### What existed
 
-The definition-collecting step is already there, in two forms: `collect_module_symbols`
+The definition-collecting step was already there, in two forms: `collect_module_symbols`
 (`checker.rs`, everything in a file) and `extract_exports` (`main.rs`, what other modules see).
 Neither looks at bodies, which is exactly the right split. What is missing:
 
@@ -318,8 +318,8 @@ other. Existing modules keep working unchanged.
 
 ## 8. Tasks
 
-Each milestone ends with something runnable. The new checker is built beside the old one, which is
-deleted once the module example passes on the new one.
+Each milestone ended with something runnable. The new checker was built beside the old one, which was
+deleted once the module example passed on the new one.
 
 ### M0. Honest baseline (done)
 - [x] Probes became `tests/pass` and `tests/fail`; cases the checker gets wrong are marked `known-failure`

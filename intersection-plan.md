@@ -1,5 +1,8 @@
 # Intersection Type System Overhaul Plan (Revised)
 
+> **This is history.** It is a design for an older compiler, of which nothing is left. The language as it is now is in `lang-design-summary.md`, and how the
+> compiler works in `CLAUDE.md`.
+
 ## Status: Phase 1 ✅ | Phase 2 ✅ | Phase 3 ✅ | Phase 4a ✅ | Phase 4b ✅ | Phase 4c ✅ | Phase 4d ✅ | Phase 5a ✅ | Phase 5b ✅ | Phase 5c ✅ | Phase 6a ✅ Trait Bounds Complete! 🎉
 
 **Progress**: **PHASE 6A COMPLETE!** Trait bounds on functions successfully implemented! Generic functions can now have trait constraints (`for T: Add`), enabling type-safe constrained generic programming. All 156 tests passing including 10 new comprehensive trait bound tests demonstrating constraint checking, multiple bounds via intersection, builtin type constraints, and seamless integration with the intersection type system.

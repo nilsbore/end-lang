@@ -258,12 +258,15 @@ def main() -> () =
 
 - `without copy` in the definition of a type says that its values move, although they could be copied. A random generator is one, since a
   copy would give the same numbers again
+- A `ref` of a record is not the record itself. `people.first()` gives an `Option[ref Person]`, and `people.first().shared()` one with a person of its own
 - `onRelease(fn() => ...)` calls a function when nobody has a value any more, for files and the like
 - There is no code that turns these checks off
 
 ### Functions Without a Name
 `fn(x) => x + n` can use the variables around it, be stored and returned. One that changes a variable has another type, `mut (A) -> B`. It can only be
 called and passed on, so nothing else can happen to the variable in the meantime.
+
+A function with a name can be a value too. It can ask for less than it gets: `people.map(title)` works if `title` only needs a `{name: String}`.
 
 ## Collections and Iterators
 
@@ -390,8 +393,8 @@ def main() -> () =
   list is made in between. It is an error to do nothing with their result
 - `fold`, `any`, `all`, `count`, `first`, `max`, `min` and `join` go through the items right away
 - `items()` only borrows. `people.items().shared()` gives a share of each item, and `people.first().shared()` one of the first
-- `collect(items)` makes a `Vec`, and `gather(items)` the collection that is expected. `gatherOk(items)` is for items that can be an error, and `gatherAll(items)` gives all errors instead of the first. It
-  gives a collection of all values, or the first error
+- `collect(items)` makes a `Vec`, and `gather(items)` the collection that is expected
+- For items that can be an error, `gatherOk(items)` gives a collection of all values, or the first error. `gatherAll(items)` gives all errors instead
 - Functions that take any iterator ask for `for I: Iterate[T], T: type`. They are called with `c.items()`, which says that `c` is only read
 - `map` and so on are methods of every iterator, also of those of a program. The library implements them once, for all of them
 
@@ -445,6 +448,7 @@ def main() -> Result[(), {message: String}] =
 ```
 
 - It is an error to do nothing with a `Result`. `let _ = f()` says that it does not matter
+- `r.orPanic()` stops the program if there is an error. It is for what can only fail if the program itself is wrong
 - A mistake in the program, such as an index that is too large or a number that overflows, stops it with the place of the mistake
 
 ## Module System
@@ -485,7 +489,7 @@ What every program can use needs no import: lists, maps, texts, files, tasks and
 and compiled if somebody imports them:
 
 - **Data:** `std.json`, `std.toml`, `std.csv`, `std.encoding`, `std.compress`, `std.hash`, `std.regex`
-- **The network:** `std.net`, `std.tls`, `std.url`, `std.http`, `std.server`
+- **The network:** `std.net`, `std.tls`, `std.url`, `std.http`, `std.websocket`, `std.server`, `std.https`
 - **The computer:** `std.files`, `std.process`, `std.cli`
 - **The rest:** `std.date`, `std.math`, `std.random`
 
@@ -561,7 +565,7 @@ number needs a type of its own.
 - **Generic functions** are compiled once for each type that they are used with. There are no tables of functions at run time
 - **Memory** is counted: lists, texts and trees know how many owners they have. The borrow checker makes most counting unnecessary, and allows to
   change a value in place if there is one owner
-- The compiler writes LLVM code for each module, and `clang` turns it into native code
+- The compiler writes LLVM code for each module, and `clang` turns it into native code, for Linux, macOS and Windows
 
 ## Questions That Were Open
 

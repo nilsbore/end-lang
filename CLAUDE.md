@@ -49,6 +49,9 @@ This is **end-lang**, an experimental programming language that combines structu
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
+   - `declarations.rs` checks signatures, and if implementations are complete. `patterns.rs` finds what a `match` does not cover
+   - `foreign.rs` has the border to C, and `index.rs` what editors want to know
+   - `tests.rs` has the tests, and `ported_tests.rs` those of an older type checker
    - `verify.rs` re-checks every typed tree in debug builds
    - `prelude.end` is the library that every module can use. Mostly written in End, except what is `builtin`
 
@@ -90,7 +93,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Type definitions**: `def type Person = { name: String, age: u8 }`
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
-- **Traits**: `def trait Print for T: type = { print: (T) -> str }`
+- **Traits**: `def trait Print for T: type = { print: (T) -> String }`
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32]^Countdown`
 - **Trait implementation**: Open/close blocks for retroactive implementation
 - **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
@@ -406,9 +409,9 @@ def main() -> () =
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
-- `Set[T]`: `add`, `remove`, `contains`, and `for x in set`
+- `Set[T]`: `add`, `remove`, `contains`, `for x in set`, and `toSet(items)`
 - `String`: `split`, `splitOnce`, `lines`, `trim`, `contains`, `startsWith`, `stripPrefix`, `replace`, `repeat`, `toUpper`,
-  `toLower`, `toInt`, `toFloat`, ..., and the functions `join` and `fromChars`. See Texts below
+  `toLower`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
@@ -418,12 +421,13 @@ def main() -> () =
 - `File.open(path)` gives a `Result` with a `Reader`, and `File.create` and `File.append` one with a `Writer`. `for line in file` reads,
   `file.write(text)` writes, `readBytes(most)` and `writeBytes` are for what is no text, and `file.give.close()` tells if anything went wrong. Without it, a file is closed when nobody has it
   any more, problems are printed, and the program ends with code 1. `writeTo(path, fn(out) => ...)?` closes the file itself
-- A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `minutes`, `hours`. It is never negative, and can be added, compared,
+- A `Duration` says its unit: `seconds(1.5)`, `milliseconds(20)`, `microseconds`, `minutes`, `hours`. It is never negative, and can be added, compared,
   multiplied and printed. `let start = Instant.now()` and `start.elapsed()` measure time
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
+- `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
@@ -475,6 +479,7 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.files import copyFile, moveFile, replaceFile, walk`: `copyFile(a, b)?` and `moveFile(a, b)?` fail with `Exists` if there is something, unlike
   `copyOver` and `moveOver`. `replaceFile(path, text)?` never leaves half a file. `fileInfo(path)?` has the `size`, when it was `modified`, and the `permissions`, which look like
   `rw-r--r--`. `setPermissions(path, p)?` and `setModified(path, moment)?` change these. `linkTarget(path)?` is `None` if it is no link.
+  For a link that leads nowhere, `fileInfo` is an error, so ask `linkTarget` first where that matters
   `for item in walk(directory)?.give` goes through a tree, and `temporaryDirectory()?` is one that is removed when nobody has it any more
 - `from std.encoding import toBase64, fromBase64, toHex, fromHex, urlPart, toQuery, parseQuery`: `fromBase64(text)?` gives bytes
 - `from std.hash import sha256, sha256File, signature, hashPassword, checkPassword`: a `Digest` prints as hexadecimal digits, and `parseDigest(text)?` reads them.
@@ -603,8 +608,8 @@ export from value import Value, Part
 export from parse import parseToml
 ```
 
-- A package is a directory with an `dacapo.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
-  directories without an `dacapo.toml` still work, but have no dependencies
+- A package is a directory with a `dacapo.toml`. With `main.end` it is a program, with `mod.end` a library, and it can be both. Files and
+  directories without a `dacapo.toml` still work, but have no dependencies
 - Methods of a type come along with it, if they are exported. `export from` works in every module
 - Versions are tags in the repository, `v1.2.0` or `1.2.0`. `version = "1.2.0"` means at least that, within 1.x (or 0.2.x for `0.2.0`).
   The highest that any package asks for is used, never a newer one. 1.x and 2.x together are an error
@@ -696,6 +701,7 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 
 - `.github/workflows/release.yml` makes them for Linux, macOS and Windows, and tries each on other machines, as somebody who has just downloaded it
 - A tag such as `v0.1.0` publishes them. `version` in `Cargo.toml` has to be the same. Changes to that file or to `.github/release` only try it out
+- `README.md` says that there is no release yet. With the first one, it has to say where to get it
 - The programs for Linux are built with a glibc of 2018. With musl, checking a program took ten times as long, because of how it allocates memory
 
 ### Export/Import Syntax
@@ -792,7 +798,7 @@ cargo check          # Fast syntax/type checking
 ```
 
 Tests of the library are written in End, in `tests/library`, and those of packages in `examples/*/tests`. `cargo test` runs them
-with `dacapo test`, in `packages_pass_their_tests`. New tests of what a program computes belong there. The ones for the compiler
+with `dacapo test`, in `packages_pass_their_tests`. A new example with tests has to be in `PACKAGES` of `tests/programs.rs`, or `all_packages_are_tested` fails. New tests of what a program computes belong there. The ones for the compiler
 are in Rust, or programs with an expected output.
 
 Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
@@ -850,6 +856,7 @@ The `examples/` directory contains various language examples:
 - `simplified.end` - A sketch of an older syntax. Does not parse
 - `types.end`, `struct.end`, `enum.end` - Type system examples
 - `trait.end` - Trait definition and implementation examples
+- `const.end`, `fn.end`, `fn_type.end`, `impl.end`, `object.end`, `complex_type.end` - One thing each, in a few lines
 - `generic_*.end` - Generic programming examples
 - `module_system/` - A program with 7 modules demonstrating:
   - Cross-module imports and exports
@@ -898,8 +905,8 @@ Rules that are easy to miss:
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
-- A `ref` of something that is always copied is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
-  is not known yet, `Infer::shallow` does that later
+- A `ref` of a built-in value or a function is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
+  is not known yet, `Infer::shallow` does that later. For a record it stays a `ref`, also if that is always copied. `PLAN.md` says why
 - If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
@@ -1092,6 +1099,8 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 - `src/parser.rs` - Parser implementation
 - `src/checker/mod.rs` - Entry point of the type checker
 
+`intersection-overhaul.md`, `intersection-plan.md` and `hierarchical_module_system.md` are designs for an older compiler, of which nothing is left. Do not go by them.
+
 ## Status
 
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
@@ -1107,5 +1116,9 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
-- `.github/workflows/checks.yml` runs the tests and the formatter on every push. Warnings of Rust are errors there
+- `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes
+  cancelled for that. Warnings of Rust are errors there
+- **Tests that pass at once** may test nothing. Plant a mistake, and see if they notice
+- **Documents:** what somebody has to know to work here goes into this file, the language into `lang-design-summary.md`, and decisions with their reasons and
+  what is missing into `PLAN.md`. A new module of the library is in the lists of the first two, and a new example in the one here
 - Run `cargo test` before committing. It covers the examples, single files and module collections
