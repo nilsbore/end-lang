@@ -524,6 +524,8 @@ that import the module, and `tls.toml` and `compress.toml` name their versions. 
 The library is meant to be hard to use wrongly. For something new, think about what somebody could mix up or forget, and let a type
 prevent it: one of its own for a unit or a path, one for each state, private fields and a function that makes the value, `MustUse`, or a
 function that calls yours and cleans up after it. But only where a mistake is likely and costs something: angles are plain numbers. If that is not possible, stop the program with a message, but never go on silently.
+If a type has a `Cleanup`, and what a method gives is only good as long as the value is there, its result is a `ref[self]`, also for a text or number. Then
+`make().name()` is an error, since the value would be gone.
 
 ### Tests
 
@@ -923,7 +925,8 @@ Rules that are easy to miss:
 - `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
   put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `check_left_out` in `permissions.rs` looks for a `Cleanup` that a pattern does not list, and `check_kept` does for fields and conversions. A method of a new
-  value is fine, as in `File.open(p)?.readLine()`, although `made().title()` can give something that needs the value. Nothing in a signature says that
+  value is fine, as in `File.open(p)?.readLine()`, unless its result can borrow from the value (`can_borrow_from`), as with
+  `-> ref[self] Path`. Functions as results are left out, since they often only keep a share
 - `Pattern::Fields` has the type that it is for, for `check_left_out`. In `patterns.rs`, all
   fields that an arm has are like a single variant, and next to the types of an `A | B`, those come first
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`

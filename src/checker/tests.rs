@@ -2797,6 +2797,55 @@ fn a_cleanup_is_not_lost() {
 }
 
 #[test]
+fn a_result_does_not_borrow_from_something_released() {
+    let with = |code: &str| {
+        format!(
+            "def type File without copy = {{name: String, tags: Vec[String], cleanup: Cleanup}}\n\
+             def made() -> File = {{name = \"\", tags = [], cleanup = onRelease(fn() => ())}}\ndef load() -> Result[File, String] = Ok(made())\n\
+             def File.list(self: File) -> ref[self] Vec[String] = self.tags\ndef File.title(self: File) -> ref[self] String = self.name\n\
+             def File.find(self: File) -> Option[ref Vec[String]] = Some(self.tags.ref)\ndef File.pick(self: File, other: Vec[String]) -> ref[other] String = other[0]\n\
+             def File.size(self: File) -> i32 = self.tags.len()\ndef File.named(self: given File) -> File = self\ndef File.later(self: File) -> () -> i32 = fn() => self.size()\n\
+             def lent(x: T) -> ref[x] T for T: type = x\ndef trait Shelf for C: type = {{shelf: (c: C) -> ref[c] Vec[String]}}\n\
+             def Shelf^File.shelf(c: File) -> ref[c] Vec[String] = c.tags\ndef shelved(x: given T) -> i32 for T: Shelf = x.shelf().len()\n{}",
+            code
+        )
+    };
+    let message = |ty: &str| format!("this would release the `{}` right away, but what this call gives can borrow from it. Keep it in a variable first", ty);
+    for code in [
+        "def f() -> i32 = made().list().len()",
+        "def f() -> () =\n    let v = made().list()\n    print(v)",
+        "def f() -> () = for x in made().list(): print(x)",
+        // Although a `ref String` is a `String`
+        "def f() -> String = made().title()",
+        "def f() -> Result[String, String] = Ok(load()?.title())",
+        "def f() -> bool = made().find().isSome()",
+        "def f() -> i32 = lent(made()).size()",
+        "def f() -> i32 = made().shelf().len()",
+        "def f() -> () -> i32 = fn() => made().list().len()",
+        "def f(g: (File) -> ref File) -> i32 = g(made()).size()",
+    ] {
+        rejects(&with(code), &message("File"));
+    }
+    rejects(&with("def f() -> Vec[i32] = collect([made()].items().map(fn(x) => x.size()))"), &message("Vec[File]"));
+    for code in [
+        "def f() -> i32 =\n    let x = made()\n    x.list().len()",
+        "def f(x: File) -> i32 = x.share.list().len()",
+        // It is not borrowed from the new value, or nothing says so
+        "def f(v: Vec[String]) -> String = made().pick(v)",
+        "def f() -> i32 = made().size()",
+        "def f() -> i32 = made().named().size()",
+        "def f() -> () -> i32 = made().later()",
+        "def f() -> Vec[i32] = [made()].map(fn(x) => x.size())",
+        "def f() -> i32 = shelved(made())",
+        // Nothing happens when these are released
+        "def f() -> i32 = lent([1]).len()",
+        "def f() -> Vec[i32] = collect([1, 2].items().map(fn(x) => x + 1))",
+    ] {
+        accepts(&with(code));
+    }
+}
+
+#[test]
 fn what_is_taken_out_is_not_borrowed() {
     let job = "def type Job = {run: () -> i32}\n";
     accepts(&format!(

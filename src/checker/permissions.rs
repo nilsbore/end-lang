@@ -462,7 +462,7 @@ impl<'a> Checker<'a> {
                 Mode::Owned
             }
             ExprKind::Call(callee, args) => {
-                let mode = self.call(callee, args);
+                let mode = self.call(callee, args, &expr.ty);
                 if need == Need::Change && mode != Mode::Mut {
                     self.fail("the result of this call cannot be changed through", &expr.span);
                 }
@@ -921,7 +921,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn call(&mut self, callee: &Callee, args: &[(usize, Expr)]) -> Mode {
+    fn call(&mut self, callee: &Callee, args: &[(usize, Expr)], ty: &Ty) -> Mode {
         let env = self.env;
         let (passed, result): (Vec<Passing>, &Option<Permission>) = match callee {
             Callee::Func(id, _) => {
@@ -946,7 +946,16 @@ impl<'a> Checker<'a> {
                     self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
                 }
                 Passing::Borrow => {
-                    self.expr(arg, Need::Read);
+                    let mode = self.expr(arg, Need::Read);
+                    if mode == Mode::Owned && self.is_released(arg) && self.can_borrow_from(callee, *index, ty) {
+                        self.fail(
+                            format!(
+                                "this would release the `{}` right away, but what this call gives can borrow from it. Keep it in a variable first",
+                                self.env.show(&arg.ty)
+                            ),
+                            &arg.span,
+                        );
+                    }
                 }
                 Passing::Own => self.own(arg),
                 Passing::Mut => {
@@ -970,6 +979,23 @@ impl<'a> Checker<'a> {
             Some(PermissionKind::Mut) => Mode::Mut,
             _ => Mode::Owned,
         }
+    }
+
+    /// Whether a function says that its result can borrow from this argument. Without names, it can be from each.
+    fn can_borrow_from(&self, callee: &Callee, index: usize, ty: &Ty) -> bool {
+        let (params, permission, origins, result) = match callee {
+            Callee::Func(id, _) => {
+                let func = self.env.func(*id);
+                (&func.params, &func.result_permission, &func.origins, &func.result)
+            }
+            Callee::TraitMember { trait_, member, .. } => {
+                let member = &self.env.trait_(trait_.id).members[*member];
+                (&member.params, &member.result_permission, &member.origins, &member.result)
+            }
+            Callee::Value(_) => return self.env.is_referring(ty),
+        };
+        let is_named = |origins: &Vec<crate::ast::Place>| origins.iter().any(|place| params[index].name.as_ref() == Some(&place.root));
+        (permission.is_some() || self.env.is_referring(result)) && origins.as_ref().map_or(true, is_named)
     }
 
     /// Show what the parameter says, for new errors about this argument.
@@ -1211,9 +1237,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The same if only some fields of a new or moved value are used. A share leaves the original.
+    /// Whether something runs when a new value is released. A share leaves the original.
+    fn is_released(&self, value: &Expr) -> bool {
+        let is_share = matches!(value.kind, ExprKind::Access(AccessOp::Share, _));
+        !is_share && !matches!(value.ty, Ty::Held(..)) && self.env.is_cleaning(&value.ty)
+    }
+
+    /// The same if only some fields of a new or moved value are used.
     fn check_kept(&mut self, value: &Expr, mode: Mode, is_kept: &dyn Fn(&str) -> bool) {
-        if mode != Mode::Owned || matches!(value.ty, Ty::Held(..)) || matches!(value.kind, ExprKind::Access(AccessOp::Share, _)) {
+        if mode != Mode::Owned || !self.is_released(value) {
             return;
         }
         if cleaning_field(self.env, &value.ty, is_kept).is_none() {
