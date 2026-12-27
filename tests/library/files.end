@@ -168,8 +168,11 @@ def test "times of files" -> Result[(), {message: String}] =
     assert(Moment.now().subtract(fileInfo(file)?.modified) < seconds(60))
     # Also if nobody may write it
     setPermissions(file, parsePermissions("444")?)?
-    setModified(file, Moment.ofUnix(1000000000))?
-    assertEqual(fileInfo(file)?.modified, Moment.ofUnix(1000000000))
+    match setModified(file, Moment.ofUnix(1000000000)):
+    | Ok(_) => assertEqual(fileInfo(file)?.modified, Moment.ofUnix(1000000000))
+    # Windows allows it, but not Wine.
+    | Err(NoPermission) => assert(isWindows())
+    | Err(e) => return Err(e)
     setPermissions(file, parsePermissions("644")?)?
     assert(setModified(work.path / "b", Moment.now()).isErr())
     Ok(())
