@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{Permission, Place};
+use crate::ast::{Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -670,6 +670,21 @@ pub struct FuncDef {
     /// any of them.
     pub origins: Option<Vec<Place>>,
     pub claims: Claims,
+}
+
+impl FuncDef {
+    /// The type of the result, with the `ref` that is written in front of it.
+    pub fn given(&self) -> Ty {
+        given(&self.result_permission, self.result.clone())
+    }
+}
+
+/// The type of what a call gives. Where a `ref` is written, there is one, also for a type that is always copied.
+pub fn given(permission: &Option<Permission>, ty: Ty) -> Ty {
+    match permission {
+        Some(found) if found.kind == PermissionKind::Ref => Ty::held(Hold::Ref, ty),
+        _ => ty,
+    }
 }
 
 #[derive(Debug)]

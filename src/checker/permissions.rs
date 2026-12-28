@@ -1139,6 +1139,10 @@ impl<'a> Checker<'a> {
                 self.changeable(place).then(|| Path::of(place))?
             }
             ExprKind::Coerce(inner) if matches!(inner.kind, ExprKind::Access(AccessOp::Mut, _)) => {
+                if let (ExprKind::Access(_, place), Ty::Held(Hold::Ref, _)) = (&inner.kind, &inner.ty) {
+                    self.fail(self.is_reference(place), &place.span);
+                    return None;
+                }
                 let message = format!(
                     "a `mut` argument must have exactly the type of the parameter for now: expected `{}`, found `{}`",
                     self.env.show(&arg.ty),
@@ -1207,7 +1211,11 @@ impl<'a> Checker<'a> {
             return false;
         };
         if hold_on_the_way(place).is_some() {
-            self.fail("this is behind a `ref`, so it cannot be changed", &place.span);
+            let message = match &root.ty {
+                Ty::Held(Hold::Ref, _) => self.is_reference(root),
+                _ => "this is behind a `ref`, so it cannot be changed".to_string(),
+            };
+            self.fail(message, &place.span);
             return false;
         }
         let name = &self.locals[id].name;
@@ -1241,6 +1249,19 @@ impl<'a> Checker<'a> {
     }
 
     /// What to write instead, for a variable that only borrows.
+    /// Why something with the type `ref T` cannot be changed.
+    fn is_reference(&self, place: &Expr) -> String {
+        match &place.kind {
+            ExprKind::Local(id) => {
+                let name = &self.locals[*id].name;
+                let how = self.how_to_change(*id);
+                let how = if how.is_empty() { format!(". Write `.share` where `{}` gets its value for one of your own", name) } else { how };
+                format!("`{}` is a `ref`, so it cannot be changed{}", name, how)
+            }
+            _ => "this gives a `ref`, which cannot be changed. Put a `.share` of it into a variable for one of your own".to_string(),
+        }
+    }
+
     fn how_to_change(&self, id: LocalId) -> String {
         let local = &self.locals[id];
         match self.origins.get(&id).filter(|origin| origin.can_change) {

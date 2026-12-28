@@ -476,7 +476,7 @@ def main() -> () =
 - `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
   `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
-  A `ref` of a record is never the record itself, even if it is always copied
+  A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -970,6 +970,8 @@ Rules that are easy to miss:
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
 - A `ref` of a built-in value or a function is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
   is not known yet, `Infer::shallow` does that later. For a record it stays a `ref`, also if that is always copied. `PLAN.md` says why
+- A `ref` in front of a result is not in `FuncDef::result`, but in `result_permission`. `given` in `types.rs` puts both together, for the type of a call and for the body. In `borrows.rs`, a call that gives something with a `ref` borrows
+  its arguments, also if their type is always copied
 - If a generic function gives a `Result[T, E]`, its arguments decide `E` before the expected type does, so that it can convert
 - Type arguments never convert, except those of a `Result`: `fit_result` takes it apart and makes a new one. It can cost a copy
   of the value, and does not work inside other types
