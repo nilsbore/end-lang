@@ -8,6 +8,10 @@ def value(box: Box) -> i32 = c
 def main() -> () =
     let box = make()
     print(with(box, fn() =>
-        let task = spawn(fn() => value(box))
-        sleep(milliseconds(100))
+        let (put, get) = channel()
+        let task = spawn(fn() =>
+            put.put(1)
+            value(box))
+        # Otherwise this thread could do the task itself, if no other one has started it.
+        let _ = get.get()
         task.wait()))
