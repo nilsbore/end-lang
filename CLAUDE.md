@@ -20,7 +20,7 @@ This is **end-lang**, an experimental programming language that combines structu
 ## Programs
 
 - `endc` is the compiler (`src/bin/endc.rs`): `endc hello.end` makes `hello`. It takes a file or a directory with modules
-- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test`, `format` and `lsp`. It takes files too
+- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test`, `doc`, `format` and `lsp`. It takes files too
 - Both are thin, and share everything in `src/lib.rs`. `dacapo` does not start `endc`
 - Neither is called `end`, because that is a reserved word in zsh and fish
 
@@ -88,7 +88,11 @@ This is **end-lang**, an experimental programming language that combines structu
 10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
     works on tokens, and refuses a result with other tokens or comments, or that means something else (`shape`). New syntax may need a rule in `has_space`
 
-11. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
+11. **Pages about a program** (`src/doc.rs`): `dacapo doc` writes HTML with everything that others can use. See Comments below
+    - Code is shown as it is written. What a name in it leads to comes from `checker::index`, as for editors
+    - `Docs::plan` decides which pages there are. Everything has one home, and other pages link to that
+
+12. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
 ### Key Language Features
 
@@ -598,6 +602,24 @@ def test "an empty list has no first element" =
 - After `shouldStop(message)`, the test has to stop the program with a message that has this in it
 - Tests of a dependency are ignored
 
+### Comments
+
+```python
+# Reads settings.                             # at the start of a file, with an empty line or an import after it: about the module
+#
+#     let port = Settings.of(text)?.port      # four more spaces: code
+from std.toml import parseToml
+
+# Fails with `BadSettings` if something is missing. See https://toml.io.
+export def Settings.of(text: String) -> Result[Settings, BadSettings] = ...
+```
+
+- `dacapo doc` makes pages for a browser from these, in `target/doc`. The comment directly above a definition, variant or field belongs to it
+- For a library, the pages have what `mod.end` exports, wherever that is defined. Otherwise, each module has a page with what it exports
+- An empty line starts a new paragraph, and `- ` a list. Names between backticks are links, if they have an uppercase letter or a `(`
+- Private fields and names, bodies and tests are left out. The program has to be right, as for `check`
+- `dacapo doc --library -o DIR` is about the library, including what needs no import
+
 ### Texts
 
 ```python
@@ -824,6 +846,8 @@ cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `
 cargo run -- test <path>       # Run the tests of a file, directory or package
 cargo run -- new NAME [--lib]  # Make a package
 cargo run -- format [--check]  # Give all files the same layout, or list those that need it. The examples have to
+cargo run -- doc               # Write pages about the package here, to target/doc. For others, `-o DIR` says where
+cargo run -- doc --library -o DIR  # The same for the library
 cargo run -- lsp               # The language server. `editors/vscode/README.md` says how to use it
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
@@ -873,7 +897,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
   starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
-- `tests/packages.rs` makes packages and git repositories in a temporary directory
+- `tests/packages.rs` makes packages and git repositories in a temporary directory. It also follows all links in the pages of `dacapo doc`
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
 - `src/mir/tests.rs` plants mistakes in the last form of some programs, which the checker has to find. A new kind of statement belongs into it

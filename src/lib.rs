@@ -8,6 +8,7 @@ mod ast;
 mod checker;
 mod codegen;
 mod diagnostics;
+mod doc;
 mod format;
 mod graph;
 mod hints;
@@ -26,9 +27,11 @@ mod parser;
 mod release;
 mod testing;
 
+use crate::checker::index::Analysis;
 use crate::checker::types::{Env, FuncId};
 use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};
+use crate::doc::Subject;
 use crate::checker::foreign;
 use crate::checker::typed::Checked;
 use module_system::SourceFile;
@@ -83,13 +86,15 @@ commands:
   build                   compile it to an executable. That of a package goes to target/debug or target/release
   run                     compile it and run it, with the arguments after `--`
   test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
+  doc [--library]         write pages about everything that others can use, with the comments in front of it. Those of a
+                          package go to target/doc. `--library` is for the library of the language instead
   format [--check]        give all files the same layout, or only list those that do not have it
   lsp                     tell an editor about mistakes, types and definitions, with the language server protocol
 
 options:
   --release               optimize the program. This takes longer, so it is not done otherwise
   -o FILE                 with `build`: where to put the executable. With `test`: only build the program with the
-                          tests, which runs the one whose number it gets
+                          tests, which runs the one whose number it gets. With `doc`: the directory for the pages
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
@@ -116,6 +121,7 @@ enum Action {
     Build,
     Run,
     Test,
+    Doc,
 }
 
 struct Options {
@@ -135,6 +141,8 @@ struct Options {
     error_format: ErrorFormat,
     threads: usize,
     trace: bool,
+    /// With `doc`: about the library, and not a program.
+    is_library: bool,
 }
 
 fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Options, String> {
@@ -157,6 +165,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         error_format: ErrorFormat::Pretty,
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
         trace: false,
+        is_library: false,
     };
     while let Some(arg) = args.next() {
         let (name, value) = match arg.split_once('=') {
@@ -170,6 +179,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
             ("--no-cache", None) => options.use_cache = false,
             ("--trace", None) if is_compiler => options.trace = true,
+            ("--library", None) if options.action == Action::Doc => options.is_library = true,
             ("--release", None) => options.optimize = 2,
             ("--threads", Some(value)) => {
                 let threads = value.parse().ok().filter(|threads| *threads > 0);
@@ -194,17 +204,25 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
                 options.emit_mir = Some(value.into());
             }
             ("-o", None) => {
-                if !is_compiler && !matches!(options.action, Action::Build | Action::Test) {
-                    return Err("`-o` is only for `build` and `test`".to_string());
+                if !is_compiler && !matches!(options.action, Action::Build | Action::Test | Action::Doc) {
+                    return Err("`-o` is only for `build`, `test` and `doc`".to_string());
                 }
-                options.output = Some(args.next().ok_or("`-o` needs a file")?.into());
+                options.output = Some(args.next().ok_or(if options.action == Action::Doc { "`-o` needs a directory" } else { "`-o` needs a file" })?.into());
             }
             _ if arg.starts_with('-') => return Err(format!("unknown option `{}`", arg)),
             _ if path.is_some() => return Err("expected only one path".to_string()),
             _ => path = Some(PathBuf::from(&arg)),
         }
     }
+    if options.action == Action::Doc && options.output.is_none() {
+        let is_package = path.as_ref().map_or(true, |path| path.join(packages::MANIFEST).is_file());
+        if options.is_library || !is_package {
+            return Err("only a package has a place for its pages, so say where to put them with `-o DIRECTORY`".to_string());
+        }
+    }
     options.path = match path {
+        Some(_) if options.is_library => return Err("`--library` is about the library, so there is no path".to_string()),
+        None if options.is_library => return Ok(options),
         Some(path) if is_compiler && path.join(packages::MANIFEST).is_file() => {
             return Err(format!("{} is a package, so use `dacapo build {0}`", module_system::shown(&path)));
         }
@@ -283,6 +301,12 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         Source { path: file.module.clone(), imports: file.imports.clone(), has_c: file.c.is_some(), program }
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
+    if options.action == Action::Doc {
+        let (env, analysis) = checker::describe(&sources, options.threads)?;
+        let first = write_docs(files, &programs, package, &env, &analysis, options)?;
+        println!("wrote {}", module_system::shown(&first));
+        return Ok(ExitCode::SUCCESS);
+    }
     let checked = checker::check(&sources, options.threads)?;
     if options.trace {
         println!("{:#?}", checked);
@@ -373,6 +397,29 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         Some(code) => Ok(ExitCode::from(code as u8)),
         None => Err(format!("the program was stopped: {}", status).into()),
     }
+}
+
+/// Gives the first page.
+fn write_docs(
+    files: &[SourceFile], programs: &[ast::Program], package: Option<&str>, env: &Env, analysis: &Analysis, options: &Options,
+) -> Result<PathBuf, String> {
+    let is_for_others = package.is_some() && files.iter().any(|file| file.module == "mod");
+    let subject = match options.is_library {
+        true => Subject::Library,
+        false if is_for_others => Subject::Package,
+        false => Subject::Modules,
+    };
+    let title = match package {
+        _ if options.is_library => "The library of End".to_string(),
+        Some(package) => package.to_string(),
+        None => {
+            let full = module_system::full(&options.path).map_err(|error| error.to_string())?;
+            let name = if full.is_dir() { full.file_name() } else { full.file_stem() };
+            name.unwrap_or_default().to_string_lossy().into_owned()
+        }
+    };
+    let directory = options.output.clone().unwrap_or_else(|| options.path.join("target").join("doc"));
+    doc::write(&directory, &title, subject, files, programs, env, analysis)
 }
 
 /// Everything that is written in C: the files next to modules, if something in there is `= c`, and those that packages have.
@@ -518,13 +565,19 @@ fn add(arguments: &[String]) -> ExitCode {
 }
 
 fn run(options: &Options) -> ExitCode {
-    let (package, files, native) = match packages::load(&options.path, options.threads) {
+    let loaded = match options.is_library {
+        true => Ok(packages::Program { name: None, files: library::all(), native: Vec::new() }),
+        false => packages::load(&options.path, options.threads),
+    };
+    let (package, files, native) = match loaded {
         Ok(program) => (program.name, program.files, program.native),
         Err(problem) => return failed(&problem, options.error_format),
     };
     let has_tests = matches!(options.action, Action::Check | Action::Test);
     let mut files: Vec<SourceFile> = files.into_iter().filter(|file| has_tests || !file.is_for_tests()).collect();
-    library::add(&mut files);
+    if !options.is_library {
+        library::add(&mut files);
+    }
     if files.is_empty() {
         eprintln!("error: there are only tests in {}", module_system::shown(&options.path));
         return ExitCode::FAILURE;
@@ -605,8 +658,9 @@ pub fn dacapo(arguments: Vec<String>) -> ExitCode {
         "build" => Action::Build,
         "run" => Action::Run,
         "test" => Action::Test,
+        "doc" => Action::Doc,
         _ => {
-            let commands = ["new", "add", "check", "build", "run", "test", "format", "lsp"];
+            let commands = ["new", "add", "check", "build", "run", "test", "doc", "format", "lsp"];
             let near = hints::did_you_mean(command, commands);
             eprintln!("error: there is no command `{}`{}\nThere are {}. `dacapo --help` says more", command, near, commands.join(", "));
             return ExitCode::from(2);

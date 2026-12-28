@@ -1,0 +1,43 @@
+:root { color-scheme: light dark; --text: #1f2328; --back: #fff; --soft: #f4f5f7; --line: #dcdfe4; --pale: #626a73; --link: #0b5cad; --word: #8a3ea8; --value: #1a7040; }
+@media (prefers-color-scheme: dark) {
+    :root { --text: #dfe2e6; --back: #17191c; --soft: #212429; --line: #363b42; --pale: #9aa3ad; --link: #7ab7f5; --word: #d09be6; --value: #86cf9f; }
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 1rem; }
+body { margin: 0; display: grid; grid-template-columns: 16rem minmax(0, 1fr); color: var(--text); background: var(--back); font: 16px/1.55 system-ui, sans-serif; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 1.5rem 1rem; border-right: 1px solid var(--line); font-size: 0.9rem; overflow-wrap: anywhere; }
+nav .title { font-size: 1.15rem; font-weight: 600; color: inherit; }
+nav h2 { margin: 1.2rem 0 0.2rem; font-size: 0.8rem; color: var(--pale); }
+nav ul { margin: 0; padding: 0; list-style: none; }
+nav [aria-current] { font-weight: 600; color: inherit; }
+main { max-width: 56rem; width: 100%; padding: 1.5rem 2rem 4rem; }
+h1 { margin: 0 0 1rem; font-size: 1.8rem; }
+section { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+section h2 { margin: 0 0 0.6rem; font-size: 1.25rem; }
+section h2 a { color: inherit; }
+section h3 { margin: 1.2rem 0 0.4rem; font-size: 0.95rem; }
+small { font-weight: 400; font-size: 0.8rem; color: var(--pale); }
+pre, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.875rem; }
+pre { margin: 0.6rem 0; padding: 0.6rem 0.8rem; overflow-x: auto; background: var(--soft); border-radius: 6px; line-height: 1.45; }
+code { padding: 0.1em 0.3em; background: var(--soft); border-radius: 4px; }
+pre b, code b { font-weight: 400; color: var(--word); }
+pre var { font-style: normal; color: var(--value); }
+pre i { font-style: normal; color: var(--pale); }
+p { margin: 0.6rem 0; }
+.private { color: var(--pale); font-size: 0.9rem; }
+.method, .traits { margin-left: 1rem; }
+.method { margin-top: 1.2rem; }
+.traits { padding: 0; list-style: none; }
+.traits li { margin: 0.4rem 0; }
+.traits code { background: none; padding: 0; overflow-wrap: anywhere; }
+:target > h2, .method:target > pre:first-child { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 6px; }
+dt { margin-top: 0.8rem; font-weight: 600; }
+dd { margin: 0; }
+dd p { margin: 0; }
+@media (max-width: 48rem) {
+    body { display: block; }
+    nav { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 1.5rem 1rem 3rem; }
+}

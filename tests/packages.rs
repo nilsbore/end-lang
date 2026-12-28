@@ -647,3 +647,115 @@ fn c_code_can_be_downloaded() {
         world.fails("one", message);
     }
 }
+
+/// The files in a directory with pages. Every link in them has to lead somewhere, and there is no name twice.
+#[track_caller]
+fn pages(directory: &Path) -> Vec<(String, String)> {
+    let mut pages: Vec<(String, String)> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.file_name().unwrap().to_str().unwrap().to_string(), fs::read_to_string(&path).unwrap()))
+        .collect();
+    pages.sort();
+    let values = |text: &str, name: &str| -> Vec<String> {
+        let start = format!(" {}=\"", name);
+        text.split(&start[..]).skip(1).map(|rest| rest.split('"').next().unwrap().to_string()).collect()
+    };
+    for (file, text) in &pages {
+        let mut ids = values(text, "id");
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "a name is twice in {}", file);
+        for link in values(text, "href").into_iter().filter(|link| !link.starts_with("http")) {
+            let (to, id) = link.split_once('#').unwrap_or((&link, ""));
+            let to = if to.is_empty() { &file[..] } else { to };
+            let page = pages.iter().find(|(name, _)| name == to);
+            let is_there = page.map_or(false, |(_, text)| id.is_empty() || text.contains(&format!(" id=\"{}\"", id)));
+            assert!(is_there, "{} has a link to {}, which is not there", file, link);
+        }
+    }
+    pages
+}
+
+#[test]
+fn pages_describe_what_others_can_use() {
+    let world = World::new();
+    world.write("numbers", &[
+        ("dacapo.toml", "name = \"numbers\""),
+        ("mod.end", "# Twice\nexport def double(n: i32) -> i32 = n * 2\nexport def other() -> i32 = 1"),
+    ]);
+    world.write("shapes", &[
+        ("dacapo.toml", "name = \"shapes\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
+        ("mod.end", "# All kinds of shapes. `Circle` is one.\nexport from circle import Circle\nexport from numbers import double\n"),
+        ("circle.end", "# Round\nexport def type Circle = {private radius: i32}\n# With this size\nexport def Circle.new(radius: i32) -> Circle = {radius}\n\
+                        export def internal() -> i32 = 1\n"),
+        ("main.end", "def main() -> () = ()"),
+        ("tests/all.end", "def test \"nothing\" = ()"),
+    ]);
+    // For a library, that is what `mod.end` exports, wherever it comes from.
+    assert_eq!(world.compiler("shapes", &["doc"]), (0, "wrote target/doc/index.html\n".to_string()));
+    let found = pages(&world.path("shapes/target/doc"));
+    let [(name, page)] = &found[..] else { panic!("{:?}", found) };
+    assert_eq!(name, "index.html");
+    for there in ["<h1>shapes</h1>", "<a href=\"#Circle\"><code>Circle</code></a> is one", "<p>Round</p>", "id=\"Circle.new\"", "<p>With this size</p>", "<p>Twice</p>"] {
+        assert!(page.contains(there), "{}\n{}", there, page);
+    }
+    assert!(!page.contains("internal") && !page.contains("other") && !page.contains("radius</a>"), "{}", page);
+
+    // For a program, every module has a page.
+    world.write("app", &[
+        ("dacapo.toml", "name = \"app\""),
+        ("main.end", "# Does <nothing>.\n\nfrom index import Thing\ndef main() -> () = ()"),
+        ("index.end", "# A list of things: all of them\n\nexport def type Thing = {n: i32}"),
+        ("use/deep.end", "from index import Thing\nexport from index import Thing\nexport def use(thing: Thing) -> i32 = thing.n"),
+        ("hidden.end", "def nobody() -> () = ()"),
+    ]);
+    assert_eq!(world.compiler("app/use", &["doc"]), (0, "wrote ../target/doc/index.html\n".to_string()));
+    let directory = world.path("app/target/doc");
+    let found = pages(&directory);
+    assert_eq!(found.iter().map(|(name, _)| &name[..]).collect::<Vec<_>>(), ["index-.html", "index.html", "use.deep.html"]);
+    assert!(found[1].1.contains("<p>Does &lt;nothing&gt;.</p>") && found[1].1.contains("A list of things: all of them"), "{}", found[1].1);
+    assert!(found[2].1.contains("(thing: <a href=\"index-.html#Thing\">Thing</a>)"), "{}", found[2].1);
+
+    // Old pages go away, but nothing else does.
+    fs::remove_file(world.path("app/use/deep.end")).unwrap();
+    fs::write(directory.join("own.html"), "mine").unwrap();
+    assert_eq!(world.compiler("app", &["doc"]).0, 0);
+    assert!(!directory.join("use.deep.html").exists());
+    assert_eq!(fs::read_to_string(directory.join("own.html")).unwrap(), "mine");
+    world.write("site", &[("index.html", "a page of somebody"), ("index-.html", "<meta name=\"generator\" content=\"dacapo doc\">")]);
+    let (code, printed) = world.compiler("app", &["doc", "-o", "../site"]);
+    assert!(code == 1 && printed.contains("was not made by `dacapo doc`"), "{}", printed);
+    assert_eq!(world.read("site/index.html"), "a page of somebody");
+    assert!(world.path("site/index-.html").exists());
+
+    // Mistakes are shown as for `check`, and nothing is written.
+    world.write("app", &[("hidden.end", "def nobody() -> i32 = missing")]);
+    let (code, printed) = world.compiler("app", &["doc", "--error-format=short", "-o", "new"]);
+    assert!(code == 1 && printed.contains("hidden.end:1:23: error"), "{}", printed);
+    assert!(!world.path("app/new").exists());
+}
+
+#[test]
+fn pages_of_the_library_and_examples_have_no_dead_links() {
+    let world = World::new();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    fs::create_dir(world.path("here")).unwrap();
+    let (code, printed) = world.compiler("here", &["doc", "--library", "-o", "library"]);
+    assert_eq!((code, &printed[..]), (0, "wrote library/index.html\n"));
+    let library = pages(&world.path("here/library"));
+    let page = |name: &str| &library.iter().find(|(file, _)| file == name).unwrap().1;
+    for there in ["id=\"Vec.push\"", "id=\"String.trim\"", "id=\"range\""] {
+        assert!(page("library.html").contains(there), "{}", there);
+    }
+    assert!(page("std.random.html").contains("<a href=\"library.html#Range\">Range</a>"));
+    // Handles have nothing to show.
+    assert!(page("library.html").contains("<b>without</b> <b>copy</b></pre>"));
+    for example in ["module_system", "gtk", "gui", "site", "sqlite", "sales"] {
+        let path = examples.join(example);
+        let (code, printed) = world.compiler("here", &["doc", path.to_str().unwrap(), "-o", example]);
+        assert_eq!(code, 0, "{}", printed);
+        assert!(!pages(&world.path("here").join(example)).is_empty());
+    }
+}
