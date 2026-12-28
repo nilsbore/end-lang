@@ -18,7 +18,7 @@ pub fn verify(checked: &Checked) {
             let params = body.locals.iter().zip(&def.params);
             assert!(body.locals.len() >= def.params.len());
             params.for_each(|(local, param)| assert_eq!(local.ty, param.ty));
-            Verifier::run(env, &def.generics, &def.result, body);
+            Verifier::run(env, &def.generics, &def.given(), body);
         }
         for (def, body) in env.modules[module].consts.iter().zip(&bodies.consts) {
             Verifier::run(env, &[], &def.ty, body);
@@ -109,7 +109,7 @@ impl<'a> Verifier<'a> {
                     _ => ty,
                 };
                 let params = params.into_iter().zip(&func.params).map(written).collect();
-                self.equal(&Ty::Func(params, Box::new(result)), ty);
+                self.equal(&Ty::Func(params, Box::new(given(&func.result_permission, result))), ty);
             }
             ExprKind::Closure(closure) => {
                 let locals = &closure.body.locals;
@@ -343,7 +343,8 @@ impl<'a> Verifier<'a> {
                     let bound = param.bound.subst(type_args);
                     assert_eq!(self.infer.unsatisfied(arg, &bound), None);
                 }
-                self.signature(*id, type_args)
+                let (params, result) = self.signature(*id, type_args);
+                (params, given(&env.func(*id).result_permission, result))
             }
             Callee::TraitMember { trait_, member, ty } => {
                 self.known(ty);
@@ -352,7 +353,7 @@ impl<'a> Verifier<'a> {
                 trait_.args.iter().for_each(|ty| self.known(ty));
                 let self_type = trait_.with(ty);
                 let params = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
-                (params, member.result.subst(&self_type))
+                (params, given(&member.result_permission, member.result.subst(&self_type)))
             }
             Callee::Value(function) => {
                 self.expr(function);

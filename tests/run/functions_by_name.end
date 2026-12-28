@@ -14,7 +14,7 @@ def main() -> () =
     print(collect(all.items().map(size)))
     let deep = [[[1, 2]], [[5]]]
     print(collect(deep.items().map(firstOf).map(fn(v) => v.len())))
-    let own = collect(deep.items().map(firstOf))
+    let own = collect(deep.items().map(firstOf).shared())
     deep.mut.push([[9]])
     own.mut.push([3])
     print(own)

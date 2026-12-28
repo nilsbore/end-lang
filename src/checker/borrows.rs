@@ -837,7 +837,12 @@ impl<'a> Builder<'a> {
         let (changed, read): (Vec<_>, Vec<_>) = args.iter().partition(|(index, _)| is_mut(*index));
         let mut held: Vec<(usize, Option<LocalId>)> = Vec::new();
         for (index, arg) in read.into_iter().chain(changed.iter().copied()) {
-            let sources = self.value(arg);
+            // A `ref` in the result can lead to this, and then it is not enough that the function got a copy.
+            let is_source = origins.as_ref().map_or(true, |origins| origins.contains(index));
+            let sources = match env.is_referring(&expr.ty) && is_source && !is_mut(*index) && !self.moves.contains(&(arg as *const Expr)) {
+                true => self.reference(arg),
+                false => self.value(arg),
+            };
             held.push((*index, self.hold(sources)));
         }
         for held in held.iter().map(|(_, held)| *held).chain([function]) {

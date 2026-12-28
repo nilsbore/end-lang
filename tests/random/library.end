@@ -53,6 +53,7 @@ def copied(x: T) -> T for T: type = x.share
 def makeT(kids: given Vec[Tree], n: i32, v: given Vec[i32]) -> Tree = {n = n, v = v.give, kids = kids.give}
 def makeB(b: given Tree, a: given Vec[i32]) -> Two = {a = a.give, b = b.give}
 def lent(x: T) -> ref[x] T for T: type = x
+def through(f: (T) -> ref T, x: T) -> ref[f, x] T for T: type = f(x)
 def store(all: mut Vec[ref T], x: T) -> () for T: type = all.mut.push(x.ref)
 def mixV(x: Vec[i32], n: i32) -> i32 = cap(sumV(x) * 3 + n)
 def changedV(x: mut Vec[i32]) -> i32 =

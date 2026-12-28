@@ -177,7 +177,7 @@ pub fn check_func(
             return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
         }
     };
-    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.result.clone());
+    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
     if func.is_derived {
         // Nothing in it was written.
         checker.index = None;
@@ -189,7 +189,7 @@ pub fn check_func(
     for (id, item) in func.args.iter().enumerate() {
         checker.declared(id, &item.name_span);
     }
-    let want = Want::Type(def.result.clone());
+    let want = Want::Type(def.given());
     checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
     checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
@@ -2346,7 +2346,7 @@ impl<'a> BodyChecker<'a> {
                         _ => param.ty.subst(&args),
                     });
                     let params = params.collect();
-                    let ty = Ty::Func(params, Box::new(def.result.subst(&args)));
+                    let ty = Ty::Func(params, Box::new(def.given().subst(&args)));
                     return Expr { kind: ExprKind::Func(id, args), ty, span: span.clone() };
                 }
                 _ => {}
@@ -2785,7 +2785,14 @@ impl<'a> BodyChecker<'a> {
                 std::iter::once((0, receiver)).chain(rest).collect()
             }
         };
-        Expr { kind: ExprKind::Call(callee, checked), ty: result, span: span.clone() }
+        let mut call = Expr { kind: ExprKind::Call(callee, checked), ty: result, span: span.clone() };
+        let permission = match &call.kind {
+            ExprKind::Call(Callee::Func(id, _), _) => &self.env.func(*id).result_permission,
+            ExprKind::Call(Callee::TraitMember { trait_, member, .. }, _) => &self.env.trait_(trait_.id).members[*member].result_permission,
+            _ => &None,
+        };
+        call.ty = given(permission, call.ty);
+        call
     }
 
     fn construct(
