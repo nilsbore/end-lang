@@ -1049,6 +1049,7 @@ impl<'a> Checker<'a> {
                 (function.ty.function_params().iter().map(value_passing).collect(), &None)
             }
         };
+        let result = if no_ref() && !is_mut(result) { &None } else { result };
         let mut changed: Vec<(Path, &Span)> = Vec::new();
         for (index, arg) in args {
             let known = self.errors.len();
@@ -1106,7 +1107,7 @@ impl<'a> Checker<'a> {
             Callee::Value(_) => return self.env.is_referring(ty),
         };
         let is_named = |origins: &Vec<crate::ast::Place>| origins.iter().any(|place| params[index].name.as_ref() == Some(&place.root));
-        (permission.is_some() || self.env.is_referring(result)) && origins.as_ref().map_or(true, is_named)
+        (permission.is_some() && (is_mut(permission) || !no_ref()) || self.env.is_referring(result)) && origins.as_ref().map_or(true, is_named)
     }
 
     /// Show what the parameter says, for new errors about this argument.

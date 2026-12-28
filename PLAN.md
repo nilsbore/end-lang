@@ -259,6 +259,22 @@ easy to inspect.
 - **Enums**: tag plus payload.
 - **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
 
+### An experiment without `ref`
+
+Compiled programs do not know `ref`: whatever a function gives, or a value has in it, has an owner that is counted. With `END_NO_REF=1`, the compiler treats every `ref` in a result or type as a value of one's own, and
+`x.ref` as `x.share`, without a change of any source. Found out on 2026-12-28:
+
+- The library, all of its 284 tests, `backup`, `runner`, `sales` and `settings` work as they are. No program prints anything else, and `sorting`, `pools`, `words` and `records` take the same time
+- 4 programs in `tests/run` and the examples `site` and `gui` need changes, usually a `.share`
+- 12 random programs did the same with the sanitizers
+
+What `ref` does that something else would have to do:
+
+- **A change that nobody sees.** `if let Some(p) = people.first(): p.tags.mut.push("x")` is an error now, and would do nothing. `p.name = "x"` is still an error, since nothing uses `p` later. That rule would have to know calls too
+- **Two of what should be there once.** `randoms.first()` gives a second `Random` with the same numbers. Only types `without copy` have that problem, but so do `Vec` and trees, where it does not matter
+- **A function that was there before**, as in `-> ref[self] () -> i32`. Without it, `gui` is refused, because a function that a call gives counts as one that uses the arguments
+- **What is only good while something else is there**, as in `make().name()` with a `Cleanup`. Nothing in the library or the examples says that, only tests of the compiler
+
 ### The last form, and proofs
 
 **Decided (2026-12-27):** before LLVM, every function gets a form with concrete types in which each use of memory is a statement, and a checker has to accept that. `MIR.md` has the

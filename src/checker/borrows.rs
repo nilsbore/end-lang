@@ -152,7 +152,7 @@ impl Inside {
 }
 
 fn borrows(permission: &Option<Permission>) -> bool {
-    permission.as_ref().map_or(false, |permission| matches!(permission.kind, PermissionKind::Ref | PermissionKind::Mut))
+    permission.as_ref().map_or(false, |permission| permission.kind == PermissionKind::Mut || permission.kind == PermissionKind::Ref && !no_ref())
 }
 
 impl HeldLoan {
@@ -892,7 +892,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
+        let gives_borrowed = permission.as_ref().map(|permission| permission.kind).filter(|kind| *kind != PermissionKind::Ref || !no_ref());
         let inside = match callee {
             Callee::Func(id, _) => Inside::of_func(env, env.func(*id)),
             Callee::TraitMember { trait_, member, .. } => {

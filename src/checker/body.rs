@@ -1145,7 +1145,8 @@ impl<'a> BodyChecker<'a> {
                     ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
                     ast::AccessOp::Give | ast::AccessOp::Mut => inner.ty.clone(),
                 };
-                Expr { kind: ExprKind::Access(*op, Box::new(inner)), ty, span }
+                let op = if no_ref() && *op == ast::AccessOp::Ref { ast::AccessOp::Share } else { *op };
+                Expr { kind: ExprKind::Access(op, Box::new(inner)), ty, span }
             }
         }
     }
@@ -1775,6 +1776,7 @@ impl<'a> BodyChecker<'a> {
                 ast::AccessOp::Share => self.infer.shallow(&ty).unheld().clone(),
                 ast::AccessOp::Give | ast::AccessOp::Mut => ty,
             };
+            let op = if no_ref() && op == ast::AccessOp::Ref { ast::AccessOp::Share } else { op };
             (name, Expr { kind: ExprKind::Access(op, Box::new(field)), ty, span: span.clone() })
         });
         Some((fields.collect(), shown))
@@ -1806,7 +1808,7 @@ impl<'a> BodyChecker<'a> {
             Callee::TraitMember { trait_, member, .. } => &self.env.trait_(trait_.id).members[*member].result_permission,
             Callee::Value(_) => return false,
         };
-        permission.as_ref().map_or(false, |found| matches!(found.kind, ast::PermissionKind::Ref | ast::PermissionKind::Mut))
+        permission.as_ref().map_or(false, |found| found.kind == ast::PermissionKind::Mut || found.kind == ast::PermissionKind::Ref && !no_ref())
     }
 
     /// Build a value of a type from all of its fields.

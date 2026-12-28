@@ -318,6 +318,12 @@ mod size_tests {
     }
 }
 
+/// An experiment: whatever a function gives, or a value has in it, is a value of its own.
+pub fn no_ref() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| std::env::var_os("END_NO_REF").is_some())
+}
+
 impl Ty {
     pub fn unit() -> Ty {
         Ty::Tuple(Vec::new())
@@ -328,6 +334,9 @@ impl Ty {
     }
 
     pub fn held(hold: Hold, ty: Ty) -> Ty {
+        if hold == Hold::Ref && no_ref() {
+            return ty;
+        }
         if hold == Hold::MutParam {
             return Ty::Held(hold, Box::new(ty));
         }
