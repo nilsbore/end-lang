@@ -1336,7 +1336,8 @@ impl<'a> BodyChecker<'a> {
             return Expr { kind: ExprKind::Block(vec![let_, value]), ty, span: span.clone() };
         }
         let position = self.map_method(object.clone(), map, &args, "positionOf", &[(None, key.clone())], &key.1);
-        let values = self.part(object, "allValues");
+        let values = self.part(object, "kept");
+        let values = self.part(values, "allValues");
         let ty = args.into_iter().nth(1).unwrap_or(Ty::Error);
         Expr { kind: ExprKind::Index(Box::new(values), Box::new(position)), ty, span: span.clone() }
     }
@@ -1414,7 +1415,10 @@ impl<'a> BodyChecker<'a> {
             let parts = if is_set { &["allKeys"][..] } else { &["allKeys", "allValues"] };
             for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
                 let first = checker.frame.locals.len();
-                let place = map(checker);
+                let mut place = map(checker);
+                if *name == "allValues" {
+                    place = checker.part(place, "kept");
+                }
                 let place = Box::new(checker.part(place, name));
                 let at = Expr { kind: ExprKind::Local(index), ty: i32_.clone(), span: start.clone() };
                 let span = pattern.span().clone();
@@ -1780,9 +1784,12 @@ impl<'a> BodyChecker<'a> {
     fn shown_place(&self, place: &Expr) -> String {
         match &place.kind {
             ExprKind::Field(object, name) => format!("{}.{}", self.shown_place(object), name),
-            // `map[key]` is an element of this private field.
+            // `map[key]` is an element of `kept.allValues`, which are private fields.
             ExprKind::Index(object, _) => match &object.kind {
-                ExprKind::Field(map, name) if name == "allValues" => format!("{}[...]", self.shown_place(map)),
+                ExprKind::Field(values, name) if name == "allValues" => match &values.kind {
+                    ExprKind::Field(map, _) => format!("{}[...]", self.shown_place(map)),
+                    _ => format!("{}[...]", self.shown_place(values)),
+                },
                 _ => format!("{}[...]", self.shown_place(object)),
             },
             ExprKind::Access(_, inner) => self.shown_place(inner),

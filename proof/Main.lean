@@ -12,7 +12,7 @@ def main (args : List String) : IO UInt32 := do
       mistakes := mistakes + 1
     | .ok module =>
       functions := functions + module.functions.length
-      proven := proven + (module.functions.filter fun f => (module.context f).isCovered).length
+      proven := proven + (module.functions.filter module.isCovered).length
       for (symbol, message) in module.check do
         IO.eprintln s!"{path}: `{symbol}`: {message}"
         mistakes := mistakes + 1

@@ -3,7 +3,7 @@
 //! Everything that happens to memory is a statement of its own there: conversions between types become new records, a shared `Vec` or box is
 //! copied before something in it changes, and temporary values are released.
 
-use super::emit::{passed_on, size, ClosureId, Instance, ModuleWriter, Signature, MAX_TYPE_SIZE};
+use super::emit::{passed_on, size, ClosureId, Definition, Instance, ModuleWriter, Signature, MAX_TYPE_SIZE};
 use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
@@ -148,6 +148,8 @@ pub struct Built {
 
 struct Builder<'m, 'a> {
     module: &'m mut ModuleWriter<'a>,
+    /// The module of the source code.
+    home: usize,
     graph: &'m ir::Function,
     /// Where the graph is from, if it is in the program.
     definition: Option<&'m ClosureId>,
@@ -157,10 +159,27 @@ struct Builder<'m, 'a> {
     current: BlockId,
     span: Span,
     calls: Vec<String>,
+    /// Which variables of the graph have the same value for as long as they have one.
+    constant: Vec<bool>,
+}
+
+/// The variables that get a value only once, and that nothing else changes.
+fn constants(graph: &ir::Function) -> Vec<bool> {
+    let mut changes: Vec<usize> = (0..graph.locals.len()).map(|id| usize::from(id < graph.params || graph.captures.contains(&id))).collect();
+    for statement in graph.blocks.iter().flat_map(|block| &block.statements) {
+        let ir::Statement::Assign { target, value, .. } = statement else { continue };
+        changes[target.local] += 1;
+        let (_, places) = value.parts();
+        for place in places.into_iter().chain(if let ir::Value::Address(place) = value { Some(place) } else { None }) {
+            changes[place.local] += 1;
+        }
+    }
+    changes.into_iter().map(|count| count <= 1).collect()
 }
 
 pub fn build(
     module: &mut ModuleWriter,
+    home: usize,
     graph: &ir::Function,
     definition: Option<&ClosureId>,
     args: &[Ty],
@@ -170,6 +189,7 @@ pub fn build(
     let signature = module.concrete(signature)?;
     let mut builder = Builder {
         module,
+        home,
         graph,
         definition,
         args,
@@ -178,6 +198,7 @@ pub fn build(
         current: 0,
         span: 0..0,
         calls: Vec::new(),
+        constant: constants(graph),
     };
     for local in &graph.locals {
         let ty = local.ty.subst(args);
@@ -380,6 +401,40 @@ impl Builder<'_, '_> {
         Ok((at, ty))
     }
 
+    /// A place that a pointer leads to, after `place` has found it. The numbers of elements on the way there are in variables that nothing
+    /// changes. So the pointer is another name for the place for as long as it is used, which is how the proof understands it.
+    fn lasting(&mut self, mut at: Place) -> Place {
+        let statements = &mut self.blocks[self.current].statements;
+        let is_on_the_way = |statement: &Statement| matches!(&statement.op, Op::Unique(place) if place.local == at.local && at.path.starts_with(&place.path));
+        let mut first = statements.iter().rposition(|statement| !is_on_the_way(statement)).map_or(0, |last| last + 1);
+        for index in 0..at.path.len() {
+            let Step::Element(Index::Local(old), _) = at.path[index] else { continue };
+            // What is known about the cases of this element is not known about one with another number.
+            let has_case = at.path[index..].iter().any(|step| matches!(step, Step::Value(..) | Step::Part(_)));
+            if has_case || self.constant.get(old) == Some(&true) {
+                continue;
+            }
+            self.locals.push(Local { is_lent: false, ..self.locals[old].clone() });
+            let new = self.locals.len() - 1;
+            self.locals[new].kind = Kind::Owned;
+            let rename = |path: &mut [Step]| {
+                if let Some(Step::Element(number, _)) = path.get_mut(index) {
+                    *number = Index::Local(new);
+                }
+            };
+            rename(&mut at.path);
+            for statement in &mut statements[first..] {
+                if let Op::Unique(place) = &mut statement.op {
+                    rename(&mut place.path);
+                }
+            }
+            let copy = Op::Assign(new, Value::Use(Operand::Copy(Place::local(old))));
+            statements.insert(first, Statement { op: copy, span: self.span.clone() });
+            first += 1;
+        }
+        at
+    }
+
     /// Go into a box, if it is one.
     fn inside(&self, at: &mut Place, ty: TypeId) -> TypeId {
         let Shape::Box(contents) = self.shape(ty) else { return ty };
@@ -413,7 +468,8 @@ impl Builder<'_, '_> {
             at.path.push(Step::Field(field));
             let kind = if changes { Kind::Pointer } else { Kind::Borrowed };
             let (local, _) = *found.get_or_insert_with(|| (self.temporary(ty, kind), ty));
-            self.assign(local, if changes { Value::Address(at) } else { Value::Borrow(at) });
+            let value = if changes { Value::Address(self.lasting(at)) } else { Value::Borrow(at) };
+            self.assign(local, value);
             self.end_then(End::Goto(done), no);
         }
         self.end_then(End::Unreachable, done);
@@ -615,7 +671,10 @@ impl Builder<'_, '_> {
         let ty = self.locals[target].ty;
         let value = match value {
             ir::Value::Call(callee, args) => return self.call(target, callee, args),
-            ir::Value::Address(place) => Value::Address(self.place(place, true)?.0),
+            ir::Value::Address(place) => {
+                let (at, _) = self.place(place, true)?;
+                Value::Address(self.lasting(at))
+            }
             ir::Value::Use(ir::Operand::Place(place, ir::Mode::Borrow)) if self.locals[target].kind == Kind::Borrowed => {
                 let (at, from) = self.place(place, false)?;
                 assert!(self.same(from, ty), "a `{}` cannot be borrowed as a `{}`", self.types().get(from).name, self.types().get(ty).name);
@@ -729,13 +788,13 @@ impl Builder<'_, '_> {
         Ok(Value::Closure(symbol, params, args))
     }
 
-    fn callee(&mut self, callee: &ir::Callee) -> Result<(Callee, Signature), String> {
+    fn callee(&mut self, callee: &ir::Callee) -> Result<(Callee, Signature, Option<Built>), String> {
         let instance = match callee {
             ir::Callee::Value(operand) => {
                 let ir::Operand::Place(place, _) = operand else { unreachable!("{:?} is no function", operand) };
                 let (at, ty) = self.place(place, false)?;
                 let ty = self.types().get(ty).ty.clone();
-                return Ok((Callee::Value(at), self.module.signature_of_value(&ty)));
+                return Ok((Callee::Value(at), self.module.signature_of_value(&ty), None));
             }
             ir::Callee::Func(id, args) => Instance::Func(*id, args.iter().map(|ty| self.known(ty)).collect()),
             ir::Callee::Member { trait_, member, ty } => {
@@ -756,12 +815,71 @@ impl Builder<'_, '_> {
         let signature = self.module.signature(&instance);
         // A call that says where it stopped says it better than the function that stops.
         let is_panic = matches!(&instance, Instance::Func(id, _) if self.module.program.env.is_prelude_func(*id, "panic"));
+        if signature.gives_mut {
+            if let Some(built) = self.inlined(&instance, &signature)? {
+                return Ok((Callee::Panic, signature, Some(built)));
+            }
+        }
         let symbol = self.reference(instance)?;
-        Ok((if is_panic { Callee::Panic } else { Callee::Func(symbol, signature.is_placed) }, signature))
+        Ok((if is_panic { Callee::Panic } else { Callee::Func(symbol, signature.is_placed) }, signature, None))
+    }
+
+    /// Functions that give a `mut` are usually only a few lines that find a place, such as `map.mut.at(key)`. They become a part of whoever calls them, where it
+    /// is clear which place that is. Not if they call themselves.
+    fn inlined(&mut self, instance: &Instance, signature: &Signature) -> Result<Option<Built>, String> {
+        let Instance::Func(id, args) = instance else { return Ok(None) };
+        let graph = &self.module.program.modules[id.module].funcs[id.index];
+        // Messages of the library are about the call, and others have to be from the same file.
+        let is_found = id.module == self.home || self.module.program.env.is_library(id.module);
+        if graph.builtin || !is_found || signature.lent.contains(&true) || self.module.inlining.contains(instance) {
+            return Ok(None);
+        }
+        self.module.inlining.push(instance.clone());
+        let definition = ClosureId { definition: Definition::Func(*id), path: Vec::new() };
+        let mut built = build(self.module, id.module, graph, Some(&definition), args, String::new(), signature);
+        self.module.inlining.pop();
+        if let (Ok(built), true) = (&mut built, id.module != self.home) {
+            let span = self.span.clone();
+            built.function.each_span(&mut |other| *other = span.clone());
+        }
+        let calls_one = |statement: &Statement| matches!(&statement.op, Op::Assign(_, Value::Call(_, signature, _)) if signature.gives_mut);
+        Ok(Some(built?).filter(|built| !built.function.blocks.iter().flat_map(|block| &block.statements).any(calls_one)))
+    }
+
+    /// Put a function here instead of a call. Its variables and blocks come after the others.
+    fn put(&mut self, target: LocalId, built: Built, args: Vec<Arg>) {
+        let Built { mut function, calls, .. } = built;
+        let (locals, blocks) = (self.locals.len(), self.blocks.len());
+        let result = locals + function.result;
+        // It has the one of the caller.
+        function.locals[function.result].kind = Kind::Borrowed;
+        function.each_local(&mut |id| *id = if *id + locals == result { target } else { *id + locals });
+        self.locals.extend(function.locals);
+        for (index, arg) in args.into_iter().enumerate() {
+            let value = match arg {
+                Arg::Own(operand) => Value::Use(operand),
+                Arg::Borrow(Input::Constant(constant, ty)) => Value::Use(Operand::Constant(constant, ty)),
+                Arg::Borrow(Input::Place(place)) => Value::Borrow(place),
+                Arg::Mut(place) => Value::Address(place),
+                Arg::Lend(_) => unreachable!("{:?} is not lent to such a function", arg),
+            };
+            self.assign(locals + index, value);
+        }
+        self.calls.extend(calls);
+        let done = blocks + function.blocks.len();
+        for mut block in function.blocks {
+            match &mut block.end {
+                End::Return => block.end = End::Goto(done),
+                end => end.targets_mut().into_iter().for_each(|target| *target += blocks),
+            }
+            self.blocks.push(block);
+        }
+        self.blocks.push(Block::default());
+        self.end_then(End::Goto(blocks), done);
     }
 
     fn call(&mut self, target: LocalId, callee: &ir::Callee, args: &[ir::Argument]) -> Result<(), String> {
-        let (callee, signature) = self.callee(callee)?;
+        let (callee, signature, inlined) = self.callee(callee)?;
         let signature = self.module.concrete(&signature)?;
         let mut passed = Vec::new();
         // Made for the call, but only borrowed by it.
@@ -770,7 +888,8 @@ impl Builder<'_, '_> {
             let read;
             let operand = match arg {
                 ir::Argument::Mut(place) if param.kind == Kind::Pointer && !param.is_lent => {
-                    passed.push(Arg::Mut(self.place(place, true)?.0));
+                    let (at, _) = self.place(place, true)?;
+                    passed.push(Arg::Mut(if inlined.is_some() { self.lasting(at) } else { at }));
                     continue;
                 }
                 // Generic code lets a function change this, but the one of this type only reads it.
@@ -801,6 +920,11 @@ impl Builder<'_, '_> {
             };
             made.push(local);
             passed.push(pass(Place::local(local)));
+        }
+        if let Some(built) = inlined {
+            self.put(target, built, passed);
+            made.into_iter().for_each(|local| self.release(local));
+            return Ok(());
         }
         let (result, ty) = (signature.result, self.locals[target].ty);
         let is_direct = signature.gives_mut || self.same(result, ty);

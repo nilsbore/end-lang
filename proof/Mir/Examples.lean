@@ -252,6 +252,33 @@ example : is (result []) (some (.ref 0), [some 1, none]) = true := by native_dec
 
 end Changing
 
+/-! Pointers that are variables. -/
+
+namespace Pointers
+
+def pointer : Param := ⟨1, .pointer, false⟩
+
+/-- `let a = pair.left.mut` and `let b = pair.right.mut`, which are used in turns. `ops` come after that. -/
+def function (ops : List Op) : Function := ⟨"example", ⟨[⟨3, .owned, false⟩, tree .borrowed], 3, false⟩, [],
+  [⟨3, .owned, false⟩, tree .borrowed, ⟨3, .owned, false⟩, pointer, pointer], 2,
+  [⟨{ live := [0, 1] }, [.assign 3 (.address left), .assign 4 (.address right')] ++ ops ++ [.assign 2 (.use (.move 0))], .return⟩]⟩
+
+def module (ops : List Op) : Module := { types := pairs, functions := [function ops], signatures := [("example", (function ops).signature)] }
+def isFine (ops : List Op) : Bool := (module ops).check.isEmpty && (module ops).isCovered (function ops)
+
+def first : Place := ⟨some 3, []⟩
+def second : Place := ⟨some 4, []⟩
+def change (place : Place) : Op := .replace place (.copy ⟨some 1, []⟩)
+
+example : isFine [change first, change second, change first] = true := by native_decide
+-- Whoever uses the place in another way ends the pointer.
+example : isFine [change first, change left, change first] = false := by native_decide
+example : isFine [change first, change left] = true := by native_decide
+-- Without names, there are only places.
+example : (function [change first]).withoutNames.blocks.map (·.ops.map (·.changed)) = [[[3], [4], [0], [2]]] := by native_decide
+
+end Pointers
+
 /-! And whole programs are accepted, such as one whose `main` calls a function that gives its argument back. -/
 
 def same : Function := ⟨"same", ⟨[⟨0, .owned, false⟩], 0, false⟩, [], [⟨0, .owned, false⟩, ⟨0, .owned, false⟩], 1,

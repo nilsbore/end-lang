@@ -211,7 +211,7 @@ fn forget_unused(types: &Types, function: &Function, entries: &mut [Option<State
             in_place(place, &mut |id| needed.add(id));
         }
     }
-    // Who calls a function needs what that changes, on all ways that lead there.
+    // Who calls a function needs what that changes, and who uses a pointer needs the way to its place, wherever that is still the case.
     let mut captured = vec![Bits::default(); entries.len()];
     let mut open: Vec<BlockId> = (0..entries.len()).rev().collect();
     while let Some(index) = open.pop() {
@@ -219,7 +219,9 @@ fn forget_unused(types: &Types, function: &Function, entries: &mut [Option<State
         let mut missing: Vec<LocalId> = Vec::new();
         for (id, loans) in &state.loans {
             if used[index].has(*id) || missing.contains(id) {
-                missing.extend(loans.iter().filter(|loan| loan.kind == LoanKind::Captured && loan.place.local != OUTSIDE).map(|loan| loan.place.local));
+                for loan in loans.iter().filter(|loan| loan.place.local != OUTSIDE) {
+                    in_place(&loan.place, &mut |id| missing.push(id));
+                }
             }
         }
         for target in function.blocks[index].end.targets() {

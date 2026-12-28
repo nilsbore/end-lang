@@ -972,12 +972,12 @@ def firstSlot(hash: u64, size: i32) -> i32 = builtin
 # first slot for its hash, or in one of those that follow without a gap.
 export def type Map for K: type, V: type without copy = {
     private allKeys: Vec[K],
-    private allValues: Vec[V],
+    private kept: Values[V],
     private hashes: Vec[u64],
     private slots: Vec[i32],
 }
 
-export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {allKeys = [], allValues = [], hashes = [], slots = []}
+export def Map[K, V].new() -> Map[K, V] for K: type, V: type = {allKeys = [], kept = {allValues = []}, hashes = [], slots = []}
 
 export def toMap(entries: Vec[(K, V)]) -> Map[K, V] for K: Hash, V: type =
     let result: Map[K, V] = Map[K, V].new()
@@ -993,7 +993,7 @@ export def Map[K, V].contains(self: Map[K, V], key: K) -> bool for K: Hash, V: t
 export def Map[K, V].get(self: Map[K, V], key: K) -> Option[ref[self] V] for K: Hash, V: type =
     let slot = self.slotOf(key, key.hash())
     if slot < 0: None
-    else: Some(self.allValues[self.slots[slot]].ref)
+    else: Some(self.kept.allValues[self.slots[slot]].ref)
 
 # Add a value, or replace the one that has this key.
 export def Map[K, V].set(self: mut Map[K, V], key: given K, value: given V) -> () for K: Hash, V: type =
@@ -1001,7 +1001,7 @@ export def Map[K, V].set(self: mut Map[K, V], key: given K, value: given V) -> (
     let slot = self.slotOf(key, hash)
     if slot < 0: self.mut.add(key.give, value.give, hash)
     else:
-        self.allValues[self.slots[slot]] = value.give
+        self.kept.allValues[self.slots[slot]] = value.give
 
 # The value of a key, which can be changed. If there is none, it is added first:
 # `groups.mut.at(name, []).push(item)`.
@@ -1011,28 +1011,25 @@ export def Map[K, V].at(self: mut Map[K, V], key: given K, initial: given V) -> 
     let position = if slot < 0: self.len()
     else: self.slots[slot]
     if slot < 0: self.mut.add(key.give, initial.give, hash)
-    self.allValues[position].mut
+    self.kept.allValues[position].mut
 
 # In the order of a loop.
 export def Map[K, V].keys(self: Map[K, V]) -> ref[self] Vec[K] for K: type, V: type = self.allKeys
 
-export def Map[K, V].values(self: Map[K, V]) -> ref[self] Vec[V] for K: type, V: type = self.allValues
+export def Map[K, V].values(self: Map[K, V]) -> ref[self] Vec[V] for K: type, V: type = self.kept.allValues
 
 # The values, to change them in generic code: `scale(prices.mut.valuesMut().mut, 1.1)`. Nothing can be added or taken out, since each
 # belongs to a key. For both, there is `for (key, value) in map.mut`.
-export def Map[K, V].valuesMut(self: mut Map[K, V]) -> mut[self] Values[V] for K: type, V: type = asValues(self.allValues.mut)
+export def Map[K, V].valuesMut(self: mut Map[K, V]) -> mut[self] Values[V] for K: type, V: type = self.kept.mut
 
-export def type Values for V: type without copy = {private all: Vec[V]}
-
-# The same place, since a type with one field looks like that field.
-def asValues(all: mut Vec[V]) -> mut[all] Values[V] for V: type = builtin
+export def type Values for V: type without copy = {private allValues: Vec[V]}
 
 open Collection[V, i32]^Values[V] for V: type
-def nextPlace(self: Values[V], place: given Option[i32]) -> Option[i32] = self.all.nextPlace(place.give)
-def itemAt(self: Values[V], place: i32) -> ref[self] V = self.all[place]
+def nextPlace(self: Values[V], place: given Option[i32]) -> Option[i32] = self.allValues.nextPlace(place.give)
+def itemAt(self: Values[V], place: i32) -> ref[self] V = self.allValues[place]
 close Collection[V, i32]^Values[V]
 
-def CollectionMut[V, i32]^Values[V].changeAt(self: mut Values[V], place: i32) -> mut[self] V for V: type = self.all[place].mut
+def CollectionMut[V, i32]^Values[V].changeAt(self: mut Values[V], place: i32) -> mut[self] V for V: type = self.allValues[place].mut
 
 # Take out the value of a key.
 export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Hash, V: type =
@@ -1046,16 +1043,16 @@ export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Has
         while self.slots[other] != last: other = nextSlot(other, self.slots.len())
         self.slots[other] = position
         self.allKeys.mut.swap(position, last)
-        self.allValues.mut.swap(position, last)
+        self.kept.allValues.mut.swap(position, last)
         self.hashes.mut.swap(position, last)
     self.hashes.mut.pop()
     self.allKeys.mut.pop()
-    self.allValues.mut.pop()
+    self.kept.allValues.mut.pop()
 
 # Pairs, in the order of `keys()`. A pair with a part that can be changed is not a type, so generic code changes `valuesMut()`.
 open Collection[(ref K, ref V), i32]^Map[K, V] for K: type, V: type
 def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.allKeys.nextPlace(place.give)
-def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.allValues[place].ref)
+def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.kept.allValues[place].ref)
 close Collection[(ref K, ref V), i32]^Map[K, V]
 
 # A later pair replaces one with the same key.
@@ -1067,7 +1064,7 @@ def addItem(self: mut Map[K, V], item: given (K, V)) -> () =
 close CollectionFrom[(K, V)]^Map[K, V]
 
 def CollectionGive[TakenPairs[K, V]]^Map[K, V].taken(self: given Map[K, V]) -> TakenPairs[K, V] for K: type, V: type =
-    {keys = self.allKeys.give.taken(), values = self.allValues.give.taken()}
+    {keys = self.allKeys.give.taken(), values = self.kept.allValues.give.taken()}
 
 export def type TakenPairs for K: type, V: type without copy = {private keys: Taken[K], private values: Taken[V]}
 
@@ -1078,7 +1075,7 @@ def Iterate[(K, V)]^TakenPairs[K, V].next(self: mut TakenPairs[K, V]) -> Option[
 
 export def Map[K, V].clear(self: mut Map[K, V]) -> () for K: type, V: type =
     self.allKeys = []
-    self.allValues = []
+    self.kept.allValues = []
     self.hashes = []
     self.slots = []
 
@@ -1115,7 +1112,7 @@ def Map[K, V].add(self: mut Map[K, V], key: given K, value: given V, hash: u64) 
         for position in range(0, self.len()): self.mut.place(position, self.hashes[position])
     self.mut.place(self.len(), hash)
     self.allKeys.mut.push(key.give)
-    self.allValues.mut.push(value.give)
+    self.kept.allValues.mut.push(value.give)
     self.hashes.mut.push(hash)
 
 def Map[K, V].place(self: mut Map[K, V], position: i32, hash: u64) -> () for K: type, V: type =

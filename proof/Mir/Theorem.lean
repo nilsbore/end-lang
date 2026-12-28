@@ -1,4 +1,5 @@
 import Mir.Ready
+import Mir.Names
 
 /-!
 The result: a program whose functions the checker accepts never does anything wrong with memory, whatever its numbers and conditions are, and
@@ -1425,36 +1426,47 @@ theorem never_leaks (hp : p.Accepted) {symbol : String} {main : Function} (hmain
         have := hc; omega
       rw [hc', this]
 
-/-- The program that is in a module. Functions that the proof is not about only have to keep their `Promise`. -/
+/-- The program that is in a module, where pointers that are variables are names for places. Functions that the proof is not about only have to keep their `Promise`. -/
 def Module.program (m : Module) : Program where
   types := m.types
   signatures := (m.signatures.lookup ·)
   captures := fun symbol => (m.functions.find? (·.symbol = symbol)).map fun f => f.captures.map (f.locals.getD · default)
-  functions symbol := (m.functions.find? (·.symbol = symbol)).filter fun f => (m.context f).isCovered
+  functions symbol := ((m.functions.find? (·.symbol = symbol)).filter m.isCovered).map (·.withoutNames)
 
 /-- **If `mircheck` finds no mistake in a module, the theorems are about its program.** -/
 theorem Module.accepted {m : Module} (h : m.check = []) : m.program.Accepted := by
   simp only [Module.check, List.append_eq_nil_iff, List.map_eq_nil_iff, List.filterMap_eq_nil_iff, List.filter_eq_nil_iff] at h
   obtain ⟨htypes, hfunctions⟩ := h
-  have found : ∀ {symbol f}, m.program.functions symbol = some f →
-      m.functions.find? (·.symbol = symbol) = some f ∧ f.symbol = symbol ∧ (m.context f).isCovered = true ∧ m.checkFunction f = .ok () := by
-    intro symbol f h
-    obtain ⟨h₁, h₂⟩ := Option.filter_eq_some_iff.mp h
-    refine ⟨h₁, by simpa using List.find?_some h₁, h₂, ?_⟩
+  have found : ∀ {symbol g}, m.program.functions symbol = some g →
+      ∃ f, m.functions.find? (·.symbol = symbol) = some f ∧ f.symbol = symbol ∧ g = f.withoutNames ∧ m.isCovered f = true ∧ m.checkFunction f = .ok () := by
+    intro symbol g h
+    obtain ⟨f, hf, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨h₁, h₂⟩ := Option.filter_eq_some_iff.mp hf
+    refine ⟨f, h₁, by simpa using List.find?_some h₁, rfl, h₂, ?_⟩
     have := hfunctions f (List.mem_of_find?_eq_some h₁)
     cases hc : m.checkFunction f with
     | ok u => rfl
     | error e => simp only [hc] at this; cases this
-  refine ⟨fun symbol f h => ?_, fun symbol f h => (found h).2.2.1, fun symbol f h => ?_, fun symbol f h => ?_, fun ty h => ?_⟩
-  · obtain ⟨_, _, _, h₄⟩ := found h
-    obtain ⟨_, _, h₅⟩ := ok_bind h₄
-    exact h₅
-  · obtain ⟨_, rfl, _, h₄⟩ := found h
-    obtain ⟨_, h₅, _⟩ := ok_bind h₄
-    simpa using ok_unless h₅
-  · obtain ⟨h₁, _⟩ := found h
+  have covered : ∀ {f : Function}, m.isCovered f = true → (m.context f.withoutNames).isCovered = true ∧ Mir.check (m.context f.withoutNames) = .ok () ∧
+      f.withoutNames.signature = f.signature ∧ f.withoutNames.captures.map (f.withoutNames.locals.getD · default) = f.captures.map (f.locals.getD · default) := by
+    intro f h
+    simp only [Module.isCovered, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨h₁, h₂⟩, h₃⟩, h₄⟩ := h
+    refine ⟨h₁, ?_, h₃, h₄⟩
+    obtain ⟨u, hu⟩ := isOk_ok h₂
+    exact hu
+  refine ⟨fun symbol g h => ?_, fun symbol g h => ?_, fun symbol g h => ?_, fun symbol g h => ?_, fun ty h => ?_⟩
+  · obtain ⟨f, _, _, rfl, h₄, _⟩ := found h
+    exact (covered h₄).2.1
+  · obtain ⟨f, _, _, rfl, h₄, _⟩ := found h
+    exact (covered h₄).1
+  · obtain ⟨f, _, rfl, rfl, h₄, h₅⟩ := found h
+    obtain ⟨_, h₆, _⟩ := ok_bind h₅
+    rw [(covered h₄).2.2.1]
+    simpa using ok_unless h₆
+  · obtain ⟨f, h₁, _, rfl, h₄, _⟩ := found h
     show (m.functions.find? _).map _ = _
-    rw [h₁]; rfl
+    rw [h₁, (covered h₄).2.2.2]; rfl
   · show (m.types.getD ty default).counted = false
     have h : (m.types.getD ty default).size = 0 := h
     by_cases hlt : ty < m.types.size

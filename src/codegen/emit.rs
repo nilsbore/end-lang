@@ -66,7 +66,7 @@ pub enum Definition {
 /// Where a function without a name is: the definition, and its position in each function around it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ClosureId {
-    definition: Definition,
+    pub definition: Definition,
     pub path: Vec<usize>,
 }
 
@@ -114,6 +114,8 @@ pub struct ModuleWriter<'a> {
     pub interned: Interned,
     /// A type that contains ever larger ones, for the error.
     pub endless: Option<crate::checker::types::TypeId>,
+    /// Functions that are being put into their callers right now.
+    pub inlining: Vec<Instance>,
     /// The last form of all functions as text, if somebody wants to see it, and the signatures of those that are not here.
     shown: Option<String>,
     declared: BTreeMap<String, String>,
@@ -135,6 +137,7 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
         layouts: Layouts::new(program.env),
         interned: Interned::default(),
         endless: None,
+        inlining: Vec::new(),
         shown: program.shows_functions.then(String::new),
         declared: BTreeMap::new(),
         text: String::new(),
@@ -613,7 +616,7 @@ impl<'a> ModuleWriter<'a> {
         symbol: &str,
         signature: &Signature,
     ) -> Result<Code, String> {
-        let Built { mut function, names, calls } = build::build(self, graph, definition, args, symbol.to_string(), signature)?;
+        let Built { mut function, names, calls } = build::build(self, home, graph, definition, args, symbol.to_string(), signature)?;
         let types = &self.interned.types;
         let found = mir::check::annotate(types, &mut function)
             .and_then(|()| mir::optimize::simplify(types, &mut function))
@@ -2235,10 +2238,6 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let slot = self.value(format!("lshr i128 {}, 64", product));
                 let slot = self.value(format!("trunc i128 {} to i32", slot));
                 self.line(format!("ret i32 {}", slot));
-                return Ok(());
-            }
-            ("asValues", _) => {
-                self.line("ret ptr %p0".to_string());
                 return Ok(());
             }
             ("startTask" | "newReceiver", _) => {

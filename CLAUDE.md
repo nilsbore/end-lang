@@ -59,6 +59,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
    - `src/codegen/build.rs` makes the last form of each function, once for all types that it is used with. Everything that happens to memory is a statement there
+     Functions that give a `mut` are put into their callers there, if that is possible (`inlined`)
    - `src/mir` has that form. `check.rs` makes sure that it cannot use memory wrongly, and nothing else becomes a program. `MIR.md` explains it, with the rules and what is proven
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
@@ -1013,7 +1014,7 @@ Rules that are easy to miss:
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
-- `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
+- `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - The body of `def Equal^T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
@@ -1037,7 +1038,7 @@ Rules that are easy to miss:
 - A function with a `given` parameter can only be a value if that is always copied, or a `ref` (`owning_function` in `permissions.rs`). Compiled programs call it
   through an `Instance::Borrowing`, which adds the owner. For others, `trees.map(eat)` would make shares without a word, so it is `trees.map(fn(t) => eat(t.share))`
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
-- `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
+- The values of a `Map` are in a `Values`, which `valuesMut` gives. So `m[key]` is `m.kept.allValues[...]`. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
