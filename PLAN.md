@@ -271,7 +271,7 @@ rules and measurements. The reasons for some choices:
 - **The checker exists twice**, since nobody should need Lean to use the compiler
 - **Functions that call others have a stack** in the proof, and no contracts. So recursion needs nothing special, and only functions outside of the proof have to promise something
 - **Paths in memory only have fields and pointers** there. Elements and cases are turned into these, and the comparisons of the checker are proven to be right about them
-- The proof is about the checker in Lean itself, for a part of the language. A small language only for the proof would have been easier, but would say nothing about programs
+- The proof is about the checker in Lean itself. A small language only for the proof would have been easier, but would say nothing about programs
 
 - [x] The form, its checker, and the same in Lean
 - [x] Proofs for owned and borrowed variables, records and boxes, with `unique` and `replace`
@@ -286,12 +286,20 @@ rules and measurements. The reasons for some choices:
 - [x] Functions that change what they have captured, with which it is 98 % (2026-12-28). Whoever gets such a function gets what it changes along with it, for as long as the call takes. The other way was to
   leave everything where it is, and to say in the proof that nobody touches it for as long as the function exists. Then every statement would have to keep that. Now it only has to be true at the moment of the
   call, which the checker knows. For that, a function that is lent became a kind of `mut` parameter in the last form (`pointer lent`), also in the compiler
-- [ ] What `Promise` says about the functions of the runtime is only written down. It could be tested, for example with random calls
+- [x] **Everything that the checker accepts** (2026-12-28). The three steps above each had an idea of their own: values that are lent and come back, names instead of pointers, and functions that take along what they
+  change. Each left something out, and something to believe. All of that is gone, and there is only one idea now, in a proof that is as long as before: a pointer is an address, as in the program, and everybody who waits
+  has a list of what must stay as it is (`Interest`). The first two steps had avoided that, because it looked harder: every statement has to show that it touches nothing on such a list. But that is one theorem for all
+  statements, and not one for each. What made it possible is that the rules became stricter in a few places where nobody had noticed, and simpler in others: calls and functions without a name are checked by the same
+  code, and a function that is called is an argument like any other
+- [x] Several modules. Each is checked on its own, and `link` compares what they believe about each other. For that, types have their full names in the last form
+- [x] The promise of the runtime is checked at every call with `--sanitize=promises`. Checking real programs says more than random calls alone, since the values are those that programs have. A version that
+  calls each function with values made up from its signature would need to know which of them make sense, such as positions in a text
 - [ ] Threads. That is a proof of its own, about as large as all of this. What is known so far:
   - Several threads are several stacks and one heap. All theorems have a number of owners that somebody else has (`extra` in `Inv`), which could be those of the other threads. So what one
     thread does keeps what is known about itself
-  - What is missing is that it also keeps what the others know: it never changes an object that they own too, and the only one with a count of one is the only one that can reach it. `Around` says that about
-    callers, but it compares with the moment of the call, and other threads go on in the meantime. So it has to become something that is true for every step
+  - What is missing is that it also keeps what the others know: it never changes an object that they own too, and the only one with a count of one is the only one that can reach it. `around` in `Inv` says that about
+    callers, but it compares with the moment of the call, and other threads go on in the meantime. So it has to become something that is true for every step. `Respects` is that already, since every step
+    respects the lists of all others, and a thread that waits is like a caller that waits
   - Then a `Mutex`, a channel and the end of a task have to be steps of the machine, which move values between stacks
   - All of this would treat a statement as one step. That real threads cannot tell the difference needs that counts are atomic, and that nobody writes what somebody else reads. The second one would follow
 - [ ] To move a `unique` out of a loop

@@ -28,6 +28,11 @@ const VEC_LENGTH: u64 = 8;
 const VEC_CAPACITY: u64 = 16;
 const VEC_ELEMENTS: u64 = 24;
 
+/// Functions of the runtime that keep something of their own, such as a channel. So there can be more owners afterwards, or fewer.
+const KEEPING: [&str; 5] = ["channelPut", "channelGet", "channelGetWithin", "taskResult", "shouldStop"];
+/// Those that never return, and `changeElements`, which changes something that others have. `parallelEach` makes sure that these are only its own threads.
+const UNCHECKED: [&str; 3] = ["panic", "exit", "changeElements"];
+
 /// A function value points at an object with, after the header, the code, the function that releases
 /// what it captured, and those values as a tuple. The code gets the object as its last argument.
 const CLOSURE_CODE: u64 = BOX_HEADER;
@@ -54,6 +59,9 @@ pub enum Instance {
     /// For what is in a box.
     RetainContents(Ty),
     ReleaseContents(Ty),
+    /// Tells the runtime about every owner in a value, to check its functions.
+    Visit(Ty),
+    VisitContents(Ty),
 }
 
 /// A definition with a graph.
@@ -190,7 +198,9 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
                 Instance::Retain(ty)
                 | Instance::Release(ty)
                 | Instance::RetainContents(ty)
-                | Instance::ReleaseContents(ty) => match ty {
+                | Instance::ReleaseContents(ty)
+                | Instance::Visit(ty)
+                | Instance::VisitContents(ty) => match ty {
                     Ty::Named(id, _) => (id.module, env.type_(*id).span.clone()),
                     _ => unreachable!("{}: {}", env.show(ty), message),
                 },
@@ -288,6 +298,8 @@ impl<'a> ModuleWriter<'a> {
             Instance::Release(ty) => format!("release:{}", self.type_symbol(ty)),
             Instance::RetainContents(ty) => format!("retain contents:{}", self.type_symbol(ty)),
             Instance::ReleaseContents(ty) => format!("release contents:{}", self.type_symbol(ty)),
+            Instance::Visit(ty) => format!("visit:{}", self.type_symbol(ty)),
+            Instance::VisitContents(ty) => format!("visit contents:{}", self.type_symbol(ty)),
         }
     }
 
@@ -399,7 +411,9 @@ impl<'a> ModuleWriter<'a> {
             | Instance::Retain(ty)
             | Instance::Release(ty)
             | Instance::RetainContents(ty)
-            | Instance::ReleaseContents(ty) => (std::slice::from_ref(ty), self.module),
+            | Instance::ReleaseContents(ty)
+            | Instance::Visit(ty)
+            | Instance::VisitContents(ty) => (std::slice::from_ref(ty), self.module),
         };
         if types.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
             let what = match &instance {
@@ -526,6 +540,14 @@ impl<'a> ModuleWriter<'a> {
         name
     }
 
+    /// A number for each function that is checked, which starts at zero.
+    fn counter(&mut self, name: &str) -> String {
+        let counter = format!("@calls.{}", self.strings.len());
+        self.strings.insert(format!("c{} {}", self.strings.len(), name).into_bytes(), counter.clone());
+        let _ = writeln!(self.text, "{} = internal global i64 0", counter);
+        counter
+    }
+
     fn message(&mut self, text: &str) -> String {
         let bytes = [text.as_bytes(), b"\0"].concat();
         let key = [b"m", &bytes[..]].concat();
@@ -560,7 +582,17 @@ impl<'a> ModuleWriter<'a> {
                         true => writer.builtin(&program.env.func(*id).name, &signature)?,
                         false => writer.foreign(*id, &signature)?,
                     }
-                    writer.finish()
+                    let code = writer.finish();
+                    let name = &program.env.func(*id).name;
+                    if program.checks_promises && !UNCHECKED.contains(&&name[..]) {
+                        let plain = format!("plain {}", symbol);
+                        self.define("internal ", &plain, &symbol, &signature, code)?;
+                        let mut writer = FunctionWriter::new(self, id.module);
+                        writer.promise(name, &quote(&plain), &signature)?;
+                        writer.finish()
+                    } else {
+                        code
+                    }
                 } else {
                     let definition = ClosureId { definition: Definition::Func(*id), path: Vec::new() };
                     self.compile(id.module, graph, Some(&definition), args, &symbol, &signature)?
@@ -590,6 +622,8 @@ impl<'a> ModuleWriter<'a> {
             Instance::ReleaseContents(ty) => {
                 return self.counting_function(&symbol, ty, Count::Release, true)
             }
+            Instance::Visit(ty) => return self.counting_function(&symbol, ty, Count::Visit, false),
+            Instance::VisitContents(ty) => return self.counting_function(&symbol, ty, Count::Visit, true),
             Instance::Choose(id, member, ty) => {
                 let signature = self.signature(instance);
                 let graph = build::choosing(&signature, *id, *member, ty);
@@ -657,6 +691,7 @@ impl<'a> ModuleWriter<'a> {
             let function = self.reference(match count {
                 Count::Retain => Instance::Retain(element.clone()),
                 Count::Release => Instance::Release(element.clone()),
+                Count::Visit => Instance::Visit(element.clone()),
             })?;
             code = format!(
                 "  %length = load i64, ptr %p0, align 8\n  \
@@ -1012,6 +1047,7 @@ struct Code {
 enum Count {
     Retain,
     Release,
+    Visit,
 }
 
 impl<'m, 'a> FunctionWriter<'m, 'a> {
@@ -1346,12 +1382,16 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let instance = match count {
                 Count::Retain => Instance::Retain(ty.clone()),
                 Count::Release => Instance::Release(ty.clone()),
+                Count::Visit => Instance::Visit(ty.clone()),
             };
             let function = self.reference(instance)?;
             self.line(format!("call void {}(ptr {})", function, address));
             return Ok(());
         }
         let object = self.value(format!("load ptr, ptr {}, align 8", address));
+        if count == Count::Visit {
+            return self.visit(&object, ty, &layout);
+        }
         self.module.counting();
         if count == Count::Retain {
             self.line(format!("call void @\"-retain\"(ptr {})", object));
@@ -1378,6 +1418,98 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         }
         self.line(format!("br label %{}.next", label));
         let _ = writeln!(self.body, "{}.next:", label);
+        Ok(())
+    }
+
+    /// Tell the runtime about an object, for `promises.c`.
+    fn visit(&mut self, object: &str, ty: &Ty, layout: &Layout) -> Result<(), String> {
+        let (kind, size) = match &layout.kind {
+            LayoutKind::Boxed => (1, self.module.layouts.contents(ty)?.size),
+            LayoutKind::Vec(element) => (2, self.layout(element)?.size),
+            LayoutKind::Handle | LayoutKind::Func => (3, 0),
+            _ => (0, 0),
+        };
+        let contents = match kind {
+            1 | 2 => self.reference(Instance::VisitContents(ty.clone()))?,
+            _ => "null".to_string(),
+        };
+        self.module.runtime("void @end_visit(ptr, i32, i64, ptr)");
+        self.line(format!("call void @end_visit(ptr {}, i32 {}, i64 {}, ptr {})", object, kind, size, contents));
+        Ok(())
+    }
+
+    /// Does something that the proof takes for granted, and checks it. `before` are places with values, and if they are given away.
+    fn checked_promise(
+        &mut self,
+        name: &str,
+        before: &[(String, Ty, bool)],
+        call: impl FnOnce(&mut Self) -> Result<Vec<(String, Ty)>, String>,
+    ) -> Result<(), String> {
+        for declaration in ["ptr @end_check_start(ptr, ptr, i1)", "void @end_check_before(ptr, ptr, ptr, i1)", "void @end_check_ready(ptr)", "void @end_check_after(ptr, ptr, ptr)", "void @end_check_end(ptr)"] {
+            self.module.runtime(declaration);
+        }
+        let shown = self.module.message(name);
+        let calls = self.module.counter(name);
+        let check = self.value(format!("call ptr @end_check_start(ptr {}, ptr {}, i1 {})", shown, calls, KEEPING.contains(&name)));
+        for (address, ty, is_owner) in before {
+            if self.layout(ty)?.counted {
+                let visit = self.reference(Instance::Visit(ty.clone()))?;
+                self.line(format!("call void @end_check_before(ptr {}, ptr {}, ptr {}, i1 {})", check, address, visit, is_owner));
+            }
+        }
+        self.line(format!("call void @end_check_ready(ptr {})", check));
+        for (address, ty) in call(self)? {
+            if self.layout(&ty)?.counted {
+                let visit = self.reference(Instance::Visit(ty.clone()))?;
+                self.line(format!("call void @end_check_after(ptr {}, ptr {}, ptr {})", check, address, visit));
+            }
+        }
+        self.line(format!("call void @end_check_end(ptr {})", check));
+        Ok(())
+    }
+
+    /// Calls a function of the runtime with the same parameters, and checks if it keeps its promise.
+    fn promise(&mut self, name: &str, plain: &str, signature: &Signature) -> Result<(), String> {
+        let (result, params) = self.module.llvm_signature(signature)?;
+        let layout = self.layout(&signature.result)?;
+        let is_in_memory = layout.scalar().is_none() && layout.size > 0;
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let mut next = usize::from(is_in_memory);
+        for (ty, passing) in &signature.params {
+            let layout = self.layout(ty)?;
+            if *passing != Passing::Mut && layout.size == 0 {
+                continue;
+            }
+            let mut address = format!("%p{}", next);
+            next += 1;
+            if *passing == Passing::Mut {
+                after.push((address.clone(), ty.clone()));
+            } else if layout.scalar().is_some() {
+                let space = self.space(layout.size, layout.align);
+                self.store_as(&address, &space, &layout);
+                address = space;
+            }
+            before.push((address, ty.clone(), *passing != Passing::Borrow));
+        }
+        let args: Vec<_> = params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
+        let call = format!("call {} {}({})", result, plain, args.join(", "));
+        let mut value = None;
+        self.checked_promise(name, &before, |writer| {
+            if result == "void" {
+                writer.line(call);
+                if is_in_memory {
+                    after.push(("%p0".to_string(), signature.result.clone()));
+                }
+            } else {
+                let found = writer.value(call);
+                let space = writer.space(layout.size, layout.align);
+                writer.store_as(&found, &space, &layout);
+                after.push((space, signature.result.clone()));
+                value = Some(found);
+            }
+            Ok(after)
+        })?;
+        self.line(value.map_or("ret void".to_string(), |value| format!("ret {} {}", result, value)));
         Ok(())
     }
 
@@ -1516,6 +1648,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             let instance = match count {
                 Count::Retain => Instance::RetainContents(ty.ty.clone()),
                 Count::Release => Instance::ReleaseContents(ty.ty.clone()),
+                Count::Visit => Instance::VisitContents(ty.ty.clone()),
             };
             let function = self.reference(instance)?;
             self.line(format!("call void {}(ptr {})", function, address));
@@ -1553,17 +1686,27 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             Op::Assign(target, value) => self.assign(function, *target, value, span),
             Op::Unique(place) => {
                 let (address, ty) = self.address(function, place)?;
-                match &ty.shape {
+                let own = |writer: &mut Self| match &ty.shape {
                     Shape::Vec(element) => {
-                        let element = self.ty(*element).ty.clone();
-                        self.own_vec(&address, &element)
+                        let element = writer.ty(*element).ty.clone();
+                        writer.own_vec(&address, &element)
                     }
-                    _ => self.own_box(&address, &ty.ty),
+                    _ => writer.own_box(&address, &ty.ty),
+                };
+                if !self.module.program.checks_promises || ty.is_contents {
+                    return own(self);
                 }
+                let place = (address.clone(), ty.ty.clone());
+                self.checked_promise("unique", &[(place.0.clone(), place.1.clone(), true)], |writer| own(writer).map(|()| vec![place]))
             }
             Op::Release(id) => {
                 let ty = self.ty(function.locals[*id].ty);
-                self.count_type(&self.locals[*id].clone(), &ty, Count::Release)
+                let address = self.locals[*id].clone();
+                if !self.module.program.checks_promises || !ty.counted || ty.is_contents {
+                    return self.count_type(&address, &ty, Count::Release);
+                }
+                let before = [(address.clone(), ty.ty.clone(), true)];
+                self.checked_promise("release", &before, |writer| writer.count_type(&address, &ty, Count::Release).map(|()| Vec::new()))
             }
             Op::Replace(place, value) => {
                 let (address, ty) = self.address(function, place)?;

@@ -1,0 +1,28 @@
+module ""
+type String text 8 counted
+type Option[String] enum 16 counted i8 | None 0  | Some 1 0 8 String
+type () record 0 bits
+
+function "f" ( owned Option[String] ) -> ()
+  var %0 owned Option[String]
+  var %1 pointer Option[String]
+  var %2 owned Option[String]
+  var %3 owned String
+  var %4 owned () result
+block 0
+  holds %0 %4
+  %1 = address %0
+  switch 1 2 %0 1
+block 1
+  holds %0 %1 %4
+  loan %1 at %0
+  case %0 1
+  %2 = case 0
+  replace %1 move %2
+  %3 = copy %0.1_Some:0
+  release %3
+  goto 2
+block 2
+  holds %0 %4
+  release %0
+  return

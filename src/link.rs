@@ -1,6 +1,6 @@
 //! Turns LLVM IR into an executable, with `clang`.
 
-use crate::codegen::runtime;
+use crate::codegen::{runtime, PROMISES};
 use crate::native::{self, Unit, Units};
 use crate::parallel;
 use std::collections::hash_map::DefaultHasher;
@@ -32,19 +32,24 @@ pub enum Sanitizer {
     Address,
     /// Two threads that use the same memory without waiting for each other, if one changes it.
     Thread,
+    /// Functions of the runtime that count owners wrongly, or change what others have.
+    Promises,
 }
 
 impl Sanitizer {
-    fn name(self) -> &'static str {
+    /// What `clang` calls it, if it does that.
+    fn name(self) -> Option<&'static str> {
         match self {
-            Sanitizer::Address => "address",
-            Sanitizer::Thread => "thread",
+            Sanitizer::Address => Some("address"),
+            Sanitizer::Thread => Some("thread"),
+            Sanitizer::Promises => None,
         }
     }
 
     /// Only functions that ask for it are checked.
     fn mark(self, code: &str) -> String {
-        let attribute = format!(" sanitize_{} nounwind", self.name());
+        let Some(name) = self.name() else { return code.to_string() };
+        let attribute = format!(" sanitize_{} nounwind", name);
         let mark = |line: &str| if line.starts_with("define") { line.replacen(" nounwind", &attribute, 1) } else { line.to_string() };
         code.lines().map(|line| mark(line) + "\n").collect()
     }
@@ -81,7 +86,8 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     let codes: Vec<(String, String)> = modules.iter().map(|(name, code)| (name.clone(), marked(code))).collect();
     let paths = write_modules(directory.path(), &codes.iter().map(|(name, code)| (name.clone(), &code[..])).collect::<Vec<_>>(), "ll")?;
     let mut inputs: Vec<Input> = paths.into_iter().zip(codes).map(|(path, (_, code))| Input::Module(path, code)).collect();
-    for (name, code) in runtime(native::system(settings.target)) {
+    let promises = (settings.sanitize == Some(Sanitizer::Promises)).then_some(("promises", PROMISES));
+    for (name, code) in runtime(native::system(settings.target)).into_iter().chain(promises) {
         // Modules cannot be named like this, so it does not replace one.
         let path = directory.path().join(format!("-{}.c", name));
         fs::write(&path, code).map_err(error)?;
@@ -108,7 +114,7 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     // There are several kinds of `clang` for Windows, which compile for something else otherwise.
     let own = cfg!(windows).then(|| format!("{}-w64-mingw32", std::env::consts::ARCH));
     let target = settings.target.map(str::to_string).or(own).map(|target| format!("--target={}", target));
-    let sanitize = settings.sanitize.map(|sanitizer| format!("-fsanitize={}", sanitizer.name()));
+    let sanitize = settings.sanitize.and_then(Sanitizer::name).map(|name| format!("-fsanitize={}", name));
     let shared: Vec<&str> = target.as_deref().into_iter().chain(sanitize.as_deref()).collect();
     let common: Vec<&str> = ["-c", "-ffunction-sections", "-fdata-sections"].into_iter().chain(shared.iter().copied()).collect();
     let objects = parallel::map(settings.threads, &inputs, |input| {

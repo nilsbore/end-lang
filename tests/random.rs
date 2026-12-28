@@ -1229,7 +1229,8 @@ fn random_programs_do_what_they_should() {
             let path = directory.path().join(format!("random{}.end", seed));
             let result = make(seed, &path).and_then(|program| {
                 println!("seed {}: {} lines, {} given to nobody", seed, program.size, program.source.matches("let _ = ").count());
-                let kinds: Vec<_> = if sanitizers.is_empty() { vec![None] } else { sanitizers.iter().copied().map(Some).collect() };
+                // Those of `clang` find what is wrong in the end, and the last one which function of the runtime was wrong.
+                let kinds: Vec<_> = sanitizers.iter().copied().chain(["promises"]).map(Some).collect();
                 kinds.into_iter().try_for_each(|kind| check(&program, &path, kind)).map_err(|error| {
                     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("random{}.end", seed));
                     fs::write(&kept, &program.source).unwrap();

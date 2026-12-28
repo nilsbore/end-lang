@@ -41,7 +41,6 @@ def right : List Op := [
   .assign 1 (.use (.move 0))]
 
 example : ok right = true := by native_decide
-example : (context right).isCovered = true := by native_decide
 
 -- Without `unique`, somebody else could see the change.
 example : ok [.assign 3 (.use (.copy inner)), .replace inner (.move 3), .assign 1 (.use (.move 0))] = false := by native_decide
@@ -67,7 +66,7 @@ def memory (owners : Nat) : Mem where
 def run (c : Context) (m : Mem) : List Op → Run Mem
   | [] => pure m
   | o :: rest => do
-    let m ← m.op c (fun _ => 0) o
+    let m ← m.op { c with off := 0 } (fun _ => 0) o
     let m ← (List.range 20).foldlM (fun m _ => m.settle) m
     run c m rest
 
@@ -122,15 +121,11 @@ example : someNumber [] = true := by native_decide
 example : someNumber [.replace ⟨some 0, []⟩ (.copy ⟨some 0, []⟩)] = false := by native_decide
 example : someNumber [.replace ⟨some 0, [.part 4]⟩ (.copy ⟨some 1, []⟩)] = false := by native_decide
 
-/-! What functions promise that the proof is not about can be kept. -/
+/-! What functions promise that nobody has checked can be kept: one that leaves everything as it is. -/
 
-theorem nothing (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) : Promise owns [] [] m m (.num 0) [] :=
-  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun _ _ h => by simp at h, rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
-
-/-- One that got something to change it can leave it as it is. -/
-theorem unchanged (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) (place : Place) (v : V) (hv : v.whole = true) :
-    Promise owns [.mut place] [v] m m (.num 0) [some v] :=
-  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun i arg h => (by cases i with | zero => cases h; exact ⟨v, rfl, hv⟩ | succ i => simp at h), rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
+theorem unchanged (isRoot : Nat → Bool) (top : Nat) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none)
+    (hd : ∀ a o, m.heap a = some o → o.val.isData = true) (place : Place) (v : V) : Promise isRoot top [.mut place] [v] m m false (.num 0) :=
+  ⟨fun _ _ _ _ => Respects.refl _ _, hp, hf, hd, fun a => by simp [Arg.isOwn, V.ofList, V.occ], rfl⟩
 
 /-! Several members of a value can be lent at the same time. -/
 
@@ -153,7 +148,7 @@ def swaps (first second : Place) : Context := ⟨pairs, fun name => if name = "s
 def left : Place := ⟨some 0, [.field 0]⟩
 def right' : Place := ⟨some 0, [.field 1]⟩
 
-def isFine (c : Context) : Bool := (check c).isOk && c.isCovered
+def isFine (c : Context) : Bool := (check c).isOk
 
 example : isFine ⟨pairs, fun _ => none, fun _ => none, swap⟩ = true := by native_decide
 example : isFine (swaps left right') = true := by native_decide
@@ -172,28 +167,16 @@ def pair : Mem where
 def is [BEq α] (r : Except Fault α) (expected : α) : Bool := match r with | .ok x => x == expected | .error _ => false
 def isWrong (r : Except Fault α) : Bool := match r with | .error .memory => true | _ => false
 
-/-- What happens if somebody gets both trees, and gives back what `give` makes of them. The trees of the pair after that. -/
-def lent (first second : Place) (give : List V → List (Option V)) : Except Fault (Option V) := do
+/-- The program in which `swaps` calls `swap`, with the pair that is there already. The pair after that. -/
+def lent (first second : Place) : Except Fault (Option V) := do
   let c := swaps first second
-  let (m, vs, homes) ← pair.pass c (fun _ => 0) [.mut first, .mut second]
-  let m ← m.resume c homes (give vs) 2 (.num 0)
-  pure (m.loc 0)
+  let p : Program := { table := fun _ => ⟨pairs, c.signatures, c.captures⟩, functions := fun name => if name = "swap" then some swap else none }
+  let b := c.function.blocks.head!
+  let k ← p.runs 7 100 { function := c.function, off := 0, ops := b.ops, last := b.end, mem := pair }
+  pure (k.mem.loc 1)
 
-example : is (lent left right' (fun vs => (vs.map some).reverse)) (some (.cons (.ref 1) (.cons (.ref 0) .nil))) = true := by native_decide
--- The second is gone already, since it is the first.
-example : isWrong (lent left left (·.map some)) = true := by native_decide
--- Something has to come back.
-example : isWrong (lent left right' (fun _ => [none, none])) = true := by native_decide
-
-/-- Nobody can look at what is lent. -/
-def looks (place : Place) : Except Fault V := do
-  let c := swaps left right'
-  let (m, _, _) ← pair.pass c (fun _ => 0) [.mut left]
-  m.read c place
-
-example : is (looks right') (.ref 1) = true := by native_decide
-example : isWrong (looks left) = true := by native_decide
-example : isWrong (looks ⟨some 0, []⟩) = true := by native_decide
+-- `swap` works with the addresses of both trees.
+example : is (lent left right') (some (.cons (.ref 1) (.cons (.ref 0) .nil))) = true := by native_decide
 
 /-! Functions that change what they have captured. -/
 
@@ -211,6 +194,10 @@ def change : Function := ⟨"change", ⟨[], 0, false⟩, [1, 2], [number, ⟨1,
 
 def outside : List (Nat × Loan) := [(0, ⟨.changes, none, []⟩)]
 
+/-- `fn() => f()`, which calls another function that changes something. -/
+def nested : Function := ⟨"nested", ⟨[], 0, false⟩, [1], [number, lent], 0,
+  [⟨{ live := [1], loans := [(1, ⟨.changes, none, []⟩)] }, [.assign 0 (.call (.value ⟨some 1, []⟩) [])], .return⟩]⟩
+
 /-- Calls a function that it gets. -/
 def once : Function := ⟨"once", ⟨[lent], 0, false⟩, [], [lent, number], 1,
   [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) [])], .return⟩]⟩
@@ -220,33 +207,40 @@ def twice : Function := ⟨"twice", ⟨[lent], 0, false⟩, [], [lent, number, n
   [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) []), .assign 2 (.call (.func "once") [.lend ⟨some 0, []⟩])], .return⟩]⟩
 
 /-- Makes two numbers on the heap, and a function that changes the first one. -/
-def main (between : List Op) : Function := ⟨"main", ⟨[], 1, false⟩, [], [⟨1, .owned, false⟩, ⟨1, .owned, false⟩, ⟨2, .owned, false⟩, number, number], 0,
+def main (between : List Op) : Function := ⟨"main", ⟨[], 1, false⟩, [], [⟨1, .owned, false⟩, ⟨1, .owned, false⟩, ⟨2, .owned, false⟩, number, number, ⟨2, .owned, false⟩], 0,
   [⟨{}, [.assign 0 (.boxed five), .assign 1 (.boxed five), .assign 2 (.closure "change" [.mut ⟨some 0, []⟩, .own (.copy ⟨some 1, []⟩)])] ++ between ++
     [.release 2, .release 1], .return⟩]⟩
 
 def module (between : List Op) : Module :=
-  { types, functions := [main between, once, twice, change],
-    signatures := [main between, once, twice, change].map fun f => (f.symbol, f.signature) }
+  { types, functions := [main between, once, twice, change, nested],
+    signatures := [main between, once, twice, change, nested].map fun f => (f.symbol, f.signature) }
 
 def callTwice : Op := .assign 3 (.call (.func "twice") [.lend ⟨some 2, []⟩])
 
-def isFine (between : List Op) : Bool := (module between).check.isEmpty && (module between).functions.all fun f => ((module between).context f).isCovered
+def isFine (between : List Op) : Bool := (module between).check.isEmpty
 
 example : isFine [callTwice] = true := by native_decide
 example : isFine [callTwice, .assign 4 (.call (.value ⟨some 2, []⟩) [])] = true := by native_decide
 -- The function cannot be used any more after somebody else has used what it changes.
 example : isFine [callTwice, .replace ⟨some 0, []⟩ (.copy ⟨some 1, []⟩), callTwice] = false := by native_decide
+-- A function can have captured such a function, also when somebody else calls it.
+def around : List Op := [.assign 5 (.closure "nested" [.lend ⟨some 2, []⟩]), .assign 3 (.call (.func "twice") [.lend ⟨some 5, []⟩]), .release 5]
+example : isFine around = true := by native_decide
+example : isFine (around ++ [callTwice]) = true := by native_decide
+-- While the outer one is used, the inner one cannot be.
+example : isFine [.assign 5 (.closure "nested" [.lend ⟨some 2, []⟩]), callTwice, .assign 3 (.call (.func "twice") [.lend ⟨some 5, []⟩]), .release 5] = false := by native_decide
 -- Nobody can have a second one.
 example : isFine [.assign 0 (.boxed five), callTwice] = false := by native_decide
 
 /-- The first number at the end, and what is left on the heap. -/
 def result (between : List Op) : Run (Option V × List (Option Nat)) := do
   let f := main between
-  let k ← (module between).program.runs 7 100 ((module between).program.begin f f.blocks.head!)
-  pure (k.mem.loc 0, (List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
+  let k ← (linked [module between]).runs 7 100 ((linked [module between]).begin f f.blocks.head!)
+  pure (k.mem.loc k.function.result, (List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
 
 -- It is the second one now, with a single owner, and the first one is gone.
 example : is (result [callTwice]) (some (.ref 1), [none, some 1]) = true := by native_decide
+example : is (result around) (some (.ref 1), [none, some 1]) = true := by native_decide
 -- Without a call, the function has changed nothing.
 example : is (result []) (some (.ref 0), [some 1, none]) = true := by native_decide
 
@@ -264,7 +258,7 @@ def function (ops : List Op) : Function := ⟨"example", ⟨[⟨3, .owned, false
   [⟨{ live := [0, 1] }, [.assign 3 (.address left), .assign 4 (.address right')] ++ ops ++ [.assign 2 (.use (.move 0))], .return⟩]⟩
 
 def module (ops : List Op) : Module := { types := pairs, functions := [function ops], signatures := [("example", (function ops).signature)] }
-def isFine (ops : List Op) : Bool := (module ops).check.isEmpty && (module ops).isCovered (function ops)
+def isFine (ops : List Op) : Bool := (module ops).check.isEmpty
 
 def first : Place := ⟨some 3, []⟩
 def second : Place := ⟨some 4, []⟩
@@ -274,43 +268,65 @@ example : isFine [change first, change second, change first] = true := by native
 -- Whoever uses the place in another way ends the pointer.
 example : isFine [change first, change left, change first] = false := by native_decide
 example : isFine [change first, change left] = true := by native_decide
--- Without names, there are only places.
-example : (function [change first]).withoutNames.blocks.map (·.ops.map (·.changed)) = [[[3], [4], [0], [2]]] := by native_decide
+
+/-- `let a = if b: pair.left.mut else: pair.right.mut`, and then `ops`. -/
+def oneOf (ops : List Op) : Function := ⟨"example", ⟨[⟨3, .owned, false⟩, tree .borrowed, ⟨4, .owned, false⟩], 3, false⟩, [],
+  [⟨3, .owned, false⟩, tree .borrowed, ⟨4, .owned, false⟩, ⟨3, .owned, false⟩, pointer], 3, [
+    ⟨{ live := [0, 1, 2] }, [], .branch 1 2 (.read ⟨some 2, []⟩)⟩,
+    ⟨{ live := [0, 1, 2] }, [.assign 4 (.address left)], .goto 3⟩,
+    ⟨{ live := [0, 1, 2] }, [.assign 4 (.address right')], .goto 3⟩,
+    ⟨{ live := [0, 1, 2, 4], loans := [(4, ⟨.at, left⟩), (4, ⟨.at, right'⟩)] }, ops ++ [.assign 3 (.use (.move 0))], .return⟩]⟩
+
+def withBool : Array Ty := pairs.push ⟨"bool", 1, false, .plain "i1"⟩
+def chosen (ops : List Op) : Bool := isEmpty ({ types := withBool, functions := [oneOf ops], signatures := [("example", (oneOf ops).signature)] } : Module)
+where isEmpty (m : Module) : Bool := m.check.isEmpty
+
+example : chosen [change second] = true := by native_decide
+-- Both can be what it leads to.
+example : chosen [change left, change second] = false := by native_decide
+example : chosen [change right', change second] = false := by native_decide
+
+/-- Goes down in a tree, and calls itself: `def last(tree: mut Tree) -> mut Tree = if ...: tree.mut else: last(tree.inner.mut)`. -/
+def last : Function := ⟨"last", ⟨[pointer, ⟨4, .owned, false⟩], 1, true⟩, [], [pointer, ⟨4, .owned, false⟩, pointer], 2, [
+    ⟨{ live := [0, 1] }, [], .branch 1 2 (.read ⟨some 1, []⟩)⟩,
+    ⟨{ live := [0, 1] }, [.assign 2 (.address ⟨some 0, []⟩)], .return⟩,
+    ⟨{ live := [0, 1] }, [.unique ⟨some 0, []⟩, .assign 2 (.call (.func "last") [.mut ⟨some 0, [.inside, .field 0]⟩, .own (.copy ⟨some 1, []⟩)])], .return⟩]⟩
+
+/-- Its result can only be used while nothing else is done with the tree. -/
+def user (ops : List Op) : Function := ⟨"user", ⟨[tree .owned, ⟨4, .owned, false⟩], 1, false⟩, [], [tree .owned, ⟨4, .owned, false⟩, tree .owned, pointer, tree .owned], 2, [
+    ⟨{ live := [0, 1] }, [.assign 4 (.use (.copy ⟨some 0, []⟩)), .assign 3 (.call (.func "last") [.mut ⟨some 0, []⟩, .own (.copy ⟨some 1, []⟩)])] ++ ops ++
+      [.replace ⟨some 3, []⟩ (.move 4), .assign 2 (.use (.move 0))], .return⟩]⟩
+
+def recursive (ops : List Op) : Bool :=
+  chosen.isEmpty { types := withBool, functions := [last, user ops], signatures := [("last", last.signature), ("user", (user ops).signature)] }
+
+example : recursive [] = true := by native_decide
+example : recursive [.replace ⟨some 0, []⟩ (.copy ⟨some 4, []⟩)] = false := by native_decide
 
 end Pointers
 
-/-! And whole programs are accepted, such as one whose `main` calls a function that gives its argument back. -/
+/-! And whole programs are accepted, such as one whose `main` calls a function of another module. There, the same type has another number. -/
 
-def same : Function := ⟨"same", ⟨[⟨0, .owned, false⟩], 0, false⟩, [], [⟨0, .owned, false⟩, ⟨0, .owned, false⟩], 1,
+def same (ty : Nat) : Function := ⟨"same", ⟨[⟨ty, .owned, false⟩], ty, false⟩, [], [⟨ty, .owned, false⟩, ⟨ty, .owned, false⟩], 1,
   [⟨{ live := [0] }, [.assign 1 (.use (.move 0))], .return⟩]⟩
 
 def main : Function := ⟨"main", ⟨[], 0, false⟩, [], [⟨0, .owned, false⟩], 0,
   [⟨{}, [.assign 0 (.call (.func "same") [.own five])], .return⟩]⟩
 
-def program : Program where
-  types := #[⟨"i32", 4, false, .plain "i32"⟩]
-  signatures name := if name = "same" then some same.signature else if name = "main" then some main.signature else none
-  captures name := if name = "same" ∨ name = "main" then some [] else none
-  functions name := if name = "same" then some same else if name = "main" then some main else none
+def user : Module := { types := #[⟨"i32", 4, false, .plain "i32"⟩], functions := [main], signatures := [("main", main.signature), ("same", (same 0).signature)] }
+def other (size : Nat) (kind : Kind) : Module :=
+  let f := { same 1 with signature := ⟨[⟨1, kind, false⟩], 1, false⟩ }
+  { types := #[⟨"bool", 1, false, .plain "i1"⟩, ⟨"i32", size, false, .plain "i32"⟩], functions := [f], signatures := [("same", f.signature)] }
 
-theorem accepted : program.Accepted := by
-  have cases_ : ∀ {name f}, program.functions name = some f → name = "same" ∧ f = same ∨ name = "main" ∧ f = main := by
-    intro name f h
-    simp only [program] at h
-    split at h
-    · cases h; exact .inl ⟨by assumption, rfl⟩
-    · split at h
-      · cases h; exact .inr ⟨by assumption, rfl⟩
-      · cases h
-  have isOk : ∀ {x : Checked Unit}, x.toOption.isSome = true → x = .ok () := by
-    intro x h; cases x with
-    | ok u => rfl
-    | error e => cases h
-  refine ⟨fun name f h => ?_, fun name f h => ?_, fun name f h => ?_, fun name f h => ?_, fun ty h => ?_⟩
-  · rcases cases_ h with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact isOk (by native_decide)
-  · rcases cases_ h with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> native_decide
-  · rcases cases_ h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
-  · rcases cases_ h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
-  · cases ty <;> rfl
+def isAccepted (modules : List Module) : Bool := modules.all (·.check.isEmpty) && (link modules).isEmpty
+
+example : isAccepted [user, other 4 .owned] = true := by native_decide
+-- What modules believe about each other has to be right.
+example : (link [user, other 4 .borrowed]).isEmpty = false := by native_decide
+example : (link [user, other 8 .owned]).isEmpty = false := by native_decide
+
+theorem accepted {modules : List Module} (h : isAccepted modules = true) : (linked modules).Accepted := by
+  simp only [isAccepted, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at h
+  exact linked_accepted h.1 h.2
 
 end Mir.Examples

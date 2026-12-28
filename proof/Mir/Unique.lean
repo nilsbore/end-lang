@@ -1,445 +1,481 @@
-import Mir.Statements
+import Mir.Update
 
 /-!
-`unique` copies what is on the heap if it has other owners. Everything that is known stays true, also about what is in it: a variable that has
-borrowed a part has the same bits as that part of the copy.
+`unique` makes a copy of what is behind a pointer, if somebody else has it as well.
 -/
 
 namespace Mir
 open V
 
-variable {c : Ctx} {m m' : Mem} {s s' : State} {extra : Nat → Nat}
+variable {c : Ctx} {m m' : Mem} {s s' : State} {extra : Nat → Nat} {I : Interest}
 
-theorem follow_fields (m : Mem) (alone : Bool) (loc : Loc) (k : List Nat) :
-    m.follow alone loc (fields k) = .ok ⟨loc.base, loc.path ++ k⟩ := by
-  induction k generalizing loc with
-  | nil => simp [fields, Mem.follow, pure, Except.pure]
-  | cons n k ih =>
-    show m.follow alone ⟨loc.base, loc.path ++ [n]⟩ (fields k) = _
-    rw [ih]; simp
+/-- A pointer now leads to a copy. Everything behind it looks the same. -/
+theorem copy_respects (h : Counts c m extra) (hI : I.On c.isRoot) {w : Way} (hw : c.isRoot w.root) (halone : ∀ a, I.alone a → ¬ w.le a) (hstill : ∀ a, I.still a → ¬ a.le w)
+    (hway : ∀ a, I.way a → a.le w ∨ Sep w a) {loc : Loc} (hf : m.follow true (home w.root) w.path = .ok loc) {a b : Nat} {val : V} (hold : m.at? loc = .ok (.ref a))
+    (ha : m.content (.obj a) = some val) (hb : m.content (.obj b) = some val) (hne : loc.base ≠ .obj b) (hc : Changed m m' loc (.ref b)) (hcount : ∀ a, m'.count a = m.count a)
+    (hother : ∀ i, loc.base ≠ .var i → m'.loc i = m.loc i) (hsome : ∀ i, (m'.loc i).isSome = (m.loc i).isSome) (hbits : I.bits w.root → False) : Respects I m m' := by
+  have hhere : Holds m (home w.root) w.path (.ref a) := ⟨loc, follow_weaken hf, hold⟩
+  have stay : ∀ {i q v}, c.isRoot i → Holds m (home i) q v → (i = w.root → ¬ q <+: w.path) → Holds m' (home i) q v := by
+    rintro i q v hi ⟨l, hl, hv⟩ hn
+    by_cases hir : w.root = i
+    · subst hir
+      by_cases hpre : w.path <+: q
+      · obtain ⟨r, hr⟩ := hpre
+        cases r with
+        | nil => simp at hr; exact absurd (by rw [hr]; exact List.prefix_refl _) (hn rfl)
+        | cons st r =>
+          have hst : st = .inside := by
+            have hl' := hl
+            rw [← hr, follow_append, follow_weaken hf] at hl'
+            cases st with
+            | inside => rfl
+            | field n => exact (no_fields (base := loc.base) (k := loc.path) hold n [] r hl' hv).elim
+            | value | part | element => cases hl'
+          subst hst
+          rw [← hr] at hl ⊢
+          exact behind_copy h hw hf hold ha hb hne hc ⟨l, hl, hv⟩
+      · obtain ⟨h₁, h₂⟩ := follow_change h hw hw hf hc hold hl hv fun _ => ⟨hn rfl, hpre⟩
+        exact ⟨l, h₁, h₂⟩
+    · obtain ⟨h₁, h₂⟩ := follow_change h hw hi hf hc hold hl hv fun h' => absurd h' hir
+      exact ⟨l, h₁, h₂⟩
+  have hrest := change_respects (I := { I with still := fun _ => False, tag := fun _ => False }) h
+    ⟨hI.root, hI.alone, fun _ h => h.elim, fun _ h => h.elim, hI.way⟩ (w := w) ⟨fun a ha => ha.elim (halone a) False.elim, fun _ h => h.elim, hway⟩ hw hf hold
+    (by intro t; nofun) rfl (by intro t; nofun) (fun h => (hbits h).elim) hc hcount hother hsome
+  refine ⟨hrest.none_, hrest.loc, hrest.some_, hrest.data, hrest.bits, ?_, hrest.way, hrest.alone, ?_⟩
+  · intro d e v hd hv
+    exact stay (hI.still d hd) hv fun hr hpre => hstill d hd ⟨hr, (List.prefix_append _ _).trans hpre⟩
+  · intro d t hd ht
+    refine stay (hI.tag d hd) ht fun hr ⟨r, hpre⟩ => ?_
+    rw [hr] at ht
+    cases r with
+    | nil => simp only [List.append_nil] at hpre; rw [hpre] at ht; cases hhere.unique ht
+    | cons x r =>
+      have hsim : simple (x :: r) := by
+        intro z hz; exact follow_simple hf z (by rw [← hpre]; exact List.mem_append_right _ hz)
+      exact tag_end hsim ht (by rw [hpre]; exact hhere)
 
-/-- The way to a place that has changed is still the same. -/
-theorem still_way (h : Counts c m extra) {id : Nat} (hid : c.isRoot id) {p : List Step} {loc : Loc} {old new : V}
-    (hf : m.follow true ⟨.var id, []⟩ p = .ok loc) (hv : m.at? loc = .ok old) (hc : Changed m m' loc new) : Holds m' id p new := by
-  refine ⟨loc, ?_, ?_⟩
-  · rcases follow_split hf with ⟨h₁, h₂⟩ | ⟨q, a, before, h₁, h₂, h₃, h₄, _⟩
-    · rw [h₂, follow_fields]; cases loc; simp at h₁ ⊢; exact h₁.symm
-    · obtain ⟨e₁, e₂⟩ := follow_before h hid hf hc (follow_weaken h₃) h₄ h₂
-      rw [h₂, follow_append, e₁]
-      simp only [Except.bind, Mem.follow, bind, e₂, Bool.false_and, Bool.false_eq_true, if_false]
-      rw [follow_fields]; cases loc; simp at h₁ ⊢; exact h₁.symm
-  · obtain ⟨w, hw, hg⟩ := at_ok hv
-    exact at_of (hc.here w hw) (get_set hg new)
+/-- Whoever sees what is around a place that others may not have cannot be used any more. -/
+theorem Spots.unseen (h : Inv₀ c extra m s) {place : Place} (hq : Quiet s place .alone) {x : Nat} {b : Way} {p : List Step} (hs : Spots c m s place x b p) {y : Nat} {v u : V}
+    (hy : Usable s y) (hv : m.loc (c.slot y) = some v) (hu : u ∈ sourcesOf c y v) {w : Way} (hsrc : Source c m s y u w) : ¬ w.le (b.more p) := by
+  intro hle
+  have key : From s false y w x true b → False := by
+    rintro (h' | ⟨hbw, z, k, q, h₁, h₂, _, h₄⟩)
+    · rcases Way.le.or hle (b.le_more p) with h'' | h''
+      · exact h'.1 h''
+      · exact h'.2 h''
+    · obtain ⟨q', h₅, h₆, _⟩ := h₄ rfl
+      have hz := h₁.usable h.tidy.linked hy
+      have hpre := Way.more_le_more.mp (h₆.le_trans hle)
+      have hroot := hs.root
+      obtain ⟨r, path⟩ := place
+      dsimp only at hroot; subst hroot
+      have hcf := hq z _ hz h₂
+      have h₇ := contains_of_prefix (p := ⟨some x, q⟩) (q := ⟨some x, path⟩) rfl h₅ hs.fits hpre
+      have h₈ := overlaps_of (r := some x) h₅ hs.fits (.inl hpre)
+      cases k <;> simp_all [Loan.conflicts]
+  rcases hs.starts with hk | ⟨hp, hh⟩
+  · exact key (hsrc.own x hs.usable hk)
+  · have hyx : x ≠ y := by
+      rintro rfl
+      obtain ⟨base, k, f, hv'⟩ := h.pointer x hy hp
+      rw [hv] at hv'; cases hv'
+      simp [sourcesOf, hp, V.views] at hu
+    have := hsrc.others x b hs.usable hyx hh
+    rw [hp] at this; exact key this
 
-/-- After a pointer was replaced by one to a copy, what was behind it is found in the copy. -/
-theorem behind_copy (h : Counts c m extra) {id : Nat} (hid : c.isRoot id) {p r : List Step} {loc : Loc} {a b : Nat} {val w : V}
-    (hf : m.follow true ⟨.var id, []⟩ p = .ok loc) (hv : m.at? loc = .ok (.ref a)) (ha : m.content (.obj a) = some val)
-    (hb : m.content (.obj b) = some val) (hne : loc.base ≠ .obj b) (hc : Changed m m' loc (.ref b))
-    (hw : Holds m id (p ++ .inside :: r) w) : Holds m' id (p ++ .inside :: r) w := by
-  obtain ⟨l, hl, hlv⟩ := hw
-  have hsplit : ∀ (n : Mem) (q : List Step) (l₀ : Loc) (d : Nat), n.follow false ⟨.var id, []⟩ p = .ok l₀ → n.at? l₀ = .ok (.ref d) →
-      n.follow false ⟨.var id, []⟩ (p ++ .inside :: q) = n.follow false ⟨.obj d, []⟩ q := by
-    intro n q l₀ d h₁ h₂
-    rw [follow_append, h₁]
-    simp [Except.bind, Mem.follow, bind, h₂]
-  -- Nothing behind the pointer leads back to where that is.
-  have away : ∀ (r₁ : List Step) (l₁ : Loc), m.follow false ⟨.obj a, []⟩ r₁ = .ok l₁ → l₁.base ≠ loc.base := by
-    intro r₁ l₁ h₁ hbase
-    have h₂ : m.follow false ⟨.var id, []⟩ (p ++ .inside :: r₁) = .ok l₁ := by rw [hsplit m r₁ loc a (follow_weaken hf) hv]; exact h₁
-    obtain ⟨_, way, e₁, e₂⟩ := same_way h hid hid hf h₂ hbase.symm
-    rw [e₁, List.append_assoc, List.append_cancel_left_eq] at e₂
-    have : Step.inside ∈ fields l₁.path := by rw [← e₂]; simp
-    simp [fields] at this
-  rw [hsplit m r loc a (follow_weaken hf) hv] at hl
-  obtain ⟨loc', hf', hv'⟩ := still_way h hid hf hv hc
-  -- As long as there are only fields, both paths are in the two copies. After the next pointer, they are the same.
-  have later : ∀ (r₂ r₁ : List Step) (l₁ : Loc), m.follow false ⟨.obj a, []⟩ r₁ = .ok l₁ → m.follow false l₁ r₂ = .ok l →
-      m'.follow false l₁ r₂ = .ok l := by
-    intro r₂
-    induction r₂ with
-    | nil => intro _ _ _ h; exact h
-    | cons s r₂ ih =>
-      intro r₁ l₁ h₁ h₂
-      cases s with
-      | field n =>
-        simp only [Mem.follow] at h₂ ⊢
-        exact ih (r₁ ++ [.field n]) _ (by rw [follow_append, h₁]; rfl) h₂
-      | inside =>
-        have hsame : m'.at? l₁ = m.at? l₁ := by unfold Mem.at?; rw [hc.same _ (away r₁ l₁ h₁)]
-        simp only [Mem.follow, bind, Except.bind] at h₂ ⊢
-        rw [hsame]
-        cases hu : m.at? l₁ with
-        | error e => rw [hu] at h₂; cases h₂
-        | ok u =>
-          rw [hu] at h₂
-          cases u with
-          | ref d =>
-            simp only [Bool.false_and] at h₂ ⊢
-            exact ih (r₁ ++ [.inside]) ⟨.obj d, []⟩ (by rw [follow_append, h₁]; simp [Except.bind, Mem.follow, bind, hu, pure, Except.pure]) h₂
-          | num | tag | code | lent | nil | cons => cases h₂
-      | value | part | element => cases h₂
-  have hbv : m'.content (.obj b) = some val := by rw [hc.same _ (Ne.symm hne), hb]
-  have first : ∀ (r₂ : List Step) (k : List Nat), m.follow false ⟨.obj a, k⟩ r₂ = .ok l →
-      ∃ l', m'.follow false ⟨.obj b, k⟩ r₂ = .ok l' ∧ m'.at? l' = .ok w := by
-    intro r₂
-    induction r₂ with
-    | nil =>
-      intro k h₂
-      simp [Mem.follow, pure, Except.pure] at h₂; subst h₂
-      refine ⟨⟨.obj b, k⟩, rfl, ?_⟩
-      obtain ⟨x, hx, hg⟩ := at_ok hlv
-      rw [ha] at hx; cases hx
-      exact at_of hbv hg
-    | cons s r₂ ih =>
-      intro k h₂
-      cases s with
-      | field n => simp only [Mem.follow] at h₂ ⊢; exact ih _ h₂
-      | inside =>
-        simp only [Mem.follow, bind, Except.bind] at h₂ ⊢
-        cases hu : m.at? ⟨.obj a, k⟩ with
-        | error e => rw [hu] at h₂; cases h₂
-        | ok u =>
-          rw [hu] at h₂
-          obtain ⟨x, hx, hg⟩ := at_ok hu
-          rw [ha] at hx; cases hx
-          rw [at_of (m := m') (loc := ⟨.obj b, k⟩) hbv hg]
-          cases u with
-          | ref d =>
-            simp only [Bool.false_and] at h₂ ⊢
-            have h₃ : m.follow false ⟨.obj a, []⟩ (fields k ++ [.inside]) = .ok ⟨.obj d, []⟩ := by
-              rw [follow_append, follow_fields]; simp [Except.bind, Mem.follow, bind, hu, pure, Except.pure]
-            have h₄ := later r₂ _ _ h₃ (by simpa using h₂)
-            refine ⟨l, by simpa using h₄, ?_⟩
-            have h₅ : m.follow false ⟨.obj a, []⟩ ((fields k ++ [.inside]) ++ r₂) = .ok l := by
-              rw [follow_append, h₃]; simpa [Except.bind] using h₂
-            have : m'.at? l = m.at? l := by unfold Mem.at?; rw [hc.same _ (away _ l h₅)]
-            rw [this]; exact hlv
-          | num | tag | code | lent | nil | cons => cases h₂
-      | value | part | element => cases h₂
-  obtain ⟨l', h₁, h₂⟩ := first r [] hl
-  exact ⟨l', by rw [hsplit m' r loc' b hf' hv']; exact h₁, h₂⟩
+/-- To know that a place has no other owners, after nobody sees any more what is around it. -/
+theorem Inv.addAlone (h : Inv c extra m s) {place : Place} (hq : Quiet s place .alone) (hvars : ∀ j, place.mentions j = true → Usable s j) {x : Nat} {b : Way} {p : List Step}
+    (hs : Spots c m s place x b p) (hsole : Sole m (b.more p)) : Inv c extra m { s with alone := place :: s.alone } := by
+  have hx := hs.usable
+  have same : ∀ {x' b' p'}, Spot c m place x' b' p' → Spots c m s place x' b' p' := by
+    intro x' b' p' hs'
+    have : x' = x := by have := hs.root; rw [hs'.root] at this; cases this; rfl
+    subst this; exact ⟨hs', hx, hs.data⟩
+  have star : ∀ {y z}, Star s y z → Star { s with alone := place :: s.alone } y z := by
+    intro y z hst
+    induction hst with
+    | refl => exact .refl
+    | step h₁ h₂ _ ih => exact .step h₁ h₂ ih
+  have from_ : ∀ {f y w x' g b'}, From s f y w x' g b' → From { s with alone := place :: s.alone } f y w x' g b' :=
+    fun h => h.imp (fun h => h) fun ⟨h₀, z, k, q, h₁, h₂⟩ => ⟨h₀, z, k, q, star h₁, h₂⟩
+  refine ⟨⟨h.counts, ⟨h.tidy.linked, ?_⟩, h.bound, h.some_, h.bits, h.pointer, h.data, h.around, h.rooted, ?_, ?_, ?_, h.self, ?_, ?_, h.cases, ?_, ?_, h.outerBits, h.given⟩, h.dead, h.allBits⟩
+  · rintro q (hq' | hq') j hj
+    · rcases List.mem_cons.mp hq' with rfl | hq'
+      · exact hvars j hj
+      · exact h.tidy.valid q (.inl hq') j hj
+    · exact h.tidy.valid q (.inr hq') j hj
+  · intro id v a hid hv ha
+    obtain ⟨w, ho⟩ := h.opens id v a hid hv ha
+    exact ⟨w, ho.points, ho.usable, ho.content, ho.data, ho.var, ho.bits, ho.free⟩
+  · exact fun y w z hy hz hh hk => from_ (h.own y w z hy hz hh hk)
+  · exact fun y w z b' hy hz hn hh hb => (h.pairs y w z b' hy hz hn hh hb).imp from_ fun h => ⟨from_ h.1, h.2⟩
+  · intro y v u hy hv hu
+    refine (h.sources y v u hy hv hu).imp (fun h => h) fun ⟨w, hsrc⟩ => ⟨w, hsrc.root, hsrc.usable, hsrc.holds, fun z hz hk => from_ (hsrc.own z hz hk),
+      fun z b' hz hn hb => from_ (hsrc.others z b' hz hn hb), hsrc.self, ?_, hsrc.outer⟩
+    rintro a (ha | ⟨q, hq', x', b', p', hs', rfl⟩)
+    · exact hsrc.alone a (.inl ha)
+    · rcases List.mem_cons.mp hq' with rfl | hq'
+      · exact (same hs').unseen h.toInv₀ hq hy hv hu hsrc
+      · exact hsrc.alone _ (.inr ⟨q, hq', x', b', p', hs', rfl⟩)
+  · intro q hq'
+    rcases List.mem_cons.mp hq' with rfl | hq'
+    · exact ⟨x, b, p, hs.toSpot, hsole⟩
+    · exact h.alone q hq'
+  · intro q before hq' x' b' p' hs' y b'' hy hn hb hle
+    have old : IsFact c m s q before → _ :=
+      fun hq' => (h.apt q before hq' x' b' p' hs' y b'' hy hn hb hle).imp (fun h => h) from_
+    rcases hq' with ⟨hq', rfl⟩ | hq'
+    · rcases List.mem_cons.mp hq' with rfl | hq'
+      · have hs' := same hs'
+        have apart : From s true y b'' x' true b' → False := by
+          intro hf
+          have := hf.apart h.tidy.linked hy hq (.inr rfl) hs'.root hs'.fits
+          exact this.1 hle
+        rcases hs'.starts with hk | ⟨hp, hh⟩
+        · exact (apart (h.own y b'' x' hy hs'.usable hb hk)).elim
+        · refine ⟨hp, ?_⟩
+          rcases h.pairs x' b' y b'' hs'.usable hy (Ne.symm hn) hh hb with h' | ⟨h', _⟩
+          · exact from_ h'
+          · rw [hp] at h'; exact (apart h').elim
+      · exact old (.inl ⟨hq', rfl⟩)
+    · exact old (.inr hq')
+  · intro q before hq' j hj y w hy hh
+    have old : IsFact c m s q before → _ := fun hq' => h.numbers q before hq' j hj y w hy hh
+    rcases hq' with ⟨hq', rfl⟩ | hq'
+    · rcases List.mem_cons.mp hq' with rfl | hq'
+      · intro e
+        have hj : q.isIndexedBy j = true := indexed_iff.mpr hj
+        have huj := hvars j (by simp [Place.mentions, hj])
+        have hk : (c.var j).kind = .owned := by
+          obtain ⟨_, _, _, _, hp⟩ := hh
+          have := hp.1; rw [e] at this; exact Ctx.isRoot_slot this
+        rcases h.own y w j hy huj hh hk with h' | ⟨_, z, k, q', h₁, h₂, h₃, _⟩
+        · exact h'.2 ⟨e.symm, List.nil_prefix⟩
+        · have := hq z _ (h₁.usable h.tidy.linked hy) h₂
+          have h₃ := h₃ rfl
+          cases k <;> simp_all [Loan.conflicts]
+      · exact old (.inl ⟨hq', rfl⟩)
+    · exact old (.inr hq')
 
-/-- To know that a place has no other owners, if nothing has borrowed what is around it. -/
-theorem Inv.addAlone (h : Inv c extra m s) {place : Place} {id : Nat} (hroot : place.root = some id) (hid : id < c.width) (hlive : id ∈ s.live)
-    (hk : (c.var id).kind ≠ .borrowed) {p : List Step} (hfit : Fits m.now place.path p) (hsole : Sole m id p)
-    (hfree : ∀ x r path, Usable s x → (x, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans → Place.contains ⟨some r, path⟩ place = false) :
-    Inv c extra m { s with alone := place :: s.alone } := by
-  refine ⟨⟨h.counts, h.bound, h.owned, h.pointers, h.dead, h.bits, fun x hu hkx => ?_, h.around, fun q hq => ?_, h.cases⟩, h.holes⟩
-  · obtain ⟨v, hv, hc⟩ := h.borrowed x hu hkx
-    refine ⟨v, hv, ?_⟩
-    cases hc with
-    | bits h0 => exact .bits h0
-    | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ h₃
-    | place r path p h₁ h₂ h₃ h₄ h₅ h₆ =>
-      refine .place r path p h₁ h₂ h₃ h₄ h₅ fun q hq => ?_
-      rcases List.mem_cons.mp hq with rfl | hq
-      · exact hfree x r path hu h₁
-      · exact h₆ q hq
-    | left r p h₁ h₂ h₃ h₄ h₅ h₆ =>
-      refine .left r p h₁ h₂ h₃ (fun q hq => ?_) h₅ h₆
-      rcases List.mem_cons.mp hq with rfl | hq
-      · rw [hroot]; rintro ⟨⟩; exact h₃ hlive
-      · exact h₄ q hq
-  · rcases List.mem_cons.mp hq with rfl | hq
-    · exact ⟨id, p, hroot, hid, hk, hfit, hsole⟩
-    · exact h.alone q hq
+/-- What is left of the state when a copy is made. -/
+def _root_.Mir.State.known (s : State) (place : Place) : State := (s.shared place).unindexed place
 
-/-- There is a pointer wherever a path goes on behind one. -/
-theorem on_the_way {id : Nat} {p q r : List Step} {l : Loc} (hf : m.follow false ⟨.var id, []⟩ p = .ok l) (e : p = q ++ .inside :: r) :
-    ∃ b, Holds m id q (.ref b) := by
-  rw [e, follow_append] at hf
-  cases hl : m.follow false ⟨.var id, []⟩ q with
-  | error e' => rw [hl] at hf; cases hf
-  | ok l' =>
-    rw [hl] at hf
-    simp only [Except.bind, Mem.follow, bind] at hf
-    cases hv : m.at? l' with
-    | error e' => rw [hv] at hf; cases hf
-    | ok w =>
-      rw [hv] at hf
-      cases w with
-      | ref b => exact ⟨b, l', hl, hv⟩
-      | num | tag | code | lent | nil | cons => cases hf
+/-- Where a pointer is, there is no function. -/
+theorem pointer_data (h : Inv₀ c extra m s) {place : Place} {ty : Nat} (hread : Mir.read c s place = .ok ty) {x : Nat} (hr : place.root = some x) (hu : Usable s x)
+    (hp : c.isPointer x = false) {p : List Step} (hfit : Fits (c.now m) place.path p) {a : Nat} (hh : Holds m (home (c.slot x)) p (.ref a)) {v : V}
+    (hv : m.loc (c.slot x) = some v) : v.isData = true := by
+  obtain ⟨x', _, hr', _, hcar, _⟩ := read_ok hread
+  rw [hr] at hr'; cases hr'
+  rcases hcar with hpath | hcar
+  · rw [hpath] at hfit; cases hfit
+    have := holds_start.mp hh; rw [hv] at this; cases this; rfl
+  · exact h.is_data hr hcar hu hp hv
 
-/-- What was followed with `alone` has one owner each time. -/
-theorem follow_counts {id : Nat} {p : List Step} {l : Loc} (hf : m.follow true ⟨.var id, []⟩ p = .ok l) :
-    ∀ q r b, p = q ++ .inside :: r → Holds m id q (.ref b) → m.count b = 1 := by
-  rintro q r b rfl ⟨l', hl', hv⟩
-  rw [follow_append] at hf
-  cases hq : m.follow true ⟨.var id, []⟩ q with
-  | error e => rw [hq] at hf; cases hf
-  | ok l₁ =>
-    rw [hq] at hf
-    have := follow_weaken hq
-    rw [hl'] at this; cases this
-    simp only [Except.bind, Mem.follow, bind, hv] at hf
-    split at hf
-    · cases hf
-    · rename_i hc; simpa using hc
+/-- There is no pointer in bits. -/
+theorem no_pointer {i a : Nat} {p : List Step} {v : V} (hv : m.loc i = some v) (hb : ∀ a, occ a v = 0) (hh : Holds m (home i) p (.ref a)) : False := by
+  have := holds_bits hv hb hh a
+  simp [occ] at this
 
-theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : Nat → Int)
-    (hc : Mir.op c s (.unique place) = .ok s') :
+theorem fits_number {q p : List Step} (h : Fits (c.now m) q p) {j : Nat} (hj : .element (.var j) ∈ q) : ∃ n, m.loc (c.slot j) = some (.num n) := by
+  have number : ∀ {i n}, c.now m i n → i = .var j → ∃ n, m.loc (c.slot j) = some (.num n) := by
+    rintro i n hn rfl
+    simp only [Site.now, Mem.index] at hn
+    split at hn
+    · exact ⟨_, by assumption⟩
+    · cases hn
+    · cases hn
+  induction h with
+  | nil => cases hj
+  | inside _ ih | field _ ih | value _ ih | part _ ih => exact ih (by simpa using hj)
+  | vec hn _ ih | array hn _ ih =>
+    rcases List.mem_cons.mp hj with e | hj
+    · cases e; exact number hn rfl
+    · exact ih hj
+
+theorem unique_sound (h : Inv c extra m s) {place : Place} (n : Nat → Int) (hc : Mir.op c s (.unique place) = .ok s') :
     (∀ e, m.op c n (.unique place) = .error e → e ≠ .memory) ∧ ∀ m', m.op c n (.unique place) = .ok m' → Inv c extra m' s' := by
-  simp only [Mir.op] at hc
   obtain ⟨ty, hw, h₂⟩ := ok_bind hc
   obtain ⟨_, _, h₃⟩ := ok_bind h₂
-  obtain ⟨id, hroot, hk, hu, hlerr, hlok⟩ := write_sound h (fun id _ => hs.free id _) hw
-  have hid : c.isRoot id := Ctx.isRoot_own (h.bound id hu.1) hk
-  obtain ⟨x, hx⟩ := h.owned id hu.1 hk
-  simp only [Mem.op, bind, Except.bind]
-  cases hloc : m.locate c true place with
-  | error e => exact ⟨fun e' h' => (by cases h'; exact hlerr e hloc), fun _ h' => by cases h'⟩
-  | ok loc =>
-    obtain ⟨hfine, p, hfit, hl'⟩ := hlok loc hloc
-    have hsp := hfit.simple
-    have hl := follow_weaken hl'
-    dsimp only
-    cases hv : m.at? loc with
-    | error e =>
-      refine ⟨fun e' h' => ?_, fun _ h' => by cases h'⟩
-      cases h'
-      refine (use_sound h hu (hs.free id place.path) hfit.any hl hfine).1 e ?_
-      simp only [Mem.use, hv, bind, Except.bind]
-    | ok u =>
-      cases u with
-      | num | tag | code | nil | cons => exact ⟨fun e' h' => (by cases h'; nofun), fun _ h' => by cases h'⟩
-      | lent =>
-        exfalso
-        obtain ⟨p', hown, _⟩ := (h.clear (fun r p ho => absurd ho (hs.none r p)) hu hl hv rfl).1 (List.prefix_refl _)
-        exact hs.none _ _ hown
-      | ref a =>
-        dsimp only
-        have hholds : Holds m id p (.ref a) := ⟨loc, hl, hv⟩
-        have halone := follow_counts hl'
-        obtain ⟨o, ho⟩ := hholds.there h.counts hid a (by simp [occ])
-        have hcount : m.count a = o.count := by simp [Mem.count, ho]
-        rw [ho]
-        dsimp only
-        have hinto : m.follow false ⟨.var id, []⟩ (p ++ [.inside]) = .ok ⟨.obj a, []⟩ := by
-          rw [follow_append, hl]; simp [Except.bind, Mem.follow, bind, hv, pure, Except.pure]
-        have hwhole : o.val.whole = true := by
-          cases hw : o.val.whole with
-          | true => rfl
-          | false =>
-            exfalso
-            obtain ⟨k, hg⟩ := whole_spec hw
-            obtain ⟨p', hown, _⟩ := (h.clear (fun r p ho => absurd ho (hs.none r p)) hu hinto
-              (l₀ := ⟨.obj a, k⟩) (at_of (w := o.val) (by simp [Mem.content, ho]) hg) rfl).2 List.nil_prefix
-            exact hs.none _ _ hown
-        simp only [hwhole, Bool.not_true, Bool.false_eq_true, if_false]
-        -- What the checker knows afterwards, without the place itself.
-        obtain ⟨hweak, hconf⟩ := touch_spec (c := c) s place .alone
-        have hweak' := hweak.trans (weaker_shared _ place)
-        have hfree : ∀ x r path, Usable ((touch c s place .alone).shared place) x → (x, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans →
-            Place.contains ⟨some r, path⟩ place = false := by
-          intro x r path hux hmem
-          simpa [Loan.conflicts] using hconf x _ hmem hux
-        have hfree' : ∀ x r path, Usable ((touch c s place .alone).shared place) x →
-            (x, ⟨.like, ⟨some r, path⟩⟩) ∈ ((touch c s place .alone).shared place).loans → Place.contains ⟨some r, path⟩ place = false :=
-          fun x r path hux hmem => hfree x r path hux (invalidate_loans _ _ _ _ hmem)
-        by_cases hone : o.count = 1
-        · simp only [hone, if_true]
-          refine ⟨fun e h' => (by cases h'), fun m' h' => ?_⟩
-          cases h'
-          split at h₃
-          · have := ok_pure h₃; subst this; exact h
-          · obtain ⟨_, hlive, h₃⟩ := ok_bind h₃
-            have hlive : id ∈ ((touch c s place .alone).shared place).live := by simpa [hroot] using ok_unless hlive
-            have := ok_pure h₃; subst this
-            refine (h.weaken hweak').addAlone hroot (h.bound id hu.1) hlive hk hfit ⟨⟨a, hholds⟩, fun q r b e hb => ?_⟩ hfree'
-            rcases List.eq_nil_or_concat r with rfl | ⟨r', y, rfl⟩
-            · have : p = q := by simpa using e
-              subst this
-              have := hholds.unique hb; cases this; omega
-            · refine halone q r' b ?_ hb
-              have e' : p ++ [Step.inside] = (q ++ .inside :: r') ++ [y] := by simpa using e
-              exact (List.append_inj' e' rfl).1
-        · simp only [hone, if_false]
-          have hnot : place ∉ s.alone := by
-            intro hmem
-            obtain ⟨i, p', hi, _, _, hfit', hsole⟩ := h.alone place hmem
-            rw [hroot] at hi; cases hi
-            obtain ⟨a', ha'⟩ := hsole.1
-            have : p = p' := hfit.unique hfit' hholds ha'
-            subst this
-            have := hsole.2 p [] a rfl hholds
-            omega
-          rw [if_neg (by simpa using hnot)] at h₃
-          obtain ⟨_, hlive, h₃⟩ := ok_bind h₃
-          have hlive : id ∈ ((touch c s place .alone).shared place).live := by simpa [hroot] using ok_unless hlive
-          have := ok_pure h₃; subst this
-          -- The value is what is behind the pointer.
-          have hbehind : Holds m id (p ++ [.inside]) o.val := by
-            refine ⟨⟨.obj a, []⟩, ?_, by simp [Mem.at?, Mem.content, ho, V.get, pure, Except.pure]⟩
-            rw [follow_append, hl]; simp [Except.bind, Mem.follow, bind, hv, pure, Except.pure]
-          have hinside : ∀ q i, Sole m i q → c.isRoot i → (i = id → ¬ p ++ [.inside] <+: q) → ∀ q₁ r b,
-              q ++ [.inside] = q₁ ++ .inside :: r → Holds m i q₁ (.ref b) → occ b o.val = 0 := by
-            intro q i hsole hri hno q₁ r b e hb
-            by_cases hob : 0 < occ b o.val
-            · obtain ⟨hii, hpre⟩ := sole_apart h.counts hri hid hsole e hb hbehind hob
-              exact absurd (hpre.trans (prefix_of_split e)) (hno hii)
-            · omega
-          obtain ⟨m₁, hm₁, hcontent, hcount₁, hsize₁, hpend₁, hloc₁, hfresh₁⟩ :=
-            retain_effect (l := o.val.refs) (Counts.there_refs fun b hb => (hbehind.there h.counts hid b hb)) h.counts.fresh
-          have hI₁ : Inv c (fun b => extra b + occ b o.val) m₁ ((touch c s place .alone).shared place) := by
-            refine (h.weaken hweak').more hs ⟨by rw [hsize₁]; exact hfresh₁, fun b => ?_⟩ hcontent ?_
-            · rw [hcount₁, h.counts.count, owners_content hcontent hsize₁ hpend₁, occ_refs]; omega
-            · intro i q hq q₁ r b e hb
-              obtain ⟨hri, _, hsole⟩ := (h.weaken hweak').known hq
-              rw [hcount₁, occ_refs, hinside q i hsole hri (fun hii hpre => ?_) q₁ r b e hb]
-              · rfl
-              · rcases hq with ⟨known, hin, hr, _, hfit', _⟩ | ⟨hi, _⟩
-                · have := contains_of_prefix (p := place) (q := known) (by rw [hroot, hr, hii]) hfit hfit' ((List.prefix_append _ _).trans hpre)
-                  rw [shared_alone hin] at this; cases this
-                · have := h.bound id hu.1; omega
-          have hI₂ := hI₁.alloc hs hwhole
-          obtain ⟨_, hmore, hsameheap, hnew⟩ := alloc_effect hI₁.counts
-          rw [hm₁]
-          dsimp only
-          have hall : ∀ base w, m.content base = some w → (m₁.alloc o.val).1.content base = some w :=
-            fun base w hw => hmore base w (by rw [hcontent]; exact hw)
-          have hsize₂ : (m₁.alloc o.val).2 = m.size := hsize₁
-          have hlocs : ∀ j, (m₁.alloc o.val).1.loc j = m.loc j := fun j => by show m₁.loc j = _; rw [hloc₁]
-          have hfit₂ : Fits (m₁.alloc o.val).1.now place.path p := hfit.still fun j _ _ => hlocs j
-          -- The way to the place is the same, and still nobody else has it.
-          have hway : ∀ q r b, p = q ++ .inside :: r → Holds (m₁.alloc o.val).1 id q (.ref b) → (m₁.alloc o.val).1.count b = 1 := by
-            intro q r b e hb
-            obtain ⟨b', hb'⟩ := on_the_way hl e
-            have := (hb'.more hall).unique hb; cases this
-            have hsole : Sole m id q := ⟨⟨b, hb'⟩, fun q' r' d e' hd => halone q' (r' ++ r) d (by
-              have : p = (q ++ [.inside]) ++ r := by simp [e]
-              rw [this, e']; simp) hd⟩
-            have h₀ := hinside q id hsole hid (fun _ hpre => by have := hpre.length_le; rw [e] at this; simp at this; omega) q [] b rfl hb'
-            obtain ⟨d, hd⟩ := hb'.there h.counts hid b (by simp [occ])
-            have hlt := h.counts.inside hd
-            have h₁ : (m₁.alloc o.val).1.count b = m₁.count b := by simp only [Mem.count]; rw [hsameheap b (by rw [hsize₁]; exact hlt)]
-            rw [h₁, hcount₁, occ_refs, h₀]
-            exact halone q r b e hb'
-          obtain ⟨hf₂', _⟩ := follow_keep (m' := (m₁.alloc o.val).1) (fun _ => True) (fun b v _ => hall b v) (fun _ _ _ _ => trivial)
-            (loc := ⟨.var id, []⟩) trivial hl
-          have hft : (m₁.alloc o.val).1.follow true ⟨.var id, []⟩ p = .ok loc := by rw [follow_same hway, hf₂']
-          have hv₂ := at_keep (m' := (m₁.alloc o.val).1) (fun _ => True) (fun b v _ => hall b v) (l := loc) trivial hv
-          have hhere : Holds (m₁.alloc o.val).1 id p (.ref a) := ⟨loc, hf₂', hv₂⟩
-          have hbase := root_of_follow hI₂.counts hid hf₂' hv₂
-          have hne : loc.base ≠ .obj (m₁.alloc o.val).2 := by
-            have := root_of_follow h.counts hid hl hv
-            intro hb
-            rw [hb, hsize₂] at this
-            exact absurd this (Nat.lt_irrefl _)
-          obtain ⟨m₃, hput, hchanged, howners, hcount₃, hsize₃, hpend₃, hfresh₃, hother, hsome⟩ :=
-            put_effect (c := c) (new := .ref (m₁.alloc o.val).2) hI₂.counts.fresh hbase hv₂
-          rw [hput]
-          refine ⟨fun e h' => (by cases h'), fun m' h' => ?_⟩
-          cases h'
-          have hca : (m₁.alloc o.val).1.content (.obj a) = some o.val := hall _ _ (by simp [Mem.content, ho])
-          have hcb : (m₁.alloc o.val).1.content (.obj (m₁.alloc o.val).2) = some o.val := by
-            show ((m₁.alloc o.val).1.heap m₁.size).map (·.val) = _
-            rw [hnew]; rfl
-          -- Whatever is not on the way to the pointer is still there.
-          have stay : ∀ {r q w}, c.isRoot r → simple q → (r = id → relation q p = .disjoint ∨ ∃ x t, q = p ++ x :: t) → Holds (m₁.alloc o.val).1 r q w → Holds m₃ r q w := by
-            intro r q w hr hsq hcase hh
-            by_cases hri : r = id
-            · subst hri
-              rcases hcase rfl with hd | ⟨st, t, e⟩
-              · obtain ⟨l, hf, hlv⟩ := hh
-                obtain ⟨e₁, e₂⟩ := follow_change hI₂.counts hid hr hft hchanged hf hlv (fun _ => hd)
-                exact ⟨l, e₁, e₂⟩
-              · -- It is behind the pointer that was replaced.
-                have hst : st = .inside := by
-                  rcases hsq st (by rw [e]; simp) with rfl | ⟨j, rfl⟩
-                  · rfl
-                  · exfalso
-                    obtain ⟨l, hf, hlv⟩ := hh
-                    rw [e, follow_append, hf₂'] at hf
-                    exact no_fields (base := loc.base) (k := loc.path) hv₂ j [] t hf hlv
-                subst hst
-                rw [e] at hh ⊢
-                exact behind_copy hI₂.counts hid hft hv₂ hca hcb hne hchanged hh
-            · obtain ⟨l, hf, hlv⟩ := hh
-              obtain ⟨e₁, e₂⟩ := follow_change hI₂.counts hid hr hft hchanged hf hlv (fun h' => absurd h'.symm hri)
-              exact ⟨l, e₁, e₂⟩
-          have hnumber : ∀ n, (m₁.alloc o.val).1.loc id ≠ some (.num n) := by
-            intro n hn
-            rcases follow_split hl with ⟨h₁, h₂⟩ | ⟨q, b, _, _, h₂, h₃, h₄, _⟩
-            · obtain ⟨y, hy, hg⟩ := at_ok hv₂
-              rw [h₁] at hy; simp only [Mem.content, hn, Option.some.injEq] at hy; subst hy
-              cases hpath : loc.path <;> simp [hpath, V.get, V.field] at hg
-            · have := holds_bits (m := (m₁.alloc o.val).1) hn (fun _ => rfl) hhere a
-              simp [occ] at this
-          have hI₀ := changed_inv (m' := m₃) hI₂ hlive (h.bound id hu.1) hk hsp hft hv₂ hchanged howners hcount₃ hsize₃ hpend₃ hfresh₃ hother hsome
-            (fun hcc => by
-              have := holds_bits hx (h.bits id x (h.bound id hu.1) hcc hx) hholds a
-              simp [occ] at this)
-            (Weaker.refl _)
-            (fun q hq q' hr hfit' hpre => by
-              have := contains_of_prefix (p := place) (q := q) (by rw [hroot, hr]) hfit₂ hfit' hpre
-              rw [shared_alone hq] at this; cases this)
-            (fun _ _ _ => hnumber)
-            (fun f hf hr before q t hb hfit' hh => by
-              have hsimple : simple (q ++ [Step.field 0]) := (hfit'.append (.field (n := 0) .nil)).simple
-              refine stay hid hsimple (fun _ => ?_) hh
-              rcases paths_cases hsimple hsp hh hhere with hd | ⟨t', ht⟩ | hp
-              · exact .inl hd
-              · exfalso
-                cases t' with
-                | nil => simp at ht; subst ht; have := hhere.unique hh; cases this
-                | cons x t' => exact tag_end (fun y hy => hsp y (by rw [← ht]; simp only [List.mem_append]; exact .inr hy)) hh (by rw [ht]; exact hhere)
-              · exact .inr hp)
-            (fun y r path p₀ q v w huy hmem hfit' hr hv₀ hh => by
-              have hno := hfree' y r path huy hmem
-              by_cases hri : r = id
-              · have hcase : relation p₀ p = .disjoint ∨ ∃ s t, p₀ = p ++ s :: t := by
-                  subst hri
-                  rcases paths_cases hfit'.simple hsp hv₀ hhere with hd | hpre | hp
-                  · exact .inl hd
-                  · have := contains_of_prefix (p := ⟨some r, path⟩) (q := place) hroot.symm hfit' hfit₂ hpre
-                    rw [hno] at this; cases this
-                  · exact .inr hp
-                rcases hcase with hd | ⟨st, t, e⟩
-                · obtain ⟨l, hf, hlv⟩ := hh
-                  obtain ⟨e₁, e₂⟩ := follow_change hI₂.counts hid hr hft hchanged hf hlv fun _ => relation_more q hd
-                  exact ⟨l, e₁, e₂⟩
-                · subst hri
-                  have hst : st = .inside := by
-                    rcases hfit'.simple st (by rw [e]; simp) with rfl | ⟨j, rfl⟩
-                    · rfl
-                    · exfalso
-                      obtain ⟨l, hf, hlv⟩ := hv₀
-                      rw [e, follow_append, hf₂'] at hf
-                      exact no_fields (base := loc.base) (k := loc.path) hv₂ j [] t hf hlv
-                  subst hst
-                  rw [e, List.append_assoc, List.cons_append] at hh ⊢
-                  exact behind_copy hI₂.counts hid hft hv₂ hca hcb hne hchanged hh
-              · obtain ⟨l, hf, hlv⟩ := hh
-                obtain ⟨e₁, e₂⟩ := follow_change hI₂.counts hid hr hft hchanged hf hlv (fun h' => absurd h'.symm hri)
-                exact ⟨l, e₁, e₂⟩)
-          have hI₃ : Inv c _ m₃ ((touch c s place .alone).shared place) :=
-            ⟨hI₀, hI₂.holesKeep hs hI₀.around fun l hl => changed_lent hchanged hv₂ rfl hl⟩
-          have hnewplace : Holds m₃ id p (.ref (m₁.alloc o.val).2) := still_way hI₂.counts hid hft hv₂ hchanged
-          have hsole₃ : Sole m₃ id p := by
-            refine ⟨⟨_, hnewplace⟩, fun q r b e hb => ?_⟩
-            rw [hcount₃]
-            rcases List.eq_nil_or_concat r with rfl | ⟨r', y, rfl⟩
-            · have : p = q := by simpa using e
-              subst this
-              have := hnewplace.unique hb; cases this
-              simp only [Mem.count]
-              show (match (m₁.alloc o.val).1.heap m₁.size with | some o => o.count | none => 0) = 1
-              rw [hnew]
-            · have e' : p = q ++ .inside :: r' := by
-                have e' : p ++ [Step.inside] = (q ++ .inside :: r') ++ [y] := by simpa using e
-                exact (List.append_inj' e' rfl).1
-              obtain ⟨b', hb'⟩ := on_the_way hf₂' e'
-              have hb₃ := hb'
-              obtain ⟨l, hlq, hlv⟩ := hb'
-              obtain ⟨e₁, e₂⟩ := follow_before hI₂.counts hid hft hchanged hlq hlv e'
-              have := (show Holds m₃ id q (.ref b') from ⟨l, e₁, e₂⟩).unique hb; cases this
-              exact hway q r' b e' hb₃
-          have hfit₃ : Fits m₃.now place.path p := hfit₂.still fun j _ ⟨n, hn⟩ => by
-            refine hother j fun hb => ?_
-            rcases follow_split hl with ⟨h₁, _⟩ | ⟨_, b, _, h₁, _⟩
-            · rw [h₁] at hb; cases hb; exact hnumber n hn
-            · rw [h₁] at hb; cases hb
-          exact (hI₃.addAlone hroot (h.bound id hu.1) hlive hk hfit₃ hsole₃ hfree').giveUp hs (v := .ref a)
+  obtain ⟨x, b, hroot, hu, hs, hbr, hread, hlerr, hlok⟩ := write_sound h.toInv₀ hw
+  -- A place that is alone has a single owner, and otherwise the checker ends what is in the way.
+  have hstate : place ∈ s.alone ∧ s' = s ∨ ∃ s₁, use c s place .alone = .ok s₁ ∧ s' = { s₁.known place with alone := place :: (s₁.known place).alone } := by
+    split at h₃
+    · rename_i hin; exact .inl ⟨by simpa using hin, (ok_pure h₃).symm⟩
+    · obtain ⟨s₁, h₄, h₅⟩ := ok_bind h₃; exact .inr ⟨s₁, h₄, (ok_pure h₅).symm⟩
+  have key : ∀ loc a, m.locate c true place = .ok loc → m.at? loc = .ok (.ref a) → ∃ o, m.heap a = some o ∧
+      (o.count = 1 → Inv c extra m s') ∧ (o.count ≠ 1 → ∃ m₁ m₂, m.retain o.val.refs = .ok m₁ ∧ (m₁.alloc o.val).1.put loc (.ref (m₁.alloc o.val).2) = .ok m₂ ∧
+        Inv c extra (m₂.setPending (a :: m₂.pending)) s') := by
+    intro loc a hloc hv
+    obtain ⟨_, _, p, hfit, hf⟩ := hlok loc hloc
+    have hholds : Holds m (home b.root) (b.path ++ p) (.ref a) := ⟨loc, follow_weaken hf, hv⟩
+    obtain ⟨o, ho⟩ := hholds.there h.counts hbr a (by simp [occ])
+    have hcount : m.count a = o.count := by simp [Mem.count, ho]
+    have hinto : Holds m (home b.root) (b.path ++ p ++ [.inside]) o.val := by
+      refine ⟨⟨.obj a, []⟩, ?_, at_of (w := o.val) (by simp [Mem.content, ho]) rfl⟩
+      rw [follow_append, follow_weaken hf]; simp [Except.bind, Mem.follow, bind, hv, pure, Except.pure]
+    have sole : o.count = 1 → Sole m (b.more p) := by
+      intro hone
+      refine ⟨⟨a, hholds⟩, fun q r d e hd => ?_⟩
+      rcases List.eq_nil_or_concat r with rfl | ⟨r', y, rfl⟩
+      · have : b.path ++ p = q := (List.append_inj' (by simpa using e : (b.path ++ p) ++ [Step.inside] = q ++ [Step.inside]) rfl).1
+        subst this
+        cases hholds.unique hd; omega
+      · refine follow_counts hf q r' d ?_ hd
+        have e' : (b.path ++ p) ++ [Step.inside] = (q ++ .inside :: r') ++ [y] := by simpa using e
+        exact (List.append_inj' e' rfl).1
+    -- There is a pointer in it, so this is no function.
+    have data_ : ∀ {v}, c.isPointer x = false → m.loc (c.slot x) = some v → v.isData = true := by
+      intro v hp hv'
+      refine pointer_data h.toInv₀ hread hroot hu hp hfit (a := a) ?_ hv'
+      rcases hs with _ | ⟨hp', _⟩
+      · simpa using hholds
+      · rw [hp] at hp'; cases hp'
+    refine ⟨o, ho, fun hone => ?_, fun hone => ?_⟩
+    · rcases hstate with ⟨_, rfl⟩ | ⟨s₁, h₄, rfl⟩
+      · exact h
+      · obtain ⟨h₅, h₆, h₇⟩ := use_ok h₄
+        have hl : Less c s₁ (s₁.known place) := (less_shared (c := c) s₁ place).trans (less_unindexed _ place)
+        have hI := h.less (h₅.trans hl)
+        have hux := h₇ x (mentions_root hroot)
+        refine hI.addAlone (h₆.weaken hl) (fun j hj => h₇ j hj) ⟨⟨hroot, hs, hfit⟩, hux, fun hp v hv' => ?_⟩ (sole hone)
+        exact data_ hp hv'
+    · have hnot : place ∉ s.alone := by
+        intro hmem
+        obtain ⟨x', b', p', hsp, hsole⟩ := h.alone place hmem
+        have : x' = x := by have := hsp.root; rw [hroot] at this; cases this; rfl
+        subst this
+        cases hs.unique h.toInv₀ hu hsp.starts
+        obtain ⟨a', ha'⟩ := hsole.1
+        obtain ⟨_, l, _, hl, _, hlf⟩ := start_way h.toInv₀ hu (by
+          rcases hs with hk | ⟨hp, _⟩
+          · exact .inl hk
+          · exact .inr hp)
+        have : ∃ l, m.follow false (home b.root) b.path = .ok l := by
+          have := follow_weaken hf; rw [follow_append] at this
+          cases hbl : m.follow false (home b.root) b.path with
+          | error e => rw [hbl] at this; cases this
+          | ok l => exact ⟨l, rfl⟩
+        obtain ⟨l, hbl⟩ := this
+        have : p = p' := hfit.unique hsp.fits ((holds_from hbl).mpr hholds) ((holds_from hbl).mpr ha')
+        subst this
+        have := hsole.2 _ [] a rfl hholds
+        omega
+      rcases hstate with ⟨hin, _⟩ | ⟨s₁, h₄, rfl⟩
+      · exact absurd hin hnot
+      obtain ⟨h₅, h₆, h₇⟩ := use_ok h₄
+      have hl : Less c s₁ (s₁.known place) := (less_shared (c := c) s₁ place).trans (less_unindexed _ place)
+      have hI := h.less (h₅.trans hl)
+      have hux := h₇ x (mentions_root hroot)
+      have hq := h₆.weaken hl
+      have hspots : Spots c m (s₁.known place) place x b p := ⟨⟨hroot, hs, hfit⟩, hux, fun hp v hv' => data_ hp hv'⟩
+      have hclear : Clear (s₁.known place) place .alone := ⟨hq, fun q hq => ⟨shared_alone (of_filter hq), by nofun⟩, by nofun⟩
+      have halone : ∀ d, (c.interest m (s₁.known place)).alone d → ¬ (b.more p).le d := by
+        rintro d (hd | hd)
+        · intro hle
+          rcases hs with hkx | ⟨hp, u, a', hu', ha', hpt⟩
+          · have := (h.rooted.alone d hd).1; rw [← hle.1] at this; simp only [Way.more_root, Site.slot] at this; omega
+          · obtain ⟨w, ho'⟩ := h.opens x u a' hu hu' ha'
+            cases ho'.points.unique h.counts hpt
+            exact ho'.free.facts d (.inl hd) ((b.le_more p).le_trans hle)
+        · exact hspots.alone hI.toInv₀ hclear d hd
+      have hway : ∀ d, (c.interest m (s₁.known place)).way d → d.le (b.more p) ∨ Sep (b.more p) d := by
+        rintro d (hd | ⟨y, hy, hh⟩)
+        · rcases hs with hkx | ⟨hp, u, a', hu', ha', hpt⟩
+          · exact .inr (sep_roots fun e => by
+              have := (h.rooted.way d hd).1; rw [← e] at this; simp only [Way.more_root, Site.slot] at this; omega)
+          · obtain ⟨w, ho'⟩ := h.opens x u a' hu hu' ha'
+            cases ho'.points.unique h.counts hpt
+            exact (ho'.free.more (b.le_more p)).way d hd
+        · exact hspots.has hI.toInv₀ hclear hy hh
+      have hstill : ∀ d, (c.interest m (s₁.known place)).still d → ¬ d.le (b.more p) := by
+        rintro d (hd | ⟨y, v, u, hy, hv', hu', hsrc⟩ | ⟨y, v, hy, hk, hv', rfl, hwhy⟩)
+        · intro hle
+          rcases hs with hkx | ⟨hp, u, a', hu', ha', hpt⟩
+          · have := (h.rooted.still d hd).1; rw [hle.1] at this; simp only [Way.more_root, Site.slot] at this; omega
+          · obtain ⟨w, ho'⟩ := h.opens x u a' hu hu' ha'
+            cases ho'.points.unique h.counts hpt
+            exact ((ho'.free.more (b.le_more p)).still d hd).2 hle
+        · exact hspots.unseen hI.toInv₀ hq hy hv' hu' hsrc
+        · intro hle
+          have hr : c.slot y = b.root := hle.1
+          rcases hwhy with hd | ⟨q, before, hq', hj⟩
+          · rw [(hspots.rooted hI.toInv₀).2.2 v (by rw [← hr]; exact hv')] at hd; cases hd
+          · by_cases hyx : y = x
+            · subst hyx; have hj := indexed_iff.mpr (hq'.prefix.subset hj); rw [unindexed_not hroot hq'.mem] at hj; cases hj
+            · rcases hs with hkx | ⟨hp, hh⟩
+              · exact hyx (slot_inj hr)
+              · exact hI.numbers q before hq' y hj x b hux hh hr.symm
+      have hon := hI.toInv₀.on
+      -- The copy has its own owners.
+      have hshare : c.isRoot ((b.more p).more [.inside]).root ∧ Holds m (home ((b.more p).more [.inside]).root) ((b.more p).more [.inside]).path o.val ∧
+          (∀ d, (c.interest m (s₁.known place)).alone d → ¬ ((b.more p).more [.inside]).le d) ∧
+          ∀ d, (c.interest m (s₁.known place)).way d → d.le ((b.more p).more [.inside]) ∨ Sep ((b.more p).more [.inside]) d :=
+        ⟨hbr, hinto, fun d hd hle => halone d hd ((Way.le_more _ _).le_trans hle),
+          fun d hd => (hway d hd).imp (fun h => h.le_trans (Way.le_more _ _)) fun h => h.mono (Way.le_more _ _) (Way.le_refl d)⟩
+      obtain ⟨m₁, hm₁, hI₁, hp₁, hloc₁, hcontent⟩ := retain_sound hI (.inr ⟨_, hshare⟩)
+      have hdata := h.counts.data a o ho
+      have hr₁ : Respects (c.interest m (s₁.known place)) m m₁ := by
+        obtain ⟨m₁', e₁, e₂, e₃, e₄, e₅, e₆, _⟩ := retain_effect (Counts.there_refs fun a ha => hinto.there h.counts hbr a ha) h.counts.fresh
+        rw [hm₁] at e₁; cases e₁
+        exact retain_respects hI.toInv₀ (.inr ⟨_, hshare⟩) e₆ e₂ fun a => by rw [e₃, occ_refs]
+      obtain ⟨hcounts₂, hmore, hsameheap, hnew⟩ := alloc_effect hI₁.counts hdata
+      have hr₂ : Respects (c.interest m (s₁.known place)) m₁ (m₁.alloc o.val).1 := by
+        have hcnt : ∀ {b}, m₁.count b = 1 → (m₁.alloc o.val).1.count b = 1 := by
+          intro b hb
+          obtain ⟨o', ho'⟩ := hI₁.counts.there (a := b) (by omega)
+          simp only [Mem.count] at hb ⊢
+          rw [hsameheap b (hI₁.counts.inside ho')]; exact hb
+        exact respects_more hon rfl (fun _ _ _ _ _ hl => hl.more hmore) (fun w _ hs q r b e hb => hcnt (hs.2 q r b e hb))
+          fun w l _ hf q r b e hb => hcnt (follow_counts hf q r b e hb)
+      have hall : ∀ base w, m.content base = some w → (m₁.alloc o.val).1.content base = some w := fun base w hw => hmore base w (by rw [hcontent]; exact hw)
+      have hr₂' := hr₁.trans hr₂
+      -- The way to the place is the same, and still has no other owners.
+      have hf₂ : (m₁.alloc o.val).1.follow true (home b.root) (b.path ++ p) = .ok loc := by
+        refine follow_refs hf fun q r d e hd => ⟨hd.more hall, fun hone' => ?_⟩
+        have hsole := way_sole (by rw [← e]; exact hf) hd
+        have hzero : occ d o.val = 0 := by
+          refine Classical.byContradiction fun hne => ?_
+          obtain ⟨_, hpre⟩ := sole_apart h.counts hbr hbr hsole rfl hd hinto (by omega)
+          have := hpre.length_le
+          have e' := congrArg List.length e
+          simp at this e'; omega
+        obtain ⟨o', ho'⟩ := hd.there h.counts hbr d (by simp [occ])
+        have h₁ : m₁.count d = 1 := by
+          obtain ⟨m₁', e₁, _, e₃, _⟩ := retain_effect (Counts.there_refs fun a ha => hinto.there h.counts hbr a ha) h.counts.fresh
+          rw [hm₁] at e₁; cases e₁
+          rw [e₃, occ_refs, hzero]; omega
+        obtain ⟨o₁, ho₁⟩ := hI₁.counts.there (a := d) (by omega)
+        simp only [Mem.count] at h₁ ⊢
+        rw [hsameheap d (hI₁.counts.inside ho₁)]; exact h₁
+      have hv₂ : (m₁.alloc o.val).1.at? loc = .ok (.ref a) := at_keep (fun _ => True) (fun b v _ => hall b v) trivial hv
+      have hsize : (m₁.alloc o.val).2 = m.size := by
+        obtain ⟨m₁', e₁, _, _, e₄, _⟩ := retain_effect (Counts.there_refs fun a ha => hinto.there h.counts hbr a ha) h.counts.fresh
+        rw [hm₁] at e₁; cases e₁; exact e₄
+      have hbase := root_of_follow h.counts (p := b.path ++ p) hbr hf hv
+      have hne : loc.base ≠ .obj (m₁.alloc o.val).2 := by
+        intro hb; rw [hb, hsize] at hbase; exact absurd hbase (Nat.lt_irrefl _)
+      obtain ⟨m₂, hput, hchanged, howners, hcount₂, hsize₂, hpend₂, hfresh₂, hother, hsome⟩ :=
+        put_effect (c := c) (new := .ref (m₁.alloc o.val).2) hcounts₂.fresh (root_of_follow hcounts₂ (p := b.path ++ p) hbr hf₂ hv₂) hv₂
+      have hca : (m₁.alloc o.val).1.content (.obj a) = some o.val := hall _ _ (by simp [Mem.content, ho])
+      have hcb : (m₁.alloc o.val).1.content (.obj (m₁.alloc o.val).2) = some o.val := by
+        show ((m₁.alloc o.val).1.heap m₁.size).map (·.val) = _
+        rw [hnew]; rfl
+      have hr₃ := copy_respects hcounts₂ hon (w := b.more p) hbr halone hstill hway hf₂ hv₂ hca hcb hne hchanged hcount₂ hother hsome (by
+        rintro (⟨hb', hlt⟩ | ⟨hle, hk, hcn⟩)
+        · rcases hs with hkx | ⟨hp, u, a', hu', ha', hpt⟩
+          · simp only [Way.more_root, Site.slot] at hlt; omega
+          · obtain ⟨w, ho'⟩ := h.opens x u a' hu hu' ha'
+            cases ho'.points.unique h.counts hpt
+            cases hv₀ : m.loc b.root with
+            | none => exact nothing_there hv₀ hholds
+            | some y => exact no_pointer hv₀ (isBits_spec (h.outerBits _ y (ho'.var hlt) hb' hv₀)).2 hholds
+        · have hur := (hspots.rooted hI.toInv₀).2.1 hle
+          cases hv₀ : m.loc b.root with
+          | none => exact nothing_there hv₀ hholds
+          | some y =>
+            refine no_pointer hv₀ (isBits_spec (hI.bits _ y hur.1 (not_pointer hk) hcn ?_)).2 hholds
+            show m.loc (c.slot (b.root - c.off)) = some y
+            rw [slot_sub (c := c) (i := b.root) hle]; exact hv₀)
+      refine ⟨m₁, m₂, hm₁, hput, ?_⟩
+      have hI₂ : Inv c (fun d => extra d + occ d (.ref a)) m₂ (s₁.known place) := by
+        refine hI.respected (hr₂'.trans hr₃) ⟨fun d hd => hfresh₂ d (by omega), fun d => ?_, fun d o' ho' => ?_⟩
+        · have e₁ := howners d; have e₂ := hcounts₂.count d
+          rw [hcount₂]; omega
+        · by_cases hb : loc.base = .obj d
+          · obtain ⟨y, hy, _⟩ := at_ok hv₂
+            have h₁ := hchanged.here y hy
+            rw [hb] at hy h₁
+            simp only [Mem.content, ho', Option.map_some, Option.some.injEq] at h₁
+            simp only [Mem.content, Option.map_eq_some_iff] at hy
+            obtain ⟨o₀, ho₀, rfl⟩ := hy
+            rw [h₁]; exact set_data (hcounts₂.data d o₀ ho₀) rfl
+          · have h₁ := hchanged.same (.obj d) (Ne.symm hb)
+            simp only [Mem.content, ho', Option.map_some] at h₁
+            obtain ⟨o₀, ho₀, h₂⟩ := Option.map_eq_some_iff.mp h₁.symm
+            rw [← h₂]; exact hcounts₂.data d o₀ ho₀
+      have hthere := (hr₂'.trans hr₃).within (core_within c m _ hI.bound)
+      have hsp₂ : Spots c m₂ (s₁.known place) place x b p := by
+        refine ⟨⟨hroot, (hthere.starts hI.toInv₀ hI₂.counts hux).mpr hs, (now_iff fun j hj => ?_).mpr hfit⟩, hux, fun hp v hv' => ?_⟩
+        · -- The numbers on the way are the same, since there is a pointer in what has changed.
+          have e₁ : (m₁.alloc o.val).1.loc = m.loc := hloc₁
+          rw [← e₁]
+          refine hother _ fun hb => ?_
+          obtain ⟨n, hn⟩ := fits_number hfit hj
+          have hbr' : b.root = c.slot j := by
+            rcases follow_split hf with ⟨h₁, _⟩ | ⟨_, _, _, h₁, _⟩
+            · rw [hb] at h₁; injection h₁ with h₁; exact h₁.symm
+            · rw [hb] at h₁; cases h₁
+          exact no_pointer hn (fun _ => rfl) (by rw [← hbr']; exact hholds)
+        · by_cases hk : (c.var x).kind = .owned
+          · obtain ⟨u, hu'⟩ := h.some_ x hu.1
+            obtain ⟨v', h₁, h₂⟩ := hthere.data _ u (.inr ⟨by simp [Site.slot], by simpa [Site.slot] using hux.1⟩)
+              (by simpa [Ctx.core, Ctx.interest] using Ctx.isRoot_own (h.bound x hu.1) hk) hu' (data_ hp hu')
+            rw [hv'] at h₁; cases h₁; exact h₂
+          · rw [hthere.same hux.1 hk] at hv'; exact data_ hp hv'
+      have hsole₂ : Sole m₂ (b.more p) := by
+        have hnewplace : Holds m₂ (home b.root) (b.path ++ p) (.ref (m₁.alloc o.val).2) := still_way hcounts₂ hbr hf₂ hv₂ hchanged
+        refine ⟨⟨_, hnewplace⟩, fun q r d e hd => ?_⟩
+        rw [hcount₂]
+        rcases List.eq_nil_or_concat r with rfl | ⟨r', y, rfl⟩
+        · have : b.path ++ p = q := (List.append_inj' (by simpa using e : (b.path ++ p) ++ [Step.inside] = q ++ [Step.inside]) rfl).1
+          subst this
+          cases hnewplace.unique hd
+          simp only [Mem.count]
+          show (match (m₁.alloc o.val).1.heap m₁.size with | some o => o.count | none => 0) = 1
+          rw [hnew]
+        · have e' : b.path ++ p = q ++ .inside :: r' := by
+            have e' : (b.path ++ p) ++ [Step.inside] = (q ++ .inside :: r') ++ [y] := by simpa using e
+            exact (List.append_inj' e' rfl).1
+          have : ∃ d', Holds (m₁.alloc o.val).1 (home b.root) q (.ref d') := by
+            have hf' := follow_weaken hf₂
+            rw [e', follow_append] at hf'
+            cases hq' : (m₁.alloc o.val).1.follow false (home b.root) q with
+            | error e => rw [hq'] at hf'; cases hf'
+            | ok l =>
+              rw [hq'] at hf'
+              obtain ⟨d', hd', _⟩ := follow_inside hf'
+              exact ⟨d', l, hq', hd'⟩
+          obtain ⟨d', l, hlq, hlv⟩ := this
+          obtain ⟨e₁, e₂⟩ := follow_before hcounts₂ hbr hf₂ hchanged hlq hlv e'
+          cases (show Holds m₂ (home b.root) q (.ref d') from ⟨l, e₁, e₂⟩).unique hd
+          exact follow_counts hf₂ q r' _ e' ⟨l, hlq, hlv⟩
+      have := hI₂.addAlone hq (fun j hj => h₇ j hj) hsp₂ hsole₂
+      exact Inv.giveUp (v := .ref a) this
+  constructor
+  · intro e h'
+    rcases run_error h' with h' | ⟨loc, hloc, h'⟩
+    · exact hlerr e h'
+    · rcases run_error h' with h' | ⟨v, hv, h'⟩
+      · rintro rfl; exact at_fine (hlok loc hloc).2.1 h'
+      · cases v with
+        | ref a =>
+          obtain ⟨o, ho, _, h₅⟩ := key loc a hloc hv
+          simp only [ho] at h'
+          split at h'
+          · cases h'
+          · obtain ⟨m₁, m₂, e₁, e₂, _⟩ := h₅ (by assumption)
+            rcases run_error h' with h' | ⟨_, e₃, h'⟩
+            · rw [e₁] at h'; cases h'
+            · rw [e₁] at e₃; cases e₃
+              rcases run_error h' with h' | ⟨_, _, h'⟩
+              · rw [e₂] at h'; cases h'
+              · cases h'
+        | num | tag | code | addr | view | nil | cons => cases h'; nofun
+  · intro m' h'
+    obtain ⟨loc, hloc, h'⟩ := run_ok h'
+    obtain ⟨v, hv, h'⟩ := run_ok h'
+    cases v with
+    | ref a =>
+      obtain ⟨o, ho, h₄, h₅⟩ := key loc a hloc hv
+      simp only [ho] at h'
+      split at h'
+      · cases h'; exact h₄ (by assumption)
+      · obtain ⟨m₁, m₂, e₁, e₂, e₄⟩ := h₅ (by assumption)
+        obtain ⟨_, e₃, h'⟩ := run_ok h'
+        rw [e₁] at e₃; cases e₃
+        obtain ⟨_, e₃, h'⟩ := run_ok h'
+        rw [e₂] at e₃; cases e₃
+        cases h'; exact e₄
+    | num | tag | code | addr | view | nil | cons => cases h'
 
 end Mir

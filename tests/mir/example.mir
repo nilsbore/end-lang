@@ -1,29 +1,29 @@
 module ""
-type Tree record 16 counted kids 0 Vec[Tree] , name 8 String
-type Vec[Tree] vec 8 counted Tree
+type .Tree record 16 counted kids 0 Vec[.Tree] , name 8 String
+type Vec[.Tree] vec 8 counted .Tree
 type String text 8 counted
 type i32 plain 4 bits i32
 type () record 0 bits
 type bool plain 1 bits i1
-type Result[String,Missing|Empty] enum 24 counted i8 | Ok 0 0 8 String | Err 1 0 8 Missing|Empty
-type Missing|Empty enum 16 counted i64 | Missing -2447237171852037981 0 8 Missing | Empty -6214156374497841446 0 8 Empty
-type Missing record 8 counted name 0 String
-type Empty record 8 counted name 0 String
-type Option[Tree] enum 24 counted i8 | None 0  | Some 1 0 8 Tree
+type Result[String,<.Missing,.Empty>] enum 24 counted i8 | Ok 0 0 8 String | Err 1 0 8 <.Missing,.Empty>
+type <.Missing,.Empty> enum 16 counted i64 | Missing -2447237171852037981 0 8 .Missing | Empty -6214156374497841446 0 8 .Empty
+type .Missing record 8 counted name 0 String
+type .Empty record 8 counted name 0 String
+type Option[.Tree] enum 24 counted i8 | None 0  | Some 1 0 8 .Tree
 type Vec[String] vec 8 counted String
-type (Tree)->() function 8 counted ( borrowed Tree ) -> ()
+type (.Tree)->() function 8 counted ( borrowed .Tree ) -> ()
 
 declare "-prelude:-prelude.ToString^String.toString" ( borrowed String ) -> String
 declare "-prelude:-prelude.ToString^i32.toString" ( borrowed i32 ) -> String
-declare "-prelude:-prelude.Vec[T].len[.Tree]" ( borrowed Vec[Tree] ) -> i32
+declare "-prelude:-prelude.Vec[T].len[.Tree]" ( borrowed Vec[.Tree] ) -> i32
 declare "-prelude:-prelude.Vec[T].push[String]" ( pointer Vec[String] , owned String ) -> ()
 declare "-prelude:join" ( borrowed Vec[String] , borrowed String ) -> String
 declare "-prelude:printLine" ( borrowed String ) -> ()
 
-function ":size" ( borrowed Tree ) -> i32
-  var %0_tree borrowed Tree
+function ":size" ( borrowed .Tree ) -> i32
+  var %0_tree borrowed .Tree
   var %1_sum owned i32
-  var %2_kid borrowed Tree
+  var %2_kid borrowed .Tree
   var %3 owned ()
   var %4 owned ()
   var %5 owned i32
@@ -57,8 +57,8 @@ block 3
   %12 = copy %1_sum
   return
 
-function ":rename" ( pointer Tree , borrowed String ) -> ()
-  var %0_tree pointer Tree
+function ":rename" ( pointer .Tree , borrowed String ) -> ()
+  var %0_tree pointer .Tree
   var %1_name borrowed String
   var %2 owned ()
   var %3 owned String
@@ -89,19 +89,19 @@ block 3
   holds %10
   goto 2
 
-function ":first" ( borrowed Tree ) -> Result[String,Missing|Empty]
-  var %0_tree borrowed Tree
-  var %1_kid owned Tree
+function ":first" ( borrowed .Tree ) -> Result[String,<.Missing,.Empty>]
+  var %0_tree borrowed .Tree
+  var %1_kid owned .Tree
   var %2 owned ()
-  var %3 owned Option[Tree]
+  var %3 owned Option[.Tree]
   var %4 owned ()
   var %5 owned ()
-  var %6 owned Missing|Empty
-  var %7 owned Missing
+  var %6 owned <.Missing,.Empty>
+  var %7 owned .Missing
   var %8 owned bool
-  var %9 owned Missing|Empty
-  var %10 owned Empty
-  var %11 owned Result[String,Missing|Empty] result
+  var %9 owned <.Missing,.Empty>
+  var %10 owned .Empty
+  var %11 owned Result[String,<.Missing,.Empty>] result
 block 0
   holds %0
   %3 = call "-prelude:-prelude.Vec[T].first[.Tree]" borrow read %0_tree.0_kids
@@ -147,12 +147,12 @@ block 8
   release %1_kid
   goto 3
 
-function ":names" ( borrowed Vec[Tree] ) -> Vec[String]
-  var %0_trees borrowed Vec[Tree]
+function ":names" ( borrowed Vec[.Tree] ) -> Vec[String]
+  var %0_trees borrowed Vec[.Tree]
   var %1_found owned Vec[String]
   var %2 owned ()
   var %3 owned ()
-  var %4 owned (Tree)->()
+  var %4 owned (.Tree)->()
   var %5 owned Vec[String] result
 block 0
   holds %0
@@ -164,15 +164,15 @@ block 0
   return
 
 function ":main" ( ) -> ()
-  var %0_tree owned Tree
-  var %1_old owned Tree
+  var %0_tree owned .Tree
+  var %1_old owned .Tree
   var %2_name owned String
-  var %3_e owned Missing
-  var %4_e owned Empty
+  var %3_e owned .Missing
+  var %4_e owned .Empty
   var %5 owned ()
-  var %6 owned Vec[Tree]
-  var %7 owned Tree
-  var %8 owned Vec[Tree]
+  var %6 owned Vec[.Tree]
+  var %7 owned .Tree
+  var %8 owned Vec[.Tree]
   var %9 owned ()
   var %10 owned ()
   var %11 owned ()
@@ -180,7 +180,7 @@ function ":main" ( ) -> ()
   var %13 owned ()
   var %14 owned Vec[String]
   var %15 owned ()
-  var %16 owned Result[String,Missing|Empty]
+  var %16 owned Result[String,<.Missing,.Empty>]
   var %17 owned ()
   var %18 owned ()
   var %19 owned String
@@ -266,8 +266,8 @@ block 10
   case %16.1_Err:0
   unreachable
 
-function "-prelude:-prelude.Vec[T].isEmpty[.Tree]" ( borrowed Vec[Tree] ) -> bool
-  var %0_self borrowed Vec[Tree]
+function "-prelude:-prelude.Vec[T].isEmpty[.Tree]" ( borrowed Vec[.Tree] ) -> bool
+  var %0_self borrowed Vec[.Tree]
   var %1 owned i32
   var %2 owned bool result
 block 0
@@ -276,10 +276,10 @@ block 0
   %2 = binary eq read %1 , const 0 i32
   return
 
-function "-prelude:-prelude.Vec[T].first[.Tree]" ( borrowed Vec[Tree] ) -> Option[Tree]
-  var %0_self borrowed Vec[Tree]
+function "-prelude:-prelude.Vec[T].first[.Tree]" ( borrowed Vec[.Tree] ) -> Option[.Tree]
+  var %0_self borrowed Vec[.Tree]
   var %1 owned bool
-  var %2 owned Option[Tree] result
+  var %2 owned Option[.Tree] result
 block 0
   holds %0
   %1 = call "-prelude:-prelude.Vec[T].isEmpty[.Tree]" borrow read %0_self
@@ -296,9 +296,9 @@ block 3
   %2 = case 1 copy %0_self[0]
   goto 2
 
-function "fn 0 in :names" ( borrowed Tree ) -> ()
+function "fn 0 in :names" ( borrowed .Tree ) -> ()
   captures %1_found
-  var %0_tree borrowed Tree
+  var %0_tree borrowed .Tree
   var %1_found pointer Vec[String]
   var %2 owned () result
 block 0
@@ -306,10 +306,10 @@ block 0
   %2 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_found , own copy %0_tree.1_name
   return
 
-function "-prelude:-prelude.Vec[T].each[.Tree]" ( borrowed Vec[Tree] , pointer lent (Tree)->() ) -> ()
-  var %0_self borrowed Vec[Tree]
-  var %1_f pointer lent (Tree)->()
-  var %2_item borrowed Tree
+function "-prelude:-prelude.Vec[T].each[.Tree]" ( borrowed Vec[.Tree] , pointer lent (.Tree)->() ) -> ()
+  var %0_self borrowed Vec[.Tree]
+  var %1_f pointer lent (.Tree)->()
+  var %2_item borrowed .Tree
   var %3 owned ()
   var %4 owned i32
   var %5 owned i32

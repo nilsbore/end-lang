@@ -998,6 +998,68 @@ fn tests_of_the_library_release_their_memory() {
     });
 }
 
+/// The proof takes for granted that the functions of the runtime count owners right, and leave alone what others have. Here, every call is
+/// checked in many programs, and there has to be one for each function.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_runtime_keeps_its_promises() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checked = directory.path().join("checked");
+    let programs = programs("tests/run");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = |mut command: Command| {
+        let output = command.env("END_PROMISES", &checked).stdin(Stdio::null()).output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        assert!(!errors.contains("does not keep its promise"), "{}", errors);
+        (output.status.success(), errors)
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut command = compiler();
+            command.args(["test", "--sanitize=promises", "tests/library"]).current_dir(root);
+            let (is_fine, printed) = run(command);
+            assert!(is_fine, "{}", printed);
+        });
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(path) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    // Some need files or arguments, so whatever else goes wrong is fine here.
+                    let program = directory.path().join(path.file_stem().unwrap());
+                    let mut command = compiler();
+                    command.args(["build", "--sanitize=promises", "-o"]).arg(&program).arg(path);
+                    if run(command).0 {
+                        run(Command::new(&program));
+                    }
+                }
+            });
+        }
+    });
+
+    let checked = fs::read_to_string(checked).unwrap();
+    let checked: std::collections::HashSet<&str> = checked.lines().collect();
+    let mut modules: Vec<_> = fs::read_dir(root.join("src/library")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    modules.push(root.join("src/checker/prelude.end"));
+    let mut missing = Vec::new();
+    for path in modules.iter().filter(|path| path.extension().map_or(false, |extension| extension == "end")) {
+        for line in fs::read_to_string(path).unwrap().lines().filter(|line| line.ends_with("= builtin") || line.ends_with("= c")) {
+            let Some((name, _)) = line.split_once('(').filter(|_| line.starts_with("def ") || line.starts_with("export def ")) else { continue };
+            let name = name.rsplit([' ', '.']).next().unwrap();
+            if !checked.contains(name) {
+                missing.push(name.to_string());
+            }
+        }
+    }
+    missing.sort();
+    // These never return, or get a function that nobody can look into, or are only used when there are other threads. Those can change every count
+    // at any time. `changeElements` is an exception, which `src/codegen/emit.rs` explains.
+    let known = [
+        "agreedProtocol", "changeElements", "cleanupWith", "cut", "decrypt", "encrypt", "exit", "hasNothing", "hasOutgoing", "incoming", "newServer",
+        "panic", "programPath", "sayGoodbye", "sha1", "shut", "startTask", "startTimer", "stopTimer", "stopWaiting", "taskResult",
+    ];
+    assert_eq!(missing, known);
+}
+
 /// What `dacapo test` says about tests that fail.
 #[test]
 fn failed_tests_are_explained() {

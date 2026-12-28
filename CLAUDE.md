@@ -832,6 +832,7 @@ cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
 cargo run -- build --emit-mir=DIR <path>   # Also write the form before that, with every use of memory
 cargo run -- build --target=NAME <path>    # For another system, such as aarch64-linux-gnu
 cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
+cargo run -- run --sanitize=promises <path>  # Check that the runtime counts right, and which function does not
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
 cargo run --bin endc -- <path>             # Only the compiler
 cargo run --bin endc -- --parse-only <p>   # Stop after parsing
@@ -877,6 +878,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
 - `src/mir/tests.rs` plants mistakes in the last form of some programs, which the checker has to find. A new kind of statement belongs into it
+- `the_runtime_keeps_its_promises` checks every call of the runtime in many programs, with `--sanitize=promises` (`src/codegen/promises.c`). It fails if no program calls a new `builtin`. Those that keep
+  something of their own, such as a channel, are in `KEEPING` in `emit.rs`. `tests/library/random_calls.end` calls functions with random values that have several owners, so a new one belongs there
 - If a proof does not work because a rule is wrong, add the function that it accepts to `gaps_are_closed` there, and as a file to `tests/mir/wrong`, which `tests/proof.rs` checks
 - `tests/proof.rs` builds the proofs in `proof`, and lets the checker there look at some programs. That needs `lake` of Lean, in the version of `proof/lean-toolchain`
 - `tests/mir/example.mir` is there to be read. `UPDATE_MESSAGES=1` writes it again too
@@ -1198,8 +1201,8 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
-  before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. Where the proof covers a rule,
-  it has to be proven again. `isCovered` in `proof/Mir/Program.lean` says what that is, and `MIR.md` what is left. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
+  before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. After
+  a change there, everything has to be proven again, since the proof is about all of them. `MIR.md` explains the idea of it. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes

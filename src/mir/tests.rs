@@ -242,6 +242,64 @@ fn gaps_are_closed() {
     assert!(function(vec![param(0, Kind::Pointer)], two).is_err());
 }
 
+/// Pointers that lead to something that is not there any more. The files in `tests/mir/wrong` with the same names are easier to read.
+#[test]
+fn gaps_for_pointers_are_closed() {
+    let some = Case { name: "Some".to_string(), number: 1, values: vec![field(8, 1)] };
+    let none = Case { name: "None".to_string(), number: 0, values: Vec::new() };
+    let types = Types(vec![
+        plain("i32", 4, false, Shape::Plain("i32")),
+        plain("String", 8, true, Shape::Text),
+        plain("Option[String]", 16, true, Shape::Enum(vec![none, some])),
+        plain("Vec[String]", 8, true, Shape::Vec(1)),
+    ]);
+    let function = |params: usize, locals: &[(TypeId, Kind)], blocks: Vec<(Vec<Op>, End)>| {
+        let all: Vec<_> = locals.iter().map(|(ty, kind)| param(*ty, *kind)).collect();
+        let result = locals.len() - 1;
+        let blocks = blocks.into_iter().map(|(ops, end)| {
+            let statements = ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect();
+            Block { entry: check::State::default(), statements, end }
+        });
+        let mut function = Function {
+            symbol: "f".to_string(),
+            signature: Signature { params: all[..params].to_vec(), result: locals[result].0, gives_mut: false },
+            locals: all.iter().map(|param| Local { ty: param.ty, kind: param.kind, is_lent: false }).collect(),
+            captures: Vec::new(),
+            result,
+            blocks: blocks.collect(),
+        };
+        check::annotate(&types, &mut function).and_then(|()| check::check(&types, &function))
+    };
+    let (owned, pointer) = (Kind::Owned, Kind::Pointer);
+    let give = |from: LocalId| Operand::Move(from);
+    let five = |target: LocalId| Op::Assign(target, Value::Use(Operand::Constant(Constant::Int(5), 0)));
+    let address = |target: LocalId, place: Place| Op::Assign(target, Value::Address(place));
+
+    // case_and_pointer: a pointer is still there when it is known which case the value has, and makes another one of it.
+    let case_and_pointer = |last: Op| {
+        let text = Place::local(0).then(Step::Value(1, 0));
+        let ops = vec![Op::Assign(2, Value::Case(0, Vec::new())), last, Op::Assign(3, Value::Use(Operand::Copy(text))), Op::Release(3)];
+        let blocks = vec![
+            (vec![address(1, Place::local(0))], End::IsCase(Place::local(0), vec![1], 1, 2)),
+            (ops, End::Goto(2)),
+            (vec![Op::Release(0), five(4)], End::Return),
+        ];
+        function(1, &[(2, owned), (2, pointer), (2, owned), (1, owned), (0, owned)], blocks)
+    };
+    assert_eq!(case_and_pointer(Op::Release(2)), Ok(()));
+    assert!(case_and_pointer(Op::Replace(Place::local(1), give(2))).is_err());
+
+    // pointer_from_itself: over another variable, a pointer comes from what it was before.
+    let pointer_from_itself = |between: Vec<Op>| {
+        let mut ops = vec![address(2, Place::local(0)), address(3, Place::local(2))];
+        ops.extend(between);
+        ops.extend([Op::Release(0), Op::Assign(4, Value::Length(Place::local(2))), Op::Release(1)]);
+        function(2, &[(3, owned), (3, owned), (3, pointer), (3, pointer), (0, owned)], vec![(ops, End::Return)])
+    };
+    assert_eq!(pointer_from_itself(vec![address(2, Place::local(1))]), Ok(()));
+    assert!(pointer_from_itself(vec![address(2, Place::local(3))]).is_err());
+}
+
 /// `swap(p.a.mut, p.b.mut)` is fine, but nothing can be lent twice.
 #[test]
 fn different_members_are_lent_together() {

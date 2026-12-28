@@ -5,7 +5,7 @@
 //! about places. Every block says what holds at its start, so blocks are checked on their own: what holds at the end of a block has to be
 //! enough for those that come next. `annotate` finds these states, and `check` relies on nothing but them.
 //!
-//! The rules are those of `proof/Mir/Check.lean`, where they are proven to be enough for a part of the language, which `MIR.md` describes. Both have to stay
+//! The rules are those of `proof/Mir/Check.lean`, where they are proven to be enough, as `MIR.md` describes. Both have to stay
 //! the same.
 
 use super::optimize::in_place;
@@ -211,14 +211,15 @@ fn forget_unused(types: &Types, function: &Function, entries: &mut [Option<State
             in_place(place, &mut |id| needed.add(id));
         }
     }
-    // Who calls a function needs what that changes, and who uses a pointer needs the way to its place, wherever that is still the case.
+    // Who calls a function needs what that changes, and who uses a pointer needs the way to its place, wherever that is still the case. That
+    // includes a function that is only released.
     let mut captured = vec![Bits::default(); entries.len()];
     let mut open: Vec<BlockId> = (0..entries.len()).rev().collect();
     while let Some(index) = open.pop() {
         let Some(state) = &entries[index] else { continue };
         let mut missing: Vec<LocalId> = Vec::new();
         for (id, loans) in &state.loans {
-            if used[index].has(*id) || missing.contains(id) {
+            if used[index].has(*id) || missing.contains(id) || is_owner(types, function, *id) && !state.stale.has(*id) {
                 for loan in loans.iter().filter(|loan| loan.place.local != OUTSIDE) {
                     in_place(&loan.place, &mut |id| missing.push(id));
                 }
@@ -324,7 +325,8 @@ fn enough(types: &Types, function: &Function, known: &State, needed: &State) -> 
         }
         for loan in needed.loans.get(&id).into_iter().flatten() {
             // Otherwise nobody would notice when that ends.
-            if loan.place.local != OUTSIDE && is_pointer(&loan.place.local) && !needed.live.has(loan.place.local) {
+            let from = loan.place.local;
+            if from != OUTSIDE && !needed.stale.has(id) && (!needed.live.has(from) || needed.stale.has(from)) {
                 return Err(format!("variable {} comes from {}, about which nothing is known", id, show(&loan.place)));
             }
         }
@@ -342,6 +344,13 @@ fn enough(types: &Types, function: &Function, known: &State, needed: &State) -> 
     }
     if let Some(place) = needed.unique.iter().find(|place| !known.unique.contains(place)) {
         return Err(format!("{} can have other owners", show(place)));
+    }
+    for place in needed.unique.iter().chain(needed.cases.keys()) {
+        let mut is_valid = true;
+        in_place(place, &mut |id| is_valid &= needed.live.has(id) && !needed.stale.has(id));
+        if !is_valid {
+            return Err(format!("something is known about {}, which nobody can use", show(place)));
+        }
     }
     for (place, cases) in &needed.cases {
         let is_known = known.cases.get(place).map_or(false, |known| known.iter().all(|case| cases.contains(case)));
@@ -426,10 +435,10 @@ impl<'a> Checker<'a> {
                 format!("block {}, statement {} (`{}`): {}", index, number, text::op(&statement.op), error)
             })?;
         }
-        self.end(block).map_err(|error| format!("at the end of block {}: {}", index, error))
+        self.ways(block).map_err(|error| format!("at the end of block {}: {}", index, error))
     }
 
-    fn end(&mut self, block: &Block) -> Checked<Vec<(BlockId, State)>> {
+    fn ways(&mut self, block: &Block) -> Checked<Vec<(BlockId, State)>> {
         let function = self.function;
         Ok(match &block.end {
             End::Goto(target) => vec![(*target, self.state.clone())],
@@ -444,6 +453,8 @@ impl<'a> Checker<'a> {
                 let ty = self.read(place)?;
                 let Shape::Enum(all) = self.types.shape(ty) else { return Err(format!("{} has no cases", show(place))) };
                 let possible = self.possible(place, ty).unwrap_or_else(|| (0..all.len()).collect());
+                // Whoever can change it could make another case of it.
+                self.touch(place, Use::Read)?;
                 let mut ways = Vec::new();
                 for (target, is_yes) in [(*yes, true), (*no, false)] {
                     let left: Vec<_> = possible.iter().filter(|case| cases.contains(case) == is_yes).copied().collect();
@@ -458,7 +469,14 @@ impl<'a> Checker<'a> {
                 if !self.state.live.has(result) {
                     return Err("there is no result".to_string());
                 }
+                if self.state.stale.has(result) {
+                    return Err("the result is not valid any more".to_string());
+                }
                 if function.signature.gives_mut {
+                    // Whoever calls it only knows about the arguments.
+                    if function.captures.iter().any(|id| function.locals[*id].kind == Kind::Pointer) {
+                        return Err("the result can point at something that was captured".to_string());
+                    }
                     self.comes_from_caller(result)?;
                 } else if self.carries(result) {
                     return Err("the result can change variables of this function".to_string());
@@ -489,11 +507,13 @@ impl<'a> Checker<'a> {
         let mut open = vec![id];
         let mut seen = Vec::new();
         while let Some(id) = open.pop() {
-            if seen.contains(&id) || self.function.is_given(id) && self.function.locals[id].kind == Kind::Pointer {
+            let Local { kind, is_lent, .. } = self.function.locals[id];
+            let is_pointer = kind == Kind::Pointer && !is_lent;
+            if seen.contains(&id) {
                 continue;
             }
             seen.push(id);
-            if self.function.locals[id].kind != Kind::Pointer {
+            if !is_pointer {
                 return Err(format!("the result can point at variable {}, which ends here", id));
             }
             open.extend(self.state.loans.get(&id).into_iter().flatten().map(|loan| loan.place.local));
@@ -510,6 +530,9 @@ impl<'a> Checker<'a> {
         }
         if self.state.stale.has(place.local) {
             return Err(format!("something else has used what the function in variable {} changes", place.local));
+        }
+        if !place.path.is_empty() && self.carries(place.local) {
+            return Err("a function has no parts".to_string());
         }
         let mut ty = self.function.locals[place.local].ty;
         for (index, step) in place.path.iter().enumerate() {
@@ -571,9 +594,14 @@ impl<'a> Checker<'a> {
         Some((0..parts.len()).filter(is_possible).collect())
     }
 
+    /// Whether the value of a variable belongs to somebody else, who does not want it to change. That includes functions that are lent, which are only called.
+    fn only_reads(&self, id: LocalId) -> bool {
+        self.function.locals[id].kind == Kind::Borrowed || self.function.locals[id].is_lent
+    }
+
     /// The type of a place that can be changed. Nobody else may see what is on the way there.
     fn write(&self, place: &Place) -> Checked<TypeId> {
-        if self.function.locals[place.local].kind == Kind::Borrowed {
+        if self.only_reads(place.local) {
             return Err(format!("variable {} is only borrowed", place.local));
         }
         let ty = self.read(place)?;
@@ -594,7 +622,14 @@ impl<'a> Checker<'a> {
     // What happens to other variables
 
     /// A place is used directly. Whatever has borrowed it in a way that does not allow that cannot be used any more.
-    fn touch(&mut self, place: &Place, how: Use) {
+    fn touch(&mut self, place: &Place, how: Use) -> Checked<()> {
+        self.end(place, how);
+        let mut ended = None;
+        in_place(place, &mut |id| if !self.state.live.has(id) || self.state.stale.has(id) { ended = Some(id) });
+        ended.map_or(Ok(()), |id| Err(format!("variable {} comes from itself", id)))
+    }
+
+    fn end(&mut self, place: &Place, how: Use) {
         let conflicts = |loan: &Loan| {
             let path = &loan.place.path;
             // Positions of elements are read, whatever happens to those.
@@ -647,17 +682,18 @@ impl<'a> Checker<'a> {
     fn changed(&mut self, place: &Place) {
         self.shared(place);
         self.state.cases.retain(|known, _| known.local != place.local || !contains(&place.path, &known.path));
-        // It can be the position of an element.
+        self.unindexed(place);
+    }
+
+    /// Its variable can be the position of an element.
+    fn unindexed(&mut self, place: &Place) {
         self.state.unique.retain(|known| !is_indexed_by(known, place.local));
         self.state.cases.retain(|known, _| !is_indexed_by(known, place.local));
     }
 
-    /// Whether the value of a variable is or has a function that can change variables. Nobody may have a copy of it.
+    /// Whether the value of a variable is a function that can change variables. Nobody may have a copy of it.
     fn carries(&self, id: LocalId) -> bool {
-        self.state.loans.get(&id).into_iter().flatten().any(|loan| match loan.kind {
-            LoanKind::Captured => true,
-            _ => self.carries(loan.place.local),
-        })
+        self.state.loans.get(&id).into_iter().flatten().any(|loan| loan.kind == LoanKind::Captured)
     }
 
     // Statements
@@ -670,7 +706,7 @@ impl<'a> Checker<'a> {
                 if is_owner(self.types, self.function, *target) && self.state.live.has(*target) {
                     return Err(format!("nobody releases the old value of variable {}", target));
                 }
-                if self.function.is_given(*target) && self.function.locals[*target].kind != Kind::Owned {
+                if (self.function.is_given(*target) || self.function.locals[*target].is_lent) && self.function.locals[*target].kind != Kind::Owned {
                     return Err(format!("variable {} belongs to the caller", target));
                 }
                 self.end_loans(*target);
@@ -678,7 +714,9 @@ impl<'a> Checker<'a> {
                 self.state.live.add(*target);
                 self.state.stale.remove(*target);
                 self.state.loans.remove(target);
-                if loans.iter().any(|loan| loan.place.local == *target) {
+                // That can also be over another variable, which has just ended.
+                let is_gone = |id: LocalId| id != OUTSIDE && (!self.state.live.has(id) || self.state.stale.has(id));
+                if loans.iter().any(|loan| loan.place.local == *target || is_gone(loan.place.local)) {
                     return Err(format!("variable {} comes from itself", target));
                 }
                 if !loans.is_empty() {
@@ -688,14 +726,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Op::Replace(place, value) => {
-                let mut loans = Vec::new();
-                let new = self.operand(value, &mut loans)?;
+                let new = self.whole(value)?;
                 let ty = self.write(place)?;
                 self.expect(new, ty)?;
-                if !loans.is_empty() || self.carries(place.local) {
-                    return Err("a function that changes variables cannot be stored".to_string());
+                if self.carries(place.local) {
+                    return Err("a function that changes variables cannot be replaced".to_string());
                 }
-                self.touch(place, Use::Write);
+                self.touch(place, Use::Write)?;
                 self.changed(place);
             }
             Op::Unique(place) => {
@@ -705,12 +742,10 @@ impl<'a> Checker<'a> {
                 }
                 // If it has no other owners, nothing happens.
                 if !self.state.unique.contains(place) {
-                    self.touch(place, Use::Unique);
+                    self.touch(place, Use::Unique)?;
                     // The copy adds owners to everything in it.
                     self.shared(place);
-                    if !self.state.live.has(place.local) {
-                        return Err(format!("variable {} comes from what is copied", place.local));
-                    }
+                    self.unindexed(place);
                     self.state.unique.push(place.clone());
                 }
             }
@@ -726,7 +761,7 @@ impl<'a> Checker<'a> {
 
     /// An owned variable has no value any more.
     fn gone(&mut self, id: LocalId) {
-        self.touch(&Place::local(id), Use::Write);
+        self.end(&Place::local(id), Use::Write);
         self.forget(id);
         self.state.live.remove(id);
         self.state.stale.remove(id);
@@ -745,7 +780,7 @@ impl<'a> Checker<'a> {
             Operand::Constant(constant, ty) => self.constant(constant, *ty),
             Operand::Copy(place) => {
                 let ty = self.read(place)?;
-                self.touch(place, Use::Read);
+                self.touch(place, Use::Read)?;
                 if self.types.get(ty).counted {
                     if self.carries(place.local) {
                         return Err("a function that changes variables cannot be copied".to_string());
@@ -759,11 +794,19 @@ impl<'a> Checker<'a> {
                 if self.function.locals[*id].kind != Kind::Owned {
                     return Err(format!("variable {} does not own its value", id));
                 }
+                self.touch(&Place::local(*id), Use::Write)?;
                 loans.extend(self.state.loans.get(id).into_iter().flatten().cloned());
                 self.gone(*id);
                 Ok(ty)
             }
         }
+    }
+
+    /// Something that becomes a part of another value, or belongs to another function. That is no place for a function that changes variables.
+    fn whole(&mut self, operand: &Operand) -> Checked<TypeId> {
+        let mut loans = Vec::new();
+        let ty = self.operand(operand, &mut loans)?;
+        if loans.is_empty() { Ok(ty) } else { Err("a function that changes variables can only be lent".to_string()) }
     }
 
     fn constant(&self, constant: &Constant, ty: TypeId) -> Checked<TypeId> {
@@ -782,7 +825,7 @@ impl<'a> Checker<'a> {
             Input::Constant(constant, ty) => self.constant(constant, *ty),
             Input::Place(place) => {
                 let ty = self.read(place)?;
-                self.touch(place, Use::Read);
+                self.touch(place, Use::Read)?;
                 Ok(ty)
             }
         }
@@ -804,10 +847,13 @@ impl<'a> Checker<'a> {
             (Value::Borrow(place), Kind::Borrowed) => {
                 let found = self.read(place)?;
                 self.expect(found, ty)?;
-                self.touch(place, Use::Read);
+                self.touch(place, if self.carries(place.local) { Use::Write } else { Use::Read })?;
                 self.shared(place);
+                // Whoever calls one of the two, it is the same function.
+                if self.carries(place.local) {
+                    loans.push(Loan { kind: LoanKind::Captured, place: place.clone() });
                 // The bits are those of what a borrowed variable came from itself.
-                if self.function.locals[place.local].kind == Kind::Borrowed {
+                } else if self.function.locals[place.local].kind == Kind::Borrowed {
                     for loan in self.state.loans.get(&place.local).into_iter().flatten() {
                         let mut loan = loan.clone();
                         if loan.kind == LoanKind::Shared {
@@ -827,7 +873,10 @@ impl<'a> Checker<'a> {
             (Value::Address(place), Kind::Pointer) => {
                 let found = self.write(place)?;
                 self.expect(found, ty)?;
-                self.touch(place, Use::Write);
+                if self.carries(place.local) {
+                    return Err("a function that changes variables can only be lent".to_string());
+                }
+                self.touch(place, Use::Write)?;
                 self.changed(place);
                 loans.push(Loan { kind: LoanKind::Mut, place: place.clone() });
                 return Ok(());
@@ -867,12 +916,12 @@ impl<'a> Checker<'a> {
                 self.expect(found, ty)?;
             }
             Value::Boxed(operand) => {
-                let found = self.operand(operand, loans)?;
+                let found = self.whole(operand)?;
                 let Shape::Box(contents) = shape else { return Err("this is no box".to_string()) };
                 self.expect(found, *contents)?;
             }
             Value::Widen(operand) => {
-                let found = self.operand(operand, loans)?;
+                let found = self.whole(operand)?;
                 let (Shape::Enum(from), Shape::Enum(to)) = (types.shape(found), shape) else {
                     return Err("only an `A | B` can be used as one of more types".to_string());
                 };
@@ -883,17 +932,17 @@ impl<'a> Checker<'a> {
             }
             Value::Record(items) => {
                 let Shape::Record(fields) = built else { return Err("this has no fields".to_string()) };
-                self.parts(items, fields.iter().map(|field| field.ty), loans)?;
+                self.parts(items, fields.iter().map(|field| field.ty))?;
             }
             Value::Case(case, items) => {
                 let Shape::Enum(cases) = built else { return Err("this has no cases".to_string()) };
                 let Some(case) = cases.get(*case) else { return Err("there is no such case".to_string()) };
-                self.parts(items, case.values.iter().map(|field| field.ty), loans)?;
+                self.parts(items, case.values.iter().map(|field| field.ty))?;
             }
             Value::List(items) => match shape {
-                Shape::Vec(element) => self.parts(items, items.iter().map(|_| *element), loans)?,
+                Shape::Vec(element) => self.parts(items, items.iter().map(|_| *element))?,
                 Shape::Array(element, count) if *count == items.len() as u64 => {
-                    self.parts(items, items.iter().map(|_| *element), loans)?
+                    self.parts(items, items.iter().map(|_| *element))?
                 }
                 _ => return Err("this has other elements".to_string()),
             },
@@ -922,7 +971,7 @@ impl<'a> Checker<'a> {
             }
             Value::Length(place) => {
                 let found = self.read(place)?;
-                self.touch(place, Use::Read);
+                self.touch(place, Use::Read)?;
                 if !matches!(types.shape(found), Shape::Vec(_)) {
                     return Err("only a `Vec` has a length".to_string());
                 }
@@ -931,122 +980,103 @@ impl<'a> Checker<'a> {
             Value::Func(_) | Value::Closure(..) if !matches!(shape, Shape::Func(_)) => return Err("this is no function".to_string()),
             Value::Func(_) | Value::Const(_) => {}
             Value::Closure(_, params, args) => {
-                if params.len() != args.len() {
-                    return Err("not all variables are captured".to_string());
-                }
-                for (param, arg) in params.iter().zip(args) {
-                    match (arg, param.kind) {
-                        (Arg::Own(operand), Kind::Borrowed) => {
-                            let found = self.operand(operand, loans)?;
-                            self.expect(found, param.ty)?;
-                        }
-                        (Arg::Mut(place), Kind::Pointer) if !param.is_lent => {
-                            self.lend(place, param)?;
-                            loans.push(Loan { kind: LoanKind::Captured, place: place.clone() });
-                        }
-                        (Arg::Lend(place), Kind::Pointer) if param.is_lent => {
-                            self.lend(place, param)?;
-                            loans.push(Loan { kind: LoanKind::Captured, place: place.clone() });
-                        }
-                        _ => return Err("this is captured in the wrong way".to_string()),
-                    }
-                }
-                // Each of them can be changed by the function, and so by nobody else.
-                let changed = args.iter().filter_map(|arg| if let Arg::Mut(place) | Arg::Lend(place) = arg { Some(place) } else { None });
-                self.apart(&changed.collect::<Vec<_>>(), &[])?;
+                let (changed, read) = self.pass(args, params, true)?;
+                self.apart(&changed, &read)?;
+                let captured = args.iter().filter_map(|arg| if let Arg::Mut(place) | Arg::Lend(place) = arg { Some(place.clone()) } else { None });
+                loans.extend(captured.map(|place| Loan { kind: LoanKind::Captured, place }));
             }
             Value::Borrow(_) | Value::Address(_) | Value::Call(..) => return Err(format!("variable {} cannot have such a value", target)),
         }
         Ok(())
     }
 
-    fn parts(&mut self, items: &[Operand], expected: impl ExactSizeIterator<Item = TypeId>, loans: &mut Vec<Loan>) -> Checked<()> {
+    fn parts(&mut self, items: &[Operand], expected: impl ExactSizeIterator<Item = TypeId>) -> Checked<()> {
         if items.len() != expected.len() {
             return Err("it has other parts".to_string());
         }
         for (item, ty) in items.iter().zip(expected) {
-            let found = self.operand(item, loans)?;
+            let found = self.whole(item)?;
             self.expect(found, ty)?;
         }
         Ok(())
     }
 
-    /// Give somebody the address of a place, who can change it.
-    fn lend(&mut self, place: &Place, param: &Param) -> Checked<()> {
-        // A function that is lent is only called, and never replaced. So this also works if it is only borrowed here.
-        let ty = if param.is_lent { self.read(place)? } else { self.write(place)? };
-        self.expect(ty, param.ty)?;
-        if self.carries(place.local) && !param.is_lent {
-            return Err("a function that changes variables can only be lent".to_string());
-        }
-        self.touch(place, Use::Write);
-        self.changed(place);
-        Ok(())
-    }
-
     /// Gives the places that the function can change.
     fn call(&mut self, callee: &Callee, signature: &Signature, args: &[Arg]) -> Checked<Vec<Place>> {
-        let mut read: Vec<&Place> = Vec::new();
-        let mut changed: Vec<&Place> = Vec::new();
-        let mut lent: Vec<&Place> = Vec::new();
+        let (mut all, mut params) = (Vec::new(), Vec::new());
+        // A function that is a value is lent to itself, as if it was one more argument.
         if let Callee::Value(place) = callee {
             let ty = self.read(place)?;
             let Shape::Func(found) = self.types.shape(ty) else { return Err("this is no function".to_string()) };
             if !self.types.same_signature(found, signature) {
                 return Err("the function has another type".to_string());
             }
-            self.touch(place, Use::Read);
-            // It can keep what it has captured.
-            self.shared(place);
-            read.push(place);
+            all.push(Arg::Lend(place.clone()));
+            params.push(Param { ty, kind: Kind::Pointer, is_lent: true });
         }
-        if args.len() != signature.params.len() {
-            return Err("the function has another number of parameters".to_string());
+        all.extend(args.iter().cloned());
+        params.extend(signature.params.iter().cloned());
+        let (changed, read) = self.pass(&all, &params, false)?;
+        self.apart(&changed, &read)?;
+        Ok(args.iter().filter_map(|arg| if let Arg::Mut(place) = arg { Some(place.clone()) } else { None }).collect())
+    }
+
+    /// What somebody gets who is called, or a function without a name that is made. The places that it can change, and those that it only sees.
+    fn pass<'p>(&mut self, args: &'p [Arg], params: &[Param], is_captured: bool) -> Checked<(Vec<&'p Place>, Vec<&'p Place>)> {
+        if args.len() != params.len() {
+            return Err("this needs another number of values".to_string());
         }
-        for (arg, param) in args.iter().zip(&signature.params) {
+        let (mut changed, mut read) = (Vec::new(), Vec::new());
+        for (arg, param) in args.iter().zip(params) {
             match (arg, param.kind) {
-                (Arg::Own(operand), Kind::Owned) => {
-                    let mut loans = Vec::new();
-                    let found = self.operand(operand, &mut loans)?;
+                (Arg::Own(operand), kind) if kind == if is_captured { Kind::Borrowed } else { Kind::Owned } => {
+                    let found = self.whole(operand)?;
                     self.expect(found, param.ty)?;
-                    if !loans.is_empty() {
+                }
+                (Arg::Borrow(Input::Constant(constant, ty)), Kind::Borrowed) if !is_captured => {
+                    let found = self.constant(constant, *ty)?;
+                    self.expect(found, param.ty)?;
+                }
+                (Arg::Borrow(Input::Place(place)), Kind::Borrowed) if !is_captured => {
+                    let found = self.read(place)?;
+                    self.expect(found, param.ty)?;
+                    if self.carries(place.local) {
                         return Err("a function that changes variables can only be lent".to_string());
                     }
+                    self.touch(place, Use::Read)?;
+                    // It can make itself an owner.
+                    self.shared(place);
+                    read.push(place);
                 }
-                (Arg::Borrow(input), Kind::Borrowed) => {
-                    let found = self.input(input)?;
-                    self.expect(found, param.ty)?;
-                    if let Input::Place(place) = input {
-                        if self.carries(place.local) && self.types.get(found).counted {
-                            return Err("a function that changes variables can only be lent".to_string());
-                        }
-                        // It can make itself an owner.
+                (Arg::Mut(place), Kind::Pointer) if !param.is_lent => {
+                    let ty = self.write(place)?;
+                    self.expect(ty, param.ty)?;
+                    if self.carries(place.local) {
+                        return Err("a function that changes variables can only be lent".to_string());
+                    }
+                    self.touch(place, Use::Write)?;
+                    self.changed(place);
+                    changed.push(place);
+                }
+                // A function that is lent is only called, and never replaced. So this also works if it is only borrowed here.
+                (Arg::Lend(place), Kind::Pointer) if param.is_lent => {
+                    let ty = self.read(place)?;
+                    self.expect(ty, param.ty)?;
+                    // Two others cannot have the same one, since the first could call it while it changes something itself.
+                    if self.carries(place.local) {
+                        self.touch(place, Use::Write)?;
+                        self.changed(place);
+                        changed.push(place);
+                    } else {
+                        self.touch(place, Use::Read)?;
                         self.shared(place);
                         read.push(place);
                     }
                 }
-                (Arg::Mut(place), Kind::Pointer) if !param.is_lent => {
-                    self.lend(place, param)?;
-                    changed.push(place);
-                }
-                // Two others cannot have the same one, since the first could call it while it changes something itself.
-                (Arg::Lend(place), Kind::Pointer) if param.is_lent && self.carries(place.local) => {
-                    self.lend(place, param)?;
-                    lent.push(place);
-                }
-                (Arg::Lend(place), Kind::Pointer) if param.is_lent => {
-                    let found = self.read(place)?;
-                    self.expect(found, param.ty)?;
-                    self.touch(place, Use::Read);
-                    self.shared(place);
-                    read.push(place);
-                }
-                _ => return Err("an argument is passed in the wrong way".to_string()),
+                _ => return Err("this is passed in the wrong way".to_string()),
             }
         }
-        let all: Vec<_> = changed.iter().chain(&lent).copied().collect();
-        self.apart(&all, &read)?;
-        Ok(changed.into_iter().cloned().collect())
+        Ok((changed, read))
     }
 
     /// While a function runs, nothing that it can change may be used by another argument.
@@ -1065,7 +1095,10 @@ impl<'a> Checker<'a> {
             }
         }
         // Another argument can also have got a copy of what is around it.
-        let owned = changed.iter().filter(|place| self.function.locals[place.local].kind != Kind::Borrowed);
+        for place in changed.iter().chain(read) {
+            self.read(place)?;
+        }
+        let owned = changed.iter().filter(|place| !self.only_reads(place.local));
         owned.map(|place| self.write(place).map(|_| ())).collect()
     }
 }

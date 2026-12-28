@@ -10,6 +10,12 @@ value has another shape than its type says. This is not about that. With a `Faul
 
 namespace Mir
 
+inductive Base where
+  /-- The variables of all functions that run are numbered. Those of a function that is called come after the ones of its caller. -/
+  | var (id : Nat)
+  | obj (a : Nat)
+  deriving DecidableEq, Repr
+
 /-- A record is a list of its fields. So its parts are always at the same place, whatever is next to them. -/
 inductive V where
   | num (n : Int)
@@ -17,8 +23,10 @@ inductive V where
   | tag (n : Int)
   /-- A function. -/
   | code (symbol : String)
-  /-- Nothing. Somebody else has the value for now, who can change it and gives it back. -/
-  | lent
+  /-- The address of something that can be changed there. It says if there are only bits that nobody counts. -/
+  | addr (base : Base) (path : List Nat) (isBits : Bool)
+  /-- A function that somebody else has, and that is only called. -/
+  | view (v : V)
   | ref (a : Nat)
   | nil
   | cons (head tail : V)
@@ -49,13 +57,13 @@ namespace V
 
 /-- How often a value points at an object. -/
 def occ (a : Nat) : V → Nat
-  | num _ | tag _ | code _ | lent => 0
+  | num _ | tag _ | code _ | addr _ _ _ | view _ => 0
   | ref b => if a = b then 1 else 0
   | nil => 0
   | cons h t => occ a h + occ a t
 
 def refs : V → List Nat
-  | num _ | tag _ | code _ | lent => []
+  | num _ | tag _ | code _ | addr _ _ _ | view _ => []
   | ref b => [b]
   | nil => []
   | cons h t => refs h ++ refs t
@@ -75,20 +83,37 @@ def get (v : V) : List Nat → Option V
   | [] => some v
   | n :: path => (v.field n).bind (·.get path)
 
-/-- Whether the way to a part goes through something that is lent. -/
-def hits (v : V) : List Nat → Bool
-  | [] => false
-  | n :: path => v = lent || match v.field n with
-    | some part => part.hits path
-    | none => false
+/-- The addresses that whoever has a value can use. -/
+def addrs : V → List (Base × List Nat × Bool)
+  | addr base path isBits => [(base, path, isBits)]
+  | view v => addrs v
+  | cons h t => addrs h ++ addrs t
+  | _ => []
 
-/-- Whether nothing in it is lent. -/
-def whole : V → Bool
-  | lent => false
-  | cons h t => h.whole && match t with
-    | lent => true
-    | t => t.whole
+/-- The functions of others in it. -/
+def views : V → List V
+  | view v => v :: views v
+  | cons h t => views h ++ views t
+  | _ => []
+
+/-- Whether there is neither of them in it. -/
+def isData : V → Bool
+  | addr _ _ _ | view _ => false
+  | cons h t => h.isData && t.isData
   | _ => true
+
+/-- Whether nobody has to count anything in it. -/
+def isBits (v : V) : Bool := v.refs.isEmpty && v.isData
+
+/-- Whether it is the number of a case, which is no value of its own. -/
+def isTag : V → Bool
+  | tag _ => true
+  | _ => false
+
+/-- What a function has got from another one. -/
+def seen : V → V
+  | view v => v
+  | v => v
 
 def set (v : V) : List Nat → V → V
   | [], new => new
@@ -108,11 +133,6 @@ end V
 
 /-! ## Places -/
 
-inductive Base where
-  | var (id : Nat)
-  | obj (a : Nat)
-  deriving DecidableEq
-
 /-- Where something is: in a variable or an object, and which part of that. -/
 structure Loc where
   base : Base
@@ -129,7 +149,7 @@ def at? (m : Mem) (loc : Loc) : Run V :=
   | none => throw .memory
   | some v => match v.get loc.path with
     | some v => pure v
-    | none => if v.hits loc.path then throw .memory else throw .types
+    | none => throw .types
 
 def count (m : Mem) (a : Nat) : Nat := match m.heap a with
   | some o => o.count
@@ -184,57 +204,22 @@ end Mem
 
 /-! ## Statements -/
 
-/-- The part of the language that the proof is about. -/
-def Place.isSimple (place : Place) : Bool := place.root.isSome
+/-- A function that runs: where its variables start. -/
+structure Site extends Context where
+  off : Nat
 
-def Operand.isSimple : Operand → Bool
-  | .copy place => place.isSimple
-  | .move _ => true
-  | .const _ _ => true
+instance : Coe Site Context := ⟨Site.toContext⟩
 
-/-- The operand that an argument gives away. -/
-def Arg.own? : Arg → Option Operand
-  | .own v => some v
-  | _ => none
-
-/-- What a function without a name can capture. -/
-def Arg.isCaptured : Arg → Bool
-  | .own v => v.isSimple
-  | .borrow _ => false
-  | .mut _ | .lend _ => true
-
-def Input.isSimple : Input → Bool
-  | .read place => place.isSimple
-  | .const _ _ => true
-
-def Value.isSimple : Value → Bool
-  | .use v => v.isSimple
-  | .borrow place => place.isSimple
-  | .record items | .case _ items | .list items => items.all (·.isSimple)
-  | .boxed v | .widen v => v.isSimple
-  | .length place => place.isSimple
-  | .func _ => true
-  | .closure _ args => args.all (·.isCaptured)
-  | .negate v | .not v | .convert v => v.isSimple
-  | .binary _ a b => a.isSimple && b.isSimple
-  | _ => false
-
-def Op.isSimple : Op → Bool
-  | .assign _ v => v.isSimple
-  | .replace place v => place.isSimple && v.isSimple
-  | .unique place => place.isSimple
-  | .release _ => true
-
-def End.isSimple : End → Bool
-  | .goto _ | .return | .stop | .unreachable => true
-  | .branch _ _ v => v.isSimple
-  | .switch _ _ place _ => place.isSimple
+/-- The number of a variable among those of all functions. -/
+def Site.slot (c : Site) (id : Nat) : Nat := c.off + id
 
 section
 variable (c : Context)
 
 /-- Bits that nobody counts must not point at anything. -/
-def bitsOnly (v : V) : Run Unit := if v.refs.isEmpty then pure () else throw .types
+def bitsOnly (v : V) : Run Unit := if v.isBits then pure () else throw .types
+def fits (isBits : Bool) (v : V) : Run Unit := if isBits then bitsOnly v else pure ()
+def need (ok : Bool) (fault : Fault) : Run Unit := if ok then pure () else throw fault
 
 /-! ## Types -/
 
@@ -269,14 +254,24 @@ def builtShape (ty : Nat) : Shape := match c.shape ty with
 The value of an enum is a record with its number, and then the values of its case. A `Vec` is a pointer to a record with all elements, and an
 `Array` is that record itself. -/
 
+/-- Whether an argument is given away. -/
+def Arg.isOwn : Arg → Bool
+  | .own _ => true
+  | _ => false
+
 def Loc.down (loc : Loc) (n : Nat) : Loc := ⟨loc.base, loc.path ++ [n]⟩
+
+end
+
+section
+variable (c : Site)
 
 namespace Mem
 
 /-- The number of an element. -/
 def index (m : Mem) : Index → Run Nat
   | .const n => if n < 0 then throw .stop else pure n.toNat
-  | .var id => match m.loc id with
+  | .var id => match m.loc (c.slot id) with
     | some (.num n) => if n < 0 then throw .stop else pure n.toNat
     | some _ => throw .types
     | none => throw .memory
@@ -285,23 +280,18 @@ def index (m : Mem) : Index → Run Nat
 def deref (m : Mem) (alone : Bool) (loc : Loc) : Run Loc := do
   match ← m.at? loc with
   | .ref a => if alone && m.count a ≠ 1 then throw .memory else pure ⟨.obj a, []⟩
-  | .lent => throw .memory
   | _ => throw .types
 
 /-- The case of a value, whose type is `ty`. -/
 def tag (m : Mem) (ty : Nat) (loc : Loc) : Run Nat := do
-  match ← m.at? loc with
-  | .lent => throw .memory
-  | v => match v.field 0 with
-    | some (.tag n) => match caseOf c ty n with
-      | some found => pure found
-      | none => throw .types
-    | _ => throw .types
+  match (← m.at? loc).field 0 with
+  | some (.tag n) => match caseOf c ty n with
+    | some found => pure found
+    | none => throw .types
+  | _ => throw .types
 
 def element (m : Mem) (loc : Loc) (n : Nat) : Run Loc := do
-  match ← m.at? loc with
-  | .lent => throw .memory
-  | v => if (v.field n).isSome then pure (loc.down n) else throw .stop
+  if ((← m.at? loc).field n).isSome then pure (loc.down n) else throw .stop
 
 /-- One step on the way to a place, from something of type `ty`. -/
 def step (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : Step → Run Loc
@@ -315,7 +305,7 @@ def step (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : Step → Run Loc
     | some (.tag n) => if (caseOf c part n).isSome then pure loc else throw .memory
     | _ => throw .types
   | .element index => do
-    let n ← m.index index
+    let n ← m.index c index
     match c.shape ty with
     | .vec _ => do m.element (← m.deref alone loc) n
     | _ => m.element loc n
@@ -326,39 +316,36 @@ def go (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : List Step → Run Loc
     | none => throw .types
     | some next => do go m alone (← m.step c alone loc ty step) next path
 
-/-- What a step is with only fields and pointers. -/
-def plainStep (m : Mem) (ty : Nat) : Step → Run (List Step)
-  | .inside => pure [.inside]
-  | .field n => pure [.field n]
-  | .value _ n => pure [.field (n + 1)]
-  | .part _ => pure []
-  | .element index => do
-    let n ← m.index index
-    match c.shape ty with
-    | .vec _ => pure [.inside, .field n]
-    | _ => pure [.field n]
-
-/-- The way to a place with only these. It is remembered where something that is lent belongs. -/
-def trail (m : Mem) (loc : Loc) (ty : Nat) : List Step → Run (List Step)
-  | [] => pure []
-  | step :: path => match stepType c ty step with
-    | none => throw .types
-    | some next => do
-      let first ← m.plainStep c ty step
-      let rest ← trail m (← m.step c false loc ty step) next path
-      pure (first ++ rest)
+/-- Where the value of a variable is, or what a pointer points at. -/
+def start (m : Mem) (id : Nat) : Run Loc :=
+  if c.isPointer id then match m.loc (c.slot id) with
+    | some (.addr base path _) => pure ⟨base, path⟩
+    | some _ => throw .types
+    | none => throw .memory
+  else pure ⟨.var (c.slot id), []⟩
 
 def locate (m : Mem) (alone : Bool) (place : Place) : Run Loc :=
   match place.root with
-  | some id => m.go c alone ⟨.var id, []⟩ (c.var id).ty place.path
+  | some id => do m.go c alone (← m.start c id) (c.var id).ty place.path
   | none => throw .types
 
-/-- What is lent cannot be used. -/
-def use (m : Mem) (loc : Loc) : Run V := do
-  let v ← m.at? loc
-  if v.whole then pure v else throw .memory
+/-- Whether nothing in a place can be counted, whatever its type says: the variable that it is a part of is never released. -/
+def isBitsAt (m : Mem) (place : Place) : Bool := place.root.any fun id =>
+  if c.isPointer id then match m.loc (c.slot id) with
+    | some (.addr _ _ isBits) => isBits
+    | _ => true
+  else !c.counted (c.var id).ty
 
-def read (m : Mem) (place : Place) : Run V := do m.use (← m.locate c false place)
+def read (m : Mem) (place : Place) : Run V := do
+  let v ← m.at? (← m.locate c false place)
+  fits ((placeType c place).any (!c.counted ·)) v
+  pure v
+
+/-- The address of a place. -/
+def address (m : Mem) (place : Place) : Run V := do
+  let loc ← m.locate c true place
+  need (!(← m.at? loc).isTag) .types
+  pure (.addr loc.base loc.path (m.isBitsAt c place))
 
 /-- The case of the value at a place. -/
 def caseAt (m : Mem) (place : Place) : Run Nat := do
@@ -367,20 +354,15 @@ def caseAt (m : Mem) (place : Place) : Run Nat := do
   | some ty => m.tag c ty loc
   | none => throw .types
 
-end Mem
-
-namespace Mem
-
 /-- The value of an operand, which has an owner then. `n` is the number that a constant stands for. That can also be the address of a text, which is
 always there, and which nobody counts. -/
 def operand (m : Mem) (n : Int) : Operand → Run (Mem × V)
   | .copy place => do
     let v ← m.read c place
-    -- Copying what is not counted does not count anything.
-    if ((placeType c place).map c.counted).getD true then pure (← m.retain v.refs, v)
-    else do bitsOnly v; pure (m, v)
-  | .move id => match m.loc id with
-    | some v => if v.whole then pure (m.setLoc id none, v) else throw .memory
+    -- Nobody may have two functions that change the same.
+    if v.isData then pure (← m.retain v.refs, v) else throw .memory
+  | .move id => match m.loc (c.slot id) with
+    | some v => pure (m.setLoc (c.slot id) none, v)
     | none => throw .memory
   | .const _ _ => pure (m, .num n)
 
@@ -397,13 +379,10 @@ def input (m : Mem) : Input → Run Unit
   | .const _ _ => pure ()
 
 /-- Give a variable a new value. The one that it had is lost, so an owner must not have any. -/
-def store (m : Mem) (id : Nat) (v : V) : Run Mem :=
-  if c.isOwner id then
-    if (m.loc id).isSome then throw .memory else pure (m.setLoc id (some v))
-  else if (c.var id).kind = .owned || !c.counted (c.var id).ty then do
-    bitsOnly v
-    pure (m.setLoc id (some v))
-  else pure (m.setLoc id (some v))
+def store (m : Mem) (id : Nat) (v : V) : Run Mem := do
+  fits (!c.isPointer id && !c.counted (c.var id).ty) v
+  need (!(c.isOwner id && (m.loc (c.slot id)).isSome)) .memory
+  pure (m.setLoc (c.slot id) (some v))
 
 /-- Something new on the heap, if the type of the variable is a box. -/
 def build (m : Mem) (id : Nat) (v : V) : Mem × V :=
@@ -417,20 +396,41 @@ def buildList (m : Mem) (id : Nat) (v : V) : Mem × V :=
   | .vec _ => let (m, a) := m.alloc v; (m, .ref a)
   | _ => (m, v)
 
-/-- What a function without a name keeps. Of what it can change, there is nothing in it: that is lent whenever somebody calls it. -/
-def captured (m : Mem) (n : Nat → Int) : List Arg → Run (Mem × List V)
+/-- What is given away in a call, one after the other. The others are only looked at when all of that is done. -/
+def owns (m : Mem) (n : Nat → Int) : List Arg → Run (Mem × List V)
   | [] => pure (m, [])
   | arg :: args => do
     let (m, v) ← match arg with
       | .own v => m.operand c (n 0) v
-      | _ => pure (m, .num 0)
-    let (m, vs) ← m.captured (fun i => n (i + 1)) args
+      | _ => pure (m, .num (n 0))
+    let (m, vs) ← m.owns (fun i => n (i + 1)) args
     pure (m, v :: vs)
+
+/-- The value of an argument. `v` is what is given away. -/
+def look (m : Mem) (isCaptured : Bool) (v : V) : Arg → Run V
+  | .own _ | .borrow (.const _ _) => pure v
+  | .borrow (.read place) => m.read c place
+  | .mut place => m.address c place
+  -- A program has the address of the function. It stays there and does not change, so this is the same.
+  | .lend place => do let v ← m.read c place; pure (if isCaptured then .view v else v)
+
+def looks (m : Mem) (isCaptured : Bool) : List Arg → List V → Run (List V)
+  | arg :: args, v :: vs => do
+    let v ← m.look c isCaptured v arg
+    let vs ← m.looks isCaptured args vs
+    pure (v :: vs)
+  | _, _ => pure []
+
+/-- Everything that somebody gets who is called, or a function that is made. -/
+def pass (m : Mem) (n : Nat → Int) (isCaptured : Bool) (args : List Arg) : Run (Mem × List V) := do
+  let (m, vs) ← m.owns c n args
+  pure (m, ← m.looks c isCaptured args vs)
 
 /-- `n 0` is the number that comes out of a computation. It can be any. -/
 def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
-  | .use v => m.operand c (n 0) v
+  | .use v | .widen v => m.operand c (n 0) v
   | .borrow place => do pure (m, ← m.read c place)
+  | .address place => do pure (m, ← m.address c place)
   | .record items => do
     let (m, vs) ← m.operands c n items
     pure (m.build c id (.ofList vs))
@@ -444,13 +444,12 @@ def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
   | .list items => do
     let (m, vs) ← m.operands c n items
     pure (m.buildList c id (.ofList vs))
-  | .widen v => m.operand c (n 0) v
   | .func symbol => pure (m, .code symbol)
   -- The function, and then everything that it has captured.
   | .closure symbol args => do
-    let (m, vs) ← m.captured c n args
+    let (m, vs) ← m.pass c n true args
     -- One that changes something cannot be copied, so nobody counts its owners.
-    if args.all (·.own?.isSome) then pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
+    if args.all (·.isOwn) then pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
     else pure (m, .cons (.code symbol) (.ofList vs))
   | .length place => do let _ ← m.read c place; pure (m, .num (n 0))
   | .boxed v => do
@@ -464,7 +463,8 @@ def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
     -- The characters are something without pointers.
     | .text => pure (let (m, a) := m.alloc (.num (n 0)); (m, .ref a))
     | _ => pure (m, .num (n 0))
-  | _ => throw .types
+  -- See `Request`.
+  | .constant _ | .call _ _ => throw .types
 
 def op (m : Mem) (n : Nat → Int) : Op → Run Mem
   | .assign id v => do
@@ -473,10 +473,10 @@ def op (m : Mem) (n : Nat → Int) : Op → Run Mem
   | .replace place v => do
     let (m, new) ← m.operand c (n 0) v
     let loc ← m.locate c true place
-    let old ← m.use loc
-    if let .tag _ := old then throw .types
+    let old ← m.at? loc
+    need (!new.isTag && !old.isTag) .types
     -- Bits that nobody counts stay like that.
-    if !(place.root.any fun id => c.counted (c.var id).ty) then bitsOnly new
+    fits (m.isBitsAt c place) new
     let m ← m.put loc new
     pure (m.setPending (old.refs ++ m.pending))
   | .unique place => do
@@ -485,18 +485,16 @@ def op (m : Mem) (n : Nat → Int) : Op → Run Mem
     | .ref a => match m.heap a with
       | none => throw .memory
       | some o =>
-        if !o.val.whole then throw .memory
-        else if o.count = 1 then pure m
+        if o.count = 1 then pure m
         else do
           -- A copy has its own owners of what is in it, and the old one loses this owner.
           let m ← m.retain o.val.refs
           let (m, new) := m.alloc o.val
           let m ← m.put loc (.ref new)
           pure (m.setPending (a :: m.pending))
-    | .lent => throw .memory
     | _ => throw .types
-  | .release id => match m.loc id with
-    | some v => if v.whole then pure ((m.setLoc id none).setPending (v.refs ++ m.pending)) else throw .memory
+  | .release id => match m.loc (c.slot id) with
+    | some v => pure ((m.setLoc (c.slot id) none).setPending (v.refs ++ m.pending))
     | none => throw .memory
 
 end Mem

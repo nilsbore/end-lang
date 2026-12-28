@@ -8,7 +8,7 @@ it is right about the paths.
 namespace Mir
 open V
 
-variable {c : Context} {m m' : Mem}
+variable {c : Site} {m m' : Mem} {o : Loc}
 
 /-- `q` is a path for a place. `ix` says which numbers an index can have. -/
 inductive Fits (ix : Index → Nat → Prop) : List Step → List Step → Prop where
@@ -24,7 +24,7 @@ inductive Fits (ix : Index → Nat → Prop) : List Step → List Step → Prop 
 def anyIndex : Index → Nat → Prop := fun _ _ => True
 
 /-- The numbers that the variables have now. -/
-def Mem.now (m : Mem) : Index → Nat → Prop := fun i n => m.index i = .ok n
+def Site.now (c : Site) (m : Mem) : Index → Nat → Prop := fun i n => m.index c i = .ok n
 
 theorem Fits.mono {ix ix' : Index → Nat → Prop} {p q : List Step} (h : Fits ix p q) (hi : ∀ i n, .element i ∈ p → ix i n → ix' i n) : Fits ix' p q := by
   induction h with
@@ -254,15 +254,13 @@ theorem deref_ok {alone : Bool} {loc l : Loc} (h : m.deref alone loc = .ok l) : 
     rw [hv] at h
     cases v with
     | ref a => dsimp only at h ⊢; split at h <;> simp_all
-    | num | tag | code | lent | nil | cons => cases h
+    | num | tag | code | addr | view | nil | cons => cases h
 
 theorem element_ok {loc l : Loc} {n : Nat} (h : m.element loc n = .ok l) : l = loc.down n := by
   simp only [Mem.element, bind, Except.bind] at h
   split at h
   · cases h
-  · split at h
-    · cases h
-    · split at h <;> cases h; rfl
+  · split at h <;> cases h; rfl
 
 theorem tag_ok {ty k : Nat} {loc : Loc} (h : m.tag c ty loc = .ok k) : ∃ t, m.at? (loc.down 0) = .ok (.tag t) ∧ caseOf c ty t = some k := by
   simp only [Mem.tag, bind, Except.bind] at h
@@ -274,24 +272,22 @@ theorem tag_ok {ty k : Nat} {loc : Loc} (h : m.tag c ty loc = .ok k) : ∃ t, m.
     obtain ⟨w, hw, hg⟩ := at_ok hv
     have : ∀ t, v.field 0 = some (.tag t) → m.at? (loc.down 0) = .ok (.tag t) := fun t ht => at_of hw (by simp [Loc.down, get_append, hg, V.get, ht])
     split at h
+    · split at h <;> cases h
+      exact ⟨_, this _ (by assumption), by assumption⟩
     · cases h
-    · split at h
-      · split at h <;> cases h
-        exact ⟨_, this _ (by assumption), by assumption⟩
-      · cases h
 
 /-- One step, and what it means for the path. -/
 theorem step_ok {alone : Bool} {loc l : Loc} {ty : Nat} {step : Step} (h : m.step c alone loc ty step = .ok l) :
-    ∃ q, Fits m.now [step] q ∧ m.follow alone loc q = .ok l ∧ m.plainStep c ty step = .ok q := by
+    ∃ q, Fits (c.now m) [step] q ∧ m.follow alone loc q = .ok l := by
   cases step with
-  | inside => exact ⟨_, .inside .nil, deref_ok h, rfl⟩
-  | field n => cases h; exact ⟨_, .field .nil, rfl, rfl⟩
+  | inside => exact ⟨_, .inside .nil, deref_ok h⟩
+  | field n => cases h; exact ⟨_, .field .nil, rfl⟩
   | value k n =>
     simp only [Mem.step, bind, Except.bind] at h
     split at h
     · cases h
     · split at h <;> cases h
-      exact ⟨_, .value .nil, rfl, rfl⟩
+      exact ⟨_, .value .nil, rfl⟩
   | part t =>
     simp only [Mem.step, bind, Except.bind] at h
     split at h
@@ -300,15 +296,15 @@ theorem step_ok {alone : Bool} {loc l : Loc} {ty : Nat} {step : Step} (h : m.ste
       · cases h
       · split at h
         · split at h <;> cases h
-          exact ⟨_, .part .nil, rfl, rfl⟩
+          exact ⟨_, .part .nil, rfl⟩
         · cases h
   | element i =>
-    simp only [Mem.step, Mem.plainStep, bind, Except.bind] at h ⊢
-    cases hn : m.index i with
+    simp only [Mem.step, bind, Except.bind] at h
+    cases hn : m.index c i with
     | error e => rw [hn] at h; cases h
     | ok n =>
       rw [hn] at h
-      dsimp only at h ⊢
+      dsimp only at h
       split at h
       · rename_i hs
         cases hd : m.deref alone loc with
@@ -316,15 +312,15 @@ theorem step_ok {alone : Bool} {loc l : Loc} {ty : Nat} {step : Step} (h : m.ste
         | ok l' =>
           rw [hd] at h
           have := element_ok h; subst this
-          refine ⟨_, .vec hn .nil, ?_, rfl⟩
+          refine ⟨_, .vec hn .nil, ?_⟩
           have := deref_ok hd
           rw [show [Step.inside, .field n] = [.inside] ++ [.field n] from rfl, follow_append, this]; rfl
       · rename_i hs
         have := element_ok h; subst this
-        exact ⟨_, .array hn .nil, rfl, rfl⟩
+        exact ⟨_, .array hn .nil, rfl⟩
 
 theorem go_ok {alone : Bool} {path : List Step} {loc l : Loc} {ty : Nat} (h : m.go c alone loc ty path = .ok l) :
-    ∃ q, Fits m.now path q ∧ m.follow alone loc q = .ok l := by
+    ∃ q, Fits (c.now m) path q ∧ m.follow alone loc q = .ok l := by
   induction path generalizing loc ty with
   | nil => exact ⟨[], .nil, h⟩
   | cons step path ih =>
@@ -335,28 +331,9 @@ theorem go_ok {alone : Bool} {path : List Step} {loc l : Loc} {ty : Nat} (h : m.
       split at h
       · cases h
       · rename_i l' h'
-        obtain ⟨q₁, f₁, e₁, _⟩ := step_ok h'
+        obtain ⟨q₁, f₁, e₁⟩ := step_ok h'
         obtain ⟨q₂, f₂, e₂⟩ := ih h
         exact ⟨q₁ ++ q₂, f₁.append f₂, by rw [follow_append, e₁]; exact e₂⟩
-
-theorem trail_ok {path : List Step} {loc l : Loc} {ty : Nat} (h : m.go c false loc ty path = .ok l) :
-    ∃ q, m.trail c loc ty path = .ok q ∧ Fits m.now path q ∧ m.follow false loc q = .ok l := by
-  induction path generalizing loc ty with
-  | nil => exact ⟨[], rfl, .nil, h⟩
-  | cons step path ih =>
-    simp only [Mem.go] at h
-    simp only [Mem.trail]
-    split at h
-    · cases h
-    · rename_i next hs
-      simp only [bind, Except.bind] at h
-      split at h
-      · cases h
-      · rename_i l' h'
-        obtain ⟨q₁, f₁, e₁, t₁⟩ := step_ok h'
-        obtain ⟨q₂, t₂, f₂, e₂⟩ := ih h
-        refine ⟨q₁ ++ q₂, ?_, f₁.append f₂, by rw [follow_append, e₁]; exact e₂⟩
-        simp only [t₁, bind, Except.bind, h', t₂]; rfl
 
 /-- There are no fields in a pointer. -/
 theorem no_fields {base : Base} {k : List Nat} {a : Nat} (h : m.at? ⟨base, k⟩ = .ok (.ref a)) (n : Nat) (ks : List Nat) (r : List Step) {l : Loc}
@@ -387,14 +364,14 @@ theorem follow_inside {l l' : Loc} {r : List Step} (h : m.follow false l (.insid
   | error e => rw [hv] at h; cases h
   | ok v => rw [hv] at h; cases v with
     | ref a => exact ⟨a, rfl, by simpa using h⟩
-    | num | tag | code | lent | nil | cons => cases h
+    | num | tag | code | addr | view | nil | cons => cases h
 
 /-- In the same memory, a place has only one path that leads to a value. -/
-theorem Fits.unique {id : Nat} {ps p q : List Step} (hp : Fits m.now ps p) (hq : Fits m.now ps q) {v w : V} (h₁ : Holds m id p v) (h₂ : Holds m id q w) :
+theorem Fits.unique {ps p q : List Step} (hp : Fits (c.now m) ps p) (hq : Fits (c.now m) ps q) {v w : V} (h₁ : Holds m o p v) (h₂ : Holds m o q w) :
     p = q := by
   obtain ⟨l₁, f₁, v₁⟩ := h₁
   obtain ⟨l₂, f₂, v₂⟩ := h₂
-  have key : ∀ {ps p}, Fits m.now ps p → ∀ {q} (l : Loc), Fits m.now ps q → m.follow false l p = .ok l₁ → m.follow false l q = .ok l₂ → p = q := by
+  have key : ∀ {ps p}, Fits (c.now m) ps p → ∀ {q} (l : Loc), Fits (c.now m) ps q → m.follow false l p = .ok l₁ → m.follow false l q = .ok l₂ → p = q := by
     intro ps p hp
     induction hp with
     | nil => intro q l hq _ _; cases hq; rfl
@@ -413,7 +390,7 @@ theorem Fits.unique {id : Nat} {ps p q : List Step} (hp : Fits m.now ps p) (hq :
       intro q l hq f₁ f₂
       cases hq with
       | @vec _ n' _ _ hn' hq =>
-        have : n = n' := by unfold Mem.now at hn hn'; rw [hn] at hn'; cases hn'; rfl
+        have : n = n' := by unfold Site.now at hn hn'; rw [hn] at hn'; cases hn'; rfl
         subst this
         obtain ⟨a, ha, f₁⟩ := follow_inside f₁
         obtain ⟨b, hb, f₂⟩ := follow_inside f₂
@@ -426,7 +403,7 @@ theorem Fits.unique {id : Nat} {ps p q : List Step} (hp : Fits m.now ps p) (hq :
       intro q l hq f₁ f₂
       cases hq with
       | @array _ n' _ _ hn' hq =>
-        have : n = n' := by unfold Mem.now at hn hn'; rw [hn] at hn'; cases hn'; rfl
+        have : n = n' := by unfold Site.now at hn hn'; rw [hn] at hn'; cases hn'; rfl
         subst this
         rw [ih _ hq f₁ f₂]
       | vec hn' hq =>
@@ -484,9 +461,9 @@ theorem go_split {alone : Bool} {loc l : Loc} {ty : Nat} {p q : List Step} (h : 
         exact ⟨l', ty', h₁, by simp [typeAt, hs, h₂], h₃⟩
 
 /-- The number of the case that the value at a place has. -/
-def TagIs (m : Mem) (i : Nat) (path : List Step) (t : Int) : Prop := ∃ p, Fits m.now path p ∧ Holds m i (p ++ [.field 0]) (.tag t)
+def TagIs (c : Site) (m : Mem) (o : Loc) (path : List Step) (t : Int) : Prop := ∃ p, Fits (c.now m) path p ∧ Holds m o (p ++ [.field 0]) (.tag t)
 
-theorem TagIs.unique {i : Nat} {path : List Step} {t t' : Int} (h : TagIs m i path t) (h' : TagIs m i path t') : t = t' := by
+theorem TagIs.unique {path : List Step} {t t' : Int} (h : TagIs c m o path t) (h' : TagIs c m o path t') : t = t' := by
   obtain ⟨p, h₁, h₂⟩ := h
   obtain ⟨q, h₃, h₄⟩ := h'
   have := Fits.unique (h₁.append (.field (n := 0) .nil)) (h₃.append (.field (n := 0) .nil)) h₂ h₄
@@ -494,15 +471,15 @@ theorem TagIs.unique {i : Nat} {path : List Step} {t t' : Int} (h : TagIs m i pa
   subst this
   have := h₂.unique h₄; cases this; rfl
 
-theorem tag_is {i : Nat} {path : List Step} {ty ty' k : Nat} {l : Loc} (h : m.go c false ⟨.var i, []⟩ ty path = .ok l) (hk : m.tag c ty' l = .ok k) :
-    ∃ t, TagIs m i path t ∧ caseOf c ty' t = some k := by
+theorem tag_is {path : List Step} {ty ty' k : Nat} {l : Loc} (h : m.go c false o ty path = .ok l) (hk : m.tag c ty' l = .ok k) :
+    ∃ t, TagIs c m o path t ∧ caseOf c ty' t = some k := by
   obtain ⟨t, h₁, h₂⟩ := tag_ok hk
   obtain ⟨p, h₃, h₄⟩ := go_ok h
   exact ⟨t, ⟨p, h₃, l.down 0, by rw [follow_append, h₄]; rfl, h₁⟩, h₂⟩
 
 /-- Whoever has read a value of a case has seen that case. -/
-theorem go_case {alone : Bool} {i ty k n : Nat} {l : Loc} {p r : List Step} (h : m.go c alone ⟨.var i, []⟩ ty (p ++ .value k n :: r) = .ok l) :
-    ∃ t ty', typeAt c ty p = some ty' ∧ TagIs m i p t ∧ caseOf c ty' t = some k := by
+theorem go_case {alone : Bool} {ty k n : Nat} {l : Loc} {p r : List Step} (h : m.go c alone o ty (p ++ .value k n :: r) = .ok l) :
+    ∃ t ty', typeAt c ty p = some ty' ∧ TagIs c m o p t ∧ caseOf c ty' t = some k := by
   obtain ⟨l', ty', h₁, h₂, h₃⟩ := go_split h
   simp only [Mem.go] at h₃
   cases hs : stepType c ty' (.value k n) with
@@ -522,14 +499,14 @@ theorem go_case {alone : Bool} {i ty k n : Nat} {l : Loc} {p r : List Step} (h :
         rename_i hkk; subst hkk
         obtain ⟨t, h₅, h₆⟩ := tag_ok hk
         obtain ⟨q, h₇, h₈⟩ := go_ok h₁
-        have h₈ : m.follow false ⟨.var i, []⟩ q = .ok l' := by cases alone with | false => exact h₈ | true => exact follow_weaken h₈
+        have h₈ : m.follow false o q = .ok l' := by cases alone with | false => exact h₈ | true => exact follow_weaken h₈
         exact ⟨t, ty', h₂, ⟨q, h₇, l'.down 0, by rw [follow_append, h₈]; rfl, h₅⟩, h₆⟩
 
 /-- Wherever a value is seen as an `A | B` on the way to a place, it had one of the cases of its own type. -/
-def Seen (c : Context) (m : Mem) (i : Nat) (path : List Step) : Prop :=
-  ∀ p ty₂ r, path = p ++ .part ty₂ :: r → ∃ ty t k, typeAt c (c.var i).ty p = some ty ∧ TagIs m i p t ∧ caseOf c ty t = some k
+def Seen (c : Site) (m : Mem) (o : Loc) (i : Nat) (path : List Step) : Prop :=
+  ∀ p ty₂ r, path = p ++ .part ty₂ :: r → ∃ ty t k, typeAt c (c.var i).ty p = some ty ∧ TagIs c m o p t ∧ caseOf c ty t = some k
 
-theorem go_seen {i : Nat} {l : Loc} {path : List Step} (h : m.go c false ⟨.var i, []⟩ (c.var i).ty path = .ok l) : Seen c m i path := by
+theorem go_seen {i : Nat} {l : Loc} {path : List Step} (h : m.go c false o (c.var i).ty path = .ok l) : Seen c m o i path := by
   rintro p ty₂ r rfl
   obtain ⟨l', ty', h₁, h₂, h₃⟩ := go_split h
   simp only [Mem.go] at h₃
@@ -543,15 +520,15 @@ theorem go_seen {i : Nat} {l : Loc} {path : List Step} (h : m.go c false ⟨.var
     | ok k => obtain ⟨t, h₄, h₅⟩ := tag_is h₁ hk; exact ⟨ty', t, k, h₂, h₄, h₅⟩
 
 /-- What the checker knows about the case of a value: it is one of these, or the value is in another one that has another case. -/
-inductive CaseOk (c : Context) (m : Mem) (i : Nat) (path : List Step) (possible : List Nat) : Prop where
-  | here {ty t k} : typeAt c (c.var i).ty path = some ty → TagIs m i path t → caseOf c ty t = some k → k ∈ possible → Seen c m i path →
-      CaseOk c m i path possible
-  | elsewhere {p k n r ty t k'} : path = p ++ .value k n :: r → typeAt c (c.var i).ty p = some ty → TagIs m i p t → caseOf c ty t = some k' → k' ≠ k →
-      Seen c m i p → CaseOk c m i path possible
+inductive CaseOk (c : Site) (m : Mem) (o : Loc) (i : Nat) (path : List Step) (possible : List Nat) : Prop where
+  | here {ty t k} : typeAt c (c.var i).ty path = some ty → TagIs c m o path t → caseOf c ty t = some k → k ∈ possible → Seen c m o i path →
+      CaseOk c m o i path possible
+  | elsewhere {p k n r ty t k'} : path = p ++ .value k n :: r → typeAt c (c.var i).ty p = some ty → TagIs c m o p t → caseOf c ty t = some k' → k' ≠ k →
+      Seen c m o i p → CaseOk c m o i path possible
 
 /-- If the value is there, it has one of the cases. -/
-theorem CaseOk.found {alone : Bool} {i ty k : Nat} {t : Int} {l : Loc} {path : List Step} {possible : List Nat} (h : CaseOk c m i path possible)
-    (hg : m.go c alone ⟨.var i, []⟩ (c.var i).ty path = .ok l) (ht : TagIs m i path t) (hty : typeAt c (c.var i).ty path = some ty)
+theorem CaseOk.found {alone : Bool} {i ty k : Nat} {t : Int} {l : Loc} {path : List Step} {possible : List Nat} (h : CaseOk c m o i path possible)
+    (hg : m.go c alone o (c.var i).ty path = .ok l) (ht : TagIs c m o path t) (hty : typeAt c (c.var i).ty path = some ty)
     (hk : caseOf c ty t = some k) : k ∈ possible := by
   cases h with
   | here h₁ h₂ h₃ h₄ _ =>
@@ -595,7 +572,7 @@ theorem mem_of_lookup {α β : Type} [BEq α] [LawfulBEq α] {l : List (α × β
 
 /-- Nobody can be in a case that is not possible. -/
 theorem not_excluded {s : State} {alone : Bool} {i : Nat} {l : Loc} {path : List Step}
-    (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m i f.1.path f.2) (hg : m.go c alone ⟨.var i, []⟩ (c.var i).ty path = .ok l) :
+    (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m o i f.1.path f.2) (hg : m.go c alone o (c.var i).ty path = .ok l) :
     s.isExcluded ⟨some i, path⟩ = false := by
   cases h : s.isExcluded ⟨some i, path⟩ with
   | false => rfl
@@ -658,11 +635,11 @@ theorem walk_type {s : State} {id : Nat} {path : List Step} {ty : Nat} {known : 
   simpa using key _ _ _ h
 
 /-- What `walk` says about the cases of a value is right. -/
-theorem known_sound {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m i f.1.path f.2) {alone : Bool} {path : List Step} {ty : Nat}
-    {known : List Nat} (hw : walk c s i path.reverse = .ok (ty, some known)) {l : Loc} (hg : m.go c alone ⟨.var i, []⟩ (c.var i).ty path = .ok l)
-    {t : Int} {k : Nat} (ht : TagIs m i path t) (hk : caseOf c ty t = some k) : k ∈ known := by
-  have key : ∀ (path : List Step) ty known l t k, walk c s i path = .ok (ty, some known) → m.go c alone ⟨.var i, []⟩ (c.var i).ty path.reverse = .ok l →
-      TagIs m i path.reverse t → caseOf c ty t = some k → k ∈ known := by
+theorem known_sound {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m o i f.1.path f.2) {alone : Bool} {path : List Step} {ty : Nat}
+    {known : List Nat} (hw : walk c s i path.reverse = .ok (ty, some known)) {l : Loc} (hg : m.go c alone o (c.var i).ty path = .ok l)
+    {t : Int} {k : Nat} (ht : TagIs c m o path t) (hk : caseOf c ty t = some k) : k ∈ known := by
+  have key : ∀ (path : List Step) ty known l t k, walk c s i path = .ok (ty, some known) → m.go c alone o (c.var i).ty path.reverse = .ok l →
+      TagIs c m o path.reverse t → caseOf c ty t = some k → k ∈ known := by
     intro path
     induction path with
     | nil =>
@@ -713,8 +690,8 @@ theorem known_sound {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = so
             | ok k₀ =>
               obtain ⟨t', h₉, h₁₀⟩ := tag_ok hw
               obtain ⟨q, h₁₁, h₁₂⟩ := go_ok h₅
-              have h₁₂ : m.follow false ⟨.var i, []⟩ q = .ok l' := by cases alone with | false => exact h₁₂ | true => exact follow_weaken h₁₂
-              have ht' : TagIs m i path.reverse t' := ⟨q, h₁₁, l'.down 0, by rw [follow_append, h₁₂]; rfl, h₉⟩
+              have h₁₂ : m.follow false o q = .ok l' := by cases alone with | false => exact h₁₂ | true => exact follow_weaken h₁₂
+              have ht' : TagIs c m o path.reverse t' := ⟨q, h₁₁, l'.down 0, by rw [follow_append, h₁₂]; rfl, h₉⟩
               have : t' = t := by
                 refine TagIs.unique (path := path.reverse ++ [.part ty₂]) ⟨q, ?_, l'.down 0, by rw [follow_append, h₁₂]; rfl, h₉⟩ ht
                 simpa using h₁₁.append (.part (t := ty₂) .nil)
@@ -740,15 +717,15 @@ theorem known_sound {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = so
 /-! ## What cannot happen -/
 
 /-- A place is in another case than the one that is there. -/
-def Wrong (c : Context) (m : Mem) (i : Nat) (path : List Step) : Prop := ∃ p k n r ty t k', path = p ++ .value k n :: r ∧ typeAt c (c.var i).ty p = some ty ∧
-  TagIs m i p t ∧ caseOf c ty t = some k' ∧ k' ≠ k ∧ Seen c m i p
+def Wrong (c : Site) (m : Mem) (o : Loc) (i : Nat) (path : List Step) : Prop := ∃ p k n r ty t k', path = p ++ .value k n :: r ∧ typeAt c (c.var i).ty p = some ty ∧
+  TagIs c m o p t ∧ caseOf c ty t = some k' ∧ k' ≠ k ∧ Seen c m o i p
 
-theorem Wrong.more {i : Nat} {path : List Step} (h : Wrong c m i path) (r : List Step) : Wrong c m i (path ++ r) := by
+theorem Wrong.more {i : Nat} {path : List Step} (h : Wrong c m o i path) (r : List Step) : Wrong c m o i (path ++ r) := by
   obtain ⟨p, k, n, r', ty, t, k', rfl, h⟩ := h
   exact ⟨p, k, n, r' ++ r, ty, t, k', by simp, h⟩
 
-theorem CaseOk.cases_ {i ty k : Nat} {t : Int} {path : List Step} {possible : List Nat} (h : CaseOk c m i path possible)
-    (ht : TagIs m i path t) (hty : typeAt c (c.var i).ty path = some ty) (hk : caseOf c ty t = some k) : k ∈ possible ∨ Wrong c m i path := by
+theorem CaseOk.cases_ {i ty k : Nat} {t : Int} {path : List Step} {possible : List Nat} (h : CaseOk c m o i path possible)
+    (ht : TagIs c m o path t) (hty : typeAt c (c.var i).ty path = some ty) (hk : caseOf c ty t = some k) : k ∈ possible ∨ Wrong c m o i path := by
   cases h with
   | here h₁ h₂ h₃ h₄ _ =>
     rw [hty] at h₁; cases h₁
@@ -756,22 +733,22 @@ theorem CaseOk.cases_ {i ty k : Nat} {t : Int} {path : List Step} {possible : Li
     rw [hk] at h₃; cases h₃; exact .inl h₄
   | elsewhere e h₁ h₂ h₃ h₄ h₅ => exact .inr ⟨_, _, _, _, _, _, _, e, h₁, h₂, h₃, h₄, h₅⟩
 
-theorem excluded_wrong {s : State} {i : Nat} {path : List Step} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m i f.1.path f.2)
-    (h : s.isExcluded ⟨some i, path⟩ = true) : Wrong c m i path := by
+theorem excluded_wrong {s : State} {i : Nat} {path : List Step} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m o i f.1.path f.2)
+    (h : s.isExcluded ⟨some i, path⟩ = true) : Wrong c m o i path := by
   obtain ⟨p, k, n, r, possible, rfl, h₂, h₃⟩ := excluded_spec (before := []) h
   simp only [List.nil_append] at h₂
   cases hc _ (mem_of_lookup h₂) rfl with
   | here e₁ e₂ e₃ e₄ e₅ => exact ⟨p, k, n, r, _, _, _, rfl, e₁, e₂, e₃, fun h => h₃ (h ▸ e₄), e₅⟩
   | elsewhere e h₁ h₂ h₃ h₄ h₅ =>
-    have := Wrong.more (c := c) (m := m) (i := i) ⟨_, _, _, _, _, _, _, e, h₁, h₂, h₃, h₄, h₅⟩ (.value k n :: r)
+    have := Wrong.more (c := c) (m := m) (o := o) (i := i) ⟨_, _, _, _, _, _, _, e, h₁, h₂, h₃, h₄, h₅⟩ (.value k n :: r)
     exact this
 
 /-- `walk` is right about cases, unless the place is in a wrong case. -/
-theorem known_or_wrong {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m i f.1.path f.2) {path : List Step} {ty : Nat}
-    {known : List Nat} (hw : walk c s i path.reverse = .ok (ty, some known)) (hseen : Seen c m i path)
-    {t : Int} {k : Nat} (ht : TagIs m i path t) (hk : caseOf c ty t = some k) : k ∈ known ∨ Wrong c m i path := by
-  have key : ∀ (path : List Step) ty known t k, walk c s i path = .ok (ty, some known) → Seen c m i path.reverse →
-      TagIs m i path.reverse t → caseOf c ty t = some k → k ∈ known ∨ Wrong c m i path.reverse := by
+theorem known_or_wrong {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m o i f.1.path f.2) {path : List Step} {ty : Nat}
+    {known : List Nat} (hw : walk c s i path.reverse = .ok (ty, some known)) (hseen : Seen c m o i path)
+    {t : Int} {k : Nat} (ht : TagIs c m o path t) (hk : caseOf c ty t = some k) : k ∈ known ∨ Wrong c m o i path := by
+  have key : ∀ (path : List Step) ty known t k, walk c s i path = .ok (ty, some known) → Seen c m o i path.reverse →
+      TagIs c m o path.reverse t → caseOf c ty t = some k → k ∈ known ∨ Wrong c m o i path.reverse := by
     intro path
     induction path with
     | nil =>
@@ -814,7 +791,7 @@ theorem known_or_wrong {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root =
               obtain ⟨q, h₉, h₁₀⟩ := h₆
               exact TagIs.unique (path := path.reverse ++ [.part ty₂]) ⟨q, by simpa using h₉.append (.part (t := ty₂) .nil), h₁₀⟩ (by simpa using ht)
             subst this
-            have seen : Seen c m i path.reverse := fun p ty₃ r e => hseen p ty₃ (r ++ [.part ty₂]) (by simp [e])
+            have seen : Seen c m o i path.reverse := fun p ty₃ r e => hseen p ty₃ (r ++ [.part ty₂]) (by simp [e])
             rcases ih whole known₀ t' k₀ h₁ seen h₆ h₇ with hmem | hwrong
             · left
               obtain ⟨_, _, case₀, e₁, e₂, e₃⟩ := caseOf_spec h₇
@@ -857,8 +834,8 @@ theorem walk_start {s : State} {i : Nat} {p r : List Step} {step : Step} {res : 
   exact key r.reverse res (by simpa using h)
 
 /-- The checker lets nobody read a place in a wrong case. -/
-theorem never_in_wrong {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m i f.1.path f.2) :
-    ∀ {path : List Step} {res : Nat × Option (List Nat)}, walk c s i path.reverse = .ok res → ¬ Wrong c m i path := by
+theorem never_in_wrong {s : State} {i : Nat} (hc : ∀ f ∈ s.cases, f.1.root = some i → CaseOk c m o i f.1.path f.2) :
+    ∀ {path : List Step} {res : Nat × Option (List Nat)}, walk c s i path.reverse = .ok res → ¬ Wrong c m o i path := by
   intro path
   induction hn : path.length using Nat.strongRecOn generalizing path with
   | ind len ih =>

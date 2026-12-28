@@ -32,7 +32,7 @@ theorem follow_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content b
         rw [hv] at hf; rw [keep _ _ hl hv]
         cases w with
         | ref a => simp only [Bool.false_and] at hf ⊢; exact ih (loc := ⟨.obj a, []⟩) (ho _ _ hl hv) hf
-        | num | tag | code | lent | nil | cons => cases hf
+        | num | tag | code | addr | view | nil | cons => cases hf
     | value | part | element => cases hf
 
 theorem at_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base = some v → m'.content base = some v) {l : Loc} {v : V}
@@ -41,31 +41,46 @@ theorem at_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base 
   exact at_of (hP _ _ hl hw) hg
 
 /-- The value that is at a place, starting from a variable. -/
-def Holds (m : Mem) (id : Nat) (p : List Step) (v : V) : Prop := ∃ l, m.follow false ⟨.var id, []⟩ p = .ok l ∧ m.at? l = .ok v
+def At (m : Mem) (o : Loc) (p : List Step) (l : Loc) (v : V) : Prop := m.follow false o p = .ok l ∧ m.at? l = .ok v
+
+def Holds (m : Mem) (o : Loc) (p : List Step) (v : V) : Prop := ∃ l, At m o p l v
+
+theorem At.keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base = some v → m'.content base = some v)
+    (ho : ∀ l a, P l.base → m.at? l = .ok (.ref a) → P (.obj a)) {o l : Loc} {p : List Step} {v : V} (hid : P o.base)
+    (h : At m o p l v) : At m' o p l v := by
+  obtain ⟨hf', hl⟩ := follow_keep P hP ho hid h.1
+  exact ⟨hf', at_keep P hP hl h.2⟩
+
+theorem At.more (hP : ∀ base v, m.content base = some v → m'.content base = some v) {o l : Loc} {p : List Step} {v : V}
+    (h : At m o p l v) : At m' o p l v :=
+  h.keep (fun _ => True) (fun b v _ => hP b v) (fun _ _ _ _ => trivial) trivial
+
+/-- The place of a variable. -/
+abbrev home (i : Nat) : Loc := ⟨.var i, []⟩
 
 theorem Holds.keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base = some v → m'.content base = some v)
-    (ho : ∀ l a, P l.base → m.at? l = .ok (.ref a) → P (.obj a)) {id : Nat} {p : List Step} {v : V} (hid : P (.var id))
-    (h : Holds m id p v) : Holds m' id p v := by
+    (ho : ∀ l a, P l.base → m.at? l = .ok (.ref a) → P (.obj a)) {o : Loc} {p : List Step} {v : V} (hid : P o.base)
+    (h : Holds m o p v) : Holds m' o p v := by
   obtain ⟨l, hf, hv⟩ := h
-  obtain ⟨hf', hl⟩ := follow_keep P hP ho (loc := ⟨.var id, []⟩) hid hf
+  obtain ⟨hf', hl⟩ := follow_keep P hP ho hid hf
   exact ⟨l, hf', at_keep P hP hl hv⟩
 
 /-- Nothing that was there has changed. -/
-theorem Holds.more (hP : ∀ base v, m.content base = some v → m'.content base = some v) {id : Nat} {p : List Step} {v : V}
-    (h : Holds m id p v) : Holds m' id p v :=
+theorem Holds.more (hP : ∀ base v, m.content base = some v → m'.content base = some v) {o : Loc} {p : List Step} {v : V}
+    (h : Holds m o p v) : Holds m' o p v :=
   h.keep (fun _ => True) (fun b v _ => hP b v) (fun _ _ _ _ => trivial) trivial
 
-theorem Holds.unique {id : Nat} {p : List Step} {v w : V} (h₁ : Holds m id p v) (h₂ : Holds m id p w) : v = w := by
+theorem Holds.unique {o : Loc} {p : List Step} {v w : V} (h₁ : Holds m o p v) (h₂ : Holds m o p w) : v = w := by
   obtain ⟨l, hf, hv⟩ := h₁
   obtain ⟨l', hf', hv'⟩ := h₂
   rw [hf] at hf'; cases hf'; rw [hv] at hv'; cases hv'; rfl
 
-theorem Holds.start {id : Nat} {v : V} (h : m.loc id = some v) : Holds m id [] v :=
+theorem Holds.start {id : Nat} {v : V} (h : m.loc id = some v) : Holds m (home id) [] v :=
   ⟨⟨.var id, []⟩, rfl, by simp [Mem.at?, Mem.content, h, V.get, pure, Except.pure]⟩
 
 /-- A path from a variable whose value is that of another place. -/
-theorem Holds.trans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p v) (h₂ : m.loc j = some v) (h₃ : Holds m j q w) :
-    Holds m i (p ++ q) w := by
+theorem Holds.trans {o : Loc} {j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m o p v) (h₂ : m.loc j = some v) (h₃ : Holds m (home j) q w) :
+    Holds m o (p ++ q) w := by
   obtain ⟨l, hf, hv⟩ := h₁
   obtain ⟨l', hf', hw⟩ := h₃
   obtain ⟨x, hx, hg⟩ := at_ok hv
@@ -93,7 +108,7 @@ theorem Holds.trans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p 
           rw [hu] at hf'; rw [same k u hu]
           cases u with
           | ref a => exact ⟨l', hf', hw⟩
-          | num | tag | code | lent | nil | cons => cases hf'
+          | num | tag | code | addr | view | nil | cons => cases hf'
       | value | part | element => cases hf'
   obtain ⟨l'', h₄, h₅⟩ := key q [] l' hf' hw
   refine ⟨l'', ?_, h₅⟩
@@ -238,12 +253,12 @@ theorem owners_content (h : ∀ base, m'.content base = m.content base) (hs : m'
   rw [h₁, h₂, hs, hp]
 
 /-- A new object, whose only owner is whoever has asked for it. -/
-theorem alloc_effect (h : Counts c m fun a => extra a + occ a v) :
+theorem alloc_effect (h : Counts c m fun a => extra a + occ a v) (hd : v.isData = true) :
     Counts c (m.alloc v).1 (fun a => extra a + occ a (.ref (m.alloc v).2)) ∧
       (∀ base w, m.content base = some w → (m.alloc v).1.content base = some w) ∧ (∀ a, a < m.size → (m.alloc v).1.heap a = m.heap a) ∧
       (m.alloc v).1.heap m.size = some ⟨1, v⟩ := by
   have hn := h.fresh m.size (Nat.le_refl _)
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_, ?_⟩
   · intro a ha
     simp only [Mem.alloc, Mem.setObj] at ha ⊢
     rw [if_neg (by omega)]; exact h.fresh a (by omega)
@@ -268,6 +283,10 @@ theorem alloc_effect (h : Counts c m fun a => extra a + occ a v) :
       rw [this, hc]
       simp [occ, Mem.alloc, ha]
       omega
+  · intro a o ho
+    by_cases ha : a = m.size
+    · subst ha; simp [Mem.alloc, Mem.setObj] at ho; subst ho; exact hd
+    · exact h.data a o (by simpa [Mem.alloc, Mem.setObj, ha] using ho)
   · intro base w hw
     cases base with
     | var j => exact hw
@@ -286,7 +305,7 @@ theorem owners_pending (l : List Nat) (a : Nat) :
 /-- Counting one that has given up. -/
 theorem settle_effect (h : Counts c m extra) {b : Nat} {rest : List Nat} (hp : m.pending = b :: rest) :
     ∃ m', m.settle = .ok m' ∧ Counts c m' extra ∧ m'.loc = m.loc ∧
-      (∀ id p v, c.isRoot id → Holds m id p v → Holds m' id p v) ∧
+      (∀ id p l v, c.isRoot id → At m (home id) p l v → At m' (home id) p l v) ∧
       (∀ a, a ≠ b → m'.count a = m.count a) := by
   have hcb := h.count b
   have hpos : 1 ≤ m.pending.count b := by rw [hp]; simp
@@ -295,7 +314,7 @@ theorem settle_effect (h : Counts c m extra) {b : Nat} {rest : List Nat} (hp : m
   have hbs := h.inside ho
   have hob : m.count b = o.count := by simp [Mem.count, ho]
   by_cases hle : o.count ≤ 1
-  · refine ⟨(m.setObj b none).setPending (o.val.refs ++ rest), by simp [Mem.settle, hp, ho, hle, pure, Except.pure], ⟨?_, ?_⟩, rfl, ?_, ?_⟩
+  · refine ⟨(m.setObj b none).setPending (o.val.refs ++ rest), by simp [Mem.settle, hp, ho, hle, pure, Except.pure], ⟨?_, ?_, ?_⟩, rfl, ?_, ?_⟩
     · intro a ha
       have ha' : m.size ≤ a := ha
       simp only [Mem.setObj, Mem.setPending]; split
@@ -317,8 +336,12 @@ theorem settle_effect (h : Counts c m extra) {b : Nat} {rest : List Nat} (hp : m
         have : ((m.setObj b none).setPending (o.val.refs ++ rest) : Mem).count a = m.count a := by simp [Mem.count, Mem.setObj, Mem.setPending, hab]
         rw [this]
         omega
+    · intro a o' ho'
+      by_cases hab : a = b
+      · subst hab; simp [Mem.setObj, Mem.setPending] at ho'
+      · exact h.data a o' (by simpa [Mem.setObj, Mem.setPending, hab] using ho')
     · -- Nobody else has it, so no path leads there.
-      intro id p v hid hv
+      intro id p l v hid hv
       refine hv.keep (fun base => IsRoot c m base ∧ base ≠ .obj b) ?_ ?_ ⟨hid, by simp⟩
       · intro base w hb hw
         cases base with
@@ -336,7 +359,7 @@ theorem settle_effect (h : Counts c m extra) {b : Nat} {rest : List Nat} (hp : m
           exact h.inside hp
         · intro e; cases e; omega
     · intro a ha; simp [Mem.count, Mem.setObj, Mem.setPending, ha]
-  · refine ⟨(m.setObj b (some { o with count := o.count - 1 })).setPending rest, by simp [Mem.settle, hp, ho, hle, pure, Except.pure], ⟨?_, ?_⟩, rfl, ?_, ?_⟩
+  · refine ⟨(m.setObj b (some { o with count := o.count - 1 })).setPending rest, by simp [Mem.settle, hp, ho, hle, pure, Except.pure], ⟨?_, ?_, ?_⟩, rfl, ?_, ?_⟩
     · intro a ha
       have : a ≠ b := by intro e; subst e; have : m.size ≤ a := ha; omega
       simp only [Mem.setObj, Mem.setPending]; rw [if_neg this]; exact h.fresh a ha
@@ -359,7 +382,11 @@ theorem settle_effect (h : Counts c m extra) {b : Nat} {rest : List Nat} (hp : m
       · have h₃ : m.pending.count a = rest.count a := by rw [hp]; simp [Ne.symm hab]
         have : ((m.setObj b (some { o with count := o.count - 1 })).setPending rest : Mem).count a = m.count a := by simp [Mem.count, Mem.setObj, Mem.setPending, hab]
         rw [this]; omega
-    · intro id p v _ hv
+    · intro a o' ho'
+      by_cases hab : a = b
+      · subst hab; simp [Mem.setObj, Mem.setPending] at ho'; subst ho'; exact h.data a o ho
+      · exact h.data a o' (by simpa [Mem.setObj, Mem.setPending, hab] using ho')
+    · intro id p l v _ hv
       refine hv.more ?_
       intro base w hw
       cases base with

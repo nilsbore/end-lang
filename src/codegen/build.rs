@@ -43,7 +43,8 @@ impl ModuleWriter<'_> {
             return Err("this type contains infinitely many other types".to_string());
         }
         let layout = if is_contents { self.layouts.contents(ty)? } else { self.layouts.of(ty)? };
-        let mut name: String = self.program.env.show(ty).chars().filter(|c| !c.is_whitespace()).collect();
+        // Types of other modules can have the same name, so theirs is said too, except for the library that everybody has.
+        let mut name: String = self.program.env.symbol(ty).replace("-prelude.", "").chars().filter(|c| !c.is_whitespace()).collect();
         if is_contents {
             name.push('\'');
         }
@@ -402,7 +403,7 @@ impl Builder<'_, '_> {
     }
 
     /// A place that a pointer leads to, after `place` has found it. The numbers of elements on the way there are in variables that nothing
-    /// changes. So the pointer is another name for the place for as long as it is used, which is how the proof understands it.
+    /// changes. So the pointer leads to the same place for as long as it is used.
     fn lasting(&mut self, mut at: Place) -> Place {
         let statements = &mut self.blocks[self.current].statements;
         let is_on_the_way = |statement: &Statement| matches!(&statement.op, Op::Unique(place) if place.local == at.local && at.path.starts_with(&place.path));

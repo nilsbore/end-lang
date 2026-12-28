@@ -8,55 +8,72 @@ cannot be seen from any place that is apart from it.
 namespace Mir
 open V
 
-/-- What the functions have that wait for this one. Their variables come after its own, so that number `n` of them is `locals.length + n`. -/
-structure Outer where
-  count : Nat
-  /-- The variables that own something. -/
+/-- A path from a variable. -/
+structure Way where
+  root : Nat
+  path : List Step
+
+/-- What somebody knows about the memory, and relies on while others change it. All of that is about paths from variables that own something. -/
+structure Interest where
+  /-- The variables that this is about. -/
+  isVar : Nat → Prop
+  /-- All variables before this one that have no value do not get one. -/
+  below : Nat
+  /-- Which of them own something. -/
   root : Nat → Bool
-  /-- How everything was when this function was called. Their variables start at 0 there. -/
-  mem : Mem
-  /-- What they know to have no other owners. -/
-  alone : Nat → List Step → Prop
-  /-- What they have lent to the functions that they called, who can change it. There is nothing in these places until then. -/
-  hole : Nat → List Step → Prop
+  /-- There is a pointer without other owners at the end of these, and none on the way there has any. -/
+  alone : Way → Prop
+  /-- There is a value whose case is known. -/
+  tag : Way → Prop
+  /-- Whatever is there does not change. -/
+  still : Way → Prop
+  /-- Somebody has the address of this, and changes what is there. -/
+  way : Way → Prop
+  /-- Nothing in these variables can be counted. -/
+  bits : Nat → Prop
 
 /-- A function that was called by others. -/
-structure Ctx extends Context where
-  outer : Outer
-  /-- What this function has lent. Only while it waits. -/
-  own : Nat → List Step → Prop
+structure Ctx extends Site where
+  outer : Interest
+  /-- How everything was at that moment. -/
+  mem : Mem
+  /-- What it has got the address of. -/
+  lent : Way → Prop
 
-instance : Coe Ctx Context := ⟨Ctx.toContext⟩
+instance : Coe Ctx Site := ⟨Ctx.toSite⟩
 
 variable (c : Ctx)
 
 /-- How many variables a function has. -/
 abbrev Context.width (c : Context) : Nat := c.function.locals.length
 
-/-- What belongs to somebody: the variables that own something or can change what was lent to them, also those of the callers, and all objects. -/
-def Ctx.isRoot (id : Nat) : Prop :=
-  if id < c.width then (c.var id).kind ≠ .borrowed else id < c.width + c.outer.count ∧ c.outer.root (id - c.width) = true
+/-- The number of all variables that there are. -/
+abbrev Site.top (c : Site) : Nat := c.off + c.width
 
-instance (id : Nat) : Decidable (c.isRoot id) := by unfold Ctx.isRoot; infer_instance
+/-- Whether a variable owns its value, among all that there are. -/
+def Ctx.isRoot (i : Nat) : Prop := (c.off ≤ i ∧ i < c.off + c.width ∧ (c.var (i - c.off)).kind = .owned) ∨ (i < c.off ∧ c.outer.root i = true)
 
-theorem Ctx.isRoot_own {c : Ctx} {id : Nat} (h : id < c.width) (hk : (c.var id).kind ≠ .borrowed) : c.isRoot id := by
-  unfold Ctx.isRoot; rw [if_pos h]; exact hk
+instance (i : Nat) : Decidable (c.isRoot i) := by unfold Ctx.isRoot; infer_instance
 
-theorem Ctx.isRoot_lt {c : Ctx} {id : Nat} (h : c.isRoot id) : id < c.width + c.outer.count := by
-  unfold Ctx.isRoot at h
-  split at h
-  · omega
-  · exact h.1
+theorem Ctx.isRoot_own {c : Ctx} {id : Nat} (h : id < c.width) (hk : (c.var id).kind = .owned) : c.isRoot (c.slot id) :=
+  .inl ⟨by simp [Site.slot], by simp only [Site.slot]; omega, by simpa [Site.slot] using hk⟩
 
-theorem Ctx.isRoot_outer {c : Ctx} {r : Nat} (h : r < c.outer.count) (hr : c.outer.root r = true) : c.isRoot (c.width + r) := by
-  unfold Ctx.isRoot; rw [if_neg (by omega), Nat.add_sub_cancel_left]; exact ⟨by omega, hr⟩
+theorem Ctx.isRoot_lt {c : Ctx} {i : Nat} (h : c.isRoot i) : i < c.top := by
+  rcases h with h | h
+  · exact h.2.1
+  · have := h.1; show i < c.off + c.width; omega
+
+theorem Ctx.isRoot_slot {c : Ctx} {id : Nat} (h : c.isRoot (c.slot id)) : (c.var id).kind = .owned := by
+  rcases h with h | h
+  · simpa [Site.slot] using h.2.2
+  · simp only [Site.slot] at h; omega
 
 def ownersIn (m : Mem) (a : Nat) (id : Nat) : Nat := if c.isRoot id then ((m.loc id).map (occ a)).getD 0 else 0
 def ownersAt (m : Mem) (a : Nat) (b : Nat) : Nat := ((m.heap b).map fun o => occ a o.val).getD 0
 
 /-- How many owners an object has in this function and on the heap. -/
 def owners (m : Mem) (a : Nat) : Nat :=
-  sum (c.width + c.outer.count) (ownersIn c m a) + sum m.size (ownersAt m a) + m.pending.count a
+  sum c.top (ownersIn c m a) + sum m.size (ownersAt m a) + m.pending.count a
 
 def IsRoot (m : Mem) : Base → Prop
   | .var id => c.isRoot id
@@ -66,6 +83,8 @@ def IsRoot (m : Mem) : Base → Prop
 structure Counts (m : Mem) (extra : Nat → Nat) : Prop where
   fresh : ∀ a, m.size ≤ a → m.heap a = none
   count : ∀ a, m.count a = owners c m a + extra a
+  /-- Nobody can put an address into something on the heap. -/
+  data : ∀ a o, m.heap a = some o → o.val.isData = true
 
 variable {c} {m : Mem} {extra : Nat → Nat}
 
@@ -134,6 +153,21 @@ theorem Counts.inside (h : Counts c m extra) {a : Nat} {o : Obj} (ho : m.heap a 
   · exact ha
   · rw [h.fresh a (by omega)] at ho; cases ho
 
+/-! ## The monad of the machine -/
+
+theorem run_ok {α β : Type} {x : Run α} {f : α → Run β} {b : β} (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x with
+  | error e => cases h
+  | ok a => exact ⟨a, rfl, h⟩
+
+theorem run_error {α β : Type} {x : Run α} {f : α → Run β} {e : Fault} (h : (x >>= f) = .error e) : x = .error e ∨ ∃ a, x = .ok a ∧ f a = .error e := by
+  cases x with
+  | error e' => cases h; exact .inl rfl
+  | ok a => exact .inr ⟨a, rfl, h⟩
+
+theorem run_pure {α : Type} {a b : α} (h : (pure a : Run α) = .ok b) : a = b := by cases h; rfl
+theorem run_no_error {α : Type} {a : α} {e : Fault} (h : (pure a : Run α) = .error e) : False := by cases h
+
 /-! ## Values at places -/
 
 theorem at_ok {loc : Loc} {v : V} (h : m.at? loc = .ok v) : ∃ w, m.content loc.base = some w ∧ w.get loc.path = some v := by
@@ -142,7 +176,7 @@ theorem at_ok {loc : Loc} {v : V} (h : m.at? loc = .ok v) : ∃ w, m.content loc
   · cases h
   · split at h
     · rename_i w hw _ v' hv; cases h; exact ⟨w, hw, hv⟩
-    · split at h <;> cases h
+    · cases h
 
 theorem at_of {loc : Loc} {v w : V} (hw : m.content loc.base = some w) (hv : w.get loc.path = some v) : m.at? loc = .ok v := by
   simp [Mem.at?, hw, hv, pure, Except.pure]
@@ -165,7 +199,7 @@ theorem follow_append (m : Mem) (alone : Bool) (loc : Loc) (p q : List Step) :
           split
           · rfl
           · exact ih _
-        | num | tag | code | lent | nil | cons => rfl
+        | num | tag | code | addr | view | nil | cons => rfl
     | value | part | element => rfl
 
 /-- Whether the owners are looked at makes no difference, if nothing is wrong. -/
@@ -187,7 +221,7 @@ theorem follow_weaken {loc loc' : Loc} {p : List Step} (h : m.follow true loc p 
           split at h
           · cases h
           · simpa using ih h
-        | num | tag | code | lent | nil | cons => cases h
+        | num | tag | code | addr | view | nil | cons => cases h
     | value | part | element => cases h
 
 /-- A place in a variable or object that is there, whose pointers lead to objects that are there. -/
@@ -223,79 +257,78 @@ theorem follow_fine (h : Counts c m extra) {loc : Loc} (hf : Fine m loc.base) (p
           have ha : 0 < occ a w := by have := occ_get hg a; simp [occ] at this; omega
           obtain ⟨o, hoa⟩ := ho a ha
           simpa using ih (loc := ⟨.obj a, []⟩) (h.fineObj hoa)
-        | num | tag | code | lent | nil | cons => intro _ h'; cases h'
+        | num | tag | code | addr | view | nil | cons => intro _ h'; cases h'
     | value | part | element => intro _ h'; cases h'
 
-theorem hits_spec {v : V} {path : List Nat} (h : v.hits path = true) : ∃ before n after, path = before ++ n :: after ∧ v.get before = some .lent := by
-  induction path generalizing v with
-  | nil => simp [hits] at h
-  | cons n path ih =>
-    simp only [hits, Bool.or_eq_true, decide_eq_true_eq] at h
-    rcases h with rfl | h
-    · exact ⟨[], n, path, rfl, rfl⟩
-    · cases hf : v.field n with
-      | none => rw [hf] at h; cases h
-      | some part =>
-        rw [hf] at h
-        obtain ⟨before, k, after, rfl, h'⟩ := ih h
-        exact ⟨n :: before, k, after, rfl, by simp [V.get, hf, h']⟩
+/-- What is there can be looked at: at most, a value has another shape than its type says. -/
+theorem at_fine {loc : Loc} (hf : Fine m loc.base) : m.at? loc ≠ .error .memory := by
+  obtain ⟨v, hv, _⟩ := hf
+  unfold Mem.at?
+  rw [hv]
+  dsimp only
+  split <;> simp [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
 
-/-- What can go wrong when somebody looks at a place that is there: only that something around it is lent. -/
-theorem at_fine {loc : Loc} (hf : Fine m loc.base) (h : m.at? loc = .error .memory) :
-    ∃ before n after, loc.path = before ++ n :: after ∧ m.at? ⟨loc.base, before⟩ = .ok .lent := by
-  obtain ⟨w, hw, _⟩ := hf
-  unfold Mem.at? at h
-  rw [hw] at h
-  dsimp only at h
-  split at h
-  · cases h
-  · split at h
-    · rename_i hh
-      obtain ⟨before, n, after, h₁, h₂⟩ := hits_spec hh
-      exact ⟨before, n, after, h₁, at_of hw h₂⟩
-    · cases h
+theorem field_data {v w : V} {n : Nat} (h : v.isData = true) (hf : v.field n = some w) : w.isData = true := by
+  induction v generalizing n with
+  | num | tag | code | addr | view | ref | nil => simp [V.field] at hf
+  | cons h' t _ ih =>
+    simp only [V.isData, Bool.and_eq_true] at h
+    cases n with
+    | zero => simp [V.field] at hf; subst hf; exact h.1
+    | succ n => exact ih h.2 hf
 
-theorem whole_cons (h t : V) : (cons h t).whole = (h.whole && (decide (t = .lent) || t.whole)) := by
-  cases t <;> simp [V.whole]
-
-theorem whole_spec {v : V} (h : v.whole = false) : ∃ path, v.get path = some .lent := by
-  induction v with
-  | num | tag | code | ref | nil => simp [V.whole] at h
-  | lent => exact ⟨[], rfl⟩
-  | cons x t ih₁ ih₂ =>
-    rw [whole_cons, Bool.and_eq_false_iff] at h
-    rcases h with h | h
-    · obtain ⟨path, hp⟩ := ih₁ h; exact ⟨0 :: path, by simpa [V.get, V.field] using hp⟩
-    · cases t with
-      | lent => simp at h
-      | num | tag | code | ref | nil => simp [V.whole] at h
-      | cons y t =>
-        obtain ⟨path, hp⟩ := ih₂ (by simpa using h)
-        cases path with
-        | nil => simp [V.get] at hp
-        | cons n path => exact ⟨(n + 1) :: path, by simpa [V.get, V.field] using hp⟩
-
-theorem get_whole {v w : V} {path : List Nat} (h : v.whole = true) (hg : v.get path = some w) : w.whole = true := by
-  have field_ : ∀ {v w : V} {n : Nat}, v.whole = true → v.field n = some w → w.whole = true := by
-    intro v
-    induction v with
-    | num | tag | code | lent | ref | nil => intro w n _ h; simp [V.field] at h
-    | cons x t _ ih =>
-      intro w n h hf
-      rw [whole_cons, Bool.and_eq_true] at h
-      cases n with
-      | zero => simp [V.field] at hf; subst hf; exact h.1
-      | succ n =>
-        simp only [V.field] at hf
-        cases t with
-        | num | tag | code | lent | ref | nil => simp [V.field] at hf
-        | cons y t => exact ih (by simpa using h.2) hf
+theorem get_data {v w : V} {path : List Nat} (h : v.isData = true) (hg : v.get path = some w) : w.isData = true := by
   induction path generalizing v with
   | nil => simp [V.get] at hg; subst hg; exact h
   | cons n path ih =>
     simp only [V.get, Option.bind_eq_some_iff] at hg
     obtain ⟨part, h₁, h₂⟩ := hg
-    exact ih (field_ h h₁) h₂
+    exact ih (field_data h h₁) h₂
+
+theorem setField_data {v w : V} {n : Nat} (h : v.isData = true) (hw : w.isData = true) : (v.setField n w).isData = true := by
+  induction v generalizing n with
+  | num | tag | code | addr | view | ref | nil => simpa [V.setField] using h
+  | cons h' t _ ih =>
+    simp only [V.isData, Bool.and_eq_true] at h
+    cases n with
+    | zero => simp [V.setField, V.isData, hw, h.2]
+    | succ n => simp [V.setField, V.isData, h.1, ih h.2]
+
+theorem set_data {v w : V} {path : List Nat} (h : v.isData = true) (hw : w.isData = true) : (v.set path w).isData = true := by
+  induction path generalizing v with
+  | nil => exact hw
+  | cons n path ih =>
+    simp only [V.set]
+    split
+    · rename_i part hp; exact setField_data h (ih (field_data h hp))
+    · exact h
+
+theorem data_addrs {v : V} (h : v.isData = true) : v.addrs = [] := by
+  induction v with
+  | cons h' t ih₁ ih₂ => simp only [V.isData, Bool.and_eq_true] at h; simp [V.addrs, ih₁ h.1, ih₂ h.2]
+  | addr | view => cases h
+  | _ => rfl
+
+theorem data_views {v : V} (h : v.isData = true) : v.views = [] := by
+  induction v with
+  | cons h' t ih₁ ih₂ => simp only [V.isData, Bool.and_eq_true] at h; simp [V.views, ih₁ h.1, ih₂ h.2]
+  | addr | view => cases h
+  | _ => rfl
+
+theorem isBits_spec {v : V} (h : v.isBits = true) : v.isData = true ∧ ∀ a, occ a v = 0 := by
+  simp only [V.isBits, Bool.and_eq_true, List.isEmpty_iff] at h
+  refine ⟨h.2, fun a => ?_⟩
+  rw [← occ_refs, h.1]; simp
+
+theorem isBits_refs {v : V} (h : v.isBits = true) : v.refs = [] := by
+  simp only [V.isBits, Bool.and_eq_true, List.isEmpty_iff] at h; exact h.1
+
+theorem isBits_of {v : V} (h : v.isData = true) (h0 : ∀ a, occ a v = 0) : v.isBits = true := by
+  simp only [V.isBits, Bool.and_eq_true, List.isEmpty_iff]
+  refine ⟨?_, h⟩
+  cases hr : v.refs with
+  | nil => rfl
+  | cons a l => have := h0 a; rw [← occ_refs, hr] at this; simp at this
 
 /-! ## Where a place is -/
 
@@ -344,7 +377,7 @@ theorem follow_split {alone : Bool} {id : Nat} {p : List Step} {loc : Loc} (h : 
               refine .inr ⟨q, a, before, rfl, by simp [fields], hq, hv, ?_⟩
               intro ha; subst ha
               simpa using hc
-          | num | tag | code | lent | nil | cons => cases h
+          | num | tag | code | addr | view | nil | cons => cases h
       | value | part | element => cases h
 
 theorem root_of_follow (h : Counts c m extra) {alone : Bool} {id : Nat} (hid : c.isRoot id) {p : List Step} {loc : Loc} {v : V}
@@ -393,14 +426,31 @@ theorem same_way (h : Counts c m extra) {i j : Nat} (hi : c.isRoot i) (hj : c.is
       refine ⟨hij, p' ++ [.inside], by simp [e₁], ?_⟩
       rw [e₂, e₃, e₄]; simp
 
-/-- The same place, if `w` variables come before. -/
-def Loc.shift (w : Nat) (l : Loc) : Loc := match l.base with
-  | .var i => ⟨.var (w + i), l.path⟩
-  | .obj _ => l
-
 /-! ## Relations between paths -/
 
 def simple (p : List Step) : Prop := ∀ s ∈ p, s = .inside ∨ ∃ n, s = .field n
+
+theorem follow_simple {alone : Bool} {loc l : Loc} {p : List Step} (h : m.follow alone loc p = .ok l) : simple p := by
+  induction p generalizing loc with
+  | nil => intro s hs; cases hs
+  | cons s p ih =>
+    intro x hx
+    cases s with
+    | field n => rcases List.mem_cons.mp hx with rfl | hx
+                 · exact .inr ⟨n, rfl⟩
+                 · exact ih (by simpa [Mem.follow] using h) x hx
+    | inside =>
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact .inl rfl
+      · simp only [Mem.follow, bind, Except.bind] at h
+        split at h
+        · cases h
+        · split at h
+          · split at h
+            · cases h
+            · exact ih h x hx
+          · cases h
+    | value | part | element => cases h
 
 theorem relation_append (w p q : List Step) : relation (w ++ p) (w ++ q) = relation p q := by
   induction w with
@@ -455,40 +505,6 @@ theorem at_change {m' : Mem} {loc l : Loc} {new v : V} (hc : Changed m m' loc ne
     exact at_of (by rw [hb]; exact hc.here w hw) (by rw [get_set_apart (h hb)]; exact hg)
   · exact at_of (by rw [hc.same _ hb]; exact hw) hg
 
-theorem set_lent {v new : V} {p q : List Nat} (hw : new.whole = true) (h : (v.set p new).get q = some .lent) : v.get q = some .lent := by
-  induction p generalizing v q with
-  | nil => have := get_whole hw h; simp [V.whole] at this
-  | cons n p ih =>
-    simp only [V.set] at h
-    cases hf : v.field n with
-    | none => rw [hf] at h; exact h
-    | some part =>
-      rw [hf] at h
-      cases q with
-      | nil =>
-        have h : v.setField n (part.set p new) = .lent := by simpa [V.get] using h
-        cases v with
-        | cons x t => cases n <;> simp [V.setField] at h
-        | num | tag | code | lent | ref | nil => simp [V.field] at hf
-      | cons k q =>
-        simp only [V.get, Option.bind_eq_some_iff] at h ⊢
-        obtain ⟨w, h₁, h₂⟩ := h
-        by_cases hk : k = n
-        · subst hk
-          rw [field_setField hf] at h₁; cases h₁
-          exact ⟨part, hf, ih h₂⟩
-        · rw [field_setField_other hk] at h₁; exact ⟨w, h₁, h₂⟩
-
-/-- Nothing is missing after something whole was put into a place, except for what was missing before. -/
-theorem changed_lent {m' : Mem} {loc l : Loc} {new old : V} (hc : Changed m m' loc new) (hold : m.at? loc = .ok old) (hw : new.whole = true)
-    (h : m'.at? l = .ok .lent) : m.at? l = .ok .lent := by
-  obtain ⟨w, hw', hg⟩ := at_ok h
-  by_cases hb : l.base = loc.base
-  · obtain ⟨x, hx, _⟩ := at_ok hold
-    rw [hb, hc.here x hx] at hw'; cases hw'
-    exact at_of (by rw [hb]; exact hx) (set_lent hw hg)
-  · rw [hc.same _ hb] at hw'; exact at_of hw' hg
-
 /-- If nothing that is read on the way to a place is a part of what changes, the place is still where it was, with the same value. -/
 theorem follow_again {m' : Mem} {j : Nat} {q : List Step} {loc l : Loc} {new v : V} (hc : Changed m m' loc new)
     (hq : m.follow false ⟨.var j, []⟩ q = .ok l) (hv : m.at? l = .ok v)
@@ -521,14 +537,14 @@ theorem follow_again {m' : Mem} {j : Nat} {q : List Step} {loc l : Loc} {new v :
             simp only [Bool.false_and] at hl ⊢
             exact ih (q₁ ++ [.inside]) ⟨.obj a, []⟩ (by simp [e])
               (step _ (by simp [Mem.follow, bind, Except.bind, hv, pure, Except.pure])) hl
-          | num | tag | code | lent | nil | cons => cases hl
+          | num | tag | code | addr | view | nil | cons => cases hl
       | value | part | element => cases hl
   exact ⟨again q [] _ rfl rfl hq, at_change hc (ha q [] l (by simp) (.inl rfl) hq) hv⟩
 
 /-- The place that changes has everything on the way for itself. Whatever is apart from it stays as it is. -/
 theorem follow_change (h : Counts c m extra) {m' : Mem} {i j : Nat} (hi : c.isRoot i) (hj : c.isRoot j) {p q : List Step}
-    {loc l : Loc} {new v : V} (hp : m.follow true ⟨.var i, []⟩ p = .ok loc) (hc : Changed m m' loc new)
-    (hq : m.follow false ⟨.var j, []⟩ q = .ok l) (hv : m.at? l = .ok v) (hr : i = j → relation q p = .disjoint) :
+    {loc l : Loc} {new old v : V} (hp : m.follow true ⟨.var i, []⟩ p = .ok loc) (hc : Changed m m' loc new)
+    (hold : m.at? loc = .ok old) (hq : m.follow false ⟨.var j, []⟩ q = .ok l) (hv : m.at? l = .ok v) (hr : i = j → ¬ q <+: p ∧ ¬ p <+: q) :
     m'.follow false ⟨.var j, []⟩ q = .ok l ∧ m'.at? l = .ok v := by
   apply follow_again hc hq hv
   intro q₁ q₂ l₁ hq₁ hq₂ hf hb
@@ -537,21 +553,28 @@ theorem follow_change (h : Counts c m extra) {m' : Mem} {i j : Nat} (hi : c.isRo
   have split : ∀ a b : List Nat, fields (a ++ b) = fields a ++ fields b := by simp [fields]
   constructor
   · rintro ⟨r, hr'⟩
-    rw [hq₁, e₁, e₂, ← hr', split, List.append_assoc, relation_append, List.append_assoc] at hr
-    cases hs : fields r ++ q₂ with
-    | nil =>
-      rw [hs] at hr
-      have := relation_prefix (fields loc.path) []
-      simp at this hr
-      rw [this] at hr; cases hr
-    | cons s t => rw [hs, relation_isPart] at hr; cases hr
+    exact hr.2 ⟨fields r ++ q₂, by rw [hq₁, e₁, e₂, ← hr', split]; simp⟩
   · rintro ⟨r, hr'⟩
-    rw [hq₁, e₁, e₂, ← hr', split, List.append_assoc, relation_append, relation_append] at hr
     rcases hq₂ with rfl | ⟨t, rfl⟩
-    · simp [relation] at hr
+    · exact hr.1 ⟨fields r, by rw [hq₁, e₁, e₂, ← hr', split]; simp⟩
     · cases r with
-      | nil => simp [fields, relation] at hr
-      | cons n r => simp [fields, relation] at hr
+      | nil => exact hr.2 ⟨.inside :: t, by rw [hq₁, e₁, e₂, ← hr']; simp⟩
+      | cons n r =>
+        -- There would be a pointer in the middle of the fields that lead to what changes.
+        rw [hq₁, follow_append, hf] at hq
+        simp only [Except.bind, Mem.follow, bind] at hq
+        cases hu : m.at? l₁ with
+        | error e => rw [hu] at hq; cases hq
+        | ok u =>
+          rw [hu] at hq
+          cases u with
+          | ref a =>
+            obtain ⟨x, hx, hg⟩ := at_ok hu
+            obtain ⟨y, hy, hg'⟩ := at_ok hold
+            rw [hb] at hx; rw [hx] at hy; cases hy
+            rw [← hr', get_append, hg] at hg'
+            simp [V.get, V.field] at hg'
+          | num | tag | code | addr | view | nil | cons => cases hq
 
 /-- The same for a pointer that is on the way to what changes. -/
 theorem follow_before (h : Counts c m extra) {m' : Mem} {i : Nat} (hi : c.isRoot i) {p q r : List Step}

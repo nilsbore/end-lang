@@ -58,8 +58,9 @@ options:
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
-  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
-                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), when threads get in the way of each
+                          other (thread), or when the runtime counts owners wrongly
+                          (promises). This looks for mistakes in the compiler, and needs those parts of clang
   --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
                           the C headers and libraries for that one
   --no-cache              compile all modules again, also those that did not change
@@ -92,8 +93,9 @@ options:
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
-  --sanitize=KIND         stop the program when it uses memory wrongly (address), or when threads get in the way of each other
-                          (thread). This looks for mistakes in the compiler, and needs those parts of clang
+  --sanitize=KIND         stop the program when it uses memory wrongly (address), when threads get in the way of each
+                          other (thread), or when the runtime counts owners wrongly
+                          (promises). This looks for mistakes in the compiler, and needs those parts of clang
   --target=NAME           with `build`: compile it for another kind of computer, such as `aarch64-linux-gnu`. This needs
                           the C headers and libraries for that one
   --no-cache              compile all modules again, also those that did not change
@@ -179,7 +181,8 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             }
             ("--sanitize", Some("address")) => options.sanitize = Some(link::Sanitizer::Address),
             ("--sanitize", Some("thread")) => options.sanitize = Some(link::Sanitizer::Thread),
-            ("--sanitize", _) => return Err("`--sanitize` needs `address` or `thread`".to_string()),
+            ("--sanitize", Some("promises")) => options.sanitize = Some(link::Sanitizer::Promises),
+            ("--sanitize", _) => return Err("`--sanitize` needs `address`, `thread` or `promises`".to_string()),
             ("--target", Some(target)) if !target.is_empty() && (options.action == Action::Build || testing::runner().is_some()) => {
                 options.target = Some(target.to_string())
             }
@@ -245,7 +248,7 @@ fn compile_for_tests(text: &str) -> Vec<codegen::Code> {
     let program = parser::parse_program(text).expect("the program has no syntax errors");
     let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
     let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
-    codegen::generate(&checked, &[("test.end".to_string(), text)], None, 2, false, true).unwrap_or_else(|errors| panic!("{:?}", errors))
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, 2, false, true, false).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
@@ -302,7 +305,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
     let texts: Vec<_> =
         files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace, options.emit_mir.is_some())?;
+    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace, options.emit_mir.is_some(), options.sanitize == Some(link::Sanitizer::Promises))?;
     let mut modules = vec![("-prelude".to_string(), code[0].llvm.as_str())];
     for (file, code) in files.iter().zip(&code[1..]) {
         let name = if file.module.is_empty() { "main" } else { &file.module };

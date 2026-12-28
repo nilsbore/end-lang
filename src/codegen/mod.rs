@@ -33,6 +33,9 @@ pub fn runtime(system: &str) -> [(&'static str, &'static str); 2] {
     }
 }
 
+/// What programs need that check the functions of the runtime.
+pub const PROMISES: &str = include_str!("promises.c");
+
 /// Finds line numbers, for messages of the compiled program.
 pub struct File {
     path: String,
@@ -71,6 +74,8 @@ struct Program<'a> {
     has_tests: bool,
     /// Whether somebody wants to see the last form of its functions.
     shows_functions: bool,
+    /// Whether each function of the runtime is checked when it is called.
+    checks_promises: bool,
 }
 
 /// What a program does when it starts.
@@ -109,6 +114,7 @@ pub fn generate(
     threads: usize,
     trace: bool,
     shows_functions: bool,
+    checks_promises: bool,
 ) -> Result<Vec<Code>, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
@@ -128,7 +134,7 @@ pub fn generate(
     let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
     files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
     let placed = placed_functions(env, &graphs);
-    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some(), shows_functions };
+    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some(), shows_functions, checks_promises };
     // The main module is the first of the sources.
     let generated = parallel::map(threads, &modules, |module| {
         let start = (*module == PRELUDE + 1).then(|| match tests {

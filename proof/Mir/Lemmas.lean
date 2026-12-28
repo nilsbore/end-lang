@@ -55,7 +55,7 @@ namespace V
 
 theorem occ_refs (a : Nat) (v : V) : v.refs.count a = occ a v := by
   induction v with
-  | num | tag | code | lent => rfl
+  | num | tag | code | addr | view => rfl
   | ref b =>
     simp only [refs, occ, List.count_cons, List.count_nil, Nat.zero_add, beq_iff_eq]
     by_cases h : a = b
@@ -66,7 +66,7 @@ theorem occ_refs (a : Nat) (v : V) : v.refs.count a = occ a v := by
 
 theorem occ_field {v w : V} {n : Nat} (h : v.field n = some w) (a : Nat) : occ a w ≤ occ a v := by
   induction v generalizing n with
-  | num | tag | code | lent | ref | nil => simp [field] at h
+  | num | tag | code | addr | view | ref | nil => simp [field] at h
   | cons x t _ ih =>
     cases n with
     | zero => simp [field] at h; subst h; simp [occ]
@@ -75,7 +75,7 @@ theorem occ_field {v w : V} {n : Nat} (h : v.field n = some w) (a : Nat) : occ a
 theorem occ_setField {v w : V} {n : Nat} (h : v.field n = some w) (new : V) (a : Nat) :
     occ a (v.setField n new) + occ a w = occ a v + occ a new := by
   induction v generalizing n with
-  | num | tag | code | lent | ref | nil => simp [field] at h
+  | num | tag | code | addr | view | ref | nil => simp [field] at h
   | cons x t _ ih =>
     cases n with
     | zero => simp [field] at h; subst h; simp [occ, setField]; omega
@@ -103,7 +103,7 @@ theorem occ_set {v w : V} {path : List Nat} (h : v.get path = some w) (new : V) 
 
 theorem field_setField {v w : V} {n : Nat} (h : v.field n = some w) (new : V) : (v.setField n new).field n = some new := by
   induction v generalizing n with
-  | num | tag | code | lent | ref | nil => simp [field] at h
+  | num | tag | code | addr | view | ref | nil => simp [field] at h
   | cons x t _ ih =>
     cases n with
     | zero => simp [setField, field]
@@ -111,7 +111,7 @@ theorem field_setField {v w : V} {n : Nat} (h : v.field n = some w) (new : V) : 
 
 theorem field_setField_other {v : V} {m n : Nat} (h : m ≠ n) (new : V) : (v.setField n new).field m = v.field m := by
   induction v generalizing m n with
-  | num | tag | code | lent | ref | nil => simp [setField]
+  | num | tag | code | addr | view | ref | nil => simp [setField]
   | cons x t _ ih =>
     cases n with
     | zero => cases m with

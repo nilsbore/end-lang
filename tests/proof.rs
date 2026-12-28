@@ -1,4 +1,4 @@
-//! Checks the last form of programs with the checker in `proof`, which is written in Lean and partly proven. It has to accept what the compiler
+//! Checks the last form of programs with the checker in `proof`, which is written in Lean and proven. It has to accept what the compiler
 //! accepts, and to find mistakes. That needs Lean, whose `lake` has to be in `PATH`.
 
 use std::fs;
@@ -62,7 +62,9 @@ fn lean_agrees() {
         "tests/run/generic_unions.end", "tests/run/sizes.end", "examples/shop.end", "examples/backup", "examples/runner",
     ];
     let paths = forms(directory.path(), &programs);
-    let (printed, errors) = check(&paths);
+    // All modules of a program together also have to believe the right things about each other.
+    let whole: Vec<PathBuf> = programs.iter().map(|program| directory.path().join(program.replace('/', "_"))).collect();
+    let (printed, errors) = check(&whole);
     assert!(errors.is_empty(), "{}", errors);
     println!("{}", printed);
 
