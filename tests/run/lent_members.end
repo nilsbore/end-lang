@@ -1,0 +1,40 @@
+def type Inner without copy = {left: Vec[i32], right: Vec[i32]}
+def type Pair without copy = {a: Vec[i32], b: Vec[i32], inner: Inner, n: i32}
+
+def swap(x: mut Vec[i32], y: mut Vec[i32]) -> () =
+    let old = x.share
+    x = y.share
+    y = old.give
+
+def three(x: mut Vec[i32], y: mut Vec[i32], n: mut i32) -> () =
+    x.mut.push(1)
+    y.mut.push(2)
+    n = n + 1
+
+def nested(p: mut Pair) -> () =
+    swap(p.a.mut, p.inner.right.mut)
+    three(p.inner.left.mut, p.b.mut, p.n.mut)
+
+def reads(x: mut Vec[i32], y: Vec[i32]) -> () = x.mut.push(y.len())
+
+def main() -> () =
+    let p = Pair(a = [1], b = [2], inner = Inner(left = [3], right = [4]), n = 0)
+    let old = p.share
+    swap(p.a.mut, p.b.mut)
+    nested(p.mut)
+    reads(p.a.mut, p.b)
+    # As variables, which are used in turns
+    let a = p.a.mut
+    let b = p.b.mut
+    let r = p.inner.right.mut
+    a.mut.push(10)
+    b.mut.push(20)
+    r.mut.push(30)
+    a.mut.push(11)
+    three(a.mut, b.mut, p.n.mut)
+    print(p.a)
+    print(p.b)
+    print(p.inner.left)
+    print(p.inner.right)
+    print(p.n)
+    print(old.a)

@@ -407,6 +407,7 @@ def arguments (s : State) : List Arg → List Param → Checked (State × List P
         let (s, changed, read) ← arguments (s.shared place) args params
         pure (s, changed, place :: read)
     | .mut place, .pointer =>
+      if param.isLent then throw "a function that is lent is passed like a value"
       let (s, changed, read) ← arguments (← lend c s place param) args params
       pure (s, place :: changed, read)
     | _, _ => throw "an argument is passed in the wrong way"
@@ -588,6 +589,7 @@ def op (s : State) : Op → Checked State
     else
       -- The copy adds owners to everything in it.
       let s := (touch c s place .alone).shared place
+      unless' (place.root.all s.live.contains) "it comes from what is copied"
       pure { s with alone := place :: s.alone }
   | .release id => do
     if (c.var id).kind ≠ .owned || !s.live.contains id then throw s!"variable {id} has nothing to release"

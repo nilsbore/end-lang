@@ -678,6 +678,9 @@ impl<'a> Checker<'a> {
                     self.touch(place, Use::Unique);
                     // The copy adds owners to everything in it.
                     self.shared(place);
+                    if !self.state.live.has(place.local) {
+                        return Err(format!("variable {} comes from what is copied", place.local));
+                    }
                     self.state.unique.push(place.clone());
                 }
             }
@@ -988,6 +991,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 (Arg::Mut(place), Kind::Pointer) => {
+                    if param.is_lent {
+                        return Err("a function that is lent is passed like a value".to_string());
+                    }
                     self.lend(place, param)?;
                     changed.push(place);
                 }

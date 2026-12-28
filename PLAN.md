@@ -275,13 +275,13 @@ rules and measurements. The reasons for some choices:
 
 - [x] The form, its checker, and the same in Lean
 - [x] Proofs for owned and borrowed variables, records and boxes, with `unique` and `replace`
-- [x] Proofs about calls, texts, cases, elements, and functions as values that change nothing. That is 64 % of all functions
-- [ ] A proof about `mut` parameters and pointers, which would be around 90 %. One has to decide first what a pointer is in the machine of the proof:
-  - An address, as in the real program. Then a pointer has to stay valid while others change things, and which pointers and borrowed variables can exist next to each other is a tree, as in Stacked
-    Borrows for Rust
-  - Or a value that the caller gives away and gets back, with a hole in its place in the meantime. Whoever looks at the hole is wrong. That is much simpler, since a parameter is
-    then nearly an owned variable. But somebody has to believe that both are the same
-- [ ] Functions that change what they have captured, after that
+- [x] Proofs about calls, texts, cases, elements, and functions as values that change nothing. That was 64 % of all functions
+- [x] A proof about `mut` parameters, with which it is 89 % (2026-12-28). A `mut` argument is a value that the caller gives away and gets back, with a hole in its place in the meantime.
+  Whoever looks at the hole is wrong. Several parts of a value can be lent at the same time, if they do not overlap. The other way would have been an address, as in the real program. Then a pointer
+  has to stay valid while others change things, and which pointers and borrowed variables can exist next to each other is a tree, as in Stacked Borrows for Rust. With a hole, a parameter is nearly an owned
+  variable, and most of the proofs stayed the same. The price is that somebody has to believe that both are the same
+- [ ] Pointers in variables, such as `let a = p.a.mut`, and functions that give a `mut`: 2.5 %. The value would come back where the checker ends the loan, so the machine has to know that place
+- [ ] Functions that change what they have captured: 8 %. They could be lent the variables in the same way, for each call
 - [ ] What `Promise` says about the functions of the runtime is only written down. It could be tested, for example with random calls
 - [ ] Threads. The checker relies on a function value owning what it has captured, and on counts that are atomic
 - [ ] To move a `unique` out of a loop

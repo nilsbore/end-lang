@@ -19,7 +19,7 @@ def Program.context (p : Program) (function : Function) : Context := { p with fu
 def Arg.isSimple : Arg → Bool
   | .own v => v.isSimple
   | .borrow v => v.isSimple
-  | .mut _ => false
+  | .mut place => place.isSimple
 
 /-- What a statement asks others for. -/
 inductive Request where
@@ -47,10 +47,22 @@ def Op.isCovered (o : Op) : Bool := match o.request with
   | .apply _ place args => place.isSimple && args.all (·.isSimple)
   | .constant _ => true
 
+/-- Whether a statement leaves pointers where they point. Only their parameters have some. -/
+def Op.keepsPointers (f : Function) : Op → Bool
+  | .assign target _ => (f.locals.getD target default).kind ≠ .pointer
+  | _ => true
+
 def Function.isCovered (f : Function) : Bool :=
   !f.signature.givesMut
-    && f.locals.all (fun local_ => local_.kind ≠ .pointer && !local_.isLent)
-    && f.blocks.all fun b => b.ops.all (·.isCovered) && b.end.isSimple
+    && f.locals.all (fun local_ => !local_.isLent)
+    -- Only parameters are pointers.
+    && (f.locals.drop f.signature.params.length).all (·.kind ≠ .pointer)
+    && f.blocks.all fun b => b.ops.all (fun o => o.isCovered && o.keepsPointers f) && b.end.isSimple
+
+/-- Where something belongs that was lent: a path from a variable. -/
+structure Home where
+  root : Nat
+  path : List Step
 
 namespace Mem
 
@@ -62,9 +74,60 @@ def args (c : Context) (m : Mem) (n : Nat → Int) : List Arg → Run (Mem × Li
       | .own v => m.operand c (n 0) v
       | .borrow (.read place) => do pure (m, ← m.read c place)
       | .borrow (.const _ _) => pure (m, .num (n 0))
-      | .mut _ => throw .types
+      -- See `lend`.
+      | .mut _ => pure (m, .num 0)
     let (m, vs) ← m.args c (fun i => n (i + 1)) rest
     pure (m, v :: vs)
+
+/-- Nothing is left at a place. The value is with somebody else, who can change it. -/
+def lendOne (c : Context) (m : Mem) (place : Place) : Run (Mem × V × Home) :=
+  match place.root with
+  | none => throw .types
+  | some root => do
+    let loc ← m.locate c true place
+    let v ← m.use loc
+    if let .tag _ := v then throw .types
+    let path ← m.trail c ⟨.var root, []⟩ (c.var root).ty place.path
+    let m ← m.put loc .lent
+    pure (m, v, ⟨root, path⟩)
+
+/-- After all arguments are there, those for `mut` parameters are lent. Several parts of the same value can be lent at the same time. -/
+def lend (c : Context) (m : Mem) : List Arg → List V → Run (Mem × List V × List (Option Home))
+  | .mut place :: args, _ :: vs => do
+    let (m, v, home) ← m.lendOne c place
+    let (m, vs, homes) ← m.lend c args vs
+    pure (m, v :: vs, some home :: homes)
+  | _ :: args, v :: vs => do
+    let (m, vs, homes) ← m.lend c args vs
+    pure (m, v :: vs, none :: homes)
+  | _, _ => pure (m, [], [])
+
+/-- Somebody gives back what was lent. That can be another value now. -/
+def fillOne (c : Context) (m : Mem) (home : Home) (v : V) : Run Mem := do
+  if !v.whole then throw .memory
+  let loc ← m.follow true ⟨.var home.root, []⟩ home.path
+  match ← m.at? loc with
+  | .lent =>
+    if !c.counted (c.var home.root).ty then bitsOnly v
+    m.put loc v
+  | _ => throw .memory
+
+def fill (c : Context) (m : Mem) : List (Option Home) → List (Option V) → Run Mem
+  | some home :: homes, some v :: vs => do fill c (← m.fillOne c home v) homes vs
+  | some _ :: _, _ => throw .memory
+  | none :: homes, _ :: vs => fill c m homes vs
+  | none :: homes, [] => fill c m homes []
+  | [], _ => pure m
+
+/-- Everything that happens before somebody is called. -/
+def pass (c : Context) (m : Mem) (n : Nat → Int) (args : List Arg) : Run (Mem × List V × List (Option Home)) := do
+  let (m, vs) ← m.args c n args
+  m.lend c args vs
+
+/-- Everything that happens after that: what was lent comes back, and the result becomes the value of a variable. -/
+def resume (c : Context) (m : Mem) (homes : List (Option Home)) (back : List (Option V)) (target : Nat) (v : V) : Run Mem := do
+  let m ← m.fill c homes back
+  m.store c target v
 
 /-- The variables of a function that is called come before all others. `captured` is what it has captured, if it has no name. -/
 def enter (c : Context) (m : Mem) (vs captured : List V) : Mem :=
@@ -95,11 +158,15 @@ def Signature.fits (signature : Signature) (args : List Arg) : Bool :=
   !signature.givesMut && signature.params.length = args.length && (signature.params.zip args).all fun
     | (param, .own _) => param.kind = .owned
     | (param, .borrow _) => param.kind = .borrowed
-    | (_, .mut _) => false
+    | (param, .mut _) => param.kind = .pointer
 
 /-- The owners among the arguments. -/
 def given (a : Nat) (args : List Arg) (vs : List V) : List Nat :=
-  List.zipWith (fun arg v => match arg with | .own _ => occ a v | _ => 0) args vs
+  List.zipWith (fun arg v => match arg with | .borrow _ => 0 | _ => occ a v) args vs
+
+/-- The owners in what is given back. -/
+def backs (a : Nat) (args : List Arg) (back : List (Option V)) : List Nat :=
+  List.zipWith (fun arg v => match arg, v with | .mut _, some v => occ a v | _, _ => 0) args back
 
 /-- A function that is waiting for another one, and where it goes on. -/
 structure Frame where
@@ -107,6 +174,8 @@ structure Frame where
   target : Nat
   ops : List Op
   last : End
+  /-- What it has lent, for each argument. -/
+  homes : List (Option Home) := []
 
 /-- A program while it runs. -/
 structure Config where
@@ -119,27 +188,33 @@ structure Config where
   /-- After the first function has returned. -/
   isDone : Bool := false
 
-/-- The variables that own something, with those of the callers after those of the function. -/
+/-- The variables that own something or have got it to change it, with those of the callers after those of the function. -/
 def owns : List Function → Nat → Bool
   | [], _ => false
-  | f :: fs, i => if i < f.locals.length then (f.locals.getD i default).kind = .owned else owns fs (i - f.locals.length)
+  | f :: fs, i => if i < f.locals.length then (f.locals.getD i default).kind ≠ .borrowed else owns fs (i - f.locals.length)
 
 def Config.owns (k : Config) : Nat → Bool := Mir.owns (k.function :: k.callers.map (·.function))
 
 /-- What a function promises that the proof is not about, such as one in C: it gets `m` and `vs`, and leaves `m'` and `v`. -/
-structure Promise (owns : Nat → Bool) (args : List Arg) (vs : List V) (m m' : Mem) (v : V) : Prop where
+structure Promise (owns : Nat → Bool) (args : List Arg) (vs : List V) (m m' : Mem) (v : V) (back : List (Option V)) : Prop where
   /-- It has nothing to do with the variables of others. -/
   loc : m'.loc = m.loc
   /-- It has counted everything that it gave up. -/
   pending : m'.pending = []
   fresh : ∀ a, m'.size ≤ a → m'.heap a = none
   /-- Every object still counts its owners. The function has used up those among the arguments, and the result is one. -/
-  counts : ∀ a, m'.count a + sum m.size (ownersAt m a) + (given a args vs).sum = m.count a + sum m'.size (ownersAt m' a) + occ a v
+  counts : ∀ a, m'.count a + sum m.size (ownersAt m a) + (given a args vs).sum = m.count a + sum m'.size (ownersAt m' a) + occ a v + (backs a args back).sum
+  /-- It gives something back for each `mut` argument. -/
+  returned : ∀ (i : Nat) (place : Place), args[i]? = some (Arg.mut place) → ∃ w : V, back[i]? = some (some w) ∧ w.whole = true
+  length : back.length = args.length
+  whole : v.whole = true
+  /-- Nothing else is missing afterwards. -/
+  holes : ∀ l, m'.at? l = .ok .lent → m.at? l = .ok .lent
   /-- It never changes or releases anything that somebody else owns. -/
   holds : ∀ i p w, owns i = true → Holds m i p w → Holds m' i p w
   /-- It only keeps what it was given, or could see. -/
   alone : ∀ i p a, owns i = true → Holds m i p (.ref a) → m.count a = 1 →
-    (∀ arg v q, (arg, v) ∈ args.zip vs → m.Within v q (.ref a) → ∃ o, arg = .own o) → m'.count a = 1
+    (∀ arg v q, (arg, v) ∈ args.zip vs → m.Within v q (.ref a) → ¬ ∃ b, arg = .borrow b) → m'.count a = 1
 
 section
 variable (p : Program)
@@ -160,38 +235,38 @@ inductive Next : Config → Config → Prop where
       Leads p k target →
       k.function.blocks[target]? = some b → Next k { k with ops := b.ops, last := b.end }
   /-- A function is called. -/
-  | call {k first rest target symbol args n m vs f} {b : Block} {bs} : k.mem.pending = [] → k.ops = first :: rest →
-      first.request = .call target symbol args → k.mem.args (p.context k.function) n args = .ok (m, vs) →
+  | call {k first rest target symbol args n m vs homes f} {b : Block} {bs} : k.mem.pending = [] → k.ops = first :: rest →
+      first.request = .call target symbol args → k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) →
       p.functions symbol = some f → f.captures = [] → f.blocks = b :: bs →
       -- Bits that nobody counts must not point at anything.
       (∀ i v, vs[i]? = some v → (p.context f).counted ((p.context f).var i).ty = false → bitsOnly v = .ok ()) →
-      Next k { function := f, ops := b.ops, last := b.end, mem := m.enter (p.context f) vs [], callers := ⟨k.function, target, rest, k.last⟩ :: k.callers }
+      Next k { function := f, ops := b.ops, last := b.end, mem := m.enter (p.context f) vs [], callers := ⟨k.function, target, rest, k.last, homes⟩ :: k.callers }
   /-- The same for a value. What it has captured is lent like an argument. -/
-  | apply {k first rest target place args n m vs v symbol captured f} {b : Block} {bs} : k.mem.pending = [] → k.ops = first :: rest →
+  | apply {k first rest target place args n m vs homes v symbol captured f} {b : Block} {bs} : k.mem.pending = [] → k.ops = first :: rest →
       first.request = .apply target place args → k.mem.read (p.context k.function) place = .ok v →
-      k.mem.args (p.context k.function) n args = .ok (m, vs) → m.code v = .ok (symbol, captured) →
+      k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) → m.code v = .ok (symbol, captured) →
       p.functions symbol = some f → f.signature.fits args = true → f.captures.length = captured.length → f.blocks = b :: bs →
       (∀ i v, i < f.locals.length → (m.enter (p.context f) vs captured).loc i = some v → (p.context f).counted ((p.context f).var i).ty = false →
         bitsOnly v = .ok ()) →
       Next k { function := f, ops := b.ops, last := b.end, mem := m.enter (p.context f) vs captured,
-               callers := ⟨k.function, target, rest, k.last⟩ :: k.callers }
+               callers := ⟨k.function, target, rest, k.last, homes⟩ :: k.callers }
   /-- The value itself is lent as well. -/
-  | promiseApply {k first rest target place args n m vs v symbol captured m' result m''} : k.mem.pending = [] → k.ops = first :: rest →
+  | promiseApply {k first rest target place args n m vs homes v symbol captured m' result back m''} : k.mem.pending = [] → k.ops = first :: rest →
       first.request = .apply target place args → k.mem.read (p.context k.function) place = .ok v →
-      k.mem.args (p.context k.function) n args = .ok (m, vs) → m.code v = .ok (symbol, captured) → p.functions symbol = none →
-      Promise k.owns (.borrow (.read place) :: args) (v :: vs) m m' result → m'.store (p.context k.function) target result = .ok m'' →
+      k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) → m.code v = .ok (symbol, captured) → p.functions symbol = none →
+      Promise k.owns (.borrow (.read place) :: args) (v :: vs) m m' result back → m'.resume (p.context k.function) (none :: homes) back target result = .ok m'' →
       Next k { k with ops := rest, mem := m'' }
   /-- One that the proof is not about. -/
-  | promise {k first rest target symbol args n m vs m' v m''} : k.mem.pending = [] → k.ops = first :: rest →
-      first.request = .call target symbol args → k.mem.args (p.context k.function) n args = .ok (m, vs) →
-      p.functions symbol = none → Promise k.owns args vs m m' v → m'.store (p.context k.function) target v = .ok m'' →
+  | promise {k first rest target symbol args n m vs homes m' v back m''} : k.mem.pending = [] → k.ops = first :: rest →
+      first.request = .call target symbol args → k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) →
+      p.functions symbol = none → Promise k.owns args vs m m' v back → m'.resume (p.context k.function) homes back target v = .ok m'' →
       Next k { k with ops := rest, mem := m'' }
   | constant {k first rest target m' v m''} : k.mem.pending = [] → k.ops = first :: rest → first.request = .constant target →
-      Promise k.owns [] [] k.mem m' v → m'.store (p.context k.function) target v = .ok m'' → Next k { k with ops := rest, mem := m'' }
+      Promise k.owns [] [] k.mem m' v [] → m'.store (p.context k.function) target v = .ok m'' → Next k { k with ops := rest, mem := m'' }
   /-- It returns to its caller. -/
   | back {k f fs v m'} : k.mem.pending = [] → k.ops = [] → k.last = .return → k.callers = f :: fs →
       k.mem.loc k.function.result = some v →
-      (k.mem.leave (p.context k.function)).store (p.context f.function) f.target v = .ok m' →
+      (k.mem.leave (p.context k.function)).resume (p.context f.function) f.homes ((List.range f.homes.length).map k.mem.loc) f.target v = .ok m' →
       Next k { function := f.function, ops := f.ops, last := f.last, mem := m', callers := fs }
   | done {k} : k.mem.pending = [] → k.ops = [] → k.last = .return → k.callers = [] → Next k { k with isDone := true }
 
@@ -207,28 +282,28 @@ inductive GoesWrong : Config → Prop where
   | unreachable {k} : k.ops = [] → k.last = .unreachable → GoesWrong k
   | args {k first rest args n} : k.mem.pending = [] → k.ops = first :: rest →
       (first.request = .panic args ∨ (∃ target symbol, first.request = .call target symbol args) ∨ ∃ target place, first.request = .apply target place args) →
-      k.mem.args (p.context k.function) n args = .error .memory → GoesWrong k
+      k.mem.pass (p.context k.function) n args = .error .memory → GoesWrong k
   /-- There is a value where a result belongs, which nobody would release any more. -/
-  | promise {k first rest target symbol args n m vs m' v} : k.mem.pending = [] → k.ops = first :: rest →
-      first.request = .call target symbol args → k.mem.args (p.context k.function) n args = .ok (m, vs) →
-      p.functions symbol = none → Promise k.owns args vs m m' v → m'.store (p.context k.function) target v = .error .memory → GoesWrong k
+  | promise {k first rest target symbol args n m vs homes m' v back} : k.mem.pending = [] → k.ops = first :: rest →
+      first.request = .call target symbol args → k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) →
+      p.functions symbol = none → Promise k.owns args vs m m' v back → m'.resume (p.context k.function) homes back target v = .error .memory → GoesWrong k
   /-- Nobody knows what the function has captured. -/
   | unknown {k first rest target symbol args f} : k.ops = first :: rest → first.request = .call target symbol args → p.functions symbol = some f →
       f.captures ≠ [] → GoesWrong k
   | callee {k first rest target place args} : k.mem.pending = [] → k.ops = first :: rest → first.request = .apply target place args →
       k.mem.read (p.context k.function) place = .error .memory → GoesWrong k
-  | code {k first rest target place args n m vs v} : k.mem.pending = [] → k.ops = first :: rest → first.request = .apply target place args →
-      k.mem.read (p.context k.function) place = .ok v → k.mem.args (p.context k.function) n args = .ok (m, vs) → m.code v = .error .memory →
+  | code {k first rest target place args n m vs homes v} : k.mem.pending = [] → k.ops = first :: rest → first.request = .apply target place args →
+      k.mem.read (p.context k.function) place = .ok v → k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) → m.code v = .error .memory →
       GoesWrong k
-  | promiseApply {k first rest target place args n m vs v m' result} : k.mem.pending = [] → k.ops = first :: rest →
+  | promiseApply {k first rest target place args n m vs homes v m' result back} : k.mem.pending = [] → k.ops = first :: rest →
       first.request = .apply target place args → k.mem.read (p.context k.function) place = .ok v →
-      k.mem.args (p.context k.function) n args = .ok (m, vs) → Promise k.owns (.borrow (.read place) :: args) (v :: vs) m m' result →
-      m'.store (p.context k.function) target result = .error .memory → GoesWrong k
+      k.mem.pass (p.context k.function) n args = .ok (m, vs, homes) → Promise k.owns (.borrow (.read place) :: args) (v :: vs) m m' result back →
+      m'.resume (p.context k.function) (none :: homes) back target result = .error .memory → GoesWrong k
   | constant {k first rest target m' v} : k.mem.pending = [] → k.ops = first :: rest → first.request = .constant target →
-      Promise k.owns [] [] k.mem m' v → m'.store (p.context k.function) target v = .error .memory → GoesWrong k
+      Promise k.owns [] [] k.mem m' v [] → m'.store (p.context k.function) target v = .error .memory → GoesWrong k
   | back {k f fs v} : k.mem.pending = [] → k.ops = [] → k.last = .return → k.callers = f :: fs →
       k.mem.loc k.function.result = some v →
-      (k.mem.leave (p.context k.function)).store (p.context f.function) f.target v = .error .memory → GoesWrong k
+      (k.mem.leave (p.context k.function)).resume (p.context f.function) f.homes ((List.range f.homes.length).map k.mem.loc) f.target v = .error .memory → GoesWrong k
   | noResult {k} : k.ops = [] → k.last = .return → k.mem.loc k.function.result = none → GoesWrong k
   /-- A function returns, and has not released everything. -/
   | leak {k id v} : k.ops = [] → k.last = .return → id < k.function.locals.length → (p.context k.function).isOwner id = true →

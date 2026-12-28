@@ -17,6 +17,8 @@ inductive V where
   | tag (n : Int)
   /-- A function. -/
   | code (symbol : String)
+  /-- Nothing. Somebody else has the value for now, who can change it and gives it back. -/
+  | lent
   | ref (a : Nat)
   | nil
   | cons (head tail : V)
@@ -47,13 +49,13 @@ namespace V
 
 /-- How often a value points at an object. -/
 def occ (a : Nat) : V → Nat
-  | num _ | tag _ | code _ => 0
+  | num _ | tag _ | code _ | lent => 0
   | ref b => if a = b then 1 else 0
   | nil => 0
   | cons h t => occ a h + occ a t
 
 def refs : V → List Nat
-  | num _ | tag _ | code _ => []
+  | num _ | tag _ | code _ | lent => []
   | ref b => [b]
   | nil => []
   | cons h t => refs h ++ refs t
@@ -72,6 +74,21 @@ def setField : V → Nat → V → V
 def get (v : V) : List Nat → Option V
   | [] => some v
   | n :: path => (v.field n).bind (·.get path)
+
+/-- Whether the way to a part goes through something that is lent. -/
+def hits (v : V) : List Nat → Bool
+  | [] => false
+  | n :: path => v = lent || match v.field n with
+    | some part => part.hits path
+    | none => false
+
+/-- Whether nothing in it is lent. -/
+def whole : V → Bool
+  | lent => false
+  | cons h t => h.whole && match t with
+    | lent => true
+    | t => t.whole
+  | _ => true
 
 def set (v : V) : List Nat → V → V
   | [], new => new
@@ -112,7 +129,7 @@ def at? (m : Mem) (loc : Loc) : Run V :=
   | none => throw .memory
   | some v => match v.get loc.path with
     | some v => pure v
-    | none => throw .types
+    | none => if v.hits loc.path then throw .memory else throw .types
 
 def count (m : Mem) (a : Nat) : Nat := match m.heap a with
   | some o => o.count
@@ -263,20 +280,23 @@ def index (m : Mem) : Index → Run Nat
 def deref (m : Mem) (alone : Bool) (loc : Loc) : Run Loc := do
   match ← m.at? loc with
   | .ref a => if alone && m.count a ≠ 1 then throw .memory else pure ⟨.obj a, []⟩
+  | .lent => throw .memory
   | _ => throw .types
 
 /-- The case of a value, whose type is `ty`. -/
 def tag (m : Mem) (ty : Nat) (loc : Loc) : Run Nat := do
-  match ← m.at? (loc.down 0) with
-  | .tag n => match caseOf c ty n with
-    | some found => pure found
-    | none => throw .types
-  | _ => throw .types
+  match ← m.at? loc with
+  | .lent => throw .memory
+  | v => match v.field 0 with
+    | some (.tag n) => match caseOf c ty n with
+      | some found => pure found
+      | none => throw .types
+    | _ => throw .types
 
-def element (m : Mem) (loc : Loc) (n : Nat) : Run Loc := match m.at? (loc.down n) with
-  | .ok _ => pure (loc.down n)
-  | .error .memory => throw .memory
-  | .error _ => throw .stop
+def element (m : Mem) (loc : Loc) (n : Nat) : Run Loc := do
+  match ← m.at? loc with
+  | .lent => throw .memory
+  | v => if (v.field n).isSome then pure (loc.down n) else throw .stop
 
 /-- One step on the way to a place, from something of type `ty`. -/
 def step (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : Step → Run Loc
@@ -286,8 +306,8 @@ def step (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : Step → Run Loc
   -- It really has to be one of these types.
   | .part part => do
     let _ ← m.tag c ty loc
-    match ← m.at? (loc.down 0) with
-    | .tag n => if (caseOf c part n).isSome then pure loc else throw .memory
+    match (← m.at? loc).field 0 with
+    | some (.tag n) => if (caseOf c part n).isSome then pure loc else throw .memory
     | _ => throw .types
   | .element index => do
     let n ← m.index index
@@ -301,12 +321,39 @@ def go (m : Mem) (alone : Bool) (loc : Loc) (ty : Nat) : List Step → Run Loc
     | none => throw .types
     | some next => do go m alone (← m.step c alone loc ty step) next path
 
+/-- What a step is with only fields and pointers. -/
+def plainStep (m : Mem) (ty : Nat) : Step → Run (List Step)
+  | .inside => pure [.inside]
+  | .field n => pure [.field n]
+  | .value _ n => pure [.field (n + 1)]
+  | .part _ => pure []
+  | .element index => do
+    let n ← m.index index
+    match c.shape ty with
+    | .vec _ => pure [.inside, .field n]
+    | _ => pure [.field n]
+
+/-- The way to a place with only these. It is remembered where something that is lent belongs. -/
+def trail (m : Mem) (loc : Loc) (ty : Nat) : List Step → Run (List Step)
+  | [] => pure []
+  | step :: path => match stepType c ty step with
+    | none => throw .types
+    | some next => do
+      let first ← m.plainStep c ty step
+      let rest ← trail m (← m.step c false loc ty step) next path
+      pure (first ++ rest)
+
 def locate (m : Mem) (alone : Bool) (place : Place) : Run Loc :=
   match place.root with
   | some id => m.go c alone ⟨.var id, []⟩ (c.var id).ty place.path
   | none => throw .types
 
-def read (m : Mem) (place : Place) : Run V := do m.at? (← m.locate c false place)
+/-- What is lent cannot be used. -/
+def use (m : Mem) (loc : Loc) : Run V := do
+  let v ← m.at? loc
+  if v.whole then pure v else throw .memory
+
+def read (m : Mem) (place : Place) : Run V := do m.use (← m.locate c false place)
 
 /-- The case of the value at a place. -/
 def caseAt (m : Mem) (place : Place) : Run Nat := do
@@ -328,7 +375,7 @@ def operand (m : Mem) (n : Int) : Operand → Run (Mem × V)
     if ((placeType c place).map c.counted).getD true then pure (← m.retain v.refs, v)
     else do bitsOnly v; pure (m, v)
   | .move id => match m.loc id with
-    | some v => pure (m.setLoc id none, v)
+    | some v => if v.whole then pure (m.setLoc id none, v) else throw .memory
     | none => throw .memory
   | .const _ _ => pure (m, .num n)
 
@@ -409,7 +456,7 @@ def op (m : Mem) (n : Nat → Int) : Op → Run Mem
   | .replace place v => do
     let (m, new) ← m.operand c (n 0) v
     let loc ← m.locate c true place
-    let old ← m.at? loc
+    let old ← m.use loc
     if let .tag _ := old then throw .types
     -- Bits that nobody counts stay like that.
     if !(place.root.any fun id => c.counted (c.var id).ty) then bitsOnly new
@@ -421,16 +468,18 @@ def op (m : Mem) (n : Nat → Int) : Op → Run Mem
     | .ref a => match m.heap a with
       | none => throw .memory
       | some o =>
-        if o.count = 1 then pure m
+        if !o.val.whole then throw .memory
+        else if o.count = 1 then pure m
         else do
           -- A copy has its own owners of what is in it, and the old one loses this owner.
           let m ← m.retain o.val.refs
           let (m, new) := m.alloc o.val
           let m ← m.put loc (.ref new)
           pure (m.setPending (a :: m.pending))
+    | .lent => throw .memory
     | _ => throw .types
   | .release id => match m.loc id with
-    | some v => pure ((m.setLoc id none).setPending (v.refs ++ m.pending))
+    | some v => if v.whole then pure ((m.setLoc id none).setPending (v.refs ++ m.pending)) else throw .memory
     | none => throw .memory
 
 end Mem

@@ -1075,7 +1075,7 @@ Rules that are easy to miss:
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
   is still needed, so that is an error
 - While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
-  Different fields do not conflict. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
+  Different fields do not conflict, also as in `swap(p.a.mut, p.b.mut)`. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
   `Reader`, `Task` or `Cleanup`, both mean the same one
 - Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
   gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every

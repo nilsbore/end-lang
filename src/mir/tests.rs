@@ -198,4 +198,37 @@ fn gaps_are_closed() {
     assert_eq!(call(Kind::Borrowed, Arg::Borrow(Input::Place(Place::local(1)))), Ok(()));
     assert!(call(Kind::Owned, Arg::Own(Operand::Copy(Place::local(0)))).is_err());
     assert!(call(Kind::Borrowed, Arg::Borrow(Input::Place(Place::local(0)))).is_err());
+
+    // A function that is lent needs no other rules than one that is read, so it cannot be a way to change something that others have too.
+    let change = |is_lent: bool, before: Vec<Op>| {
+        let signature = Signature { params: vec![Param { is_lent, ..param(0, Kind::Pointer) }], result: 0, gives_mut: false };
+        let first = Arg::Mut(Place::local(0).then(Step::Element(Index::Constant(0), At(0..0))));
+        let mut ops = before;
+        ops.extend([Op::Assign(1, Value::Call(Callee::Func("g".to_string(), false), Box::new(signature), vec![first])), Op::Release(0)]);
+        check_blocks(&types, &[1], 0, vec![(None, ops, End::Return)])
+    };
+    assert_eq!(change(false, vec![Op::Unique(Place::local(0))]), Ok(()));
+    assert!(change(false, Vec::new()).is_err());
+    assert!(change(true, Vec::new()).is_err());
+}
+
+/// `swap(p.a.mut, p.b.mut)` is fine, but nothing can be lent twice.
+#[test]
+fn different_members_are_lent_together() {
+    let types = Types(vec![
+        plain("i32", 4, false, Shape::Plain("i32")),
+        plain("String", 8, true, Shape::Text),
+        plain("Pair", 24, true, Shape::Record(vec![field(0, 1), field(8, 1)])),
+    ]);
+    let member = |index: usize| Place::local(0).then(Step::Field(index));
+    let swap = |places: [Place; 2]| {
+        let types_of = places.clone().map(|place| if place.path.is_empty() { 2 } else { 1 });
+        let signature = Signature { params: types_of.map(|ty| param(ty, Kind::Pointer)).to_vec(), result: 0, gives_mut: false };
+        let value = Value::Call(Callee::Func("swap".to_string(), false), Box::new(signature), places.map(Arg::Mut).to_vec());
+        check_blocks(&types, &[2], 0, vec![(None, vec![Op::Assign(1, value), Op::Release(0)], End::Return)])
+    };
+    assert_eq!(swap([member(0), member(1)]), Ok(()));
+    assert!(swap([member(0), member(0)]).is_err());
+    assert!(swap([Place::local(0), member(1)]).is_err());
+    assert!(swap([member(1), Place::local(0)]).is_err());
 }

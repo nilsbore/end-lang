@@ -1,0 +1,14 @@
+module ""
+type i32 plain 4 bits i32
+type P record 8 bits a 0 i32 , b 4 i32
+type () record 0 bits
+
+declare "swap" ( pointer i32 , pointer i32 ) -> ()
+
+function "f" ( owned P ) -> ()
+  var %0 owned P
+  var %1 owned () result
+block 0
+  holds %0 %1
+  %1 = call "swap" mut %0.0_a , mut %0.0_a
+  return

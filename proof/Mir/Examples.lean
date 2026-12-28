@@ -123,8 +123,76 @@ example : someNumber [.replace ⟨some 0, [.part 4]⟩ (.copy ⟨some 1, []⟩)]
 
 /-! What functions promise that the proof is not about can be kept. -/
 
-theorem nothing (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) : Promise owns [] [] m m (.num 0) :=
-  ⟨rfl, hp, hf, fun a => by simp [given, V.occ], fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
+theorem nothing (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) : Promise owns [] [] m m (.num 0) [] :=
+  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun _ _ h => by simp at h, rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
+
+/-- One that got something to change it can leave it as it is. -/
+theorem unchanged (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) (place : Place) (v : V) (hv : v.whole = true) :
+    Promise owns [.mut place] [v] m m (.num 0) [some v] :=
+  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun i _ h => (by cases i <;> simp_all), rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
+
+/-! Several members of a value can be lent at the same time. -/
+
+/-- `Pair` has two trees. -/
+def pairs : Array Ty := types.push ⟨"Pair", 16, true, .record [⟨0, 1⟩, ⟨8, 1⟩]⟩
+
+/-- It gets two trees, and each has the other one afterwards. -/
+def swap : Function := ⟨"swap", ⟨[tree .pointer, tree .pointer], 0, false⟩, [], [tree .pointer, tree .pointer, ⟨0, .owned, false⟩, tree .owned], 2, [⟨{ live := [0, 1] }, [
+  .assign 3 (.use (.copy ⟨some 0, []⟩)),
+  .replace ⟨some 0, []⟩ (.copy ⟨some 1, []⟩),
+  .replace ⟨some 1, []⟩ (.move 3),
+  .assign 2 (.use five)], .return⟩]⟩
+
+/-- Has a pair, and gives two places of it to `swap`. -/
+def swaps (first second : Place) : Context := ⟨pairs, fun name => if name = "swap" then some swap.signature else none, fun _ => some [],
+  ⟨"example", ⟨[⟨3, .owned, false⟩], 3, false⟩, [], [⟨3, .owned, false⟩, ⟨3, .owned, false⟩, ⟨0, .owned, false⟩], 1, [⟨{ live := [0] }, [
+    .assign 2 (.call (.func "swap") [.mut first, .mut second]),
+    .assign 1 (.use (.move 0))], .return⟩]⟩⟩
+
+def left : Place := ⟨some 0, [.field 0]⟩
+def right' : Place := ⟨some 0, [.field 1]⟩
+
+def isFine (c : Context) : Bool := (check c).isOk && c.function.isCovered
+
+example : isFine ⟨pairs, fun _ => none, fun _ => none, swap⟩ = true := by native_decide
+example : isFine (swaps left right') = true := by native_decide
+-- Both would be the same tree, or one a part of the other.
+example : isFine (swaps left left) = false := by native_decide
+example : isFine (swaps ⟨some 0, []⟩ left) = false := by native_decide
+example : isFine (swaps left ⟨some 0, [.field 0, .inside, .field 0]⟩) = false := by native_decide
+
+/-- A pair of the trees 0 and 1. -/
+def pair : Mem where
+  loc id := if id = 0 then some (.cons (.ref 0) (.cons (.ref 1) .nil)) else none
+  heap a := if a < 2 then some ⟨1, .cons (.num 0) (.cons (.num a) .nil)⟩ else none
+  size := 2
+  pending := []
+
+def is [BEq α] (r : Except Fault α) (expected : α) : Bool := match r with | .ok x => x == expected | .error _ => false
+def isWrong (r : Except Fault α) : Bool := match r with | .error .memory => true | _ => false
+
+/-- What happens if somebody gets both trees, and gives back what `give` makes of them. The trees of the pair after that. -/
+def lent (first second : Place) (give : List V → List (Option V)) : Except Fault (Option V) := do
+  let c := swaps first second
+  let (m, vs, homes) ← pair.pass c (fun _ => 0) [.mut first, .mut second]
+  let m ← m.resume c homes (give vs) 2 (.num 0)
+  pure (m.loc 0)
+
+example : is (lent left right' (fun vs => (vs.map some).reverse)) (some (.cons (.ref 1) (.cons (.ref 0) .nil))) = true := by native_decide
+-- The second is gone already, since it is the first.
+example : isWrong (lent left left (·.map some)) = true := by native_decide
+-- Something has to come back.
+example : isWrong (lent left right' (fun _ => [none, none])) = true := by native_decide
+
+/-- Nobody can look at what is lent. -/
+def looks (place : Place) : Except Fault V := do
+  let c := swaps left right'
+  let (m, _, _) ← pair.pass c (fun _ => 0) [.mut left]
+  m.read c place
+
+example : is (looks right') (.ref 1) = true := by native_decide
+example : isWrong (looks left) = true := by native_decide
+example : isWrong (looks ⟨some 0, []⟩) = true := by native_decide
 
 /-! And whole programs are accepted, such as one whose `main` calls a function that gives its argument back. -/
 

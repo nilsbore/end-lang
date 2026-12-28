@@ -32,7 +32,7 @@ theorem follow_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content b
         rw [hv] at hf; rw [keep _ _ hl hv]
         cases w with
         | ref a => simp only [Bool.false_and] at hf ⊢; exact ih (loc := ⟨.obj a, []⟩) (ho _ _ hl hv) hf
-        | num | tag | code | nil | cons => cases hf
+        | num | tag | code | lent | nil | cons => cases hf
     | value | part | element => cases hf
 
 theorem at_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base = some v → m'.content base = some v) {l : Loc} {v : V}
@@ -93,7 +93,7 @@ theorem Holds.trans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p 
           rw [hu] at hf'; rw [same k u hu]
           cases u with
           | ref a => exact ⟨l', hf', hw⟩
-          | num | tag | code | nil | cons => cases hf'
+          | num | tag | code | lent | nil | cons => cases hf'
       | value | part | element => cases hf'
   obtain ⟨l'', h₄, h₅⟩ := key q [] l' hf' hw
   refine ⟨l'', ?_, h₅⟩

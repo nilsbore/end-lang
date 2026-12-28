@@ -76,7 +76,7 @@ theorem behind_copy (h : Counts c m extra) {id : Nat} (hid : c.isRoot id) {p r :
           | ref d =>
             simp only [Bool.false_and] at h₂ ⊢
             exact ih (r₁ ++ [.inside]) ⟨.obj d, []⟩ (by rw [follow_append, h₁]; simp [Except.bind, Mem.follow, bind, hu, pure, Except.pure]) h₂
-          | num | tag | code | nil | cons => cases h₂
+          | num | tag | code | lent | nil | cons => cases h₂
       | value | part | element => cases h₂
   have hbv : m'.content (.obj b) = some val := by rw [hc.same _ (Ne.symm hne), hb]
   have first : ∀ (r₂ : List Step) (k : List Nat), m.follow false ⟨.obj a, k⟩ r₂ = .ok l →
@@ -114,17 +114,17 @@ theorem behind_copy (h : Counts c m extra) {id : Nat} (hid : c.isRoot id) {p r :
               rw [follow_append, h₃]; simpa [Except.bind] using h₂
             have : m'.at? l = m.at? l := by unfold Mem.at?; rw [hc.same _ (away _ l h₅)]
             rw [this]; exact hlv
-          | num | tag | code | nil | cons => cases h₂
+          | num | tag | code | lent | nil | cons => cases h₂
       | value | part | element => cases h₂
   obtain ⟨l', h₁, h₂⟩ := first r [] hl
   exact ⟨l', by rw [hsplit m' r loc' b hf' hv']; exact h₁, h₂⟩
 
 /-- To know that a place has no other owners, if nothing has borrowed what is around it. -/
-theorem Inv.addAlone (h : Inv c extra m s) {place : Place} {id : Nat} (hroot : place.root = some id) (hid : id < c.width)
-    (hk : (c.var id).kind = .owned) {p : List Step} (hfit : Fits m.now place.path p) (hsole : Sole m id p)
+theorem Inv.addAlone (h : Inv c extra m s) {place : Place} {id : Nat} (hroot : place.root = some id) (hid : id < c.width) (hlive : id ∈ s.live)
+    (hk : (c.var id).kind ≠ .borrowed) {p : List Step} (hfit : Fits m.now place.path p) (hsole : Sole m id p)
     (hfree : ∀ x r path, Usable s x → (x, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans → Place.contains ⟨some r, path⟩ place = false) :
     Inv c extra m { s with alone := place :: s.alone } := by
-  refine ⟨h.counts, h.bound, h.owned, h.dead, h.bits, fun x hu hkx => ?_, h.around, fun q hq => ?_, h.cases⟩
+  refine ⟨⟨h.counts, h.bound, h.owned, h.pointers, h.dead, h.bits, fun x hu hkx => ?_, h.around, fun q hq => ?_, h.cases⟩, h.holes⟩
   · obtain ⟨v, hv, hc⟩ := h.borrowed x hu hkx
     refine ⟨v, hv, ?_⟩
     cases hc with
@@ -135,6 +135,11 @@ theorem Inv.addAlone (h : Inv c extra m s) {place : Place} {id : Nat} (hroot : p
       rcases List.mem_cons.mp hq with rfl | hq
       · exact hfree x r path hu h₁
       · exact h₆ q hq
+    | left r p h₁ h₂ h₃ h₄ h₅ h₆ =>
+      refine .left r p h₁ h₂ h₃ (fun q hq => ?_) h₅ h₆
+      rcases List.mem_cons.mp hq with rfl | hq
+      · rw [hroot]; rintro ⟨⟩; exact h₃ hlive
+      · exact h₄ q hq
   · rcases List.mem_cons.mp hq with rfl | hq
     · exact ⟨id, p, hroot, hid, hk, hfit, hsole⟩
     · exact h.alone q hq
@@ -154,7 +159,7 @@ theorem on_the_way {id : Nat} {p q r : List Step} {l : Loc} (hf : m.follow false
       rw [hv] at hf
       cases w with
       | ref b => exact ⟨b, l', hl, hv⟩
-      | num | tag | code | nil | cons => cases hf
+      | num | tag | code | lent | nil | cons => cases hf
 
 /-- What was followed with `alone` has one owner each time. -/
 theorem follow_counts {id : Nat} {p : List Step} {l : Loc} (hf : m.follow true ⟨.var id, []⟩ p = .ok l) :
@@ -178,7 +183,7 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
   simp only [Mir.op] at hc
   obtain ⟨ty, hw, h₂⟩ := ok_bind hc
   obtain ⟨_, _, h₃⟩ := ok_bind h₂
-  obtain ⟨id, hroot, hk, hu, hlerr, hlok⟩ := write_sound h hs hw
+  obtain ⟨id, hroot, hk, hu, hlerr, hlok⟩ := write_sound h (fun id _ => hs.free id _) hw
   have hid : c.isRoot id := Ctx.isRoot_own (h.bound id hu.1) hk
   obtain ⟨x, hx⟩ := h.owned id hu.1 hk
   simp only [Mem.op, bind, Except.bind]
@@ -190,10 +195,18 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
     have hl := follow_weaken hl'
     dsimp only
     cases hv : m.at? loc with
-    | error e => exact ⟨fun e' h' => (by cases h'; rw [at_fine hfine hv]; nofun), fun _ h' => by cases h'⟩
+    | error e =>
+      refine ⟨fun e' h' => ?_, fun _ h' => by cases h'⟩
+      cases h'
+      refine (use_sound h hu (hs.free id place.path) hfit.any hl hfine).1 e ?_
+      simp only [Mem.use, hv, bind, Except.bind]
     | ok u =>
       cases u with
       | num | tag | code | nil | cons => exact ⟨fun e' h' => (by cases h'; nofun), fun _ h' => by cases h'⟩
+      | lent =>
+        exfalso
+        obtain ⟨p', hown, _⟩ := (h.clear (fun r p ho => absurd ho (hs.none r p)) hu hl hv rfl).1 (List.prefix_refl _)
+        exact hs.none _ _ hown
       | ref a =>
         dsimp only
         have hholds : Holds m id p (.ref a) := ⟨loc, hl, hv⟩
@@ -202,6 +215,18 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
         have hcount : m.count a = o.count := by simp [Mem.count, ho]
         rw [ho]
         dsimp only
+        have hinto : m.follow false ⟨.var id, []⟩ (p ++ [.inside]) = .ok ⟨.obj a, []⟩ := by
+          rw [follow_append, hl]; simp [Except.bind, Mem.follow, bind, hv, pure, Except.pure]
+        have hwhole : o.val.whole = true := by
+          cases hw : o.val.whole with
+          | true => rfl
+          | false =>
+            exfalso
+            obtain ⟨k, hg⟩ := whole_spec hw
+            obtain ⟨p', hown, _⟩ := (h.clear (fun r p ho => absurd ho (hs.none r p)) hu hinto
+              (l₀ := ⟨.obj a, k⟩) (at_of (w := o.val) (by simp [Mem.content, ho]) hg) rfl).2 List.nil_prefix
+            exact hs.none _ _ hown
+        simp only [hwhole, Bool.not_true, Bool.false_eq_true, if_false]
         -- What the checker knows afterwards, without the place itself.
         obtain ⟨hweak, hconf⟩ := touch_spec (c := c) s place .alone
         have hweak' := hweak.trans (weaker_shared _ place)
@@ -218,8 +243,10 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
           cases h'
           split at h₃
           · have := ok_pure h₃; subst this; exact h
-          · have := ok_pure h₃; subst this
-            refine (h.weaken hweak').addAlone hroot (h.bound id hu.1) hk hfit ⟨⟨a, hholds⟩, fun q r b e hb => ?_⟩ hfree'
+          · obtain ⟨_, hlive, h₃⟩ := ok_bind h₃
+            have hlive : id ∈ ((touch c s place .alone).shared place).live := by simpa [hroot] using ok_unless hlive
+            have := ok_pure h₃; subst this
+            refine (h.weaken hweak').addAlone hroot (h.bound id hu.1) hlive hk hfit ⟨⟨a, hholds⟩, fun q r b e hb => ?_⟩ hfree'
             rcases List.eq_nil_or_concat r with rfl | ⟨r', y, rfl⟩
             · have : p = q := by simpa using e
               subst this
@@ -238,6 +265,8 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
             have := hsole.2 p [] a rfl hholds
             omega
           rw [if_neg (by simpa using hnot)] at h₃
+          obtain ⟨_, hlive, h₃⟩ := ok_bind h₃
+          have hlive : id ∈ ((touch c s place .alone).shared place).live := by simpa [hroot] using ok_unless hlive
           have := ok_pure h₃; subst this
           -- The value is what is behind the pointer.
           have hbehind : Holds m id (p ++ [.inside]) o.val := by
@@ -263,7 +292,7 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
                 · have := contains_of_prefix (p := place) (q := known) (by rw [hroot, hr, hii]) hfit hfit' ((List.prefix_append _ _).trans hpre)
                   rw [shared_alone hin] at this; cases this
                 · have := h.bound id hu.1; omega
-          have hI₂ := hI₁.alloc hs
+          have hI₂ := hI₁.alloc hs hwhole
           obtain ⟨_, hmore, hsameheap, hnew⟩ := alloc_effect hI₁.counts
           rw [hm₁]
           dsimp only
@@ -337,7 +366,7 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
               cases hpath : loc.path <;> simp [hpath, V.get, V.field] at hg
             · have := holds_bits (m := (m₁.alloc o.val).1) hn (fun _ => rfl) hhere a
               simp [occ] at this
-          have hI₃ := changed_inv (m' := m₃) hI₂ hs (h.bound id hu.1) hk hsp hft hv₂ hchanged howners hcount₃ hsize₃ hpend₃ hfresh₃ hother hsome
+          have hI₀ := changed_inv (m' := m₃) hI₂ hlive (h.bound id hu.1) hk hsp hft hv₂ hchanged howners hcount₃ hsize₃ hpend₃ hfresh₃ hother hsome
             (fun hcc => by
               have := holds_bits hx (h.bits id x (h.bound id hu.1) hcc hx) hholds a
               simp [occ] at this)
@@ -384,6 +413,8 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
               · obtain ⟨l, hf, hlv⟩ := hh
                 obtain ⟨e₁, e₂⟩ := follow_change hI₂.counts hid hr hft hchanged hf hlv (fun h' => absurd h'.symm hri)
                 exact ⟨l, e₁, e₂⟩)
+          have hI₃ : Inv c _ m₃ ((touch c s place .alone).shared place) :=
+            ⟨hI₀, hI₂.holesKeep hs hI₀.around fun l hl => changed_lent hchanged hv₂ rfl hl⟩
           have hnewplace : Holds m₃ id p (.ref (m₁.alloc o.val).2) := still_way hI₂.counts hid hft hv₂ hchanged
           have hsole₃ : Sole m₃ id p := by
             refine ⟨⟨_, hnewplace⟩, fun q r b e hb => ?_⟩
@@ -409,6 +440,6 @@ theorem unique_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} (n : 
             rcases follow_split hl with ⟨h₁, _⟩ | ⟨_, b, _, h₁, _⟩
             · rw [h₁] at hb; cases hb; exact hnumber n hn
             · rw [h₁] at hb; cases hb
-          exact (hI₃.addAlone hroot (h.bound id hu.1) hk hfit₃ hsole₃ hfree').giveUp hs (v := .ref a)
+          exact (hI₃.addAlone hroot (h.bound id hu.1) hlive hk hfit₃ hsole₃ hfree').giveUp hs (v := .ref a)
 
 end Mir

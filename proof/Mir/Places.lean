@@ -254,23 +254,44 @@ theorem deref_ok {alone : Bool} {loc l : Loc} (h : m.deref alone loc = .ok l) : 
     rw [hv] at h
     cases v with
     | ref a => dsimp only at h ⊢; split at h <;> simp_all
-    | num | tag | code | nil | cons => cases h
+    | num | tag | code | lent | nil | cons => cases h
 
 theorem element_ok {loc l : Loc} {n : Nat} (h : m.element loc n = .ok l) : l = loc.down n := by
-  unfold Mem.element at h; split at h <;> cases h; rfl
+  simp only [Mem.element, bind, Except.bind] at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h <;> cases h; rfl
+
+theorem tag_ok {ty k : Nat} {loc : Loc} (h : m.tag c ty loc = .ok k) : ∃ t, m.at? (loc.down 0) = .ok (.tag t) ∧ caseOf c ty t = some k := by
+  simp only [Mem.tag, bind, Except.bind] at h
+  cases hv : m.at? loc with
+  | error e => rw [hv] at h; cases h
+  | ok v =>
+    rw [hv] at h
+    dsimp only at h
+    obtain ⟨w, hw, hg⟩ := at_ok hv
+    have : ∀ t, v.field 0 = some (.tag t) → m.at? (loc.down 0) = .ok (.tag t) := fun t ht => at_of hw (by simp [Loc.down, get_append, hg, V.get, ht])
+    split at h
+    · cases h
+    · split at h
+      · split at h <;> cases h
+        exact ⟨_, this _ (by assumption), by assumption⟩
+      · cases h
 
 /-- One step, and what it means for the path. -/
 theorem step_ok {alone : Bool} {loc l : Loc} {ty : Nat} {step : Step} (h : m.step c alone loc ty step = .ok l) :
-    ∃ q, Fits m.now [step] q ∧ m.follow alone loc q = .ok l := by
+    ∃ q, Fits m.now [step] q ∧ m.follow alone loc q = .ok l ∧ m.plainStep c ty step = .ok q := by
   cases step with
-  | inside => exact ⟨_, .inside .nil, deref_ok h⟩
-  | field n => cases h; exact ⟨_, .field .nil, rfl⟩
+  | inside => exact ⟨_, .inside .nil, deref_ok h, rfl⟩
+  | field n => cases h; exact ⟨_, .field .nil, rfl, rfl⟩
   | value k n =>
     simp only [Mem.step, bind, Except.bind] at h
     split at h
     · cases h
     · split at h <;> cases h
-      exact ⟨_, .value .nil, rfl⟩
+      exact ⟨_, .value .nil, rfl, rfl⟩
   | part t =>
     simp only [Mem.step, bind, Except.bind] at h
     split at h
@@ -279,26 +300,28 @@ theorem step_ok {alone : Bool} {loc l : Loc} {ty : Nat} {step : Step} (h : m.ste
       · cases h
       · split at h
         · split at h <;> cases h
-          exact ⟨_, .part .nil, rfl⟩
+          exact ⟨_, .part .nil, rfl, rfl⟩
         · cases h
   | element i =>
-    simp only [Mem.step, bind, Except.bind] at h
+    simp only [Mem.step, Mem.plainStep, bind, Except.bind] at h ⊢
     cases hn : m.index i with
     | error e => rw [hn] at h; cases h
     | ok n =>
       rw [hn] at h
-      dsimp only at h
+      dsimp only at h ⊢
       split at h
-      · cases hd : m.deref alone loc with
+      · rename_i hs
+        cases hd : m.deref alone loc with
         | error e => rw [hd] at h; cases h
         | ok l' =>
           rw [hd] at h
           have := element_ok h; subst this
-          refine ⟨_, .vec hn .nil, ?_⟩
+          refine ⟨_, .vec hn .nil, ?_, rfl⟩
           have := deref_ok hd
           rw [show [Step.inside, .field n] = [.inside] ++ [.field n] from rfl, follow_append, this]; rfl
-      · have := element_ok h; subst this
-        exact ⟨_, .array hn .nil, rfl⟩
+      · rename_i hs
+        have := element_ok h; subst this
+        exact ⟨_, .array hn .nil, rfl, rfl⟩
 
 theorem go_ok {alone : Bool} {path : List Step} {loc l : Loc} {ty : Nat} (h : m.go c alone loc ty path = .ok l) :
     ∃ q, Fits m.now path q ∧ m.follow alone loc q = .ok l := by
@@ -312,9 +335,28 @@ theorem go_ok {alone : Bool} {path : List Step} {loc l : Loc} {ty : Nat} (h : m.
       split at h
       · cases h
       · rename_i l' h'
-        obtain ⟨q₁, f₁, e₁⟩ := step_ok h'
+        obtain ⟨q₁, f₁, e₁, _⟩ := step_ok h'
         obtain ⟨q₂, f₂, e₂⟩ := ih h
         exact ⟨q₁ ++ q₂, f₁.append f₂, by rw [follow_append, e₁]; exact e₂⟩
+
+theorem trail_ok {path : List Step} {loc l : Loc} {ty : Nat} (h : m.go c false loc ty path = .ok l) :
+    ∃ q, m.trail c loc ty path = .ok q ∧ Fits m.now path q ∧ m.follow false loc q = .ok l := by
+  induction path generalizing loc ty with
+  | nil => exact ⟨[], rfl, .nil, h⟩
+  | cons step path ih =>
+    simp only [Mem.go] at h
+    simp only [Mem.trail]
+    split at h
+    · cases h
+    · rename_i next hs
+      simp only [bind, Except.bind] at h
+      split at h
+      · cases h
+      · rename_i l' h'
+        obtain ⟨q₁, f₁, e₁, t₁⟩ := step_ok h'
+        obtain ⟨q₂, t₂, f₂, e₂⟩ := ih h
+        refine ⟨q₁ ++ q₂, ?_, f₁.append f₂, by rw [follow_append, e₁]; exact e₂⟩
+        simp only [t₁, bind, Except.bind, h', t₂]; rfl
 
 /-- There are no fields in a pointer. -/
 theorem no_fields {base : Base} {k : List Nat} {a : Nat} (h : m.at? ⟨base, k⟩ = .ok (.ref a)) (n : Nat) (ks : List Nat) (r : List Step) {l : Loc}
@@ -345,7 +387,7 @@ theorem follow_inside {l l' : Loc} {r : List Step} (h : m.follow false l (.insid
   | error e => rw [hv] at h; cases h
   | ok v => rw [hv] at h; cases v with
     | ref a => exact ⟨a, rfl, by simpa using h⟩
-    | num | tag | code | nil | cons => cases h
+    | num | tag | code | lent | nil | cons => cases h
 
 /-- In the same memory, a place has only one path that leads to a value. -/
 theorem Fits.unique {id : Nat} {ps p q : List Step} (hp : Fits m.now ps p) (hq : Fits m.now ps q) {v w : V} (h₁ : Holds m id p v) (h₂ : Holds m id q w) :
@@ -440,16 +482,6 @@ theorem go_split {alone : Bool} {loc l : Loc} {ty : Nat} {p q : List Step} (h : 
         rw [hl] at h
         obtain ⟨l', ty', h₁, h₂, h₃⟩ := ih h
         exact ⟨l', ty', h₁, by simp [typeAt, hs, h₂], h₃⟩
-
-theorem tag_ok {ty k : Nat} {loc : Loc} (h : m.tag c ty loc = .ok k) : ∃ t, m.at? (loc.down 0) = .ok (.tag t) ∧ caseOf c ty t = some k := by
-  simp only [Mem.tag, bind, Except.bind] at h
-  cases hv : m.at? (loc.down 0) with
-  | error e => rw [hv] at h; cases h
-  | ok v =>
-    rw [hv] at h
-    cases v with
-    | tag t => dsimp only at h; split at h <;> cases h; exact ⟨t, rfl, by assumption⟩
-    | num | code | ref | nil | cons => cases h
 
 /-- The number of the case that the value at a place has. -/
 def TagIs (m : Mem) (i : Nat) (path : List Step) (t : Int) : Prop := ∃ p, Fits m.now path p ∧ Holds m i (p ++ [.field 0]) (.tag t)
