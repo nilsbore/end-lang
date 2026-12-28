@@ -1,0 +1,14 @@
+# Texts, maps and functions as values
+def main() -> () =
+    let words = "the quick brown fox jumps over the lazy dog and runs away from the angry bear".split(" ")
+    let counts: Map[String, i32] = Map.new()
+    for round in range(0, 60000):
+        for word in words:
+            let key = if round % 3 == 0: word + "!" else: word
+            let count = counts.mut.at(key, 0)
+            count = count + 1
+    let pairs = gather(counts.items().map(fn((word, count)) => (word, count)))
+    let all: Vec[(String, i32)] = pairs
+    let lengths = all.map(fn((word, count)) => word.len() * count)
+    print(lengths.fold(0, fn(a, b) => a + b))
+    print(counts.len())

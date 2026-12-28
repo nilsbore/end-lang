@@ -1,0 +1,25 @@
+module ""
+type i32 plain 4 bits i32
+type T text 8 counted
+type A|B|C enum 16 counted i32 | A 1 0 8 T | B 2 0 8 i32 | C 3 0 8 i32
+type B|C enum 16 bits i32 | B 2 0 8 i32 | C 3 0 8 i32
+
+function "f" ( owned A|B|C , owned B|C ) -> i32
+  var %0 owned A|B|C
+  var %1 owned B|C
+  var %2 owned i32 result
+block 0
+  holds %0 %1
+  switch 1 2 %0 1
+block 1
+  holds %0 %1
+  case %0 1
+  replace %0.as:{B|C} move %1
+  %2 = copy %0.1_B:0
+  release %0
+  return
+block 2
+  holds %0 %1
+  release %0
+  %2 = const 1 i32
+  return

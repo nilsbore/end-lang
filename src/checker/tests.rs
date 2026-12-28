@@ -3038,7 +3038,7 @@ fn values_of_a_map_can_be_lent() {
     rejects(&with("for x in m.valuesMut(): x = 1"), "must be passed as `m.mut`");
     rejects(&with("for x in m.mut.valuesMut(): m[\"a\"] = x"), "`m` cannot be changed while it is borrowed");
     rejects(&with("for x in m.mut.valuesMut(): print(m.len() + x)"), "`m` cannot be used while something else can change it");
-    rejects(&with("m.mut.valuesMut().all.mut.clear()"), "private");
+    rejects(&with("m.mut.valuesMut().allValues.mut.clear()"), "private");
 }
 
 #[test]

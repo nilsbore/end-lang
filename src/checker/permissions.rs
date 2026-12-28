@@ -192,8 +192,9 @@ impl Path {
         let mut text = variable.to_string();
         for (index, field) in self.fields.iter().enumerate() {
             match field.as_str() {
-                // `map[key]` is an element of this private field.
+                // `map[key]` is an element of these private fields.
                 "allValues" if self.fields.get(index + 1).map_or(false, |next| next == ELEMENT) => {}
+                "kept" if self.fields.get(index + 1).map_or(false, |next| next == "allValues") => {}
                 ELEMENT => text.push_str("[...]"),
                 field => {
                     text.push('.');

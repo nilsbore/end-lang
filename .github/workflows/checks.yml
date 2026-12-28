@@ -52,6 +52,28 @@ jobs:
       - name: Test
         run: cargo test --locked --no-fail-fast
 
+  proof:
+    # Lean builds the proofs again, and checks the last form of the test programs.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      REQUIRE_LEAN: 1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          version=$(sed 's/.*:v//' proof/lean-toolchain)
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang zstd
+          curl -sSfL "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst" | tar --zstd -x -C "$HOME"
+          # Next to these is a `clang` without headers, which must not be found first.
+          sudo ln -s "$HOME/lean-$version-linux/bin/lake" "$HOME/lean-$version-linux/bin/lean" /usr/local/bin/
+      - name: Check
+        run: cargo test --locked --test proof
+
   macos:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-15

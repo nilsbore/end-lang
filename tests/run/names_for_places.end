@@ -1,0 +1,64 @@
+# exit: 101
+# stderr: tests/run/names_for_places.end:8:67: index 2 is outside of the 2 elements
+# Pointers in variables, whose places are found with numbers that change afterwards, and functions that give a `mut`.
+
+def type Cell without copy = {name: String, marks: Vec[i32]}
+def type Grid without copy = {rows: Vec[Vec[Cell]], at: i32}
+
+def Grid.cell(self: mut Grid, y: i32, x: i32) -> mut[self] Cell = self.rows[y][x].mut
+
+# One function that uses another one.
+def Grid.current(self: mut Grid) -> mut[self] Cell =
+    let y = self.at / 2
+    let x = self.at % 2
+    self.mut.cell(y, x)
+
+def marks(grid: mut Grid) -> mut[grid] Vec[i32] =
+    let here = grid.mut.current()
+    here.marks.mut
+
+# This one calls itself.
+def deepest(tree: mut Tree) -> mut[tree] Tree =
+    if tree.kids.isEmpty(): tree.mut
+    else: deepest(tree.kids[tree.kids.len() - 1].mut)
+
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+
+def cell(name: String) -> Cell = {name, marks = []}
+
+def main() -> () =
+    let grid = Grid(rows = [[cell("a"), cell("b")], [cell("c"), cell("d")]], at = 0)
+    let old = grid.share
+    # The numbers change while the pointer is still used.
+    let i = 0
+    while i < 4:
+        let here = grid.rows[i / 2][i % 2].mut
+        i = i + 1
+        here.marks.mut.push(i)
+        here.name = here.name + i.toString()
+        here.marks.mut.push(i * 10)
+    grid.at = 3
+    marks(grid.mut).mut.push(7)
+    let now = grid.mut.current()
+    now.name = now.name + "!"
+    now.marks[0] = 0
+    for row in grid.rows: for c in row: print((c.name, c.marks.share))
+    print(old.rows[1][1].marks)
+
+    let tree = Tree(name = "root", kids = [Tree(name = "x", kids = []), Tree(name = "y", kids = [Tree(name = "z", kids = [])])])
+    let last = deepest(tree.mut)
+    last.name = "deep"
+    print(tree.kids[1].kids[0].name)
+
+    let counts: Map[String, Vec[i32]] = Map.new()
+    for (k, word) in ["a", "b", "a"].items().enumerate():
+        let list = counts.mut.at(word, [])
+        list.mut.push(k)
+        list.mut.push(-k)
+    print((counts["a"].share, counts["b"].share))
+    for all in counts.mut.valuesMut(): all.mut.clear()
+    print(counts["a"])
+    # It stops where the pointer is made.
+    let outside = grid.mut.cell(1, 2)
+    print("never")
+    outside.name = "x"

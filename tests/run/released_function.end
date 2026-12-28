@@ -1,0 +1,10 @@
+# A function that changes a variable is still there after a loop, but only released. The number that it changes is not used any more.
+
+def main() -> () =
+    let seed = 1
+    let next = fn(most: i32) -> i32 =>
+        seed = (seed * 7 + 3) % 101
+        seed % most
+    let text = "a".repeat(3)
+    for i in range(0, 3):
+        print(next(10) + text.len())

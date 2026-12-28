@@ -259,6 +259,52 @@ easy to inspect.
 - **Enums**: tag plus payload.
 - **Library**: a built-in unsafe `Array[T]`; `Vec`, `Option`, `range` and iteration written in End.
 
+### The last form, and proofs
+
+**Decided (2026-12-27):** before LLVM, every function gets a form with concrete types in which each use of memory is a statement, and a checker has to accept that. `MIR.md` has the
+rules and measurements. The reasons for some choices:
+
+- **It is what is compiled**, and not an extra output for the checker. Otherwise somebody would have to trust that both are the same
+- **It has jumps, and says at each block what is known there**, so a block can be checked on its own. Blocks inside of each other would have been a larger change, and not easier to prove
+- **It comes after releases were decided, and types filled in.** So `lower.rs`, `release.rs` and optimizations do not have to be trusted. `borrows.rs` stays, because it explains mistakes in the
+  source, and looks at generic functions only once
+- **The checker exists twice**, since nobody should need Lean to use the compiler
+- **Functions that call others have a stack** in the proof, and no contracts. So recursion needs nothing special, and only functions outside of the proof have to promise something
+- **Paths in memory only have fields and pointers** there. Elements and cases are turned into these, and the comparisons of the checker are proven to be right about them
+- The proof is about the checker in Lean itself. A small language only for the proof would have been easier, but would say nothing about programs
+
+- [x] The form, its checker, and the same in Lean
+- [x] Proofs for owned and borrowed variables, records and boxes, with `unique` and `replace`
+- [x] Proofs about calls, texts, cases, elements, and functions as values that change nothing. That was 64 % of all functions
+- [x] A proof about `mut` parameters, with which it is 89 % (2026-12-28). A `mut` argument is a value that the caller gives away and gets back, with a hole in its place in the meantime.
+  Whoever looks at the hole is wrong. Several parts of a value can be lent at the same time, if they do not overlap. The other way would have been an address, as in the real program. Then a pointer
+  has to stay valid while others change things, and which pointers and borrowed variables can exist next to each other is a tree, as in Stacked Borrows for Rust. With a hole, a parameter is nearly an owned
+  variable, and most of the proofs stayed the same. The price is that somebody has to believe that both are the same
+- [x] Pointers in variables, and functions that give a `mut`, with which it is 99.7 % (2026-12-28). A pointer is another name for a place, and functions that give a `mut` are put into their callers. The other way was that the
+  value moves into the pointer and comes back after its last use. Then a function has holes in its own variables while it runs, and every proof about a statement would have to say that it does not touch them. To use
+  places instead of pointers in programs too would leave nothing to believe, but made loops up to 1.8 times slower
+- [x] Functions that change what they have captured, with which it is 98 % (2026-12-28). Whoever gets such a function gets what it changes along with it, for as long as the call takes. The other way was to
+  leave everything where it is, and to say in the proof that nobody touches it for as long as the function exists. Then every statement would have to keep that. Now it only has to be true at the moment of the
+  call, which the checker knows. For that, a function that is lent became a kind of `mut` parameter in the last form (`pointer lent`), also in the compiler
+- [x] **Everything that the checker accepts** (2026-12-28). The three steps above each had an idea of their own: values that are lent and come back, names instead of pointers, and functions that take along what they
+  change. Each left something out, and something to believe. All of that is gone, and there is only one idea now, in a proof that is as long as before: a pointer is an address, as in the program, and everybody who waits
+  has a list of what must stay as it is (`Interest`). The first two steps had avoided that, because it looked harder: every statement has to show that it touches nothing on such a list. But that is one theorem for all
+  statements, and not one for each. What made it possible is that the rules became stricter in a few places where nobody had noticed, and simpler in others: calls and functions without a name are checked by the same
+  code, and a function that is called is an argument like any other
+- [x] Several modules. Each is checked on its own, and `link` compares what they believe about each other. For that, types have their full names in the last form
+- [x] The promise of the runtime is checked at every call with `--sanitize=promises`. Checking real programs says more than random calls alone, since the values are those that programs have. A version that
+  calls each function with values made up from its signature would need to know which of them make sense, such as positions in a text
+- [x] **Threads** (2026-12-28). That was meant to be a proof of its own, as large as all of this. It took 1,100 lines, because of the step before: everybody else is one more caller who waits. The
+  others are in a variable that no function has, so counts are right, and nothing about statements had to be proven again. Before, everything about callers compared with the moment of the call, and nobody
+  could have done something in the meantime
+- [x] `parallelEach` had two functions of the runtime that changed what they were only lent. That was the only known exception to the promise. It is one function now, which gets the `Vec` as `mut` and gives parts of it to
+  other threads. To write it in End, with a `Vec` of its own for each task, needed no trusted code at all, but was 4 to 13 times slower if there is not much to do for each element
+- [x] What the proof does not need any more is gone (2026-12-28). The compiler had put functions that give a `mut` into their callers, and copied the numbers of elements for pointers, so that a pointer could be a name for a place.
+  LLVM puts them there now (`alwaysinline`), and `map.mut.at(key)` is as fast. A constant is an ordinary call, and a function that is a value is its own first argument
+- [ ] To decide in the last form where variables are released, and not before, in `release.rs`. The types are known there, so a `Cleanup` could last until the end of its block in generic functions too, and one of two
+  analyses of which variables are still used could go. **Decided (2026-12-28): not now**, since the last form should be finished when it is made
+- [ ] To move a `unique` out of a loop
+
 ## 7. Compiling modules in parallel
 
 **Principle: a function body never affects anything outside itself.** Signatures are fully annotated,

@@ -58,7 +58,9 @@ This is **end-lang**, an experimental programming language that combines structu
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
-   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses
+   - `src/codegen/build.rs` makes the last form of each function, once for all types that it is used with. Everything that happens to memory is a statement there
+   - `src/mir` has that form. `check.rs` makes sure that it cannot use memory wrongly, and nothing else becomes a program. `MIR.md` explains it, with the rules and what is proven
+   - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
    - `src/codegen/system.h` says what differs between systems, `posix.c` and `windows.c` do it
    - `src/link.rs` runs `clang` on all modules in parallel and links them
@@ -826,8 +828,10 @@ cargo run -- lsp               # The language server. `editors/vscode/README.md`
 cargo run -- run               # The package around the current directory
 cargo run -- add <url | dir>   # Add a dependency to dacapo.toml, or use its newest version
 cargo run -- build --emit-llvm=DIR <path>  # Also write the LLVM code
+cargo run -- build --emit-mir=DIR <path>   # Also write the form before that, with every use of memory
 cargo run -- build --target=NAME <path>    # For another system, such as aarch64-linux-gnu
 cargo run -- run --sanitize=thread <path>  # Look for races, or with `address` for wrong use of memory
+cargo run -- run --sanitize=promises <path>  # Check that the runtime counts right, and which function does not
 cargo run -- check --threads=1 <p>         # Do not run anything in parallel
 cargo run --bin endc -- <path>             # Only the compiler
 cargo run --bin endc -- --parse-only <p>   # Stop after parsing
@@ -863,7 +867,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.
   The sanitizers of `clang` look for races and wrong use of memory in them, and for races in the programs of `tests/run` with threads.
-  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. It always makes the same 3 programs, so after a change to ownership,
+  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. Without it, they are left out, which only `--nocapture` shows. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
   belongs into `Maker::what`
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
@@ -872,6 +876,13 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
+- `src/mir/tests.rs` plants mistakes in the last form of some programs, which the checker has to find. A new kind of statement belongs into it
+- `the_runtime_keeps_its_promises` checks every call of the runtime in many programs, with `--sanitize=promises` (`src/codegen/promises.c`). It fails if no program calls a new `builtin`. Those that keep
+  something of their own, such as a channel, are in `KEEPING` in `emit.rs`. `tests/library/random_calls.end` calls functions with random values that have several owners, so a new one belongs there
+- If a proof does not work because a rule is wrong, add the function that it accepts to `gaps_are_closed` there, and as a file to `tests/mir/wrong`, which `tests/proof.rs` checks
+- `tests/proof.rs` builds the proofs in `proof`, and lets the checker there look at some programs. That needs `lake` of Lean, in the version of `proof/lean-toolchain`
+- `tests/mir/example.mir` is there to be read. `UPDATE_MESSAGES=1` writes it again too
+- `benches/compare.py OLD NEW` compares two versions of the compiler: how long they take, and how fast the programs are
 
 ### Example Files
 The `examples/` directory contains various language examples:
@@ -1005,7 +1016,7 @@ Rules that are easy to miss:
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
-- `m[key]` of a `Map` is `m.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
+- `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - The body of `def Equal^T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
@@ -1029,7 +1040,7 @@ Rules that are easy to miss:
 - A function with a `given` parameter can only be a value if that is always copied, or a `ref` (`owning_function` in `permissions.rs`). Compiled programs call it
   through an `Instance::Borrowing`, which adds the owner. For others, `trees.map(eat)` would make shares without a word, so it is `trees.map(fn(t) => eat(t.share))`
 - A loop over a call that gives a `mut`, such as `lent(bag.mut)`, changes what that lends. `gives_mut` finds out
-- `Values` of the prelude looks like the `Vec` in it, so `asValues` gives the same address. Somebody can replace all of it with the values of
+- The values of a `Map` are in a `Values`, which `valuesMut` gives. So `m[key]` is `m.kept.allValues[...]`. Somebody can replace all of it with the values of
   another map. If there are too few then, using a key without a value stops the program
 - A `for` over a type that implements `Collection` or `Iterate` becomes a `while` with a `match` in the typed tree
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
@@ -1067,7 +1078,7 @@ Rules that are easy to miss:
   variables in it that become part of a new value, as in `Ok(rows)` or `(rows.len(), rows)`. In `(rows, rows.len())`, `rows`
   is still needed, so that is an error
 - While `let q = p` is still used, `p` cannot be changed or moved. After `let q = p.mut`, it cannot be read either.
-  Different fields do not conflict. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
+  Different fields do not conflict, also as in `swap(p.a.mut, p.b.mut)`. `let q = p.share` is independent, and `q` owns it, so it can be changed. For a `Mutex`,
   `Reader`, `Task` or `Cleanup`, both mean the same one
 - Every type can be shared, and generic code relies on it. A share is the same value, and independent from then on, so a shared `Random`
   gives the same numbers. `mut` on a method means that only this value changes. A method that changes something outside, which every
@@ -1112,8 +1123,7 @@ Rules that are easy to miss:
 - Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what
   was printed is written out
 - A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
-- `changeElements` of the library is trusted: it changes elements without checking that the `Vec` has one owner.
-  `parallelEach` makes sure of that first, and gives each thread other elements
+- `parallelEach` calls `end_change_parts` of the runtime, which gives the addresses of other elements to each thread. The `Vec` has a single owner by then, who waits
 - The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - `push` and `takeLast` are a part of the program as long as a `Vec` has one owner and enough room (`vec_end` in `emit.rs`), and only call the
@@ -1166,6 +1176,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 
 ## Key Files to Understand
 
+- `MIR.md` - The last form of a program, the rules of its checker, what is proven, and what all of that costs
 - `PLAN.md` - Language decisions, designs for the memory model and backend, and the task list
 - `lang-design-summary.md` - The language as it is, in a few pages. A test checks its examples. Update it when the language changes
 - `examples/syntax_complete.end` - Most current syntax examples
@@ -1187,6 +1198,9 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
   modules to be compiled in parallel
 - **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
+- **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
+  before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. After
+  a change there, everything has to be proven again, since the proof is about all of them. `MIR.md` explains the idea of it, also for threads. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes

@@ -4,6 +4,7 @@
 //! from whichever module. The linker keeps one copy of those. Files are therefore independent, and
 //! are generated in parallel.
 
+mod build;
 mod emit;
 mod layout;
 
@@ -31,6 +32,9 @@ pub fn runtime(system: &str) -> [(&'static str, &'static str); 2] {
         _ => [("runtime", RUNTIME), ("posix", POSIX)],
     }
 }
+
+/// What programs need that check the functions of the runtime.
+pub const PROMISES: &str = include_str!("promises.c");
 
 /// Finds line numbers, for messages of the compiled program.
 pub struct File {
@@ -68,6 +72,10 @@ struct Program<'a> {
     placed: HashSet<FuncId>,
     /// Otherwise they are left out.
     has_tests: bool,
+    /// Whether somebody wants to see the last form of its functions.
+    shows_functions: bool,
+    /// Whether each function of the runtime is checked when it is called.
+    checks_promises: bool,
 }
 
 /// What a program does when it starts.
@@ -81,6 +89,8 @@ enum Start {
 #[derive(Default)]
 struct Generated {
     text: String,
+    /// The last form of its functions, for people and other checkers.
+    shown: String,
     errors: Vec<ModuleError>,
     /// What each generated function calls, by symbol.
     calls: Vec<(String, Vec<String>)>,
@@ -88,7 +98,14 @@ struct Generated {
     consts: Vec<(String, ConstId)>,
 }
 
-/// The LLVM IR of every module, starting with the prelude. `sources` are the path and text of
+/// Of one module.
+pub struct Code {
+    pub llvm: String,
+    /// Empty if nobody asked for it.
+    pub mir: String,
+}
+
+/// The code of every module, starting with the prelude. `sources` are the path and text of
 /// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`.
 pub fn generate(
     checked: &Checked,
@@ -96,7 +113,9 @@ pub fn generate(
     tests: Option<&[FuncId]>,
     threads: usize,
     trace: bool,
-) -> Result<Vec<String>, Vec<ModuleError>> {
+    shows_functions: bool,
+    checks_promises: bool,
+) -> Result<Vec<Code>, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
     let graphs = parallel::map(threads, &modules, |module| {
@@ -115,7 +134,7 @@ pub fn generate(
     let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
     files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
     let placed = placed_functions(env, &graphs);
-    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some() };
+    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some(), shows_functions, checks_promises };
     // The main module is the first of the sources.
     let generated = parallel::map(threads, &modules, |module| {
         let start = (*module == PRELUDE + 1).then(|| match tests {
@@ -135,7 +154,7 @@ pub fn generate(
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.message.clone()));
     errors.dedup();
     if errors.is_empty() {
-        Ok(generated.into_iter().map(|generated| generated.text).collect())
+        Ok(generated.into_iter().map(|generated| Code { llvm: generated.text, mir: generated.shown }).collect())
     } else {
         Err(errors.into_iter().map(|(module, error)| (module - 1, error)).collect())
     }

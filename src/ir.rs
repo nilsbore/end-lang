@@ -24,6 +24,8 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct LocalDef {
+    /// Empty if the compiler made it.
+    pub name: String,
     pub ty: Ty,
     pub kind: LocalKind,
     /// The variables that a borrowed one or a pointer needs, which must not be released before.
@@ -32,7 +34,7 @@ pub struct LocalDef {
 
 impl LocalDef {
     pub fn new(ty: Ty, kind: LocalKind) -> Self {
-        LocalDef { ty, kind, needs: Vec::new() }
+        LocalDef { name: String::new(), ty, kind, needs: Vec::new() }
     }
 }
 

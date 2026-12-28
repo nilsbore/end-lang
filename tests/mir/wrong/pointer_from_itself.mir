@@ -1,0 +1,22 @@
+module ""
+type String text 8 counted
+type Vec[String] vec 8 counted String
+type i32 plain 4 bits i32
+type () record 0 bits
+
+function "f" ( owned Vec[String] , owned Vec[String] ) -> ()
+  var %0 owned Vec[String]
+  var %1 owned Vec[String]
+  var %2 pointer Vec[String]
+  var %3 pointer Vec[String]
+  var %4 owned i32
+  var %5 owned () result
+block 0
+  holds %0 %1 %5
+  %2 = address %0
+  %3 = address %2
+  %2 = address %3
+  release %0
+  %4 = length %2
+  release %1
+  return

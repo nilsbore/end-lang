@@ -1,0 +1,14 @@
+module ""
+type () record 0 bits
+type ()->() function 8 counted ( ) -> ()
+
+declare "g" ( pointer lent ()->() , pointer lent ()->() ) -> ()
+
+function "f" ( pointer lent ()->() ) -> ()
+  var %0 pointer lent ()->()
+  var %1 owned () result
+block 0
+  holds %0 %1
+  loan %0 changes %outside
+  %1 = call "g" lend %0 , lend %0
+  return

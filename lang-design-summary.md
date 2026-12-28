@@ -271,6 +271,8 @@ def main() -> () =
 - A `ref` of a record is not the record itself. `people.first()` gives an `Option[ref Person]`, and `people.first().shared()` one with a person of its own.
   `people[0]` has no `ref`, so it is a copy if a `Person` is always copied. Numbers and texts have nothing in them that could be changed, so a `ref` of one is the same
 - `x.share` is another owner of all of `x`, and what is borrowed in it stays borrowed. `x.shared()` is for an `Option`, a `Result` or an iterator with a `ref` in it
+- Different fields can be changed at the same time, as in `swap(p.left.mut, p.right.mut)`, or with `let a = p.left.mut` and `let b = p.right.mut`. The same field twice is an error, and
+  so are two elements of a `Vec`
 - `q = [7]` gives the variable another value. After `let q = v`, that leaves `v` as it is. After `let q = v.mut`, `q` stands for `v`, so it changes `v`. The same goes
   for parameters: without `mut`, one can get another value for the function itself. Its fields cannot change, since that looks like a change of what the
   caller has. `let p = p` makes a copy for that

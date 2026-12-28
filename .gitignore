@@ -4,3 +4,4 @@ Cargo.lock
 /editors/vscode/node_modules/
 /editors/vscode/package-lock.json
 /examples/*/target/
+/proof/.lake

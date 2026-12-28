@@ -1,0 +1,110 @@
+# Calls functions of the library with random values that others have too, and looks if those stay as they are. With
+# `--sanitize=promises`, the program also checks each function of the runtime on the way.
+
+from std.files import temporaryDirectory
+from std.random import Random
+
+def pieces() -> Vec[String] = ["", "a", " ", "ß", "é", "Grüße", "\n", ",", "12", "-7", "1.5", "👨‍👩‍👧", "🇩🇪", "x y", "ABC", "Ǆ", "0", "\t"]
+
+def someText(random: mut Random) -> String =
+    let all = pieces()
+    let parts: Vec[String] = []
+    for _ in range(0, random.mut.within(range(0, 6))): parts.mut.push(random.mut.pick(all).or(""))
+    parts.items().join("")
+
+# A position in a text, which can be at its end.
+def boundary(random: mut Random, text: String) -> i32 =
+    let at = random.mut.within(range(0, text.len() + 1))
+    while !text.isCharBoundary(at): at = at - 1
+    at
+
+def callText(random: mut Random, a: String, b: String) -> String =
+    let (x, y) = (boundary(random.mut, a), boundary(random.mut, a))
+    match random.mut.within(range(0, 26)):
+        | 0 => a + b
+        | 1 => a.slice(min(x, y), max(x, y))
+        | 2 => a.toUpper()
+        | 3 => a.toLower()
+        | 4 => a.trim()
+        | 5 => a.replace(b + ",", "-")
+        | 6 => a.split(",").items().join(b)
+        | 7 => a.find(b).map(fn(i) => i.toString()).or("nowhere")
+        | 8 => a.contains(b).toString()
+        | 9 => a.startsWith(b).toString() + b.endsWith(a).toString()
+        | 10 => fromChars(a.chars().toVec())
+        | 11 => fromUtf8(a.bytes()).ok().or("wrong")
+        | 12 => fromUtf8Lossy(a.bytes().slice(x, a.len()))
+        | 13 => a.toInt().map(fn(n) => n.toString()).or(b)
+        | 14 => a.toFloat().map(fn(n) => (cos(n) + exp(-(n * n))).toString()).or(b)
+        | 15 => a.repeat(random.mut.within(range(0, 4)))
+        | 16 => a.graphemes().map(fn(g) => g + "|").join("")
+        | 17 => a.chars().map(fn(c) => c.isUppercase().toString() + c.isLowercase().toString() + c.isWhitespace().toString()).join(b)
+        | 18 => (a.hash() == b.hash()).toString()
+        | 19 => a.toString()
+        | 20 => a.lines().items().join(b)
+        | 21 => a.stripPrefix(b).or(a)
+        | 22 => (a, b).toString()
+        | 23 => (path(a) / b).toString()
+        | 24 => join([a, b, a], b)
+        | _ => a.get(x, y).or(b)
+
+def callList(random: mut Random, list: mut Vec[String], other: Vec[String], text: String) -> () = match random.mut.within(range(0, 14)):
+    | 0 => list.mut.push(text)
+    | 1 =>
+        let _ = list.mut.pop()
+    | 2 => list.mut.insert(random.mut.within(range(0, list.len() + 1)), text)
+    | 3 => if list.len() > 0:
+        let _ = list.mut.remove(random.mut.within(range(0, list.len())))
+    | 4 => if list.len() > 0: list.mut.swap(random.mut.within(range(0, list.len())), random.mut.within(range(0, list.len())))
+    | 5 => list.mut.extend(other)
+    | 6 => list = list.slice(0, random.mut.within(range(0, list.len() + 1)))
+    | 7 => list.mut.sort()
+    | 8 => list = other.share
+    | 9 => for x in list.mut: x = x + "."
+    | 10 =>
+        let same: Array[String, 3] = Array.filled(text)
+        list.mut.append(same.toVec())
+    | 11 => list = list.map(fn(x) => if x.len() > 40: "long" else: x)
+    | 12 =>
+        let (put, get) = channel()
+        put.put(replace(list.mut, []))
+        let isOpen = put.isOpen()
+        list = get.getWithin(seconds(1)).ok().or([isOpen.toString()])
+    | _ => if list.len() > 0: list[random.mut.within(range(0, list.len()))] = text
+
+def test "nobody sees a change in what is shared" =
+    let random = Random.seeded(7)
+    let texts = pieces()
+    let lists: Vec[Vec[String]] = [["a"], [], ["b", "c"]]
+    for round in range(0, 1500):
+        let (a, b) = (random.mut.pick(texts).or(""), random.mut.pick(texts).or(""))
+        # Copies with nothing in common, which nobody else can change.
+        let (wasA, wasB) = (fromChars(a.chars().toVec()), fromChars(b.chars().toVec()))
+        let new = callText(random.mut, a, b)
+        assertEqual((a, b), (wasA, wasB))
+        if new.len() < 200: texts[random.mut.within(range(0, texts.len()))] = new
+        let which = random.mut.within(range(0, lists.len()))
+        let list = lists[which].share
+        let was = list.items().join("|") + list.len().toString()
+        let other = lists[random.mut.within(range(0, lists.len()))].share
+        callList(random.mut, list.mut, other, a)
+        assertEqual(lists[which].items().join("|") + lists[which].len().toString(), was)
+        if list.len() < 30: lists[random.mut.within(range(0, lists.len()))] = list.give
+        if round % 50 == 0: lists[0] = []
+
+def test "files and arrays without other threads" -> Result[(), {message: String}] =
+    let directory = temporaryDirectory()?
+    let place = directory.path / "bytes"
+    let bytes: Vec[u8] = [1, 0, 255]
+    writeTo(place, fn(out) => out.writeBytes(bytes))?
+    let file = File.open(place)?
+    assertEqual(file.readBytes(2), [1, 0])
+    assertEqual(file.readBytes(2), [255])
+    let none: Array[String, 0] = Array.filled("a")
+    assertEqual(none.map(fn(x) => x + x).len(), 0)
+    # Not worth another thread
+    let one = ["a"]
+    let same = one.share
+    one.mut.parallelEach(fn(x) => x = x + "b")
+    assertEqual((one.give, same.give), (["ab"], ["a"]))
+    Ok(())

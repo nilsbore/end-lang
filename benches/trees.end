@@ -1,0 +1,27 @@
+# Makes, reads and changes trees, which are in boxes
+def type Tree without copy = | Leaf | Node(Tree, i32, Tree)
+
+def make(depth: i32) -> Tree = if depth == 0: Leaf
+else: Node(make(depth - 1), depth, make(depth - 1))
+
+def sum(tree: Tree) -> i64 = match tree:
+    | Leaf => 0
+    | Node(left, value, right) => sum(left) + i64(value) + sum(right)
+
+def grow(tree: mut Tree) -> () = match tree.mut:
+    | Leaf => ()
+    | Node(left, value, right) =>
+        grow(left.mut)
+        value = value + 1
+        grow(right.mut)
+
+def main() -> () =
+    let total: i64 = 0
+    for _ in range(0, 12):
+        let tree = make(18)
+        for _ in range(0, 4): grow(tree.mut)
+        # The old one stays as it is, so everything is copied
+        let other = tree.share
+        grow(other.mut)
+        total = total + sum(tree) + sum(other)
+    print(total)
