@@ -94,7 +94,14 @@ inductive Arg where
   | own (value : Operand)
   | borrow (value : Input)
   | mut (place : Place)
+  /-- A function that may change something. -/
+  | lend (place : Place)
   deriving Repr
+
+/-- The place that somebody can change. -/
+def Arg.mut? : Arg → Option Place
+  | .mut place => some place
+  | _ => none
 
 inductive Callee where
   | func (symbol : String)

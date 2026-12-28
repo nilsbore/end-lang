@@ -126,6 +126,7 @@ impl ModuleWriter<'_> {
         let mut params = Vec::new();
         for ((ty, passing), is_lent) in signature.params.iter().zip(&signature.lent) {
             let kind = match passing {
+                _ if *is_lent => Kind::Pointer,
                 Passing::Own => Kind::Owned,
                 Passing::Borrow => Kind::Borrowed,
                 Passing::Mut => Kind::Pointer,
@@ -199,6 +200,9 @@ pub fn build(
     // Only parameters and captured variables are lent. Others say themselves what they came from.
     for (id, local) in locals.iter_mut().enumerate() {
         local.is_lent &= id < graph.params || graph.captures.contains(&id);
+        if local.is_lent {
+            local.kind = Kind::Pointer;
+        }
     }
     let names = graph.locals.iter().map(|local| local.name.clone()).collect();
     let function = Function { symbol, signature, locals, captures: graph.captures.clone(), result: graph.result(), blocks };
@@ -715,7 +719,7 @@ impl Builder<'_, '_> {
                     Kind::Borrowed
                 }
                 ir::Argument::Mut(place) => {
-                    args.push(Arg::Mut(self.place(place, true)?.0));
+                    args.push(if is_lent { Arg::Lend(self.place(place, false)?.0) } else { Arg::Mut(self.place(place, true)?.0) });
                     Kind::Pointer
                 }
             };
@@ -765,7 +769,7 @@ impl Builder<'_, '_> {
         for (arg, param) in args.iter().zip(&signature.params) {
             let read;
             let operand = match arg {
-                ir::Argument::Mut(place) if param.kind == Kind::Pointer => {
+                ir::Argument::Mut(place) if param.kind == Kind::Pointer && !param.is_lent => {
                     passed.push(Arg::Mut(self.place(place, true)?.0));
                     continue;
                 }
@@ -784,9 +788,10 @@ impl Builder<'_, '_> {
                 passed.push(Arg::Borrow(self.input(operand)?));
                 continue;
             };
+            let pass = |place: Place| if param.is_lent { Arg::Lend(place) } else { Arg::Borrow(Input::Place(place)) };
             let (at, from) = self.place(place, false)?;
             if self.same(from, param.ty) {
-                passed.push(Arg::Borrow(Input::Place(at)));
+                passed.push(pass(at));
                 continue;
             }
             let value = self.convert(at, from, param.ty)?;
@@ -795,7 +800,7 @@ impl Builder<'_, '_> {
                 value => self.made(param.ty, Value::Use(value)),
             };
             made.push(local);
-            passed.push(Arg::Borrow(Input::Place(Place::local(local))));
+            passed.push(pass(Place::local(local)));
         }
         let (result, ty) = (signature.result, self.locals[target].ty);
         let is_direct = signature.gives_mut || self.same(result, ty);

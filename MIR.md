@@ -44,6 +44,7 @@ block 1
 - `.*` is what is in a box, `[0]` an element, `.1_Some:0` the first value of a case, and `.as:{A|B}` an `A | B | C` that is known to be one of those
 - Variables are **owned** (their value has to be moved or released, once), **borrowed** (the same bits as something else, which nobody counts) or a
   **pointer** (the address of a place, for `mut`)
+- `pointer lent` is a function that may change something, and `lend %1_f` passes one. The program passes it as it is, without an address
 
 | Statement | What it does |
 |---|---|
@@ -77,7 +78,7 @@ So each block can be checked on its own, and nothing has to be searched for.
 - To change something, everything on the way has to be `alone`. Copying a value, borrowing it or passing it on ends that. For a `mut` argument, that has to be so when the
   function is called, whatever the other arguments are
 - A value of a case can only be read if the value is known to have that case
-- A function that can change variables can be called and lent, but not copied, stored or returned
+- A function that can change variables can be called and lent, but not copied, stored or returned. While somebody has it, nobody else has what it changes, so it cannot be lent twice in one call
 - `unreachable` needs a contradiction, such as a value without any possible case. Where the checker finds none, there is a `stop`, which ends the program
 
 ## The two checkers
@@ -103,8 +104,9 @@ twice, losing an owner, changing what somebody else can see, reading a value of 
 - **`never_leaks`:** at the end, only the result of the first function still owns something
 - **`Module.accepted`:** if `mircheck` finds no mistake in a module, both are true for its program
 
-**This covers 4,997 of the 5,607 different functions (89 %)** in the test programs and examples. They can use owned and borrowed variables, `mut` parameters and arguments, records,
-boxes, texts, enums, `A | B`, the elements of a `Vec` or `Array`, calls, functions as values that change nothing, constants, `panic`, and all kinds of loops and branches.
+**This covers 5,888 of the 5,987 different functions (98 %)** in the test programs, examples and benchmarks. They can use owned and borrowed variables, `mut` parameters and arguments,
+records, boxes, texts, enums, `A | B`, the elements of a `Vec` or `Array`, calls, functions as values, also those that change what they have captured, constants, `panic`, and all kinds of loops
+and branches.
 
 **A `mut` argument is a value that is lent and comes back.** The machine of the proof has no addresses for them. In `f(x.mut)`, the value of `x` moves to `f`, and a hole stays in its place.
 When `f` returns, whatever it has made of the value goes into the hole. Until then, looking at the hole is a fault, and so is lending, copying or releasing something that has one in it. So the proof
@@ -113,25 +115,35 @@ says that nobody ever does.
 This also works for several parts of a value at the same time, as in `swap(p.a.mut, p.inner.b.mut)` or `f(p.a.mut, p.b)`. There is a hole for each `mut`, and none of them is in the way of another,
 because the checker only accepts places that do not overlap. Two elements of a `Vec` are not such places, since nobody knows if `i` and `j` are the same.
 
+**A function that changes what it has captured takes it along.** Nothing is in it while nobody uses it. When it is called or lent, everything that it can change is lent as well, as if each was one
+more `mut` argument, and put into the function. Whoever has it can call it or pass it on, and what it changes is part of its value. After the call, all of that is taken out again, and goes back. So the
+proof about `mut` arguments did most of the work, and what is new is that the checker knows at that moment that nobody else has these places.
+
+`proof/Mir/Run.lean` runs programs with this machine, and `Examples.lean` one with such a function. That shows that the machine goes on there, since a proof that nothing goes wrong says little about one that
+stands still.
+
 **Not covered:**
 
-- Functions that change what they have captured, and those that call or make one (8 % of all functions)
-- Pointers in other variables, as in `let a = p.a.mut`, and functions that give a `mut` (2.5 %). There, it is not the end of a call when a value comes back, but the last use of a variable
+- Pointers in other variables, as in `let a = p.a.mut`, and functions that give a `mut` (1.6 %). There, it is not the end of a call when a value comes back, but the last use of a variable
+- A function that captures another one which was made in the same place, if both change something. Only two functions do that
 - Threads, and values that belong to the runtime, such as a channel
+
+`isCovered` in `proof/Mir/Program.lean` decides that. For functions that change something, it also looks at what the checker knows where they are used (`isClear` in `Covered.lean`).
 
 The checkers have rules for all of these except for threads, which were tested but not proven.
 
 **What has to be trusted:**
 
 - Functions that are not covered, `builtin`, in C or in another module have to keep a promise, which `Promise` in `Program.lean` writes down: they count owners correctly, leave alone what
-  others own, and only keep what they were given or could see. Nothing checks that. It is not about the other 11 % alone: whoever calls such a function relies on it
+  others own, and only keep what they were given or could see. Nothing checks that. It is not about the other 2 % alone: whoever calls such a function relies on it
 - That it makes no difference if a function changes a `mut` argument where it is, as programs do, or gives it back at the end. Nobody looks at the place until then, which is proven, so
-  nobody could tell. But this last step is not in the proof
+  nobody could tell. But this last step is not in the proof. The same goes for what a function changes that it has captured
+- That a function which changes nothing can be lent without counting one more owner. The machine counts it, and programs do not
 - `check.rs` has to do the same as the checker in Lean, which tests compare
 - `emit.rs`, the runtime, and LLVM
 - That types are right. A value with another shape than its type says is not what the proof is about, and neither is an index that is too large, which stops the program
 
-**What the proofs have found:** eight gaps in the rules. None of them had made a wrong program, as far as the tests can tell, because `borrows.rs` or `build.rs` avoid all of that. But the
+**What the proofs have found:** ten gaps in the rules. None of them had made a wrong program, as far as the tests can tell, because `borrows.rs` or `build.rs` avoid all of that. But the
 checker is there for when those are wrong, and it would have accepted this:
 
 - What came from a pointer stayed valid after that was forgotten, and the same for another name of a function
@@ -141,8 +153,10 @@ checker is there for when those are wrong, and it would have accepted this:
 - A change of an `A | B | C` as a `B | C` did not count as one of the whole value. So a value of the wrong case could be read
 - With `f(mut v[0], copy v)`, the copy could see what `f` did to `v[0]`
 - A `mut` parameter that says it is for a function was allowed to get something that others have too. No such parameter is ever made
+- With `g(f, f)`, where `f` changes `n`, the first one could call the second while it changes `n` itself
+- That a function changes a `mut` parameter was forgotten where nothing else used that parameter any more. So it could be copied
 
-`gaps_are_closed` in `src/mir/tests.rs` and the files in `tests/mir/wrong` have the last four.
+`gaps_are_closed` in `src/mir/tests.rs` and the files in `tests/mir/wrong` have the last six.
 
 How well the checkers find mistakes: a test plants more than 6,000 of them in the functions of 10 programs, such as a missing, early or second `release`. All are found.
 
@@ -185,8 +199,8 @@ a `Cleanup` runs. What the rules forbid cannot be done at all, but nothing usefu
 | `emit.rs`: LLVM code | 2,741 | 2,481 |
 | `build.rs`: makes this form | | 812 |
 | `mir`: definitions, text and optimizations | | 861 |
-| `check.rs`: the checker | | 1,032 |
-| `proof`: the checker, parser and proofs in Lean | | about 10,500 |
+| `check.rs`: the checker | | 1,075 |
+| `proof`: the checker, parser and proofs in Lean | | about 13,000 |
 
 That is around 2,500 lines more of Rust. In return, `emit.rs` decides nothing about memory any more, conversions between types are ordinary statements, and a mistake in the
 4,500 lines of `permissions.rs`, `borrows.rs`, `lower.rs` and `release.rs` is an error of the compiler, and not a program that uses memory wrongly.

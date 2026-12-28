@@ -38,11 +38,11 @@ theorem Inv₀.owning (h : Inv₀ c extra m s) (own : Nat → List Step → Prop
 structure Shut (c : Context) (s : State) (place : Place) : Prop where
   alone : ∀ q ∈ s.alone, place.contains q = false ∧ ∀ id, place.root = some id → q.isIndexedBy id = false
   cases : ∀ f ∈ s.cases, place.contains f.1 = false ∧ ∀ id, place.root = some id → f.1.isIndexedBy id = false
-  loans : ∀ x loan, (x, loan) ∈ s.loans → Usable s x → loan.conflicts place .write = false
+  loans : ∀ x loan, (x, loan) ∈ s.loans → loan.kind = .like → Usable s x → loan.conflicts place .write = false
 
 theorem Shut.after (s : State) (place : Place) : Shut c ((touch c s place .write).changed place) place := by
   obtain ⟨hw, hconf⟩ := touch_spec (c := c) s place .write
-  refine ⟨fun q hq => changed_still hq, fun f hf => ?_, fun x loan hl hu => hconf x loan (invalidate_loans _ _ _ _ hl) hu⟩
+  refine ⟨fun q hq => changed_still hq, fun f hf => ?_, fun x loan hl _ hu => hconf x loan (invalidate_loans _ _ _ _ hl) hu⟩
   have := (List.mem_filter.mp hf).2
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
   refine ⟨this.1, fun id hid => ?_⟩
@@ -74,7 +74,7 @@ theorem change_sound {new old : V} (hI : Inv c (fun a => extra a + occ a new) m 
     intro x r path p₀ q v w hux hmem hfit' hri hv₀ hh
     by_cases hr : r = id
     · subst hr
-      have hno := hshut.loans x _ hmem hux
+      have hno := hshut.loans x _ hmem rfl hux
       simp only [Loan.conflicts, Bool.or_eq_false_iff, Place.overlaps, hroot, decide_true, Bool.true_and, decide_eq_false_iff_not, ne_eq,
         Classical.not_not] at hno
       have := (fits_disjoint hfit' hfit hno.1).resolve_right (relation_clear hfit'.simple hfit.simple hv₀ hhere)
@@ -353,109 +353,144 @@ structure Else (c : Ctx) (m m' : Mem) (s : State) (place : Place) : Prop where
   there : ∀ other home, There c m s other home → other.overlaps place = false → home.root < c.width → There c m' s other home
   pending : m'.pending = m.pending
 
+/-- To take the value out of a place that the checker has shut. -/
+theorem takeOut_sound {homes : List Home} (h : Inv (c.lending homes) extra m s) {place : Place} {id : Nat} (hroot : place.root = some id)
+    (hk : (c.var id).kind ≠ .borrowed) (hu : Usable s id) (hshut : Shut c s place) (hfree : Free (c.lending homes) id place.path) {loc : Loc} {p' : List Step}
+    (hfit : Fits anyIndex place.path p') (hl : m.follow true ⟨.var id, []⟩ p' = .ok loc) (hfine : Fine m loc.base)
+    (hknown : ∀ q r, p' = q ++ .inside :: r → ∃ fact ∈ s.alone, fact.root = some id ∧ Fits m.now fact.path q) :
+    (∀ e, m.takeOut loc ⟨id, p'⟩ = .error e → e ≠ .memory) ∧ ∀ m' v home, m.takeOut loc ⟨id, p'⟩ = .ok (m', v, home) →
+      Inv (c.lending (home :: homes)) (fun a => extra a + occ a v) m' s ∧ v.whole = true ∧ There c m' s place home ∧ Else c m m' s place := by
+  have hid := h.bound id hu.1
+  obtain ⟨huerr, huok⟩ := use_sound (c := c.lending homes) h hu hfree hfit (follow_weaken hl) hfine
+  simp only [Mem.takeOut, bind, Except.bind]
+  cases hv : m.use loc with
+  | error e => exact ⟨fun e' h' => (by cases h'; exact huerr e hv), fun _ _ _ h' => by cases h'⟩
+  | ok v =>
+    obtain ⟨hat, hwhole⟩ := huok v hv
+    dsimp only
+    by_cases htag : ∃ t, v = .tag t
+    · obtain ⟨t, rfl⟩ := htag
+      exact ⟨fun e' h' => (by cases h'; nofun), fun _ _ _ h' => by cases h'⟩
+    have hhere : Holds m id p' v := ⟨loc, follow_weaken hl, hat⟩
+    obtain ⟨m', hput, hchanged, hcore, hpend, hcount, hother, hview, hstill⟩ :=
+      change_sound (c := c.lending homes) (new := .lent) (by simpa [occ] using h) hroot hu hk hshut hfit hl hat (fun t ht => htag ⟨t, ht⟩) (fun _ _ => rfl)
+    have goal : ∀ m₁ v₁ home, (Except.ok (m', v, Home.mk id p') : Run (Mem × V × Home)) = .ok (m₁, v₁, home) →
+        Inv (c.lending (home :: homes)) (fun a => extra a + occ a v₁) m₁ s ∧ v₁.whole = true ∧ There c m₁ s place home ∧ Else c m m₁ s place := by
+      rintro _ _ _ ⟨⟩
+      -- The place itself.
+      have hway : ∀ {r : Nat} {q₀ : List Step} {l : Loc}, c.isRoot r → simple q₀ → (r = id → ∀ q r', q₀ = q ++ .inside :: r' → ¬ p' <+: q) →
+          m.follow true ⟨.var r, []⟩ q₀ = .ok l → m'.follow true ⟨.var r, []⟩ q₀ = .ok l := by
+        intro r q₀ l hr hs hn hl
+        refine follow_true_keep hl fun q r' b e hb hone => ⟨hstill _ q q [] b hr (fun x hx => hs x (by rw [e]; simp [hx])) (fun hid => hn hid q r' e) rfl hb, by rw [hcount]; exact hone⟩
+      have hroot' : c.isRoot id := Ctx.isRoot_own hid hk
+      have hself := hway hroot' hfit.simple (fun _ q r' e hpre => by have := hpre.length_le; rw [e] at this; simp at this; omega) hl
+      have hhole : m'.at? loc = .ok .lent := by
+        obtain ⟨x, hx, hg⟩ := at_ok hat
+        exact at_of (hchanged.here x hx) (get_set hg _)
+      refine ⟨⟨hcore.owning _, fun l hlent => ?_⟩, hwhole, ⟨hroot, hfit, hu, hk, hshut, ⟨loc, hself, hhole⟩, fun q r e => ?_⟩, ?_⟩
+      · -- What is missing was missing before, or is this.
+        have hold : m.at? l = .ok .lent ∨ l = loc := by
+          obtain ⟨x, hx, hg⟩ := at_ok hlent
+          obtain ⟨y, hy, hgy⟩ := at_ok hat
+          by_cases hb : l.base = loc.base
+          · rw [hb, hchanged.here y hy] at hx; cases hx
+            rcases set_hole hgy hg with h' | h'
+            · exact .inl (at_of (by rw [hb]; exact hy) h')
+            · right; cases l; cases loc; simp_all
+          · rw [hchanged.same _ hb] at hx; exact .inl (at_of hx hg)
+        rcases hold with hold | rfl
+        · obtain ⟨r, q₀, hh, hr, hs, hf⟩ := h.holes l hold
+          refine ⟨r, q₀, ?_, hr, hs, hway hr hs (fun hrid q r' e hpre => ?_) hf⟩
+          · exact hh.imp (fun h' => List.mem_cons_of_mem _ h') fun h' => h'
+          · rcases hh with hh | ⟨hw, _⟩
+            · exact ((hfree r q₀ hh).2 hrid p' hfit).2 (hpre.trans ⟨.inside :: r', e.symm⟩)
+            · subst hrid; exact absurd hid (Nat.not_lt.mpr hw)
+        · exact ⟨id, p', .inl (List.mem_cons_self ..), hroot', hfit.simple, hself⟩
+      · obtain ⟨fact, hin, hr, hf⟩ := hknown q r e
+        obtain ⟨i, q', hi, _, _, hf', hsole⟩ := h.alone fact hin
+        rw [hr] at hi; cases hi
+        obtain ⟨b, hb⟩ := on_the_way (follow_weaken hl) e
+        obtain ⟨b', hb'⟩ := hsole.1
+        have : q = q' := hf.unique hf' hb hb'
+        subst this
+        refine .inl ⟨fact, hin, hr, hid, hf.still fun j hj _ => hother j ?_, hsole.keep fun q₁ r₁ b₁ e₁ hb₁ hone => ⟨?_, by rw [hcount]; exact hone⟩⟩
+        · rintro rfl
+          have := (hshut.alone fact hin).2 j hroot
+          rw [indexed_iff.mpr hj] at this; cases this
+        · refine hstill _ q q₁ r₁ b₁ hroot' hf.simple (fun _ hpre => ?_) e₁ hb₁
+          have := hpre.length_le; have e : p' = q ++ .inside :: r := e; rw [e] at this; simp at this; omega
+      · refine ⟨fun other x q w hx hfq hux hd hh => hview x q w hux (fun hxid => ?_) hh, fun other home ht hd hb => ?_, hpend⟩
+        · subst hxid
+          have hrel : relation (bare place.path) (bare other.path) = .disjoint := by simpa [Place.overlaps, hroot, hx] using hd
+          exact (fits_disjoint hfq hfit (relation_symm hrel)).resolve_right (relation_clear hfq.simple hfit.simple hh hhere)
+        · exact ht.keep hroot hfit hshut hd hhere hcount hother hview hstill hb
+    rw [hput]
+    cases v with
+    | tag t => exact absurd ⟨t, rfl⟩ htag
+    | num | code | lent | ref | nil | cons => exact ⟨fun e' h' => (by cases h'), fun m₁ v₁ home h' => goal m₁ v₁ home h'⟩
+
+/-- A place that can be lent: one that can be changed, or what a function has got itself. -/
+def CanLend (c : Context) (s : State) (place : Place) : Prop :=
+  (∃ ty, Mir.write c s place = .ok ty) ∨ ∃ id k, place = ⟨some id, [.value 0 k]⟩ ∧ c.isLentVar id = true ∧ Usable s id
+
+theorem lentVar_kind {id : Nat} (h : c.isLentVar id = true) : (c.var id).kind = .pointer := by
+  simp only [Context.isLentVar, Bool.and_eq_true, decide_eq_true_eq] at h; exact h.1
+
 /-- To lend a place that the checker has shut. -/
-theorem lendOne_sound {homes : List Home} (h : Inv (c.lending homes) extra m s) {place : Place} {ty : Nat} (hw : Mir.write c s place = .ok ty)
+theorem lendOne_sound {homes : List Home} (h : Inv (c.lending homes) extra m s) {place : Place} (hw : CanLend c s place)
     (hshut : Shut c s place) (hfree : ∀ id, place.root = some id → Free (c.lending homes) id place.path) :
     (∀ e, m.lendOne c place = .error e → e ≠ .memory) ∧ ∀ m' v home, m.lendOne c place = .ok (m', v, home) →
       Inv (c.lending (home :: homes)) (fun a => extra a + occ a v) m' s ∧ v.whole = true ∧ There c m' s place home ∧ Else c m m' s place := by
-  obtain ⟨id, hroot, hk, hu, hlerr, hlok⟩ := write_sound (c := c.lending homes) h hfree hw
-  have hid := h.bound id hu.1
-  simp only [Mem.lendOne, hroot, bind, Except.bind]
-  cases hloc : m.locate c true place with
-  | error e => exact ⟨fun e' h' => (by cases h'; exact hlerr e hloc), fun _ _ _ h' => by cases h'⟩
-  | ok loc =>
-    obtain ⟨hfine, p, hfit, hl⟩ := hlok loc hloc
-    dsimp only
-    obtain ⟨huerr, huok⟩ := use_sound (c := c.lending homes) h hu (hfree id hroot) hfit.any (follow_weaken hl) hfine
-    cases hv : m.use loc with
-    | error e => exact ⟨fun e' h' => (by cases h'; exact huerr e hv), fun _ _ _ h' => by cases h'⟩
-    | ok v =>
-      obtain ⟨hat, hwhole⟩ := huok v hv
-      dsimp only
-      by_cases htag : ∃ t, v = .tag t
-      · obtain ⟨t, rfl⟩ := htag
-        exact ⟨fun e' h' => (by cases h'; nofun), fun _ _ _ h' => by cases h'⟩
-      -- The way there without looking at owners.
-      have hwrite := hw
-      unfold Mir.write at hwrite
-      rw [hroot] at hwrite
-      obtain ⟨_, h₁⟩ := ok_if hwrite
-      obtain ⟨_, _, h₃⟩ := ok_bind h₁
-      obtain ⟨ha, _⟩ := ok_if h₃
-      have ha : aloneOnTheWay c s id [] place.path = true := by simpa using ha
-      have same := go_alone (c := c.lending homes) h place.path [] (loc := ⟨.var id, []⟩) (ty := (c.var id).ty) rfl rfl ha
-      have hgo : m.go c false ⟨.var id, []⟩ (c.var id).ty place.path = .ok loc := by
-        rw [locate_ok hroot] at hloc
-        exact same.symm.trans hloc
-      obtain ⟨p', htrail, hfit', hl'⟩ := trail_ok hgo
-      have hhere : Holds m id p v := ⟨loc, follow_weaken hl, hat⟩
-      have : p' = p := hfit'.unique hfit ⟨loc, hl', hat⟩ hhere
-      subst this
-      have hknown := way_known (c := c.lending homes) place.path [] rfl rfl .nil ha ⟨loc, hgo⟩ htrail
-      obtain ⟨m', hput, hchanged, hcore, hpend, hcount, hother, hview, hstill⟩ :=
-        change_sound (c := c.lending homes) (new := .lent) (by simpa [occ] using h) hroot hu hk hshut hfit.any hl hat (fun t ht => htag ⟨t, ht⟩) (fun _ _ => rfl)
-      rw [htrail]
-      dsimp only
-      rw [hput]
-      have goal : ∀ m₁ v₁ home, (Except.ok (m', v, Home.mk id p') : Run (Mem × V × Home)) = .ok (m₁, v₁, home) →
-          Inv (c.lending (home :: homes)) (fun a => extra a + occ a v₁) m₁ s ∧ v₁.whole = true ∧ There c m₁ s place home ∧ Else c m m₁ s place := by
-        rintro _ _ _ ⟨⟩
-        -- The place itself.
-        have hway : ∀ {r : Nat} {q₀ : List Step} {l : Loc}, c.isRoot r → simple q₀ → (r = id → ∀ q r', q₀ = q ++ .inside :: r' → ¬ p' <+: q) →
-            m.follow true ⟨.var r, []⟩ q₀ = .ok l → m'.follow true ⟨.var r, []⟩ q₀ = .ok l := by
-          intro r q₀ l hr hs hn hl
-          refine follow_true_keep hl fun q r' b e hb hone => ⟨hstill _ q q [] b hr (fun x hx => hs x (by rw [e]; simp [hx])) (fun hid => hn hid q r' e) rfl hb, by rw [hcount]; exact hone⟩
-        have hroot' : c.isRoot id := Ctx.isRoot_own hid hk
-        have hself := hway hroot' hfit.simple (fun _ q r' e hpre => by have := hpre.length_le; rw [e] at this; simp at this; omega) hl
-        have hhole : m'.at? loc = .ok .lent := by
-          obtain ⟨x, hx, hg⟩ := at_ok hat
-          exact at_of (hchanged.here x hx) (get_set hg _)
-        refine ⟨⟨hcore.owning _, fun l hlent => ?_⟩, hwhole, ⟨hroot, hfit.any, hu, hk, hshut, ⟨loc, hself, hhole⟩, fun q r e => ?_⟩, ?_⟩
-        · -- What is missing was missing before, or is this.
-          have hold : m.at? l = .ok .lent ∨ l = loc := by
-            obtain ⟨x, hx, hg⟩ := at_ok hlent
-            obtain ⟨y, hy, hgy⟩ := at_ok hat
-            by_cases hb : l.base = loc.base
-            · rw [hb, hchanged.here y hy] at hx; cases hx
-              rcases set_hole hgy hg with h' | h'
-              · exact .inl (at_of (by rw [hb]; exact hy) h')
-              · right; cases l; cases loc; simp_all
-            · rw [hchanged.same _ hb] at hx; exact .inl (at_of hx hg)
-          rcases hold with hold | rfl
-          · obtain ⟨r, q₀, hh, hr, hs, hf⟩ := h.holes l hold
-            refine ⟨r, q₀, ?_, hr, hs, hway hr hs (fun hrid q r' e hpre => ?_) hf⟩
-            · exact hh.imp (fun h' => List.mem_cons_of_mem _ h') fun h' => h'
-            · rcases hh with hh | ⟨hw, _⟩
-              · exact ((hfree id hroot r q₀ hh).2 hrid p' hfit.any).2 (hpre.trans ⟨.inside :: r', e.symm⟩)
-              · subst hrid; exact absurd hid (Nat.not_lt.mpr hw)
-          · exact ⟨id, p', .inl (List.mem_cons_self ..), hroot', hfit.simple, hself⟩
-        · obtain ⟨fact, hin, hr, hf⟩ := hknown q r e
-          have hf : Fits m.now fact.path q := by simpa using hf
-          obtain ⟨i, q', hi, _, _, hf', hsole⟩ := h.alone fact hin
-          rw [hr] at hi; cases hi
-          obtain ⟨b, hb⟩ := on_the_way (follow_weaken hl) e
-          obtain ⟨b', hb'⟩ := hsole.1
-          have : q = q' := hf.unique hf' hb hb'
+  have part : ∀ {id k}, place = ⟨some id, [.value 0 k]⟩ → Usable s id → (c.var id).kind ≠ .borrowed →
+      (∀ e, m.takeOut ⟨.var id, [k + 1]⟩ ⟨id, [.field (k + 1)]⟩ = .error e → e ≠ .memory) ∧
+      ∀ m' v home, m.takeOut ⟨.var id, [k + 1]⟩ ⟨id, [.field (k + 1)]⟩ = .ok (m', v, home) →
+      Inv (c.lending (home :: homes)) (fun a => extra a + occ a v) m' s ∧ v.whole = true ∧ There c m' s place home ∧ Else c m m' s place := by
+    rintro id k rfl hu hk
+    refine takeOut_sound h rfl hk hu hshut (hfree id rfl) (.value .nil) rfl ?_ fun q r e => ?_
+    · obtain ⟨v, hv, ho⟩ := h.fine hu; exact ⟨v, hv, ho⟩
+    · cases q with
+      | nil => cases e
+      | cons x q => cases q <;> cases e
+  rcases hw with ⟨ty, hw⟩ | ⟨id, k, rfl, hlent, hu⟩
+  · obtain ⟨id, hroot, hk, hu, hlerr, hlok⟩ := write_sound (c := c.lending homes) h hfree hw
+    simp only [Mem.lendOne, hroot]
+    split
+    · rename_i k hlent hpath
+      exact part (by cases place; simp_all) hu hk
+    · simp only [bind, Except.bind]
+      cases hloc : m.locate c true place with
+      | error e => exact ⟨fun e' h' => (by cases h'; exact hlerr e hloc), fun _ _ _ h' => by cases h'⟩
+      | ok loc =>
+        obtain ⟨hfine, p, hfit, hl⟩ := hlok loc hloc
+        dsimp only
+        -- The way there without looking at owners.
+        have hwrite := hw
+        unfold Mir.write at hwrite
+        rw [hroot] at hwrite
+        obtain ⟨_, h₁⟩ := ok_if hwrite
+        obtain ⟨_, _, h₃⟩ := ok_bind h₁
+        obtain ⟨ha, _⟩ := ok_if h₃
+        have ha : aloneOnTheWay c s id [] place.path = true := by simpa using ha
+        have same := go_alone (c := c.lending homes) h place.path [] (loc := ⟨.var id, []⟩) (ty := (c.var id).ty) rfl rfl ha
+        have hgo : m.go c false ⟨.var id, []⟩ (c.var id).ty place.path = .ok loc := by
+          rw [locate_ok hroot] at hloc
+          exact same.symm.trans hloc
+        obtain ⟨p', htrail, hfit', hl'⟩ := trail_ok hgo
+        obtain ⟨huerr, huok⟩ := use_sound (c := c.lending homes) h hu (hfree id hroot) hfit.any (follow_weaken hl) hfine
+        rw [htrail]
+        dsimp only
+        cases hv : m.use loc with
+        | error e =>
+          simp only [Mem.takeOut, bind, Except.bind, hv]
+          exact ⟨fun e' h' => (by cases h'; exact huerr e hv), fun _ _ _ h' => by cases h'⟩
+        | ok v =>
+          have hhere : Holds m id p v := ⟨loc, follow_weaken hl, (huok v hv).1⟩
+          have : p' = p := hfit'.unique hfit ⟨loc, hl', (huok v hv).1⟩ hhere
           subst this
-          refine .inl ⟨fact, hin, hr, hid, hf.still fun j hj _ => hother j ?_, hsole.keep fun q₁ r₁ b₁ e₁ hb₁ hone => ⟨?_, by rw [hcount]; exact hone⟩⟩
-          · rintro rfl
-            have := (hshut.alone fact hin).2 j hroot
-            rw [indexed_iff.mpr hj] at this; cases this
-          · refine hstill _ q q₁ r₁ b₁ hroot' hf.simple (fun _ hpre => ?_) e₁ hb₁
-            have := hpre.length_le; have e : p' = q ++ .inside :: r := e; rw [e] at this; simp at this; omega
-        · refine ⟨fun other x q w hx hfq hux hd hh => hview x q w hux (fun hxid => ?_) hh, fun other home ht hd hb => ?_, hpend⟩
-          · subst hxid
-            have hrel : relation (bare place.path) (bare other.path) = .disjoint := by simpa [Place.overlaps, hroot, hx] using hd
-            exact (fits_disjoint hfq hfit.any (relation_symm hrel)).resolve_right (relation_clear hfq.simple hfit.simple hh hhere)
-          · exact ht.keep hroot hfit.any hshut hd hhere hcount hother hview hstill hb
-      cases v with
-      | tag t => exact absurd ⟨t, rfl⟩ htag
-      | num | code | lent | ref | nil | cons => exact ⟨fun e' h' => (by cases h'), fun m₁ v₁ home h' => goal m₁ v₁ home h'⟩
-
-/-- The places of `mut` arguments. -/
-def Arg.mut? : Arg → Option Place
-  | .mut place => some place
-  | _ => none
+          have hknown := way_known (c := c.lending homes) place.path [] rfl rfl .nil ha ⟨loc, hgo⟩ htrail
+          exact takeOut_sound h hroot hk hu hshut (hfree id hroot) hfit.any hl hfine fun q r e => by simpa using hknown q r e
+  · simp only [Mem.lendOne, hlent]
+    exact part rfl hu (by rw [lentVar_kind hlent]; nofun)
 
 /-- The owners in what is lent. -/
 def lentOwners (a : Nat) (args : List Arg) (vs : List V) : List Nat :=
@@ -485,7 +520,7 @@ theorem free_of {done : List (Place × Home)} (hdone : ∀ d ∈ done, There c m
 /-- To lend all `mut` arguments, one after the other. -/
 theorem lend_sound {args : List Arg} {vs : List V} (hlen₀ : vs.length = args.length) {done : List (Place × Home)}
     (h : Inv (c.lending (done.map (·.2))) extra m s) (hdone : ∀ d ∈ done, There c m s d.1 d.2)
-    (hargs : ∀ place, Arg.mut place ∈ args → (∃ ty, Mir.write c s place = .ok ty) ∧ Shut c s place ∧ (∀ id, place.root = some id → (c.var id).kind ≠ .borrowed) ∧
+    (hargs : ∀ place, Arg.mut place ∈ args → CanLend c s place ∧ Shut c s place ∧ (∀ id, place.root = some id → (c.var id).kind ≠ .borrowed) ∧
       ∀ d ∈ done, d.1.overlaps place = false)
     (hpairs : (args.filterMap (·.mut?)).Pairwise fun a b => a.overlaps b = false) :
     (∀ e, m.lend c args vs = .error e → e ≠ .memory) ∧ ∀ m' vs' homes, m.lend c args vs = .ok (m', vs', homes) →
@@ -509,7 +544,7 @@ theorem lend_sound {args : List Arg} {vs : List V} (hlen₀ : vs.length = args.l
       have hlen : vs.length = args.length := by simpa using hlen₀
       by_cases hmut : ∃ place, arg = .mut place
       · obtain ⟨place, rfl⟩ := hmut
-        obtain ⟨⟨ty, hw⟩, hshut, hk, hd⟩ := hargs place (by simp)
+        obtain ⟨hw, hshut, hk, hd⟩ := hargs place (by simp)
         obtain ⟨herr, hok⟩ := lendOne_sound h hw hshut (free_of hdone hk hd)
         simp only [Mem.lend, bind, Except.bind]
         cases h₁ : m.lendOne c place with

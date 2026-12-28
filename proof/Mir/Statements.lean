@@ -34,11 +34,37 @@ theorem release_sound (h : Inv c extra m s) (hs : Simple c) {id : Nat} (n : Nat 
 
 /-! ## Assignments -/
 
+/-- To lend a place only ends what else is known about it. -/
+theorem lend_ok {place : Place} {param : Param} (hc : Mir.lend c s place param = .ok s') : s' = (touch c s place .write).changed place ∧
+    (param.isLent = false → ∃ ty, Mir.write c s place = .ok ty) ∧ (param.isLent = true → ∃ ty, Mir.read c s place = .ok ty) := by
+  have rest : ∀ {ty : Nat}, (do c.expect ty param.ty
+                                if Mir.carries s place && !param.isLent then throw "a function that changes variables can only be lent"
+                                pure ((touch c s place .write).changed place) : Checked State) = .ok s' → s' = (touch c s place .write).changed place := by
+    intro ty h
+    obtain ⟨_, _, h⟩ := ok_bind h
+    obtain ⟨_, h⟩ := ok_if h
+    have h : (pure ((touch c s place .write).changed place) : Checked State) = .ok s' := by
+      first | exact h | (obtain ⟨_, _, h⟩ := ok_bind h; exact h)
+    exact (ok_pure h).symm
+  unfold Mir.lend at hc
+  cases hl : param.isLent with
+  | true =>
+    simp only [hl, if_true] at hc rest
+    obtain ⟨ty, hw, h₁⟩ := ok_bind hc
+    exact ⟨rest h₁, nofun, fun _ => ⟨ty, hw⟩⟩
+  | false =>
+    simp only [hl, Bool.false_eq_true, if_false] at hc rest
+    obtain ⟨ty, hw, h₁⟩ := ok_bind hc
+    exact ⟨rest h₁, fun _ => ⟨ty, hw⟩, nofun⟩
+
+theorem weaker_lend {place : Place} {param : Param} (hc : Mir.lend c s place param = .ok s') : Weaker c s s' := by
+  rw [(lend_ok hc).1]; exact (touch_spec s place .write).1.trans (weaker_changed _ place)
+
 /-- What a function captures becomes a part of it. -/
-theorem captured_sound (h : Inv c extra m s) (hs : Simple c) {args : List Arg} (hp : (args.all fun arg => arg.own?.any (·.isSimple)) = true) (n : Nat → Int)
+theorem captured_sound (h : Inv c extra m s) (hs : Simple c) {args : List Arg} (hp : args.all (·.isCaptured) = true) (n : Nat → Int)
     {params : List Param} {changed : List Place} {loans : Loans} (hc : Mir.captured c s args params = .ok (s', changed, loans)) :
-    (∀ e, m.operands c n (args.filterMap (·.own?)) = .error e → e ≠ .memory) ∧
-      ∀ m' vs, m.operands c n (args.filterMap (·.own?)) = .ok (m', vs) →
+    (∀ e, m.captured c n args = .error e → e ≠ .memory) ∧
+      ∀ m' vs, m.captured c n args = .ok (m', vs) →
         Inv c (fun a => extra a + occ a (ofList vs)) m' s' ∧ m'.pending = m.pending ∧ (ofList vs).whole = true := by
   induction args generalizing m s extra params changed loans n with
   | nil =>
@@ -55,9 +81,54 @@ theorem captured_sound (h : Inv c extra m s) (hs : Simple c) {args : List Arg} (
     | nil => cases hc
     | cons param params =>
       simp only [List.all_cons, Bool.and_eq_true] at hp
+      -- What it can change is only lent when somebody calls it.
+      have later : ∀ {s₁ : State} {changed' more}, Weaker c s s₁ → Mir.captured c s₁ args params = .ok (s', changed', more) →
+          (∀ e, (m.captured c (fun i => n (i + 1)) args >>= fun r => pure (r.1, .num 0 :: r.2)) = .error e → e ≠ .memory) ∧
+          ∀ m' vs, (m.captured c (fun i => n (i + 1)) args >>= fun r => pure (r.1, .num 0 :: r.2)) = .ok (m', vs) →
+            Inv c (fun a => extra a + occ a (ofList vs)) m' s' ∧ m'.pending = m.pending ∧ (ofList vs).whole = true := by
+        intro s₁ changed' more hw h₁
+        obtain ⟨he, hok⟩ := ih (h.weaken hw) (by simpa using hp.2) (fun i => n (i + 1)) h₁
+        cases ho : m.captured c (fun i => n (i + 1)) args with
+        | error e => exact ⟨fun e' h' => (by cases h'; exact he e ho), fun _ _ h' => by cases h'⟩
+        | ok r =>
+          obtain ⟨hI, hpend, hwhole⟩ := hok r.1 r.2 ho
+          refine ⟨fun e' h' => (by cases h'), fun m' vs' h' => ?_⟩
+          cases h'
+          exact ⟨by simpa [ofList, occ] using hI, hpend, by rw [show ofList (.num 0 :: r.2) = cons (.num 0) (ofList r.2) from rfl, whole_cons, hwhole]; simp [whole]⟩
       cases arg with
-      | borrow => simp [Arg.own?] at hp
-      | «mut» => simp [Arg.own?] at hp
+      | borrow => simp [Arg.isCaptured] at hp
+      | «mut» place =>
+        simp only [Mir.captured] at hc
+        split at hc
+        · simp_all
+        · simp_all
+        · rename_i place' heq hk
+          cases heq
+          obtain ⟨_, hc⟩ := ok_if hc
+          obtain ⟨_, _, hc⟩ := ok_bind hc
+          obtain ⟨s₁, h₁, h₂⟩ := ok_bind hc
+          obtain ⟨⟨s₂, changed', more⟩, h₃, h₄⟩ := ok_bind h₂
+          have := ok_pure h₄; simp only [Prod.mk.injEq] at this
+          obtain ⟨rfl, _⟩ := this
+          simp only [Mem.captured]
+          exact later (weaker_lend h₁) h₃
+        · cases hc
+      | lend place =>
+        simp only [Mir.captured] at hc
+        split at hc
+        · simp_all
+        · rename_i place' heq hk
+          cases heq
+          obtain ⟨_, hc⟩ := ok_if hc
+          obtain ⟨_, _, hc⟩ := ok_bind hc
+          obtain ⟨s₁, h₁, h₂⟩ := ok_bind hc
+          obtain ⟨⟨s₂, changed', more⟩, h₃, h₄⟩ := ok_bind h₂
+          have := ok_pure h₄; simp only [Prod.mk.injEq] at this
+          obtain ⟨rfl, _⟩ := this
+          simp only [Mem.captured]
+          exact later (weaker_lend h₁) h₃
+        · simp_all
+        · cases hc
       | own o =>
         simp only [Mir.captured] at hc
         split at hc
@@ -68,8 +139,8 @@ theorem captured_sound (h : Inv c extra m s) (hs : Simple c) {args : List Arg} (
           obtain ⟨⟨s₂, changed', more⟩, h₄, h₅⟩ := ok_bind h₃
           have := ok_pure h₅; simp only [Prod.mk.injEq] at this
           obtain ⟨rfl, _⟩ := this
-          obtain ⟨he, hok⟩ := operand_sound h hs (by simpa [Arg.own?] using hp.1) (n 0) h₁
-          simp only [List.filterMap_cons, show Arg.own? (.own o) = some o from rfl, Mem.operands, bind, Except.bind]
+          obtain ⟨he, hok⟩ := operand_sound h hs (by simpa [Arg.isCaptured] using hp.1) (n 0) h₁
+          simp only [Mem.captured, bind, Except.bind]
           cases ho : m.operand c (n 0) o with
           | error e => exact ⟨fun e' h' => (by cases h'; exact he e ho), fun _ _ h' => by cases h'⟩
           | ok r =>
@@ -77,7 +148,7 @@ theorem captured_sound (h : Inv c extra m s) (hs : Simple c) {args : List Arg} (
             obtain ⟨hI, hpend, hwhole⟩ := hok m₁ v ho
             obtain ⟨he', hok'⟩ := ih hI (by simpa using hp.2) (fun i => n (i + 1)) h₄
             dsimp only
-            cases ho' : m₁.operands c (fun i => n (i + 1)) (args.filterMap (·.own?)) with
+            cases ho' : m₁.captured c (fun i => n (i + 1)) args with
             | error e => exact ⟨fun e' h' => (by cases h'; exact he' e ho'), fun _ _ h' => by cases h'⟩
             | ok r =>
               obtain ⟨m₂, vs⟩ := r
@@ -405,14 +476,20 @@ theorem value_sound (h : Inv c extra m s) (hs : Simple c) {target : Nat} {v : Va
       obtain ⟨rfl, _⟩ := this
       obtain ⟨he, hok⟩ := captured_sound h hs hp n h₄
       simp only [Mem.value, bind, Except.bind]
-      cases ho : m.operands c n (args.filterMap (·.own?)) with
+      cases ho : m.captured c n args with
       | error e => exact owned hk ⟨fun e' h' => (by cases h'; exact he e ho), fun _ _ h' => by cases h'⟩
       | ok r =>
         obtain ⟨m₁, vs⟩ := r
         obtain ⟨h₇, h₈⟩ := hok m₁ vs ho
-        refine owned hk ⟨fun e' h' => (by cases h'), fun m' v h' => ?_⟩
-        cases h'
-        exact ⟨Inv.alloc (v := .cons (.code symbol) (ofList vs)) (by simpa [occ] using h₇) hs (by rw [whole_cons, h₈.2]; simp [whole]), h₈.1, rfl⟩
+        dsimp only
+        have hwhole : (V.cons (.code symbol) (ofList vs)).whole = true := by rw [whole_cons, h₈.2]; simp [whole]
+        split
+        · refine owned hk ⟨fun e' h' => (by cases h'), fun m' v h' => ?_⟩
+          cases h'
+          exact ⟨Inv.alloc (v := .cons (.code symbol) (ofList vs)) (by simpa [occ] using h₇) hs hwhole, h₈.1, rfl⟩
+        · refine owned hk ⟨fun e' h' => (by cases h'), fun m' v h' => ?_⟩
+          cases h'
+          exact ⟨by simpa [occ] using h₇, h₈.1, hwhole⟩
     · cases h₂
   | address | constant | call => simp [Value.isSimple] at hp
 

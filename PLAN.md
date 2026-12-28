@@ -280,8 +280,10 @@ rules and measurements. The reasons for some choices:
   Whoever looks at the hole is wrong. Several parts of a value can be lent at the same time, if they do not overlap. The other way would have been an address, as in the real program. Then a pointer
   has to stay valid while others change things, and which pointers and borrowed variables can exist next to each other is a tree, as in Stacked Borrows for Rust. With a hole, a parameter is nearly an owned
   variable, and most of the proofs stayed the same. The price is that somebody has to believe that both are the same
-- [ ] Pointers in variables, such as `let a = p.a.mut`, and functions that give a `mut`: 2.5 %. The value would come back where the checker ends the loan, so the machine has to know that place
-- [ ] Functions that change what they have captured: 8 %. They could be lent the variables in the same way, for each call
+- [ ] Pointers in variables, such as `let a = p.a.mut`, and functions that give a `mut`: 1.6 %, which is nearly all that is left. The value would come back where the checker ends the loan, so the machine has to know that place
+- [x] Functions that change what they have captured, with which it is 98 % (2026-12-28). Whoever gets such a function gets what it changes along with it, for as long as the call takes. The other way was to
+  leave everything where it is, and to say in the proof that nobody touches it for as long as the function exists. Then every statement would have to keep that. Now it only has to be true at the moment of the
+  call, which the checker knows. For that, a function that is lent became a kind of `mut` parameter in the last form (`pointer lent`), also in the compiler
 - [ ] What `Promise` says about the functions of the runtime is only written down. It could be tested, for example with random calls
 - [ ] Threads. The checker relies on a function value owning what it has captured, and on counts that are atomic
 - [ ] To move a `unique` out of a loop

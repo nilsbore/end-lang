@@ -197,6 +197,12 @@ def Arg.own? : Arg → Option Operand
   | .own v => some v
   | _ => none
 
+/-- What a function without a name can capture. -/
+def Arg.isCaptured : Arg → Bool
+  | .own v => v.isSimple
+  | .borrow _ => false
+  | .mut _ | .lend _ => true
+
 def Input.isSimple : Input → Bool
   | .read place => place.isSimple
   | .const _ _ => true
@@ -208,8 +214,7 @@ def Value.isSimple : Value → Bool
   | .boxed v | .widen v => v.isSimple
   | .length place => place.isSimple
   | .func _ => true
-  -- Those that change what they have captured are not covered.
-  | .closure _ args => args.all fun arg => arg.own?.any (·.isSimple)
+  | .closure _ args => args.all (·.isCaptured)
   | .negate v | .not v | .convert v => v.isSimple
   | .binary _ a b => a.isSimple && b.isSimple
   | _ => false
@@ -412,6 +417,16 @@ def buildList (m : Mem) (id : Nat) (v : V) : Mem × V :=
   | .vec _ => let (m, a) := m.alloc v; (m, .ref a)
   | _ => (m, v)
 
+/-- What a function without a name keeps. Of what it can change, there is nothing in it: that is lent whenever somebody calls it. -/
+def captured (m : Mem) (n : Nat → Int) : List Arg → Run (Mem × List V)
+  | [] => pure (m, [])
+  | arg :: args => do
+    let (m, v) ← match arg with
+      | .own v => m.operand c (n 0) v
+      | _ => pure (m, .num 0)
+    let (m, vs) ← m.captured (fun i => n (i + 1)) args
+    pure (m, v :: vs)
+
 /-- `n 0` is the number that comes out of a computation. It can be any. -/
 def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
   | .use v => m.operand c (n 0) v
@@ -433,8 +448,10 @@ def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
   | .func symbol => pure (m, .code symbol)
   -- The function, and then everything that it has captured.
   | .closure symbol args => do
-    let (m, vs) ← m.operands c n (args.filterMap (·.own?))
-    pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
+    let (m, vs) ← m.captured c n args
+    -- One that changes something cannot be copied, so nobody counts its owners.
+    if args.all (·.own?.isSome) then pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
+    else pure (m, .cons (.code symbol) (.ofList vs))
   | .length place => do let _ ← m.read c place; pure (m, .num (n 0))
   | .boxed v => do
     let (m, v) ← m.operand c (n 0) v

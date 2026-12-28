@@ -1,4 +1,5 @@
 import Mir.Theorem
+import Mir.Run
 
 /-!
 The theorems would also be true if nothing was ever accepted, or if the machine never complained. These examples show that neither is so.
@@ -40,7 +41,7 @@ def right : List Op := [
   .assign 1 (.use (.move 0))]
 
 example : ok right = true := by native_decide
-example : (function right).isCovered = true := by native_decide
+example : (context right).isCovered = true := by native_decide
 
 -- Without `unique`, somebody else could see the change.
 example : ok [.assign 3 (.use (.copy inner)), .replace inner (.move 3), .assign 1 (.use (.move 0))] = false := by native_decide
@@ -129,7 +130,7 @@ theorem nothing (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ 
 /-- One that got something to change it can leave it as it is. -/
 theorem unchanged (owns : Nat → Bool) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none) (place : Place) (v : V) (hv : v.whole = true) :
     Promise owns [.mut place] [v] m m (.num 0) [some v] :=
-  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun i _ h => (by cases i <;> simp_all), rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
+  ⟨rfl, hp, hf, fun a => by simp [given, backs, V.occ], fun i arg h => (by cases i with | zero => cases h; exact ⟨v, rfl, hv⟩ | succ i => simp at h), rfl, rfl, fun _ h => h, fun _ _ _ _ h => h, fun _ _ _ _ _ h _ => h⟩
 
 /-! Several members of a value can be lent at the same time. -/
 
@@ -152,7 +153,7 @@ def swaps (first second : Place) : Context := ⟨pairs, fun name => if name = "s
 def left : Place := ⟨some 0, [.field 0]⟩
 def right' : Place := ⟨some 0, [.field 1]⟩
 
-def isFine (c : Context) : Bool := (check c).isOk && c.function.isCovered
+def isFine (c : Context) : Bool := (check c).isOk && c.isCovered
 
 example : isFine ⟨pairs, fun _ => none, fun _ => none, swap⟩ = true := by native_decide
 example : isFine (swaps left right') = true := by native_decide
@@ -193,6 +194,63 @@ def looks (place : Place) : Except Fault V := do
 example : is (looks right') (.ref 1) = true := by native_decide
 example : isWrong (looks left) = true := by native_decide
 example : isWrong (looks ⟨some 0, []⟩) = true := by native_decide
+
+/-! Functions that change what they have captured. -/
+
+namespace Changing
+
+/-- A number, one on the heap, and a function that gives a number. -/
+def types : Array Ty := #[⟨"i32", 4, false, .plain "i32"⟩, ⟨"Box", 8, true, .box 0⟩, ⟨"() -> i32", 8, true, .func ⟨[], 0, false⟩⟩]
+
+def number : Param := ⟨0, .owned, false⟩
+def lent : Param := ⟨2, .pointer, true⟩
+
+/-- `fn() => x = y.share`, which changes `x` and has its own `y`. -/
+def change : Function := ⟨"change", ⟨[], 0, false⟩, [1, 2], [number, ⟨1, .pointer, false⟩, ⟨1, .borrowed, false⟩], 0,
+  [⟨{ live := [1, 2] }, [.replace ⟨some 1, []⟩ (.copy ⟨some 2, []⟩), .assign 0 (.use five)], .return⟩]⟩
+
+def outside : List (Nat × Loan) := [(0, ⟨.changes, none, []⟩)]
+
+/-- Calls a function that it gets. -/
+def once : Function := ⟨"once", ⟨[lent], 0, false⟩, [], [lent, number], 1,
+  [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) [])], .return⟩]⟩
+
+/-- Calls it, and passes it on. -/
+def twice : Function := ⟨"twice", ⟨[lent], 0, false⟩, [], [lent, number, number], 2,
+  [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) []), .assign 2 (.call (.func "once") [.lend ⟨some 0, []⟩])], .return⟩]⟩
+
+/-- Makes two numbers on the heap, and a function that changes the first one. -/
+def main (between : List Op) : Function := ⟨"main", ⟨[], 1, false⟩, [], [⟨1, .owned, false⟩, ⟨1, .owned, false⟩, ⟨2, .owned, false⟩, number, number], 0,
+  [⟨{}, [.assign 0 (.boxed five), .assign 1 (.boxed five), .assign 2 (.closure "change" [.mut ⟨some 0, []⟩, .own (.copy ⟨some 1, []⟩)])] ++ between ++
+    [.release 2, .release 1], .return⟩]⟩
+
+def module (between : List Op) : Module :=
+  { types, functions := [main between, once, twice, change],
+    signatures := [main between, once, twice, change].map fun f => (f.symbol, f.signature) }
+
+def callTwice : Op := .assign 3 (.call (.func "twice") [.lend ⟨some 2, []⟩])
+
+def isFine (between : List Op) : Bool := (module between).check.isEmpty && (module between).functions.all fun f => ((module between).context f).isCovered
+
+example : isFine [callTwice] = true := by native_decide
+example : isFine [callTwice, .assign 4 (.call (.value ⟨some 2, []⟩) [])] = true := by native_decide
+-- The function cannot be used any more after somebody else has used what it changes.
+example : isFine [callTwice, .replace ⟨some 0, []⟩ (.copy ⟨some 1, []⟩), callTwice] = false := by native_decide
+-- Nobody can have a second one.
+example : isFine [.assign 0 (.boxed five), callTwice] = false := by native_decide
+
+/-- The first number at the end, and what is left on the heap. -/
+def result (between : List Op) : Run (Option V × List (Option Nat)) := do
+  let f := main between
+  let k ← (module between).program.runs 7 100 ((module between).program.begin f f.blocks.head!)
+  pure (k.mem.loc 0, (List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
+
+-- It is the second one now, with a single owner, and the first one is gone.
+example : is (result [callTwice]) (some (.ref 1), [none, some 1]) = true := by native_decide
+-- Without a call, the function has changed nothing.
+example : is (result []) (some (.ref 0), [some 1, none]) = true := by native_decide
+
+end Changing
 
 /-! And whole programs are accepted, such as one whose `main` calls a function that gives its argument back. -/
 

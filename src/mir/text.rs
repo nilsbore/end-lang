@@ -259,6 +259,7 @@ impl Printer<'_> {
             Arg::Own(operand) => format!("own {}", self.operand(operand)),
             Arg::Borrow(input) => format!("borrow {}", self.input(input)),
             Arg::Mut(place) => format!("mut {}", self.place(place)),
+            Arg::Lend(place) => format!("lend {}", self.place(place)),
         };
         args.iter().map(arg).collect::<Vec<_>>().join(" , ")
     }

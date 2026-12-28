@@ -403,13 +403,23 @@ def arguments (s : State) : List Arg → List Param → Checked (State × List P
       match value with
       | .const _ _ => arguments s args params
       | .read place =>
-        if carries s place && c.counted found && !param.isLent then throw "a function that changes variables can only be lent"
+        if carries s place && c.counted found then throw "a function that changes variables can only be lent"
         let (s, changed, read) ← arguments (s.shared place) args params
         pure (s, changed, place :: read)
     | .mut place, .pointer =>
-      if param.isLent then throw "a function that is lent is passed like a value"
+      if param.isLent then throw "a function is lent in another way"
       let (s, changed, read) ← arguments (← lend c s place param) args params
       pure (s, place :: changed, read)
+    | .lend place, .pointer => do
+      if !param.isLent then throw "only functions are lent"
+      -- Two others cannot have the same one, since the first could call it while it changes something itself.
+      if carries s place then
+        let (s, changed, read) ← arguments (← lend c s place param) args params
+        pure (s, place :: changed, read)
+      else
+        c.expect (← read c s place) param.ty
+        let (s, changed, read) ← arguments ((touch c s place .read).shared place) args params
+        pure (s, changed, place :: read)
     | _, _ => throw "an argument is passed in the wrong way"
   | _, _ => throw "the function has another number of parameters"
 
@@ -423,7 +433,12 @@ def captured (s : State) : List Arg → List Param → Checked (State × List Pl
       c.expect found param.ty
       let (s, changed, more) ← captured s args params
       pure (s, changed, loans ++ more)
-    | .mut place, .pointer =>
+    | .lend place, .pointer => do
+      if !param.isLent then throw "only functions are lent"
+      let (s, changed, more) ← captured (← lend c s place param) args params
+      pure (s, place :: changed, ⟨.changes, place⟩ :: more)
+    | .mut place, .pointer => do
+      if param.isLent then throw "a function is lent in another way"
       let (s, changed, more) ← captured (← lend c s place param) args params
       pure (s, place :: changed, ⟨.changes, place⟩ :: more)
     | _, _ => throw "this is captured in the wrong way"
@@ -478,8 +493,8 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     apart c s changed (first ++ read)
     c.expect signature.result ty
     unless' (signature.givesMut = (kind = .pointer) && kind ≠ .borrowed) "this is the wrong kind of result"
-    unless' (!signature.givesMut || !changed.isEmpty) "the pointer comes from nowhere"
-    return (s, if signature.givesMut then changed.map (⟨.at, ·⟩) else [])
+    unless' (!signature.givesMut || args.any (·.mut?.isSome)) "the pointer comes from nowhere"
+    return (s, if signature.givesMut then (args.filterMap (·.mut?)).map (⟨.at, ·⟩) else [])
   | _, _ =>
   unless' (kind = .owned || kind = .borrowed && !c.counted ty) s!"variable {target} cannot have such a value"
   match v with
@@ -601,7 +616,10 @@ def leaveOut (s : State) (id : Nat) : State :=
   let others := s.loans.filter (·.1 ≠ id)
   let loans := if (c.var id).kind = .owned then others else others.flatMap fun (other, loan) =>
     if loan.place.root = some id then
-      own.map fun found => (other, { found with kind := if loan.kind = .changes then .changes else .at })
+      if loan.kind ≠ .changes then own.map fun found => (other, { found with kind := .at })
+      -- It still changes something, which nobody here can use any more.
+      else if own.isEmpty then [(other, ⟨.changes, none, []⟩)]
+      else own.map fun found => (other, { found with kind := .changes })
     else [(other, loan)]
   { (s.forget id) with live := s.live.filter (· ≠ id), loans }
 

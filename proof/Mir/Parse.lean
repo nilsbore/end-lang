@@ -179,6 +179,7 @@ def args (types : Types) (words : List String) : Read (List Arg) :=
     | "own" :: rest => return .own (← operand types rest)
     | "borrow" :: rest => return .borrow (← input types rest)
     | ["mut", to] => return .mut (← place types to)
+    | ["lend", to] => return .lend (← place types to)
     | words => throw s!"this is no argument: {words}"
 
 def value (types : Types) (words : List String) : Read Value := do

@@ -203,19 +203,43 @@ pub fn annotate(types: &Types, function: &mut Function) -> Checked<()> {
 
 /// Leave out variables that nothing uses any more, so that only what matters is there to read, and to check.
 fn forget_unused(types: &Types, function: &Function, entries: &mut [Option<State>]) {
-    let used = super::optimize::used_later(function);
-    for (entry, mut needed) in entries.iter_mut().zip(used) {
-        let Some(state) = entry.take() else { continue };
-        let checker = Checker { types, function, state, is_searching: false };
+    let mut used = super::optimize::used_later(function);
+    for (entry, needed) in entries.iter().zip(&mut used) {
+        let Some(state) = entry else { continue };
         // A contradiction says that control never gets here, whatever it is about.
-        if let Some(place) = checker.contradiction() {
+        if let Some(place) = (Checker { types, function, state: state.clone(), is_searching: false }).contradiction() {
             in_place(place, &mut |id| needed.add(id));
         }
-        let mut state = checker.state;
+    }
+    // Who calls a function needs what that changes, on all ways that lead there.
+    let mut captured = vec![Bits::default(); entries.len()];
+    let mut open: Vec<BlockId> = (0..entries.len()).rev().collect();
+    while let Some(index) = open.pop() {
+        let Some(state) = &entries[index] else { continue };
+        let mut missing: Vec<LocalId> = Vec::new();
+        for (id, loans) in &state.loans {
+            if used[index].has(*id) || missing.contains(id) {
+                missing.extend(loans.iter().filter(|loan| loan.kind == LoanKind::Captured && loan.place.local != OUTSIDE).map(|loan| loan.place.local));
+            }
+        }
+        for target in function.blocks[index].end.targets() {
+            missing.extend(captured[target].all());
+        }
+        missing.retain(|id| state.live.has(*id) && !captured[index].has(*id));
+        if !missing.is_empty() {
+            missing.into_iter().for_each(|id| {
+                captured[index].add(id);
+                used[index].add(id);
+            });
+            open.push(index);
+            open.extend((0..entries.len()).filter(|other| function.blocks[*other].end.targets().contains(&index)));
+        }
+    }
+    for (entry, needed) in entries.iter_mut().zip(used) {
+        let Some(state) = entry else { continue };
         for id in state.live.all().filter(|id| !needed.has(*id) && !is_owner(types, function, *id)).collect::<Vec<_>>() {
             state.leave_out(function, id);
         }
-        *entry = Some(state);
     }
 }
 
@@ -231,6 +255,10 @@ impl State {
                 let kind = if loans[position].kind == LoanKind::Captured { LoanKind::Captured } else { LoanKind::Mut };
                 loans.retain(|loan| loan.place.local != id);
                 loans.extend(own.iter().map(|loan| Loan { kind, place: loan.place.clone() }));
+                // It still changes something, which nobody here can use any more.
+                if kind == LoanKind::Captured && own.is_empty() {
+                    loans.push(Loan { kind, place: Place::local(OUTSIDE) });
+                }
                 loans.sort();
                 loans.dedup();
             }
@@ -910,7 +938,11 @@ impl<'a> Checker<'a> {
                             let found = self.operand(operand, loans)?;
                             self.expect(found, param.ty)?;
                         }
-                        (Arg::Mut(place), Kind::Pointer) => {
+                        (Arg::Mut(place), Kind::Pointer) if !param.is_lent => {
+                            self.lend(place, param)?;
+                            loans.push(Loan { kind: LoanKind::Captured, place: place.clone() });
+                        }
+                        (Arg::Lend(place), Kind::Pointer) if param.is_lent => {
                             self.lend(place, param)?;
                             loans.push(Loan { kind: LoanKind::Captured, place: place.clone() });
                         }
@@ -918,7 +950,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // Each of them can be changed by the function, and so by nobody else.
-                let changed = args.iter().filter_map(|arg| if let Arg::Mut(place) = arg { Some(place) } else { None });
+                let changed = args.iter().filter_map(|arg| if let Arg::Mut(place) | Arg::Lend(place) = arg { Some(place) } else { None });
                 self.apart(&changed.collect::<Vec<_>>(), &[])?;
             }
             Value::Borrow(_) | Value::Address(_) | Value::Call(..) => return Err(format!("variable {} cannot have such a value", target)),
@@ -954,6 +986,7 @@ impl<'a> Checker<'a> {
     fn call(&mut self, callee: &Callee, signature: &Signature, args: &[Arg]) -> Checked<Vec<Place>> {
         let mut read: Vec<&Place> = Vec::new();
         let mut changed: Vec<&Place> = Vec::new();
+        let mut lent: Vec<&Place> = Vec::new();
         if let Callee::Value(place) = callee {
             let ty = self.read(place)?;
             let Shape::Func(found) = self.types.shape(ty) else { return Err("this is no function".to_string()) };
@@ -982,7 +1015,7 @@ impl<'a> Checker<'a> {
                     let found = self.input(input)?;
                     self.expect(found, param.ty)?;
                     if let Input::Place(place) = input {
-                        if self.carries(place.local) && self.types.get(found).counted && !param.is_lent {
+                        if self.carries(place.local) && self.types.get(found).counted {
                             return Err("a function that changes variables can only be lent".to_string());
                         }
                         // It can make itself an owner.
@@ -990,17 +1023,27 @@ impl<'a> Checker<'a> {
                         read.push(place);
                     }
                 }
-                (Arg::Mut(place), Kind::Pointer) => {
-                    if param.is_lent {
-                        return Err("a function that is lent is passed like a value".to_string());
-                    }
+                (Arg::Mut(place), Kind::Pointer) if !param.is_lent => {
                     self.lend(place, param)?;
                     changed.push(place);
+                }
+                // Two others cannot have the same one, since the first could call it while it changes something itself.
+                (Arg::Lend(place), Kind::Pointer) if param.is_lent && self.carries(place.local) => {
+                    self.lend(place, param)?;
+                    lent.push(place);
+                }
+                (Arg::Lend(place), Kind::Pointer) if param.is_lent => {
+                    let found = self.read(place)?;
+                    self.expect(found, param.ty)?;
+                    self.touch(place, Use::Read);
+                    self.shared(place);
+                    read.push(place);
                 }
                 _ => return Err("an argument is passed in the wrong way".to_string()),
             }
         }
-        self.apart(&changed, &read)?;
+        let all: Vec<_> = changed.iter().chain(&lent).copied().collect();
+        self.apart(&all, &read)?;
         Ok(changed.into_iter().cloned().collect())
     }
 

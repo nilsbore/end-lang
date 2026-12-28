@@ -57,7 +57,7 @@ fn in_args(args: &[Arg], each: &mut dyn FnMut(LocalId)) {
         match arg {
             Arg::Own(operand) => in_operand(operand, each),
             Arg::Borrow(input) => in_input(input, each),
-            Arg::Mut(place) => in_place(place, each),
+            Arg::Mut(place) | Arg::Lend(place) => in_place(place, each),
         }
     }
 }

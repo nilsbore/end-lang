@@ -92,7 +92,7 @@ pub struct Signature {
 pub struct Param {
     pub ty: TypeId,
     pub kind: Kind,
-    /// A function that may change variables of the caller. It can be called, but never kept.
+    /// A function that may change variables of the caller. It can be called, but never kept. Its kind is always `Pointer`, but it is passed as it is.
     pub is_lent: bool,
 }
 
@@ -223,6 +223,8 @@ pub enum Arg {
     Own(Operand),
     Borrow(Input),
     Mut(Place),
+    /// A function. If it changes something, nobody else can use what that is until the call is over.
+    Lend(Place),
 }
 
 pub use crate::ir::Constant;

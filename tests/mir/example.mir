@@ -158,7 +158,7 @@ block 0
   holds %0
   %1_found = list
   %4 = closure "fn 0 in :names" mut %1_found
-  %3 = call "-prelude:-prelude.Vec[T].each[.Tree]" borrow read %0_trees , borrow read %4
+  %3 = call "-prelude:-prelude.Vec[T].each[.Tree]" borrow read %0_trees , lend %4
   release %4
   %5 = move %1_found
   return
@@ -306,9 +306,9 @@ block 0
   %2 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_found , own copy %0_tree.1_name
   return
 
-function "-prelude:-prelude.Vec[T].each[.Tree]" ( borrowed Vec[Tree] , borrowed lent (Tree)->() ) -> ()
+function "-prelude:-prelude.Vec[T].each[.Tree]" ( borrowed Vec[Tree] , pointer lent (Tree)->() ) -> ()
   var %0_self borrowed Vec[Tree]
-  var %1_f borrowed lent (Tree)->()
+  var %1_f pointer lent (Tree)->()
   var %2_item borrowed Tree
   var %3 owned ()
   var %4 owned i32

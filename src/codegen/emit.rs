@@ -1088,9 +1088,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.locals.push(address);
                 continue;
             }
-            let address = if local.kind == mir::Kind::Pointer && is_param {
+            let address = if local.kind == mir::Kind::Pointer && !local.is_lent && is_param {
                 next_param()
-            } else if local.kind == mir::Kind::Pointer {
+            } else if local.kind == mir::Kind::Pointer && !local.is_lent {
                 let space = self.fresh();
                 let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", space);
                 space
@@ -1185,7 +1185,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     fn address(&mut self, function: &mir::Function, place: &mir::Place) -> Result<(String, Rc<Type>), String> {
         let mut address = self.locals[place.local].clone();
         let local = &function.locals[place.local];
-        if local.kind == mir::Kind::Pointer && place.local >= function.params() {
+        if local.kind == mir::Kind::Pointer && !local.is_lent && place.local >= function.params() {
             address = self.value(format!("load ptr, ptr {}, align 8", address));
         }
         let mut ty = self.ty(local.ty);
@@ -1683,7 +1683,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     false => "null".to_string(),
                 };
                 let size = CLOSURE_CAPTURES - BOX_HEADER + captured.size;
-                let changes = args.iter().any(|arg| matches!(arg, Arg::Mut(_)));
+                let changes = args.iter().any(|arg| matches!(arg, Arg::Mut(_) | Arg::Lend(_)));
                 let object = if changes && !captured.counted {
                     // It cannot outlive the variables that it changes, so it does not need the heap.
                     let object = self.fresh();
@@ -1705,6 +1705,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                         Arg::Mut(place) => {
                             let address = self.address(function, place)?.0;
                             self.line(format!("store ptr {}, ptr {}, align 8", address, slot));
+                        }
+                        // It stays with whoever has lent it.
+                        Arg::Lend(place) => {
+                            let address = self.address(function, place)?.0;
+                            let value = self.value(format!("load ptr, ptr {}, align 8", address));
+                            self.line(format!("store ptr {}, ptr {}, align 8", value, slot));
                         }
                         Arg::Borrow(_) => unreachable!("{:?} is not captured", arg),
                     }
@@ -1790,7 +1796,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     passed.push(format!("{} {}", ty.scalar().unwrap_or_default(), value));
                     continue;
                 }
-                Arg::Borrow(Input::Place(place)) => self.address(function, place)?.0,
+                Arg::Borrow(Input::Place(place)) | Arg::Lend(place) => self.address(function, place)?.0,
                 Arg::Own(mir::Operand::Move(id)) => self.locals[*id].clone(),
                 Arg::Own(operand) => {
                     let space = self.space(ty.size, ty.align);

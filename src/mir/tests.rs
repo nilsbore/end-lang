@@ -210,6 +210,36 @@ fn gaps_are_closed() {
     assert_eq!(change(false, vec![Op::Unique(Place::local(0))]), Ok(()));
     assert!(change(false, Vec::new()).is_err());
     assert!(change(true, Vec::new()).is_err());
+
+    // Two functions that both change `n`: the first could call the second while it changes `n` itself.
+    let nothing = Signature { params: Vec::new(), result: 0, gives_mut: false };
+    let types = Types(vec![plain("i32", 4, false, Shape::Plain("i32")), plain("() -> i32", 8, true, Shape::Func(Box::new(nothing)))]);
+    let lent = Param { ty: 1, kind: Kind::Pointer, is_lent: true };
+    let make = Op::Assign(1, Value::Closure("c".to_string(), vec![param(0, Kind::Pointer)], vec![Arg::Mut(Place::local(0))]));
+    let call = |args: Vec<Arg>| {
+        let signature = Signature { params: vec![lent; args.len()], result: 0, gives_mut: false };
+        Op::Assign(2, Value::Call(Callee::Func("g".to_string(), false), Box::new(signature), args))
+    };
+    let function = |params: Vec<Param>, blocks: Vec<Block>| {
+        let kinds = [param(0, Kind::Owned), param(1, Kind::Owned), param(0, Kind::Owned)];
+        let locals = kinds.iter().enumerate().map(|(id, own)| *params.get(id).unwrap_or(own)).map(|param| Local { ty: param.ty, kind: param.kind, is_lent: param.is_lent });
+        let signature = Signature { params: params.clone(), result: 0, gives_mut: false };
+        let function = Function { symbol: "f".to_string(), signature, locals: locals.collect(), captures: Vec::new(), result: 2, blocks };
+        check::check(&types, &function)
+    };
+    let block = |live: &[LocalId], ops: Vec<Op>, end: End| {
+        let mut entry = check::State::default();
+        live.iter().for_each(|id| entry.live.add(*id));
+        Block { entry, statements: ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect(), end }
+    };
+    let lend = || Arg::Lend(Place::local(1));
+    let calls = |args: Vec<Arg>| function(vec![param(0, Kind::Pointer)], vec![block(&[0], vec![make.clone(), call(args), Op::Release(1)], End::Return)]);
+    assert_eq!(calls(vec![lend()]), Ok(()));
+    assert!(calls(vec![lend(), lend()]).is_err());
+
+    // That a function changes something is never forgotten, also if nothing else is known about that. Otherwise it could be copied.
+    let two = vec![block(&[0], vec![make.clone()], End::Goto(1)), block(&[1], vec![call(vec![lend(), lend()]), Op::Release(1)], End::Return)];
+    assert!(function(vec![param(0, Kind::Pointer)], two).is_err());
 }
 
 /// `swap(p.a.mut, p.b.mut)` is fine, but nothing can be lent twice.
