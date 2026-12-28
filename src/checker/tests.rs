@@ -1646,9 +1646,48 @@ def any(x: T) -> ref[x] T for T: type = x\ndef take(c: C) -> () = print(c.n)\nde
     // Nobody has written one here
     accepts(&with("let all = [a]\n    let b = all[0]\n    all[0].n = 2\n    print(b.n)"));
     rejects(&with("let b = same(a)\n    b.n = 2\n    print(b.n)"), "`b` is a `ref`, so it cannot be changed. Write `.share` where `b` gets its value for one of your own");
+    for code in ["let m = b.mut\n    print(m.n)", "match b.mut:\n        | {n} => print(n)"] {
+        rejects(&with(&format!("let b = same(a)\n    {}", code)), "`b` is a `ref`, so it cannot be changed");
+    }
+    rejects(&with("let l = [1]\n    let b = any(l)\n    for x in b.mut: x = 5"), "`b` is a `ref`, so it cannot be changed");
+    // Another value for the variable, which does not borrow from `a` any more
+    accepts(&with("let b = same(a)\n    b = same(o)\n    a.n = 2\n    print(b.n)"));
+    rejects(&with("let b = same(a)\n    b = same(o)\n    o.n = 2\n    print(b.n)"), "`o.n` cannot be changed while it is borrowed");
     rejects("def type C = {n: i32}\ndef f() -> ref C =\n    let c = C(n = 1)\n    c", "this borrows from `c`, which ends with the function");
     // Except for built-in types, where nothing in a value could be changed
     accepts("def same(x: String) -> ref[x] String = x\ndef f() -> () =\n    let a = \"a\"\n    let b = same(a)\n    a = \"b\"\n    print(b)");
+}
+
+/// The type of a function says if it gives a `ref`, also without a call.
+#[test]
+fn function_values_give_refs() {
+    let with = |code: &str| {
+        format!(
+            "def type P without copy = {{n: i32}}\ndef type C = {{n: i32}}\ndef g(x: P) -> ref[x] P = x\ndef h(x: C) -> ref[x] C = x\ndef any(x: T) -> ref[x] T for T: type = x
+def own(x: P) -> P = x.share\ndef use(f: (P) -> P, x: P) -> P = f(x)\ndef useC(f: (C) -> C, x: C) -> C = f(x)\ndef useN(f: (P) -> {{n: i32}}, x: P) -> i32 = f(x).n
+def f() -> () =\n    let p = P(n = 1)\n    let c = C(n = 1)\n    let ps = [P(n = 1)]\n    {}",
+            code
+        )
+    };
+    let locked = "cannot be changed while it is borrowed";
+    rejects(&with("let f = g\n    let b = f(p)\n    p.n = 2\n    print(b.n)"), locked);
+    rejects(&with("let f = h\n    let b = f(c)\n    c.n = 2\n    print(b.n)"), locked);
+    rejects(&with("let b = ps.map(g)\n    ps[0].n = 2\n    print(b[0].n)"), locked);
+    rejects(&with("let b = ps.map(any)\n    ps[0].n = 2\n    print(b[0].n)"), locked);
+    rejects(&with("let f = g\n    let b = f(p)\n    b.n = 2"), "`b` is a `ref`, so it cannot be changed");
+    accepts(&with("let f = g\n    let b = f(p).share\n    p.n = 2\n    print(b.n)"));
+    accepts(&with("let b = ps.map(own)\n    ps[0].n = 2\n    print(b[0].n)"));
+    accepts(&with("let b = collect(ps.items().map(g).shared())\n    ps[0].n = 2\n    print(b[0].n)"));
+    // Such a function is none that gives a value of its own, unless that is always copied
+    let gives = "this function gives a `ref`, but one that gives a value of its own is needed. Write `fn(x) => f(x).share`";
+    rejects(&with("print(use(g, p).n)"), gives);
+    rejects(&with("let all: Vec[(P) -> P] = [g]\n    print(all.len())"), gives);
+    rejects(&with("let all: Vec[P] = ps.map(g)\n    print(all.len())"), gives);
+    accepts(&with("print(use(fn(x) => g(x).share, p).n)"));
+    accepts(&with("print(use(own, p).n)"));
+    accepts(&with("print(useC(h, c).n)"));
+    accepts(&with("print(useN(g, p))"));
+    accepts(&with("let f: (String) -> String = any\n    print(f(\"a\"))"));
 }
 
 #[test]

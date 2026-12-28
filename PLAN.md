@@ -766,7 +766,8 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
   `ps.items().shared()` make shares, and the messages say so. Texts, numbers and tuples of what is always copied have no fields to change, so they need no `ref`
 - [x] **Decided (2026-12-28): where a `ref` is written, there is one.** It is something that somebody has chosen, so nothing turns it into a copy. That was not so for a type that is always copied: `let b = f(a)` was a copy if
   `f` gives a `ref[x] C`, and an `Option[ref C]` did not keep `a` as it was if it came from a parameter. Now the type of such a call is `ref C`, the arguments that it can come from are borrowed, and a function cannot give a `ref`
-  of its own variable. Nothing in the library or the examples had to change. A `ref String` is still a `String`, and so for all built-in types, since nobody can mistake a copy for a reference there
+  of its own variable. The type of such a function as a value is `(C) -> ref C`. Before, `let h = f` forgot the `ref`, so `h(x)` and `v.map(f)` made shares without a word, also of a `Random`.
+  Nothing in the library or the examples had to change. A `ref String` is still a `String`, and so for all built-in types, since nobody can mistake a copy for a reference there
 - [x] **Decided (2026-12-28): `ref` stays**, although compiled programs do not know it, and it is not needed for the safety of memory. Without it, `let it = v.items()` and then `v[i] = 0` copies all of `v`, and nothing says so:
   1,000 of these take 290 ms with a million numbers. With it, that is an error, and whoever wants the copy writes `.share`. An experiment on the branch `claude/ref-experiment` has the library and most examples work without it,
   which says nothing about this, because all of them were written with these errors

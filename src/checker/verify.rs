@@ -109,7 +109,7 @@ impl<'a> Verifier<'a> {
                     _ => ty,
                 };
                 let params = params.into_iter().zip(&func.params).map(written).collect();
-                self.equal(&Ty::Func(params, Box::new(result)), ty);
+                self.equal(&Ty::Func(params, Box::new(given(&func.result_permission, result))), ty);
             }
             ExprKind::Closure(closure) => {
                 let locals = &closure.body.locals;

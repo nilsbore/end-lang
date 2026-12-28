@@ -462,7 +462,11 @@ impl Maker {
             5 => {
                 let (place, name) = (self.any(), self.name("b"));
                 self.names.values.push((name.clone(), place.kind));
-                let code = if self.random.chance(60) { place.text.clone() } else { format!("lent({})", place.text) };
+                let code = match self.random.below(10) {
+                    0..=5 => place.text.clone(),
+                    6..=7 => format!("lent({})", place.text),
+                    _ => format!("through(lent, {})", place.text),
+                };
                 plain(format!("let {} = {}", name, code), move |world| {
                     let value = world.get(&place);
                     world.set(&name, value)

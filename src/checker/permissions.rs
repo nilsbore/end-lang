@@ -376,7 +376,15 @@ impl<'a> Checker<'a> {
     /// Variables were already checked. This is for a call that gives a `ref`.
     fn must_own(&mut self, expr: &Expr, mode: Mode) {
         if matches!(mode, Mode::Borrowed | Mode::Mut) && expr.ty != Ty::Never && !self.copyable(&expr.ty) {
-            self.fail("this is only borrowed, use `.share` for another owner", &expr.span);
+            // A function with a name that stands for `fn(x) => f(x)` (`wrapped_function`). Nobody else can make variables with such names.
+            let is_wrapped = matches!(&unconverted(expr).kind, ExprKind::Call(_, args) if args.iter().any(|(_, arg)| {
+                matches!(unconverted(arg).kind, ExprKind::Local(id) if self.locals[id].name.starts_with(|c: char| c.is_ascii_digit()))
+            }));
+            let message = match is_wrapped {
+                true => "this function gives a `ref`, but one that gives a value of its own is needed. Write `fn(x) => f(x).share`, where `f` is this function",
+                false => "this is only borrowed, use `.share` for another owner",
+            };
+            self.fail(message, &expr.span);
         }
     }
 
@@ -798,6 +806,12 @@ impl<'a> Checker<'a> {
         let path = Path::of(inner);
         match op {
             AccessOp::Mut => {
+                // With a `mut` to it, something would only change the reference, and not what it is for.
+                if let Ty::Held(Hold::Ref, _) = inner.ty {
+                    self.indices(inner);
+                    self.fail(self.is_reference(inner), &inner.span);
+                    return Mode::Mut;
+                }
                 if need != Need::Change {
                     let message = "`.mut` is for arguments, results and variables that change something, \
                                    not for values";

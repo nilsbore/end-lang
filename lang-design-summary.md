@@ -270,7 +270,7 @@ def main() -> () =
   copy would give the same numbers again
 - **A `ref T` is a value that belongs to somebody else.** It can be read, but not changed, and the original cannot be changed or moved until the `ref` is used for the last time. So it is no pointer: nobody can ever see a
   change through it. That also means that a change never copies something behind your back, because somebody else still needs the old value. You get such a copy only where you write `.share`
-- **Where a `ref` is written, there is one**, also for a type that is always copied. That goes for the result of a function as in `-> ref[x] Person`, and for one in another type. `f(p).share` or `let own: Person = f(p)` gives one of your own
+- **Where a `ref` is written, there is one**, also for a type that is always copied. That goes for the result of a function as in `-> ref[x] Person`, and for one in another type. `f(p).share` or `let own: Person = f(p)` gives one of your own. As a value, such a function has the type `(Person) -> ref Person`
 - A `ref` of a record is not the record itself. `people.first()` gives an `Option[ref Person]`, and `people.first().shared()` one with a person of its own.
   `people[0]` has no `ref`, so it is a copy if a `Person` is always copied. Numbers and texts have nothing in them that could be changed, so a `ref` of one is the same
 - `x.share` is another owner of all of `x`, and what is borrowed in it stays borrowed. `x.shared()` is for an `Option`, a `Result` or an iterator with a `ref` in it

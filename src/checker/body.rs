@@ -2346,7 +2346,7 @@ impl<'a> BodyChecker<'a> {
                         _ => param.ty.subst(&args),
                     });
                     let params = params.collect();
-                    let ty = Ty::Func(params, Box::new(def.result.subst(&args)));
+                    let ty = Ty::Func(params, Box::new(def.given().subst(&args)));
                     return Expr { kind: ExprKind::Func(id, args), ty, span: span.clone() };
                 }
                 _ => {}
