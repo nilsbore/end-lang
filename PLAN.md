@@ -690,7 +690,9 @@ name, and it is found next to `print`. There is no `end = ""` as in Python, beca
 text at once. Otherwise, dots for the progress of a long computation would only be seen when it is done. There is none for the error output, which nobody
 needed yet.
 
-Still open: `toChar(65).toString()` is `Some(A)`, which is hardly ever meant. Without `ToString` for an `Option`, `print(v.first())` would not work either.
+**Decided (2026-12-28): an `Option` keeps its `ToString`, without a rule of its own.** So `toChar(65).toString()` is `Some(A)`, although that is hardly ever
+meant. But `print(v.first())`, `assertEqual` and lists of them need it, and an error only for a direct call would make `Option` a special case in the compiler.
+For a number that is known to be a character, there is `char(65)`.
 
 #### Found while writing `examples/sales`
 
