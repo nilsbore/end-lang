@@ -868,7 +868,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.
   The sanitizers of `clang` look for races and wrong use of memory in them, and for races in the programs of `tests/run` with threads.
-  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. It always makes the same 3 programs, so after a change to ownership,
+  They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. Without it, they are left out, which only `--nocapture` shows. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
   belongs into `Maker::what`
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
@@ -1124,8 +1124,7 @@ Rules that are easy to miss:
 - Threads that wait for the input are counted by `reading`. They are not in the way of others, and if nothing else runs, what
   was printed is written out
 - A task or message is a `Vec` with one element for the runtime, which therefore needs to know no types
-- `changeElements` of the library is trusted: it changes elements without checking that the `Vec` has one owner.
-  `parallelEach` makes sure of that first, and gives each thread other elements
+- `parallelEach` calls `end_change_parts` of the runtime, which gives the addresses of other elements to each thread. The `Vec` has a single owner by then, who waits
 - The elements of an `Array` are in the value, which is on the stack for a variable. It can have at most 1 MB
 - Variables that only borrow do not count. `src/release.rs` keeps what they borrowed from alive while they are used
 - `push` and `takeLast` are a part of the program as long as a `Vec` has one owner and enough room (`vec_end` in `emit.rs`), and only call the
@@ -1202,7 +1201,7 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
   before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. After
-  a change there, everything has to be proven again, since the proof is about all of them. `MIR.md` explains the idea of it. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
+  a change there, everything has to be proven again, since the proof is about all of them. `MIR.md` explains the idea of it, also for threads. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes

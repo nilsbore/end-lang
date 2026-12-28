@@ -1052,9 +1052,9 @@ fn the_runtime_keeps_its_promises() {
     }
     missing.sort();
     // These never return, or get a function that nobody can look into, or are only used when there are other threads. Those can change every count
-    // at any time. `changeElements` is an exception, which `src/codegen/emit.rs` explains.
+    // at any time.
     let known = [
-        "agreedProtocol", "changeElements", "cleanupWith", "cut", "decrypt", "encrypt", "exit", "hasNothing", "hasOutgoing", "incoming", "newServer",
+        "agreedProtocol", "cleanupWith", "cut", "decrypt", "encrypt", "exit", "hasNothing", "hasOutgoing", "incoming", "newServer",
         "panic", "programPath", "sayGoodbye", "sha1", "shut", "startTask", "startTimer", "stopTimer", "stopWaiting", "taskResult",
     ];
     assert_eq!(missing, known);

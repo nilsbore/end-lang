@@ -1,4 +1,4 @@
-import Mir.Theorem
+import Mir.Threads
 import Mir.Run
 
 /-!
@@ -124,8 +124,8 @@ example : someNumber [.replace ⟨some 0, [.part 4]⟩ (.copy ⟨some 1, []⟩)]
 /-! What functions promise that nobody has checked can be kept: one that leaves everything as it is. -/
 
 theorem unchanged (isRoot : Nat → Bool) (top : Nat) (m : Mem) (hp : m.pending = []) (hf : ∀ a, m.size ≤ a → m.heap a = none)
-    (hd : ∀ a o, m.heap a = some o → o.val.isData = true) (place : Place) (v : V) : Promise isRoot top [.mut place] [v] m m false (.num 0) :=
-  ⟨fun _ _ _ _ => Respects.refl _ _, hp, hf, hd, fun a => by simp [Arg.isOwn, V.ofList, V.occ], rfl⟩
+    (hd : ∀ a o, m.heap a = some o → o.val.isData = true) (place : Place) (v : V) (hg : ∃ others kept, m.loc 0 = some (crowd others kept)) : Promise isRoot top [.mut place] [v] m m false (.num 0) :=
+  ⟨fun _ _ _ _ _ => Respects.refl _ _, by obtain ⟨o, l, hg⟩ := hg; exact ⟨o, l, l, hg, hg, .refl _ _⟩, hp, hf, hd, fun a => by simp [Arg.isOwn, V.ofList, V.occ], rfl⟩
 
 /-! Several members of a value can be lent at the same time. -/
 
@@ -235,8 +235,10 @@ example : isFine [.assign 0 (.boxed five), callTwice] = false := by native_decid
 /-- The first number at the end, and what is left on the heap. -/
 def result (between : List Op) : Run (Option V × List (Option Nat)) := do
   let f := main between
-  let k ← (linked [module between]).runs 7 100 ((linked [module between]).begin f f.blocks.head!)
-  pure (k.mem.loc k.function.result, (List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
+  let w := (linked [module between]).begin f f.blocks.head!
+  let some main := w.threads.head? | throw .types
+  let k ← (linked [module between]).runs 7 100 main
+  pure (k.mem.loc (1 + k.function.result), (List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
 
 -- It is the second one now, with a single owner, and the first one is gone.
 example : is (result [callTwice]) (some (.ref 1), [none, some 1]) = true := by native_decide
@@ -304,6 +306,50 @@ example : recursive [] = true := by native_decide
 example : recursive [.replace ⟨some 0, []⟩ (.copy ⟨some 4, []⟩)] = false := by native_decide
 
 end Pointers
+
+/-! Two threads that have the same number on the heap, and both change it. -/
+
+namespace Threads
+
+def types : Array Ty := #[⟨"i32", 4, false, .plain "i32"⟩, ⟨"Box", 8, true, .box 0⟩, ⟨"(Box, Box)", 16, true, .record [⟨0, 1⟩, ⟨8, 1⟩]⟩]
+def box : Param := ⟨1, .owned, false⟩
+
+/-- Its result has two owners of a number, for the runtime. -/
+def main : Function := ⟨"main", ⟨[], 2, false⟩, [], [box, ⟨2, .owned, false⟩], 1, [⟨{}, [.assign 0 (.boxed five), .assign 1 (.record [.copy ⟨some 0, []⟩, .move 0])], .return⟩]⟩
+
+/-- Gets one, changes it, and gives it back. -/
+def worker (first : List Op) : Function := ⟨"worker", ⟨[box], 1, false⟩, [], [box, box, ⟨0, .owned, false⟩], 1,
+  [⟨{ live := [0] }, first ++ [.replace ⟨some 0, [.inside]⟩ (.const .int 0), .assign 1 (.use (.move 0))], .return⟩]⟩
+
+def unique : List Op := [.assign 2 (.use five), .unique ⟨some 0, []⟩]
+def module (first : List Op) : Module :=
+  { types, functions := [main, worker first], signatures := [main, worker first].map fun f => (f.symbol, f.signature) }
+
+example : (module unique).check.isEmpty = true := by native_decide
+example : (module [.assign 2 (.use five)]).check.isEmpty = false := by native_decide
+
+/-- Starts both, lets them take turns in this order, and says what the runtime has after that, with the owners of each object. -/
+def run (first : List Op) (turns : List Nat) : Run (List Nat × List (Option Nat)) := do
+  let p := linked [module first]
+  let w ← World.whole p 7 0 20 (p.begin main main.blocks.head!)
+  let w ← w.finish 0
+  let w ← w.start p "worker" [.ref 0]
+  let w ← w.start p "worker" [.ref 0]
+  let w ← turns.foldlM (fun w i => w.turn p 7 i) w
+  let w ← World.whole p 7 0 20 w
+  let w ← World.whole p 7 1 20 w
+  let w ← w.finish 0
+  let w ← w.finish 0
+  pure (w.kept, (List.range w.size).map fun a => (w.heap a).map (·.count))
+
+-- Whoever is first makes a copy, and the other one can change the old one.
+example : is (run unique []) ([0, 1], [some 1, some 1]) = true := by native_decide
+-- If both look before one of them has let go of the old one, both make a copy, and the last one releases it.
+example : is (run unique [0, 1, 1, 0]) ([1, 2], [none, some 1, some 1]) = true := by native_decide
+-- What the checker does not accept goes wrong.
+example : isWrong (run [] []) = true := by native_decide
+
+end Threads
 
 /-! And whole programs are accepted, such as one whose `main` calls a function of another module. There, the same type has another number. -/
 

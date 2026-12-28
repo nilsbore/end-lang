@@ -102,4 +102,9 @@ def test "files and arrays without other threads" -> Result[(), {message: String
     assertEqual(file.readBytes(2), [255])
     let none: Array[String, 0] = Array.filled("a")
     assertEqual(none.map(fn(x) => x + x).len(), 0)
+    # Not worth another thread
+    let one = ["a"]
+    let same = one.share
+    one.mut.parallelEach(fn(x) => x = x + "b")
+    assertEqual((one.give, same.give), (["ab"], ["a"]))
     Ok(())

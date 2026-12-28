@@ -1513,6 +1513,50 @@ Vec *end_taskResult(Task *task) {
     return result;
 }
 
+// What a task has captured that changes some elements of a `Vec`.
+typedef struct {
+    char *elements;
+    int64_t count, size;
+    const Function *change;
+} Part;
+
+static void change_part(const Part *part) {
+    void (*code)(void *, const void *) = (void (*)(void *, const void *))part->change->closure.code;
+    for (int64_t i = 0; i < part->count; i++) code(part->elements + i * part->size, part->change);
+}
+
+static Vec *run_part(void *function) {
+    change_part((const Part *)((Function *)function)->closure.captures);
+    return &no_elements;
+}
+
+// Calls a function for the address of each element, on several threads. The `Vec` has a single owner, who waits until this is done. So
+// nobody else can get to any element.
+void end_change_parts(Vec *vec, int64_t size, int32_t most, const Function *change) {
+    int64_t parts = (vec->length + most - 1) / most;
+    if (parts <= 1) {
+        change_part(&(Part){vec->elements, vec->length, size, change});
+        return;
+    }
+    Task **tasks = malloc(parts * sizeof *tasks);
+    if (!tasks) end_panic("out of memory");
+    for (int64_t i = 0; i < parts; i++) {
+        Function *work = malloc(sizeof(Function) + sizeof(Part));
+        if (!work) end_panic("out of memory");
+        work->count = 1;
+        work->closure.code = (void *)run_part;
+        work->closure.release = NULL;
+        int64_t start = i * most, left = vec->length - start;
+        *(Part *)work->closure.captures = (Part){vec->elements + start * size, left < most ? left : most, size, change};
+        tasks[i] = end_start_task(work, NULL);
+    }
+    for (int64_t i = 0; i < parts; i++) {
+        end_taskResult(tasks[i]);
+        if (drop_owner(&tasks[i]->handle.count)) end_release_handle(tasks[i]);
+    }
+    free(tasks);
+}
+
 // The program for tests runs one of them, whose number is its argument.
 int32_t end_test_number(void) {
     int count;

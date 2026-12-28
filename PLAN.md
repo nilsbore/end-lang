@@ -294,14 +294,11 @@ rules and measurements. The reasons for some choices:
 - [x] Several modules. Each is checked on its own, and `link` compares what they believe about each other. For that, types have their full names in the last form
 - [x] The promise of the runtime is checked at every call with `--sanitize=promises`. Checking real programs says more than random calls alone, since the values are those that programs have. A version that
   calls each function with values made up from its signature would need to know which of them make sense, such as positions in a text
-- [ ] Threads. That is a proof of its own, about as large as all of this. What is known so far:
-  - Several threads are several stacks and one heap. All theorems have a number of owners that somebody else has (`extra` in `Inv`), which could be those of the other threads. So what one
-    thread does keeps what is known about itself
-  - What is missing is that it also keeps what the others know: it never changes an object that they own too, and the only one with a count of one is the only one that can reach it. `around` in `Inv` says that about
-    callers, but it compares with the moment of the call, and other threads go on in the meantime. So it has to become something that is true for every step. `Respects` is that already, since every step
-    respects the lists of all others, and a thread that waits is like a caller that waits
-  - Then a `Mutex`, a channel and the end of a task have to be steps of the machine, which move values between stacks
-  - All of this would treat a statement as one step. That real threads cannot tell the difference needs that counts are atomic, and that nobody writes what somebody else reads. The second one would follow
+- [x] **Threads** (2026-12-28). That was meant to be a proof of its own, as large as all of this. It took 1,100 lines, because of the step before: everybody else is one more caller who waits. The
+  others are in a variable that no function has, so counts are right, and nothing about statements had to be proven again. Before, everything about callers compared with the moment of the call, and nobody
+  could have done something in the meantime
+- [x] `parallelEach` had two functions of the runtime that changed what they were only lent. That was the only known exception to the promise. It is one function now, which gets the `Vec` as `mut` and gives parts of it to
+  other threads. To write it in End, with a `Vec` of its own for each task, needed no trusted code at all, but was 4 to 13 times slower if there is not much to do for each element
 - [ ] To move a `unique` out of a loop
 
 ## 7. Compiling modules in parallel

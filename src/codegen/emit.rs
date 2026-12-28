@@ -30,8 +30,8 @@ const VEC_ELEMENTS: u64 = 24;
 
 /// Functions of the runtime that keep something of their own, such as a channel. So there can be more owners afterwards, or fewer.
 const KEEPING: [&str; 5] = ["channelPut", "channelGet", "channelGetWithin", "taskResult", "shouldStop"];
-/// Those that never return, and `changeElements`, which changes something that others have. `parallelEach` makes sure that these are only its own threads.
-const UNCHECKED: [&str; 3] = ["panic", "exit", "changeElements"];
+/// Those that never return.
+const UNCHECKED: [&str; 2] = ["panic", "exit"];
 
 /// A function value points at an object with, after the header, the code, the function that releases
 /// what it captured, and those values as a tuple. The code gets the object as its last argument.
@@ -2397,33 +2397,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 self.line(format!("ret ptr {}", handle));
                 return Ok(());
             }
-            // Calls a function for some elements without making sure that the `Vec` has one owner. The
-            // caller did that, and no two threads get the same elements.
-            ("changeElements", _) => {
-                let (Ty::Named(..), LayoutKind::Vec(element)) = (&signature.params[0].0, &self.layout(&signature.params[0].0)?.kind)
-                else {
-                    unreachable!("{:?}", signature)
-                };
-                let size = self.layout(element)?.size;
-                let elements = self.offset("%p0", VEC_ELEMENTS);
-                let (first, end) = (self.value("sext i32 %p1 to i64"), self.value("sext i32 %p2 to i64"));
-                let count = self.value(format!("sub i64 {}, {}", end, first));
-                let slot = self.offset("%p3", CLOSURE_CODE);
-                let code = self.value(format!("load ptr, ptr {}, align 8", slot));
-                self.repeat(count, |writer, index| {
-                    let position = writer.value(format!("add i64 {}, {}", first, index));
-                    let offset = writer.value(format!("mul i64 {}, {}", position, size));
-                    let address = writer.value(format!("getelementptr inbounds i8, ptr {}, i64 {}", elements, offset));
-                    writer.line(format!("call void {}(ptr {}, ptr %p3)", code, address));
-                    Ok(())
-                })?;
-                self.line("ret void");
-                return Ok(());
-            }
-            ("ownElements", _) => {
+            // Each thread gets the addresses of other elements, once nobody else has the `Vec`.
+            ("changeParts", _) => {
                 let layout = self.layout(&signature.params[0].0)?;
                 let LayoutKind::Vec(element) = &layout.kind else { unreachable!("{:?}", signature) };
                 self.own_vec("%p0", element)?;
+                let size = self.layout(element)?.size;
+                self.module.runtime("void @end_change_parts(ptr, i64, i32, ptr)");
+                let vec = self.value("load ptr, ptr %p0, align 8");
+                self.line(format!("call void @end_change_parts(ptr {}, i64 {}, i32 %p1, ptr %p2)", vec, size));
                 self.line("ret void");
                 return Ok(());
             }

@@ -99,14 +99,16 @@ where it is called and where it is defined, and that types with the same name ar
 
 ## What is proven
 
-`proof/Mir/Machine.lean` says what statements do to a heap that counts owners, and `proof/Mir/Program.lean` how functions call each other. Using what was released, releasing
+`proof/Mir/Machine.lean` says what statements do to a heap that counts owners, and `proof/Mir/Program.lean` how functions call each other, and how threads take turns. Using what was released, releasing
 twice, losing an owner, changing what somebody else can see, reading a value of the wrong case and getting to an `unreachable` are faults there.
-`proof/Mir/Theorem.lean` proves about the checker in Lean, without any gaps:
+`proof/Mir/Threads.lean` proves about the checker in Lean, without any gaps:
 
-- **`never_wrong`:** a program whose functions are accepted never gets such a fault, whatever its numbers and conditions are, however long it runs, and however deep its
-  functions call each other
-- **`never_leaks`:** at the end, only the result of the first function still owns something
-- **`linked_accepted`:** if `mircheck` finds no mistake in the modules of a program, both are true for it as a whole
+- **`never_wrong`:** a program whose functions are accepted never gets such a fault, whatever its numbers and conditions are, however long it runs, however deep its
+  functions call each other, how many threads it has, and in which order these do something
+- **`never_leaks`:** when all threads have ended, nobody owns anything except for the runtime
+- **`never_seen`:** whatever a thread does, everything that another one can get to is still there, and as it was
+- **`never_races`:** when a thread changes something on the heap, no other thread can get to that at all, and neither can the runtime
+- **`linked_accepted`:** if `mircheck` finds no mistake in the modules of a program, all of that is true for it as a whole
 
 **This is about everything that the checker accepts.** No function is left out, whatever pointers, functions as values or calls of itself it has.
 
@@ -122,7 +124,19 @@ at any time, what has no other owners, and which cases are known. `Respects I m 
 A function that is called gets the list of its caller, which already has those of all others who wait. It does not have to know what they are. When it returns, the caller
 finds everything as it needs it. So a recursion, a function that calls another one which it was given, or one that gives a pointer back are no special cases.
 
-`proof/Mir/Run.lean` runs programs with this machine, and `Examples.lean` some with such functions. That shows that the machine goes on there, since a proof that nothing goes wrong says little about one that
+**Threads** have variables of their own and one heap, and take turns after every statement. For each of them, the machine has one more place, before the variables of all functions. In there is everything that the others own: the other
+threads, and the runtime, which keeps messages in channels, results of tasks, and functions that nobody has started yet. So the owners in there count, and no function can get to them. For the proof of a single statement, that
+is one more caller who waits and wants to find it as it was (`Inv.beside` in `Others.lean`). Everything that was proven for callers is true for other threads that way, and nothing about any statement had to be proven again.
+
+Then the other direction: a thread still knows everything after somebody else has done something (`Holding.stay`). A waiting caller needs the same, so that is `Inv.respected` once more.
+
+That a statement is one step there is no accident of the model. A real thread can stop in the middle of one. But what it reads in there belongs to it, so nobody changes that in the meantime, and what it writes can
+be seen by nobody (`never_races`). The only thing that several threads change at the same time is the number of owners, and that is done with atomic instructions.
+
+The runtime can start a function on any thread and at any time, also while the thread that has asked for something waits. So it makes no difference that `task.wait()` runs the task itself if nobody else does, or that a `Cleanup` calls
+its function in the middle of a `release`.
+
+`proof/Mir/Run.lean` runs programs with this machine, and `Examples.lean` some with such functions, or with two threads that change the same value. That shows that the machine goes on there, since a proof that nothing goes wrong says little about one that
 stands still. It also has a program for each kind of mistake, which the checker does not accept.
 
 **What has to be trusted:**
@@ -133,9 +147,11 @@ stands still. It also has a program for each kind of mistake, which the checker 
 - `emit.rs` has to write LLVM code that does what the machine says. A few things are simpler in the machine: arguments that are given away are taken before others are looked at, and a function that is lent
   is passed as a value, while programs pass where it is
 - The parser of `mircheck`, the few lines of `Main.lean`, Lean, and LLVM
+- That counts are changed atomically, and that whoever sees a count of one also sees everything that former owners did
+- `strongOf`, for a `Weak`, adds an owner to a `Mutex` that somebody else has. For the proof, the runtime counts as one more owner of it for as long as there is a `Weak`. Nothing but the runtime looks at that number
 - That types are right. A value with another shape than its type says is not what the proof is about, and neither is an index that is too large, which stops the program
 
-**Not covered:** threads. The machine has only one. So what a channel, a task or a `Mutex` does is a function of the runtime there, and that others run in the meantime is not in the proof.
+**Not covered:** that a program goes on. Threads can wait for each other forever, which the runtime notices, and reports.
 
 ## The promise of the runtime
 
@@ -143,10 +159,10 @@ stands still. It also has a program for each kind of mistake, which the checker 
 are neither arguments nor in one of these objects belong to somebody else. Afterwards, everything that such an owner leads to has to be there, unchanged, and with exactly the owners that it should have.
 
 `the_runtime_keeps_its_promises` does that with all programs in `tests/run` and all tests of the library, among them one with random texts and lists that have several owners
-(`tests/library/random_calls.end`). It also makes sure that every function was checked at least once, except for 21 that never return, get a function that nobody can look into, or are only used while there are other threads.
+(`tests/library/random_calls.end`). It also makes sure that every function was checked at least once, except for 20 that never return, get a function that nobody can look into, or are only used while there are other threads.
 Random programs are run with it too. So far, no function has broken its promise. Five mistakes that were put into the runtime for a try were all found, four of them with the name of the function.
 
-There is one exception, which is known: `changeElements` changes what it was only lent, so that `parallelEach` can do that on several threads.
+The sanitizers of `clang` look at the rest: `address` finds what was never released, and `thread` what two threads do at the same time.
 
 ## What the proofs have found
 
@@ -209,7 +225,7 @@ a `Cleanup` runs. What the rules forbid cannot be done at all, but nothing usefu
 | `build.rs`: makes this form | | 941 |
 | `mir`: definitions, text and optimizations | | 967 |
 | `check.rs`: the checker | | 1,110 |
-| `proof`: the checker, parser and proofs in Lean | | about 13,000 |
+| `proof`: the checker, parser and proofs in Lean | | about 14,100 |
 
 That is around 2,700 lines more of Rust. In return, `emit.rs` decides nothing about memory any more, conversions between types are ordinary statements, and a mistake in the
 4,500 lines of `permissions.rs`, `borrows.rs`, `lower.rs` and `release.rs` is an error of the compiler, and not a program that uses memory wrongly.

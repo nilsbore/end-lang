@@ -1246,20 +1246,10 @@ export def Vec[T].parallelMap(self: Vec[T], f: (T) -> U) -> Vec[U] for T: type, 
 
 # Changes every element, on several threads.
 export def Vec[T].parallelEach(self: mut Vec[T], f: (mut T) -> ()) -> () for T: type =
-    # From here on, nobody else can see the elements, and each thread gets others.
-    ownElements(self.mut)
-    let size = self.len() / (threads() * 8) + 1
-    let parts: Vec[Task[()]] = []
-    let start = 0
-    while start < self.len():
-        let first = start
-        let end = min(start + size, self.len())
-        parts.mut.push(spawn(fn() => changeElements(self, first, end, f)))
-        start = end
-    for part in parts: part.wait()
+    # Several parts for each thread, as above. No two of them have the same elements.
+    changeParts(self.mut, self.len() / (threads() * 8) + 1, f)
 
-def ownElements(vec: mut Vec[T]) -> () for T: type = builtin
-def changeElements(vec: Vec[T], first: i32, end: i32, f: (mut T) -> ()) -> () for T: type = builtin
+def changeParts(vec: mut Vec[T], size: i32, f: (mut T) -> ()) -> () for T: type = builtin
 
 # How many threads work at the same time. That is the number of cores, or `END_THREADS`.
 export def threads() -> i32 = threadCount()

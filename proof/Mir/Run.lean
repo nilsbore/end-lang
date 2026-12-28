@@ -168,6 +168,83 @@ theorem Program.step_next {p : Program} {n : Int} {k k' : Config} (h : p.step n 
             cases h₂; exact .back hp ho hl hc hv h₁
       · cases h
 
+/-! Threads take turns. -/
+
+/-- The next statement of a thread. -/
+def World.turn (p : Program) (n : Int) (i : Nat) (w : World) : Run World := match w.threads[i]? with
+  | none => throw .types
+  | some k => do
+    let k' ← p.step n (w.see i k)
+    if k'.mem.loc 0 = some (crowd (w.others i) w.kept) then pure { w with heap := k'.mem.heap, size := k'.mem.size, threads := w.threads.set i k' } else throw .types
+
+theorem World.turn_goes {p : Program} {n : Int} {i : Nat} {w w' : World} (h : w.turn p n i = .ok w') : Goes p w w' := by
+  unfold World.turn at h
+  split at h
+  · cases h
+  · rename_i k hk
+    obtain ⟨k', h₁, h₂⟩ := run_ok h
+    split at h₂
+    · rename_i h0; cases h₂; exact .thread hk (p.step_next h₁) h0
+    · cases h₂
+
+/-- The runtime takes the first things that it has, and starts a thread with them. -/
+def World.start (p : Program) (symbol : String) (vs : List V) (w : World) : Run World :=
+  let refs := (V.ofList vs).refs
+  match p.functions symbol with
+  | none => throw .types
+  | some f => match f.blocks with
+    | [] => throw .types
+    | b :: _ =>
+      if f.captures = [] ∧ f.signature.params.all (·.kind = .owned) ∧ vs.length = f.signature.params.length ∧ vs.all (·.isData) ∧ w.kept = refs ++ w.kept.drop refs.length ∧
+          (w.bare.enter (p.site f 1) vs []).isTyped (p.site f 1) then
+        pure { w with threads := w.threads ++ [p.thread f b w.bare vs], kept := w.kept.drop refs.length }
+      else throw .types
+
+theorem World.start_goes {p : Program} {symbol : String} {vs : List V} {w w' : World} (h : w.start p symbol vs = .ok w') : Goes p w w' := by
+  unfold World.start at h
+  dsimp only at h
+  split at h
+  · cases h
+  · rename_i f hf
+    split at h
+    · cases h
+    · rename_i b bs hb
+      split at h
+      · rename_i hall
+        obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆⟩ := hall
+        cases h
+        refine .start hf hb h₁ (fun param hp => by simpa using List.all_eq_true.mp h₂ param hp) h₃ (fun v hv => by simpa using List.all_eq_true.mp h₄ v hv) (fun a => ?_) (typed_all h₆)
+        have := congrArg (List.count a) h₅
+        rw [List.count_append, V.occ_refs] at this; omega
+      · cases h
+
+/-- A thread has ended. -/
+def World.finish (i : Nat) (w : World) : Run World := match w.threads[i]? with
+  | none => throw .types
+  | some k => match k.mem.loc (k.off + k.function.result) with
+    | none => throw .types
+    | some v => if k.isDone = true ∧ k.mem.pending = [] ∧ (k.function.locals.getD k.function.result default).kind = .owned then
+        pure { w with threads := w.threads.eraseIdx i, kept := v.refs ++ w.kept }
+      else throw .types
+
+theorem World.finish_goes {p : Program} {i : Nat} {w w' : World} (h : w.finish i = .ok w') : Goes p w w' := by
+  unfold World.finish at h
+  split at h
+  · cases h
+  · rename_i k hk
+    split at h
+    · cases h
+    · rename_i v hv
+      split at h
+      · rename_i hall
+        cases h; exact .finish hk hall.1 hall.2.1 hall.2.2 hv
+      · cases h
+
+/-- Run a thread until its function has returned. -/
+def World.whole (p : Program) (n : Int) (i : Nat) : (fuel : Nat) → World → Run World
+  | 0, _ => throw .stop
+  | fuel + 1, w => if (w.threads[i]?.all (·.isDone)) then pure w else do World.whole p n i fuel (← w.turn p n i)
+
 /-- Run a program to its end, in at most `fuel` steps. -/
 def Program.runs (p : Program) (n : Int) : (fuel : Nat) → Config → Run Config
   | 0, _ => throw .stop

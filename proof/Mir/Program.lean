@@ -99,27 +99,49 @@ def Function.holds (f : Function) (captured : List V) : Bool :=
 /-- What nobody counts has no pointers. -/
 def Typed (c : Site) (m : Mem) : Prop := ∀ id v, id < c.width → c.isPointer id = false → c.counted (c.var id).ty = false → m.loc (c.slot id) = some v → v.isBits = true
 
+/-! ## Others
+
+Other threads own something too, and so does the runtime, such as the messages in a channel. All of that is in variable 0, which no function has. So it counts, and
+nobody can get to it. -/
+
+/-- Objects as a value that owns them. -/
+def bag (as : List Nat) : V := .ofList (as.map .ref)
+
+/-- What is in variable 0: what other threads own, and what the runtime keeps. -/
+def crowd (others kept : List Nat) : V := .cons (bag others) (bag kept)
+
+/-- Nothing has changed for somebody who owns these objects: whatever they lead to is still there, and has no other owners if it had none. -/
+structure Unseen (as : List Nat) (m m' : Mem) : Prop where
+  still : ∀ a ∈ as, ∀ p v, Holds m ⟨.obj a, []⟩ p v → Holds m' ⟨.obj a, []⟩ p v
+  alone : ∀ a ∈ as, m.count a = 1 → m'.count a = 1 ∧
+    ∀ p b, (∀ q r d, p = q ++ .inside :: r → Holds m ⟨.obj a, []⟩ q (.ref d) → m.count d = 1) → Holds m ⟨.obj a, []⟩ p (.ref b) → m.count b = 1 → m'.count b = 1
+
 /-! ## Functions that nobody has checked -/
 
 /-- How many owners an object has in variables and on the heap. -/
 def ownersOf (isRoot : Nat → Bool) (top : Nat) (m : Mem) (a : Nat) : Nat :=
   sum top (fun i => if isRoot i then ((m.loc i).map (occ a)).getD 0 else 0) + sum m.size (ownersAt m a) + m.pending.count a
 
+/-- How many owners are somewhere else. -/
+def outside (m : Mem) (a : Nat) : Nat := ((m.loc 0).map (occ a)).getD 0
+
 /-- What a function promises that nobody has checked, such as one in C: it gets `m` and `vs`, and leaves `m'` and `v`. -/
 structure Promise (isRoot : Nat → Bool) (top : Nat) (args : List Arg) (vs : List V) (m m' : Mem) (isPointer : Bool) (v : V) : Prop where
   /-- It leaves alone whatever anybody relies on, as long as nobody relies on what it got the address of, and on being the only owner of what it sees. -/
-  respects : ∀ I : Interest, I.On (isRoot · = true) → (∀ w a, a ∈ vs.flatMap (·.addrs) → isRoot w.root = true → m.follow true (home w.root) w.path = .ok ⟨a.1, a.2.1⟩ →
+  respects : ∀ I : Interest, I.On (isRoot · = true) → ¬ I.isVar 0 → (∀ w a, a ∈ vs.flatMap (·.addrs) → isRoot w.root = true → m.follow true (home w.root) w.path = .ok ⟨a.1, a.2.1⟩ →
       I.Free w ∧ (I.bits w.root → a.2.2 = true)) →
     (∀ u ∈ allSeen false args vs, u.refs = [] ∨ ∃ w : Way, isRoot w.root = true ∧ Holds m (home w.root) w.path u ∧ (∀ a, I.alone a → ¬ w.le a) ∧ ∀ a, I.way a → a.le w ∨ Sep w a) →
     Respects I m m'
+  /-- The runtime can keep something, or let go of it. What other threads have stays as it is. -/
+  others : ∃ others kept kept', m.loc 0 = some (crowd others kept) ∧ m'.loc 0 = some (crowd others kept') ∧ Unseen others m m'
   /-- It has counted everything that it gave up. -/
   pending : m'.pending = []
   fresh : ∀ a, m'.size ≤ a → m'.heap a = none
   /-- Nobody can put an address into something on the heap. -/
   data : ∀ a o, m'.heap a = some o → o.val.isData = true
   /-- Every object still counts its owners. The function has used up those among the arguments, and the result is one. -/
-  counts : ∀ a, m'.count a + ownersOf isRoot top m a + occ a (ofList (List.zipWith (fun arg v => if arg.isOwn then v else .nil) args vs)) =
-    m.count a + ownersOf isRoot top m' a + if isPointer then 0 else occ a v
+  counts : ∀ a, m'.count a + ownersOf isRoot top m a + outside m a + occ a (ofList (List.zipWith (fun arg v => if arg.isOwn then v else .nil) args vs)) =
+    m.count a + ownersOf isRoot top m' a + outside m' a + if isPointer then 0 else occ a v
   /-- A result that is an address leads into what it got the address of. -/
   result : if isPointer then ∃ base path isBits, v = .addr base path isBits ∧ ∃ (w o : Way) (a : Address), a ∈ (List.zipWith (fun arg v => match arg with | .mut _ => v | _ => .nil) args vs).flatMap (·.addrs) ∧
       isRoot o.root = true ∧ m.follow true (home o.root) o.path = .ok ⟨a.1, a.2.1⟩ ∧ o.le w ∧ m'.follow true (home w.root) w.path = .ok ⟨base, path⟩ ∧ isBits = a.2.2 ∧
@@ -227,9 +249,83 @@ inductive GoesWrong : Config → Prop where
   | leak {k id v} : k.ops = [] → k.last = .return → id < k.function.locals.length → (k.site p).isOwner id = true →
       id ≠ k.function.result → k.mem.loc ((k.site p).slot id) = some v → GoesWrong k
 
-inductive Steps : Config → Config → Prop where
-  | refl {k} : Steps k k
-  | step {a b d} : Steps a b → Next p b d → Steps a d
+/-! ## Threads -/
+
+/-- Everything that a thread owns. -/
+def Config.refs (k : Config) : List Nat :=
+  ((List.range (k.off + k.function.locals.length)).flatMap fun i => if i ≠ 0 ∧ k.owns i = true then ((k.mem.loc i).map (·.refs)).getD [] else []) ++ k.mem.pending
+
+/-- A program while it runs, on any number of threads. They have variables of their own, and one heap. -/
+structure World where
+  heap : Nat → Option Obj
+  size : Nat
+  threads : List Config
+  /-- What the runtime owns: messages in channels, the results of tasks, and functions that nobody has started yet. -/
+  kept : List Nat
+
+namespace World
+
+/-- What all threads but this one own. -/
+def others (w : World) (i : Nat) : List Nat := (w.threads.eraseIdx i).flatMap Config.refs
+
+/-- The heap, with the variables of a thread. -/
+def mem (w : World) (i : Nat) (k : Config) : Mem where
+  loc id := if id = 0 then some (crowd (w.others i) w.kept) else k.mem.loc id
+  heap := w.heap
+  size := w.size
+  pending := k.mem.pending
+
+def see (w : World) (i : Nat) (k : Config) : Config := { k with mem := w.mem i k }
+
+/-- Without anybody's variables. -/
+def bare (w : World) : Mem := ⟨fun _ => none, w.heap, w.size, []⟩
+
+end World
+
+/-- A thread before its first statement. It starts with a function whose parameters are all owned. -/
+def Program.thread (function : Function) (first : Block) (mem : Mem) (vs : List V) : Config where
+  function
+  off := 1
+  ops := first.ops
+  last := first.end
+  mem := mem.enter (p.site function 1) vs []
+
+/-- What a program can do next. Threads take turns after every statement, in any order. -/
+inductive Goes : World → World → Prop where
+  | thread {w : World} {i k k' kept} : w.threads[i]? = some k → Next p (w.see i k) k' → k'.mem.loc 0 = some (crowd (w.others i) kept) →
+      Goes w { heap := k'.mem.heap, size := k'.mem.size, threads := w.threads.set i k', kept }
+  /-- The runtime starts another thread, and gives it something that it has kept. -/
+  | start {w : World} {symbol f first rest vs kept} : p.functions symbol = some f → f.blocks = first :: rest → f.captures = [] → (∀ param ∈ f.signature.params, param.kind = .owned) →
+      vs.length = f.signature.params.length → (∀ v ∈ vs, v.isData = true) → (∀ a, w.kept.count a = kept.count a + occ a (ofList vs)) → Typed (p.site f 1) (w.bare.enter (p.site f 1) vs []) →
+      Goes w { w with threads := w.threads ++ [p.thread f first w.bare vs], kept }
+  /-- A thread ends, and the runtime keeps its result until somebody asks for it. -/
+  | finish {w : World} {i} {k : Config} {v} : w.threads[i]? = some k → k.isDone = true → k.mem.pending = [] → (k.function.locals.getD k.function.result default).kind = .owned →
+      k.mem.loc (k.off + k.function.result) = some v → Goes w { w with threads := w.threads.eraseIdx i, kept := v.refs ++ w.kept }
+  /-- The runtime does something on its own, such as to throw away a message that nobody can receive any more. -/
+  | runtime {w w' : World} : w'.threads = w.threads → (∀ k ∈ w.threads, Unseen k.refs w.bare w'.bare) → (∀ a, w'.size ≤ a → w'.heap a = none) → (∀ a o, w'.heap a = some o → o.val.isData = true) →
+      (∀ a, w'.bare.count a + sum w.size (ownersAt w.bare a) + w.kept.count a = w.bare.count a + sum w'.size (ownersAt w'.bare a) + w'.kept.count a) → Goes w w'
+
+inductive Steps : World → World → Prop where
+  | refl {w} : Steps w w
+  | step {a b d} : Steps a b → Goes p b d → Steps a d
+
+/-- Something goes wrong with memory in the next step of a thread. -/
+def World.GoesWrong (w : World) : Prop := ∃ (i : Nat) (k : Config), w.threads[i]? = some k ∧ Mir.GoesWrong p (w.see i k)
+
+/-- A statement is about to change something in this place. `m'` is the memory at that moment. -/
+inductive Writes (c : Site) (m : Mem) : Op → Mem → Place → Prop where
+  | replace {n m' new place v} : m.operand c n v = .ok (m', new) → Writes c m (.replace place v) m' place
+  | unique {place} : Writes c m (.unique place) m place
+
+/-- Somebody who owns these objects can get to this one. -/
+def Reaches (m : Mem) (as : List Nat) (b : Nat) : Prop := ∃ a ∈ as, a = b ∨ ∃ q, Holds m ⟨.obj a, []⟩ q (.ref b)
+
+/-- A program starts with one thread. -/
+def Program.begin (main : Function) (first : Block) : World where
+  heap := fun _ => none
+  size := 0
+  threads := [p.thread main first ⟨fun _ => none, fun _ => none, 0, []⟩ []]
+  kept := []
 
 end
 
