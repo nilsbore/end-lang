@@ -59,7 +59,6 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
    - `src/codegen/build.rs` makes the last form of each function, once for all types that it is used with. Everything that happens to memory is a statement there
-     Functions that give a `mut` are put into their callers there, if that is possible (`inlined`)
    - `src/mir` has that form. `check.rs` makes sure that it cannot use memory wrongly, and nothing else becomes a program. `MIR.md` explains it, with the rules and what is proven
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics

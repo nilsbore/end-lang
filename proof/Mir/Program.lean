@@ -23,30 +23,10 @@ def Table.context (t : Table) (function : Function) : Context := ⟨t.types, t.s
 def Program.context (p : Program) (function : Function) : Context := (p.table function.symbol).context function
 def Program.site (p : Program) (function : Function) (off : Nat) : Site := { p.context function with off }
 
-/-- What a statement asks others for. -/
-inductive Request where
-  /-- Nothing. `Mem.op` says what it does. -/
-  | none
-  | call (target : Nat) (symbol : String) (args : List Arg)
-  /-- To call a function that is a value. -/
-  | apply (target : Nat) (place : Place) (args : List Arg)
-  /-- The value of a constant, which is computed when somebody needs it for the first time. -/
-  | constant (target : Nat)
-  /-- The program ends with a message. -/
-  | panic (args : List Arg)
-
-def Op.request : Op → Request
-  | .assign target (.call (.func symbol) args) => .call target symbol args
-  | .assign target (.call (.value place) args) => .apply target place args
-  | .assign _ (.call .panic args) => .panic args
-  | .assign target (.constant _) => .constant target
-  | _ => .none
-
-/-- What is passed for a request. A function that is a value is one more argument for itself. -/
-def Request.args : Request → List Arg
-  | .call _ _ args | .panic args => args
-  | .apply _ place args => .lend place :: args
-  | _ => []
+/-- Whether a statement asks somebody else for something. `Mem.op` says what all others do. -/
+def Op.isCall : Op → Bool
+  | .assign _ (.call _ _) => true
+  | _ => false
 
 namespace Mem
 
@@ -188,32 +168,30 @@ inductive Leads (k : Config) (target : Nat) : Prop where
       target = (if cases.contains found then yes else no) → Leads k target
 
 /-- Who is called: a function by its name, or a value with what it has captured. -/
-inductive Calls (m : Mem) (vs : List V) : Request → Nat → String → List V → List V → Prop where
-  | func {target symbol args} : Calls m vs (.call target symbol args) target symbol vs []
-  | value {target place args v vs' symbol captured} : vs = v :: vs' → m.code v = .ok (symbol, captured) → Calls m vs (.apply target place args) target symbol vs' captured
+inductive Calls (m : Mem) (vs : List V) : Callee → String → List V → List V → Prop where
+  | func {symbol} : Calls m vs (.func symbol) symbol vs []
+  | value {v vs' symbol captured} : vs = v :: vs' → m.code v = .ok (symbol, captured) → Calls m vs .value symbol vs' captured
 
 /-- What can happen next. Numbers and conditions can be anything, so there can be several. -/
 inductive Next : Config → Config → Prop where
   | settle {k m'} : k.mem.pending ≠ [] → k.mem.settle = .ok m' → Next k { k with mem := m' }
-  | op {k first rest n m'} : k.mem.pending = [] → k.ops = first :: rest → first.request = .none →
+  | op {k first rest n m'} : k.mem.pending = [] → k.ops = first :: rest → first.isCall = false →
       k.mem.op (k.site p) n first = .ok m' → Next k { k with ops := rest, mem := m' }
   | jump {k target} {b : Block} : k.mem.pending = [] → k.ops = [] → k.isDone = false → Leads p k target →
       k.function.blocks[target]? = some b → Next k { k with ops := b.ops, last := b.end }
   /-- A function is called. -/
-  | call {k first rest n m vs target symbol vs' captured f} {b : Block} {bs} : k.mem.pending = [] → k.ops = first :: rest →
-      k.mem.pass (k.site p) n false first.request.args = .ok (m, vs) → Calls m vs first.request target symbol vs' captured →
+  | call {k target callee args rest n m vs symbol vs' captured f} {b : Block} {bs} : k.mem.pending = [] → k.ops = .assign target (.call callee args) :: rest →
+      k.mem.pass (k.site p) n false args = .ok (m, vs) → Calls m vs callee symbol vs' captured →
       p.functions symbol = some f → f.blocks = b :: bs →
-      (∀ place args, first.request = .apply target place args → f.signature.fits args ((k.site p).isPointer target) = true) → f.holds captured = true →
+      (callee = .value → f.signature.fits args.tail ((k.site p).isPointer target) = true) → f.holds captured = true →
       Typed (p.site f (k.site p).top) (m.enter (p.site f (k.site p).top) vs' captured) →
       Next k { function := f, off := (k.site p).top, ops := b.ops, last := b.end, mem := m.enter (p.site f (k.site p).top) vs' captured,
                callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers }
-  /-- One that nobody has checked. -/
-  | promise {k first rest n m vs target symbol vs' captured m' v m''} : k.mem.pending = [] → k.ops = first :: rest →
-      k.mem.pass (k.site p) n false first.request.args = .ok (m, vs) → Calls m vs first.request target symbol vs' captured → p.functions symbol = none →
-      Promise k.owns (k.site p).top first.request.args vs m m' ((k.site p).isPointer target) v → m'.store (k.site p) target v = .ok m'' →
+  /-- One that nobody has checked. That includes a constant, which is computed by the first call. -/
+  | promise {k target callee args rest n m vs symbol vs' captured m' v m''} : k.mem.pending = [] → k.ops = .assign target (.call callee args) :: rest →
+      k.mem.pass (k.site p) n false args = .ok (m, vs) → Calls m vs callee symbol vs' captured → p.functions symbol = none →
+      Promise k.owns (k.site p).top args vs m m' ((k.site p).isPointer target) v → m'.store (k.site p) target v = .ok m'' →
       Next k { k with ops := rest, mem := m'' }
-  | constant {k first rest target m' v m''} : k.mem.pending = [] → k.ops = first :: rest → first.request = .constant target →
-      Promise k.owns (k.site p).top [] [] k.mem m' false v → m'.store (k.site p) target v = .ok m'' → Next k { k with ops := rest, mem := m'' }
   /-- It returns to its caller. -/
   | back {k f fs v m'} : k.mem.pending = [] → k.ops = [] → k.last = .return → k.callers = f :: fs →
       k.mem.loc ((k.site p).slot k.function.result) = some v → (k.mem.leave (k.site p)).store (p.site f.function f.off) f.target v = .ok m' →
@@ -223,25 +201,23 @@ inductive Next : Config → Config → Prop where
 /-- Something goes wrong with memory in the next step. After a `panic`, there is none. -/
 inductive GoesWrong : Config → Prop where
   | settle {k} : k.mem.settle = .error .memory → GoesWrong k
-  | op {k first rest n} : k.mem.pending = [] → k.ops = first :: rest → first.request = .none →
+  | op {k first rest n} : k.mem.pending = [] → k.ops = first :: rest → first.isCall = false →
       k.mem.op (k.site p) n first = .error .memory → GoesWrong k
   | condition {k yes no v} : k.mem.pending = [] → k.ops = [] → k.last = .branch yes no v → k.mem.input (k.site p) v = .error .memory → GoesWrong k
   | switch {k yes no place cases} : k.mem.pending = [] → k.ops = [] → k.last = .switch yes no place cases →
       k.mem.caseAt (k.site p) place = .error .memory → GoesWrong k
   /-- LLVM believes that this never happens, so anything could. -/
   | unreachable {k} : k.ops = [] → k.last = .unreachable → GoesWrong k
-  | args {k first rest n} : k.mem.pending = [] → k.ops = first :: rest → k.mem.pass (k.site p) n false first.request.args = .error .memory → GoesWrong k
-  | code {k first rest n m v vs target place args} : k.mem.pending = [] → k.ops = first :: rest → first.request = .apply target place args →
-      k.mem.pass (k.site p) n false first.request.args = .ok (m, v :: vs) → m.code v = .error .memory → GoesWrong k
+  | args {k target callee args rest n} : k.mem.pending = [] → k.ops = .assign target (.call callee args) :: rest → k.mem.pass (k.site p) n false args = .error .memory → GoesWrong k
+  | code {k target args rest n m v vs} : k.mem.pending = [] → k.ops = .assign target (.call .value args) :: rest →
+      k.mem.pass (k.site p) n false args = .ok (m, v :: vs) → m.code v = .error .memory → GoesWrong k
   /-- Nobody knows what the function has captured. -/
-  | unknown {k first rest target symbol args f} : k.ops = first :: rest → first.request = .call target symbol args → p.functions symbol = some f →
+  | unknown {k target symbol args rest f} : k.ops = .assign target (.call (.func symbol) args) :: rest → p.functions symbol = some f →
       f.captures ≠ [] → GoesWrong k
   /-- There is a value where a result belongs, which nobody would release any more. -/
-  | promise {k first rest n m vs target symbol vs' captured m' v} : k.mem.pending = [] → k.ops = first :: rest →
-      k.mem.pass (k.site p) n false first.request.args = .ok (m, vs) → Calls m vs first.request target symbol vs' captured → p.functions symbol = none →
-      Promise k.owns (k.site p).top first.request.args vs m m' ((k.site p).isPointer target) v → m'.store (k.site p) target v = .error .memory → GoesWrong k
-  | constant {k first rest target m' v} : k.mem.pending = [] → k.ops = first :: rest → first.request = .constant target →
-      Promise k.owns (k.site p).top [] [] k.mem m' false v → m'.store (k.site p) target v = .error .memory → GoesWrong k
+  | promise {k target callee args rest n m vs symbol vs' captured m' v} : k.mem.pending = [] → k.ops = .assign target (.call callee args) :: rest →
+      k.mem.pass (k.site p) n false args = .ok (m, vs) → Calls m vs callee symbol vs' captured → p.functions symbol = none →
+      Promise k.owns (k.site p).top args vs m m' ((k.site p).isPointer target) v → m'.store (k.site p) target v = .error .memory → GoesWrong k
   | back {k f fs v} : k.mem.pending = [] → k.ops = [] → k.last = .return → k.callers = f :: fs →
       k.mem.loc ((k.site p).slot k.function.result) = some v → (k.mem.leave (k.site p)).store (p.site f.function f.off) f.target v = .error .memory → GoesWrong k
   | noResult {k} : k.ops = [] → k.last = .return → k.mem.loc ((k.site p).slot k.function.result) = none → GoesWrong k

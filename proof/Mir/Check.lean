@@ -459,8 +459,9 @@ def borrowed (s : State) (place : Place) : Loans := match place.root with
     else [⟨.like, place⟩]
   | none => []
 
-/-- The signature of what is called. What a function has captured comes with its value, so it is not called by its name. -/
-def signatureOf (s : State) : Callee → Checked Signature
+/-- The signature of what is called. What a function has captured comes with its value, so it is not called by its name. A function that is a value is lent to itself, as its first
+argument. -/
+def signatureOf (s : State) (args : List Arg) : Callee → Checked Signature
   | .func symbol => match c.signatures symbol with
     | some found => do
       unless' ((c.captures symbol).getD []).isEmpty "a function that has captured something is called by its name"
@@ -470,25 +471,19 @@ def signatureOf (s : State) : Callee → Checked Signature
     | some found => pure found
     -- Its only parameter is a text.
     | none => pure ⟨[⟨c.types.toList.findIdx fun ty => (match ty.shape with | .text => true | _ => false), .borrowed, false⟩], 0, false⟩
-  | .value place => do match c.shape (← read c s place) with
-    | .func found => pure found
-    | _ => throw "this is no function"
+  | .value => match args with
+    | .lend place :: _ => do
+      let ty ← read c s place
+      match c.shape ty with
+      | .func found => pure { found with params := ⟨ty, .pointer, true⟩ :: found.params }
+      | _ => throw "this is no function"
+    | _ => throw "there is no function to call"
 
 /-- To pass values to somebody, so that nothing which one of them can change has to do with another one. -/
 def give (isCaptured : Bool) (s : State) (args : List Arg) (params : List Param) : Checked State := do
   let (s, changed, read) ← pass c isCaptured s args params
   apart c s changed read
   pure s
-
-/-- A function that is a value is lent to itself, as if it was one more argument. -/
-def Callee.lent : Callee → List Arg
-  | .value place => [.lend place]
-  | _ => []
-
-/-- To call somebody. -/
-def call (s : State) (callee : Callee) (args : List Arg) (signature : Signature) : Checked State := match callee with
-  | .value place => do give c false s (.lend place :: args) (⟨← read c s place, .pointer, true⟩ :: signature.params)
-  | _ => give c false s args signature.params
 
 /-- What happens when a new value is made for a variable, and the loans that it has. -/
 def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := do
@@ -506,8 +501,8 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     unless' (!s.carries place) "a function that changes variables can only be lent"
     pure (← change c s place, [⟨.at, place⟩])
   | .call callee args =>
-    let signature ← signatureOf c s callee
-    let s ← call c s callee args signature
+    let signature ← signatureOf c s args callee
+    let s ← give c false s args signature.params
     unless' (match callee with | .panic => true | _ => c.same signature.result ty) "the result has another type"
     unless' (signature.givesMut = (kind = .pointer) && kind ≠ .borrowed) "this is the wrong kind of result"
     unless' (!signature.givesMut || args.any (·.mut?.isSome)) "the pointer comes from nowhere"
@@ -602,14 +597,6 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
       unless' (c.sameSignature found expected) s!"`{symbol}` has another type"
       pure (← give c true s args params, args.filterMap (·.loan?))
     | _, _, _ => throw s!"there is no function `{symbol}`"
-  | .constant symbol =>
-    unless' isMine s!"variable {target} cannot have such a value"
-    match c.signatures symbol with
-    | some found => do
-      unless' (found.params.isEmpty && !found.givesMut) s!"`{symbol}` is no constant"
-      c.expect found.result ty
-      pure (s, [])
-    | none => throw s!"there is no constant `{symbol}`"
 
 /-! ## Statements and blocks -/
 

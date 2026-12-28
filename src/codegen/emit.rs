@@ -123,7 +123,6 @@ pub struct ModuleWriter<'a> {
     /// A type that contains ever larger ones, for the error.
     pub endless: Option<crate::checker::types::TypeId>,
     /// Functions that are being put into their callers right now.
-    pub inlining: Vec<Instance>,
     /// The last form of all functions as text, if somebody wants to see it, and the signatures of those that are not here.
     shown: Option<String>,
     declared: BTreeMap<String, String>,
@@ -145,7 +144,6 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
         layouts: Layouts::new(program.env),
         interned: Interned::default(),
         endless: None,
-        inlining: Vec::new(),
         shown: program.shows_functions.then(String::new),
         declared: BTreeMap::new(),
         text: String::new(),
@@ -604,8 +602,11 @@ impl<'a> ModuleWriter<'a> {
                 let graph = &program.modules[id.module].consts[id.index];
                 let signature = self.signature(instance);
                 let definition = ClosureId { definition: Definition::Const(*id), path: Vec::new() };
-                let code = self.compile(id.module, graph, Some(&definition), &[], &symbol, &signature)?;
-                self.define("internal ", &format!("{}.value", symbol), &symbol, &signature, code)?;
+                self.show_declaration(&symbol, &signature)?;
+                // What computes it is a function of its own.
+                let name = format!("{}.value", symbol);
+                let code = self.compile(id.module, graph, Some(&definition), &[], &name, &signature)?;
+                self.define("internal ", &name, &symbol, &signature, code)?;
                 return self.constant(&symbol, &signature.result);
             }
             Instance::Closure(id, args) => {
@@ -650,7 +651,7 @@ impl<'a> ModuleWriter<'a> {
         symbol: &str,
         signature: &Signature,
     ) -> Result<Code, String> {
-        let Built { mut function, names, calls } = build::build(self, home, graph, definition, args, symbol.to_string(), signature)?;
+        let Built { mut function, names, calls } = build::build(self, graph, definition, args, symbol.to_string(), signature)?;
         let types = &self.interned.types;
         let found = mir::check::annotate(types, &mut function)
             .and_then(|()| mir::optimize::simplify(types, &mut function))
@@ -724,7 +725,8 @@ impl<'a> ModuleWriter<'a> {
             params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
         // A function that gets another one, such as `map`, calls it for each element. That is only a part of the loop if both are inlined.
         let gets_function = signature.params.iter().any(|(ty, _)| matches!(ty.unheld(), Ty::Func(..)));
-        let hint = if gets_function { " inlinehint" } else { "" };
+        // One that gives a `mut` is usually a few lines that find a place, such as `map.mut.at(key)`.
+        let hint = if signature.gives_mut { " alwaysinline" } else if gets_function { " inlinehint" } else { "" };
         let _ = write!(
             self.text,
             "\ndefine {}{} {}({}) nounwind{} \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
@@ -1863,14 +1865,6 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 }
                 self.store(&object, &address, &ty);
             }
-            mir::Value::Const(symbol) => match ty.scalar() {
-                Some(llvm) => {
-                    let value = self.value(format!("call {} {}()", llvm, quote(symbol)));
-                    self.store(&value, &address, &ty);
-                }
-                None if ty.size == 0 => self.line(format!("call void {}()", quote(symbol))),
-                None => self.line(format!("call void {}(ptr {})", quote(symbol), address)),
-            },
             mir::Value::Call(callee, signature, args) => self.call(function, callee, signature, args, &address, span)?,
         }
         Ok(())
@@ -1915,13 +1909,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             self.line(format!("call void @end_stop(ptr {}, ptr {})", position, message));
             return Ok(());
         }
-        // The value is there before the arguments, which cannot change it.
-        let value = match callee {
-            mir::Callee::Value(place) => {
+        // The value is there before the arguments, which cannot change it. It comes last in LLVM.
+        let (value, args) = match (callee, args) {
+            (mir::Callee::Value, [Arg::Lend(place), args @ ..]) => {
                 let address = self.address(function, place)?.0;
-                Some(self.value(format!("load ptr, ptr {}, align 8", address)))
+                (Some(self.value(format!("load ptr, ptr {}, align 8", address))), args)
             }
-            _ => None,
+            _ => (None, args),
         };
         let result = self.ty(signature.result);
         let mut passed = Vec::new();

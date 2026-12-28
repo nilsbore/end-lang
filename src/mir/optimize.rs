@@ -82,14 +82,8 @@ pub fn uses(op: &Op, each: &mut dyn FnMut(LocalId)) {
             }
             Value::Length(place) => in_place(place, each),
             Value::Record(items) | Value::Case(_, items) | Value::List(items) => items.iter().for_each(|item| in_operand(item, each)),
-            Value::Func(_) | Value::Const(_) => {}
-            Value::Closure(_, _, args) => in_args(args, each),
-            Value::Call(callee, _, args) => {
-                if let Callee::Value(place) = callee {
-                    in_place(place, each);
-                }
-                in_args(args, each);
-            }
+            Value::Func(_) => {}
+            Value::Closure(_, _, args) | Value::Call(_, _, args) => in_args(args, each),
         },
     }
 }

@@ -106,7 +106,8 @@ def Arg.mut? : Arg → Option Place
 inductive Callee where
   | func (symbol : String)
   | panic
-  | value (place : Place)
+  /-- The function that is lent as the first argument. -/
+  | value
   deriving Repr
 
 inductive Operator where
@@ -130,7 +131,6 @@ inductive Value where
   | list (items : List Operand)
   | func (symbol : String)
   | closure (symbol : String) (args : List Arg)
-  | constant (symbol : String)
   | call (callee : Callee) (args : List Arg)
   deriving Repr
 

@@ -464,7 +464,7 @@ def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
     | .text => pure (let (m, a) := m.alloc (.num (n 0)); (m, .ref a))
     | _ => pure (m, .num (n 0))
   -- See `Request`.
-  | .constant _ | .call _ _ => throw .types
+  | .call _ _ => throw .types
 
 def op (m : Mem) (n : Nat → Int) : Op → Run Mem
   | .assign id v => do

@@ -332,7 +332,7 @@ block 2
   loan %1_f changes %outside
   %2_item = borrow %0_self[%4]
   %4 = binary add read %4 , const 1 i32
-  %7 = apply %1_f borrow read %2_item
+  %7 = apply lend %1_f , borrow read %2_item
   goto 1
 block 3
   holds %8

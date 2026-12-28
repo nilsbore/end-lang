@@ -9,24 +9,19 @@ open V
 
 variable {p : Program} {c d : Ctx} {m m' m₂ : Mem} {s s' s₁ : State} {extra given : Nat → Nat} {ls : List Loan}
 
-/-- What is passed when somebody is called. -/
-def Callee.passed (callee : Callee) (args : List Arg) : List Arg := callee.lent ++ args
-
 /-- What a checked call is about. -/
 structure Called (c : Ctx) (s s' : State) (t : Nat) (callee : Callee) (args : List Arg) where
   signature : Signature
   s₁ : State
-  params : List Param
   loans : List Loan
-  known : signatureOf c s callee = .ok signature
-  give : Mir.give c false s (callee.passed args) params = .ok s₁
+  known : signatureOf c s args callee = .ok signature
+  give : Mir.give c false s args signature.params = .ok s₁
   loansOf : loans = if signature.givesMut then (args.filterMap (·.mut?)).map (⟨.at, ·⟩) else []
   kind : c.isPointer t = signature.givesMut ∧ ((c.var t).kind = .owned ∨ c.isPointer t = true)
   target : t < c.width
   free : c.isOwner t = true → t ∉ s₁.live
   roots : ∀ l ∈ loans, ∀ x, l.place.root = some x → x ≠ t ∧ Usable ((endLoans c s₁ t).forget t) x
   after : s' = assigned c s₁ t loans
-  paramsOf : (∀ place, callee ≠ .value place) → params = signature.params
 
 theorem call_checked {t : Nat} {callee : Callee} {args : List Arg} (hc : Mir.op c s (.assign t (.call callee args)) = .ok s') : Nonempty (Called c s s' t callee args) := by
   obtain ⟨s₁, loans, hv, ht, hfree, hlent, hroots, rfl⟩ := assign_ok hc
@@ -43,16 +38,7 @@ theorem call_checked {t : Nat} {callee : Callee} {args : List Arg} (hc : Mir.op 
     | owned => simp [hkind] at hk; simp [Context.isPointer, hkind, hk]
     | borrowed => simp [hkind] at hk
     | pointer => simp [hkind] at hk; simp [Context.isPointer, hkind, hk, hlent hkind]
-  have give_ : ∃ params, Mir.give c false s (callee.passed args) params = .ok s₁ ∧ ((∀ place, callee ≠ .value place) → params = signature.params) := by
-    cases callee with
-    | value place =>
-      simp only [Mir.call] at hcall
-      obtain ⟨ty, _, hcall⟩ := ok_bind hcall
-      exact ⟨_, hcall, fun h => absurd rfl (h place)⟩
-    | func symbol => exact ⟨_, hcall, fun _ => rfl⟩
-    | panic => exact ⟨_, hcall, fun _ => rfl⟩
-  obtain ⟨params, hgive, hparams⟩ := give_
-  exact ⟨⟨signature, s₁, params, _, hsig, hgive, rfl, kind_, ht, hfree, hroots, rfl, hparams⟩⟩
+  exact ⟨⟨signature, s₁, _, hsig, hcall, rfl, kind_, ht, hfree, hroots, rfl⟩⟩
 
 theorem mut_mem {args : List Arg} {place : Place} (h : .mut place ∈ args) : (⟨.at, place⟩ : Loan) ∈ (args.filterMap (·.mut?)).map (⟨.at, ·⟩) :=
   List.mem_map.mpr ⟨place, List.mem_filterMap.mpr ⟨_, h, rfl⟩, rfl⟩

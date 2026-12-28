@@ -306,11 +306,10 @@ impl Printer<'_> {
             Value::List(items) => format!("list {}", self.operands(items)),
             Value::Func(symbol) => format!("function {}", quote(symbol)),
             Value::Closure(symbol, _, args) => format!("closure {} {}", quote(symbol), self.args(args)),
-            Value::Const(symbol) => format!("constant {}", quote(symbol)),
             Value::Call(callee, _, args) => match callee {
                 Callee::Func(symbol, _) => format!("call {} {}", quote(symbol), self.args(args)),
                 Callee::Panic => format!("panic {}", self.args(args)),
-                Callee::Value(place) => format!("apply {} {}", self.place(place), self.args(args)),
+                Callee::Value => format!("apply {}", self.args(args)),
             },
         };
         text.trim_end().to_string()

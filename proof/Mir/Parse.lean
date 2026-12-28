@@ -207,10 +207,9 @@ def value (types : Types) (words : List String) : Read Value := do
   | "list" :: rest => return .list (← operands rest)
   | ["function", name] => return .func (← symbol name)
   | "closure" :: name :: rest => return .closure (← symbol name) (← args types rest)
-  | ["constant", name] => return .constant (← symbol name)
   | "call" :: name :: rest => return .call (.func (← symbol name)) (← args types rest)
   | "panic" :: rest => return .call .panic (← args types rest)
-  | "apply" :: from_ :: rest => return .call (.value (← place types from_)) (← args types rest)
+  | "apply" :: rest => return .call .value (← args types rest)
   | words => return .use (← operand types words)
 
 def op (types : Types) (words : List String) : Read Op := do

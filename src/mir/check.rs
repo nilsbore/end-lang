@@ -978,7 +978,7 @@ impl<'a> Checker<'a> {
                 is("i32")?;
             }
             Value::Func(_) | Value::Closure(..) if !matches!(shape, Shape::Func(_)) => return Err("this is no function".to_string()),
-            Value::Func(_) | Value::Const(_) => {}
+            Value::Func(_) => {}
             Value::Closure(_, params, args) => {
                 let (changed, read) = self.pass(args, params, true)?;
                 self.apart(&changed, &read)?;
@@ -1003,20 +1003,17 @@ impl<'a> Checker<'a> {
 
     /// Gives the places that the function can change.
     fn call(&mut self, callee: &Callee, signature: &Signature, args: &[Arg]) -> Checked<Vec<Place>> {
-        let (mut all, mut params) = (Vec::new(), Vec::new());
-        // A function that is a value is lent to itself, as if it was one more argument.
-        if let Callee::Value(place) = callee {
+        let mut params = signature.params.clone();
+        if let Callee::Value = callee {
+            let Some(Arg::Lend(place)) = args.first() else { return Err("there is no function to call".to_string()) };
             let ty = self.read(place)?;
             let Shape::Func(found) = self.types.shape(ty) else { return Err("this is no function".to_string()) };
             if !self.types.same_signature(found, signature) {
                 return Err("the function has another type".to_string());
             }
-            all.push(Arg::Lend(place.clone()));
-            params.push(Param { ty, kind: Kind::Pointer, is_lent: true });
+            params.insert(0, Param { ty, kind: Kind::Pointer, is_lent: true });
         }
-        all.extend(args.iter().cloned());
-        params.extend(signature.params.iter().cloned());
-        let (changed, read) = self.pass(&all, &params, false)?;
+        let (changed, read) = self.pass(args, &params, false)?;
         self.apart(&changed, &read)?;
         Ok(args.iter().filter_map(|arg| if let Arg::Mut(place) = arg { Some(place.clone()) } else { None }).collect())
     }

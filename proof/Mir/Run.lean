@@ -12,23 +12,17 @@ def Mem.isTyped (c : Site) (m : Mem) : Bool := (List.range c.width).all fun id =
   c.isPointer id || c.counted (c.var id).ty || (m.loc (c.slot id)).all (·.isBits)
 
 /-- Who is called with these values. -/
-def Mem.callee (m : Mem) (vs : List V) : Request → Run (Nat × String × List V × List V)
-  | .call target symbol _ => pure (target, symbol, vs, [])
-  | .apply target _ _ => match vs with
-    | v :: vs => do let (symbol, captured) ← m.code v; pure (target, symbol, vs, captured)
+def Mem.callee (m : Mem) (vs : List V) : Callee → Run (String × List V × List V)
+  | .func symbol => pure (symbol, vs, [])
+  | .value => match vs with
+    | v :: vs => do let (symbol, captured) ← m.code v; pure (symbol, vs, captured)
     | [] => throw .types
-  | _ => throw .types
-
-def Request.isNone : Request → Bool
-  | .none => true
-  | _ => false
+  | .panic => throw .types
 
 /-- Whether a function has the type that a value promises which is called. -/
-def Request.fits (r : Request) (c : Context) (f : Function) : Bool := match r with
-  | .apply target _ args => f.signature.fits args (c.isPointer target)
+def Callee.fits (callee : Callee) (args : List Arg) (isPointer : Bool) (f : Function) : Bool := match callee with
+  | .value => f.signature.fits args.tail isPointer
   | _ => true
-
-theorem is_none {r : Request} (h : r.isNone = true) : r = .none := by cases r <;> first | rfl | cases h
 
 /-- What happens next, if every number is `n`. Only for programs without functions that nobody has checked. -/
 def Program.step (p : Program) (n : Int) (k : Config) : Run Config :=
@@ -36,9 +30,9 @@ def Program.step (p : Program) (n : Int) (k : Config) : Run Config :=
   let ns := fun _ => n
   if k.mem.pending ≠ [] then do pure { k with mem := ← k.mem.settle }
   else match k.ops with
-  | first :: rest => if first.request.isNone then do pure { k with ops := rest, mem := ← k.mem.op c ns first } else do
-      let (m, vs) ← k.mem.pass c ns false first.request.args
-      let (target, symbol, vs, captured) ← m.callee vs first.request
+  | .assign target (.call callee args) :: rest => do
+      let (m, vs) ← k.mem.pass c ns false args
+      let (symbol, vs, captured) ← m.callee vs callee
       match p.functions symbol with
       | none => throw .types
       | some f =>
@@ -46,10 +40,11 @@ def Program.step (p : Program) (n : Int) (k : Config) : Run Config :=
         let m := m.enter site vs captured
         match f.blocks with
         | b :: _ =>
-          if first.request.fits c f && f.holds captured && m.isTyped site then
+          if callee.fits args (c.isPointer target) f && f.holds captured && m.isTyped site then
             pure { function := f, off := c.top, ops := b.ops, last := b.end, mem := m, callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers }
           else throw .types
         | [] => throw .types
+  | first :: rest => if first.isCall then throw .types else do pure { k with ops := rest, mem := ← k.mem.op c ns first }
   | [] => match k.last with
     | .goto target => if k.isDone then throw .types else match k.function.blocks[target]? with
       | some b => pure { k with ops := b.ops, last := b.end }
@@ -79,16 +74,16 @@ theorem typed_all {c : Site} {m : Mem} (h : m.isTyped c = true) : Typed c m := b
   have := List.all_eq_true.mp h id (List.mem_range.mpr hid)
   simpa [hp, hc, hv] using this
 
-theorem callee_calls {m : Mem} {vs vs' captured : List V} {r : Request} {target : Nat} {symbol : String} (h : m.callee vs r = .ok (target, symbol, vs', captured)) :
-    Calls m vs r target symbol vs' captured := by
-  unfold Mem.callee at h
-  split at h
-  · cases h; exact .func
-  · split at h
-    · obtain ⟨⟨symbol, captured⟩, h₁, h₂⟩ := run_ok h
+theorem callee_calls {m : Mem} {vs vs' captured : List V} {callee : Callee} {symbol : String} (h : m.callee vs callee = .ok (symbol, vs', captured)) : Calls m vs callee symbol vs' captured := by
+  cases callee with
+  | func => cases h; exact .func
+  | panic => cases h
+  | value =>
+    cases vs with
+    | nil => cases h
+    | cons v vs =>
+      obtain ⟨⟨symbol, captured⟩, h₁, h₂⟩ := run_ok h
       cases h₂; exact .value rfl h₁
-    · cases h
-  · cases h
 
 /-- It only does what the machine does. -/
 theorem Program.step_next {p : Program} {n : Int} {k k' : Config} (h : p.step n k = .ok k') : Next p k k' := by
@@ -101,28 +96,28 @@ theorem Program.step_next {p : Program} {n : Int} {k k' : Config} (h : p.step n 
   · rename_i hp
     have hp : k.mem.pending = [] := by simpa using hp
     split at h
-    · rename_i first rest ho
+    · rename_i target callee args rest ho
+      obtain ⟨⟨m, vs⟩, h₁, h⟩ := run_ok h
+      obtain ⟨⟨symbol, vs', captured⟩, h₂, h⟩ := run_ok h
+      dsimp only at h
       split at h
-      · rename_i hr
-        obtain ⟨m, h₁, h₂⟩ := run_ok h
-        cases h₂; exact .op hp ho (is_none hr) h₁
-      · obtain ⟨⟨m, vs⟩, h₁, h⟩ := run_ok h
-        obtain ⟨⟨target, symbol, vs', captured⟩, h₂, h⟩ := run_ok h
-        dsimp only at h
+      · cases h
+      · rename_i f hf
         split at h
-        · cases h
-        · rename_i f hf
+        · rename_i b bs hb
           split at h
-          · rename_i b bs hb
-            split at h
-            · rename_i hall
-              simp only [Bool.and_eq_true] at hall
-              cases h
-              refine .call hp ho h₁ (callee_calls h₂) hf hb (fun place args hr => ?_) hall.1.2 (typed_all hall.2)
-              have := hall.1.1
-              rw [hr] at this; exact this
-            · cases h
+          · rename_i hall
+            simp only [Bool.and_eq_true] at hall
+            cases h
+            exact .call hp ho h₁ (callee_calls h₂) hf hb (by rintro rfl; exact hall.1.1) hall.1.2 (typed_all hall.2)
           · cases h
+        · cases h
+    · rename_i first rest _ ho
+      split at h
+      · cases h
+      · rename_i hn
+        obtain ⟨m, h₁, h₂⟩ := run_ok h
+        cases h₂; exact .op hp ho (by simpa using hn) h₁
     · rename_i ho
       split at h
       · rename_i target hl

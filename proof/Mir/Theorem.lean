@@ -42,7 +42,7 @@ theorem runs {f : Context} (h : Mir.check f = .ok ()) {b : Block} (hb : b ∈ f.
   | some b' => simp only [hbt] at this; exact ⟨b', rfl, ok_mapError this⟩
 
 theorem Runs.head {f : Context} {first : Op} {rest : List Op} {last : End} (h : Runs f s (first :: rest) last) :
-    ∃ s₁, Mir.op f s first = .ok s₁ ∧ ((∀ args, first.request ≠ .panic args) → Runs f s₁ rest last) := by
+    ∃ s₁, Mir.op f s first = .ok s₁ ∧ ((∀ target args, first ≠ .assign target (.call .panic args)) → Runs f s₁ rest last) := by
   obtain ⟨s', lastOp, next, h₁, h₂, _, hlast, h₃⟩ := h
   simp only [Mir.ops] at h₁
   obtain ⟨s₁, e₁, e₂⟩ := ok_bind h₁
@@ -50,7 +50,7 @@ theorem Runs.head {f : Context} {first : Op} {rest : List Op} {last : End} (h : 
   · rintro target args rfl rfl
     have := hlast first (by simp)
     cases this
-    exact hn args rfl
+    exact hn target args rfl
   · refine hlast o ?_
     cases rest with
     | nil => cases ho
@@ -119,53 +119,14 @@ theorem Holding.owns {k : Config} (h : Holding p k c s) (i : Nat) : k.owns i = t
   rw [show c.function = k.function from congrArg (·.function) h.site, show c.off = k.off from congrArg (·.off) h.site] at this
   exact this
 
-/-! ## Requests -/
+/-! ## Calls -/
 
-/-- Who is called by a statement, and what for. -/
-theorem request_asks {o : Op} (h : o.request = .none) {t : Nat} {v : Value} (e : o = .assign t v) : v.asks = false := by
-  subst e
-  cases v with
-  | call callee args => cases callee <;> simp [Op.request] at h
-  | constant => simp [Op.request] at h
-  | _ => rfl
+theorem no_call {o : Op} (h : o.isCall = false) {t : Nat} {v : Value} (e : o = .assign t v) : v.asks = false := by
+  subst e; cases v <;> first | rfl | cases h
 
-theorem request_call {o : Op} {target : Nat} {symbol : String} {args : List Arg} (h : o.request = .call target symbol args) :
-    o = .assign target (.call (.func symbol) args) := by
-  unfold Op.request at h; split at h <;> simp_all
-
-theorem request_apply {o : Op} {target : Nat} {place : Place} {args : List Arg} (h : o.request = .apply target place args) :
-    o = .assign target (.call (.value place) args) := by
-  unfold Op.request at h; split at h <;> simp_all
-
-theorem request_panic {o : Op} {args : List Arg} (h : o.request = .panic args) : ∃ target, o = .assign target (.call .panic args) := by
-  unfold Op.request at h; split at h <;> simp_all
-
-theorem request_constant {o : Op} {target : Nat} (h : o.request = .constant target) : ∃ symbol, o = .assign target (.constant symbol) := by
-  unfold Op.request at h; split at h <;> simp_all
-
-/-- Every request with a target is a call. -/
-theorem calls_op {vs vs' captured : List V} {o : Op} {target : Nat} {symbol : String} (h : Calls m vs o.request target symbol vs' captured) :
-    ∃ callee args, o = .assign target (.call callee args) ∧ o.request.args = callee.passed args ∧
-      ((callee = .func symbol ∧ vs = vs' ∧ captured = []) ∨ ∃ place v, callee = .value place ∧ o.request = .apply target place args ∧ vs = v :: vs' ∧ m.code v = .ok (symbol, captured)) := by
-  generalize hr : o.request = r at h
-  cases h with
-  | func => exact ⟨_, _, request_call hr, rfl, .inl ⟨rfl, rfl, rfl⟩⟩
-  | value hv hc => exact ⟨_, _, request_apply hr, rfl, .inr ⟨_, _, rfl, rfl, hv, hc⟩⟩
-
-/-- Everything that is asked for is passed without a mistake. -/
-theorem args_sound (h : Inv c extra m s) {o : Op} (hc : Mir.op c s o = .ok s') (n : Nat → Int) {e : Fault} (he : m.pass c n false o.request.args = .error e) : e ≠ .memory := by
-  have nothing : ∀ {e}, m.pass c n false [] = .error e → False := fun h => by simp [Mem.pass, Mem.owns, Mem.looks] at h; cases h
-  have go : ∀ {t callee args}, o = .assign t (.call callee args) → o.request.args = callee.passed args → e ≠ .memory := by
-    rintro t callee args rfl ha
-    obtain ⟨hcalled⟩ := call_checked hc
-    rw [ha] at he
-    exact (give_sound h n hcalled.give).1 e he
-  cases hr : o.request with
-  | none => rw [hr] at he; exact (nothing he).elim
-  | constant => rw [hr] at he; exact (nothing he).elim
-  | call => exact go (request_call hr) (by rw [hr]; rfl)
-  | apply => exact go (request_apply hr) (by rw [hr]; rfl)
-  | panic => obtain ⟨_, h'⟩ := request_panic hr; exact go h' (by rw [hr]; rfl)
+/-- A program does not go on after a `panic`, and nobody is called there. -/
+theorem Calls.no_panic {vs vs' captured : List V} {callee : Callee} {symbol : String} (h : Calls m vs callee symbol vs' captured) : callee ≠ .panic := by
+  rintro rfl; cases h
 
 /-- After somebody who has kept a promise. -/
 theorem Promise.sound {isRoot : Nat → Bool} (hroot : ∀ i, isRoot i = true ↔ c.isRoot i) {args : List Arg} {params : List Param} {vs : List V} (h : PassOk c (outside m) m s args params vs)
@@ -216,35 +177,12 @@ theorem Promise.sound {isRoot : Nat → Bool} (hroot : ∀ i, isRoot i = true �
             exact (open_ o a (List.mem_flatMap.mpr ⟨x, List.mem_iff_getElem?.mpr ⟨i, hy⟩, hau⟩) ⟨(hroot _).mp hr, ho⟩).2 (by rw [hle.1]; exact hb)
           | _ => simp only at hi; subst hi; cases hau
 
-/-- A constant is data, which its variable owns, or bits. -/
-theorem constant_sound {t : Nat} {symbol : String} (h : Inv c (outside m) m s) (h0 : c.Reserved) (hc : Mir.op c s (.assign t (.constant symbol)) = .ok s') {isRoot : Nat → Bool} (hroot : ∀ i, isRoot i = true ↔ c.isRoot i)
-    {v : V} (hp : Promise isRoot c.top [] [] m m' false v) :
-    (∀ e, m'.store c t v = .error e → e ≠ .memory) ∧ ∀ m₂, m'.store c t v = .ok m₂ → Inv c (outside m') m₂ s' := by
-  obtain ⟨s₁, loans, hv, ht, hfree, _, hroots, rfl⟩ := assign_ok hc
-  have mine : ((c.var t).kind = .owned ∨ (c.var t).kind = .borrowed ∧ c.counted (c.var t).ty = false) ∧ s₁ = s ∧ loans = [] := by
-    simp only [Mir.value] at hv
-    obtain ⟨_, h₁, hv⟩ := ok_bind hv
-    refine ⟨by simpa using ok_unless h₁, ?_⟩
-    split at hv
-    · obtain ⟨_, _, hv⟩ := ok_bind hv
-      obtain ⟨_, _, hv⟩ := ok_bind hv
-      cases ok_pure hv; exact ⟨rfl, rfl⟩
-    · cases hv
-  obtain ⟨hk, rfl, rfl⟩ := mine
-  have hpass : PassOk c (outside m) m s₁ [] [] [] :=
-    ⟨⟨_, h, fun a => by simp [ofList, occ]⟩, by simp, ⟨[], [], [], ⟨by simp, by simp, by simp, by simp [allSeen]⟩⟩, by simp⟩
-  obtain ⟨_, hI, hr⟩ := hp.sound hroot hpass h0.interest
-  have := (data_sound (m := m') (extra := outside m') hk hI rfl (by simpa [Returns] using hr)).store ht hfree hroots
-  exact ⟨this.1, fun m₂ h₂ => (this.2 m₂ h₂).1⟩
-
 /-- Somebody who has kept a promise gives the result to a caller. -/
-theorem promise_sound {o : Op} {t : Nat} {symbol : String} {n : Nat → Int} {vs vs' captured : List V} {v : V} (h : Inv c (outside m) m s) (h0 : c.Reserved) (hzero : m'.loc 0 = m.loc 0) (hc : Mir.op c s o = .ok s') (hpass : m.pass c n false o.request.args = .ok (m', vs))
-    (hcalls : Calls m' vs o.request t symbol vs' captured) {isRoot : Nat → Bool} (hroot : ∀ i, isRoot i = true ↔ c.isRoot i)
-    (hp : Promise isRoot c.top o.request.args vs m' m₂ (c.isPointer t) v) :
+theorem promise_sound {t : Nat} {callee : Callee} {args : List Arg} {n : Nat → Int} {vs : List V} {v : V} (h : Inv c (outside m) m s) (h0 : c.Reserved) (hzero : m'.loc 0 = m.loc 0) (hc : Mir.op c s (.assign t (.call callee args)) = .ok s')
+    (hpass : m.pass c n false args = .ok (m', vs)) {isRoot : Nat → Bool} (hroot : ∀ i, isRoot i = true ↔ c.isRoot i)
+    (hp : Promise isRoot c.top args vs m' m₂ (c.isPointer t) v) :
     (∀ e, m₂.store c t v = .error e → e ≠ .memory) ∧ ∀ m₃, m₂.store c t v = .ok m₃ → Inv c (outside m₂) m₃ s' := by
-  obtain ⟨callee, args, rfl, hargs, _⟩ := calls_op hcalls
   obtain ⟨hcalled⟩ := call_checked hc
-  rw [hargs] at hpass hp
   obtain ⟨hpend', hok⟩ := (give_sound h n hcalled.give).2 _ _ hpass
   rw [show outside m = outside m' by funext a; simp only [outside, hzero]] at hok
   obtain ⟨hres, hI, hr⟩ := hp.sound hroot hok h0.interest
@@ -253,8 +191,7 @@ theorem promise_sound {o : Op} {t : Nat} {symbol : String} {n : Nat → Int} {vs
   have := (hcalled.expects (m := m') (lent := _) fun hg o ⟨i, place, u, a, h₁, h₂, h₃, h₄⟩ =>
     hok.lends hcalled.loans (fun q hq => by
       rw [hcalled.loansOf, hg]
-      refine mut_mem ?_
-      cases callee <;> simpa [Callee.passed, Callee.lent] using hq) i place u h₁ h₂ a h₃ o h₄).finish hI₀ hres hI hr fun a => rfl
+      exact mut_mem hq) i place u h₁ h₂ a h₃ o h₄).finish hI₀ hres hI hr fun a => rfl
   rw [hcalled.after]
   exact ⟨this.1, fun m₃ h₃ => (this.2 m₃ h₃).1⟩
 
@@ -300,7 +237,7 @@ theorem Holding.apart {k : Config} (h : Holding p k c s) (hr : Respects (c.besid
 
 /-- What is passed is counted, and nothing else is different. -/
 theorem Holding.passes {k : Config} (h : Holding p k c s) {t : Nat} {callee : Callee} {args : List Arg} (hcalled : Called c s s' t callee args) {n : Nat → Int} {vs : List V}
-    (hpass : k.mem.pass c n false (callee.passed args) = .ok (m, vs)) : m.loc 0 = k.mem.loc 0 ∧ Apart k.mem m := by
+    (hpass : k.mem.pass c n false args = .ok (m, vs)) : m.loc 0 = k.mem.loc 0 ∧ Apart k.mem m := by
   obtain ⟨_, hok⟩ := (give_sound h.beside n hcalled.give).2 _ _ hpass
   obtain ⟨_, hI, _⟩ := hok.inv
   exact h.apart hI.around
@@ -309,7 +246,7 @@ theorem Holding.ctx {k : Config} (h : Holding p k c s) : c.toContext = p.context
 
 /-- Before a statement of a running function. -/
 theorem Holding.head {k : Config} (h : Holding p k c s) {first : Op} {rest : List Op} (ho : k.ops = first :: rest) :
-    k.isDone = false ∧ ∃ s₁, Mir.op c s first = .ok s₁ ∧ ((∀ args, first.request ≠ .panic args) → Runs (p.context k.function) s₁ rest k.last) := by
+    k.isDone = false ∧ ∃ s₁, Mir.op c s first = .ok s₁ ∧ ((∀ target args, first ≠ .assign target (.call .panic args)) → Runs (p.context k.function) s₁ rest k.last) := by
   rcases h.state with ⟨hd, hr⟩ | ⟨_, _, h₃, _⟩
   · rw [ho] at hr; rw [h.ctx]; exact ⟨hd, hr.head⟩
   · rw [ho] at h₃; cases h₃
@@ -351,8 +288,8 @@ theorem agrees_takes {a b : Signature} (h : a.agrees b = true) : a.givesMut = b.
   cases arg <;> simpa [Takes, he.1, he.2] using ht
 
 /-- What the caller believes about a function that it calls by its name. -/
-theorem Holding.agrees (hp : p.Accepted) {k : Config} (h : Holding p k c s) {symbol : String} {f : Function} (hf : p.functions symbol = some f) {signature : Signature}
-    (hs : signatureOf c s (.func symbol) = .ok signature) : signature.agrees f.signature = true ∧ f.captures = [] := by
+theorem Holding.agrees (hp : p.Accepted) {k : Config} (h : Holding p k c s) {symbol : String} {f : Function} (hf : p.functions symbol = some f) {args : List Arg} {signature : Signature}
+    (hs : signatureOf c s args (.func symbol) = .ok signature) : signature.agrees f.signature = true ∧ f.captures = [] := by
   obtain ⟨name, hk⟩ := h.known
   simp only [signatureOf] at hs
   split at hs
@@ -413,38 +350,43 @@ theorem Holding.back {k : Config} (hp : p.Accepted) (h : Holding p k d s') (ho :
     rw [show c.toContext = p.context f.function by rw [hsite]; rfl]
     exact hruns
 
-theorem Holding.call (hp : p.Accepted) {k : Config} (h : Holding p k c s) {first : Op} {rest : List Op} {n : Nat → Int} {m : Mem} {vs vs' captured : List V} {target : Nat} {symbol : String} {f : Function}
-    {b : Block} {bs : List Block} (ho : k.ops = first :: rest) (hpass : k.mem.pass (k.site p) n false first.request.args = .ok (m, vs)) (hcalls : Calls m vs first.request target symbol vs' captured)
-    (hf : p.functions symbol = some f) (hb : f.blocks = b :: bs) (hfit : ∀ place args, first.request = .apply target place args → f.signature.fits args ((k.site p).isPointer target) = true)
+theorem Holding.call (hp : p.Accepted) {k : Config} (h : Holding p k c s) {callee : Callee} {args : List Arg} {rest : List Op} {n : Nat → Int} {m : Mem} {vs vs' captured : List V} {target : Nat} {symbol : String} {f : Function}
+    {b : Block} {bs : List Block} (ho : k.ops = .assign target (.call callee args) :: rest) (hpass : k.mem.pass (k.site p) n false args = .ok (m, vs)) (hcalls : Calls m vs callee symbol vs' captured)
+    (hf : p.functions symbol = some f) (hb : f.blocks = b :: bs) (hfit : callee = .value → f.signature.fits args.tail ((k.site p).isPointer target) = true)
     (hholds : f.holds captured = true) (htyped : Typed (p.site f (k.site p).top) (m.enter (p.site f (k.site p).top) vs' captured)) :
     ∃ d s', Holding p { function := f, off := (k.site p).top, ops := b.ops, last := b.end, mem := m.enter (p.site f (k.site p).top) vs' captured,
                         callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers } d s' ∧
       Apart k.mem (m.enter (p.site f (k.site p).top) vs' captured) := by
   obtain ⟨_, s₁, hc, hrest⟩ := h.head ho
   rw [← h.site] at hpass hfit htyped ⊢
-  obtain ⟨callee, args, rfl, hargs, hcase⟩ := calls_op hcalls
-  have hrest := hrest fun a h' => by obtain ⟨_, h''⟩ := request_panic h'; cases h''; rcases hcase with ⟨h', _⟩ | ⟨_, _, h', _⟩ <;> cases h'
+  have hrest := hrest fun _ _ h' => by cases h'; exact hcalls.no_panic rfl
   obtain ⟨hcalled⟩ := call_checked hc
-  rw [hargs] at hpass
   obtain ⟨_, hok⟩ := (give_sound h.inv n hcalled.give).2 _ _ hpass
   obtain ⟨hzero, hapart⟩ := h.passes hcalled hpass
   obtain ⟨given, hI₀, _⟩ := hok.inv
   obtain ⟨first', rest', hb', hfits, henough, hruns⟩ := hp.of hf
   rw [hb] at hb'; cases hb'
   -- What the caller believes about the function is right.
-  have agree : ((callee.passed args = args ∧ vs = vs' ∧ captured = [] ∧ f.captures = []) ∨
-      ∃ place v symbol, callee.passed args = .lend place :: args ∧ vs = v :: vs' ∧ m.code v = .ok (symbol, captured)) ∧
-      f.signature.givesMut = hcalled.signature.givesMut ∧
-      (args.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → f.signature.params[i]? = some param → Takes param arg) := by
-    rcases hcase with ⟨rfl, rfl, rfl⟩ | ⟨place, v, rfl, hr, rfl, hcode⟩
-    · obtain ⟨hagree, hnone⟩ := h.agrees hp hf hcalled.known
+  have agree : ∃ args', ((args = args' ∧ vs = vs' ∧ captured = [] ∧ f.captures = []) ∨
+      ∃ place v symbol, args = .lend place :: args' ∧ vs = v :: vs' ∧ m.code v = .ok (symbol, captured)) ∧
+      f.signature.givesMut = hcalled.signature.givesMut ∧ (∀ place, .mut place ∈ args' → .mut place ∈ args) ∧
+      (args'.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args'[i]? = some arg → f.signature.params[i]? = some param → Takes param arg) := by
+    cases hcalls with
+    | func =>
+      obtain ⟨hagree, hnone⟩ := h.agrees hp hf hcalled.known
       obtain ⟨h₁, h₂⟩ := agrees_takes hagree
-      have ht := hok.takes
-      rw [hcalled.paramsOf nofun] at ht
-      exact ⟨.inl ⟨rfl, rfl, rfl, hnone⟩, h₁.symm, h₂ _ ht⟩
-    · obtain ⟨h₁, h₂, h₃⟩ := fits_takes (hfit place args hr)
-      exact ⟨.inr ⟨place, v, symbol, rfl, rfl, hcode⟩, by rw [h₁, hcalled.kind.1], h₂, h₃⟩
-  obtain ⟨hform, hmut, htakes⟩ := agree
+      exact ⟨args, .inl ⟨rfl, rfl, rfl, hnone⟩, h₁.symm, fun _ h => h, h₂ _ hok.takes⟩
+    | value hv hcode =>
+      have hsig := hcalled.known
+      cases args with
+      | nil => cases hsig
+      | cons arg args' =>
+        cases arg with
+        | lend place =>
+          obtain ⟨h₁, h₂, h₃⟩ := fits_takes (hfit rfl)
+          exact ⟨args', .inr ⟨place, _, symbol, rfl, hv, hcode⟩, by rw [h₁, hcalled.kind.1], fun _ h => List.mem_cons_of_mem _ h, h₂, h₃⟩
+        | _ => cases hsig
+  obtain ⟨args', hform, hmut, hmuts, htakes⟩ := agree
   obtain ⟨lent, hinv, hlends⟩ := begin_sound hok hfits hform htakes hholds (site := p.site f c.top) rfl rfl (hp.empty _ _ · hf) htyped
   have hz : (m.enter (p.site f c.top) vs' captured).loc 0 = m.loc 0 := by
     have : ¬ (c.top ≤ 0 ∧ 0 < (p.site f c.top).top) := by have := h.waiting.reserved.off; have : c.top = c.off + c.width := rfl; omega
@@ -457,7 +399,7 @@ theorem Holding.call (hp : p.Accepted) {k : Config} (h : Holding p k c s) {first
   refine .cons h.waiting h.site h.known hI₀ rfl rfl rfl (loans := hcalled.loans) (s := hcalled.s₁) ?_ ?_
   · show Expects c m hcalled.s₁ target hcalled.loans f.signature.givesMut lent
     rw [hmut]
-    exact hcalled.expects fun hg o ho => hlends (by rw [hmut]; exact hg) hcalled.loans (fun q hq => by rw [hcalled.loansOf, hg]; exact mut_mem hq) o ho
+    exact hcalled.expects fun hg o ho => hlends (by rw [hmut]; exact hg) hcalled.loans (fun q hq => by rw [hcalled.loansOf, hg]; exact mut_mem (hmuts q hq)) o ho
   · have := hcalled.after
     rw [show c.toContext = p.context k.function from h.ctx] at this
     rw [← this]; exact hrest
@@ -477,8 +419,8 @@ theorem Holding.next (hp : p.Accepted) {k k' : Config} (h : Holding p k c s) (hn
   | op _ ho hr he =>
     obtain ⟨hd, s₁, hc, hrest⟩ := h.head ho
     rw [← h.site] at he
-    obtain ⟨⟨h₁, h₂⟩, h₃⟩ := alone_ ((op_sound h.inv _ (fun t v e => request_asks hr e) hc).2 _ he) ((op_sound h.beside _ (fun t v e => request_asks hr e) hc).2 _ he)
-    exact ⟨⟨c, s₁, h.known, h.site, h₁, h₂, h.waiting, .inl ⟨hd, hrest fun a h' => by rw [hr] at h'; cases h'⟩⟩, h₃⟩
+    obtain ⟨⟨h₁, h₂⟩, h₃⟩ := alone_ ((op_sound h.inv _ (fun t v e => no_call hr e) hc).2 _ he) ((op_sound h.beside _ (fun t v e => no_call hr e) hc).2 _ he)
+    exact ⟨⟨c, s₁, h.known, h.site, h₁, h₂, h.waiting, .inl ⟨hd, hrest fun _ _ h' => by rw [h'] at hr; cases hr⟩⟩, h₃⟩
   | jump _ ho hd hl hb => exact ⟨⟨c, h.jump hp ho hd hl hb⟩, .of_heap rfl rfl⟩
   | call _ ho hpass hcalls hf hb hfit hholds htyped =>
     obtain ⟨d, s', h₁, h₂⟩ := h.call hp ho hpass hcalls hf hb hfit hholds htyped
@@ -486,30 +428,29 @@ theorem Holding.next (hp : p.Accepted) {k k' : Config} (h : Holding p k c s) (hn
   | promise _ ho hpass hcalls _ hprom hs =>
     obtain ⟨hd, s₁, hc, hrest⟩ := h.head ho
     rw [← h.site] at hpass hprom hs
-    obtain ⟨callee, args, he, hargs, _⟩ := calls_op hcalls
-    obtain ⟨hcalled⟩ := call_checked (he ▸ hc)
-    obtain ⟨h₁, h₂⟩ := h.passes hcalled (by rw [← hargs]; exact hpass)
+    obtain ⟨hcalled⟩ := call_checked hc
+    obtain ⟨h₁, h₂⟩ := h.passes hcalled hpass
     obtain ⟨h₃, h₄⟩ := store_apart h0 hs
     obtain ⟨o, l, l', h₅, h₆, h₇⟩ := hprom.others
-    refine ⟨⟨c, s₁, h.known, h.site, ?_, ⟨o, l', h₃.trans h₆⟩, h.waiting, .inl ⟨hd, hrest fun a h' => ?_⟩⟩, (h₂.trans fun o₁ l₁ e => ?_).trans (.of_heap h₃ h₄)⟩
-    · rw [outside_same h₃]; exact (promise_sound h.inv h0 h₁ hc hpass hcalls h.owns hprom).2 _ hs
-    · rw [h'] at hcalls; cases hcalls
-    · obtain rfl := crowd_others (h₅.symm.trans e)
-      exact ⟨l', h₆, h₇⟩
-  | constant _ ho hr hprom hs =>
-    obtain ⟨hd, s₁, hc, hrest⟩ := h.head ho
-    rw [← h.site] at hprom hs
-    obtain ⟨symbol, rfl⟩ := request_constant hr
-    obtain ⟨h₃, h₄⟩ := store_apart h0 hs
-    obtain ⟨o, l, l', h₅, h₆, h₇⟩ := hprom.others
-    refine ⟨⟨c, s₁, h.known, h.site, ?_, ⟨o, l', h₃.trans h₆⟩, h.waiting, .inl ⟨hd, hrest fun a h' => by rw [hr] at h'; cases h'⟩⟩, .trans (fun o₁ l₁ e => ?_) (.of_heap h₃ h₄)⟩
-    · rw [outside_same h₃]; exact (constant_sound h.inv h0 hc h.owns hprom).2 _ hs
+    refine ⟨⟨c, s₁, h.known, h.site, ?_, ⟨o, l', h₃.trans h₆⟩, h.waiting, .inl ⟨hd, hrest fun _ _ h' => ?_⟩⟩, (h₂.trans fun o₁ l₁ e => ?_).trans (.of_heap h₃ h₄)⟩
+    · rw [outside_same h₃]; exact (promise_sound h.inv h0 h₁ hc hpass h.owns hprom).2 _ hs
+    · cases h'; exact hcalls.no_panic rfl
     · obtain rfl := crowd_others (h₅.symm.trans e)
       exact ⟨l', h₆, h₇⟩
   | back _ ho hl hcallers hv hs =>
     obtain ⟨c', s', h₁, h₂⟩ := (h.back hp ho hl hcallers hv).2 _ hs
     exact ⟨⟨c', s', h₁⟩, h₂⟩
   | done _ ho hl hcallers => exact ⟨⟨c, s, h.known, h.site, h.inv, h.others, h.waiting, .inr ⟨rfl, hcallers, ho, hl, h.ends ho hl⟩⟩, .of_heap rfl rfl⟩
+
+/-- A function that is a value is one of the arguments. -/
+theorem Called.lent {t : Nat} {args : List Arg} (h : Called c s s' t .value args) : ∃ place args', args = .lend place :: args' := by
+  have hk := h.known
+  cases args with
+  | nil => cases hk
+  | cons arg args' =>
+    cases arg with
+    | lend place => exact ⟨place, args', rfl⟩
+    | _ => cases hk
 
 theorem code_missing {v : V} (h : m.code v = .error .memory) : ∃ a, v = .ref a ∧ m.heap a = none := by
   cases v with
@@ -531,7 +472,7 @@ theorem Holding.right (hp : p.Accepted) {k : Config} (h : Holding p k c s) : ¬ 
   | op _ ho hr he =>
     obtain ⟨_, s₁, hc, _⟩ := h.head ho
     rw [← h.site] at he
-    exact (op_sound h.inv _ (fun t v e => request_asks hr e) hc).1 _ he rfl
+    exact (op_sound h.inv _ (fun t v e => no_call hr e) hc).1 _ he rfl
   | condition _ ho hl he =>
     rcases h.state with ⟨hd, _⟩ | ⟨_, _, _, hl', _⟩
     · obtain ⟨_, _, hc, _⟩ := h.last ho hd
@@ -562,37 +503,31 @@ theorem Holding.right (hp : p.Accepted) {k : Config} (h : Holding p k c s) : ¬ 
   | args _ ho he =>
     obtain ⟨_, s₁, hc, _⟩ := h.head ho
     rw [← h.site] at he
-    exact args_sound h.inv hc _ he rfl
-  | code _ ho hr hpass he =>
+    obtain ⟨hcalled⟩ := call_checked hc
+    exact (give_sound h.inv _ hcalled.give).1 _ he rfl
+  | code _ ho hpass he =>
     obtain ⟨_, s₁, hc, _⟩ := h.head ho
-    rw [← h.site, hr] at hpass
-    cases request_apply hr
+    rw [← h.site] at hpass
     obtain ⟨hcalled⟩ := call_checked hc
     obtain ⟨_, hok⟩ := (give_sound h.inv _ hcalled.give).2 _ _ hpass
     obtain ⟨given, hI, _⟩ := hok.inv
     obtain ⟨_, _, _, g⟩ := hok.gifts
     -- The function is somewhere, so what it refers to is there.
     obtain ⟨a, rfl, hnone⟩ := code_missing he
-    rcases g.sources (.ref a) (by show _ ∈ seenIn false (.lend _) _ ++ _; simp [seenIn]) with hr | ⟨w, hs, _⟩
+    obtain ⟨place, args', rfl⟩ := hcalled.lent
+    rcases g.sources (.ref a) (by simp [allSeen, seenIn]) with hr | ⟨w, hs, _⟩
     · cases hr
     · obtain ⟨o, hobj⟩ := hs.holds.there hI.counts hs.root a (by simp [occ])
       rw [hnone] at hobj; cases hobj
-  | @unknown first rest target symbol args f ho hr hf hcap =>
+  | unknown ho hf hcap =>
     obtain ⟨_, s₁, hc, _⟩ := h.head ho
-    cases request_call hr
     obtain ⟨hcalled⟩ := call_checked hc
     exact hcap (h.agrees hp hf hcalled.known).2
   | promise _ ho hpass hcalls _ hprom hs =>
     obtain ⟨_, s₁, hc, _⟩ := h.head ho
     rw [← h.site] at hpass hprom hs
-    obtain ⟨callee, args, he, hargs, _⟩ := calls_op hcalls
-    obtain ⟨hcalled⟩ := call_checked (he ▸ hc)
-    exact (promise_sound h.inv h.waiting.reserved (h.passes hcalled (by rw [← hargs]; exact hpass)).1 hc hpass hcalls h.owns hprom).1 _ hs rfl
-  | constant _ ho hr hprom hs =>
-    obtain ⟨_, s₁, hc, _⟩ := h.head ho
-    rw [← h.site] at hprom hs
-    obtain ⟨symbol, rfl⟩ := request_constant hr
-    exact (constant_sound h.inv h.waiting.reserved hc h.owns hprom).1 _ hs rfl
+    obtain ⟨hcalled⟩ := call_checked hc
+    exact (promise_sound h.inv h.waiting.reserved (h.passes hcalled hpass).1 hc hpass h.owns hprom).1 _ hs rfl
   | back _ ho hl hcallers hv hs => exact (h.back hp ho hl hcallers hv).1 _ hs rfl
   | noResult ho hl hn =>
     obtain ⟨_, he⟩ := h.ends ho hl

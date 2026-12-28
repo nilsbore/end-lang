@@ -75,7 +75,8 @@ fn lean_agrees() {
         let text = fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         for (at, line) in lines.iter().enumerate() {
-            let is_release = line.starts_with("  release ") && lines[at + 1..].iter().find(|line| is_end(line)).map_or(false, |end| !end.contains("unreachable"));
+            // Where the program ends, nothing has to be released.
+            let is_release = line.starts_with("  release ") && lines[at + 1..].iter().find(|line| is_end(line)).map_or(false, |end| !end.contains("unreachable") && end.trim() != "stop");
             if !(line.starts_with("  unique ") || is_release && at % 10 == 0) {
                 continue;
             }

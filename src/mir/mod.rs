@@ -187,8 +187,6 @@ pub enum Value {
     Func(String),
     /// A function without a name, and what it captures: the variables that they become there, and their values.
     Closure(String, Vec<Param>, Vec<Arg>),
-    /// Another owner of the value of a constant.
-    Const(String),
     Call(Callee, Box<Signature>, Vec<Arg>),
 }
 
@@ -198,7 +196,8 @@ pub enum Callee {
     Func(String, bool),
     /// Stops the program. Nothing comes after it.
     Panic,
-    Value(Place),
+    /// The function that is lent as the first argument. The signature is that of its type, without itself.
+    Value,
 }
 
 /// What gives away an owner.
@@ -330,109 +329,6 @@ impl End {
             End::Return | End::Unreachable | End::Stop => Vec::new(),
         }
     }
-}
-
-impl Function {
-    /// All places where a variable is named, except in what is known about blocks.
-    pub fn each_local(&mut self, each: &mut dyn FnMut(&mut LocalId)) {
-        self.each_part(&mut |part| match part {
-            Part::Local(id) => each(id),
-            Part::Place(place) => {
-                each(&mut place.local);
-                for step in &mut place.path {
-                    if let Step::Element(Index::Local(id), _) = step {
-                        each(id);
-                    }
-                }
-            }
-            Part::Span(_) => {}
-        });
-    }
-
-    /// All places in the source code that something is from.
-    pub fn each_span(&mut self, each: &mut dyn FnMut(&mut Span)) {
-        self.each_part(&mut |part| match part {
-            Part::Local(_) => {}
-            Part::Place(place) => {
-                for step in &mut place.path {
-                    if let Step::Element(_, At(span)) = step {
-                        each(span);
-                    }
-                }
-            }
-            Part::Span(span) => each(span),
-        });
-    }
-
-    fn each_part(&mut self, each: &mut dyn FnMut(Part)) {
-        fn operand(operand: &mut Operand, each: &mut dyn FnMut(Part)) {
-            match operand {
-                Operand::Copy(place) => each(Part::Place(place)),
-                Operand::Move(id) => each(Part::Local(id)),
-                Operand::Constant(..) => {}
-            }
-        }
-        fn input(input: &mut Input, each: &mut dyn FnMut(Part)) {
-            if let Input::Place(place) = input {
-                each(Part::Place(place));
-            }
-        }
-        fn arguments(args: &mut [Arg], each: &mut dyn FnMut(Part)) {
-            for arg in args {
-                match arg {
-                    Arg::Own(value) => operand(value, each),
-                    Arg::Borrow(value) => input(value, each),
-                    Arg::Mut(place) | Arg::Lend(place) => each(Part::Place(place)),
-                }
-            }
-        }
-        for block in &mut self.blocks {
-            for Statement { op, span } in &mut block.statements {
-                each(Part::Span(span));
-                match op {
-                    Op::Release(id) => each(Part::Local(id)),
-                    Op::Unique(place) => each(Part::Place(place)),
-                    Op::Replace(place, value) => {
-                        operand(value, each);
-                        each(Part::Place(place));
-                    }
-                    Op::Assign(target, value) => {
-                        each(Part::Local(target));
-                        match value {
-                            Value::Use(value) | Value::Widen(value) | Value::Boxed(value) => operand(value, each),
-                            Value::Borrow(place) | Value::Address(place) | Value::Length(place) => each(Part::Place(place)),
-                            Value::Negate(value) | Value::Not(value) | Value::Convert(value) => input(value, each),
-                            Value::Binary(left, _, right) => {
-                                input(left, each);
-                                input(right, each);
-                            }
-                            Value::Record(items) | Value::Case(_, items) | Value::List(items) => items.iter_mut().for_each(|item| operand(item, each)),
-                            Value::Func(_) | Value::Const(_) => {}
-                            Value::Closure(_, _, args) => arguments(args, each),
-                            Value::Call(callee, _, args) => {
-                                if let Callee::Value(place) = callee {
-                                    each(Part::Place(place));
-                                }
-                                arguments(args, each);
-                            }
-                        }
-                    }
-                }
-            }
-            match &mut block.end {
-                End::Branch(condition, ..) => input(condition, each),
-                End::IsCase(place, ..) => each(Part::Place(place)),
-                End::Goto(_) | End::Return | End::Unreachable | End::Stop => {}
-            }
-        }
-    }
-}
-
-/// What `Function::each_part` finds.
-enum Part<'a> {
-    Local(&'a mut LocalId),
-    Place(&'a mut Place),
-    Span(&'a mut Span),
 }
 
 impl Types {

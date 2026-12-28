@@ -299,6 +299,10 @@ rules and measurements. The reasons for some choices:
   could have done something in the meantime
 - [x] `parallelEach` had two functions of the runtime that changed what they were only lent. That was the only known exception to the promise. It is one function now, which gets the `Vec` as `mut` and gives parts of it to
   other threads. To write it in End, with a `Vec` of its own for each task, needed no trusted code at all, but was 4 to 13 times slower if there is not much to do for each element
+- [x] What the proof does not need any more is gone (2026-12-28). The compiler had put functions that give a `mut` into their callers, and copied the numbers of elements for pointers, so that a pointer could be a name for a place.
+  LLVM puts them there now (`alwaysinline`), and `map.mut.at(key)` is as fast. A constant is an ordinary call, and a function that is a value is its own first argument
+- [ ] To decide in the last form where variables are released, and not before, in `release.rs`. The types are known there, so a `Cleanup` could last until the end of its block in generic functions too, and one of two
+  analyses of which variables are still used could go. **Decided (2026-12-28): not now**, since the last form should be finished when it is made
 - [ ] To move a `unique` out of a loop
 
 ## 7. Compiling modules in parallel

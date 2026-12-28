@@ -196,15 +196,15 @@ def outside : List (Nat × Loan) := [(0, ⟨.changes, none, []⟩)]
 
 /-- `fn() => f()`, which calls another function that changes something. -/
 def nested : Function := ⟨"nested", ⟨[], 0, false⟩, [1], [number, lent], 0,
-  [⟨{ live := [1], loans := [(1, ⟨.changes, none, []⟩)] }, [.assign 0 (.call (.value ⟨some 1, []⟩) [])], .return⟩]⟩
+  [⟨{ live := [1], loans := [(1, ⟨.changes, none, []⟩)] }, [.assign 0 (.call .value [.lend ⟨some 1, []⟩])], .return⟩]⟩
 
 /-- Calls a function that it gets. -/
 def once : Function := ⟨"once", ⟨[lent], 0, false⟩, [], [lent, number], 1,
-  [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) [])], .return⟩]⟩
+  [⟨{ live := [0], loans := outside }, [.assign 1 (.call .value [.lend ⟨some 0, []⟩])], .return⟩]⟩
 
 /-- Calls it, and passes it on. -/
 def twice : Function := ⟨"twice", ⟨[lent], 0, false⟩, [], [lent, number, number], 2,
-  [⟨{ live := [0], loans := outside }, [.assign 1 (.call (.value ⟨some 0, []⟩) []), .assign 2 (.call (.func "once") [.lend ⟨some 0, []⟩])], .return⟩]⟩
+  [⟨{ live := [0], loans := outside }, [.assign 1 (.call .value [.lend ⟨some 0, []⟩]), .assign 2 (.call (.func "once") [.lend ⟨some 0, []⟩])], .return⟩]⟩
 
 /-- Makes two numbers on the heap, and a function that changes the first one. -/
 def main (between : List Op) : Function := ⟨"main", ⟨[], 1, false⟩, [], [⟨1, .owned, false⟩, ⟨1, .owned, false⟩, ⟨2, .owned, false⟩, number, number, ⟨2, .owned, false⟩], 0,
@@ -220,7 +220,7 @@ def callTwice : Op := .assign 3 (.call (.func "twice") [.lend ⟨some 2, []⟩])
 def isFine (between : List Op) : Bool := (module between).check.isEmpty
 
 example : isFine [callTwice] = true := by native_decide
-example : isFine [callTwice, .assign 4 (.call (.value ⟨some 2, []⟩) [])] = true := by native_decide
+example : isFine [callTwice, .assign 4 (.call .value [.lend ⟨some 2, []⟩])] = true := by native_decide
 -- The function cannot be used any more after somebody else has used what it changes.
 example : isFine [callTwice, .replace ⟨some 0, []⟩ (.copy ⟨some 1, []⟩), callTwice] = false := by native_decide
 -- A function can have captured such a function, also when somebody else calls it.

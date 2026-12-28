@@ -193,7 +193,7 @@ theorem plain_sound (h : Inv c extra m s) {i : Input} {llvm : String} (hc : Mir.
 
 /-- Whether a value is made by others. -/
 def Value.asks : Value → Bool
-  | .call _ _ | .constant _ => true
+  | .call _ _ => true
   | _ => false
 
 theorem ValueSound.pure_ {t : Nat} {m₁ : Mem} {v : V} (hk : (c.var t).kind = .owned ∨ (c.var t).kind = .borrowed ∧ c.counted (c.var t).ty = false)
@@ -213,7 +213,7 @@ theorem value_sound (h : Inv c extra m s) {t : Nat} {v : Value} (hlent : (c.var 
   have mine : ((c.var t).kind = .owned || (c.var t).kind = .borrowed && !c.counted (c.var t).ty) = true →
       (c.var t).kind = .owned ∨ (c.var t).kind = .borrowed ∧ c.counted (c.var t).ty = false := by simp
   cases v with
-  | call | constant => cases hno
+  | call => cases hno
   | borrow place =>
     obtain ⟨_, hk, hc⟩ := ok_bind hc
     obtain ⟨ty, h₁, hc⟩ := ok_bind hc

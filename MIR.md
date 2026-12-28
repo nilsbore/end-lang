@@ -56,6 +56,8 @@ block 1
 | `unique P` | If the `Vec` or box there has other owners, it is copied |
 | `replace P x` | Put something else into a place, and release what was there |
 | `release %1` | Give up an owner |
+| `call "f" mut P , borrow read Q` | Each argument says how it is passed. A constant is a call too. The first one computes it, in a function that is called `f.value` |
+| `apply lend %1 , own x` | Call a function that is a value. It is its own first argument |
 | `switch 1 3 P 0` | To block 1 if the value has case 0, else to block 3 |
 
 Every block starts with what is known on all ways that lead there:
@@ -222,10 +224,10 @@ a `Cleanup` runs. What the rules forbid cannot be done at all, but nothing usefu
 | Lines | Before | After |
 |---|---|---|
 | `emit.rs`: LLVM code | 2,741 | 2,481, and 150 for `--sanitize=promises` |
-| `build.rs`: makes this form | | 941 |
-| `mir`: definitions, text and optimizations | | 967 |
-| `check.rs`: the checker | | 1,110 |
-| `proof`: the checker, parser and proofs in Lean | | about 14,100 |
+| `build.rs`: makes this form | | 831 |
+| `mir`: definitions, text and optimizations | | 856 |
+| `check.rs`: the checker | | 1,107 |
+| `proof`: the checker, parser and proofs in Lean | | about 13,900 |
 
 That is around 2,700 lines more of Rust. In return, `emit.rs` decides nothing about memory any more, conversions between types are ordinary statements, and a mistake in the
 4,500 lines of `permissions.rs`, `borrows.rs`, `lower.rs` and `release.rs` is an error of the compiler, and not a program that uses memory wrongly.
