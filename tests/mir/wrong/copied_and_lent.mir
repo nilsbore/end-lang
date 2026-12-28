@@ -1,0 +1,16 @@
+module ""
+type i32 plain 4 bits i32
+type V vec 8 counted i32
+type () record 0 bits
+
+declare "g" ( pointer i32 , owned V ) -> ()
+
+function "f" ( owned V ) -> ()
+  var %0 owned V
+  var %1 owned () result
+block 0
+  holds %0 %1
+  unique %0
+  %1 = call "g" mut %0[0] , own copy %0
+  release %0
+  return

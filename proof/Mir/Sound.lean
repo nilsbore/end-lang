@@ -1,4 +1,4 @@
-import Mir.State
+import Mir.Places
 
 /-!
 The invariant: what the checker knows about the variables is true about the memory. Every statement that the checker accepts keeps it, and
@@ -8,116 +8,52 @@ never does anything wrong with memory.
 namespace Mir
 open V
 
-variable {c : Context} {m m' : Mem} {s s' : State} {extra : Nat → Nat}
+variable {c : Ctx} {m m' : Mem} {s s' : State} {extra : Nat → Nat}
 
 /-- There is a pointer to an object at the end of a path, and all objects on the way, including that one, have a single owner. -/
 def Sole (m : Mem) (id : Nat) (p : List Step) : Prop :=
   (∃ a, Holds m id p (.ref a)) ∧ ∀ q r b, p ++ [.inside] = q ++ .inside :: r → Holds m id q (.ref b) → m.count b = 1
 
+/-- A place of a caller that this function was lent, or a part of it. What the callers know to have no other owners is not in there. -/
+structure Lent (c : Ctx) (r : Nat) (p : List Step) : Prop where
+  outside : c.width ≤ r
+  simple : simple p
+  apart : ∀ q, c.outer.alone (r - c.width) q → ¬ p <+: q
+
+theorem Lent.part {c : Ctx} {r : Nat} {p q : List Step} (h : Lent c r p) (hq : Mir.simple q) : Lent c r (p ++ q) :=
+  ⟨h.outside, fun s hs => (List.mem_append.mp hs).elim (h.simple s) (hq s), fun x hx hp => h.apart x hx ((List.prefix_append p q).trans hp)⟩
+
+/-- Everything that the callers have is as it was when they called this function. -/
+structure Around (c : Ctx) (m : Mem) : Prop where
+  loc : ∀ i, m.loc (c.width + i) = c.outer.mem.loc i
+  holds : ∀ r p v, c.isRoot (c.width + r) → Holds c.outer.mem r p v → Holds m (c.width + r) p v
+  alone : ∀ r p, c.outer.alone r p → c.isRoot (c.width + r) ∧ simple p ∧ Sole m (c.width + r) p
+
 /-- Where the value of a variable that only borrows comes from. That stays as it is for as long as the variable is used. -/
-inductive Comes (c : Context) (m : Mem) (s : State) (id : Nat) (v : V) : Prop where
+inductive Comes (c : Ctx) (m : Mem) (s : State) (id : Nat) (v : V) : Prop where
   /-- It points at nothing. -/
   | bits : (∀ a, occ a v = 0) → Comes c m s id v
   /-- From something that the caller has lent, and that nobody changes. -/
-  | lent (r : Nat) (p : List Step) : c.isRoot r → (c.var r).kind = .borrowed → Holds m r p v → Comes c m s id v
+  | lent (r : Nat) (p : List Step) : c.isRoot r → Lent c r p → Holds m r p v → Comes c m s id v
   /-- From a place that the checker knows. -/
-  | place (r : Nat) (p : List Step) : (id, ⟨.like, ⟨some r, p⟩⟩) ∈ s.loans → c.isRoot r → (c.var r).kind = .owned → simple p →
-      Holds m r p v → (∀ q ∈ s.alone, q.root = some r → ¬ p <+: q.path) → Comes c m s id v
+  | place (r : Nat) (path p : List Step) : (id, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans → r < c.width → (c.var r).kind = .owned → Fits anyIndex path p →
+      Holds m r p v → (∀ q ∈ s.alone, Place.contains ⟨some r, path⟩ q = false) → Comes c m s id v
 
-structure Inv (c : Context) (extra : Nat → Nat) (m : Mem) (s : State) : Prop where
+structure Inv (c : Ctx) (extra : Nat → Nat) (m : Mem) (s : State) : Prop where
   counts : Counts c m extra
-  bound : ∀ id, id ∈ s.live → id < c.function.locals.length
+  bound : ∀ id, id ∈ s.live → id < c.width
   owned : ∀ id, id ∈ s.live → (c.var id).kind = .owned → ∃ v, m.loc id = some v
   /-- An owner without a value has really given it up. -/
-  dead : ∀ id, c.isOwner id = true → id ∉ s.live → m.loc id = none
-  bits : ∀ id v, id < c.function.locals.length → c.counted (c.var id).ty = false → m.loc id = some v → ∀ a, occ a v = 0
+  dead : ∀ id, id < c.width → c.isOwner id = true → id ∉ s.live → m.loc id = none
+  bits : ∀ id v, id < c.width → c.counted (c.var id).ty = false → m.loc id = some v → ∀ a, occ a v = 0
   borrowed : ∀ id, Usable s id → (c.var id).kind = .borrowed → ∃ v, m.loc id = some v ∧ Comes c m s id v
-  alone : ∀ p ∈ s.alone, ∃ id, p.root = some id ∧ c.isRoot id ∧ (c.var id).kind = .owned ∧ simple p.path ∧ Sole m id p.path
+  around : Around c m
+  alone : ∀ place ∈ s.alone, ∃ id p, place.root = some id ∧ id < c.width ∧ (c.var id).kind = .owned ∧ Fits m.now place.path p ∧ Sole m id p
+  cases : ∀ fact ∈ s.cases, ∀ id, fact.1.root = some id → Usable s id → CaseOk c m id fact.1.path fact.2
 
 /-- Only the part of the language that the proof is about. -/
-structure Simple (c : Context) : Prop where
+structure Simple (c : Ctx) : Prop where
   kinds : ∀ id, (c.var id).kind = .owned ∨ (c.var id).kind = .borrowed
-
-theorem Comes.weaken {id : Nat} {v : V} (h : Comes c m s id v) (hw : Weaker c s s') (hu : Usable s' id) : Comes c m s' id v := by
-  cases h with
-  | bits h => exact .bits h
-  | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ h₃
-  | place r p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r p (hw.loans _ _ hu h₁) h₂ h₃ h₄ h₅ fun q hq => h₆ q (hw.alone q hq)
-
-/-- To know less is always fine. -/
-theorem Inv.weaken (h : Inv c extra m s) (hw : Weaker c s s') : Inv c extra m s' where
-  counts := h.counts
-  bound id hl := h.bound id (hw.live id hl)
-  owned id hl := h.owned id (hw.live id hl)
-  dead id ho hl := h.dead id ho fun hs => hl (hw.owners id ho hs)
-  bits := h.bits
-  borrowed id hu hk := by
-    obtain ⟨v, hv, hc⟩ := h.borrowed id (hw.usable id hu) hk
-    exact ⟨v, hv, hc.weaken hw hu⟩
-  alone p hp := h.alone p (hw.alone p hp)
-
-/-! ## Reading -/
-
-/-- What a value at a place points at is there. -/
-theorem Holds.there (h : Counts c m extra) {id : Nat} {p : List Step} {v : V} (hr : c.isRoot id) (hv : Holds m id p v) (a : Nat)
-    (ha : 0 < occ a v) : ∃ o, m.heap a = some o := by
-  obtain ⟨l, hf, hl⟩ := hv
-  have := root_of_follow h hr hf hl
-  obtain ⟨w, hw, hg⟩ := at_ok hl
-  have h₁ := ownersOf_le this hw a
-  have h₂ := occ_get hg a
-  have h₃ := h.count a
-  exact h.there (by omega)
-
-theorem Comes.there {id : Nat} {v : V} (hc : Comes c m s id v) (h : Counts c m extra) (a : Nat) (ha : 0 < occ a v) :
-    ∃ o, m.heap a = some o := by
-  cases hc with
-  | bits h' => rw [h' a] at ha; omega
-  | lent r p h₁ _ h₃ => exact h₃.there h h₁ a ha
-  | place r p _ h₂ _ _ h₅ _ => exact h₅.there h h₂ a ha
-
-theorem Inv.fine (h : Inv c extra m s) (hs : Simple c) {id : Nat} (hu : Usable s id) :
-    ∃ v, m.loc id = some v ∧ ∀ a, 0 < occ a v → ∃ o, m.heap a = some o := by
-  rcases hs.kinds id with hk | hk
-  · obtain ⟨v, hv⟩ := h.owned id hu.1 hk
-    refine ⟨v, hv, fun a ha => ?_⟩
-    exact (Holds.start hv).there h.counts ⟨h.bound id hu.1, .inl hk⟩ a ha
-  · obtain ⟨v, hv, hc⟩ := h.borrowed id hu hk
-    exact ⟨v, hv, fun a ha => hc.there h.counts a ha⟩
-
-/-- Reading a place that the checker lets somebody read. -/
-theorem read_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} {ty : Nat} (hr : Mir.read c s place = .ok ty) :
-    ∃ id, place.root = some id ∧ Usable s id ∧ (∀ e, m.read place = .error e → e = .types) ∧
-      ∀ v, m.read place = .ok v → Holds m id place.path v ∧ ∀ a, 0 < occ a v → ∃ o, m.heap a = some o := by
-  obtain ⟨id, known, hroot, hu, _⟩ := read_ok hr
-  obtain ⟨w, hw, ho⟩ := h.fine hs hu
-  have hf : Fine m (.var id) := ⟨w, hw, ho⟩
-  obtain ⟨h₁, h₂⟩ := follow_fine h.counts (loc := ⟨.var id, []⟩) hf place.path
-  refine ⟨id, hroot, hu, ?_, ?_⟩
-  · intro e he
-    simp only [Mem.read, Mem.locate, hroot, bind, Except.bind] at he
-    cases hl : m.follow false ⟨.var id, []⟩ place.path with
-    | error e' => rw [hl] at he; cases he; exact h₁ _ hl
-    | ok l => rw [hl] at he; exact at_fine (h₂ l hl) he
-  · intro v hv
-    simp only [Mem.read, Mem.locate, hroot, bind, Except.bind] at hv
-    cases hl : m.follow false ⟨.var id, []⟩ place.path with
-    | error e' => rw [hl] at hv; cases hv
-    | ok l =>
-      rw [hl] at hv
-      refine ⟨⟨l, hl, hv⟩, fun a ha => ?_⟩
-      obtain ⟨x, hx, hox⟩ := h₂ l hl
-      obtain ⟨y, hy, hg⟩ := at_ok hv
-      rw [hx] at hy; cases hy
-      exact hox a (Nat.lt_of_lt_of_le ha (occ_get hg a))
-
-theorem type_of_read {place : Place} {ty : Nat} (hp : place.isSimple = true) (hr : Mir.read c s place = .ok ty) : placeType c place = some ty := by
-  obtain ⟨id, known, hroot, _, hw⟩ := read_ok hr
-  have hs : simple place.path.reverse := fun x hx => simple_steps hp x (by simpa using hx)
-  obtain ⟨known', hw'⟩ := walk_type (s' := {}) hs hw
-  simp [placeType, hroot, hw', Except.toOption]
-
-/-! ## Places that are alone -/
 
 /-- `Sole` holds in another memory, if it still has the same pointers on the way, and those objects still have one owner. -/
 theorem Sole.keep {id : Nat} {p : List Step} (h : Sole m id p)
@@ -156,12 +92,296 @@ theorem Sole.keep {id : Nat} {p : List Step} (h : Sole m id p)
             rw [hv] at hf
             cases w with
             | ref b' => exact ⟨b', l', hl, hv⟩
-            | num | nil | cons => cases hf
+            | num | tag | code | nil | cons => cases hf
   obtain ⟨b', hb'⟩ := this
   obtain ⟨h₃, h₄⟩ := hk q r b' e hb' (h₂ q r b' e hb')
   have := h₃.unique hb
   cases this
   exact h₄
+
+/-- What has no other owners, as far as this function or its callers know. -/
+def Known (c : Ctx) (m : Mem) (s : State) (i : Nat) (p : List Step) : Prop :=
+  (∃ place ∈ s.alone, place.root = some i ∧ i < c.width ∧ Fits m.now place.path p ∧ Sole m i p) ∨ c.width ≤ i ∧ c.outer.alone (i - c.width) p
+
+theorem Inv.known (h : Inv c extra m s) {i : Nat} {p : List Step} (hk : Known c m s i p) : c.isRoot i ∧ simple p ∧ Sole m i p := by
+  rcases hk with ⟨place, hk, h₀, h₁, h₂, h₃⟩ | ⟨hi, hk⟩
+  · obtain ⟨i', _, hi, _, h₅, _⟩ := h.alone _ hk
+    rw [h₀] at hi; cases hi; exact ⟨Ctx.isRoot_own h₁ h₅, h₂.simple, h₃⟩
+  · have := h.around.alone _ _ hk
+    rwa [Nat.add_sub_cancel' hi] at this
+
+/-- `Around` only depends on what the callers can see. -/
+theorem Around.keep (h : Around c m) (hl : ∀ i, c.width ≤ i → m'.loc i = m.loc i)
+    (hh : ∀ r p v, c.width ≤ r → c.isRoot r → Holds m r p v → Holds m' r p v)
+    (hc : ∀ i p, c.width ≤ i → c.outer.alone (i - c.width) p → ∀ q r b, p ++ [.inside] = q ++ .inside :: r → Holds m i q (.ref b) →
+      m.count b = 1 → m'.count b = 1) : Around c m' where
+  loc i := by rw [hl _ (by omega)]; exact h.loc i
+  holds r p v hr hp := hh _ p v (by omega) hr (h.holds r p v hr hp)
+  alone r p hp := by
+    obtain ⟨h₁, h₂, h₃⟩ := h.alone r p hp
+    have hw : c.width ≤ c.width + r := by omega
+    exact ⟨h₁, h₂, h₃.keep fun q r' b e hb hone => ⟨hh _ q _ hw h₁ hb, hc _ p hw (by rwa [Nat.add_sub_cancel_left]) q r' b e hb hone⟩⟩
+
+theorem Comes.weaken {id : Nat} {v : V} (h : Comes c m s id v) (hw : Weaker c s s') (hu : Usable s' id) : Comes c m s' id v := by
+  cases h with
+  | bits h => exact .bits h
+  | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ h₃
+  | place r path p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r path p (hw.loans _ _ hu h₁) h₂ h₃ h₄ h₅ fun q hq => h₆ q (hw.alone q hq)
+
+/-- To know less is always fine. -/
+theorem Inv.weaken (h : Inv c extra m s) (hw : Weaker c s s') : Inv c extra m s' where
+  counts := h.counts
+  bound id hl := h.bound id (hw.live id hl)
+  owned id hl := h.owned id (hw.live id hl)
+  dead id hb ho hl := h.dead id hb ho fun hs => hl (hw.owners id ho hs)
+  bits := h.bits
+  around := h.around
+  borrowed id hu hk := by
+    obtain ⟨v, hv, hc⟩ := h.borrowed id (hw.usable id hu) hk
+    exact ⟨v, hv, hc.weaken hw hu⟩
+  alone p hp := h.alone p (hw.alone p hp)
+  cases f hf id hr hu := h.cases f (hw.cases f hf) id hr (hw.usable id hu)
+
+/-! ## Reading -/
+
+/-- What a value at a place points at is there. -/
+theorem Holds.there (h : Counts c m extra) {id : Nat} {p : List Step} {v : V} (hr : c.isRoot id) (hv : Holds m id p v) (a : Nat)
+    (ha : 0 < occ a v) : ∃ o, m.heap a = some o := by
+  obtain ⟨l, hf, hl⟩ := hv
+  have := root_of_follow h hr hf hl
+  obtain ⟨w, hw, hg⟩ := at_ok hl
+  have h₁ := ownersOf_le this hw a
+  have h₂ := occ_get hg a
+  have h₃ := h.count a
+  exact h.there (by omega)
+
+theorem Comes.there {id : Nat} {v : V} (hc : Comes c m s id v) (h : Counts c m extra) (a : Nat) (ha : 0 < occ a v) :
+    ∃ o, m.heap a = some o := by
+  cases hc with
+  | bits h' => rw [h' a] at ha; omega
+  | lent r p h₁ _ h₃ => exact h₃.there h h₁ a ha
+  | place r _ p _ h₂ h₃ _ h₅ _ => exact h₅.there h (Ctx.isRoot_own h₂ h₃) a ha
+
+theorem Inv.fine (h : Inv c extra m s) (hs : Simple c) {id : Nat} (hu : Usable s id) :
+    ∃ v, m.loc id = some v ∧ ∀ a, 0 < occ a v → ∃ o, m.heap a = some o := by
+  rcases hs.kinds id with hk | hk
+  · obtain ⟨v, hv⟩ := h.owned id hu.1 hk
+    refine ⟨v, hv, fun a ha => ?_⟩
+    exact (Holds.start hv).there h.counts (Ctx.isRoot_own (h.bound id hu.1) hk) a ha
+  · obtain ⟨v, hv, hc⟩ := h.borrowed id hu hk
+    exact ⟨v, hv, fun a ha => hc.there h.counts a ha⟩
+
+theorem Holds.fits {id : Nat} {path : List Step} {ty : Nat} {l : Loc} {v : V} (hg : m.go c false ⟨.var id, []⟩ ty path = .ok l) (hv : m.at? l = .ok v) :
+    ∃ p, Fits m.now path p ∧ Holds m id p v := by
+  obtain ⟨p, h₁, h₂⟩ := go_ok hg
+  exact ⟨p, h₁, l, h₂, hv⟩
+
+/-- A step that the checker allows does nothing wrong. -/
+theorem step_fine (h : Inv c extra m s) {id : Nat} (hu : Usable s id) {before : List Step} {whole ty : Nat} {known : Option (List Nat)} {step : Step}
+    (hw : walk c s id before.reverse = .ok (whole, known)) (hn : next c s whole known step = .ok ty) {loc : Loc}
+    (hg : m.go c false ⟨.var id, []⟩ (c.var id).ty before = .ok loc) (hf : Fine m loc.base) :
+    ∀ e, m.step c false loc whole step = .error e → e ≠ .memory := by
+  have hcases : ∀ f ∈ s.cases, f.1.root = some id → CaseOk c m id f.1.path f.2 := fun f hf' hr => h.cases f hf' id hr hu
+  have down : ∀ {n e}, m.at? (loc.down n) = .error e → e ≠ .memory := fun h' => by rw [at_fine (loc := loc.down _) hf h']; nofun
+  have here : ∀ {e}, m.at? loc = .error e → e ≠ .memory := fun h' => by rw [at_fine hf h']; nofun
+  have deref : ∀ {e}, m.deref false loc = .error e → e ≠ .memory := by
+    intro e h'
+    simp only [Mem.deref, bind, Except.bind] at h'
+    cases hv : m.at? loc with
+    | error e' => rw [hv] at h'; cases h'; exact here hv
+    | ok v => rw [hv] at h'; cases v <;> cases h' <;> nofun
+  have tag : ∀ {e}, m.tag c whole loc = .error e → e ≠ .memory := by
+    intro e h'
+    simp only [Mem.tag, bind, Except.bind] at h'
+    cases hv : m.at? (loc.down 0) with
+    | error e' => rw [hv] at h'; cases h'; exact down hv
+    | ok v =>
+      rw [hv] at h'
+      cases v with
+      | tag t => dsimp only at h'; split at h' <;> cases h'; nofun
+      | num | code | ref | nil | cons => cases h'; nofun
+  -- The case that the value has is one that the checker knows.
+  have found : ∀ {k}, m.tag c whole loc = .ok k → ∀ ks, known = some ks → k ∈ ks := by
+    rintro k hk ks rfl
+    obtain ⟨t, h₁, h₂⟩ := tag_is hg hk
+    exact known_sound hcases hw hg h₁ h₂
+  intro e he
+  cases step with
+  | inside => exact deref he
+  | field n => cases he
+  | value k n =>
+    simp only [Mem.step, bind, Except.bind] at he
+    cases hk : m.tag c whole loc with
+    | error e' => rw [hk] at he; cases he; exact tag hk
+    | ok k' =>
+      rw [hk] at he
+      dsimp only at he
+      split at he
+      · cases he
+      · rename_i hne
+        exfalso; apply hne
+        obtain ⟨t, _, h₂⟩ := tag_is hg hk
+        obtain ⟨_, cases₀, case₀, h₃, h₄, _⟩ := caseOf_spec h₂
+        unfold next at hn
+        rw [h₃] at hn
+        dsimp only at hn
+        split at hn
+        · rename_i field hfield
+          cases known with
+          | none =>
+            obtain ⟨h₅, _⟩ := ok_then hn
+            have h₅ : cases₀.length = 1 := by simpa using h₅
+            have a₁ : k' < cases₀.length := by
+              by_cases hlt : k' < cases₀.length
+              · exact hlt
+              · rw [List.getElem?_eq_none (by omega)] at h₄; cases h₄
+            have a₂ : k < cases₀.length := by
+              by_cases hlt : k < cases₀.length
+              · exact hlt
+              · rw [List.getElem?_eq_none (by omega)] at hfield; cases hfield
+            omega
+          | some ks =>
+            obtain ⟨h₅, _⟩ := ok_then hn
+            have := List.all_eq_true.mp h₅ k' (found hk ks rfl)
+            simpa using this
+        · cases hn
+  | part ty₂ =>
+    simp only [Mem.step, bind, Except.bind] at he
+    cases hk : m.tag c whole loc with
+    | error e' => rw [hk] at he; cases he; exact tag hk
+    | ok k =>
+      rw [hk] at he
+      obtain ⟨t, h₁, h₂⟩ := tag_ok hk
+      rw [h₁] at he
+      dsimp only at he
+      split at he
+      · cases he
+      · rename_i hne
+        exfalso; apply hne
+        obtain ⟨_, cases₀, case₀, h₃, h₄, h₅⟩ := caseOf_spec h₂
+        unfold next at hn
+        rw [h₃] at hn
+        dsimp only at hn
+        split at hn
+        · rename_i tag₂ parts hparts
+          obtain ⟨h₆, _⟩ := ok_then hn
+          have hlt : k < cases₀.length := by
+            by_cases hlt : k < cases₀.length
+            · exact hlt
+            · rw [List.getElem?_eq_none (by omega)] at h₄; cases h₄
+          have hin : k ∈ known.getD (List.range cases₀.length) := by
+            cases known with
+            | none => simpa using hlt
+            | some ks => exact found hk ks rfl
+          have h₇ := List.all_eq_true.mp h₆ k hin
+          simp only [h₄, Option.any_some, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h₇
+          obtain ⟨part, hp, h₇, _⟩ := h₇
+          unfold caseOf
+          rw [hparts]
+          simp only [List.findIdx?_isSome, List.any_eq_true, decide_eq_true_eq]
+          exact ⟨part, hp, by rw [h₇, h₅]⟩
+        · cases hn
+  | element i =>
+    simp only [Mem.step, bind, Except.bind] at he
+    have hposition : isPosition c s i = true := by
+      unfold next at hn
+      split at hn <;> simp_all only [Step.element.injEq, reduceCtorEq]
+      all_goals first | (obtain ⟨_, h', _⟩ := ok_bind hn; exact ok_unless h') | cases hn
+    cases hi : m.index i with
+    | error e' =>
+      rw [hi] at he; cases he
+      cases i with
+      | const n => simp only [Mem.index] at hi; split at hi <;> cases hi; nofun
+      | var x =>
+        simp only [isPosition, Bool.and_eq_true, List.contains_iff_mem, Bool.not_eq_true', decide_eq_true_eq] at hposition
+        have hux : Usable s x := ⟨hposition.1.1.1, by simpa using hposition.1.1.2⟩
+        have : ∃ v, m.loc x = some v := by
+          cases hk : (c.var x).kind with
+          | owned => exact h.owned x hux.1 hk
+          | borrowed => obtain ⟨v, hv, _⟩ := h.borrowed x hux hk; exact ⟨v, hv⟩
+          | pointer => exact absurd hk hposition.2
+        obtain ⟨v, hv⟩ := this
+        simp only [Mem.index, hv] at hi
+        cases v with
+        | num n => dsimp only at hi; split at hi <;> cases hi; nofun
+        | tag | code | ref | nil | cons => cases hi; nofun
+    | ok n =>
+      rw [hi] at he
+      dsimp only at he
+      have element : ∀ {loc' : Loc} {e}, Fine m loc'.base → m.element loc' n = .error e → e ≠ .memory := by
+        intro loc' e hf' h'
+        unfold Mem.element at h'
+        split at h'
+        · cases h'
+        · rename_i h''; have := at_fine (loc := loc'.down n) hf' h''; cases this
+        · cases h'; nofun
+      split at he
+      · cases hd : m.deref false loc with
+        | error e' => rw [hd] at he; cases he; exact deref hd
+        | ok loc' => rw [hd] at he; exact element ((follow_fine h.counts hf _).2 _ (deref_ok hd)) he
+      · exact element hf he
+
+/-- Following a place that the checker lets somebody read does nothing wrong. -/
+theorem go_sound (h : Inv c extra m s) {id : Nat} (hu : Usable s id) (hf : Fine m (.var id)) {path : List Step} {ty : Nat} {known : Option (List Nat)}
+    (hw : walk c s id path.reverse = .ok (ty, known)) :
+    (∀ e, m.go c false ⟨.var id, []⟩ (c.var id).ty path = .error e → e ≠ .memory) ∧
+      ∀ l, m.go c false ⟨.var id, []⟩ (c.var id).ty path = .ok l → Fine m l.base := by
+  have key : ∀ (path : List Step) ty known, walk c s id path = .ok (ty, known) →
+      (∀ e, m.go c false ⟨.var id, []⟩ (c.var id).ty path.reverse = .error e → e ≠ .memory) ∧
+        ∀ l, m.go c false ⟨.var id, []⟩ (c.var id).ty path.reverse = .ok l → Fine m l.base := by
+    intro path
+    induction path with
+    | nil => intro ty known _; exact ⟨fun e h' => (by cases h'), fun l h' => by cases h'; exact hf⟩
+    | cons step path ih =>
+      intro ty known hw
+      simp only [walk] at hw
+      obtain ⟨⟨whole, before⟩, h₁, h₂⟩ := ok_bind hw
+      obtain ⟨ty', h₃, _⟩ := ok_bind h₂
+      obtain ⟨he, hok⟩ := ih whole before h₁
+      have hlast := go_last (m := m) false ⟨.var id, []⟩ (walk_type (by rw [List.reverse_reverse]; exact h₁)) step (next_type h₃)
+      rw [List.reverse_cons, hlast]
+      cases hg : m.go c false ⟨.var id, []⟩ (c.var id).ty path.reverse with
+      | error e => exact ⟨fun e' h' => (by cases h'; exact he e hg), fun l h' => by cases h'⟩
+      | ok loc =>
+        simp only [Except.bind]
+        refine ⟨step_fine h hu (by rw [List.reverse_reverse]; exact h₁) h₃ hg (hok loc hg), fun l hl => ?_⟩
+        obtain ⟨q, _, hq⟩ := step_ok hl
+        exact (follow_fine h.counts (hok loc hg) q).2 l hq
+  simpa using key path.reverse ty known hw
+
+theorem locate_ok {alone : Bool} {place : Place} {id : Nat} (hroot : place.root = some id) :
+    m.locate c alone place = m.go c alone ⟨.var id, []⟩ (c.var id).ty place.path := by simp [Mem.locate, hroot]
+
+/-- Reading a place that the checker lets somebody read. -/
+theorem read_sound (h : Inv c extra m s) (hs : Simple c) {place : Place} {ty : Nat} (hr : Mir.read c s place = .ok ty) :
+    ∃ id, place.root = some id ∧ Usable s id ∧ (∀ e, m.read c place = .error e → e ≠ .memory) ∧
+      ∀ v, m.read c place = .ok v → (∃ p, Fits m.now place.path p ∧ Holds m id p v) ∧ ∀ a, 0 < occ a v → ∃ o, m.heap a = some o := by
+  obtain ⟨id, known, hroot, hu, hw⟩ := read_ok hr
+  obtain ⟨w, hw₁, ho⟩ := h.fine hs hu
+  obtain ⟨h₁, h₂⟩ := go_sound h hu ⟨w, hw₁, ho⟩ hw
+  refine ⟨id, hroot, hu, ?_, ?_⟩
+  · intro e he
+    simp only [Mem.read, locate_ok hroot, bind, Except.bind] at he
+    cases hl : m.go c false ⟨.var id, []⟩ (c.var id).ty place.path with
+    | error e' => rw [hl] at he; cases he; exact h₁ _ hl
+    | ok l => rw [hl] at he; rw [at_fine (h₂ l hl) he]; nofun
+  · intro v hv
+    simp only [Mem.read, locate_ok hroot, bind, Except.bind] at hv
+    cases hl : m.go c false ⟨.var id, []⟩ (c.var id).ty place.path with
+    | error e' => rw [hl] at hv; cases hv
+    | ok l =>
+      rw [hl] at hv
+      refine ⟨Holds.fits hl hv, fun a ha => ?_⟩
+      obtain ⟨x, hx, hox⟩ := h₂ l hl
+      obtain ⟨y, hy, hg⟩ := at_ok hv
+      rw [hx] at hy; cases hy
+      exact hox a (Nat.lt_of_lt_of_le ha (occ_get hg a))
+
+theorem type_of_read {place : Place} {ty : Nat} (hr : Mir.read c s place = .ok ty) : placeType c place = some ty := by
+  obtain ⟨id, known, hroot, _, hw⟩ := read_ok hr
+  simp [placeType, hroot, walk_type hw]
+
+/-! ## Places that are alone -/
 
 theorem prefix_of_split {p q r : List Step} (e : p ++ [.inside] = q ++ .inside :: r) : q <+: p := by
   rcases List.append_eq_append_iff.mp e with ⟨x, h₃, h₄⟩ | ⟨x, h₃, h₄⟩
@@ -195,7 +415,7 @@ theorem follow_same {id : Nat} {p : List Step} (ha : ∀ q r b, p = q ++ .inside
             simp only [Bool.false_and, hc, Bool.true_and, ne_eq, not_true_eq_false, decide_false]
             exact ih (p₁ ++ [.inside]) ⟨.obj b, []⟩ (by simp [e])
               (by rw [follow_append, h₁]; simp [Except.bind, Mem.follow, bind, hv, pure, Except.pure])
-          | num | nil | cons => rfl
+          | num | tag | code | nil | cons => rfl
       | value | part | element => rfl
   exact key p [] _ rfl rfl
 
@@ -247,10 +467,6 @@ theorem sole_apart (h : Counts c m extra) {i j : Nat} (hi : c.isRoot i) (hj : c.
 
 /-! ## Operands -/
 
-theorem contains_of_prefix {p q : Place} (hr : p.root = q.root) (h : p.path <+: q.path) : p.contains q = true := by
-  obtain ⟨x, hx⟩ := h
-  simp [Place.contains, hr, ← hx, relation_prefix]
-
 /-- What starts from bits without pointers has none either. -/
 theorem holds_bits {id : Nat} {p : List Step} {v w : V} (hv : m.loc id = some v) (h0 : ∀ a, occ a v = 0) (h : Holds m id p w) :
     ∀ a, occ a w = 0 := by
@@ -275,7 +491,7 @@ theorem holds_bits {id : Nat} {p : List Step} {v w : V} (hv : m.loc id = some v)
             simp only [Mem.content, hv, Option.some.injEq] at hx; subst hx
             have := occ_get hg a
             simp [occ, h0 a] at this
-          | num | nil | cons => cases h
+          | num | tag | code | nil | cons => cases h
       | value | part | element => cases h
   obtain ⟨x, hx, hg⟩ := at_ok hl
   rw [key p [] hf] at hx
@@ -287,51 +503,206 @@ theorem holds_bits {id : Nat} {p : List Step} {v w : V} (hv : m.loc id = some v)
 
 /-- Whoever can read a value has no pointer to anything that is known to be alone, unless that is a part of the place. -/
 theorem read_apart (h : Inv c extra m s) (hs : Simple c) {place : Place} {id : Nat} (hroot : place.root = some id) (hu : Usable s id)
-    {v : V} (hv : Holds m id place.path v) {q : Place} (hq : q ∈ s.alone) (hn : place.contains q = false) {i : Nat} (hi : q.root = some i)
-    {q₁ r : List Step} {b : Nat} (e : q.path ++ [.inside] = q₁ ++ .inside :: r) (hb : Holds m i q₁ (.ref b)) : occ b v = 0 := by
-  obtain ⟨i', hi', hri, hki, _, hsole⟩ := h.alone q hq
-  rw [hi] at hi'; cases hi'
+    {p : List Step} (hp : Fits m.now place.path p) {v : V} (hv : Holds m id p v) {i : Nat} {q : List Step} (hq : Known c m (s.shared place) i q)
+    {q₁ r : List Step} {b : Nat} (e : q ++ [.inside] = q₁ ++ .inside :: r) (hb : Holds m i q₁ (.ref b)) : occ b v = 0 := by
+  obtain ⟨hri, _, hsole⟩ := (h.weaken (weaker_shared s place)).known hq
   by_cases ho : 0 < occ b v
   · exfalso
     rcases hs.kinds id with hk | hk
-    · obtain ⟨hij, hp⟩ := sole_apart h.counts hri ⟨h.bound id hu.1, .inl hk⟩ hsole e hb hv ho
-      have := contains_of_prefix (p := place) (q := q) (by rw [hroot, hi, hij]) (hp.trans (prefix_of_split e))
-      rw [hn] at this; cases this
+    · obtain ⟨hij, hpre⟩ := sole_apart h.counts hri (Ctx.isRoot_own (h.bound id hu.1) hk) hsole e hb hv ho
+      rcases hq with ⟨known, hin, hr, _, hfit, _⟩ | ⟨hi, _⟩
+      · have := contains_of_prefix (p := place) (q := known) (by rw [hroot, hr, hij]) hp hfit (hpre.trans (prefix_of_split e))
+        rw [shared_alone hin] at this; cases this
+      · have := h.bound id hu.1; omega
     · obtain ⟨w, hw, hc⟩ := h.borrowed id hu hk
       cases hc with
       | bits h0 => rw [holds_bits hw h0 hv b] at ho; omega
-      | lent x p h₁ h₂ h₃ =>
-        obtain ⟨hij, _⟩ := sole_apart h.counts hri h₁ hsole e hb (h₃.trans hw hv) ho
-        subst hij; rw [hki] at h₂; cases h₂
-      | place x p h₁ h₂ h₃ h₄ h₅ h₆ =>
-        obtain ⟨hij, hp⟩ := sole_apart h.counts hri h₂ hsole e hb (h₅.trans hw hv) ho
+      | lent x p' h₁ h₂ h₃ =>
+        obtain ⟨hij, hpre⟩ := sole_apart h.counts hri h₁ hsole e hb (h₃.trans hw hv) ho
         subst hij
-        exact h₆ q hq hi (((List.prefix_append p place.path).trans hp).trans (prefix_of_split e))
+        rcases hq with ⟨_, _, _, hlt, _⟩ | ⟨_, hq⟩
+        · have := h₂.outside; omega
+        · exact h₂.apart q hq (((List.prefix_append p' p).trans hpre).trans (prefix_of_split e))
+      | place x path p' h₁ h₂ h₃ h₄ h₅ h₆ =>
+        obtain ⟨hij, hpre⟩ := sole_apart h.counts hri (Ctx.isRoot_own h₂ h₃) hsole e hb (h₅.trans hw hv) ho
+        subst hij
+        rcases hq with ⟨known, hin, hr, _, hfit, _⟩ | ⟨hq, _⟩
+        · have := contains_of_prefix (p := ⟨some i, path⟩) (q := known) hr.symm h₄ hfit
+            (((List.prefix_append p' p).trans hpre).trans (prefix_of_split e))
+          rw [h₆ known (of_filter hin)] at this; cases this
+        · omega
   · omega
 
+/-! ## What is known about cases -/
+
+/-- Where the value of a borrowed variable is. -/
+def Reached (c : Ctx) (s : State) (i r : Nat) (p : List Step) : Prop :=
+  c.isRoot r ∧ (c.width ≤ r ∨ r < c.width ∧ ∃ path, (i, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans ∧ Fits anyIndex path p)
+
+/-- The place of a value that a fact is about. -/
+def From (c : Ctx) (s : State) (i r : Nat) (p : List Step) : Prop :=
+  r = i ∧ p = [] ∧ i < c.width ∧ (c.var i).kind = .owned ∨ (c.var i).kind = .borrowed ∧ Reached c s i r p
+
+theorem From.root {i r : Nat} {p : List Step} (h : From c s i r p) : c.isRoot r := by
+  rcases h with ⟨rfl, _, h, hk⟩ | ⟨_, h, _⟩
+  · exact Ctx.isRoot_own h hk
+  · exact h
+
+theorem Fits.still {p q : List Step} (h : Fits m.now p q) (hi : ∀ j, .element (.var j) ∈ p → (∃ n, m.loc j = some (.num n)) → m'.loc j = m.loc j) :
+    Fits m'.now p q := by
+  refine h.mono fun i n hin hn => ?_
+  unfold Mem.now at hn ⊢
+  cases i with
+  | const => exact hn
+  | var j =>
+    have : ∃ n, m.loc j = some (.num n) := by
+      simp only [Mem.index] at hn
+      split at hn
+      · exact ⟨_, by assumption⟩
+      · cases hn
+      · cases hn
+    simp only [Mem.index] at hn ⊢; rw [hi j hin this]; exact hn
+
+theorem indexed_iff {place : Place} {j : Nat} : place.isIndexedBy j = true ↔ .element (.var j) ∈ place.path := by simp [Place.isIndexedBy]
+
+/-- What is in a value without pointers only depends on the value. -/
+theorem bits_same {i : Nat} {p : List Step} {v w : V} (hv : m.loc i = some v) (hv' : m'.loc i = some v) (h0 : ∀ a, occ a v = 0) (h : Holds m i p w) :
+    Holds m' i p w := by
+  obtain ⟨l, hf, hl⟩ := h
+  have same : ∀ k, m'.at? ⟨.var i, k⟩ = m.at? ⟨.var i, k⟩ := by intro k; simp [Mem.at?, Mem.content, hv, hv']
+  have key : ∀ (p : List Step) (k : List Nat), m.follow false ⟨.var i, k⟩ p = .ok l → m'.follow false ⟨.var i, k⟩ p = .ok l ∧ l.base = .var i := by
+    intro p
+    induction p with
+    | nil => intro k h; refine ⟨h, ?_⟩; simp [Mem.follow, pure, Except.pure] at h; subst h; rfl
+    | cons s p ih =>
+      intro k h
+      cases s with
+      | field n => exact ih _ h
+      | inside =>
+        obtain ⟨a, ha, _⟩ := follow_inside h
+        obtain ⟨x, hx, hg⟩ := at_ok ha
+        simp only [Mem.content, hv, Option.some.injEq] at hx; subst hx
+        have := occ_get hg a
+        simp [occ, h0 a] at this
+      | value | part | element => cases h
+  obtain ⟨h₁, h₂⟩ := key p [] hf
+  obtain ⟨base, k⟩ := l
+  dsimp only at h₂; subst h₂
+  exact ⟨_, h₁, by rw [same]; exact hl⟩
+
+/-- A variable has the same value as a place. So whatever is further on is also there. -/
+theorem Holds.untrans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p v) (h₂ : m.loc j = some v) (h₃ : Holds m i (p ++ q) w) : Holds m j q w := by
+  obtain ⟨l, hf, hv⟩ := h₁
+  obtain ⟨l', hf', hw⟩ := h₃
+  rw [follow_append, hf] at hf'
+  obtain ⟨x, hx, hg⟩ := at_ok hv
+  have same : ∀ (k : List Nat) (u : V), m.at? ⟨l.base, l.path ++ k⟩ = .ok u → m.at? ⟨.var j, k⟩ = .ok u := by
+    intro k u hu
+    obtain ⟨y, hy, hgy⟩ := at_ok hu
+    dsimp only at hy hgy
+    rw [hx] at hy; cases hy
+    exact at_of (w := v) (by simp [Mem.content, h₂]) (by simpa [get_append, hg] using hgy)
+  have key : ∀ (q : List Step) (k : List Nat), m.follow false ⟨l.base, l.path ++ k⟩ q = .ok l' → ∃ l'', m.follow false ⟨.var j, k⟩ q = .ok l'' ∧ m.at? l'' = .ok w := by
+    intro q
+    induction q with
+    | nil => intro k h; simp [Mem.follow, pure, Except.pure] at h; subst h; exact ⟨_, rfl, same k w hw⟩
+    | cons s q ih =>
+      intro k h
+      cases s with
+      | field n => simp only [Mem.follow] at h ⊢; exact ih (k ++ [n]) (by simpa using h)
+      | inside =>
+        obtain ⟨a, ha, h⟩ := follow_inside h
+        exact ⟨l', by simp only [Mem.follow, bind, Except.bind]; rw [same k _ ha]; simpa using h, hw⟩
+      | value | part | element => cases h
+  exact key q [] (by simpa using hf')
+
+theorem Comes.from {i : Nat} {v : V} (hk : (c.var i).kind = .borrowed) (hc : Comes c m s i v) :
+    (∀ a, occ a v = 0) ∨ ∃ r p, From c s i r p ∧ Holds m r p v := by
+  cases hc with
+  | bits h => exact .inl h
+  | lent r p h₁ h₂ h₃ => exact .inr ⟨r, p, .inr ⟨hk, h₁, .inl h₂.outside⟩, h₃⟩
+  | place r path p h₁ h₂ h₃ h₄ h₅ h₆ => exact .inr ⟨r, p, .inr ⟨hk, Ctx.isRoot_own h₂ h₃, .inr ⟨h₂, path, h₁, h₄⟩⟩, h₅⟩
+
+/-- What a variable has is still there, if the place that it comes from has not changed. -/
+theorem Inv.view (h : Inv c extra m s) (hs : Simple c) {i : Nat} (hu : Usable s i) (hl : (c.var i).kind = .borrowed → m'.loc i = m.loc i)
+    {q : List Step} {w : V} (hh : ∀ r p, From c s i r p → (∃ v, m.loc i = some v ∧ Holds m r p v) → (∃ v, m.loc i = some v ∧ Holds m' r p v) ∧
+      (Holds m r (p ++ q) w → Holds m' r (p ++ q) w)) (hv : Holds m i q w) : Holds m' i q w := by
+  rcases hs.kinds i with hk | hk
+  · obtain ⟨v, hv'⟩ := h.owned i hu.1 hk
+    exact (hh i [] (.inl ⟨rfl, rfl, h.bound i hu.1, hk⟩) ⟨v, hv', Holds.start hv'⟩).2 hv
+  · obtain ⟨v, hv', hc⟩ := h.borrowed i hu hk
+    rcases hc.from hk with h0 | ⟨r, p, hf, hp⟩
+    · exact bits_same hv' (by rw [hl hk]; exact hv') h0 hv
+    · obtain ⟨⟨v', h₁, h₂⟩, h₃⟩ := hh r p hf ⟨v, hv', hp⟩
+      rw [hv'] at h₁; cases h₁
+      exact h₂.untrans (by rw [hl hk]; exact hv') (h₃ (hp.trans hv' hv))
+
+/-- Facts about cases stay true, if the numbers of the cases are still there. -/
+theorem CaseOk.keep {i : Nat} {path : List Step} {possible : List Nat} (h : CaseOk c m i path possible)
+    (hi : ∀ j, .element (.var j) ∈ path → (∃ n, m.loc j = some (.num n)) → m'.loc j = m.loc j)
+    (hh : ∀ before q t, before <+: path → Fits m.now before q → Holds m i (q ++ [.field 0]) (.tag t) → Holds m' i (q ++ [.field 0]) (.tag t)) :
+    CaseOk c m' i path possible := by
+  have tag : ∀ {before t}, before <+: path → TagIs m i before t → TagIs m' i before t := by
+    rintro before t hb ⟨q, h₁, h₂⟩
+    exact ⟨q, h₁.still fun j hj hn => hi j (hb.subset hj) hn, hh before q t hb h₁ h₂⟩
+  have seen : ∀ {before}, before <+: path → Seen c m i before → Seen c m' i before := by
+    intro before hb h p ty₂ r e
+    obtain ⟨ty, t, k, h₁, h₂, h₃⟩ := h p ty₂ r e
+    exact ⟨ty, t, k, h₁, tag (List.IsPrefix.trans ⟨_, e.symm⟩ hb) h₂, h₃⟩
+  cases h with
+  | here h₁ h₂ h₃ h₄ h₅ => exact .here h₁ (tag (List.prefix_refl _) h₂) h₃ h₄ (seen (List.prefix_refl _) h₅)
+  | elsewhere e h₁ h₂ h₃ h₄ h₅ => exact .elsewhere e h₁ (tag ⟨_, e.symm⟩ h₂) h₃ h₄ (seen ⟨_, e.symm⟩ h₅)
+
+/-- The same if nothing has changed where the value comes from. -/
+theorem Inv.caseKeep (h : Inv c extra m s) (hs : Simple c) {f : Place × List Nat} (hf : f ∈ s.cases) {id : Nat} (hr : f.1.root = some id) (hu : Usable s id)
+    (hi : ∀ j, f.1.isIndexedBy j = true → m'.loc j = m.loc j) (hl : (c.var id).kind = .borrowed → m'.loc id = m.loc id)
+    (hh : ∀ r p₀ p w, From c s id r p₀ → Holds m r p w → Holds m' r p w) : CaseOk c m' id f.1.path f.2 := by
+  refine (h.cases f hf id hr hu).keep (fun j hj _ => hi j (indexed_iff.mpr hj)) fun before q t _ _ hv => ?_
+  refine h.view hs hu hl (fun r p hfrom ⟨v, h₁, h₂⟩ => ?_) hv
+  exact ⟨⟨v, h₁, hh r p p v hfrom h₂⟩, hh r p _ _ hfrom⟩
+
+theorem Inv.casesKeep (h : Inv c extra m s) (hs : Simple c) (hc : ∀ f ∈ s'.cases, f ∈ s.cases) (hu : ∀ x, Usable s' x → Usable s x)
+    (hi : ∀ f ∈ s'.cases, ∀ j, f.1.isIndexedBy j = true → m'.loc j = m.loc j) (hl : ∀ i, Usable s' i → (c.var i).kind = .borrowed → m'.loc i = m.loc i)
+    (hh : ∀ i r p₀ p w, Usable s' i → From c s i r p₀ → Holds m r p w → Holds m' r p w) :
+    ∀ fact ∈ s'.cases, ∀ id, fact.1.root = some id → Usable s' id → CaseOk c m' id fact.1.path fact.2 :=
+  fun f hf id hr hux => h.caseKeep hs (hc f hf) hr (hu id hux) (hi f hf) (hl id hux) fun r p₀ p w => hh id r p₀ p w hux
+
+/-- Places that are known stay where they are, if the numbers of the elements do. -/
+theorem Known.of_shared {place : Place} {i : Nat} {q : List Step} (hq : Known c m (s.shared place) i q) : Known c m s i q :=
+  hq.imp (fun ⟨p, h, h'⟩ => ⟨p, of_filter h, h'⟩) id
+
+theorem Known.weaken {i : Nat} {q : List Step} (h : Known c m s' i q) (hw : Weaker c s s') : Known c m s i q :=
+  h.imp (fun ⟨p, h, h'⟩ => ⟨p, hw.alone _ h, h'⟩) id
+
+theorem Known.shared_weaken {place : Place} {i : Nat} {q : List Step} (h : Known c m (s'.shared place) i q) (hw : Weaker c s s') : Known c m (s.shared place) i q :=
+  h.imp (fun ⟨p, h, h'⟩ => ⟨p, List.mem_filter.mpr ⟨hw.alone _ (of_filter h), (List.mem_filter.mp h).2⟩, h'⟩) id
+
 /-- The same memory with more owners, as long as nothing gets another one that is known to be alone. -/
-theorem Inv.more (h : Inv c extra m s) {extra' : Nat → Nat} (hcount : Counts c m' extra') (hcontent : ∀ base, m'.content base = m.content base)
-    (ha : ∀ q ∈ s.alone, ∀ i, q.root = some i → ∀ q₁ r b, q.path ++ [.inside] = q₁ ++ .inside :: r → Holds m i q₁ (.ref b) →
-      m'.count b = m.count b) : Inv c extra' m' s := by
+theorem Inv.more (h : Inv c extra m s) (hs : Simple c) {extra' : Nat → Nat} (hcount : Counts c m' extra') (hcontent : ∀ base, m'.content base = m.content base)
+    (ha : ∀ i q, Known c m s i q → ∀ q₁ r b, q ++ [.inside] = q₁ ++ .inside :: r → Holds m i q₁ (.ref b) → m'.count b = m.count b) : Inv c extra' m' s := by
   have hloc : ∀ id, m'.loc id = m.loc id := fun id => hcontent (.var id)
   have holds : ∀ {id p v}, Holds m id p v → Holds m' id p v := fun hv => hv.more fun base v hb => by rw [hcontent]; exact hb
-  refine ⟨hcount, h.bound, fun id hl hk => by rw [hloc]; exact h.owned id hl hk, fun id ho hl => by rw [hloc]; exact h.dead id ho hl,
-    fun id v hl hc hv => h.bits id v hl hc (by rw [← hloc]; exact hv), ?_, ?_⟩
+  refine ⟨hcount, h.bound, fun id hl hk => by rw [hloc]; exact h.owned id hl hk, fun id hb ho hl => by rw [hloc]; exact h.dead id hb ho hl,
+    fun id v hl hc hv => h.bits id v hl hc (by rw [← hloc]; exact hv), ?_, ?_, ?_,
+    h.casesKeep hs (fun _ h => h) (fun _ h => h) (fun _ _ j _ => hloc j) (fun i _ _ => hloc i) fun _ _ _ _ _ _ _ => holds⟩
   · intro id hu hk
     obtain ⟨v, hv, hc⟩ := h.borrowed id hu hk
     refine ⟨v, by rw [hloc]; exact hv, ?_⟩
     cases hc with
     | bits h0 => exact .bits h0
     | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds h₃)
-    | place r p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r p h₁ h₂ h₃ h₄ (holds h₅) h₆
+    | place r path p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r path p h₁ h₂ h₃ h₄ (holds h₅) h₆
+  · exact h.around.keep (fun i _ => hloc i) (fun _ _ _ _ _ => holds)
+      fun i p hi hp q r b e hb hc => by rw [ha i p (.inr ⟨hi, hp⟩) q r b e hb]; exact hc
   · intro q hq
-    obtain ⟨i, hi, h₁, h₂, h₃, h₄⟩ := h.alone q hq
-    exact ⟨i, hi, h₁, h₂, h₃, h₄.keep fun q₁ r b e hb hc => ⟨holds hb, by rw [ha q hq i hi q₁ r b e hb]; exact hc⟩⟩
+    obtain ⟨i, p, hi, h₁, h₂, h₃, h₄⟩ := h.alone q hq
+    refine ⟨i, p, hi, h₁, h₂, h₃.still fun j _ _ => hloc j, h₄.keep fun q₁ r b e hb hc => ⟨holds hb, ?_⟩⟩
+    rw [ha i p (.inl ⟨q, hq, hi, h₁, h₃, h₄⟩) q₁ r b e hb]; exact hc
 
 /-- A variable gives its value away, and nothing that is still used comes from it. -/
-theorem Inv.gone (h : Inv c extra m s) (_ : Simple c) {id : Nat} (hl : id ∈ s.live) (hk : (c.var id).kind = .owned) {v : V} (hv : m.loc id = some v) :
+theorem Inv.gone (h : Inv c extra m s) (hs : Simple c) {id : Nat} (hl : id ∈ s.live) (hk : (c.var id).kind = .owned) {v : V} (hv : m.loc id = some v) :
     Inv c (fun a => extra a + occ a v) (m.setLoc id none) (gone c s id) := by
-  have hroot : c.isRoot id := ⟨h.bound id hl, .inl hk⟩
+  have hroot : c.isRoot id := Ctx.isRoot_own (h.bound id hl) hk
   obtain ⟨hw, hconf⟩ := touch_spec (c := c) s ⟨some id, []⟩ .write
   have usable : ∀ x, Usable (Mir.gone c s id) x → x ≠ id ∧ Usable (touch c s ⟨some id, []⟩ .write) x := by
     rintro x ⟨h₁, h₂⟩
@@ -346,7 +717,18 @@ theorem Inv.gone (h : Inv c extra m s) (_ : Simple c) {id : Nat} (hl : id ∈ s.
     | var j => have : j ≠ id := by simpa using hb
                simpa [Mem.content, Mem.setLoc, this] using hw
     | obj b => exact hw
-  refine ⟨⟨h.counts.fresh, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  -- Nothing that can still be used comes from the variable.
+  have other : ∀ {x r path}, (x, ⟨.like, ⟨some r, path⟩⟩) ∈ s.loans → Usable (touch c s ⟨some id, []⟩ .write) x → r ≠ id := by
+    rintro x r path h₁ hu' rfl
+    have := hconf x _ h₁ hu'
+    simp only [Loan.conflicts, Place.overlaps, bare_nil] at this
+    cases hb : bare path <;> simp [relation, hb] at this
+  have bare_index : ∀ {f : Place} {s' : State}, f ∈ (s'.forget id).alone → f.isIndexedBy id = false := by
+    intro f s' hf
+    have := (List.mem_filter.mp hf).2
+    simp only [Place.mentions, Bool.not_eq_true', Bool.or_eq_false_iff] at this
+    exact this.2
+  refine ⟨⟨h.counts.fresh, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro a
     have h₁ := h.counts.count a
     have h₂ := owners_loc (v := none) hroot hv a
@@ -358,11 +740,11 @@ theorem Inv.gone (h : Inv c extra m s) (_ : Simple c) {id : Nat} (hl : id ∈ s.
     have h₃ := List.mem_filter.mp hx
     have hne : x ≠ id := by simpa using h₃.2
     simpa [Mem.setLoc, hne] using h.owned x (hw.live x h₃.1) hkx
-  · intro x ho hx
+  · intro x hb ho hx
     by_cases hne : x = id
     · simp [Mem.setLoc, hne]
     · simp only [Mem.setLoc, if_neg hne]
-      refine h.dead x ho fun hxs => hx (List.mem_filter.mpr ⟨hw.owners x ho hxs, by simpa using hne⟩)
+      refine h.dead x hb ho fun hxs => hx (List.mem_filter.mpr ⟨hw.owners x ho hxs, by simpa using hne⟩)
   · intro x w hx hcx hw'
     by_cases hne : x = id
     · simp [Mem.setLoc, hne] at hw'
@@ -375,24 +757,34 @@ theorem Inv.gone (h : Inv c extra m s) (_ : Simple c) {id : Nat} (hl : id ∈ s.
     | bits h0 => exact .bits h0
     | lent r p h₁ h₂ h₃ =>
       refine .lent r p h₁ h₂ (holds ?_ h₃)
-      rintro rfl; rw [hk] at h₂; cases h₂
-    | place r p h₁ h₂ h₃ h₄ h₅ h₆ =>
-      have hr : r ≠ id := by
-        rintro rfl
-        have := hconf x _ h₁ hu'
-        simp only [Loan.conflicts, Place.overlaps] at this
-        cases p <;> simp [relation] at this
-      refine .place r p (List.mem_filter.mpr ⟨hw.loans x _ hu' h₁, by simpa using hne⟩) h₂ h₃ h₄ (holds hr h₅) ?_
+      have := h₂.outside; have := h.bound id hl; omega
+    | place r path p h₁ h₂ h₃ h₄ h₅ h₆ =>
+      refine .place r path p (List.mem_filter.mpr ⟨hw.loans x _ hu' h₁, by simpa using hne⟩) h₂ h₃ h₄ (holds (other h₁ hu') h₅) ?_
       intro q hq
       exact h₆ q (hw.alone q (of_filter hq))
+  · have := h.bound id hl
+    exact h.around.keep (fun i hi => by simp only [Mem.setLoc]; rw [if_neg (by omega)]) (fun r p v hr _ => holds (by omega)) fun _ _ _ _ _ _ _ _ _ h => h
   · intro q hq
     have hne := forget_alone (s := touch c s ⟨some id, []⟩ .write) hq
-    obtain ⟨i, hi, h₁, h₂, h₃, h₄⟩ := h.alone q (hw.alone q (of_filter hq))
-    refine ⟨i, hi, h₁, h₂, h₃, h₄.keep fun q₁ r b _ hb hc => ⟨holds ?_ hb, hc⟩⟩
-    rintro rfl; exact hne hi
+    obtain ⟨i, p, hi, h₁, h₂, h₃, h₄⟩ := h.alone q (hw.alone q (of_filter hq))
+    refine ⟨i, p, hi, h₁, h₂, h₃.still fun j hj _ => ?_, h₄.keep fun q₁ r b _ hb hc => ⟨holds ?_ hb, hc⟩⟩
+    · have : j ≠ id := by rintro rfl; rw [← indexed_iff, bare_index hq] at hj; cases hj
+      simp [Mem.setLoc, this]
+    · rintro rfl; exact hne hi
+  · refine h.casesKeep hs (fun f hf => hw.cases f (of_filter hf)) (fun x hu => hw.usable x (usable x hu).2) (fun f hf j hj => ?_)
+      (fun i hu _ => by simp [Mem.setLoc, (usable i hu).1]) fun i r p₀ p w hu hfrom => holds ?_
+    · have := (List.mem_filter.mp hf).2
+      simp only [Place.mentions, Bool.not_eq_true', Bool.or_eq_false_iff] at this
+      have : j ≠ id := by rintro rfl; rw [hj] at this; cases this.2
+      simp [Mem.setLoc, this]
+    · obtain ⟨hne, hu'⟩ := usable i hu
+      rcases hfrom with ⟨rfl, _⟩ | ⟨_, _, hr | ⟨_, path, h₁, _⟩⟩
+      · exact hne
+      · have := h.bound id hl; omega
+      · exact other h₁ hu'
 
-theorem bitsOnly_error {v : V} {e : Fault} (h : bitsOnly v = .error e) : e = .types := by
-  unfold bitsOnly at h; split at h <;> cases h; rfl
+theorem bitsOnly_error {v : V} {e : Fault} (h : bitsOnly v = .error e) : e ≠ .memory := by
+  unfold bitsOnly at h; split at h <;> cases h; nofun
 
 theorem bitsOnly_ok {v : V} (h : bitsOnly v = .ok ()) : ∀ a, occ a v = 0 := by
   unfold bitsOnly at h
@@ -403,8 +795,8 @@ theorem bitsOnly_ok {v : V} (h : bitsOnly v = .ok ()) : ∀ a, occ a v = 0 := by
   · cases h
 
 /-- What an operand does: it never goes wrong, and whoever gets the value owns what is in it. -/
-def OperandSound (c : Context) (extra : Nat → Nat) (m : Mem) (s' : State) (r : Run (Mem × V)) : Prop :=
-  (∀ e, r = .error e → e = .types) ∧ ∀ m' v, r = .ok (m', v) → Inv c (fun a => extra a + occ a v) m' s' ∧ m'.pending = m.pending
+def OperandSound (c : Ctx) (extra : Nat → Nat) (m : Mem) (s' : State) (r : Run (Mem × V)) : Prop :=
+  (∀ e, r = .error e → e ≠ .memory) ∧ ∀ m' v, r = .ok (m', v) → Inv c (fun a => extra a + occ a v) m' s' ∧ m'.pending = m.pending
 
 theorem Counts.there_refs {v : V} (ho : ∀ a, 0 < occ a v → ∃ o, m.heap a = some o) : ∀ a ∈ v.refs, ∃ o, m.heap a = some o := by
   intro a ha
@@ -441,14 +833,14 @@ theorem operand_sound (h : Inv c extra m s) (hs : Simple c) {o : Operand} (hp : 
   | copy place =>
     simp only [Mir.operand] at hc
     obtain ⟨t, h₁, h₂⟩ := ok_bind hc
-    have hty := type_of_read hp h₁
+    have hty := type_of_read h₁
     obtain ⟨id, hroot, hu, he, hv⟩ := read_sound h hs h₁
     obtain ⟨hw, _⟩ := touch_spec (c := c) s place .read
-    have hread : ∀ e, m.operand c n (.copy place) = .error e → m.read place = .error e ∨
-        ∃ v, m.read place = .ok v ∧ ((c.counted t = true ∧ (m.retain v.refs >>= fun m => pure (m, v)) = .error e) ∨ bitsOnly v = .error e) := by
+    have hread : ∀ e, m.operand c n (.copy place) = .error e → m.read c place = .error e ∨
+        ∃ v, m.read c place = .ok v ∧ ((c.counted t = true ∧ (m.retain v.refs >>= fun m => pure (m, v)) = .error e) ∨ bitsOnly v = .error e) := by
       intro e h'
       simp only [Mem.operand, bind, Except.bind] at h'
-      cases hr : m.read place with
+      cases hr : m.read c place with
       | error e' => rw [hr] at h'; exact .inl (by cases h'; rfl)
       | ok v =>
         rw [hr] at h'
@@ -469,7 +861,7 @@ theorem operand_sound (h : Inv c extra m s) (hs : Simple c) {o : Operand} (hp : 
       · exact bitsOnly_error h'
     · intro m' v h'
       simp only [Mem.operand, bind, Except.bind] at h'
-      cases hr : m.read place with
+      cases hr : m.read c place with
       | error e' => rw [hr] at h'; cases h'
       | ok w =>
         rw [hr] at h'
@@ -485,10 +877,11 @@ theorem operand_sound (h : Inv c extra m s) (hs : Simple c) {o : Operand} (hp : 
           obtain ⟨_, h₃⟩ := ok_if h₂
           have := ok_pure h₃; simp only [Prod.mk.injEq] at this
           obtain ⟨rfl, _⟩ := this
-          refine ⟨(h.weaken (hw.trans (weaker_shared _ place))).more ⟨by rw [hsize]; exact hfresh, fun a => ?_⟩ hcontent ?_, hpend⟩
+          obtain ⟨p, hp, hholds⟩ := hholds
+          refine ⟨(h.weaken (hw.trans (weaker_shared _ place))).more hs ⟨by rw [hsize]; exact hfresh, fun a => ?_⟩ hcontent ?_, hpend⟩
           · rw [hcount, h.counts.count, owners_content hcontent hsize hpend, occ_refs]; omega
-          · intro q hq i hi q₁ r b e hb
-            rw [hcount, occ_refs, read_apart h hs hroot hu hholds (hw.alone q (of_filter hq)) (shared_alone hq) hi e hb]
+          · intro i q hq q₁ r b e hb
+            rw [hcount, occ_refs, read_apart h hs hroot hu hp hholds (hq.shared_weaken hw) e hb]
             rfl
         · simp only [hcounted, Bool.false_eq_true, if_false] at h' h₂
           have hcounted' : c.counted t = false := by simpa using hcounted
@@ -504,11 +897,11 @@ theorem operand_sound (h : Inv c extra m s) (hs : Simple c) {o : Operand} (hp : 
             have h0 := bitsOnly_ok hb
             exact ⟨by simpa [h0] using h.weaken hw, rfl⟩
 
-theorem operands_sound (h : Inv c extra m s) (hs : Simple c) {items : List Operand} (hp : items.all (·.isSimple) = true) (n : Int)
+theorem operands_sound (h : Inv c extra m s) (hs : Simple c) {items : List Operand} (hp : items.all (·.isSimple) = true) (n : Nat → Int)
     {types : List Nat} {loans : Loans} (hc : Mir.operands c s items types = .ok (s', loans)) :
-    (∀ e, m.operands c n items = .error e → e = .types) ∧ ∀ m' vs, m.operands c n items = .ok (m', vs) →
+    (∀ e, m.operands c n items = .error e → e ≠ .memory) ∧ ∀ m' vs, m.operands c n items = .ok (m', vs) →
       Inv c (fun a => extra a + occ a (ofList vs)) m' s' ∧ m'.pending = m.pending := by
-  induction items generalizing m s extra types loans with
+  induction items generalizing m s extra types loans n with
   | nil =>
     cases types with
     | cons => cases hc
@@ -530,16 +923,16 @@ theorem operands_sound (h : Inv c extra m s) (hs : Simple c) {items : List Opera
       have := ok_pure h₅; simp only [Prod.mk.injEq] at this
       obtain ⟨rfl, _⟩ := this
       simp only [List.all_cons, Bool.and_eq_true] at hp
-      obtain ⟨he, hok⟩ := operand_sound h hs hp.1 n h₁
+      obtain ⟨he, hok⟩ := operand_sound h hs hp.1 (n 0) h₁
       simp only [Mem.operands, bind, Except.bind]
-      cases ho : m.operand c n item with
+      cases ho : m.operand c (n 0) item with
       | error e => exact ⟨fun e' h' => by cases h'; exact he e ho, fun _ _ h' => by cases h'⟩
       | ok r =>
         obtain ⟨m₁, v⟩ := r
         obtain ⟨hI, hpend⟩ := hok m₁ v ho
-        obtain ⟨he', hok'⟩ := ih hI (by simpa using hp.2) h₄
+        obtain ⟨he', hok'⟩ := ih hI (by simpa using hp.2) (fun i => n (i + 1)) h₄
         dsimp only
-        cases ho' : m₁.operands c n items with
+        cases ho' : m₁.operands c (fun i => n (i + 1)) items with
         | error e => exact ⟨fun e' h' => by cases h'; exact he' e ho', fun _ _ h' => by cases h'⟩
         | ok r =>
           obtain ⟨m₂, vs⟩ := r
@@ -553,7 +946,7 @@ theorem operands_sound (h : Inv c extra m s) (hs : Simple c) {items : List Opera
           rw [e]; exact hI'
 
 theorem input_sound (h : Inv c extra m s) (hs : Simple c) {i : Input} {ty : Nat} (hc : Mir.input c s i = .ok (s', ty)) :
-    (∀ e, m.input i = .error e → e = .types) ∧ Inv c extra m s' := by
+    (∀ e, m.input c i = .error e → e ≠ .memory) ∧ Inv c extra m s' := by
   cases i with
   | const k kty =>
     obtain ⟨t, _, h₂⟩ := ok_bind hc
@@ -567,7 +960,7 @@ theorem input_sound (h : Inv c extra m s) (hs : Simple c) {i : Input} {ty : Nat}
     obtain ⟨_, _, _, he, _⟩ := read_sound h hs h₁
     refine ⟨fun e h' => ?_, h.weaken (touch_spec s place .read).1⟩
     simp only [Mem.input, bind, Except.bind] at h'
-    cases hr : m.read place with
+    cases hr : m.read c place with
     | error e' => rw [hr] at h'; cases h'; exact he _ hr
     | ok v => rw [hr] at h'; cases h'
 

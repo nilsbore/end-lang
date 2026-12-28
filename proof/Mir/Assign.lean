@@ -7,35 +7,40 @@ Giving a variable a new value.
 namespace Mir
 open V
 
-variable {c : Context} {m m' : Mem} {s s' : State} {extra : Nat → Nat}
+variable {c : Ctx} {m m' : Mem} {s s' : State} {extra : Nat → Nat}
 
 /-- Something new on the heap, instead of the value that somebody had. -/
-theorem Inv.alloc {v : V} (h : Inv c (fun a => extra a + occ a v) m s) :
+theorem Inv.alloc {v : V} (h : Inv c (fun a => extra a + occ a v) m s) (hs : Simple c) :
     Inv c (fun a => extra a + occ a (.ref (m.alloc v).2)) (m.alloc v).1 s := by
   obtain ⟨h₁, h₂, h₃, _⟩ := alloc_effect h.counts
   have holds : ∀ {id p w}, Holds m id p w → Holds (m.alloc v).1 id p w := fun hv => hv.more h₂
-  refine ⟨h₁, h.bound, h.owned, h.dead, h.bits, ?_, ?_⟩
+  refine ⟨h₁, h.bound, h.owned, h.dead, h.bits, ?_, ?_, ?_,
+    h.casesKeep hs (fun _ h => h) (fun _ h => h) (fun _ _ _ _ => rfl) (fun _ _ _ => rfl) fun _ _ _ _ _ _ _ => holds⟩
   · intro id hu hk
     obtain ⟨w, hw, hc⟩ := h.borrowed id hu hk
     refine ⟨w, hw, ?_⟩
     cases hc with
     | bits h0 => exact .bits h0
     | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds h₃)
-    | place r p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r p h₁ h₂ h₃ h₄ (holds h₅) h₆
+    | place r path p h₁ h₂ h₃ h₄ h₅ h₆ => exact .place r path p h₁ h₂ h₃ h₄ (holds h₅) h₆
+  all_goals
+    have one : ∀ b, m.count b = 1 → (m.alloc v).1.count b = 1 := by
+      intro b hc
+      obtain ⟨o, ho⟩ := h.counts.there (a := b) (by omega)
+      rw [← hc]
+      simp only [Mem.count]
+      rw [h₃ b (h.counts.inside ho)]
+  · exact h.around.keep (fun _ _ => rfl) (fun _ _ _ _ _ => holds) fun _ _ _ _ _ _ b _ _ => one b
   · intro q hq
-    obtain ⟨i, hi, hr, hk, hs, hsole⟩ := h.alone q hq
-    refine ⟨i, hi, hr, hk, hs, hsole.keep fun q₁ r b _ hb hc => ⟨holds hb, ?_⟩⟩
-    obtain ⟨o, ho⟩ := h.counts.there (a := b) (by omega)
-    rw [← hc]
-    simp only [Mem.count]
-    rw [h₃ b (h.counts.inside ho)]
+    obtain ⟨i, p, hi, hr, hk, hfit, hsole⟩ := h.alone q hq
+    exact ⟨i, p, hi, hr, hk, hfit.still fun _ _ _ => rfl, hsole.keep fun q₁ r b _ hb hc => ⟨holds hb, one b hc⟩⟩
 
 /-- Where the value of a variable that only borrows comes from, before the variable has it. -/
-inductive Source (c : Context) (m : Mem) (s : State) (loans : Loans) (v : V) : Prop where
+inductive Source (c : Ctx) (m : Mem) (s : State) (loans : Loans) (v : V) : Prop where
   | bits : (∀ a, occ a v = 0) → Source c m s loans v
-  | lent (r : Nat) (p : List Step) : c.isRoot r → (c.var r).kind = .borrowed → Holds m r p v → Source c m s loans v
-  | place (r : Nat) (p : List Step) : ⟨.like, ⟨some r, p⟩⟩ ∈ loans → c.isRoot r → (c.var r).kind = .owned → simple p →
-      Holds m r p v → (∀ q ∈ s.alone, q.root = some r → ¬ p <+: q.path) → Source c m s loans v
+  | lent (r : Nat) (p : List Step) : c.isRoot r → Lent c r p → Holds m r p v → Source c m s loans v
+  | place (r : Nat) (path p : List Step) : ⟨.like, ⟨some r, path⟩⟩ ∈ loans → r < c.width → (c.var r).kind = .owned → Fits anyIndex path p →
+      Holds m r p v → (∀ q ∈ s.alone, Place.contains ⟨some r, path⟩ q = false) → Source c m s loans v
 
 theorem mem_eraseDups {α : Type} [BEq α] [LawfulBEq α] {l : List α} {a : α} (h : a ∈ l) : a ∈ l.eraseDups := by
   induction hn : l.length using Nat.strongRecOn generalizing l with
@@ -60,10 +65,9 @@ def assigned (c : Context) (s : State) (target : Nat) (loans : Loans) : State :=
     stale := s.stale.filter (· ≠ target)
     loans := loans.eraseDups.map (target, ·) ++ s.loans.filter (·.1 ≠ target) }
 
-theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} {loans : Loans} {v : V}
-    (hb : target < c.function.locals.length)
+theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) (hs : Simple c) {target : Nat} {loans : Loans} {v : V}
+    (hb : target < c.width)
     (hfree : c.isOwner target = true → target ∉ s.live)
-    (hown : c.isGiven target = true → (c.var target).kind = .owned)
     (hcount : ∀ a, given a = extra a + if (c.var target).kind = .owned then occ a v else 0)
     (hbits : c.counted (c.var target).ty = false → ∀ a, occ a v = 0)
     (hsource : (c.var target).kind = .borrowed → Source c m s loans v) :
@@ -82,12 +86,6 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} 
     | var j => have : j ≠ target := by simpa using hb
                simpa [Mem.content, Mem.setLoc, this] using hw
     | obj b => exact hw
-  -- What a variable that the caller has lent has never changes.
-  have notLent : ∀ r, c.isRoot r → (c.var r).kind = .borrowed → r ≠ target := by
-    rintro r ⟨_, hr⟩ hk rfl
-    rcases hr with hr | hr
-    · rw [hr] at hk; cases hk
-    · rw [hown hr] at hk; cases hk
   -- The variable had nothing that is counted.
   have old : ∀ a, ((m.loc target).map (occ a)).getD 0 = 0 ∨ (c.var target).kind ≠ .owned := by
     intro a
@@ -96,26 +94,24 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} 
       cases hc : c.counted (c.var target).ty with
       | true =>
         have ho : c.isOwner target = true := by simp [Context.isOwner, hk, hc]
-        simp [h.dead target ho (hfree ho)]
+        simp [h.dead target hb ho (hfree ho)]
       | false =>
         cases hl : m.loc target with
         | none => rfl
         | some w => simp [h.bits target w hb hc hl a]
     · exact .inr hk
-  refine ⟨⟨h.counts.fresh, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨h.counts.fresh, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro a
     have h₁ := h.counts.count a
     show m.count a = _
     rw [h₁, hcount a]
     by_cases hk : (c.var target).kind = .owned
-    · have h₂ := owners_loc (c := c) (m := m) (v := some v) (w := m.loc target) (id := target) ⟨hb, .inl hk⟩ rfl a
+    · have h₂ := owners_loc (c := c) (m := m) (v := some v) (w := m.loc target) (id := target) (Ctx.isRoot_own hb hk) rfl a
       rcases old a with h₃ | h₃
       · rw [h₃] at h₂; simp [hk] at h₂ ⊢; omega
       · exact absurd hk h₃
     · have hr : ¬ c.isRoot target := by
-        rintro ⟨_, h₃ | h₃⟩
-        · exact hk h₃
-        · exact hk (hown h₃)
+        unfold Ctx.isRoot; rw [if_pos hb]; exact hk
       rw [owners_loc_other hr]; simp [hk]
   · intro x hx
     rcases List.mem_cons.mp hx with rfl | hx
@@ -127,10 +123,10 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} 
     · rcases List.mem_cons.mp hx with h₃ | h₃
       · exact absurd h₃ hne
       · simpa [Mem.setLoc, hne] using h.owned x (hw.live x (of_filter h₃)) hk
-  · intro x ho hx
+  · intro x hxb ho hx
     have hne : x ≠ target := by rintro rfl; exact hx (by simp [assigned])
     simp only [Mem.setLoc, if_neg hne]
-    refine h.dead x ho fun hxs => hx (List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨hw.owners x ho hxs, by simpa using hne⟩))
+    refine h.dead x hxb ho fun hxs => hx (List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨hw.owners x ho hxs, by simpa using hne⟩))
   · intro x w hx hc hw'
     by_cases hne : x = target
     · subst hne; simp [Mem.setLoc] at hw'; subst hw'; exact hbits hc
@@ -141,10 +137,10 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} 
       refine ⟨v, by simp [Mem.setLoc], ?_⟩
       cases hsource hk with
       | bits h0 => exact .bits h0
-      | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds (notLent r h₁ h₂) h₃)
-      | place r p h₁ h₂ h₃ h₄ h₅ h₆ =>
+      | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds (by have := h₂.outside; omega) h₃)
+      | place r path p h₁ h₂ h₃ h₄ h₅ h₆ =>
         have hr : r ≠ x := by rintro rfl; rw [hk] at h₃; cases h₃
-        refine .place r p (List.mem_append.mpr (.inl (List.mem_map.mpr ⟨_, mem_eraseDups h₁, rfl⟩))) h₂ h₃ h₄ (holds hr h₅) ?_
+        refine .place r path p (List.mem_append.mpr (.inl (List.mem_map.mpr ⟨_, mem_eraseDups h₁, rfl⟩))) h₂ h₃ h₄ (holds hr h₅) ?_
         intro q hq
         exact h₆ q (hw.alone q (of_filter hq))
     · have hu' := usable x hne hu
@@ -152,26 +148,44 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {target : Nat} 
       refine ⟨w, by simpa [Mem.setLoc, hne] using hxv, ?_⟩
       cases hc with
       | bits h0 => exact .bits h0
-      | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds (notLent r h₁ h₂) h₃)
-      | place r p h₁ h₂ h₃ h₄ h₅ h₆ =>
+      | lent r p h₁ h₂ h₃ => exact .lent r p h₁ h₂ (holds (by have := h₂.outside; omega) h₃)
+      | place r path p h₁ h₂ h₃ h₄ h₅ h₆ =>
         have hr : r ≠ target := by rintro rfl; exact hend x _ h₁ hu' rfl
-        refine .place r p (List.mem_append.mpr (.inr (List.mem_filter.mpr ⟨hw.loans x _ hu' h₁, by simpa using hne⟩))) h₂ h₃ h₄ (holds hr h₅) ?_
+        refine .place r path p (List.mem_append.mpr (.inr (List.mem_filter.mpr ⟨hw.loans x _ hu' h₁, by simpa using hne⟩))) h₂ h₃ h₄ (holds hr h₅) ?_
         intro q hq
         exact h₆ q (hw.alone q (of_filter hq))
+  · exact h.around.keep (fun i hi => by simp only [Mem.setLoc]; rw [if_neg (by omega)]) (fun r p v hr _ => holds (by omega)) fun _ _ _ _ _ _ _ _ _ h => h
   · intro q hq
     have hne := forget_alone (s := endLoans c s target) hq
-    obtain ⟨i, hi, h₁, h₂, h₃, h₄⟩ := h.alone q (hw.alone q (of_filter hq))
-    refine ⟨i, hi, h₁, h₂, h₃, h₄.keep fun q₁ r b _ hb hc => ⟨holds ?_ hb, hc⟩⟩
-    rintro rfl; exact hne hi
+    obtain ⟨i, p, hi, h₁, h₂, h₃, h₄⟩ := h.alone q (hw.alone q (of_filter hq))
+    refine ⟨i, p, hi, h₁, h₂, h₃.still fun j hj _ => ?_, h₄.keep fun q₁ r b _ hb hc => ⟨holds ?_ hb, hc⟩⟩
+    · have := (List.mem_filter.mp hq).2
+      simp only [Place.mentions, Bool.not_eq_true', Bool.or_eq_false_iff] at this
+      have : j ≠ target := by rintro rfl; rw [← indexed_iff, this.2] at hj; cases hj
+      simp [Mem.setLoc, this]
+    · rintro rfl; exact hne hi
+  · -- Facts about the variable were forgotten.
+    intro f hf id hr hu
+    have hm := (List.mem_filter.mp hf).2
+    simp only [Place.mentions, hr, Bool.not_eq_true', Bool.or_eq_false_iff, decide_eq_false_iff_not, Option.some.injEq] at hm
+    have hne : id ≠ target := hm.1
+    have hu' := usable id hne hu
+    refine h.caseKeep hs (hw.cases f (of_filter hf)) hr (hw.usable id hu') (fun j hj => ?_) (fun _ => by simp [Mem.setLoc, hne]) fun r p₀ p w hfrom => holds ?_
+    · have : j ≠ target := by rintro rfl; rw [hj] at hm; cases hm.2
+      simp [Mem.setLoc, this]
+    · rcases hfrom with ⟨rfl, _⟩ | ⟨_, _, hr' | ⟨_, path, h₁, _⟩⟩
+      · exact hne
+      · omega
+      · rintro rfl; exact hend id _ h₁ hu' rfl
 
 /-- What the checker finds out about a new value, for all kinds of values except for borrowing. -/
-def ValueSound (c : Context) (extra : Nat → Nat) (m : Mem) (s' : State) (target : Nat) (r : Run (Mem × V)) : Prop :=
+def ValueSound (c : Ctx) (extra : Nat → Nat) (m : Mem) (s' : State) (target : Nat) (r : Run (Mem × V)) : Prop :=
   ((c.var target).kind = .owned ∨ c.counted (c.var target).ty = false ∨ ∀ m' v, r = .ok (m', v) → ∀ a, occ a v = 0) ∧
-  (∀ e, r = .error e → e = .types) ∧
+  (∀ e, r = .error e → e ≠ .memory) ∧
   ∀ m' v, r = .ok (m', v) → Inv c (fun a => extra a + occ a v) m' s' ∧ m'.pending = m.pending
 
 theorem plain_sound (h : Inv c extra m s) (hs : Simple c) {i : Input} {llvm : String} (hc : Mir.plain c s i = .ok (s', llvm)) :
-    (∀ e, m.input i = .error e → e = .types) ∧ Inv c extra m s' := by
+    (∀ e, m.input c i = .error e → e ≠ .memory) ∧ Inv c extra m s' := by
   obtain ⟨⟨s₁, ty⟩, h₁, h₂⟩ := ok_bind hc
   dsimp only at h₂
   split at h₂
@@ -181,10 +195,10 @@ theorem plain_sound (h : Inv c extra m s) (hs : Simple c) {i : Input} {llvm : St
   · cases h₂
 
 /-- A number that comes from looking at one value. -/
-theorem number_sound (h : Inv c extra m s') {target : Nat} {n : Int} {i : Input} (he : ∀ e, m.input i = .error e → e = .types)
-    {r : Run (Mem × V)} (hr : r = (m.input i >>= fun _ => pure (m, .num n))) : ValueSound c extra m s' target r := by
+theorem number_sound (h : Inv c extra m s') {target : Nat} {n : Int} {i : Input} (he : ∀ e, m.input c i = .error e → e ≠ .memory)
+    {r : Run (Mem × V)} (hr : r = (m.input c i >>= fun _ => pure (m, .num n))) : ValueSound c extra m s' target r := by
   subst hr
-  cases hi : m.input i with
+  cases hi : m.input c i with
   | error e =>
     refine ⟨.inr (.inr fun _ _ h => by cases h), fun e' h' => ?_, fun _ _ h' => by cases h'⟩
     cases h'; exact he e hi

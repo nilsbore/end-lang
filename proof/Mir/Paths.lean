@@ -8,20 +8,51 @@ cannot be seen from any place that is apart from it.
 namespace Mir
 open V
 
-variable (c : Context)
+/-- What the functions have that wait for this one. Their variables come after its own, so that number `n` of them is `locals.length + n`. -/
+structure Outer where
+  count : Nat
+  /-- The variables that own something. -/
+  root : Nat → Bool
+  /-- How everything was when this function was called. Their variables start at 0 there. -/
+  mem : Mem
+  /-- What they know to have no other owners. -/
+  alone : Nat → List Step → Prop
 
-/-- What belongs to somebody: the variables that own something, those that the caller has lent, and all objects. -/
-def Context.isRoot (id : Nat) : Prop :=
-  id < c.function.locals.length ∧ ((c.var id).kind = .owned ∨ c.isGiven id = true)
+/-- A function that was called by others. -/
+structure Ctx extends Context where
+  outer : Outer
 
-instance (id : Nat) : Decidable (c.isRoot id) := by unfold Context.isRoot; infer_instance
+instance : Coe Ctx Context := ⟨Ctx.toContext⟩
+
+variable (c : Ctx)
+
+/-- How many variables a function has. -/
+abbrev Context.width (c : Context) : Nat := c.function.locals.length
+
+/-- What belongs to somebody: the variables that own something, also those of the callers, and all objects. -/
+def Ctx.isRoot (id : Nat) : Prop :=
+  if id < c.width then (c.var id).kind = .owned else id < c.width + c.outer.count ∧ c.outer.root (id - c.width) = true
+
+instance (id : Nat) : Decidable (c.isRoot id) := by unfold Ctx.isRoot; infer_instance
+
+theorem Ctx.isRoot_own {c : Ctx} {id : Nat} (h : id < c.width) (hk : (c.var id).kind = .owned) : c.isRoot id := by
+  unfold Ctx.isRoot; rw [if_pos h]; exact hk
+
+theorem Ctx.isRoot_lt {c : Ctx} {id : Nat} (h : c.isRoot id) : id < c.width + c.outer.count := by
+  unfold Ctx.isRoot at h
+  split at h
+  · omega
+  · exact h.1
+
+theorem Ctx.isRoot_outer {c : Ctx} {r : Nat} (h : r < c.outer.count) (hr : c.outer.root r = true) : c.isRoot (c.width + r) := by
+  unfold Ctx.isRoot; rw [if_neg (by omega), Nat.add_sub_cancel_left]; exact ⟨by omega, hr⟩
 
 def ownersIn (m : Mem) (a : Nat) (id : Nat) : Nat := if c.isRoot id then ((m.loc id).map (occ a)).getD 0 else 0
 def ownersAt (m : Mem) (a : Nat) (b : Nat) : Nat := ((m.heap b).map fun o => occ a o.val).getD 0
 
 /-- How many owners an object has in this function and on the heap. -/
 def owners (m : Mem) (a : Nat) : Nat :=
-  sum c.function.locals.length (ownersIn c m a) + sum m.size (ownersAt m a) + m.pending.count a
+  sum (c.width + c.outer.count) (ownersIn c m a) + sum m.size (ownersAt m a) + m.pending.count a
 
 def IsRoot (m : Mem) : Base → Prop
   | .var id => c.isRoot id
@@ -38,7 +69,7 @@ theorem ownersOf_le {base : Base} {v : V} (hr : IsRoot c m base) (hv : m.content
   unfold owners
   cases base with
   | var id =>
-    have h := le_sum (ownersIn c m a) hr.1
+    have h := le_sum (ownersIn c m a) (Ctx.isRoot_lt hr)
     have : ownersIn c m a id = occ a v := by simp only [Mem.content] at hv; simp [ownersIn, show c.isRoot id from hr, hv]
     omega
   | obj b =>
@@ -73,15 +104,15 @@ theorem ownersOf_two {b₁ b₂ : Base} {v₁ v₂ : V} (h₁ : IsRoot c m b₁)
   cases b₁ with
   | var i => cases b₂ with
     | var j =>
-      have := two_le_sum (ownersIn c m a) h₁.1 h₂.1 (by intro e; exact h (by rw [e]))
+      have := two_le_sum (ownersIn c m a) (Ctx.isRoot_lt h₁) (Ctx.isRoot_lt h₂) (by intro e; exact h (by rw [e]))
       rw [var_ h₁ hv₁, var_ h₂ hv₂] at this; omega
     | obj j =>
-      have h3 := le_sum (ownersIn c m a) h₁.1
+      have h3 := le_sum (ownersIn c m a) (Ctx.isRoot_lt h₁)
       have h4 := le_sum (ownersAt m a) h₂
       rw [var_ h₁ hv₁] at h3; rw [obj_ hv₂] at h4; omega
   | obj i => cases b₂ with
     | var j =>
-      have h3 := le_sum (ownersIn c m a) h₂.1
+      have h3 := le_sum (ownersIn c m a) (Ctx.isRoot_lt h₂)
       have h4 := le_sum (ownersAt m a) h₁
       rw [var_ h₂ hv₂] at h3; rw [obj_ hv₁] at h4; omega
     | obj j =>
@@ -130,7 +161,7 @@ theorem follow_append (m : Mem) (alone : Bool) (loc : Loc) (p q : List Step) :
           split
           · rfl
           · exact ih _
-        | num | nil | cons => rfl
+        | num | tag | code | nil | cons => rfl
     | value | part | element => rfl
 
 /-- Whether the owners are looked at makes no difference, if nothing is wrong. -/
@@ -152,7 +183,7 @@ theorem follow_weaken {loc loc' : Loc} {p : List Step} (h : m.follow true loc p 
           split at h
           · cases h
           · simpa using ih h
-        | num | nil | cons => cases h
+        | num | tag | code | nil | cons => cases h
     | value | part | element => cases h
 
 /-- A place in a variable or object that is there, whose pointers lead to objects that are there. -/
@@ -189,7 +220,7 @@ theorem follow_fine (h : Counts c m extra) {loc : Loc} (hf : Fine m loc.base) (p
           have ha : 0 < occ a w := by have := occ_get hv a; simp [occ] at this; omega
           obtain ⟨o, hoa⟩ := ho a ha
           simpa using ih (loc := ⟨.obj a, []⟩) (h.fineObj hoa)
-        | num | nil | cons => simp [throw, throwThe, MonadExceptOf.throw]
+        | num | tag | code | nil | cons => simp [throw, throwThe, MonadExceptOf.throw]
     | value | part | element => simp [Mem.follow, throw, throwThe, MonadExceptOf.throw]
 
 theorem at_fine {loc : Loc} (hf : Fine m loc.base) {e : Fault} (h : m.at? loc = .error e) : e = .types := by
@@ -247,7 +278,7 @@ theorem follow_split {alone : Bool} {id : Nat} {p : List Step} {loc : Loc} (h : 
               refine .inr ⟨q, a, before, rfl, by simp [fields], hq, hv, ?_⟩
               intro ha; subst ha
               simpa using hc
-          | num | nil | cons => cases h
+          | num | tag | code | nil | cons => cases h
       | value | part | element => cases h
 
 theorem root_of_follow (h : Counts c m extra) {alone : Bool} {id : Nat} (hid : c.isRoot id) {p : List Step} {loc : Loc} {v : V}
@@ -392,7 +423,7 @@ theorem follow_again {m' : Mem} {j : Nat} {q : List Step} {loc l : Loc} {new v :
             simp only [Bool.false_and] at hl ⊢
             exact ih (q₁ ++ [.inside]) ⟨.obj a, []⟩ (by simp [e])
               (step _ (by simp [Mem.follow, bind, Except.bind, hv, pure, Except.pure])) hl
-          | num | nil | cons => cases hl
+          | num | tag | code | nil | cons => cases hl
       | value | part | element => cases hl
   exact ⟨again q [] _ rfl rfl hq, by rw [at_change hc (ha q [] l (by simp) (.inl rfl) hq)]; exact hv⟩
 

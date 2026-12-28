@@ -35,14 +35,20 @@ def relation : List Step → List Step → Relation
     | .element _, .element _ => relation as bs
     | a, b => if a = b then relation as bs else .unclear
 
-def Place.overlaps (a b : Place) : Bool := a.root = b.root && relation a.path b.path ≠ .disjoint
+/-- An `A | B | C` that is seen as an `A | B` is still in the same place. -/
+def bare (path : List Step) : List Step := path.filter fun | .part _ => false | _ => true
+
+/-- Whether a variable is the position of an element on the way to a place. -/
+def Place.isIndexedBy (place : Place) (id : Nat) : Bool := place.path.contains (.element (.var id))
+
+def Place.overlaps (a b : Place) : Bool := a.root = b.root && relation (bare a.path) (bare b.path) ≠ .disjoint
 
 /-- Whether `b` can be `a`, or a part of it. -/
 def Place.contains (a b : Place) : Bool :=
-  a.root = b.root && (relation a.path b.path = .contains || relation a.path b.path = .unclear)
+  a.root = b.root && (relation (bare a.path) (bare b.path) = .contains || relation (bare a.path) (bare b.path) = .unclear)
 
 def Place.mentions (place : Place) (id : Nat) : Bool :=
-  place.root = some id || place.path.contains (.element (.var id))
+  place.root = some id || place.isIndexedBy id
 
 def Place.vars (place : Place) : List Nat :=
   place.root.toList ++ place.path.filterMap fun | .element (.var id) => some id | _ => none
@@ -166,7 +172,9 @@ def shared (s : State) (place : Place) : State := { s with alone := s.alone.filt
 
 /-- Something else can be in this place from now on. -/
 def changed (s : State) (place : Place) : State :=
-  { s.shared place with cases := s.cases.filter (!place.contains ·.1) }
+  -- It can also be the position of an element.
+  let isStill := fun (known : Place) => !place.contains known && !place.root.any known.isIndexedBy
+  { s with alone := s.alone.filter isStill, cases := s.cases.filter (isStill ·.1) }
 
 end State
 
@@ -185,6 +193,15 @@ def possible (s : State) (place : Place) (step : Option Step) (whole : Nat) (kno
       | _, _, _ => none
     | none, _ => none
 
+/-- Whether something can be the position of an element. -/
+def isPosition (s : State) : Index → Bool
+  | .const _ => true
+  | .var id =>
+    let isNumber := match c.shape (c.var id).ty with
+      | .plain llvm => llvm.startsWith "i" && llvm ≠ "i1"
+      | _ => false
+    s.live.contains id && !s.stale.contains id && isNumber && (c.var id).kind ≠ .pointer
+
 /-- The type after a step from a place of type `ty`, where `known` are the cases that its value can have. -/
 def next (s : State) (ty : Nat) (known : Option (List Nat)) (step : Step) : Checked Nat :=
   match step, c.shape ty with
@@ -193,11 +210,7 @@ def next (s : State) (ty : Nat) (known : Option (List Nat)) (step : Step) : Chec
     | some field => pure field.ty
     | none => throw "there is no such field"
   | .element index, .vec element | .element index, .array element _ => do
-    if let .var at_ := index then
-      let isNumber := match c.shape (c.var at_).ty with
-        | .plain llvm => llvm.startsWith "i" && llvm ≠ "i1"
-        | _ => false
-      if !(s.live.contains at_ && isNumber && (c.var at_).kind ≠ .pointer) then throw s!"variable {at_} is no index"
+    unless' (isPosition c s index) "this is no position of an element"
     pure element
   | .value case n, .enum _ cases => match cases[case]?.bind (·.values[n]?) with
     | some field =>
@@ -268,7 +281,8 @@ def Loan.conflicts (loan : Loan) (place : Place) (use : Use) : Bool :=
   match use, loan.kind with
   | .read, .like => false
   | .alone, .like => loan.place.contains place
-  | _, _ => loan.place.overlaps place
+  -- Positions of elements are read, whatever happens to those.
+  | _, kind => loan.place.overlaps place || kind ≠ .like && loan.place.root.any place.isIndexedBy
 
 /-- These variables cannot be used any more, and neither can what comes from them. -/
 def invalidate (s : State) : (fuel : Nat) → List Nat → State
@@ -369,6 +383,9 @@ def apart (s : State) (changed read : List Place) : Checked Unit := do
   if !pairs changed then throw "something is changed, but also used by another argument"
   let isValid := fun (place : Place) => place.root.any fun id => s.live.contains id && !s.stale.contains id
   if !(changed ++ read).all isValid then throw "an argument comes from what another argument uses"
+  -- Another argument can also have got a copy of what is around it.
+  if !changed.all fun place => (write c s place).isOk || place.root.any fun id => (c.var id).kind = .borrowed then
+    throw "another argument can see a change"
 
 /-- The arguments of a call: what they are called with, and the places that are changed and read. -/
 def arguments (s : State) : List Arg → List Param → Checked (State × List Place × List Place)
@@ -441,6 +458,8 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     c.expect (← write c s place) ty
     return ((touch c s place .write).changed place, [⟨.at, place⟩])
   | .call callee args, _ =>
+    -- What a function has captured comes with its value.
+    unless' (match callee with | .func symbol => ((c.captures symbol).getD []).isEmpty | _ => true) "a function that has captured something is called by its name"
     let signature ← match callee with
       | .func symbol => match c.signatures symbol with
         | some found => pure found
@@ -453,9 +472,9 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
         | .func found => pure found
         | _ => throw "this is no function"
     let first := match callee with | .value place => [place] | _ => []
-    let s := first.foldl (fun s place => touch c s place .read) s
+    let s := first.foldl (fun s place => (touch c s place .read).shared place) s
     let (s, changed, read) ← arguments c s args signature.params
-    apart s changed (first ++ read)
+    apart c s changed (first ++ read)
     c.expect signature.result ty
     unless' (signature.givesMut = (kind = .pointer) && kind ≠ .borrowed) "this is the wrong kind of result"
     unless' (!signature.givesMut || !changed.isEmpty) "the pointer comes from nowhere"
@@ -531,7 +550,7 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     | .func expected, some found, some params => do
       unless' (c.sameSignature found expected) s!"`{symbol}` has another type"
       let (s, changed, loans) ← captured c s args params
-      apart s changed []
+      apart c s changed []
       pure (s, loans)
     | _, _, _ => throw s!"there is no function `{symbol}`"
   | .constant symbol => match c.signatures symbol with
@@ -654,25 +673,39 @@ def block (b : Block) : Checked Unit := do
     | some next => (enough c s next.entry).mapError (s!"to block {target}: " ++ ·)
     | none => throw s!"there is no block {target}") (← ending c s b.ops.getLast? b.end)
 
+/-- Whether the variables are those that the signature promises. The parameters come first. -/
+def _root_.Mir.Function.fits (f : Function) : Bool :=
+  f.locals.take f.signature.params.length = f.signature.params && f.result < f.locals.length
+    && f.captures.Nodup && f.captures.all (fun id => f.signature.params.length ≤ id && id < f.locals.length && (f.locals.getD id default).kind ≠ .owned)
+    && (f.signature.givesMut || (f.locals.getD f.result default).kind = .owned)
+
 def check : Checked Unit :=
   match c.function.blocks with
   | [] => throw "there is no code"
   | first :: _ => do
+    unless' c.function.fits "the parameters or the result are other variables than the signature says"
     (enough c (start c) first.entry).mapError ("at the start: " ++ ·)
     forAll (fun (b, n) => (block c b).mapError (s!"block {n}: " ++ ·)) c.function.blocks.zipIdx
 
 end
 
+/-- What the checker knows about a function of a module. -/
+def Module.context (m : Module) (function : Function) : Context where
+  types := m.types
+  signatures := (m.signatures.lookup ·)
+  captures := fun symbol => (m.functions.find? (·.symbol = symbol)).map fun f => f.captures.map (f.locals.getD · default)
+  function
+
+def Module.checkFunction (m : Module) (f : Function) : Checked Unit := do
+  unless' (m.signatures.lookup f.symbol = some f.signature) "it is called with another signature"
+  Mir.check (m.context f)
+
 /-- The mistakes in a module, with the names of the functions. -/
 def Module.check (m : Module) : List (String × String) :=
-  m.functions.filterMap fun function =>
-    let context : Context := {
-      types := m.types
-      signatures := (m.signatures.lookup ·)
-      captures := fun symbol => (m.functions.find? (·.symbol = symbol)).map fun f => f.captures.map (f.locals.getD · default)
-      function }
-    match Mir.check context with
+  -- What has no size cannot have anything that is counted.
+  (m.types.toList.filter fun ty => ty.size = 0 && ty.counted).map (fun ty => (ty.name, "this type has no size, but something to release")) ++
+  m.functions.filterMap fun f => match m.checkFunction f with
     | .ok () => none
-    | .error message => some (function.symbol, message)
+    | .error message => some (f.symbol, message)
 
 end Mir

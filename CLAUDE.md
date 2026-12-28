@@ -876,6 +876,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
 - `cargo test --test programs -- --nocapture` lists the known failures
 - `src/mir/tests.rs` plants mistakes in the last form of some programs, which the checker has to find. A new kind of statement belongs into it
+- If a proof does not work because a rule is wrong, add the function that it accepts to `gaps_are_closed` there, and as a file to `tests/mir/wrong`, which `tests/proof.rs` checks
 - `tests/proof.rs` builds the proofs in `proof`, and lets the checker there look at some programs. That needs `lake` of Lean, in the version of `proof/lean-toolchain`
 - `tests/mir/example.mir` is there to be read. `UPDATE_MESSAGES=1` writes it again too
 - `benches/compare.py OLD NEW` compares two versions of the compiler: how long they take, and how fast the programs are
@@ -1197,7 +1198,7 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
   before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. Where the proof covers a rule,
-  it has to be proven again
+  it has to be proven again. `isCovered` in `proof/Mir/Program.lean` says what that is, and `MIR.md` what is left. In `proof`, `lake build` checks everything, and `grep sorry` has to find nothing
 - **New syntax** needs parser tests and checker tests in `src/checker/tests.rs`. Test what is rejected as well as what is accepted
 - Run `cargo run -- format <path>` for changed `.end` files. A test checks the examples and the library
 - `.github/workflows/checks.yml` runs the tests and the formatter on every push, on Linux, Windows and macOS. A Mac can take long to get, and is sometimes

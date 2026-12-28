@@ -74,7 +74,8 @@ So each block can be checked on its own, and nothing has to be searched for.
 - An owned variable is released or moved exactly once on every way, and never used after that
 - When a place is used, whatever has borrowed it in a way that does not allow this ends. Using it later is an error. Reading ends pointers, and
   changing something also ends what has borrowed it
-- To change something, everything on the way has to be `alone`. Copying a value, borrowing it or passing it on ends that
+- To change something, everything on the way has to be `alone`. Copying a value, borrowing it or passing it on ends that. For a `mut` argument, that has to be so when the
+  function is called, whatever the other arguments are
 - A value of a case can only be read if the value is known to have that case
 - A function that can change variables can be called and lent, but not copied, stored or returned
 - `unreachable` needs a contradiction, such as a value without any possible case. Where the checker finds none, there is a `stop`, which ends the program
@@ -93,26 +94,45 @@ dacapo build --emit-mir=out program.end && proof/.lake/build/bin/mircheck out/ma
 
 ## What is proven
 
-`proof/Mir/Machine.lean` says what statements do to a heap that counts owners. Using what was released, releasing twice, losing an owner and changing what somebody else
-can see are faults there. `proof/Mir/Theorem.lean` proves about the checker in Lean, without any gaps:
+`proof/Mir/Machine.lean` says what statements do to a heap that counts owners, and `proof/Mir/Program.lean` how functions call each other. Using what was released, releasing
+twice, losing an owner, changing what somebody else can see, reading a value of the wrong case and getting to an `unreachable` are faults there.
+`proof/Mir/Theorem.lean` proves about the checker in Lean, without any gaps:
 
-- **`never_wrong`:** a function that is accepted never gets such a fault, whatever its numbers and conditions are, and however long it runs
-- **`never_leaks`:** when it returns, it has given up everything that it owned, except for its result
+- **`never_wrong`:** a program whose functions are accepted never gets such a fault, whatever its numbers and conditions are, however long it runs, and however deep its
+  functions call each other
+- **`never_leaks`:** at the end, only the result of the first function still owns something
+- **`Module.accepted`:** if `mircheck` finds no mistake in a module, both are true for its program
 
-**This is only about a part of the language so far:** owned and borrowed variables, records, boxes, `copy`, `move`, `borrow`, `unique`, `replace`,
-`release`, arithmetic, branches and loops. Of the 5,607 different functions in the test programs and examples, 474 (8 %) use nothing else.
+**This covers 3,614 of the 5,607 different functions (64 %)** in the test programs and examples. They can use owned and borrowed variables, records, boxes, texts, enums, `A | B`, the
+elements of a `Vec` or `Array`, calls, functions as values that change nothing, constants, `panic`, and all kinds of loops and branches.
 
-**Not covered yet:** calls, cases, elements of a `Vec`, texts, pointers and functions as values. With calls, it would be 25 % of the functions, and with cases 34 %. The
-checkers have rules for all of these, which were tested but not proven. Nothing is proven about threads either.
+**Not covered:**
 
-**What has to be trusted:** that `check.rs` does the same as the checker in Lean, `emit.rs`, the runtime and other C code, functions that are `builtin`, LLVM, and that types are right: a value
-with another shape than its type says is not what the proof is about.
+- `mut`: pointers, and calls that get one. That is nearly all of the rest. `replace` and `unique` are covered, but only in the function that has the variable
+- Functions that change what they have captured (9 % of all functions)
+- Threads, and values that belong to the runtime, such as a channel
 
-Writing the proof, and preparing for it, found four gaps in the rules. None of them had made a wrong program, but the checker would have accepted one:
+The checkers have rules for all of these except for threads, which were tested but not proven.
+
+**What has to be trusted:**
+
+- Functions that are not covered, `builtin`, in C or in another module have to keep a promise, which `Promise` in `Program.lean` writes down: they count owners correctly, leave alone what
+  others own, and only keep what they were given or could see. Nothing checks that. It is not about the 36 % alone: whoever calls such a function relies on it
+- `check.rs` has to do the same as the checker in Lean, which tests compare
+- `emit.rs`, the runtime, and LLVM
+- That types are right. A value with another shape than its type says is not what the proof is about, and neither is an index that is too large, which stops the program
+
+**What the proofs have found:** seven gaps in the rules. None of them had made a wrong program, as far as the tests can tell, because `borrows.rs` or `build.rs` avoid all of that. But the
+checker is there for when those are wrong, and it would have accepted this:
 
 - What came from a pointer stayed valid after that was forgotten, and the same for another name of a function
 - After `unique` had copied something, what is in it still counted as `alone`
 - Two types counted as the same if only one of them has something to release
+- A fact about `v[i]` stayed after `replace` had changed `i`. So another element could be changed, which others can see
+- A change of an `A | B | C` as a `B | C` did not count as one of the whole value. So a value of the wrong case could be read
+- With `f(mut v[0], copy v)`, the copy could see what `f` did to `v[0]`
+
+`gaps_are_closed` in `src/mir/tests.rs` and the files in `tests/mir/wrong` have the last three.
 
 How well the checkers find mistakes: a test plants more than 6,000 of them in the functions of 10 programs, such as a missing, early or second `release`. All are found.
 
@@ -155,8 +175,8 @@ a `Cleanup` runs. What the rules forbid cannot be done at all, but nothing usefu
 | `emit.rs`: LLVM code | 2,741 | 2,481 |
 | `build.rs`: makes this form | | 812 |
 | `mir`: definitions, text and optimizations | | 861 |
-| `check.rs`: the checker | | 1,007 |
-| `proof`: the checker, parser and proofs in Lean | | about 5,000 |
+| `check.rs`: the checker | | 1,026 |
+| `proof`: the checker, parser and proofs in Lean | | about 8,400 |
 
 That is around 2,500 lines more of Rust. In return, `emit.rs` decides nothing about memory any more, conversions between types are ordinary statements, and a mistake in the
 4,500 lines of `permissions.rs`, `borrows.rs`, `lower.rs` and `release.rs` is an error of the compiler, and not a program that uses memory wrongly.

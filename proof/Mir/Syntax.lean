@@ -19,7 +19,7 @@ structure Signature where
   params : List Param
   result : Nat
   givesMut : Bool
-  deriving Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited
 
 structure Field where
   offset : Nat

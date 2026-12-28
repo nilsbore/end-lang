@@ -97,17 +97,23 @@ enum Relation {
 
 /// If this is not clear, both can be a part of the other, which `Contains` and `IsPart` stand for.
 fn relation(a: &[Step], b: &[Step]) -> (Relation, bool) {
-    for (a, b) in a.iter().zip(b) {
-        match (a, b) {
-            (Step::Field(a), Step::Field(b)) if a != b => return (Relation::Disjoint, true),
-            (Step::Value(v, a), Step::Value(w, b)) if v == w && a != b => return (Relation::Disjoint, true),
-            // Nobody knows if they are the same element.
-            (Step::Element(..), Step::Element(..)) => {}
-            (a, b) if a == b => {}
-            _ => return (Relation::Contains, false),
+    // An `A | B | C` that is seen as an `A | B` is still in the same place.
+    let mut a = a.iter().filter(|step| !matches!(step, Step::Part(_)));
+    let mut b = b.iter().filter(|step| !matches!(step, Step::Part(_)));
+    loop {
+        match (a.next(), b.next()) {
+            (None, _) => return (Relation::Contains, true),
+            (Some(_), None) => return (Relation::IsPart, true),
+            (Some(a), Some(b)) => match (a, b) {
+                (Step::Field(a), Step::Field(b)) if a != b => return (Relation::Disjoint, true),
+                (Step::Value(v, a), Step::Value(w, b)) if v == w && a != b => return (Relation::Disjoint, true),
+                // Nobody knows if they are the same element.
+                (Step::Element(..), Step::Element(..)) => {}
+                (a, b) if a == b => {}
+                _ => return (Relation::Contains, false),
+            },
         }
     }
-    if a.len() <= b.len() { (Relation::Contains, true) } else { (Relation::IsPart, true) }
 }
 
 /// Whether two paths can have something in common.
@@ -122,6 +128,11 @@ fn contains(a: &[Step], b: &[Step]) -> bool {
         (Relation::Contains, _) => true,
         (Relation::IsPart, is_clear) => !is_clear,
     }
+}
+
+/// Whether a variable is the position of an element on the way to a place.
+fn is_indexed_by(place: &Place, id: LocalId) -> bool {
+    place.path.iter().any(|step| matches!(step, Step::Element(Index::Local(at), _) if *at == id))
 }
 
 pub type Checked<T> = Result<T, String>;
@@ -478,7 +489,7 @@ impl<'a> Checker<'a> {
                 (Step::Element(at, _), Shape::Vec(element) | Shape::Array(element, _)) => {
                     if let Index::Local(at) = at {
                         let is_number = matches!(self.types.shape(self.function.locals[*at].ty), Shape::Plain(ty) if ty.starts_with('i') && *ty != "i1");
-                        if !self.state.live.has(*at) || !is_number || self.function.locals[*at].kind == Kind::Pointer {
+                        if !self.state.live.has(*at) || self.state.stale.has(*at) || !is_number || self.function.locals[*at].kind == Kind::Pointer {
                             return Err(format!("variable {} is no index", at));
                         }
                     }
@@ -556,7 +567,9 @@ impl<'a> Checker<'a> {
     fn touch(&mut self, place: &Place, how: Use) {
         let conflicts = |loan: &Loan| {
             let path = &loan.place.path;
-            loan.place.local == place.local && match (how, loan.kind) {
+            // Positions of elements are read, whatever happens to those.
+            let is_index = loan.kind != LoanKind::Shared && is_indexed_by(place, loan.place.local);
+            is_index || loan.place.local == place.local && match (how, loan.kind) {
                 (Use::Read, LoanKind::Shared) => false,
                 (Use::Unique, LoanKind::Shared) => contains(path, &place.path),
                 _ => overlaps(path, &place.path),
@@ -590,9 +603,7 @@ impl<'a> Checker<'a> {
 
     /// What was known about a variable, and about elements at its position.
     fn forget(&mut self, id: LocalId) {
-        let mentions = |place: &Place| {
-            place.local == id || place.path.iter().any(|step| matches!(step, Step::Element(Index::Local(at), _) if *at == id))
-        };
+        let mentions = |place: &Place| place.local == id || is_indexed_by(place, id);
         self.state.unique.retain(|place| !mentions(place));
         self.state.cases.retain(|place, _| !mentions(place));
     }
@@ -606,6 +617,9 @@ impl<'a> Checker<'a> {
     fn changed(&mut self, place: &Place) {
         self.shared(place);
         self.state.cases.retain(|known, _| known.local != place.local || !contains(&place.path, &known.path));
+        // It can be the position of an element.
+        self.state.unique.retain(|known| !is_indexed_by(known, place.local));
+        self.state.cases.retain(|known, _| !is_indexed_by(known, place.local));
     }
 
     /// Whether the value of a variable is or has a function that can change variables. Nobody may have a copy of it.
@@ -944,6 +958,8 @@ impl<'a> Checker<'a> {
                 return Err("the function has another type".to_string());
             }
             self.touch(place, Use::Read);
+            // It can keep what it has captured.
+            self.shared(place);
             read.push(place);
         }
         if args.len() != signature.params.len() {
@@ -997,7 +1013,9 @@ impl<'a> Checker<'a> {
                 return Err(format!("variable {} comes from what another argument uses", place.local));
             }
         }
-        Ok(())
+        // Another argument can also have got a copy of what is around it.
+        let owned = changed.iter().filter(|place| self.function.locals[place.local].kind != Kind::Borrowed);
+        owned.map(|place| self.write(place).map(|_| ())).collect()
     }
 }
 

@@ -7,7 +7,7 @@ What each operation on memory does to the owners, and which places it leaves alo
 namespace Mir
 open V
 
-variable {c : Context} {m m' : Mem} {extra : Nat → Nat}
+variable {c : Ctx} {m m' : Mem} {extra : Nat → Nat}
 
 /-! ## Places that stay as they are -/
 
@@ -32,7 +32,7 @@ theorem follow_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content b
         rw [hv] at hf; rw [keep _ _ hl hv]
         cases w with
         | ref a => simp only [Bool.false_and] at hf ⊢; exact ih (loc := ⟨.obj a, []⟩) (ho _ _ hl hv) hf
-        | num | nil | cons => cases hf
+        | num | tag | code | nil | cons => cases hf
     | value | part | element => cases hf
 
 theorem at_keep (P : Base → Prop) (hP : ∀ base v, P base → m.content base = some v → m'.content base = some v) {l : Loc} {v : V}
@@ -93,7 +93,7 @@ theorem Holds.trans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p 
           rw [hu] at hf'; rw [same k u hu]
           cases u with
           | ref a => exact ⟨l', hf', hw⟩
-          | num | nil | cons => cases hf'
+          | num | tag | code | nil | cons => cases hf'
       | value | part | element => cases hf'
   obtain ⟨l'', h₄, h₅⟩ := key q [] l' hf' hw
   refine ⟨l'', ?_, h₅⟩
@@ -104,7 +104,7 @@ theorem Holds.trans {i j : Nat} {p q : List Step} {v w : V} (h₁ : Holds m i p 
 
 theorem owners_loc {id : Nat} {v w : Option V} (hr : c.isRoot id) (hw : m.loc id = w) (a : Nat) :
     owners c (m.setLoc id v) a + (w.map (occ a)).getD 0 = owners c m a + (v.map (occ a)).getD 0 := by
-  have h := sum_update (f := ownersIn c m a) (g := ownersIn c (m.setLoc id v) a) hr.1
+  have h := sum_update (f := ownersIn c m a) (g := ownersIn c (m.setLoc id v) a) (Ctx.isRoot_lt hr)
     (by intro j hj; simp [ownersIn, Mem.setLoc, hj])
   have h₁ : ownersIn c m a id = (w.map (occ a)).getD 0 := by simp [ownersIn, hr, hw]
   have h₂ : ownersIn c (m.setLoc id v) a id = (v.map (occ a)).getD 0 := by simp [ownersIn, hr, Mem.setLoc]

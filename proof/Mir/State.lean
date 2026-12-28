@@ -20,21 +20,23 @@ structure Weaker (c : Context) (s s' : State) : Prop where
   usable : ∀ id, Usable s' id → Usable s id
   loans : ∀ id loan, Usable s' id → (id, loan) ∈ s.loans → (id, loan) ∈ s'.loans
   alone : ∀ place, place ∈ s'.alone → place ∈ s.alone
+  cases : ∀ fact, fact ∈ s'.cases → fact ∈ s.cases
 
-theorem Weaker.refl (s : State) : Weaker c s s := ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => h⟩
+theorem Weaker.refl (s : State) : Weaker c s s := ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => h, fun _ h => h⟩
 
 theorem Weaker.trans {s₁ s₂ s₃ : State} (h₁ : Weaker c s₁ s₂) (h₂ : Weaker c s₂ s₃) : Weaker c s₁ s₃ :=
   ⟨fun id h => h₁.live id (h₂.live id h), fun id ho h => h₂.owners id ho (h₁.owners id ho h), fun id h => h₁.usable id (h₂.usable id h),
-    fun id l hu h => h₂.loans id l hu (h₁.loans id l (h₂.usable id hu) h), fun p h => h₁.alone p (h₂.alone p h)⟩
+    fun id l hu h => h₂.loans id l hu (h₁.loans id l (h₂.usable id hu) h), fun p h => h₁.alone p (h₂.alone p h),
+    fun f h => h₁.cases f (h₂.cases f h)⟩
 
 theorem weaker_forget (s : State) (id : Nat) : Weaker c s (s.forget id) :=
-  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h⟩
+  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h, fun _ h => of_filter h⟩
 
 theorem weaker_shared (s : State) (place : Place) : Weaker c s (s.shared place) :=
-  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h⟩
+  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h, fun _ h => h⟩
 
 theorem weaker_changed (s : State) (place : Place) : Weaker c s (s.changed place) :=
-  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h⟩
+  ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ _ h => h, fun _ h => of_filter h, fun _ h => of_filter h⟩
 
 theorem forget_alone {s : State} {id : Nat} {place : Place} (h : place ∈ (s.forget id).alone) : place.root ≠ some id := by
   have := (List.mem_filter.mp h).2
@@ -45,7 +47,14 @@ theorem shared_alone {s : State} {p place : Place} (h : place ∈ (s.shared p).a
   have := (List.mem_filter.mp h).2
   simpa using this
 
-theorem changed_alone {s : State} {p place : Place} (h : place ∈ (s.changed p).alone) : p.contains place = false := shared_alone (s := s) h
+theorem changed_still {s : State} {p place : Place} (h : place ∈ (s.changed p).alone) :
+    p.contains place = false ∧ ∀ id, p.root = some id → place.isIndexedBy id = false := by
+  have := (List.mem_filter.mp h).2
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+  refine ⟨this.1, fun id hid => ?_⟩
+  simpa [hid] using this.2
+
+theorem changed_alone {s : State} {p place : Place} (h : place ∈ (s.changed p).alone) : p.contains place = false := (changed_still h).1
 
 theorem not_owner {id : Nat} (h : (c.var id).kind ≠ .owned) : c.isOwner id = false := by simp [Context.isOwner, h]
 
@@ -60,7 +69,7 @@ theorem invalidate_spec (s : State) (fuel : Nat) (ids : List Nat) :
       have none_ : ∀ x, ¬ Usable (invalidate c s 0 (id :: ids)) x := by
         rintro x ⟨h₁, h₂⟩
         exact h₂ (of_filter h₁)
-      refine ⟨⟨fun x h => of_filter h, ?_, fun x h => absurd h (none_ x), fun x _ h => absurd h (none_ x), ?_⟩, fun x _ => none_ x⟩
+      refine ⟨⟨fun x h => of_filter h, ?_, fun x h => absurd h (none_ x), fun x _ h => absurd h (none_ x), ?_, fun f h => by simp [invalidate] at h⟩, fun x _ => none_ x⟩
       · intro x ho h
         refine List.mem_filter.mpr ⟨h, ?_⟩
         simp only [Context.isOwner, Bool.and_eq_true] at ho
@@ -85,7 +94,7 @@ theorem invalidate_spec (s : State) (fuel : Nat) (ids : List Nat) :
         have hcond : (!s.live.contains id || s.stale.contains id) = false := by simp [hu.1, hu.2]
         by_cases hk : (c.var id).kind = .owned
         · have := step { s with stale := id :: s.stale }
-            ⟨fun _ h => h, fun _ _ h => h, fun x h => ⟨h.1, fun hs => h.2 (by simp [hs])⟩, fun _ _ _ h => h, fun _ h => h⟩
+            ⟨fun _ h => h, fun _ _ h => h, fun x h => ⟨h.1, fun hs => h.2 (by simp [hs])⟩, fun _ _ _ h => h, fun _ h => h, fun _ h => h⟩
             (by rintro ⟨_, h⟩; exact h (by simp))
           simpa [invalidate, hcond, hk, hu.1, hu.2] using this _
         · have := step { s with live := s.live.filter (· ≠ id), loans := s.loans.filter (·.1 ≠ id) }
@@ -95,7 +104,7 @@ theorem invalidate_spec (s : State) (fuel : Nat) (ids : List Nat) :
                 simpa using this⟩,
               fun x h => ⟨of_filter h.1, h.2⟩,
               fun x l h hl => List.mem_filter.mpr ⟨hl, by have := (List.mem_filter.mp h.1).2; simpa using this⟩,
-              fun _ h => h⟩
+              fun _ h => h, fun _ h => h⟩
             (by rintro ⟨h, _⟩; have := (List.mem_filter.mp h).2; simp at this)
           simpa [invalidate, hcond, hk, hu.1, hu.2] using this _
       · have hcond : (!s.live.contains id || s.stale.contains id) = true := by
@@ -197,31 +206,5 @@ theorem read_ok {s : State} {place : Place} {ty : Nat} (h : Mir.read c s place =
         obtain ⟨⟨ty', known⟩, h₃, h₄⟩ := ok_bind h
         have := ok_pure h₄
         exact ⟨id, known, hr, ⟨by simpa using h₁, by simpa using h₂⟩, by rw [h₃]; simp_all⟩
-
-theorem simple_steps {place : Place} (h : place.isSimple = true) : simple place.path := by
-  simp only [Place.isSimple, Bool.and_eq_true, List.all_eq_true] at h
-  intro s hs
-  have := h.2 s hs
-  cases s <;> simp_all
-
-/-- The type of a simple place does not depend on what is known. -/
-theorem walk_type {s s' : State} {id : Nat} {path : List Step} (hp : simple path) {ty : Nat} {known : Option (List Nat)}
-    (h : walk c s id path = .ok (ty, known)) : ∃ known', walk c s' id path = .ok (ty, known') := by
-  induction path generalizing ty known with
-  | nil => simp only [walk, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h ⊢; exact ⟨_, h.1, rfl⟩
-  | cons step path ih =>
-    simp only [walk] at h ⊢
-    obtain ⟨⟨whole, k⟩, h₁, h₂⟩ := ok_bind h
-    obtain ⟨ty', h₃, h₄⟩ := ok_bind h₂
-    obtain ⟨k', h₅⟩ := ih (fun x hx => hp x (by simp [hx])) h₁
-    have h₆ := ok_pure h₄
-    simp only [Prod.mk.injEq] at h₆
-    have h₇ : next c s' whole k' step = .ok ty' := by
-      rcases hp step (by simp) with rfl | ⟨n, rfl⟩
-      · unfold next at h₃ ⊢; split at h₃ <;> simp_all
-      · unfold next at h₃ ⊢; split at h₃ <;> simp_all
-    refine ⟨possible c s' ⟨some id, (step :: path).reverse⟩ (some step) whole k', ?_⟩
-    rw [h₅]
-    simp only [bind, Except.bind, h₇, h₆.1, pure, Except.pure]
 
 end Mir

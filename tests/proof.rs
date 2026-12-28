@@ -66,8 +66,9 @@ fn lean_agrees() {
     assert!(errors.is_empty(), "{}", errors);
     println!("{}", printed);
 
-    // One mistake in each file.
-    let mut wrong = Vec::new();
+    // Mistakes that nobody noticed before a rule was proven, and then one mistake in each file.
+    let mut wrong: Vec<PathBuf> = fs::read_dir(root().join("tests/mir/wrong")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(!wrong.is_empty());
     for path in paths.iter().filter(|path| path.ends_with("main.mir")) {
         let text = fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();

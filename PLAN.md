@@ -269,11 +269,20 @@ rules and measurements. The reasons for some choices:
 - **It comes after releases were decided, and types filled in.** So `lower.rs`, `release.rs` and optimizations do not have to be trusted. `borrows.rs` stays, because it explains mistakes in the
   source, and looks at generic functions only once
 - **The checker exists twice**, since nobody should need Lean to use the compiler
+- **Functions that call others have a stack** in the proof, and no contracts. So recursion needs nothing special, and only functions outside of the proof have to promise something
+- **Paths in memory only have fields and pointers** there. Elements and cases are turned into these, and the comparisons of the checker are proven to be right about them
 - The proof is about the checker in Lean itself, for a part of the language. A small language only for the proof would have been easier, but would say nothing about programs
 
 - [x] The form, its checker, and the same in Lean
 - [x] Proofs for owned and borrowed variables, records and boxes, with `unique` and `replace`
-- [ ] Proofs about calls, cases, elements, pointers, and functions as values, in this order. Calls come first, since 74 % of all functions have one
+- [x] Proofs about calls, texts, cases, elements, and functions as values that change nothing. That is 64 % of all functions
+- [ ] A proof about `mut` parameters and pointers, which would be around 90 %. One has to decide first what a pointer is in the machine of the proof:
+  - An address, as in the real program. Then a pointer has to stay valid while others change things, and which pointers and borrowed variables can exist next to each other is a tree, as in Stacked
+    Borrows for Rust
+  - Or a value that the caller gives away and gets back, with a hole in its place in the meantime. Whoever looks at the hole is wrong. That is much simpler, since a parameter is
+    then nearly an owned variable. But somebody has to believe that both are the same
+- [ ] Functions that change what they have captured, after that
+- [ ] What `Promise` says about the functions of the runtime is only written down. It could be tested, for example with random calls
 - [ ] Threads. The checker relies on a function value owning what it has captured, and on counts that are atomic
 - [ ] To move a `unique` out of a loop
 
