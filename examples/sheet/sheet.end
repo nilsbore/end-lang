@@ -1,0 +1,157 @@
+# A sheet has the texts that were written into its cells, and computes their values when somebody asks.
+from cell import Cell
+from formula import Formula, Operator, BadFormula, parseFormula
+from std.math import round
+
+export def type Value =
+    | Blank
+    | Amount(f64)
+    | Words(String)
+    | Truth(bool)
+def Equal^Value
+
+def ToString^Value.toString(self: Value) -> String = match self:
+    | Blank => ""
+    | Amount(n) => formatNumber(n)
+    | Words(text) => text
+    | Truth(b) => if b: "TRUE" else: "FALSE"
+
+export def type Cycle without copy = {message: String, cells: Vec[Cell]}
+export def type BadValue = {message: String}
+# The mistake is in another cell, which has its own error
+export def type Depends = {message: String, cell: Cell}
+export def type CellError = BadFormula | BadValue | Cycle | Depends
+
+export def type Sheet without copy = {private texts: Map[Cell, String], private known: Map[Cell, Result[Value, CellError]]}
+
+# At most two digits after the point, and none if there is nothing to show
+export def formatNumber(n: f64) -> String =
+    # These have no digits after the point, and may not fit into an `i64`
+    if n > 1e15 || n < -1e15: return n.toString()
+    let hundreds = i64(round(n * 100.0))
+    let digits = max(hundreds, -hundreds)
+    let sign = if hundreds < 0: "-" else: ""
+    let rest = digits % 100
+    let whole = sign + (digits / 100).toString()
+    if rest == 0: whole
+    elif rest < 10: whole + ".0" + rest.toString()
+    else: whole + "." + rest.toString()
+
+export open Sheet
+def new() -> Sheet = {texts = Map.new(), known = Map.new()}
+
+def set(self: mut Sheet, cell: Cell, text: String) -> () =
+    self.known = Map.new()
+    if text.trim().isEmpty(): self.texts.mut.remove(cell)
+    else: self.texts[cell] = text.trim()
+
+def text(self: Sheet, cell: Cell) -> String = self.texts.get(cell).or("")
+
+# How many columns and rows are in use
+def size(self: Sheet) -> (i32, i32) =
+    self.texts.keys().fold((0, 0), fn((w, h), cell) => (max(w, cell.column + 1), max(h, cell.row + 1)))
+
+def value(self: mut Sheet, cell: Cell) -> Result[Value, CellError] = self.mut.compute(cell, [])
+close Sheet
+
+# `path` has the cells that wait for this one
+def Sheet.compute(self: mut Sheet, cell: Cell, path: Vec[Cell]) -> Result[Value, CellError] =
+    if let Some(value) = self.known.get(cell): return value.share
+    if let Some(start) = path.find(cell):
+        let cells = path.slice(start, path.len())
+        cells.mut.push(cell)
+        return Err(Cycle(message = "needs itself: " + cells.map(fn(c) => c.toString()).items().join(" -> "), cells = cells))
+    # Each cell waits for the next one, which would fill the stack at some point
+    if path.len() >= 2000:
+        let error = BadValue(message = "needs too many cells after each other")
+        self.known[cell] = Err(error)
+        return Err(error)
+    let text = self.text(cell)
+    let inner = path.share
+    inner.mut.push(cell)
+    let value = if text.startsWith("="):
+        match parseFormula(text.slice(1, text.len())):
+            | Ok(formula) => self.mut.evaluate(formula, inner)
+            | Err(e) => Err(e)
+    else: Ok(plain(text))
+    self.known[cell] = value.share
+    value
+
+def plain(text: String) -> Value =
+    if text.isEmpty(): return Blank
+    match text.toFloat():
+        | Some(n) => Amount(n)
+        | None => Words(text)
+
+# The value of a cell that a formula mentions. Only the cells of a circle keep its error
+def Sheet.other(self: mut Sheet, cell: Cell, path: Vec[Cell]) -> Result[Value, Cycle | Depends] =
+    match self.mut.compute(cell, path):
+        | Ok(value) => Ok(value)
+        | Err(e) =>
+            # The last one is the cell with the formula
+            if let Cycle(cycle) = e && let Some(asking) = path.last() && cycle.cells.contains(asking): return Err(cycle)
+            Err(Depends(message = "needs " + cell.toString() + ", which has an error", cell = cell))
+
+def Sheet.evaluate(self: mut Sheet, formula: Formula, path: Vec[Cell]) -> Result[Value, CellError] = match formula:
+    | Number(n) => Ok(Amount(n))
+    | Text(t) => Ok(Words(t))
+    | Reference(cell) => self.mut.other(cell, path)
+    | Range(_, _) => Err(BadValue(message = "a range only works in a function such as SUM"))
+    | Negative(inner) => Ok(Amount(-number(self.mut.evaluate(inner, path)?)?))
+    | Binary(operator, a, b) =>
+        let left = self.mut.evaluate(a, path)?
+        let right = self.mut.evaluate(b, path)?
+        calculate(operator, left, right)
+    | Call("IF", parts) =>
+        if parts.len() != 3: return Err(BadValue(message = "IF needs a comparison and two values"))
+        match self.mut.evaluate(parts[0], path)?:
+            | Truth(true) => self.mut.evaluate(parts[1], path)
+            | Truth(false) => self.mut.evaluate(parts[2], path)
+            | _ => Err(BadValue(message = "IF needs a comparison"))
+    | Call(name, arguments) =>
+        let numbers = self.mut.numbers(arguments, path)?
+        aggregate(name, numbers)
+
+# The numbers in all arguments. Blank cells and texts in ranges do not count
+def Sheet.numbers(self: mut Sheet, arguments: Vec[Formula], path: Vec[Cell]) -> Result[Vec[f64], CellError] =
+    let numbers = []
+    for argument in arguments:
+        match argument:
+            | Range(first, last) =>
+                # All cells outside of the sheet are blank, and `B3:A1` is the same as `A1:B3`
+                let (width, height) = self.size()
+                for row in range(min(first.row, last.row), min(height, max(first.row, last.row) + 1)):
+                    for column in range(min(first.column, last.column), min(width, max(first.column, last.column) + 1)):
+                        if let Amount(n) = self.mut.other({column, row}, path)?: numbers.mut.push(n)
+            | _ => numbers.mut.push(number(self.mut.evaluate(argument, path)?)?)
+    Ok(numbers)
+
+def number(value: Value) -> Result[f64, BadValue] = match value:
+    | Amount(n) => Ok(n)
+    | Blank => Ok(0.0)
+    | _ => Err(BadValue(message = "`" + value.toString() + "` is no number"))
+
+def calculate(operator: Operator, left: Value, right: Value) -> Result[Value, BadValue] =
+    if operator == Same: return Ok(Truth(left == right))
+    let a = number(left)?
+    let b = number(right)?
+    match operator:
+        | Add => Ok(Amount(a + b))
+        | Subtract => Ok(Amount(a - b))
+        | Multiply => Ok(Amount(a * b))
+        | Divide => if b == 0.0: Err(BadValue(message = "division by zero")) else: Ok(Amount(a / b))
+        | Less => Ok(Truth(a < b))
+        | Greater => Ok(Truth(a > b))
+        | Same => Ok(Truth(a == b))
+
+def aggregate(name: String, numbers: Vec[f64]) -> Result[Value, BadValue] =
+    let sum = numbers.fold(0.0, fn(a, b) => a + b)
+    match name:
+        | "SUM" => Ok(Amount(sum))
+        | "COUNT" => Ok(Amount(f64(numbers.len())))
+        | "AVERAGE" =>
+            if numbers.isEmpty(): Err(BadValue(message = "AVERAGE needs a number"))
+            else: Ok(Amount(sum / f64(numbers.len())))
+        | "MIN" => numbers.items().min().map(fn(n) => Amount(n)).okOr(BadValue(message = "MIN needs a number"))
+        | "MAX" => numbers.items().max().map(fn(n) => Amount(n)).okOr(BadValue(message = "MAX needs a number"))
+        | _ => Err(BadValue(message = "there is no function `" + name + "`"))

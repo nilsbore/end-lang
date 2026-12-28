@@ -1,0 +1,89 @@
+from cell import Cell, columnName, parseCell
+from sheet import Sheet
+
+# What a cell shows if these texts are in the sheet
+def shown(texts: Vec[(String, String)], name: String) -> String =
+    let sheet = Sheet.new()
+    for (at, text) in texts: sheet.mut.set(cell(at), text)
+    show(sheet.mut, name)
+
+def show(sheet: mut Sheet, name: String) -> String = match sheet.mut.value(cell(name)):
+    | Ok(value) => value.toString()
+    | Err(e) => "error: " + e.message
+
+def cell(name: String) -> Cell = parseCell(name).orPanic("the name of a cell")
+
+def result(formula: String) -> String = shown([("A1", formula)], "A1")
+
+def test "names of cells can be read and written" =
+    for name in ["A1", "Z9", "AA10", "AZ1", "BA1", "ZZ100", "AAA1"]: assertEqual(cell(name).toString(), name)
+    assertEqual(cell("c5"), Cell(column = 2, row = 4))
+    for wrong in ["", "A", "1", "A0", "A-1", "A1B", "AAAA1", "Ä1"]: assertEqual(parseCell(wrong), None)
+    assertEqual([0, 25, 26, 701, 702].map(columnName), ["A", "Z", "AA", "ZZ", "AAA"])
+
+def test "products come before sums, and from left to right" =
+    assertEqual(result("=1+2*3"), "7")
+    assertEqual(result("=(1+2)*3"), "9")
+    assertEqual(result("=10-4-3"), "3")
+    assertEqual(result("=-2*-(3+1)"), "8")
+    assertEqual(result("= 12 / 4 / 3 "), "1")
+
+def test "numbers have two digits after the point" =
+    assertEqual(result("=1/3"), "0.33")
+    assertEqual(result("=-1/20"), "-0.05")
+    assertEqual(result("=2.999"), "3")
+    assertEqual(result("=0-0.001"), "0")
+    assert(result("1e300").len() > 0)
+
+def test "functions take cells, ranges and formulas" =
+    let check = fn(formula: String) -> String =>
+        shown([("A1", "4"), ("A2", "words"), ("B1", "=A1*2"), ("B2", ""), ("C1", formula)], "C1")
+    assertEqual(check("=SUM(A1:B2)"), "12")
+    assertEqual(check("=sum(b2:a1, 1, A1+1)"), "18")
+    assertEqual(check("=COUNT(A1:B999999)"), "2")
+    assertEqual(check("=AVERAGE(A1,B1)"), "6")
+    assertEqual(check("=MIN(A1:B2) + MAX(A1:B2)"), "12")
+    assertEqual(check("=IF(A1 < B1, \"less\", 1/0)"), "less")
+    assertEqual(check("=A2 = \"words\""), "TRUE")
+
+def test "mistakes are explained" =
+    assertEqual(result("=1+"), "error: something is missing at the end")
+    assertEqual(result("=1 2"), "error: this value does not belong here")
+    assertEqual(result("=1 $ 2"), "error: `$` does not belong here")
+    assertEqual(result("=\"a"), "error: the text has no end")
+    assertEqual(result("=1/0"), "error: division by zero")
+    assertEqual(result("=FOO(1)"), "error: there is no function `FOO`")
+    assertEqual(result("=MAX(B1:B9)"), "error: MAX needs a number")
+    assertEqual(result("=B1:B2"), "error: a range only works in a function such as SUM")
+
+def test "a circle is found, and others only depend on it" =
+    let texts = [("A1", "=B1"), ("B1", "=C1+1"), ("C1", "=SUM(B1:B2)"), ("D1", "=D1")]
+    assertEqual(shown(texts, "B1"), "error: needs itself: B1 -> C1 -> B1")
+    assertEqual(shown(texts, "D1"), "error: needs itself: D1 -> D1")
+    # In every order, also if the others were computed before
+    let sheet = Sheet.new()
+    for (at, text) in texts: sheet.mut.set(cell(at), text)
+    assertEqual(show(sheet.mut, "A1"), "error: needs B1, which has an error")
+    assertEqual(show(sheet.mut, "C1"), "error: needs itself: B1 -> C1 -> B1")
+    assertEqual(show(sheet.mut, "A1"), "error: needs B1, which has an error")
+
+def test "a change is seen by all that depend on it" =
+    let sheet = Sheet.new()
+    sheet.mut.set(cell("A1"), "1")
+    sheet.mut.set(cell("A2"), "=A1+1")
+    assertEqual(show(sheet.mut, "A2"), "2")
+    sheet.mut.set(cell("A1"), "10")
+    assertEqual(show(sheet.mut, "A2"), "11")
+    sheet.mut.set(cell("A1"), " ")
+    assertEqual(show(sheet.mut, "A2"), "1")
+    assertEqual(sheet.size(), (1, 2))
+
+def test "long chains of cells work, and too long ones are an error" =
+    let sheet = Sheet.new()
+    sheet.mut.set(cell("A1"), "1")
+    for i in range(2, 2101): sheet.mut.set(cell("A" + i.toString()), "=A" + (i - 1).toString() + "+1")
+    assertEqual(show(sheet.mut, "A2000"), "2000")
+    # This forgets all values that are known by now
+    sheet.mut.set(cell("A1"), "1")
+    assertEqual(show(sheet.mut, "A2100"), "error: needs A2099, which has an error")
+    assertEqual(show(sheet.mut, "A100"), "error: needs too many cells after each other")

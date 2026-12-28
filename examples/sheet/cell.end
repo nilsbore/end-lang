@@ -1,0 +1,25 @@
+# The name of a cell, such as `B3`. Both numbers start at 0.
+export def type Cell = {column: i32, row: i32}
+
+def Equal^Cell
+def Hash^Cell.hash(self: Cell) -> u64 = (self.column, self.row).hash()
+
+def ToString^Cell.toString(self: Cell) -> String = columnName(self.column) + (self.row + 1).toString()
+
+# A, B, ..., Z, AA, AB, ...
+export def columnName(column: i32) -> String =
+    let letter = char(65 + column % 26).toString()
+    if column < 26: letter
+    else: columnName(column / 26 - 1) + letter
+
+export def parseCell(text: String) -> Option[Cell] =
+    let column = 0
+    let letters = 0
+    for c in text.toUpper().chars():
+        if c < 'A' || c > 'Z': break
+        column = column * 26 + i32(c) - 64
+        letters = letters + 1
+    if letters == 0 || letters > 3: return None
+    let row = text.slice(letters, text.len()).toInt()?
+    if row < 1 || row > 1000000: return None
+    Some(Cell(column = column - 1, row = i32(row) - 1))

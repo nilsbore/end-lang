@@ -1,0 +1,73 @@
+# Computes the formulas in a CSV file, and shows the result as a table.
+#
+#     dacapo run examples/sheet -- examples/sheet/budget.csv
+#     dacapo run examples/sheet -- examples/sheet/budget.csv --set B2=1500 --set C2==B2*2
+from cell import Cell, columnName, parseCell
+from sheet import Sheet, Depends
+from std.cli import Cli, readArgs
+from std.csv import parseCsv, csvLine
+
+def type Options without copy = {file: Path, changes: Vec[(Cell, String)], is_csv: bool}
+
+def options(cli: mut Cli) -> Options = {
+    changes = cli.mut.eachParsed("--set", "change a cell first, such as B2=1500", parseChange),
+    is_csv = cli.mut.flag("--csv", "write CSV instead of a table"),
+    file = path(cli.mut.argument("FILE", "a CSV file, where formulas start with `=`")),
+}
+
+def type BadChange = {message: String}
+
+def parseChange(text: String) -> Result[(Cell, String), BadChange] =
+    let (name, value) = text.splitOnce("=").okOr(BadChange(message = "there is no `=`"))?
+    let cell = parseCell(name).okOr(BadChange(message = "`" + name + "` is no cell"))?
+    Ok((cell, value))
+
+def main() -> Result[(), {message: String}] =
+    let options = readArgs("Computes the formulas in a CSV file.", options)
+    let sheet = Sheet.new()
+    let data = parseCsv(readFile(options.file)?)?
+    for (column, title) in data.columns.items().enumerate(): sheet.mut.set({column, row = 0}, title)
+    for (row, line) in data.rows.items().enumerate():
+        for (column, text) in line.values().items().enumerate(): sheet.mut.set({column, row = row + 1}, text)
+    for (cell, text) in options.changes: sheet.mut.set(cell, text)
+
+    let (width, height) = sheet.size()
+    let problems = []
+    let rows: Vec[Vec[String]] = []
+    for row in range(0, height):
+        let line = []
+        for column in range(0, width):
+            let cell = Cell(column = column, row = row)
+            match sheet.mut.value(cell):
+                | Ok(value) => line.mut.push(value.toString())
+                | Err(Depends) => line.mut.push("#ERROR")
+                | Err(e) =>
+                    line.mut.push("#ERROR")
+                    problems.mut.push(cell.toString() + ": " + e.message)
+        rows.mut.push(line.give)
+    if options.is_csv:
+        # `csvLine` ends its line, and so does `print`
+        for row in rows: print(csvLine(row).stripSuffix("\n").or(""))
+    else: print(table(rows))
+    for problem in problems: printError(problem)
+    Ok(())
+
+# With the names of rows and columns around it. Numbers are on the right side
+def table(rows: Vec[Vec[String]]) -> String =
+    let columns = rows.items().map(fn(row) => row.len()).max().or(0)
+    let lines = [""]
+    for row in range(0, rows.len()): lines.mut.push((row + 1).toString())
+    lines = aligned(lines)
+    for column in range(0, columns):
+        let texts = [columnName(column)]
+        for row in rows: texts.mut.push(row[column])
+        let cells = aligned(texts)
+        for i in range(0, lines.len()): lines[i] = lines[i] + "  " + cells[i]
+    lines.items().join("\n")
+
+# All texts with the same width
+def aligned(texts: Vec[String]) -> Vec[String] =
+    let width = texts.items().map(fn(text) => text.graphemes().count()).max().or(0)
+    texts.map(fn(text) =>
+        let space = " ".repeat(width - text.graphemes().count())
+        if text.toFloat().isSome(): space + text else: text + space)

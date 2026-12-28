@@ -892,12 +892,13 @@ def main() -> Result[(), {message: String}] =
 }
 
 /// Tests that are written in End, of the library and of packages.
-const PACKAGES: [&str; 8] = [
+const PACKAGES: [&str; 9] = [
     "tests/library",
     "examples/backup",
     "examples/gui",
     "examples/runner",
     "examples/settings",
+    "examples/sheet",
     "examples/site",
     "examples/sqlite",
     "examples/todo",

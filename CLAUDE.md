@@ -906,6 +906,8 @@ The `examples/` directory contains various language examples:
 - `settings/` - A package that reads its settings into types with `std.toml`
 - `runner/` - Runs the tasks of a project in parallel, like `make`. The largest use of the library: settings, options, other programs,
   threads, a history in JSON, dates and statistics
+- `sheet/` - A spreadsheet: computes the formulas in a CSV file. Has a small parser, trees, and cells that depend on each other. Written like somebody
+  would who is new here, and `FIRST_STEPS.md` tells what went wrong on the way
 - `shop.end` - The books of a shop. The best example of structural types: functions that only ask for the fields they need, for orders,
   refunds and purchases, and records that get more fields on their way
 - `sqlite/` - A package for databases, which downloads the source of SQLite. `raw.end` and `raw.c` are the border to C, and `mod.end` makes it hard to use

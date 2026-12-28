@@ -1,0 +1,148 @@
+# Turns the text of a formula into a tree.
+#
+#     sum     = product (("+" | "-") product)*
+#     product = factor (("*" | "/") factor)*
+#     factor  = number | cell | NAME "(" arguments ")" | "(" compare ")" | "-" factor
+from cell import Cell, parseCell
+
+export def type Operator = | Add | Subtract | Multiply | Divide | Less | Greater | Same
+def Equal^Operator
+
+export def type Formula without copy =
+    | Number(f64)
+    | Text(String)
+    | Reference(Cell)
+    | Range(Cell, Cell)
+    | Binary(Operator, Formula, Formula)
+    | Negative(Formula)
+    | Call(String, Vec[Formula])
+
+export def type BadFormula = {message: String, at: i32}
+
+def type Token =
+    | NumberToken(f64)
+    | TextToken(String)
+    | Word(String)
+    | Symbol(char)
+    | End
+def Equal^Token
+
+def type Parser without copy = {tokens: Vec[(Token, i32)], next: i32}
+
+def isWordPart(c: char) -> bool = c.isAlphabetic() || c.isDigit()
+
+def tokenize(text: String) -> Result[Vec[(Token, i32)], BadFormula] =
+    let tokens = []
+    let chars = text.chars()
+    while let Some(c) = chars.peek():
+        let start = chars.offset()
+        if c == ' ':
+            chars.mut.next()
+        elif c.isDigit():
+            while let Some(d) = chars.peek() && (d.isDigit() || d == '.'): chars.mut.next()
+            let digits = text.slice(start, chars.offset())
+            let Some(number) = digits.toFloat() else:
+                return Err(BadFormula(message = "`" + digits + "` is no number", at = start))
+            tokens.mut.push((NumberToken(number), start))
+        elif c.isAlphabetic():
+            while let Some(d) = chars.peek() && isWordPart(d): chars.mut.next()
+            tokens.mut.push((Word(text.slice(start, chars.offset()).toUpper()), start))
+        elif c == '"':
+            chars.mut.next()
+            while let Some(d) = chars.peek() && d != '"': chars.mut.next()
+            if chars.mut.next() == None: return Err(BadFormula(message = "the text has no end", at = start))
+            tokens.mut.push((TextToken(text.slice(start + 1, chars.offset() - 1)), start))
+        elif "+-*/()<>=,:".contains(c.toString()):
+            chars.mut.next()
+            tokens.mut.push((Symbol(c), start))
+        else:
+            return Err(BadFormula(message = "`" + c.toString() + "` does not belong here", at = start))
+    tokens.mut.push((End, text.len()))
+    Ok(tokens)
+
+export def parseFormula(text: String) -> Result[Formula, BadFormula] =
+    let parser = Parser(tokens = tokenize(text)?, next = 0)
+    let formula = parser.mut.comparison()?
+    if parser.peek() != End: return Err(parser.unexpected())
+    Ok(formula)
+
+open Parser
+def peek(self: Parser) -> Token =
+    let (token, _) = self.tokens[self.next]
+    token
+
+def unexpected(self: Parser) -> BadFormula =
+    let (token, at) = self.tokens[self.next]
+    let message = match token:
+        | End => "something is missing at the end"
+        | Symbol(c) => "`" + c.toString() + "` does not belong here"
+        | Word(w) => "`" + w + "` does not belong here"
+        | _ => "this value does not belong here"
+    {message, at}
+
+# Whether the next token is this symbol, which is skipped then
+def accept(self: mut Parser, symbol: char) -> bool =
+    if self.peek() == Symbol(symbol):
+        self.next = self.next + 1
+        true
+    else: false
+
+def expect(self: mut Parser, symbol: char) -> Result[(), BadFormula] =
+    if self.mut.accept(symbol): Ok(()) else: Err(self.unexpected())
+
+def comparison(self: mut Parser) -> Result[Formula, BadFormula] =
+    let left = self.mut.sum()?
+    let operator = if self.mut.accept('<'): Less
+    elif self.mut.accept('>'): Greater
+    elif self.mut.accept('='): Same
+    else: return Ok(left)
+    Ok(Binary(operator, left, self.mut.sum()?))
+
+def sum(self: mut Parser) -> Result[Formula, BadFormula] =
+    let left = self.mut.product()?
+    while true:
+        if self.mut.accept('+'): left = Binary(Add, left.give, self.mut.product()?)
+        elif self.mut.accept('-'): left = Binary(Subtract, left.give, self.mut.product()?)
+        else: return Ok(left)
+
+def product(self: mut Parser) -> Result[Formula, BadFormula] =
+    let left = self.mut.factor()?
+    while true:
+        if self.mut.accept('*'): left = Binary(Multiply, left.give, self.mut.factor()?)
+        elif self.mut.accept('/'): left = Binary(Divide, left.give, self.mut.factor()?)
+        else: return Ok(left)
+
+def factor(self: mut Parser) -> Result[Formula, BadFormula] =
+    if self.mut.accept('-'): return Ok(Negative(self.mut.factor()?))
+    if self.mut.accept('('):
+        let inside = self.mut.comparison()?
+        self.mut.expect(')')?
+        return Ok(inside)
+    match self.peek():
+        | NumberToken(n) =>
+            self.next = self.next + 1
+            Ok(Number(n))
+        | TextToken(t) =>
+            self.next = self.next + 1
+            Ok(Text(t))
+        | Word(w) =>
+            let start = self.unexpected()
+            self.next = self.next + 1
+            if self.mut.accept('('): return Ok(Call(w, self.mut.arguments()?))
+            let Some(first) = parseCell(w) else: return Err(start)
+            if !self.mut.accept(':'): return Ok(Reference(first))
+            let error = self.unexpected()
+            let Word(w) = self.peek() else: return Err(error)
+            let Some(last) = parseCell(w) else: return Err(error)
+            self.next = self.next + 1
+            Ok(Range(first, last))
+        | _ => Err(self.unexpected())
+
+def arguments(self: mut Parser) -> Result[Vec[Formula], BadFormula] =
+    let arguments = []
+    if self.mut.accept(')'): return Ok(arguments)
+    while true:
+        arguments.mut.push(self.mut.comparison()?)
+        if self.mut.accept(')'): return Ok(arguments)
+        self.mut.expect(',')?
+close Parser
