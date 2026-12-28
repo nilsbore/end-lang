@@ -2719,7 +2719,10 @@ impl<'a> BodyChecker<'a> {
                 was(args.len())
             );
             let named: Vec<_> = params.iter().filter_map(|(name, ty)| Some(format!("`{}: {}`", (*name)?, self.show(ty)))).collect();
-            if !named.is_empty() && named.len() == params.len() {
+            let has_end = args.iter().any(|(name, _)| name.as_ref().map_or(false, |(name, _)| name == "end"));
+            if has_end && callee == "`print`" && places.module == PRELUDE {
+                message += ". Use `printPart(...)` to print without a line break";
+            } else if !named.is_empty() && named.len() == params.len() {
                 message += &format!(". {} {}", if named.len() == 1 { "It is" } else { "They are" }, named.join(", "));
             }
             self.error(message, span);

@@ -507,8 +507,8 @@ compiler makes from the End module. Packages use the source of the C library, so
 says that there is C code, and can have an address and a checksum for it, as in `examples/sqlite`, which is a package with all of SQLite.
 
 ## The Library
-What every program can use needs no import: lists, maps, texts, files, tasks and time. Everything else is in modules that are only checked
-and compiled if somebody imports them:
+What every program can use needs no import: lists, maps, texts, files, tasks and time. `print(x)` ends the line, and `printPart(x)` does not. Everything
+else is in modules that are only checked and compiled if somebody imports them:
 
 - **Data:** `std.json`, `std.toml`, `std.csv`, `std.encoding`, `std.compress`, `std.hash`, `std.regex`
 - **The network:** `std.net`, `std.tls`, `std.url`, `std.http`, `std.websocket`, `std.server`, `std.https`

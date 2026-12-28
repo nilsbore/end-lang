@@ -194,6 +194,14 @@ void end_printLine(const String *line) {
     funlockfile(stdout);
 }
 
+static bool has_terminal;
+
+void end_printText(const String *text) {
+    fwrite(text->bytes, 1, text->length, stdout);
+    // A terminal gets whole lines otherwise. Everybody else gets the output as with `end_printLine`.
+    if (has_terminal) fflush(stdout);
+}
+
 const String *end_int_to_string(int64_t value) {
     char buffer[32];
     return from_bytes(buffer, snprintf(buffer, sizeof buffer, "%lld", (long long)value));
@@ -1044,6 +1052,7 @@ static void own_this_thread(void);
 void end_start(int32_t count, char **values) {
     own_this_thread();
     end_sys_start(count, values);
+    has_terminal = end_sys_has_terminal();
     end_sys_watch_stack();
 }
 

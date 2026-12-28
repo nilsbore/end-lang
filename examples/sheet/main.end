@@ -46,8 +46,7 @@ def main() -> Result[(), {message: String}] =
                     problems.mut.push(cell.toString() + ": " + e.message)
         rows.mut.push(line.give)
     if options.is_csv:
-        # `csvLine` ends its line, and so does `print`
-        for row in rows: print(csvLine(row).stripSuffix("\n").or(""))
+        for row in rows: printPart(csvLine(row))
     else: print(table(rows))
     for problem in problems: printError(problem)
     Ok(())

@@ -17,7 +17,7 @@
 //! `cargo test --test programs -- --nocapture` lists them.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -458,6 +458,41 @@ def main() -> () =
         "()\n()\n()\n()\n()\n[D/a/.h, D/a/b, D/a/x, D/a/z.txt]\n[]\nNotFound D/a/z.txt: Not a directory\n\
          other D/a/z.txt: File exists\nNotFound D/a/z.txt/q: Not a directory\n"
     );
+}
+
+/// A terminal normally gets whole lines. Without that, the program would only be seen working once it is done.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_part_of_a_line_is_seen_at_once() {
+    if !Command::new("script").arg("--version").output().map_or(false, |output| output.status.success()) {
+        println!("skipped, because `script` is not installed");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("part.end");
+    // It never waits, since everything is shown then.
+    let code = "def main() -> () =
+    printPart(\"working\")
+    let start = Instant.now()
+    while !path(args()[0]).exists() && start.elapsed() < seconds(20): ()
+    print(if path(args()[0]).exists(): \", done\" else: \", nobody saw it\")
+";
+    fs::write(&source, code).unwrap();
+    let (program, seen) = (directory.path().join("part"), directory.path().join("seen"));
+    let built = compiler().args(["build", "-o"]).args([&program, &source]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let command = format!("'{}' '{}'", program.display(), seen.display());
+    let mut running =
+        Command::new("script").args(["-qfc", &command, "/dev/null"]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut output = running.stdout.take().unwrap();
+    let mut first = [0; 7];
+    output.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"working");
+    fs::write(&seen, "").unwrap();
+    let mut rest = String::new();
+    output.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest.trim_end(), ", done");
+    running.wait().unwrap();
 }
 
 #[test]

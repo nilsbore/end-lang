@@ -3547,6 +3547,14 @@ fn iterators_after_a_break() {
     rejects(&with("for x in it.mut:\n        for y in v: break"), "this loop uses up `it`, so write `it.give`");
 }
 
+#[test]
+fn printing_without_a_line_break() {
+    accepts("def main() -> () =\n    printPart(1)\n    printPart(\"a\")");
+    rejects("def main() -> () = print(\"a\", end = \"\")", "Use `printPart(...)` to print without a line break");
+    rejects("def main() -> () = print(1, 2)", "It is `value: ");
+    rejects("def main() -> () = write(\"a\")", "Use `printPart(...)`");
+}
+
 /// How many errors there are, and what the first one says.
 fn first_error(source: &str) -> (usize, String) {
     let errors = run(&[("", source)], 2).err().unwrap_or_default();

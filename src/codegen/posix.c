@@ -186,6 +186,8 @@ void end_sys_start(int count, char **values) {
     sigaction(SIGBUS, &action, NULL);
 }
 
+bool end_sys_has_terminal(void) { return isatty(1); }
+
 void end_sys_finish(void) {}
 
 char **end_sys_arguments(int *count) {

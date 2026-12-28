@@ -19,8 +19,8 @@ Most important first.
 
 1. **`toChar(65).toString()` prints `Some(A)`.** `toChar` gives an `Option`, and that has `ToString`. So every heading of the table was wrong, and nothing
    said so. This was the only mistake that the compiler let through. Everywhere else, it insists on looking at an `Option`
-2. **There is no way to print without a line break.** So `csvLine` and `toCsv`, whose texts end with one, print an empty line too many. Also, a
-   program cannot ask a question and wait for the answer in the same line
+2. **There was no way to print without a line break.** So `csvLine` and `toCsv`, whose texts end with one, printed an empty line too many. Also, a
+   program could not ask a question and wait for the answer in the same line. Now, `printPart` does that
 3. **Advice that did not work.** This is fixed:
    - `left = Binary(Add, left, ...)` suggested `left.give`, `left.share` or `left.ref`. The last one was an error there: "this is only borrowed"
    - `Hash` implemented with `-> i64` gave two errors. The second suggested `i64(...)`, which left the first one. The signature is what is wrong

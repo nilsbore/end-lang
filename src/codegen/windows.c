@@ -476,6 +476,8 @@ static LONG WINAPI on_exception(EXCEPTION_POINTERS *about) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+bool end_sys_has_terminal(void) { return _isatty(1); }
+
 void end_sys_start(int count, char **values) {
     // These are in the character set of this computer, which does not have all characters. See `end_sys_arguments`.
     (void)count, (void)values;

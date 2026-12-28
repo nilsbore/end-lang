@@ -58,6 +58,8 @@ void end_sys_wait(pthread_cond_t *cond, pthread_mutex_t *lock, int64_t end);
 
 // Once, before anything else. The values are those of `main`.
 void end_sys_start(int count, char **values);
+// Whether somebody sees the output while it is written.
+bool end_sys_has_terminal(void);
 // Before it ends in any way.
 void end_sys_finish(void);
 char **end_sys_arguments(int *count);

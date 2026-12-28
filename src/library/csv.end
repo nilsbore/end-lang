@@ -8,6 +8,8 @@
 #
 #     writeFile(path("out.csv"), toCsv(["name", "count"], [["pen", "3"]]))?
 #
+# Its last line has a line break too, so `printPart(toCsv(...))` shows it without an empty line at the end.
+#
 # The first line has the names of the columns, and every other line as many values. A value in `"` can have commas, line breaks and `""`,
 # which is one `"`. Nothing is changed in any value, also no spaces.
 #

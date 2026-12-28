@@ -471,7 +471,8 @@ def main() -> () =
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`,
+  and so does `printPart(x)`, which does not end the line: `printPart("Name? ")` before a `readLine()`. A terminal shows it at once
 - `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
 - `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
   `Option`, `Result` and iterators have `shared()`

@@ -1,0 +1,17 @@
+# stdin: Ada\n
+# exit: 3
+# stderr: is wrong
+def main() -> i32 =
+    printPart("Name? ")
+    let name = readLine().or("")
+    print(name)
+    for i in range(0, 3): printPart(i)
+    printPart("")
+    printPart(" grüße\n")
+    let task = spawn(fn() => printPart(true))
+    task.wait()
+    print("")
+    printPart("before")
+    printError("this is wrong")
+    printPart("the end")
+    3

@@ -144,9 +144,13 @@ def Order^f64.compare(a: f64, b: f64) -> i32 =
 
 export def print(value: T) -> () for T: ToString = printLine(value.toString())
 
+# Without a line break after it, for a question or something that goes on in the same line. It can be seen at once.
+export def printPart(value: T) -> () for T: ToString = printText(value.toString())
+
 export def printError(value: T) -> () for T: ToString = printErrorLine(value.toString())
 
 def printLine(line: String) -> () = builtin
+def printText(text: String) -> () = builtin
 def printErrorLine(line: String) -> () = builtin
 
 # Stop the program because of a mistake in it.

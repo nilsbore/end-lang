@@ -683,6 +683,15 @@ How it works, all open to change:
 - A `Reader` has a number and not a pointer. The runtime looks it up for each use, so a copy that is used after `close` stops
   the program, and never reaches another file.
 
+#### Found while writing `examples/sheet`
+
+**Decided (2026-12-28): `printPart(x)` prints without a line break.** It is not called `write`, since many programs have a function with that
+name, and it is found next to `print`. There is no `end = ""` as in Python, because functions have no optional parameters. On a terminal, it shows its
+text at once. Otherwise, dots for the progress of a long computation would only be seen when it is done. There is none for the error output, which nobody
+needed yet.
+
+Still open: `toChar(65).toString()` is `Some(A)`, which is hardly ever meant. Without `ToString` for an `Option`, `print(v.first())` would not work either.
+
 #### Found while writing `examples/sales`
 
 What got in the way of an ordinary program of 470 lines. What is left is not done:
