@@ -3546,3 +3546,62 @@ fn iterators_after_a_break() {
     rejects(&with("while true:\n        for x in it.mut: print(x)\n        break"), "this loop uses up `it`, so write `it.give`");
     rejects(&with("for x in it.mut:\n        for y in v: break"), "this loop uses up `it`, so write `it.give`");
 }
+
+/// How many errors there are, and what the first one says.
+fn first_error(source: &str) -> (usize, String) {
+    let errors = run(&[("", source)], 2).err().unwrap_or_default();
+    (errors.len(), errors.first().cloned().unwrap_or_default())
+}
+
+#[test]
+fn a_ref_is_only_suggested_where_it_works() {
+    let advice = |lines: &[&str]| {
+        let (count, error) = first_error(&format!("{}{}def used(x: T) -> () for T: type = ()\n", body(lines), BORROWING));
+        assert!(count > 0 && error.contains("gets a new owner here"), "{}", error);
+        error.contains("`.ref`")
+    };
+    assert!(advice(&["let x = Some(a)", "used(x)"]));
+    // The others get owners at the same time.
+    assert!(advice(&["let c = a.share", "let x = (a, [c])", "let (y, _) = x", "see(y)"]));
+    // A type that was written
+    assert!(!advice(&["let x: Option[Tree] = Some(a)", "used(x)"]));
+    assert!(!advice(&["let v: Vec[Tree] = []", "v.mut.push(a)", "used(v)"]));
+    assert!(!advice(&["eat(a)"]));
+    // It changes while it would be borrowed.
+    assert!(!advice(&["let x = Some(a)", "change(a.mut)", "used(x)"]));
+    // In a function without a name
+    assert!(advice(&["let f = fn() -> bool =>", "    let c = a.share", "    used(Some(c))", "    true", "used(f())"]));
+}
+
+#[test]
+fn one_wrong_signature_is_one_error() {
+    let hash = |result: &str, body: &str| first_error(&format!("def type C = {{n: i32}}\ndef Equal^C\ndef Hash^C.hash(self: C) -> {} = {}", result, body));
+    assert_eq!(hash("u64", "self.n.hash()").0, 0);
+    for body in ["self.n.hash()", "i64(self.n.hash())"] {
+        let (count, error) = hash("i64", body);
+        assert_eq!(count, 1, "{}", error);
+        assert!(error.contains("must have the type `(C) -> u64`") && error.contains("Write `-> u64`"), "{}", error);
+    }
+    // Other mistakes in the body are still found.
+    assert_eq!(hash("i64", "nothing(1)").0, 2);
+    // There, the result alone would not be enough.
+    let (_, error) = first_error("def type C = {n: i32}\ndef Equal^C\ndef Hash^C.hash(self: i32) -> i64 = 1");
+    assert!(error.contains("must have the type") && !error.contains("Write `->"), "{}", error);
+}
+
+#[test]
+fn functions_where_a_value_is_needed() {
+    for (code, message) in [
+        ("[1].find(fn(x) => x > 1)", "Use `.items().filter(...).first()`"),
+        ("\"a\".find(fn(c) => c == 'a')", "Use `.chars().filter(...).first()`"),
+        ("[1].contains(fn(x) => x > y)", "expected `i32`, found a function"),
+        ("[C(n = 1)].contains(fn(x) => x == x)", "expected `C`, found a function"),
+        ("[1] + [2]", "Write `a.mut.extend(b)`"),
+        ("[1] + 2", "Write `a.mut.push(b)`"),
+        ("[1] + \"a\"", "It calls a method `add`"),
+    ] {
+        let (count, error) = first_error(&format!("def type C = {{n: i32}}\ndef Equal^C\ndef f() -> () =\n    let x = {}", code));
+        assert!(count == 1 && error.contains(message), "{}: {}", code, error);
+    }
+    accepts("def main() -> () =\n    print([1, 2].items().filter(fn(x) => x > 1).first())\n    print(\"ab\".chars().filter(fn(c) => c > 'a').first())");
+}

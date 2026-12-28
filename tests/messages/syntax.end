@@ -67,3 +67,23 @@ def h5() -> () = a = b = 1
 
 def h6() -> () =
     print(str(1))
+
+def i1(pair: (i32, i32)) -> i32 = pair.0
+
+def i2(v: Vec[i32]) -> i32 = match v:
+    | [a, b] => a
+    | _ => 0
+
+def i3(v: Vec[i32]) -> () =
+    let [a, b] = v
+
+def i4(o: Option[i32]) -> i32 = match o:
+    | Some(n) if n > 0 => n
+    | _ => 0
+
+def i5(a: Vec[i32], b: Vec[i32]) -> Vec[i32] = [*a, *b]
+
+def i6(b: bool) -> i32 =
+    let x = if b: 1
+        else: 2
+    x

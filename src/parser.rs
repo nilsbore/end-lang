@@ -193,7 +193,7 @@ impl Parser {
             ("an expression", Some(Token::Star), Token::Star) => {
                 "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
             }
-            ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `+`".to_string(),
+            ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `a.mut.extend(b)`".to_string(),
             ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
                 "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
             }
@@ -202,6 +202,14 @@ impl Parser {
             }
             ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if` or a loop, in the same column. After `if a: for x in v: ...`, it can only belong to the `if`".to_string(),
             ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
+            ("a field or method name", _, Token::Int(_) | Token::Float(_)) => {
+                "A tuple is taken apart, as in `let (a, b) = pair`. An element of a list is `v[0]`".to_string()
+            }
+            // Patterns
+            ("a pattern" | "a variable name", _, Token::LBracket) => {
+                "There are no patterns for lists. Ask for the `.len()`, and use `v[0]`, or `v.first()` for an `Option`".to_string()
+            }
+            ("`=>`", _, Token::If) => "A pattern has no condition. Write the `if` after the `=>`, with an `else`".to_string(),
             // Conditions
             ("`:`", _, Token::Assign) => "Write `==` to compare".to_string(),
             ("`:`", Some(Token::Else), Token::If) => "Write `elif`".to_string(),
@@ -1017,7 +1025,13 @@ impl Parser {
                 Statement::Continue
             }
             Token::Def => return self.error("functions cannot be defined inside other functions"),
-            Token::Indent => return self.error("this is indented, but belongs to nothing above it"),
+            Token::Indent => {
+                let message = "this is indented, but belongs to nothing above it";
+                return match self.peek_at(1) {
+                    Token::Else | Token::Elif => self.error(format!("{}. {}", message, hints::ELSE_COLUMN)),
+                    _ => self.error(message),
+                };
+            }
             _ => {
                 let expr = self.block_or_expression()?;
                 return self.assignment(expr, start);
@@ -2180,7 +2194,7 @@ def localHelper() -> i32 = 42
         assert!(error("def a: A = f(**b, 1)").contains("come before `**`"));
         assert!(error("def a: A = f(*b)").contains("A tuple is taken apart first"));
         assert!(error("def a: A = 2 ** 3").contains("`power(a, b)`"));
-        assert!(error("def a: A = [**b]").contains("put together with `+`"));
+        assert!(error("def a: A = [**b]").contains("put together with `a.mut.extend(b)`"));
     }
 
     #[test]
@@ -2428,6 +2442,16 @@ def localHelper() -> i32 = 42
     #[test]
     fn helpful_errors() {
         assert!(error("from std.json import Json as Other").contains("An import keeps its name"));
+        for (source, advice) in [
+            ("def f() -> i32 = pair.0", "let (a, b) = pair"),
+            ("def f() -> i32 = match v:\n    | [a] => 1", "no patterns for lists"),
+            ("def f() -> () =\n    let [a] = v", "no patterns for lists"),
+            ("def f() -> i32 = match v:\n    | Some(n) if n > 0 => 1", "after the `=>`"),
+            ("def f() -> () =\n    let x = if a: 1\n        else: 2", "same column as the line with its `if`"),
+            ("def f() -> () =\n    let x = if a:\n            1\n        elif b: 2", "same column as the line with its `if`"),
+        ] {
+            assert!(error(source).contains(advice), "{}", error(source));
+        }
         assert_eq!(error("def ref: i32 = 1"), "expected a name, but `ref` is a reserved word. Choose another name @ ref");
         assert_eq!(error("def x: i32 = 1 +"), "expected an expression, found end of line @ ");
         assert_eq!(error("def f() -> i32 =\ndef g: i32 = 1"), "expected an indented block. Write `pass` if there is nothing to do @ def");

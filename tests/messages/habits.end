@@ -1,0 +1,36 @@
+# What people try who know other languages, and advice that has to be true
+def type Tree without copy = | Leaf | Node(Tree, Tree)
+def type Cell = {column: i32, row: i32}
+def Equal^Cell
+
+# The body is right, and only the signature is wrong
+def Hash^Cell.hash(self: Cell) -> i64 = (self.column, self.row).hash()
+
+def grow(tree: given Tree, times: i32) -> Tree =
+    let all = tree.give
+    for _ in range(0, times): all = Node(all, Leaf)
+    all
+
+# A `ref` is possible in the first one, but not where the type is written
+def lists(a: given Tree, b: given Tree) -> () =
+    let some = Some(a)
+    let trees: Vec[Tree] = []
+    trees.mut.push(b)
+    print(some.isSome())
+    print(trees.len())
+
+# Not here, because it changes while it would be borrowed
+def changes(numbers: given Vec[i32]) -> () =
+    let some = Some(numbers)
+    numbers.mut.push(1)
+    print(some.isSome())
+
+def find(cells: Vec[Cell], numbers: Vec[i32], text: String, wanted: Cell) -> () =
+    print(cells.find(fn(c) => c == wanted).isSome())
+    print(text.find(fn(c) => c == 'a').isSome())
+    print(cells.contains(fn(c) => c == wanted))
+    print(numbers + [1])
+    print(numbers + 1)
+    print(numbers + "a")
+
+def main() -> () = ()

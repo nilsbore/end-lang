@@ -43,6 +43,9 @@ fn distance(a: &[char], b: &[char]) -> usize {
     rows[a.len()][b.len()]
 }
 
+/// For an `else` or `elif` that is indented too much or too little, as it would be after `let x = if ...:` in other languages.
+pub const ELSE_COLUMN: &str = "An `else` or `elif` starts in the same column as the line with its `if`, also after `let x = if ...:`";
+
 /// At the start of a definition.
 pub fn definition(word: &str) -> Option<&'static str> {
     Some(match word {

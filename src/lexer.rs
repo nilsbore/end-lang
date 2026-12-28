@@ -6,6 +6,7 @@
 //! is a function without a name inside brackets, whose body can be a block.
 
 use crate::diagnostics::{Diagnostic, Span, Spanned};
+use crate::hints;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -490,11 +491,17 @@ impl Lexer {
             }
             if width != *self.indents.last().unwrap() && tab.is_none() {
                 let start = here.start;
+                let word: String = self.chars[self.pos..].iter().take_while(|c| c.is_alphanumeric()).collect();
+                let advice = match &word[..] {
+                    "else" | "elif" => format!(". {}", hints::ELSE_COLUMN),
+                    _ => String::new(),
+                };
                 self.error(
                     format!(
-                        "this line belongs to no block. It starts with {} spaces, but the lines around it with {}",
+                        "this line belongs to no block. It starts with {} spaces, but the lines around it with {}{}",
                         width,
-                        widths.join(" or ")
+                        widths.join(" or "),
+                        advice
                     ),
                     start - width..start.max(start - width + 1),
                 );

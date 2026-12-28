@@ -92,6 +92,16 @@ fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
     }
 }
 
+/// Whether this function is for a trait that asks for another result, which `implementation` reports.
+pub fn has_other_result(env: &Env, func: &FuncDef) -> bool {
+    let Owner::Impl(id) = func.owner else { return false };
+    let def = env.impl_(id);
+    let Some(member) = env.trait_(def.trait_.id).members.iter().find(|member| member.name == func.name) else { return false };
+    func.generics == def.generics
+        && member.params.len() == func.params.len()
+        && !Infer::new(env, &def.generics).unify(&member.result.subst(&def.trait_.with(&def.target)), &func.result)
+}
+
 fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     let mut error = |message: String, span: &Span, notes: Vec<Note>| {
         errors.push(Diagnostic { notes, ..Diagnostic::new(message, span.clone()) })
@@ -214,13 +224,19 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
             let (needed, found) = (Ty::Func(params.clone(), Box::new(result.clone())), &func.result);
             let found = Ty::Func(actual.clone(), Box::new(found.clone()));
             let difference = infer.namesakes(&needed, &found).unwrap_or_default();
+            let is_plain = func.result_permission.is_none() && member.result_permission.is_none() && difference.is_empty();
+            let advice = match is_plain && !func.result.has_error() && Infer::new(env, &def.generics).unify_all(&params, &actual) {
+                true => format!(". Write `-> {}`", env.show(&result)),
+                false => String::new(),
+            };
             let message = format!(
-                "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
+                "`{}` must have the type `{}` to implement `{}`, not `{}`{}{}",
                 name,
                 show(params, &result),
                 trait_.name,
                 show(actual, &func.result),
-                difference
+                difference,
+                advice
             );
             error(message, &func.span, place("the trait asks for it here", &member.span));
         }

@@ -21,21 +21,22 @@ Most important first.
    said so. This was the only mistake that the compiler let through. Everywhere else, it insists on looking at an `Option`
 2. **There is no way to print without a line break.** So `csvLine` and `toCsv`, whose texts end with one, print an empty line too many. Also, a
    program cannot ask a question and wait for the answer in the same line
-3. **Advice that does not work:**
-   - `left = Binary(Add, left, ...)` suggests `left.give`, `left.share` or `left.ref`. The last one is an error there: "this is only borrowed"
-   - `Hash` implemented with `-> i64` gives two errors. The second suggests `i64(...)`, which leaves the first one. The signature is what is wrong
-4. **Missing advice** for what people know from other languages. There is only "expected ..., found ...":
+3. **Advice that did not work.** This is fixed:
+   - `left = Binary(Add, left, ...)` suggested `left.give`, `left.share` or `left.ref`. The last one was an error there: "this is only borrowed"
+   - `Hash` implemented with `-> i64` gave two errors. The second suggested `i64(...)`, which left the first one. The signature is what is wrong
+4. **Missing advice** for what people know from other languages. There was only "expected ..., found ...". Now, the messages say what works:
 
    | Written | What works |
    |---|---|
    | `pair.0` | `let (a, _) = pair` |
-   | `| [a, b] =>` | `v.len()` and `v[0]`. There are no patterns for a `Vec` |
-   | `| Some(x) if x > 0 =>` | an `if` in the arm. There are no conditions in patterns |
+   | `[a, b] =>` in a `match` | `v.len()` and `v[0]`. There are no patterns for a `Vec` |
+   | `Some(x) if x > 0 =>` in a `match` | an `if` in the arm. There are no conditions in patterns |
    | `[1] + [2]` | `v.mut.extend(...)`. An `Array` does have `+` |
-   | `v.find(fn(x) => ...)` | `v.items().filter(...).first()`, since `find` takes an element. Gives two errors in some places |
+   | `v.find(fn(x) => ...)` | `v.items().filter(...).first()`, since `find` takes an element |
 
 5. **It is hard to find out what the library has.** No document lists the functions with their types, so the way is to search in `prelude.end`. A
    newcomer does not know that this file exists: the README only names it indirectly, through the document for people who work on the compiler
-6. **`elif` and `else` after `let x = if ...:`** belong under the `let`, not under the `if`. The message says that the column is wrong, but not which one is right
+6. **`elif` and `else` after `let x = if ...:`** belong under the `let`, not under the `if`. The message only
+   said that the column is wrong. Now it also says which one is right
 7. **A long chain of cells filled the stack**, at some length between 2,000 and 20,000. The message says so, but not where, unlike all others
 8. **Imports that nothing uses** stay without a word

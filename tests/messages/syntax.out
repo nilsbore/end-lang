@@ -256,3 +256,63 @@ Error: expected an expression, found `str`
     │ Help: Use `x.toString()`, and `+` to put texts together
 ────╯
 
+Error: expected a field or method name, found `0`
+    ╭─[ tests/messages/syntax.end:71:40 ]
+    │
+ 71 │ def i1(pair: (i32, i32)) -> i32 = pair.0
+    │                                        ┬
+    │                                        ╰── this is `0`
+    │
+    │ Help: A tuple is taken apart, as in `let (a, b) = pair`. An element of a list is `v[0]`
+────╯
+
+Error: expected a pattern, found `[`
+    ╭─[ tests/messages/syntax.end:74:7 ]
+    │
+ 74 │     | [a, b] => a
+    │       ┬
+    │       ╰── this is `[`
+    │
+    │ Help: There are no patterns for lists. Ask for the `.len()`, and use `v[0]`, or `v.first()` for an `Option`
+────╯
+
+Error: expected a variable name, found `[`
+    ╭─[ tests/messages/syntax.end:78:9 ]
+    │
+ 78 │     let [a, b] = v
+    │         ┬
+    │         ╰── this is `[`
+    │
+    │ Help: There are no patterns for lists. Ask for the `.len()`, and use `v[0]`, or `v.first()` for an `Option`
+────╯
+
+Error: expected `=>`, found `if`
+    ╭─[ tests/messages/syntax.end:81:15 ]
+    │
+ 81 │     | Some(n) if n > 0 => n
+    │               ─┬
+    │                ╰── this is `if`
+    │
+    │ Help: A pattern has no condition. Write the `if` after the `=>`, with an `else`
+────╯
+
+Error: expected an expression, found `*`
+    ╭─[ tests/messages/syntax.end:84:49 ]
+    │
+ 84 │ def i5(a: Vec[i32], b: Vec[i32]) -> Vec[i32] = [*a, *b]
+    │                                                 ┬
+    │                                                 ╰── this is `*`
+    │
+    │ Help: Lists are put together with `a.mut.extend(b)`
+────╯
+
+Error: this is indented, but belongs to nothing above it
+    ╭─[ tests/messages/syntax.end:88:9 ]
+    │
+ 88 │         else: 2
+    │         ┬
+    │         ╰── here
+    │
+    │ Help: An `else` or `elif` starts in the same column as the line with its `if`, also after `let x = if ...:`
+────╯
+

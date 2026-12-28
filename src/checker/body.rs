@@ -5,6 +5,7 @@
 
 use super::borrows;
 use super::captures;
+use super::declarations;
 use super::foreign;
 use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
@@ -106,6 +107,7 @@ pub struct BodyChecker<'a> {
     result_span: Option<Span>,
     /// Something was wrong that another error is about.
     has_hidden_error: bool,
+    trial: Trial,
     /// Arguments that were checked to find out which method is called, by their address.
     checked: HashMap<*const Spanned<ast::Expr>, Expr>,
     /// Values after `**` that are not a variable, which have to be there before the call.
@@ -148,6 +150,37 @@ pub fn check_func(
     id: FuncId,
     func: &ast::Func,
 ) -> (typed::Body, Vec<Diagnostic>) {
+    let (body, errors) = check_func_with(env, names, id, func, Trial::new());
+    (body, true_advice(errors, |trial| check_func_with(env, names, id, func, trial).1))
+}
+
+/// `x.ref` or `x.share` in places where only `x` is written.
+type Trial = HashMap<(usize, usize), ast::AccessOp>;
+
+/// Whether `x.ref` is possible for a value that gets a new owner depends on everything around it. So this tries it, with a `.share`
+/// wherever else an owner is missing, and leaves out the advice if that gives errors. Correct programs never come here.
+fn true_advice(mut errors: Vec<Diagnostic>, check: impl Fn(Trial) -> Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let place = |error: &Diagnostic| (error.span.start, error.span.end);
+    let is_owner = |error: &&Diagnostic| error.message.contains(" gets a new owner here");
+    let owners: Vec<_> = errors.iter().filter(is_owner).map(place).collect();
+    for error in &mut errors {
+        let Some(shorter) = error.message.strip_suffix(permissions::OR_REF).map(str::to_string) else { continue };
+        let mut trial: Trial = owners.iter().map(|place| (*place, ast::AccessOp::Share)).collect();
+        trial.insert(place(error), ast::AccessOp::Ref);
+        if !check(trial).is_empty() {
+            error.message = shorter;
+        }
+    }
+    errors
+}
+
+fn check_func_with(
+    env: &Env,
+    names: &[Names],
+    id: FuncId,
+    func: &ast::Func,
+    trial: Trial,
+) -> (typed::Body, Vec<Diagnostic>) {
     let def = env.func(id);
     let is_foreign = foreign::is_foreign(env, id, &func.body);
     if is_foreign || env.is_library(id.module) && is_builtin(&func.body) {
@@ -177,8 +210,12 @@ pub fn check_func(
             return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
         }
     };
-    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
-    if func.is_derived {
+    // If the signature gives something else than the trait asks for, that is the mistake. The body can be right.
+    let result = if declarations::has_other_result(env, def) { Ty::Error } else { def.given() };
+    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, result.clone());
+    checker.has_hidden_error = result.has_error();
+    checker.trial = trial;
+    if func.is_derived || !checker.trial.is_empty() {
         // Nothing in it was written.
         checker.index = None;
     }
@@ -189,7 +226,7 @@ pub fn check_func(
     for (id, item) in func.args.iter().enumerate() {
         checker.declared(id, &item.name_span);
     }
-    let want = Want::Type(def.given());
+    let want = Want::Type(result);
     checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
     checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
@@ -347,9 +384,24 @@ pub fn check_const(
     id: ConstId,
     value: &Spanned<ast::Expr>,
 ) -> (typed::Body, Vec<Diagnostic>) {
+    let (body, errors) = check_const_with(env, names, id, value, Trial::new());
+    (body, true_advice(errors, |trial| check_const_with(env, names, id, value, trial).1))
+}
+
+fn check_const_with(
+    env: &Env,
+    names: &[Names],
+    id: ConstId,
+    value: &Spanned<ast::Expr>,
+    trial: Trial,
+) -> (typed::Body, Vec<Diagnostic>) {
     let ty = &env.const_(id).ty;
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
     checker.is_constant = true;
+    if !trial.is_empty() {
+        checker.index = None;
+    }
+    checker.trial = trial;
     let value = checker.check(value, ty);
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
@@ -383,6 +435,7 @@ impl<'a> BodyChecker<'a> {
             is_constant: false,
             result_span: None,
             has_hidden_error: false,
+            trial: Trial::new(),
             unions: Vec::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
@@ -1075,6 +1128,10 @@ impl<'a> BodyChecker<'a> {
         if let Some(value) = self.checked.remove(&(expr as *const _)) {
             return value;
         }
+        if let Some(op) = self.trial.remove(&(expr.1.start, expr.1.end)) {
+            let inner = self.expr_of_any_type(expr, hint);
+            return self.access(inner, op, &expr.1, hint);
+        }
         let (expr, span) = expr;
         let span = span.clone();
         self.infer.place = span.clone();
@@ -1125,29 +1182,33 @@ impl<'a> BodyChecker<'a> {
             }
             ast::Expr::Access(object, op) => {
                 let inner = self.expr(object, hint);
-                let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
-                if inner.ty.is_changing() || expects_function {
-                    let op = match op {
-                        ast::AccessOp::Mut => "mut",
-                        ast::AccessOp::Give => "give",
-                        ast::AccessOp::Share => "share",
-                        ast::AccessOp::Ref => "ref",
-                    };
-                    let message = format!("a function that can change something is used without `.{}`", op);
-                    return self.failed(message, &span);
-                }
-                // What such a call gives can be changed anyway, as in `map.mut.at(key, []).mut.push(1)`.
-                if *op == ast::AccessOp::Mut && self.gives_mut(&inner) {
-                    return inner;
-                }
-                let ty = match op {
-                    ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
-                    ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
-                    ast::AccessOp::Give | ast::AccessOp::Mut => inner.ty.clone(),
-                };
-                Expr { kind: ExprKind::Access(*op, Box::new(inner)), ty, span }
+                self.access(inner, *op, &span, hint)
             }
         }
+    }
+
+    fn access(&mut self, inner: Expr, op: ast::AccessOp, span: &Span, hint: Option<&Ty>) -> Expr {
+        let expects_function = op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
+        if inner.ty.is_changing() || expects_function {
+            let op = match op {
+                ast::AccessOp::Mut => "mut",
+                ast::AccessOp::Give => "give",
+                ast::AccessOp::Share => "share",
+                ast::AccessOp::Ref => "ref",
+            };
+            let message = format!("a function that can change something is used without `.{}`", op);
+            return self.failed(message, span);
+        }
+        // What such a call gives can be changed anyway, as in `map.mut.at(key, []).mut.push(1)`.
+        if op == ast::AccessOp::Mut && self.gives_mut(&inner) {
+            return inner;
+        }
+        let ty = match op {
+            ast::AccessOp::Ref => Ty::held(Hold::Ref, self.infer.shallow(&inner.ty).unheld().clone()),
+            ast::AccessOp::Share => self.infer.shallow(&inner.ty).unheld().clone(),
+            ast::AccessOp::Give | ast::AccessOp::Mut => inner.ty.clone(),
+        };
+        Expr { kind: ExprKind::Access(op, Box::new(inner)), ty, span: span.clone() }
     }
 
     /// Whether this is a call whose result is a `mut`.
@@ -1506,11 +1567,23 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// `fn(x) => x + 1`. What is not written comes from the expected type, or from the body.
+    /// These can have a function in them, and there is advice for that.
+    fn is_wrapper(&self, ty: &Ty) -> bool {
+        ["Option", "Result"].iter().any(|name| self.prelude_type(ty, name).is_some())
+    }
+
     fn closure(&mut self, closure: &ast::Closure, span: &Span, hint: Option<&Ty>) -> Expr {
         let expected = hint.and_then(|hint| match self.infer.shallow(hint).unheld().clone() {
             ty @ Ty::Named(..) => self.infer.underlying(&ty),
             ty => Some(ty),
         });
+        // Nothing would say what the parameters are, which gives more errors.
+        if let (Some(hint), false) = (hint, matches!(expected, Some(Ty::Func(..)))) {
+            let is_other = matches!(self.infer.shallow(hint).unheld(), Ty::Prim(_) | Ty::Named(..) | Ty::Meet(_) | Ty::Tuple(_));
+            if is_other && !self.is_wrapper(hint) && closure.params.iter().any(|(_, ty)| ty.is_none()) {
+                return self.failed(format!("expected `{}`, found a function", self.show(hint)), span);
+            }
+        }
         let (expected, expected_result) = match expected {
             Some(Ty::Func(params, result)) if params.len() == closure.params.len() => {
                 (params.into_iter().map(Some).collect(), Some(*result))
@@ -1998,6 +2071,13 @@ impl<'a> BodyChecker<'a> {
             let is_path = self.infer.facts(&left.ty).named.iter().any(|(id, ..)| Some(*id) == self.env.prelude_type("Path"));
             if is_path && op == BinaryOp::Add {
                 message += ". Write `/` to put a path together, as in `directory / \"a.txt\"`";
+            }
+            if let (BinaryOp::Add, Some((_, element)), false) = (op, self.prelude_type(&left.ty, "Vec"), message.contains(". ")) {
+                if self.infer.attempt(|infer| infer.unify(&left.ty, &right.ty)) {
+                    message += ". Write `a.mut.extend(b)` to add the elements of `b` to `a`";
+                } else if self.infer.attempt(|infer| infer.coerce(&right.ty, &element[0])) {
+                    message += ". Write `a.mut.push(b)` to add one element";
+                }
             }
             let is_explained = message.contains(". ");
             let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
@@ -3026,6 +3106,15 @@ impl<'a> BodyChecker<'a> {
                 self.failed(message, &name.1)
             }
             Ok(Some(method)) => {
+                // In other languages, it takes a condition.
+                if let (Method::Own(id, _), "find", [(None, (ast::Expr::Closure(_), place))]) = (&method, &name.0[..], args) {
+                    let takes_function = self.env.func(*id).params.last().map_or(false, |param| !param.ty.function_params().is_empty());
+                    if id.module == PRELUDE && !takes_function {
+                        let items = if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) { "chars" } else { "items" };
+                        let message = format!("`find` looks for a value, and not for a condition. Use `.{}().filter(...).first()`", items);
+                        return self.failed(message, place);
+                    }
+                }
                 let ty = object.ty.clone();
                 self.call_method(method, &ty, Some(object), name, args, span, hint)
             }

@@ -1,0 +1,108 @@
+Error: `hash` must have the type `(Cell) -> u64` to implement `Hash`, not `(Cell) -> i64`
+   ╭─[ tests/messages/habits.end:7:15 ]
+   │
+ 7 │ def Hash^Cell.hash(self: Cell) -> i64 = (self.column, self.row).hash()
+   │               ──┬─
+   │                 ╰─── here
+   │
+   │ Help: Write `-> u64`
+───╯
+
+Error: `all` gets a new owner here
+    ╭─[ tests/messages/habits.end:11:42 ]
+    │
+ 11 │     for _ in range(0, times): all = Node(all, Leaf)
+    │                                          ─┬─
+    │                                           ╰─── here
+    │
+    │ Help: Write `all.give` to move it, or `all.share` to keep it too
+────╯
+
+Error: `a` gets a new owner here
+    ╭─[ tests/messages/habits.end:16:21 ]
+    │
+ 16 │     let some = Some(a)
+    │                     ┬
+    │                     ╰── here
+    │
+    │ Help: Write `a.give` to move it, or `a.share` to keep it too, or `.ref` to only borrow it
+────╯
+
+Error: `b` gets a new owner here
+    ╭─[ tests/messages/habits.end:18:20 ]
+    │
+ 18 │     trees.mut.push(b)
+    │                    ┬
+    │                    ╰── here
+    │
+    │ Help: Write `b.give` to move it, or `b.share` to keep it too
+────╯
+
+Error: `numbers` gets a new owner here
+    ╭─[ tests/messages/habits.end:24:21 ]
+    │
+ 24 │     let some = Some(numbers)
+    │                     ───┬───
+    │                        ╰───── here
+    │
+    │ Help: Write `numbers.give` to move it, or `numbers.share` to keep it too
+────╯
+
+Error: `find` looks for a value, and not for a condition
+    ╭─[ tests/messages/habits.end:29:22 ]
+    │
+ 29 │     print(cells.find(fn(c) => c == wanted).isSome())
+    │                      ──────────┬─────────
+    │                                ╰─────────── here
+    │
+    │ Help: Use `.items().filter(...).first()`
+────╯
+
+Error: `find` looks for a value, and not for a condition
+    ╭─[ tests/messages/habits.end:30:21 ]
+    │
+ 30 │     print(text.find(fn(c) => c == 'a').isSome())
+    │                     ────────┬────────
+    │                             ╰────────── here
+    │
+    │ Help: Use `.chars().filter(...).first()`
+────╯
+
+Error: expected `Cell`, found a function
+    ╭─[ tests/messages/habits.end:31:26 ]
+    │
+ 31 │     print(cells.contains(fn(c) => c == wanted))
+    │                          ──────────┬─────────
+    │                                    ╰─────────── this is `item` of `contains`
+────╯
+
+Error: `+` cannot be applied to `Vec[i32]` and `Vec[_]`
+    ╭─[ tests/messages/habits.end:32:11 ]
+    │
+ 32 │     print(numbers + [1])
+    │           ──────┬──────
+    │                 ╰──────── here
+    │
+    │ Help: Write `a.mut.extend(b)` to add the elements of `b` to `a`
+────╯
+
+Error: `+` cannot be applied to `Vec[i32]` and an integer
+    ╭─[ tests/messages/habits.end:33:11 ]
+    │
+ 33 │     print(numbers + 1)
+    │           ─────┬─────
+    │                ╰─────── here
+    │
+    │ Help: Write `a.mut.push(b)` to add one element
+────╯
+
+Error: `+` cannot be applied to `Vec[i32]` and `String`
+    ╭─[ tests/messages/habits.end:34:11 ]
+    │
+ 34 │     print(numbers + "a")
+    │           ──────┬──────
+    │                 ╰──────── here
+    │
+    │ Help: It calls a method `add`, which `Vec[i32]` does not have
+────╯
+

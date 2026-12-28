@@ -99,6 +99,9 @@ pub struct Ownership {
     pub captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
 }
 
+/// The end of an error about a value that gets a new owner.
+pub const OR_REF: &str = ", or `.ref` to only borrow it";
+
 /// `func` is `None` for a constant.
 pub fn check(
     env: &Env,
@@ -942,8 +945,8 @@ impl<'a> Checker<'a> {
                 let message = format!(
                     "`{}` gets a new owner here. Write `{0}.give` to move it, or `{0}.share` to keep it too{}",
                     self.show(path),
-                    // Something that can be a `ref T`.
-                    if need == Need::Own && !self.is_iterator(ty) { ", or `.ref` to only borrow it" } else { "" }
+                    // `true_advice` finds out if that works.
+                    if need == Need::Own && !self.is_iterator(ty) { OR_REF } else { "" }
                 );
                 self.fail(message, span);
             }

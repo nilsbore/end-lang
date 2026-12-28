@@ -218,6 +218,8 @@ Error: `describe` must have the type `(Own) -> String` to implement `Describe`, 
   4 │     describe: (T) -> String,
     │     ────┬───
     │         ╰───── the trait asks for it here
+    │
+    │ Help: Write `-> String`
 ────╯
 
 Error: `Describe` for `Other` is missing `rank`

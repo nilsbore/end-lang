@@ -1177,6 +1177,8 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 - One mistake gives one error. What follows from it is left out: `Ty::Error` fits everything, and names of an import that failed
   are not reported again
 - `Parser::advice` is for the syntax of other languages, by what was expected and what was found
+- Whether `.ref` is possible depends on everything around it. So `true_advice` in `body.rs` checks the body again with it, and leaves out the advice if that
+  has errors. That only happens where there is an error already
 
 ## Key Files to Understand
 
