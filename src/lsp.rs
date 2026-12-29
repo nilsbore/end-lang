@@ -5,6 +5,7 @@
 //! name refers to (`checker::index`).
 
 use crate::module_system;
+use crate::codegen;
 use crate::checker::index::{Analysis, Definition, Kind, Suggestion, Target, Use, MARKER};
 use crate::checker::{self, Source};
 use crate::diagnostics::{Diagnostic, Span};
@@ -105,7 +106,7 @@ fn check(files: &[SourceFile], threads: usize) -> (Analysis, Vec<(usize, Diagnos
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
     // A mistake in the compiler should not end the server.
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| checker::analyze(&sources, threads)));
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| checker::analyze(&sources, threads, |checked| codegen::mistakes(checked, threads))));
     let mut analysis = result.unwrap_or_default();
     analysis.uses.resize_with(files.len() + 1, Vec::new);
     let errors = if syntax.is_empty() { std::mem::take(&mut analysis.errors) } else { syntax };

@@ -5,8 +5,14 @@
 //! are generated in parallel.
 
 mod build;
+mod constants;
 mod emit;
 mod layout;
+mod natives;
+mod numbers;
+mod run;
+
+pub use constants::{interpret, mistakes};
 
 use crate::checker::typed::Checked;
 use crate::checker::infer::Infer;
@@ -14,10 +20,10 @@ use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::Diagnostic;
 use crate::graph::cycles;
-use crate::ir::{Callee, End, Function, Operand, Place, Statement, Step, Value};
+use crate::ir::{Callee, Constant, End, Function, Operand, Place, Statement, Step, Value};
 use crate::lower::lower;
 use crate::parallel;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// What the C files of the library can include as `system.h`.
@@ -62,6 +68,8 @@ impl File {
 struct ModuleGraphs {
     funcs: Vec<OnceLock<Function>>,
     consts: Vec<OnceLock<Function>>,
+    /// See `Program::plain`.
+    plain: Vec<OnceLock<Option<Constant>>>,
 }
 
 struct Program<'a> {
@@ -85,6 +93,7 @@ impl<'a> Program<'a> {
         let empty = |module: &Interface| ModuleGraphs {
             funcs: module.funcs.iter().map(|_| OnceLock::new()).collect(),
             consts: module.consts.iter().map(|_| OnceLock::new()).collect(),
+            plain: module.consts.iter().map(|_| OnceLock::new()).collect(),
         };
         let env = &checked.env;
         Program {
@@ -148,6 +157,30 @@ pub struct Code {
     pub calls: Calls,
 }
 
+/// The code of a program.
+pub struct Generation {
+    /// Of every module that needs it, starting with the prelude.
+    pub modules: Vec<Option<Code>>,
+    pub constants: Constants,
+}
+
+/// The file of all constants (`constants.rs`).
+pub enum Constants {
+    /// `Known` has said that an earlier build has it, or that nobody needs one.
+    Known,
+    New {
+        /// Nothing if nobody needs one.
+        code: Option<Code>,
+        /// What to ask `Known` for the next time.
+        called: Vec<String>,
+        /// The modules that it depends on in every way.
+        read: Vec<usize>,
+    },
+}
+
+/// Finds the file of constants of an earlier build. It gets the symbols of those that the program calls, and gives the calls in there.
+pub type Known<'a> = &'a dyn Fn(&[String]) -> Option<Calls>;
+
 /// The code of every module that needs it, starting with the prelude. `needs` has one for each, or nothing if all do. `sources` are the path and text of
 /// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`.
 pub fn generate(
@@ -155,11 +188,12 @@ pub fn generate(
     sources: &[(String, &str)],
     tests: Option<&[FuncId]>,
     needs: Vec<Need>,
+    known: Known,
     threads: usize,
     trace: bool,
     shows_functions: bool,
     checks_promises: bool,
-) -> Result<Vec<Option<Code>>, Vec<ModuleError>> {
+) -> Result<Generation, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
     let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
@@ -201,6 +235,7 @@ pub fn generate(
     });
 
     let is_needed: Vec<bool> = modules.iter().map(|module| needed(*module)).collect();
+    let is_used: Vec<bool> = modules.iter().map(|module| !matches!(needs.get(*module), Some(Need::Unused))).collect();
     for (generated, need) in generated.iter_mut().zip(needs) {
         if let Need::Known(calls) = need {
             generated.calls = calls;
@@ -208,13 +243,36 @@ pub fn generate(
     }
     let mut errors: Vec<ModuleError> =
         generated.iter().flat_map(|generated| generated.errors.iter().cloned()).collect();
+    let symbols: HashSet<String> = const_ids(env).filter(|id| program.plain(*id).is_none()).map(|id| emit::const_symbol(env, id)).collect();
+    let callees = generated.iter().flat_map(|generated| &generated.calls).flat_map(|(_, callees)| callees);
+    let called: BTreeSet<&str> = callees.map(String::as_str).filter(|symbol| symbols.contains(*symbol)).collect();
+    let called: Vec<String> = called.into_iter().map(str::to_string).collect();
+    let constants = match known(&called) {
+        Some(calls) => {
+            generated.push(Generated { calls, ..Generated::default() });
+            Constants::Known
+        }
+        None => {
+            let wanted = called.iter().map(String::as_str).collect();
+            let constants::Constants { generated: mut found, read } = constants::compute(&program, &wanted, &|module| is_used[module], trace);
+            errors.append(&mut found.errors);
+            let code = (!found.calls.is_empty()).then(|| Code {
+                llvm: std::mem::take(&mut found.text),
+                mir: std::mem::take(&mut found.shown),
+                calls: found.calls.clone(),
+            });
+            generated.push(found);
+            Constants::New { code, called, read: read.into_iter().collect() }
+        }
+    };
     errors.extend(circular_constants(env, &generated));
     // Several modules can need the same function.
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.message.clone()));
     errors.dedup();
     if errors.is_empty() {
         let code = |generated: Generated| Code { llvm: generated.text, mir: generated.shown, calls: generated.calls };
-        Ok(generated.into_iter().zip(is_needed).map(|(generated, is_needed)| is_needed.then(|| code(generated))).collect())
+        let modules = generated.into_iter().zip(is_needed).map(|(generated, is_needed)| is_needed.then(|| code(generated))).collect();
+        Ok(Generation { modules, constants })
     } else {
         Err(errors.into_iter().map(|(module, error)| (module - 1, error)).collect())
     }
@@ -345,6 +403,11 @@ impl Ending {
     }
 }
 
+fn const_ids(env: &Env) -> impl Iterator<Item = ConstId> + '_ {
+    let modules = env.modules.iter().enumerate();
+    modules.flat_map(|(module, interface)| (0..interface.consts.len()).map(move |index| ConstId { module, index }))
+}
+
 /// Constants whose value needs the constant itself, directly or through functions.
 fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     let mut calls: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -353,8 +416,7 @@ fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     }
     let groups = cycles(&calls);
     let mut errors = Vec::new();
-    let ids = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.consts.len()).map(move |index| ConstId { module, index }));
-    for id in ids {
+    for id in const_ids(env) {
         if groups.contains(&emit::const_symbol(env, id).as_str()) {
             let def = env.const_(id);
             let message = format!("the value of `{}` depends on itself", def.name);

@@ -685,12 +685,9 @@ impl Builder<'_, '_> {
             }
             ir::Value::Closure(index, values) => self.closure(*index, values)?,
             ir::Value::Const(id) => {
-                let graph = self.module.program.const_(*id);
-                if let [ir::Block { statements, .. }] = &graph.blocks[..] {
-                    if let [ir::Statement::Assign { value: ir::Value::Use(ir::Operand::Constant(constant, _)), .. }] = &statements[..] {
-                        self.assign(target, Value::Use(Operand::Constant(constant.clone(), ty)));
-                        return Ok(());
-                    }
+                if let Some(constant) = self.module.program.plain(*id) {
+                    self.assign(target, Value::Use(Operand::Constant(constant, ty)));
+                    return Ok(());
                 }
                 let instance = Instance::Const(*id);
                 // It is computed by the first call, and the others give another owner of the same.

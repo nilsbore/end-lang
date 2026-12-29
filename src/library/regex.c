@@ -69,39 +69,6 @@ static void *allocate(size_t count, size_t size) {
     return memory;
 }
 
-// The bytes that a match can start with. All of them if it can be empty.
-end_new_u8s *regex_firstBytes(const end_i32s *code, const end_i32s *classes) {
-    uint8_t first[256] = {0};
-    int64_t count = code->count / 3;
-    bool *seen = allocate(count, sizeof *seen);
-    int32_t *left = allocate(2 * count + 1, sizeof *left);
-    int64_t height = 1;
-    while (height) {
-        int32_t step = left[--height];
-        if (seen[step]) continue;
-        seen[step] = true;
-        const int32_t *at = code->items + 3 * step;
-        if (at[0] == JUMP) {
-            left[height++] = at[1];
-        } else if (at[0] == SPLIT) {
-            left[height++] = at[1];
-            left[height++] = at[2];
-        } else if (at[0] == SAVE || at[0] == CHECK) {
-            left[height++] = step + 1;
-        } else if (at[0] == FOUND) {
-            memset(first, 1, sizeof first);
-        } else {
-            for (uint32_t c = 0; c < 128; c++) first[c] |= fits(at, classes->items, c);
-            // Those of the others would need a look at all characters.
-            bool is_ascii = (at[0] == LETTER && at[1] < 128) || (at[0] == EITHER && at[1] < 128 && at[2] < 128);
-            if (!is_ascii) memset(first + 128, 1, 128);
-        }
-    }
-    free(seen);
-    free(left);
-    return end_make_u8s(first, 256);
-}
-
 typedef struct {
     int32_t count;
     int32_t *steps;

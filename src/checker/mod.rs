@@ -91,9 +91,12 @@ pub fn check_changed<'a>(sources: &[Source<'a>], threads: usize, known: &dyn Fn(
     Err(errors)
 }
 
-/// For editors, which also want to know something about programs with mistakes.
-pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
-    let (_, errors, analysis) = check_all(sources, threads, true, None);
+/// For editors, which also want to know something about programs with mistakes. `mistakes` finds those in constants, once the rest is right.
+pub fn analyze(sources: &[Source], threads: usize, mistakes: impl FnOnce(&Checked) -> Vec<ModuleError>) -> Analysis {
+    let (checked, mut errors, analysis) = check_all(sources, threads, true, None);
+    if errors.is_empty() {
+        errors = mistakes(&checked);
+    }
     Analysis { errors, ..analysis }
 }
 

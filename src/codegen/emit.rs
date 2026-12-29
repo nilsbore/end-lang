@@ -5,6 +5,7 @@
 //! own aggregate types.
 
 use super::build::{self, Built, Interned};
+use super::constants::Computed;
 use super::layout::{Kind as LayoutKind, Layout, Layouts};
 use super::{Ending, Generated, Program, Start};
 use crate::ast::BinaryOp;
@@ -19,14 +20,17 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// Before the contents of a box comes the number of its owners.
-const BOX_HEADER: u64 = 8;
+pub const BOX_HEADER: u64 = 8;
 
 /// In a `Vec`, counting from its start: the number of elements, and the elements.
 /// After the count and the length.
 const STRING_BYTES: u64 = 16;
 const VEC_LENGTH: u64 = 8;
 const VEC_CAPACITY: u64 = 16;
-const VEC_ELEMENTS: u64 = 24;
+pub const VEC_ELEMENTS: u64 = 24;
+
+/// Stands for the file of all constants, which is no module.
+pub const CONSTANTS: usize = usize::MAX;
 
 /// Functions of the runtime that keep something of their own, such as a channel. So there can be more owners afterwards, or fewer.
 const KEEPING: [&str; 5] = ["channelPut", "channelGet", "channelGetWithin", "taskResult", "shouldStop"];
@@ -135,90 +139,81 @@ pub struct ModuleWriter<'a> {
     /// How many versions of each function there are for different sizes.
     sized: HashMap<FuncId, usize>,
     generated: Generated,
+    /// While functions only run, these are the ones that others mention, with their symbols. Nothing of them is written then.
+    pub instances: Option<Vec<(String, Instance)>>,
+    /// Only in the file of all constants.
+    pub computed: Computed,
 }
 
 pub fn const_symbol(env: &Env, id: ConstId) -> String {
     format!("{}:{}", env.modules[id.module].path, env.const_(id).name)
 }
 
-pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generated {
-    let mut writer = ModuleWriter {
-        program,
-        module,
-        layouts: Layouts::new(program.env),
-        interned: Interned::default(),
-        endless: None,
-        shown: program.shows_functions.then(String::new),
-        declared: BTreeMap::new(),
-        text: String::new(),
-        declarations: BTreeSet::new(),
-        strings: HashMap::new(),
-        queue: VecDeque::new(),
-        queued: HashSet::new(),
-        sized: HashMap::new(),
-        generated: Generated {
-            text: String::new(),
-            shown: String::new(),
-            errors: Vec::new(),
-            calls: Vec::new(),
-        },
-    };
+pub fn module<'a>(program: &'a Program<'a>, module: usize, start: Option<Start>) -> Generated {
+    let mut writer = ModuleWriter::new(program, module);
     let interface = &program.env.modules[module];
     for (index, def) in interface.funcs.iter().enumerate() {
         if def.generics.is_empty() && (!def.is_test || program.has_tests) {
             writer.request(Instance::Func(FuncId { module, index }, Vec::new()));
         }
     }
-    for index in 0..interface.consts.len() {
-        let id = ConstId { module, index };
-        writer.request(Instance::Const(id));
-    }
     // First, because it can need another function.
     if let Err((id, message)) = start.map_or(Ok(()), |start| writer.start(start)) {
         writer.generated.errors.push((id.module, Diagnostic::new(message, program.env.func(id).span.clone())));
     }
-    while let Some(instance) = writer.queue.pop_front() {
-        if let Err(message) = writer.instance(&instance) {
-            let env = program.env;
-            let (module, span) = match &instance {
-                _ if writer.endless.is_some() => {
-                    let id = writer.endless.take().expect("that was asked");
-                    (id.module, env.type_(id).span.clone())
-                }
-                Instance::Func(id, _) | Instance::Borrowing(id, _) => {
-                    (id.module, env.func(*id).span.clone())
-                }
-                Instance::Const(id) => (id.module, env.const_(*id).span.clone()),
-                Instance::Closure(id, _) => match id.definition {
-                    Definition::Func(id) => (id.module, env.func(id).span.clone()),
-                    Definition::Const(id) => (id.module, env.const_(id).span.clone()),
-                },
-                Instance::Choose(id, ..) => (id.module, 0..0),
-                Instance::Retain(ty)
-                | Instance::Release(ty)
-                | Instance::RetainContents(ty)
-                | Instance::ReleaseContents(ty)
-                | Instance::Visit(ty)
-                | Instance::VisitContents(ty) => match ty {
-                    Ty::Named(id, _) => (id.module, env.type_(*id).span.clone()),
-                    _ => unreachable!("{}: {}", env.show(ty), message),
-                },
-            };
-            writer.generated.errors.push((module, Diagnostic::new(message, span)));
+    writer.write().0
+}
+
+impl ModuleWriter<'_> {
+    /// Everything that was requested, and what that needs.
+    /// Also gives the modules of constants that the program has to compute.
+    pub fn write(mut self) -> (Generated, BTreeSet<usize>) {
+        let writer = &mut self;
+        let program = writer.program;
+        while let Some(instance) = writer.queue.pop_front() {
+            if let Err(message) = writer.instance(&instance) {
+                let env = program.env;
+                let (module, span) = match &instance {
+                    _ if writer.endless.is_some() => {
+                        let id = writer.endless.take().expect("that was asked");
+                        (id.module, env.type_(id).span.clone())
+                    }
+                    Instance::Func(id, _) | Instance::Borrowing(id, _) => {
+                        (id.module, env.func(*id).span.clone())
+                    }
+                    Instance::Const(id) => (id.module, env.const_(*id).span.clone()),
+                    Instance::Closure(id, _) => match id.definition {
+                        Definition::Func(id) => (id.module, env.func(id).span.clone()),
+                        Definition::Const(id) => (id.module, env.const_(id).span.clone()),
+                    },
+                    Instance::Choose(id, ..) => (id.module, 0..0),
+                    Instance::Retain(ty)
+                    | Instance::Release(ty)
+                    | Instance::RetainContents(ty)
+                    | Instance::ReleaseContents(ty)
+                    | Instance::Visit(ty)
+                    | Instance::VisitContents(ty) => match ty {
+                        Ty::Named(id, _) => (id.module, env.type_(*id).span.clone()),
+                        _ => unreachable!("{}: {}", env.show(ty), message),
+                    },
+                };
+                writer.generated.errors.push((module, Diagnostic::new(message, span)));
+            }
         }
+        let module = self.module;
+        let ModuleWriter { text, declarations, mut generated, shown, declared, interned, computed, .. } = self;
+        if let Some(shown) = shown {
+            let path = if module == CONSTANTS { "-constants" } else { &program.env.modules[module].path };
+            let declared: String = declared.into_values().collect();
+            generated.shown = format!("module \"{}\"\n{}\n{}\n{}", path, mir::text::types(&interned.types), declared, shown);
+        }
+        for declaration in declarations {
+            generated.text += &declaration;
+            generated.text.push('\n');
+        }
+        generated.text += &text;
+        (generated, computed.later)
     }
-    let ModuleWriter { text, declarations, mut generated, shown, declared, interned, .. } = writer;
-    if let Some(shown) = shown {
-        let path = &program.env.modules[module].path;
-        let declared: String = declared.into_values().collect();
-        generated.shown = format!("module \"{}\"\n{}\n{}\n{}", path, mir::text::types(&interned.types), declared, shown);
-    }
-    for declaration in declarations {
-        generated.text += &declaration;
-        generated.text.push('\n');
-    }
-    generated.text += &text;
-    generated
 }
 
 /// The LLVM types of a function: its result, and parameters. A result in memory is written
@@ -238,7 +233,28 @@ pub struct Signature {
 }
 
 impl<'a> ModuleWriter<'a> {
-    fn request(&mut self, instance: Instance) {
+    pub fn new(program: &'a Program<'a>, module: usize) -> Self {
+        ModuleWriter {
+            program,
+            module,
+            layouts: Layouts::new(program.env),
+            interned: Interned::default(),
+            endless: None,
+            shown: program.shows_functions.then(String::new),
+            declared: BTreeMap::new(),
+            text: String::new(),
+            declarations: BTreeSet::new(),
+            strings: HashMap::new(),
+            queue: VecDeque::new(),
+            queued: HashSet::new(),
+            sized: HashMap::new(),
+            generated: Generated::default(),
+            instances: None,
+            computed: Computed::default(),
+        }
+    }
+
+    pub fn request(&mut self, instance: Instance) {
         if self.queued.insert(instance.clone()) {
             self.queue.push_back(instance);
         }
@@ -402,8 +418,8 @@ impl<'a> ModuleWriter<'a> {
         let symbol = quote(&name);
         let (types, home): (&[Ty], usize) = match &instance {
             Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
-            Instance::Const(id) => (&[], id.module),
-            Instance::Closure(id, args) => (args, id.module()),
+            Instance::Const(_) => (&[], CONSTANTS),
+            Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
             Instance::Choose(_, _, ty)
             | Instance::Retain(ty)
             | Instance::Release(ty)
@@ -421,6 +437,10 @@ impl<'a> ModuleWriter<'a> {
                 _ => "this type contains infinitely many other types".to_string(),
             };
             return Err(what);
+        }
+        if let Some(instances) = &mut self.instances {
+            instances.push((name, instance));
+            return Ok(symbol);
         }
         if let Instance::Func(id, args) | Instance::Borrowing(id, args) = &instance {
             let has_size = args.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Size(_))));
@@ -482,7 +502,7 @@ impl<'a> ModuleWriter<'a> {
     // Constants
 
     /// A `String` that is part of the program.
-    fn string(&mut self, text: &str) -> String {
+    pub fn string(&mut self, text: &str) -> String {
         let key = [b"s", text.as_bytes()].concat();
         if let Some(name) = self.strings.get(&key) {
             return name.clone();
@@ -596,8 +616,12 @@ impl<'a> ModuleWriter<'a> {
                 let linkage = if args.is_empty() { "" } else { "linkonce_odr " };
                 self.define(linkage, &symbol, &symbol, &signature, code)
             }
-            Instance::Const(_) => {
+            Instance::Const(id) => {
                 let signature = self.signature(instance);
+                if self.write_known(*id, &symbol, &signature)? {
+                    self.generated.calls.push((symbol, Vec::new()));
+                    return Ok(());
+                }
                 self.show_declaration(&symbol, &signature)?;
                 // What computes it is a function of its own.
                 let name = format!("{}.value", symbol);
@@ -686,7 +710,7 @@ impl<'a> ModuleWriter<'a> {
     }
 
     /// For those that read the last form: what another function expects and gives.
-    fn show_declaration(&mut self, symbol: &str, signature: &Signature) -> Result<(), String> {
+    pub fn show_declaration(&mut self, symbol: &str, signature: &Signature) -> Result<(), String> {
         if self.shown.is_some() && !self.declared.contains_key(symbol) {
             let found = self.concrete(signature)?;
             let text = mir::text::declaration(&self.interned.types, symbol, &found);
@@ -855,6 +879,20 @@ impl<'a> ModuleWriter<'a> {
         Ok(())
     }
 
+    /// Something that never changes, with this type and value in LLVM.
+    pub fn global(&mut self, ty: &str, value: &str) -> String {
+        let name = format!("@data.{}", self.strings.len());
+        self.strings.insert(name.clone().into_bytes(), name.clone());
+        let _ = writeln!(self.text, "{} = private unnamed_addr constant {} {}, align 8", name, ty, value);
+        name
+    }
+
+    /// The function for a constant whose value is known.
+    pub fn define_constant(&mut self, symbol: &str, result: &str, param: &str, code: &str) {
+        let name = quote(symbol);
+        let _ = write!(self.text, "\ndefine {} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\n{}}}\n", result, name, param, code);
+    }
+
     /// A constant is computed when it is first used.
     fn constant(&mut self, symbol: &str, ty: &Ty) -> Result<(), String> {
         let layout = self.layouts.of(ty)?;
@@ -899,7 +937,7 @@ impl<'a> ModuleWriter<'a> {
         Ok(())
     }
 
-    fn copy(&mut self, to: &str, from: &str, size: u64, align: u64) -> String {
+    pub fn copy(&mut self, to: &str, from: &str, size: u64, align: u64) -> String {
         self.runtime("void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
         format!(
             "call void @llvm.memcpy.p0.p0.i64(ptr align {0} {1}, ptr align {0} {2}, i64 {3}, i1 false)",
