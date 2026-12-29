@@ -35,11 +35,11 @@ def test "a new site has everything" =
     ])
     assert(text(outputs, "notes/b/index.html").contains("<p>See <a href=\"/notes/first/#a-table\">this</a>.</p>"))
     let start = text(outputs, "index.html")
-    assert(start.contains("<title>Welcome - My site</title>") && start.contains("<br>See this.</li>"))
+    assert(start.contains("<title>Welcome - My site</title>") and start.contains("<br>See this.</li>"))
     # The newest one comes first.
     assert(start.find("A &amp; B").orPanic("the new page is there") < start.find("The first note").orPanic("the old page is there"))
     assert(text(outputs, "feed.xml").contains("<updated>2024-06-01T00:00:00Z</updated>"))
-    assert(!text(outputs, "sitemap.xml").contains("404"))
+    assert(not text(outputs, "sitemap.xml").contains("404"))
     assertEqual(readSite(place.path, true).orPanic().pages.len(), 5)
 
 def test "all mistakes at once" =
@@ -72,7 +72,7 @@ def test "links to other sites" =
     let site = readSite(place.path, false).orPanic()
     let found = deadLinksOutside(site, Client.new())
     assertEqual(found.len(), 2)
-    assert(found.all(fn(one) => one.message.contains("/gone") && one.message.contains("404")))
+    assert(found.all(fn(one) => one.message.contains("/gone") and one.message.contains("404")))
 
 def test "only what changed is written" =
     let place = example([])
@@ -87,4 +87,4 @@ def test "only what changed is written" =
     writeFile(target / "own.txt", "mine").orPanic()
     removeFile(place.path / "content" / "404.md").orPanic()
     assertEqual(write(), (0, 7, 1))
-    assert((target / "own.txt").exists() && !(target / "404" / "index.html").exists())
+    assert((target / "own.txt").exists() and not (target / "404" / "index.html").exists())

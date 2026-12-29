@@ -180,7 +180,7 @@ def weakOnly(released: Mutex[bool]) -> Weak[Cleanup] =
     let mutex = Mutex.new(onRelease(fn() => released.change(fn(b) => b = true)))
     let weak = Weak.of(mutex)
     assert(weak.get().isSome())
-    assert(!released.get())
+    assert(not released.get())
     weak
 
 def test "the one from a weak one keeps it" =

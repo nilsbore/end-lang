@@ -74,4 +74,4 @@ export def summary(page: {blocks: Vec[Block]}) -> String =
     for block in page.blocks: if let Paragraph(words) = block: return plainText(words)
     ""
 
-export def words(page: {blocks: Vec[Block]}) -> i32 = textOfAll(page.blocks).split(" ").filter(fn(word) => !word.isEmpty()).len()
+export def words(page: {blocks: Vec[Block]}) -> i32 = textOfAll(page.blocks).split(" ").filter(fn(word) => not word.isEmpty()).len()

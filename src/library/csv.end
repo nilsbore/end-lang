@@ -60,7 +60,7 @@ export def Row.parsed(self: Row, column: String, what: String, parse: (String) -
 export def csvRows(lines: given I) -> Result[CsvRows[I], CsvError] for I: Iterate[String] = csvRowsWith(lines.give, ',')
 
 export def csvRowsWith(lines: given I, separator: char) -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
-    if separator == '"' || separator == '\n' || separator == '\r': panic("this cannot be between values")
+    if separator == '"' or separator == '\n' or separator == '\r': panic("this cannot be between values")
     let rows = CsvRows(lines = lines.give, separator = separator.toString(), line = 0, columns = [])
     let Some(columns) = rows.mut.values()? else:
         return Err(mistake(1, "there is no line with the names of the columns"))
@@ -97,7 +97,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
     while line == Some(""): line = self.mut.nextLine()
     let Some(rest) = line else: return Ok(None)
     let first = self.line
-    if !rest.contains("\""): return Ok(Some(rest.split(self.separator)))
+    if not rest.contains("\""): return Ok(Some(rest.split(self.separator)))
     let values: Vec[String] = []
     while true:
         if rest.startsWith("\""):
@@ -114,7 +114,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
                 | Some(at) =>
                     parts.mut.push(rest.slice(0, at))
                     rest = rest.slice(at + 1, rest.len())
-                    if !rest.startsWith("\""): break
+                    if not rest.startsWith("\""): break
                     parts.mut.push("\"")
                     rest = rest.slice(1, rest.len())
             values.mut.push(parts.items().join(""))
@@ -152,8 +152,8 @@ export def csvLine(values: Vec[String]) -> String = csvLineWith(values, ',')
 export def csvLineWith(values: Vec[String], separator: char) -> String =
     let separator = separator.toString()
     # A line with one empty value would look like no row at all.
-    if values.len() == 1 && values[0].isEmpty(): return "\"\"\n"
+    if values.len() == 1 and values[0].isEmpty(): return "\"\"\n"
     let quoted = fn(value: String) =>
-        let has_special = value.contains(separator) || value.contains("\"") || value.contains("\n") || value.contains("\r")
+        let has_special = value.contains(separator) or value.contains("\"") or value.contains("\n") or value.contains("\r")
         if has_special: "\"" + value.replace("\"", "\"\"") + "\"" else: value
     values.items().map(quoted).join(separator) + "\n"

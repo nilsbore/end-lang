@@ -118,24 +118,24 @@ Error: expected an indented block
     │ Help: Write `pass` if there is nothing to do
 ────╯
 
-Error: expected `:`, found `and`
+Error: expected `:`, found `&&`
     ╭─[ tests/messages/syntax.end:29:10 ]
     │
- 29 │     if a and b: c()
-    │          ─┬─
-    │           ╰─── this is `and`
+ 29 │     if a && b: c()
+    │          ─┬
+    │           ╰── this is `&&`
     │
-    │ Help: Write `&&`
+    │ Help: Write `and`
 ────╯
 
-Error: expected `:`, found `a`
-    ╭─[ tests/messages/syntax.end:32:12 ]
+Error: expected an expression, found `!`
+    ╭─[ tests/messages/syntax.end:32:8 ]
     │
- 32 │     if not a: b()
-    │            ┬
-    │            ╰── this is `a`
+ 32 │     if !a: b()
+    │        ┬
+    │        ╰── this is `!`
     │
-    │ Help: Write `!`
+    │ Help: Write `not`
 ────╯
 
 Error: expected `:`, found `if`

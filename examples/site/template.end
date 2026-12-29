@@ -56,7 +56,7 @@ def Tags.parts(self: mut Tags) -> Result[(Vec[Part], Option[Tag]), TemplateError
         let {before, word, about, line} = self.all[self.at]
         self.at = self.at + 1
         parts.mut.push(Words(before))
-        let is_alone = word != "each" && word != "if" && word != "include"
+        let is_alone = word != "each" and word != "if" and word != "include"
         if is_alone != about.isEmpty():
             return Err(broken(self.name, line, if is_alone: "`" + word + "` stands alone" else: "`" + word + "` needs a name"))
         match word:
@@ -100,10 +100,10 @@ def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names
                 fill(other, other.parts, all, names, depth + 1)?
             | If(name, line, inside, other) =>
                 let is_there = match find(name, line)?:
-                    | Text(text) => !text.isEmpty()
-                    | Html(text) => !text.isEmpty()
+                    | Text(text) => not text.isEmpty()
+                    | Html(text) => not text.isEmpty()
                     | Flag(value) => value
-                    | List(items) => !items.isEmpty()
+                    | List(items) => not items.isEmpty()
                 fill(template, if is_there: inside else: other, all, names, depth)?
             | Each(name, line, inside) => match find(name, line)?:
                 | List(items) =>

@@ -99,9 +99,9 @@ def parseFolder(part: Part) -> Result[Folder, Missing | WrongType | BadDate | Ba
 def parseSaved(part: Part) -> Result[Saved, Missing | WrongType | BadDate | BadPermissions | Unknown] =
     let {path = place, modified, permissions} = parseFolder(part)?
     let sums = part.get("sums")?.listOf(fn(sum) => sum.text())?
-    if !sums.all(fn(one) => sum.fits(one).isSome()): return Err(Unknown(message = "`" + place + "` has a checksum that is none"))
+    if not sums.all(fn(one) => sum.fits(one).isSome()): return Err(Unknown(message = "`" + place + "` has a checksum that is none"))
     Ok({path = place, size = part.get("size")?.integer()?, modified, permissions, sums.give})
 
 # Whether it stays inside of a directory, on every system
 export def isInside(place: String) -> bool =
-    !place.contains("\\") && !place.contains(":") && !place.contains("\0") && !place.split("/").any(fn(part) => part.isEmpty() || part == "." || part == "..")
+    not place.contains("\\") and not place.contains(":") and not place.contains("\0") and not place.split("/").any(fn(part) => part.isEmpty() or part == "." or part == "..")

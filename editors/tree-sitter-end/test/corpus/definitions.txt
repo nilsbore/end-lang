@@ -368,3 +368,59 @@ def main() -> () =
             (else
               (expression_statement
                 (identifier)))))))))
+
+================================================================================
+and, or and not
+================================================================================
+
+def f(a: bool, b: bool, n: i32) -> bool =
+    let x = not a and b or not n == 3
+    let y = o.or(1)
+    a
+        and b
+        or x
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type))
+      (parameter
+        (identifier)
+        (primitive_type))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (primitive_type)
+    (block
+      (let_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (not_expression
+              (identifier))
+            (identifier))
+          (not_expression
+            (binary_expression
+              (identifier)
+              (integer)))))
+      (let_statement
+        (identifier)
+        (call
+          (member
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (integer)))))
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier))))))

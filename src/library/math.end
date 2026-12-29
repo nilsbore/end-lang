@@ -11,7 +11,7 @@ export def degrees(radians: f64) -> f64 = radians * (180.0 / pi)
 export def tan(angle: f64) -> f64 = mathTan(angle)
 def mathTan(x: f64) -> f64 = builtin
 
-def inOne(name: String, x: f64) -> () = if !(x >= -1.0 && x <= 1.0):
+def inOne(name: String, x: f64) -> () = if not (x >= -1.0 and x <= 1.0):
     panic(name + " is only defined from -1 to 1, not for " + x.toString())
 
 export def asin(x: f64) -> f64 =
@@ -35,7 +35,7 @@ def mathAtan2(y: f64, x: f64) -> f64 = builtin
 export def hypot(x: f64, y: f64) -> f64 = mathHypot(x, y)
 def mathHypot(x: f64, y: f64) -> f64 = builtin
 
-def positive(name: String, x: f64) -> () = if !(x > 0.0): panic(name + " is only defined for numbers above 0, not for " + x.toString())
+def positive(name: String, x: f64) -> () = if not (x > 0.0): panic(name + " is only defined for numbers above 0, not for " + x.toString())
 
 export def log2(x: f64) -> f64 =
     positive("log2", x)
@@ -89,7 +89,7 @@ export def gcd(a: i64, b: i64) -> i64 =
     x
 
 # The smallest number that both divide.
-export def lcm(a: i64, b: i64) -> i64 = if a == 0 || b == 0: 0
+export def lcm(a: i64, b: i64) -> i64 = if a == 0 or b == 0: 0
 else: a.abs() / gcd(a, b) * b.abs()
 
 # `base` to the power of `exponent`, exactly. If that is too large, the program stops, as for `*`.

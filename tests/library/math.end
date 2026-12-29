@@ -5,9 +5,9 @@ def near(a: f64, b: f64) -> bool = (a - b).abs() < 0.000000000001
 
 def test "angles" =
     assertEqual((radians(180), degrees(pi)), (pi, 180.0))
-    assert(near(sin(radians(30)), 0.5) && near(tan(radians(45)), 1) && near(asin(1), pi / 2.0) && near(acos(-1), pi))
-    assert(near(atan(1), pi / 4.0) && near(atan2(y = 1, x = 0), pi / 2.0) && near(atan2(y = 0, x = -1), pi))
-    assert(hypot(3, 4) == 5.0 && near(cbrt(27), 3))
+    assert(near(sin(radians(30)), 0.5) and near(tan(radians(45)), 1) and near(asin(1), pi / 2.0) and near(acos(-1), pi))
+    assert(near(atan(1), pi / 4.0) and near(atan2(y = 1, x = 0), pi / 2.0) and near(atan2(y = 0, x = -1), pi))
+    assert(hypot(3, 4) == 5.0 and near(cbrt(27), 3))
 
 def test "logarithms" =
     assertEqual((log2(8), log10(1000)), (3.0, 3.0))
@@ -18,7 +18,7 @@ def test "rounding" =
     assertEqual((roundTo(2.345, 1), roundTo(1234.5, -2), roundTo(1.0e300, 20)), (2.3, 1200.0, 1.0e300))
     assertEqual((truncate(2.9), truncate(-2.9)), (2.0, -2.0))
     let zero = 0.0
-    assert(isFinite(1) && !isFinite(1.0 / zero) && !isFinite(zero / zero))
+    assert(isFinite(1) and not isFinite(1.0 / zero) and not isFinite(zero / zero))
 
 def test "integers" =
     assertEqual((-1 % 7, modulo(-1, 7), modulo(-7, 7), modulo(8, 7)), (-1, 6, 0, 1))

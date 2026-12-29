@@ -18,7 +18,7 @@ def links(html: String, page: Url, link: Regex) -> Set[String] =
     for place in link.findAll(html).give:
         let text = place.named("url").or("").replace("&amp;", "&")
         match page.resolve(text):
-        | Ok(url) => if url.scheme == "http" || url.scheme == "https":
+        | Ok(url) => if url.scheme == "http" or url.scheme == "https":
             let url = url
             # The part after the `#` is only for the browser.
             url.fragment = None

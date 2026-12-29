@@ -157,14 +157,14 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 ```python
 def first(words: Vec[String]) -> Result[i64, String] =
     let Some(word) = words.first() else: return Err("no words")
-    if let Some(n) = word.toInt() && n > 0: Ok(n)
+    if let Some(n) = word.toInt() and n > 0: Ok(n)
     else: Err("`" + word + "` is no positive number")
 
 while let Some(line) = readLine(): print(line)
 ```
 
-- `if let`, `elif let` and `while let` are for one pattern, where a `match` would have an arm `| _ => ()`. With `&&`, there can be more patterns and
-  conditions, which can use the variables of those before. If one of them fails, the `else` comes next. A `||` needs parentheses
+- `if let`, `elif let` and `while let` are for one pattern, where a `match` would have an arm `| _ => ()`. With `and`, there can be more patterns and
+  conditions, which can use the variables of those before. If one of them fails, the `else` comes next. An `or` needs parentheses
 - The `else` of a `let` has to leave the function. The variables belong to the rest of the block, like those of every other `let`
 - `if let` moves, borrows and changes like a `match`: `= x`, `= x.give` and `= x.mut`
 - Without an `else`, nothing happens to a value that does not fit. So that is an error for every type with `MustUse`, such as a `Result`. `.ok()` and `.err()` say which
@@ -999,6 +999,8 @@ values the name `Person` and a field `name`.
 Rules that are easy to miss:
 
 - Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
+- `and`, `or` and `not` are words, and there are no `&&`, `||` and `!`. `not` takes a whole comparison, as in Python (`NOT` in `parser.rs`),
+  so `a == not b` needs parentheses. After a dot, they are names, as in `option.or(0)` (`member_name`)
 - `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
   `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable

@@ -9,11 +9,11 @@ Error: a `Result` has to be used, but this ignores one that does not fit
 ───╯
 
 Error: a `Result` has to be used, but this ignores one that does not fit
-   ╭─[ tests/messages/conditions.end:6:31 ]
+   ╭─[ tests/messages/conditions.end:6:32 ]
    │
- 6 │     if let Some(m) = n && let Err(e) = save(): print((m, e))
-   │                               ───────┬───────
-   │                                      ╰───────── here
+ 6 │     if let Some(m) = n and let Err(e) = save(): print((m, e))
+   │                                ───────┬───────
+   │                                       ╰───────── here
    │
    │ Help: Add an `else`. If only the error matters, write `let Some(...) = value.err()`
 ───╯

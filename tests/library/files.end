@@ -7,9 +7,9 @@ def isWindows() -> bool = environment("SystemRoot").isSome()
 # On Windows, only some users can make them, and Wine only says that it did.
 def canLink(directory: Path) -> bool =
     let link = directory / "try"
-    let is_made = makeLink(link, directory).isOk() && fileInfo(link).map(fn(info) => info.isLink).or(false)
+    let is_made = makeLink(link, directory).isOk() and fileInfo(link).map(fn(info) => info.isLink).or(false)
     let _ = removeFile(link)
-    assert(is_made || isWindows())
+    assert(is_made or isWindows())
     is_made
 
 def test "copies" -> Result[(), {message: String}] =
@@ -69,7 +69,7 @@ def test "a file is replaced at once" -> Result[(), {message: String}] =
         replaceFile(work.path / "link", "two")?
         assertEqual((readFile(file)?, fileInfo(work.path / "link")?.isLink), ("two", true))
         removeFile(work.path / "link")?
-    assert(replaceFile(work.path, "three").isErr() && replaceFile(work.path / "no" / "a", "").isErr())
+    assert(replaceFile(work.path, "three").isErr() and replaceFile(work.path / "no" / "a", "").isErr())
     # Whoever reads it meanwhile sees all of one of them
     let texts = ["a".repeat(100000), "b".repeat(100000)]
     replaceFile(file, texts[0])?
@@ -117,8 +117,8 @@ def test "a temporary directory is gone afterwards" -> Result[(), {message: Stri
         writeFile(work.path / "a" / "b" / "c", "")?
         assert(place.isDirectory())
         assertEqual(absolutePath(work.path / "a" / ".." / "a" / "b")?, absolutePath(work.path)? / "a/b")
-    assert(!place.exists())
-    assert(currentDirectory().isAbsolute() && absolutePath(path("no such file")).isErr())
+    assert(not place.exists())
+    assert(currentDirectory().isAbsolute() and absolutePath(path("no such file")).isErr())
     Ok(())
 
 def test "permissions as texts" =
@@ -131,18 +131,18 @@ def test "permissions of files" -> Result[(), {message: String}] =
     let file = work.path / "a"
     writeFile(file, "secret")?
     let permissions = fileInfo(file)?.permissions
-    assert(permissions.owner.read && permissions.owner.write)
+    assert(permissions.owner.read and permissions.owner.write)
     setPermissions(file, parsePermissions("r-xr-xr-x")?)?
     assertEqual(fileInfo(file)?.permissions.toString(), "r-xr-xr-x")
     # An administrator can do it all the same, except on Windows. Wine only does what the system below it does.
     match writeFile(file, "other"):
     | Err(NoPermission({path = found})) => assertEqual(found, file)
     | Err(e) => return Err(e)
-    | Ok(_) => assert(!isWindows() || environment("GITHUB_ACTIONS").isNone())
+    | Ok(_) => assert(not isWindows() or environment("GITHUB_ACTIONS").isNone())
     setPermissions(file, parsePermissions("rwxrwxrwx")?)?
     assertEqual(fileInfo(file)?.permissions.toString(), "rwxrwxrwx")
     writeFile(file, "other")?
-    if !isWindows():
+    if not isWindows():
         setPermissions(file, parsePermissions("---------")?)?
         assertEqual(fileInfo(file)?.permissions.toString(), "---------")
         match readFile(file):
@@ -184,7 +184,7 @@ def test "where links lead" -> Result[(), {message: String}] =
     assert(match linkTarget(work.path / "missing"):
         | Err(NotFound) => true
         | _ => false)
-    if !canLink(work.path): return Ok(())
+    if not canLink(work.path): return Ok(())
     let long = path("x".repeat(100) + "/" + "ü".repeat(60) + "/../" + "y".repeat(200))
     makeDirectory(work.path / "directory")?
     for (name, target) in [("near", path("a")), ("up", path("../b/c")), ("whole", work.path / "a"), ("inside", path("directory")), ("long", long)]:

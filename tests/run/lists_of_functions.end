@@ -6,7 +6,7 @@ else: Some(jobs.mut.remove(0))
 
 def total(jobs: mut Vec[Job]) -> i32 =
     let sum = 0
-    while !jobs.isEmpty():
+    while not jobs.isEmpty():
         let first = next(jobs.mut)
         let last = jobs.mut.pop()
         jobs.mut.push({name = "0", run = fn() => 0})

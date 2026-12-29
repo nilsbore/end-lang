@@ -53,7 +53,7 @@ def main() -> i32 =
     print(make()("c" + "d"))
     print(greeting + greeting + words.word)
     let unused = "never" + " read"
-    let flag = "a" + "b" < "a" + "c" && repeat("x", 2) == "xx"
+    let flag = "a" + "b" < "a" + "c" and repeat("x", 2) == "xx"
     if flag: return 7
     print("not reached")
     0

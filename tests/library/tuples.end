@@ -9,9 +9,9 @@ def test "tuples are printed" =
 
 # Changes each value on its own, and looks if everything notices
 def differs(a: T, others: Vec[T]) -> () for T: Order^Hash^ToString =
-    assert(a == a && a.compare(a) == 0 && a.hash() == a.hash())
+    assert(a == a and a.compare(a) == 0 and a.hash() == a.hash())
     for other in others:
-        assert(a != other && a < other && other > a)
+        assert(a != other and a < other and other > a)
         assert(a.hash() != other.hash())
     # The first difference decides, so each is less than the one before
     for i in range(1, others.len()): assert(others[i] < others[i - 1])
@@ -54,12 +54,12 @@ def test "sorting and keys" =
     seats[("Oslo", 1, 2, 3)] = "Ada"
     seats[("Oslo", 1, 2, 4)] = "Bo"
     assertEqual(seats[("Oslo", 1, 2, 3)], "Ada")
-    assert(!seats.contains(("Rome", 1, 2, 3)))
+    assert(not seats.contains(("Rome", 1, 2, 3)))
 
 def test "false comes before true" =
     let (no, yes) = (false, true)
-    assert(no < yes && no <= yes && no <= no && yes > no && yes >= yes)
-    assert(!(yes < no) && !(no < no) && !(yes <= no) && !(no >= yes))
+    assert(no < yes and no <= yes and no <= no and yes > no and yes >= yes)
+    assert(not (yes < no) and not (no < no) and not (yes <= no) and not (no >= yes))
     assertEqual((no.compare(yes), yes.compare(no), yes.compare(yes)), (-1, 1, 0))
     assertEqual((max(no, yes), min(no, yes)), (true, false))
     let rows = [(true, "b"), (false, "z"), (true, "a"), (false, "c")]

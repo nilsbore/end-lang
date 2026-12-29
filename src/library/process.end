@@ -43,7 +43,7 @@ export def Command.inside(self: given Command, directory: Path) -> Command =
 
 # Sets a variable of its environment. The others are those of this program.
 export def Command.variable(self: given Command, name: String, value: String) -> Command =
-    if name.isEmpty() || name.contains("="): panic("`" + name + "` cannot be the name of a variable")
+    if name.isEmpty() or name.contains("="): panic("`" + name + "` cannot be the name of a variable")
     self.variables.mut.push(name + "=" + value)
     self
 
@@ -81,7 +81,7 @@ export def Command.output(self: Command) -> Result[String, CommandError | NotUtf
 export def Command.outputBytes(self: Command) -> Result[Vec[u8], CommandError] =
     let (code, bytes, errors) = self.start(true)?.give
     if code != 0: return Err(self.failed(code, errors.trimEnd()))
-    if !errors.isEmpty(): printError(errors.trimEnd())
+    if not errors.isEmpty(): printError(errors.trimEnd())
     Ok(bytes)
 
 # How a program ended, and all that it wrote.
@@ -98,7 +98,7 @@ export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
     Ok(code)
 
 def Command.failed(self: Command, code: i32, errors: String) -> Failed =
-    let how = if code > 128 && !isWindows(): "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
+    let how = if code > 128 and not isWindows(): "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
     let message = "`" + self.words[0] + "` " + how + (if errors.isEmpty(): "" else: ": " + errors)
     {code, errors, message}
 

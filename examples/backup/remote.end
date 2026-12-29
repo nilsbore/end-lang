@@ -10,7 +10,7 @@ def type Answer = Response | HttpError
 # `token` says that we may do this. It is only sent encrypted, or to this computer.
 export def remoteStore(address: String, token: String) -> Result[Store, Refused] =
     let url = parseUrl(address).mapErr(fn(e) => Refused(message = e.message))?
-    if url.scheme != "https" && !["127.0.0.1", "localhost", "::1"].contains(url.host):
+    if url.scheme != "https" and not ["127.0.0.1", "localhost", "::1"].contains(url.host):
         return Err(Refused(message = "everybody on the way to " + url.host + " could read the password. Use `https`"))
     let client = Client.new()
     let place = url.toString().stripSuffix("/").or(url.toString())
@@ -55,7 +55,7 @@ def meaning(error: HttpError) -> NotStored | Taken | StoreError = match error:
         match status:
         | 404 => NotStored(message = message)
         | 412 => Taken(message = message)
-        | _ => if status >= 500 || status == 429 || status == 408: Unavailable(message = message) else: Refused(message = message)
+        | _ => if status >= 500 or status == 429 or status == 408: Unavailable(message = message) else: Refused(message = message)
     | NotTrusted({message}) => Refused(message = message)
     | BadUrl({message}) => Refused(message = message)
     | BadUpload({message}) => Refused(message = message)

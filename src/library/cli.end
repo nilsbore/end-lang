@@ -58,12 +58,12 @@ export def parseArgs(words: Vec[String], about: String, read: mut (mut Cli) -> T
         known = ["--help"],
         has_arguments = false,
     )
-    let asks_for_help = cli.words.contains("--help") || cli.words.contains("-h")
+    let asks_for_help = cli.words.contains("--help") or cli.words.contains("-h")
     # What it gives has no meaning if there was a problem, so nobody gets it then
     let options = read(cli.mut)
     if asks_for_help: return Err(Help(message = cli.help(about)))
     cli.mut.finish()
-    if !cli.problems.isEmpty(): return Err(BadArgs(message = join(cli.problems, "\n")))
+    if not cli.problems.isEmpty(): return Err(BadArgs(message = join(cli.problems, "\n")))
     Ok(options)
 
 def programPath() -> String = builtin
@@ -80,7 +80,7 @@ def Cli.help(self: Cli, about: String) -> String =
 
 def is_option(word: String) -> bool =
     # `-` stands for the input, and `-5` is a number
-    word.startsWith("-") && word.len() > 1 && word.toFloat().isNone()
+    word.startsWith("-") and word.len() > 1 and word.toFloat().isNone()
 
 def Cli.finish(self: mut Cli) -> () =
     for word in self.words.share:
@@ -99,7 +99,7 @@ export def closest(name: String, others: Vec[String]) -> Option[String] =
     let (best, least) = (None, max(1, (chars.len() + 1) / 3) + 1)
     for other in others:
         let distance = distance(chars, other.toLower().chars().toVec())
-        if distance < least && distance < chars.len():
+        if distance < least and distance < chars.len():
             best = Some(other)
             least = distance
     best
@@ -128,8 +128,8 @@ def Cli.declare(self: mut Cli, names: String, shown: String, about: String) -> V
     if self.has_arguments: panic("ask for the option `" + names + "` before the arguments, since those are what is left")
     let all = names.split(" ")
     for name in all:
-        let is_fine = name.startsWith("--") && name.len() > 3 || name.startsWith("-") && name.chars().count() == 2 && name != "--"
-        if !is_fine: panic("an option is written as `--name`, or `--name -n` with a short form, not `" + names + "`")
+        let is_fine = name.startsWith("--") and name.len() > 3 or name.startsWith("-") and name.chars().count() == 2 and name != "--"
+        if not is_fine: panic("an option is written as `--name`, or `--name -n` with a short form, not `" + names + "`")
         if self.known.contains(name): panic("the option `" + name + "` is there twice")
         self.known.mut.push(name)
     self.shown.mut.push((shown, about))
@@ -139,8 +139,8 @@ def Cli.declare(self: mut Cli, names: String, shown: String, about: String) -> V
 export def Cli.flag(self: mut Cli, names: String, about: String) -> bool =
     let all = self.mut.declare(names, names, about)
     for word in self.words:
-        if word.contains("=") && all.contains(name_of(word)): self.problems.mut.push("`" + name_of(word) + "` takes no value")
-    let left = self.words.filter(fn(word) => !all.contains(name_of(word)))
+        if word.contains("=") and all.contains(name_of(word)): self.problems.mut.push("`" + name_of(word) + "` takes no value")
+    let left = self.words.filter(fn(word) => not all.contains(name_of(word)))
     let is_there = left.len() < self.words.len()
     self.words = left.give
     is_there
@@ -154,9 +154,9 @@ export def Cli.options(self: mut Cli, names: String, about: String) -> Vec[Strin
     while i < self.words.len():
         let word = self.words[i]
         let name = name_of(word)
-        if !all.contains(name): left.mut.push(word)
+        if not all.contains(name): left.mut.push(word)
         elif word != name: values.mut.push(word.slice(name.len() + 1, word.len()))
-        elif i + 1 < self.words.len() && !is_option(self.words[i + 1]):
+        elif i + 1 < self.words.len() and not is_option(self.words[i + 1]):
             i = i + 1
             values.mut.push(self.words[i])
         else: self.problems.mut.push("`" + name + "` needs a value. If it starts with `-`, write `" + name + "=...`")
@@ -173,7 +173,7 @@ export def Cli.option(self: mut Cli, names: String, about: String) -> Option[Str
 # An integer that is in the range, which does not include its end.
 export def Cli.number(self: mut Cli, names: String, about: String, numbers: Range) -> Option[i32] =
     let text = self.mut.option(names, about)?
-    if let Some(n) = text.toInt() && n >= i64(numbers.start) && n < i64(numbers.end): return Some(i32(n))
+    if let Some(n) = text.toInt() and n >= i64(numbers.start) and n < i64(numbers.end): return Some(i32(n))
     let allowed = numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
     self.problems.mut.push("`" + names.split(" ")[0] + "` should be a number from " + allowed + ", not `" + text + "`")
     None
@@ -209,7 +209,7 @@ export def Cli.choice(self: mut Cli, names: String, about: String, choices: Vec[
 # The first argument, if the program does several things. Ask for it before the options, which can depend on it. Each choice has a
 # text for the help.
 export def Cli.command(self: mut Cli, choices: Vec[(String, String)]) -> String =
-    if self.known.len() > 1 || self.has_arguments: panic("ask for the command before everything else")
+    if self.known.len() > 1 or self.has_arguments: panic("ask for the command before everything else")
     self.usage.mut.push("COMMAND")
     for (name, about) in choices: self.shown.mut.push((name, about))
     let names = choices.map(fn((name, _)) => name)
@@ -219,7 +219,7 @@ export def Cli.command(self: mut Cli, choices: Vec[(String, String)]) -> String 
             self.words.mut.remove(0)
             return word
         self.problems.mut.push("there is no command `" + word + "`" + suggestion(word, names) + (if closest(word, names).isSome(): "" else: ". There are " + join(names, ", ")))
-        if !is_option(word): self.words.mut.remove(0)
+        if not is_option(word): self.words.mut.remove(0)
     | None => self.problems.mut.push("expected a command: " + join(names, ", "))
     names[0]
 
@@ -227,9 +227,9 @@ export def Cli.command(self: mut Cli, choices: Vec[(String, String)]) -> String 
 def Cli.next(self: mut Cli) -> Option[String] =
     self.has_arguments = true
     # Everything that looks like an option was asked for by now
-    while !self.words.isEmpty():
+    while not self.words.isEmpty():
         let word = self.words.mut.remove(0)
-        if !is_option(word): return Some(word)
+        if not is_option(word): return Some(word)
         self.mut.unknown(word)
     if self.others.isEmpty(): None
     else: Some(self.others.mut.remove(0))

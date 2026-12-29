@@ -193,7 +193,7 @@ Conditions with patterns
 ================================================================================
 
 def both(a: Option[i32], b: Option[i32]) -> i32 =
-    if let Some(x) = a && x > 3 && let Some(y) = b: x + y
+    if let Some(x) = a and x > 3 and let Some(y) = b: x + y
     let Some(z) = a else: return 0
     z
 

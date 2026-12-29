@@ -46,7 +46,7 @@ def test "links" -> Result[(), BadUrl] =
         ("g?y=a:b", "http://a/b/c/g?y=a:b"),
         ("g?u=http://x", "http://a/b/c/g?u=http://x"),
     ]: assertEqual(base.resolve(link)?.toString(), found)
-    assert(base.resolve("mailto:a@b").isErr() && base.resolve("javascript:x").isErr())
+    assert(base.resolve("mailto:a@b").isErr() and base.resolve("javascript:x").isErr())
     Ok(())
 
 def test "more parts" -> Result[(), {message: String}] =

@@ -17,11 +17,11 @@ def compare(seed: u64) -> Result[(), NoDisplay] =
     let items: State[Vec[Item]] = ui.state([])
     let only_open = ui.state(false)
     let word = ui.state("")
-    let shown = Binding(get = fn() => items.get().filter(fn(item) => !(item.done && only_open.get())), change = items.binding().change)
+    let shown = Binding(get = fn() => items.get().filter(fn(item) => not (item.done and only_open.get())), change = items.binding().change)
     let view = fn() -> View => column([
         field("word", word.binding()),
         toggle("only open", only_open.binding()),
-        when(fn() => !word.get().isEmpty(), fn() => live(fn() => "word " + word.get())),
+        when(fn() => not word.get().isEmpty(), fn() => live(fn() => "word " + word.get())),
         either(fn() => shown.get().isEmpty(), fn() => text("nothing"), fn() =>
             each(ui, shown, fn(item) => item.id.toString(), fn(item) => row([
                 toggle("item " + item.get().id.toString(), item.part(fn(item) => item.done, fn(item, f) => f(item.done.mut))),
@@ -39,10 +39,10 @@ def compare(seed: u64) -> Result[(), NoDisplay] =
             let what = random.mut.within(range(0, 8))
             if what < 3: items.change(fn(items) => items.mut.insert(at, {id = i * 10 + turn, title = "t" + what.toString(), done = false}))
             elif what == 3: content.shown().use("word", ["", "a", "ab"][random.mut.within(range(0, 3))])
-            elif what == 4: only_open.change(fn(on) => on = !on)
-            elif !all.isEmpty(): items.change(fn(items) -> () => match what:
+            elif what == 4: only_open.change(fn(on) => on = not on)
+            elif not all.isEmpty(): items.change(fn(items) -> () => match what:
                 | 5 => items.mut.remove(at)
-                | 6 => items[at].done = !items[at].done
+                | 6 => items[at].done = not items[at].done
                 | _ => items.mut.swap(at, 0))
         handleEvents()
         content.mut.refresh()

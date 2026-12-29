@@ -89,10 +89,10 @@ open Collection[Tree, Vec[i32]]^Tree
 def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = match place.give:
     | None => Some([])
     | Some(way) =>
-        if !self.itemAt(way).kids.isEmpty():
+        if not self.itemAt(way).kids.isEmpty():
             way.mut.push(0)
             return Some(way.give)
-        while !way.isEmpty():
+        while not way.isEmpty():
             let last = way.mut.pop().or(0)
             if last + 1 < self.itemAt(way).kids.len():
                 way.mut.push(last + 1)

@@ -15,9 +15,9 @@ def test "places in a text" -> Result[(), BadRegex] =
         assertEqual((found.start, found.end, found.text()), (3, 10, "2024-03"))
         assertEqual((found.named("year"), found.group(0), found.group(1), found.group(2), found.group(3)), (Some("2024"), Some("2024-03"), Some("2024"), Some("03"), None))
     assertEqual(date.findAll("2024-03 2025-04-01").count(), 2)
-    assert(date.isIn("x2024-03x") && !date.isIn("2024-3"))
+    assert(date.isIn("x2024-03x") and not date.isIn("2024-3"))
     # Checking a whole text is something else than finding it somewhere.
-    assert(date.fits("2024-03-31").isSome() && date.fits("2024-03-31x").isNone() && date.fits("x2024-03").isNone())
+    assert(date.fits("2024-03-31").isSome() and date.fits("2024-03-31x").isNone() and date.fits("x2024-03").isNone())
     assertEqual(date.replaceAll("2024-03 and 2025-04-01", fn(found) => found.group(2).or("") + "/" + found.named("year").or("")), "03/2024 and 04/2025")
     assertEqual(regex(",\\s*")?.split("a, b,c,,d"), ["a", "b", "c", "", "d"])
     assertEqual((regex("x")?.split("abc"), regex("x")?.split("")), (["abc"], [""]))
@@ -55,13 +55,13 @@ def test "matches with nothing in them" =
 
 def test "texts as patterns" =
     let text = "a.b*c?(d)[e]{f}^$|\\+-ü"
-    assert(made(quoted(text)).fits(text).isSome() && made(quoted(text)).fits("axb*c?(d)[e]{f}^$|\\+-ü").isNone())
+    assert(made(quoted(text)).fits(text).isSome() and made(quoted(text)).fits("axb*c?(d)[e]{f}^$|\\+-ü").isNone())
     assertEqual(quoted("1+1"), "1\\+1")
 
 def test "the time does not depend on the pattern" =
     let start = Instant.now()
     let many = "a".repeat(20000)
-    assert(!made("(a*)*b").isIn(many) && !made("(a|a|a?)+$b").isIn(many) && !made("(x+x+)+y").isIn("x".repeat(20000)))
+    assert(not made("(a*)*b").isIn(many) and not made("(a|a|a?)+$b").isIn(many) and not made("(x+x+)+y").isIn("x".repeat(20000)))
     assert(made("(a?){500}a{500}").isIn("a".repeat(500)))
     assertEqual(made("needle").findAll("needle ".repeat(20000)).count(), 20000)
     assert(start.elapsed() < seconds(20))

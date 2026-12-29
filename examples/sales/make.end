@@ -33,7 +33,7 @@ def shop_file(dir: Path, shop: i32, rows: i32) -> Result[(), FileError] =
     let last = ""
     for i in range(0, rows):
         # Some rows are exported twice
-        if i == 0 || !random.mut.chance(0.02): last = sale_row(random.mut, shop, i)
+        if i == 0 or not random.mut.chance(0.02): last = sale_row(random.mut, shop, i)
         file.write(last + "\n")
     Ok(file.give.close()?)
 

@@ -12,7 +12,7 @@ def type Found = {page: Path, link: String, url: Url}
 def links(site: Site) -> (Vec[Found], Vec[Mistake]) =
     let (found, wrong): (Vec[Found], Vec[Mistake]) = ([], [])
     for page in site.pages:
-        let add = fn(link: String) => if !link.startsWith("mailto:") && !link.startsWith("tel:"): match site.address(page, link):
+        let add = fn(link: String) => if not link.startsWith("mailto:") and not link.startsWith("tel:"): match site.address(page, link):
             | Ok(url) => found.mut.push({page = page.source, link, url})
             | Err(e) => wrong.mut.push(mistake(page.source, 0, e.message))
         eachInline(page.blocks, fn(part) => match part:
@@ -30,8 +30,8 @@ export def deadLinks(site: Site, outputs: Vec[Output]) -> Vec[Mistake] =
         if url.origin() == site.settings.url.origin():
             let name = if url.path.endsWith("/"): url.path + "index.html" else: url.path
             let part = url.fragment.map(fn(part) => fromUrlPart(part).or(part))
-            if !files.contains(name): wrong.mut.push(mistake(page, 0, "`" + link + "` leads to nothing"))
-            else: if let (Some(part), Some(ids)) = (part, ids.get(url.path)) && !ids.contains(part):
+            if not files.contains(name): wrong.mut.push(mistake(page, 0, "`" + link + "` leads to nothing"))
+            else: if let (Some(part), Some(ids)) = (part, ids.get(url.path)) and not ids.contains(part):
                 wrong.mut.push(mistake(page, 0, "`" + link + "` leads to a page without this heading"))
     wrong
 

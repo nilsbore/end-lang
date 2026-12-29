@@ -9,7 +9,7 @@ def type Part without copy = {look: Look, children: Vec[i32], parent: Option[i32
 
 def Window.do(self: mut Window, change: Change) -> () = match change:
     | Make(id, look, _) =>
-        assert(!self.parts.contains(id))
+        assert(not self.parts.contains(id))
         self.parts[id] = {look, children = [], parent = None}
     | Show(id, look) => self.parts[id].look = look
     | Arrange(id, children) =>
@@ -18,7 +18,7 @@ def Window.do(self: mut Window, change: Change) -> () = match change:
             assert(parent.or(id) == id)
             self.parts[child].parent = Some(id)
         # Nothing is lost
-        for child in self.parts[id].children: assert(children.contains(child) || !self.parts.contains(child))
+        for child in self.parts[id].children: assert(children.contains(child) or not self.parts.contains(child))
         self.parts[id].children = children.share
     | Remove(id) => assert(self.parts.mut.remove(id).isSome())
 
@@ -48,7 +48,7 @@ def compare(run: i32) -> () =
     let filter = ui.state("")
     let only_open = ui.state(false)
     let shown = Binding(
-        get = fn() => todos.get().filter(fn(todo) => todo.title.contains(filter.get()) && !(todo.done && only_open.get())),
+        get = fn() => todos.get().filter(fn(todo) => todo.title.contains(filter.get()) and not (todo.done and only_open.get())),
         change = todos.binding().change)
     let view = fn() -> View => column([
         field("filter", filter.binding()),
@@ -75,9 +75,9 @@ def compare(run: i32) -> () =
             let word = words[random(4)]
             if what < 2: todos.change(fn(todos) => todos.mut.insert(at, {id = i * 10 + turn, title = word, done = false}))
             elif what == 2: filter.set(word)
-            elif what == 3: only_open.change(fn(on) => on = !on)
+            elif what == 3: only_open.change(fn(on) => on = not on)
             elif what == 4: screen.press(2 + random(6))
-            elif !todos.get().isEmpty(): todos.change(fn(todos) -> () => match what:
+            elif not todos.get().isEmpty(): todos.change(fn(todos) -> () => match what:
                 | 5 => todos.mut.remove(at)
                 | 6 => todos[at].title = word
                 | _ => todos.mut.swap(at, 0))

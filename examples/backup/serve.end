@@ -20,7 +20,7 @@ export def answer(store: Store, token: String, request: Request) -> Response =
         | Some(before) => done(store.tidy(Moment.ofUnix(before)))
         | None => failed(400, "`before` is no time")
     let name = request.path.stripPrefix("/data/").or("")
-    if !isName(name): return failed(404, "there is no such page")
+    if not isName(name): return failed(404, "there is no such page")
     match request.method:
     | "GET" => match store.read(name):
         | Ok(bytes) => Response.bytes("application/octet-stream", bytes.give)

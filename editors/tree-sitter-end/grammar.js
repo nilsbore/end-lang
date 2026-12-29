@@ -10,13 +10,15 @@ const PREC = {
   closure: -1,
   or: 1,
   and: 2,
-  // `let Some(x) = a && b` is a pattern and a condition, as in `src/parser.rs`.
-  let_condition: 3,
-  compare: 4,
-  add: 5,
-  multiply: 6,
-  unary: 7,
-  postfix: 8,
+  // `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`, as in `src/parser.rs`.
+  not: 3,
+  // `let Some(x) = a and b` is a pattern and a condition.
+  let_condition: 4,
+  compare: 5,
+  add: 6,
+  multiply: 7,
+  unary: 8,
+  postfix: 9,
 };
 
 const sep1 = (rule, separator) => seq(rule, repeat(seq(separator, rule)));
@@ -235,7 +237,7 @@ module.exports = grammar({
 
     else: $ => prec.right(seq('else', ':', field('body', $._control_body))),
 
-    conditions: $ => sep1(choice(prec(PREC.let_condition, $._expression), $.let_condition), '&&'),
+    conditions: $ => sep1(choice(prec(PREC.let_condition, $._expression), $.let_condition), 'and'),
 
     let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', $._pattern), '=', field('value', $._expression))),
 
@@ -294,6 +296,7 @@ module.exports = grammar({
       $.access,
       $.try,
       $.unary_expression,
+      $.not_expression,
       $.binary_expression,
       alias($._primitive_type, $.primitive_type),
     ),
@@ -353,7 +356,7 @@ module.exports = grammar({
     // Words of definitions can be names after a dot, as in `File.open(path)`.
     _member_name: $ => choice(
       $.identifier,
-      alias(choice('open', 'close', 'from', 'import', 'break', 'continue'), $.identifier),
+      alias(choice('open', 'close', 'from', 'import', 'break', 'continue', 'and', 'or', 'not'), $.identifier),
     ),
 
     access: $ => prec(PREC.postfix, seq(field('value', $._expression), '.', field('permission', $.permission))),
@@ -362,12 +365,14 @@ module.exports = grammar({
 
     try: $ => prec(PREC.postfix, seq($._expression, '?')),
 
-    unary_expression: $ => prec(PREC.unary, seq(field('operator', choice('-', '!')), field('operand', $._expression))),
+    unary_expression: $ => prec(PREC.unary, seq(field('operator', '-'), field('operand', $._expression))),
+
+    not_expression: $ => prec(PREC.not, seq('not', field('operand', $._expression))),
 
     binary_expression: $ => {
       const table = [
-        [PREC.or, '||', prec.left],
-        [PREC.and, '&&', prec.left],
+        [PREC.or, 'or', prec.left],
+        [PREC.and, 'and', prec.left],
         [PREC.compare, choice('==', '!=', '<', '<=', '>', '>='), prec.left],
         [PREC.add, choice('+', '-'), prec.left],
         [PREC.multiply, choice('*', '/', '%'), prec.left],

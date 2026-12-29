@@ -80,15 +80,15 @@ export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
     # The list is at the end, and a comment can come after it.
     let end = bytes.len() - 22
     let last = max(0, end - 65535)
-    while end >= last && !(bytes[end] == 80 && numberAt(bytes, end, 4) == 101010256 && end + 22 + i32(numberAt(bytes, end + 20, 2)) == bytes.len()): end = end - 1
-    if end < last || end < 0: return Err(bad("this is not a zip archive, or its end is missing"))
+    while end >= last and not (bytes[end] == 80 and numberAt(bytes, end, 4) == 101010256 and end + 22 + i32(numberAt(bytes, end + 20, 2)) == bytes.len()): end = end - 1
+    if end < last or end < 0: return Err(bad("this is not a zip archive, or its end is missing"))
     let (count, start) = (i32(numberAt(bytes, end + 10, 2)), numberAt(bytes, end + 16, 4))
-    if count == 65535 || start == 4294967295: return Err(bad("this archive is too large"))
+    if count == 65535 or start == 4294967295: return Err(bad("this archive is too large"))
     if numberAt(bytes, end + 4, 2) != 0: return Err(bad("this is only one part of an archive"))
     let entries: Vec[ZipEntry] = []
     let at = start
     for _ in range(0, count):
-        if at + 46 > i64(end) || numberAt(bytes, i32(at), 4) != 33639248: return Err(bad("the list of files in this archive is damaged"))
+        if at + 46 > i64(end) or numberAt(bytes, i32(at), 4) != 33639248: return Err(bad("the list of files in this archive is damaged"))
         let here = i32(at)
         let (flags, method) = (numberAt(bytes, here + 8, 2), i32(numberAt(bytes, here + 10, 2)))
         let (packed, size) = (numberAt(bytes, here + 20, 4), numberAt(bytes, here + 24, 4))
@@ -97,7 +97,7 @@ export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
         if next > i64(end): return Err(bad("the list of files in this archive is damaged"))
         let name = fromUtf8Lossy(bytes.slice(here + 46, here + 46 + length)).replace("\\", "/")
         let place = numberAt(bytes, here + 42, 4)
-        if packed == 4294967295 || size == 4294967295 || place == 4294967295: return Err(bad("this archive is too large"))
+        if packed == 4294967295 or size == 4294967295 or place == 4294967295: return Err(bad("this archive is too large"))
         if place + 30 > i64(bytes.len()): return Err(bad("the list of files in this archive is damaged"))
         entries.mut.push({
             name,
@@ -130,10 +130,10 @@ export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
     let found = if entry.method == 0: packed
     elif entry.method == 8:
         let {reason, bytes} = inflated(packed, false, entry.size).give
-        if !reason.isEmpty(): return Err(wrong(reason))
+        if not reason.isEmpty(): return Err(wrong(reason))
         bytes
     else: return Err(wrong("this was compressed in a way that is not known"))
-    if i64(found.len()) != entry.size || checksum(found) != entry.check: Err(wrong("this is damaged"))
+    if i64(found.len()) != entry.size or checksum(found) != entry.check: Err(wrong("this is damaged"))
     else: Ok(found.share)
 
 # Writes all files into a directory, which is made if it is not there. Files with the same names are replaced. Nothing gets to a place outside of
@@ -145,7 +145,7 @@ export def Zip.extractAtMost(self: Zip, directory: Path, most: i64) -> Result[()
     for entry in self.entries:
         left = left - entry.size
         if left < 0: return Err(bad("the files have more than " + most.toString() + " bytes"))
-        if !isInside(entry.name): return Err(bad("`" + entry.name + "` would be outside of the directory"))
+        if not isInside(entry.name): return Err(bad("`" + entry.name + "` would be outside of the directory"))
     makeDirectory(directory)?
     for entry in self.entries:
         let target = directory / entry.name
@@ -157,7 +157,7 @@ export def Zip.extractAtMost(self: Zip, directory: Path, most: i64) -> Result[()
 
 def isInside(name: String) -> bool =
     let parts = name.stripSuffix("/").or(name).split("/")
-    !parts.any(fn(part) => part.isEmpty() || part == "." || part == ".." || part.contains("\0") || part.contains(":"))
+    not parts.any(fn(part) => part.isEmpty() or part == "." or part == ".." or part.contains("\0") or part.contains(":"))
 
 # An archive with these files, whose names can have a `/`.
 export def makeZip(files: Vec[(String, Vec[u8])]) -> Vec[u8] =
@@ -172,8 +172,8 @@ export def makeZip(files: Vec[(String, Vec[u8])]) -> Vec[u8] =
     let names: Set[String] = Set.new()
     if files.len() > 65534: panic("a zip archive has room for 65534 files")
     for (name, bytes) in files:
-        if !isInside(name) || name.endsWith("/"): panic("`" + name + "` cannot be the name of a file in an archive")
-        if !names.mut.add(name): panic("there are two files `" + name + "`")
+        if not isInside(name) or name.endsWith("/"): panic("`" + name + "` cannot be the name of a file in an archive")
+        if not names.mut.add(name): panic("there are two files `" + name + "`")
         let small = deflated(bytes, false)
         # Some things are only larger afterwards.
         let is_small = small.len() < bytes.len()

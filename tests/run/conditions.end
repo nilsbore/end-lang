@@ -29,15 +29,15 @@ def own(tree: given Option[Tree]) -> Tree =
     found
 
 def describe(a: Option[i32], b: Option[i32]) -> String =
-    if let Some(x) = a && x > 3 && let Some(y) = b: "both " + (x + y).toString()
-    elif let Some(x) = a && let Some(x) = Some(x * 10): "first " + x.toString()
-    elif a.isNone() && b.isNone(): "none"
+    if let Some(x) = a and x > 3 and let Some(y) = b: "both " + (x + y).toString()
+    elif let Some(x) = a and let Some(x) = Some(x * 10): "first " + x.toString()
+    elif a.isNone() and b.isNone(): "none"
     elif let Some(3) = b: "three"
     else: "second"
 
 # What an earlier condition found is released before the `else`, and what a later one makes never is there.
 def chain(a: String, b: String) -> () =
-    if let Some(one) = lookup(a) && one.name != "bad" && let Some(two) = lookup(b):
+    if let Some(one) = lookup(a) and one.name != "bad" and let Some(two) = lookup(b):
         print("with " + one.name + " and " + two.name)
     else:
         print("without")
@@ -53,11 +53,11 @@ def early(name: String) -> i32 =
 
 # The tree moves only if all conditions before that are met.
 def put(target: mut Vec[Tree], tree: given Tree, a: Option[i32]) -> () =
-    if let Some(n) = a && n > 0: target.mut.push(tree.give)
+    if let Some(n) = a and n > 0: target.mut.push(tree.give)
     else: target.mut.insert(0, tree.give)
 
 def change(value: mut Option[Vec[i32]]) -> () =
-    if let Some(list) = value.mut && list.len() < 3: list.mut.push(list.len())
+    if let Some(list) = value.mut and list.len() < 3: list.mut.push(list.len())
     else: value = None
 
 def grow(value: mut Option[Vec[i32]]) -> i32 =
@@ -67,14 +67,14 @@ def grow(value: mut Option[Vec[i32]]) -> i32 =
 
 def loops() -> () =
     let trees = [leaf("a"), leaf("b"), Leaf, leaf("c")]
-    while let Some(tree) = trees.mut.pop() && let Node(_, name, _) = tree: print(name)
+    while let Some(tree) = trees.mut.pop() and let Node(_, name, _) = tree: print(name)
     print(trees.len())
     let names = ["x", "y", ""]
     # Each is released after its turn.
     while let Some(name) = names.mut.pop():
-        if let Some(one) = lookup(name) && one.name != "y": print("turn of " + one.name)
+        if let Some(one) = lookup(name) and one.name != "y": print("turn of " + one.name)
     let n = 0
-    while n < 5 && let Some(m) = Some(n) && m != 3: n = m + 1
+    while n < 5 and let Some(m) = Some(n) and m != 3: n = m + 1
     print(n)
 
 def inLoop(names: Vec[String]) -> String =
@@ -82,17 +82,17 @@ def inLoop(names: Vec[String]) -> String =
         let Some(one) = lookup(name) else: return "an empty one"
         while let Some(two) = lookup(one.name + "+"):
             if two.name == "b+": return two.name.share
-            if let Some(three) = lookup("") && three.name == "": print("never")
+            if let Some(three) = lookup("") and three.name == "": print("never")
             one.name = "b"
     "none"
 
 def nested(a: Option[Option[i32]]) -> i32 =
-    if let Some(b) = a && (if let Some(c) = b: c > 1 else: false): 1
+    if let Some(b) = a and (if let Some(c) = b: c > 1 else: false): 1
     elif let Some(None) = a: 2
     else: 3
 
 def both(left: Option[T], right: Option[T]) -> Vec[T] for T: type =
-    if let Some(a) = left && let Some(b) = right: [a.share, b.share]
+    if let Some(a) = left and let Some(b) = right: [a.share, b.share]
     else: []
 
 def main() -> () =

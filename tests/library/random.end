@@ -13,7 +13,7 @@ def test "numbers of a range are equally likely" =
         let count = counts.mut.at(random.mut.within(range(-2, 4)), 0)
         count = count + 1
     assertEqual(counts.len(), 6)
-    for (number, count) in counts: assert(number >= -2 && number < 4 && count > 9500 && count < 10500)
+    for (number, count) in counts: assert(number >= -2 and number < 4 and count > 9500 and count < 10500)
     assertEqual(random.mut.within(range(7, 8)), 7)
     let all = range(-2147483647, 2147483647)
     for _ in range(0, 100): assert(random.mut.within(all) < 2147483647)
@@ -29,11 +29,11 @@ def test "fractions and chances" =
     let hits = 0
     for _ in range(0, 100000):
         let x = random.mut.fraction()
-        assert(x >= 0.0 && x < 1.0)
+        assert(x >= 0.0 and x < 1.0)
         sum = sum + x
         if random.mut.chance(0.3): hits = hits + 1
-        assert(random.mut.chance(1.0) && !random.mut.chance(0.0))
-    assert(sum > 49500.0 && sum < 50500.0 && hits > 29500 && hits < 30500)
+        assert(random.mut.chance(1.0) and not random.mut.chance(0.0))
+    assert(sum > 49500.0 and sum < 50500.0 and hits > 29500 and hits < 30500)
 
 def test "a chance is not in percent" =
     shouldStop("a probability is from 0 to 1, not 50")
@@ -55,7 +55,7 @@ def test "picking and shuffling" =
         let count = orders.mut.at(join(own, ""), 0)
         count = count + 1
     assertEqual(orders.len(), 6)
-    for (_, count) in orders: assert(count > 850 && count < 1150)
+    for (_, count) in orders: assert(count > 850 and count < 1150)
     assertEqual(words, ["a", "b", "c"])
 
 def test "every task has numbers of its own" =
@@ -71,7 +71,7 @@ def test "new ones and secrets are different" =
     let (a, b) = (Random.new(), Random.new())
     assert(a.mut.next() != b.mut.next())
     let secret = secretText(16)
-    assert(secret.len() == 32 && secret != secretText(16) && secret.chars().all(fn(c) => c.isDigit() || c >= 'a' && c <= 'f'))
+    assert(secret.len() == 32 and secret != secretText(16) and secret.chars().all(fn(c) => c.isDigit() or c >= 'a' and c <= 'f'))
 
 def test "a short secret" =
     shouldStop("a secret with less than 16 bytes could be guessed")

@@ -140,6 +140,12 @@
 
 "return" @keyword.control.return
 
+[
+  "and"
+  "or"
+  "not"
+] @keyword.operator
+
 ; `for T: type` in a signature
 (type_parameters "for" @keyword)
 
@@ -157,9 +163,6 @@
   "<="
   ">"
   ">="
-  "&&"
-  "||"
-  "!"
   "^"
   "|"
   "?"

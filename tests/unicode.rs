@@ -216,7 +216,7 @@ def main() -> () =
                 + bit(c.isLowercase(), 16) + bit(c.isControl(), 32) + bit(c.isAlphanumeric(), 64)
             let text = c.toString()
             let (upper, lower) = (text.toUpper(), text.toLower())
-            if bits > 0 || upper != text || lower != text || c.toUpper() != c || c.toLower() != c || code % 1000 == 0:
+            if bits > 0 or upper != text or lower != text or c.toUpper() != c or c.toLower() != c or code % 1000 == 0:
                 print(join([code.toString(), bits.toString(), text.len().toString(), upper.bytes().toString(),
                     lower.bytes().toString(), u32(c.toUpper()).toString(), u32(c.toLower()).toString()], " "))
 "#;
@@ -376,7 +376,7 @@ def main() -> Result[(), FileError] =
             | Some(part) => mixed.mut.push(part)
             | None => ()
         let all = text.graphemes().toVec()
-        if back != found || join(all, "") != text || all.len() != text.graphemes().count(): panic("backward: " + back.toString() + found.toString())
+        if back != found or join(all, "") != text or all.len() != text.graphemes().count(): panic("backward: " + back.toString() + found.toString())
         mixed.mut.sort()
         let sorted: Vec[String] = all.share
         sorted.mut.sort()

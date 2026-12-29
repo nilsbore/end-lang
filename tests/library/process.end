@@ -57,7 +57,7 @@ def test "input, place and variables" -> Result[(), CommandError | NotUtf8] =
     assertEqual(command("pwd", []).inside(path("/")).output()?, "/\n")
     let shown = command("sh", ["-c", "echo $A $B"]).variable("A", "1").variable("B", "x=y").variable("A", "2").output()?
     assertEqual(shown, "2 x=y\n")
-    assert(environment("PATH").isSome() && environment("NO_SUCH_VARIABLE").isNone())
+    assert(environment("PATH").isSome() and environment("NO_SUCH_VARIABLE").isNone())
     Ok(())
 
 def test "a lot in both directions" -> Result[(), CommandError | NotUtf8] =
@@ -108,7 +108,7 @@ def test "a name that is none" =
     let _ = command("true", []).variable("A=B", "c")
 
 def test "programs of Windows" -> Result[(), {message: String}] =
-    if !isWindows(): return Ok(())
+    if not isWindows(): return Ok(())
     assertEqual(command("cmd", ["/c", "echo a&& echo b>&2&& exit 3"]).capture()?.code, 3)
     match command("cmd", ["/c", "echo why>&2&& exit 200"]).output():
     | Err(Failed(e)) => assertEqual((e.code, e.message), (200, "`cmd` ended with code 200: why"))

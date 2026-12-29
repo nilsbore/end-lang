@@ -30,7 +30,7 @@ def test "answers that are errors" -> Result[(), {message: String}] =
     | _ => panic("there is nothing")
     let other = request("DELETE", start + "/echo")?.sendAny()?
     assertEqual((other.status, other.headers.get("Allow")), (405, Some("POST")))
-    assert(get("ftp://example.org/").isErr() && get("example.org").isErr())
+    assert(get("ftp://example.org/").isErr() and get("example.org").isErr())
     Ok(())
 
 def test "redirects" -> Result[(), {message: String}] =
@@ -187,7 +187,7 @@ def test "answers bit by bit" -> Result[(), {message: String}] =
         lines.len() < 3)?
     assertEqual(lines, ["part 0", "part 1", "part 2"])
     assert(match request("GET", start + "/nothing")?.receive(fn(_) => panic("this is an error")):
-        | Err(BadStatus(e)) => e.status == 404 && e.details == "404 Not Found"
+        | Err(BadStatus(e)) => e.status == 404 and e.details == "404 Not Found"
         | _ => false)
     # Half of an answer is not an answer.
     assert(match get(start + "/cut"):

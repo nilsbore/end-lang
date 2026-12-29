@@ -15,8 +15,8 @@ def test "texts are taken apart and put together" =
     assertEqual("one\r\ntwo\n\nthree\n".lines(), ["one", "two", "", "three"])
 
 def test "texts are searched" =
-    assert("abc".contains("bc") && !"abc".contains("d"))
-    assert("abc".startsWith("ab") && "".isEmpty())
+    assert("abc".contains("bc") and not "abc".contains("d"))
+    assert("abc".startsWith("ab") and "".isEmpty())
     assertEqual("Grüße".find("ß"), Some(4))
     assertEqual("Grüße".find("x"), None)
 
@@ -53,7 +53,7 @@ def test "a text is UTF-8" =
     assertEqual(('r'.utf8Len(), 'ü'.utf8Len()), (1, 2))
     assertEqual((text.slice(4, 6), text.slice(0, 2)), ("ß", "Gr"))
     assertEqual(text.get(3, 4), None)
-    assertEqual(collect(text.chars().filter(fn(c) => !c.isAscii())), ['ü', 'ß'])
+    assertEqual(collect(text.chars().filter(fn(c) => not c.isAscii())), ['ü', 'ß'])
     assertEqual("éaéé".slice(0, 2) + "é".slice(0, 2) + "übrig".slice(0, 2).toUpper(), "ééÜ")
 
 def test "bytes from outside are checked" =

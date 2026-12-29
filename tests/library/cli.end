@@ -13,7 +13,7 @@ def options(cli: mut Cli) -> Options = {
     rest = cli.mut.rest("MORE", "what else to read"),
 }
 
-def shown(words: String) -> String = match parseArgs(words.split(" ").filter(fn(word) => !word.isEmpty()), "Tests.", options):
+def shown(words: String) -> String = match parseArgs(words.split(" ").filter(fn(word) => not word.isEmpty()), "Tests.", options):
     | Ok(o) =>
         (if o.verbose: "v " else: "") + o.jobs.toString() + " " + o.format + " " + o.include.toString() + " " + o.out.or("none") + " " + o.file + " " + o.rest.toString()
     | Err(e) => e.message
@@ -108,4 +108,4 @@ def test "values that are there several times, and other mistakes" =
         days.map(fn(day) => day.day()))
     assertEqual(read(["--day", "2024-05-01", "--day=2024-05-02"]).ok(), Some([1, 2]))
     let wrong = read(["--day", "x", "--day", "2024-05-01", "--day", "2024-05-02", "--day", "2024-05-03"]).err().map(fn(e) => e.message).or("")
-    assert(wrong.startsWith("`--day`: ") && wrong.endsWith("\nmore than two days are too many"))
+    assert(wrong.startsWith("`--day`: ") and wrong.endsWith("\nmore than two days are too many"))

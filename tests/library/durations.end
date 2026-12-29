@@ -9,7 +9,7 @@ def test "arithmetic" =
     # Time that is over is not negative
     assertEqual(seconds(1) - seconds(3), seconds(0))
     assertEqual((seconds(2) * 1.5, seconds(3) / 2), (seconds(3), seconds(1.5)))
-    assert(seconds(1) < minutes(1) && max(seconds(1), milliseconds(1)) == seconds(1))
+    assert(seconds(1) < minutes(1) and max(seconds(1), milliseconds(1)) == seconds(1))
 
 def test "for people" =
     let shown = [0.0, 0.0000005, 0.0000035, 0.02, 0.0123456, 1.0, 1.25, 1.05, 59.999, 60.0, 125.0, 3600.0, 5400.0].map(fn(s) => seconds(s).toString())
@@ -36,6 +36,6 @@ def test "moments" =
     let start = Instant.now()
     sleep(milliseconds(5))
     let end = Instant.now()
-    assert(end > start && end - start >= milliseconds(5) && start.elapsed() >= end - start)
+    assert(end > start and end - start >= milliseconds(5) and start.elapsed() >= end - start)
     assertEqual(start - end, seconds(0))
     assert(start + hours(1) > end)

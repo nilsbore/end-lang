@@ -69,7 +69,7 @@ def test "many entries, against what they must be" =
         else: big[key] = key * 2
     let found = 0
     for (key, value) in big:
-        if value == key * 2 && big[key] == value: found = found + 1
+        if value == key * 2 and big[key] == value: found = found + 1
     let present = collect(range(-4500, 4500)).filter(fn(i) => big.contains(i64(i))).len()
     assertEqual((found, present), (big.len(), big.len()))
     assert(found > 4000)
@@ -81,7 +81,7 @@ def test "maps are equal in any order" =
 
 def test "sets" =
     let seen: Set[String] = Set.new()
-    let again = "the cat and the dog and the end".split(" ").filter(fn(word) => !seen.mut.add(word))
+    let again = "the cat and the dog and the end".split(" ").filter(fn(word) => not seen.mut.add(word))
     assertEqual(again, ["the", "and", "the"])
     assertEqual(seen.toString(), "{the, cat, and, dog, end}")
     assertEqual((seen.mut.remove("cat"), seen.contains("cat")), (true, false))

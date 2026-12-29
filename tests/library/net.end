@@ -40,9 +40,9 @@ def test "large amounts in both directions" -> Result[(), {message: String}] =
     let found: Vec[u8] = []
     while found.len() < data.len():
         let more = connection.read()?
-        assert(!more.isEmpty())
+        assert(not more.isEmpty())
         found.mut.extend(more)
-    assert(found == data && writer.wait())
+    assert(found == data and writer.wait())
     server.wait()
     Ok(())
 
@@ -69,7 +69,7 @@ def test "limits" -> Result[(), {message: String}] =
     assert(match connection.readLine():
         | Err(TimedOut(e)) => e.message.endsWith("nothing arrived in time")
         | _ => false)
-    assert(start.elapsed() >= milliseconds(30) && start.elapsed() < seconds(5))
+    assert(start.elapsed() >= milliseconds(30) and start.elapsed() < seconds(5))
     # Nobody reads this, so at some point it is too much.
     assert(match connection.write("x".repeat(50000000)):
         | Err(TimedOut(_)) => true
@@ -100,12 +100,12 @@ def test "nobody is there" -> Result[(), {message: String}] =
     assert(match connect("127.0.0.1", port):
         | Err(Unreachable(e)) => e.message == "127.0.0.1:" + port.toString() + ": Connection refused"
         | _ => false)
-    assert(connect("", port).isErr() && connect("no such name.invalid", port).isErr())
+    assert(connect("", port).isErr() and connect("no such name.invalid", port).isErr())
     let first = listen("127.0.0.1", 0)?
     assert(match listen("127.0.0.1", first.address.port):
         | Err(e) => e.message.contains("in use")
         | Ok(_) => false)
-    assert(lookUp("localhost")?.any(fn(address) => address == "127.0.0.1" || address == "::1"))
+    assert(lookUp("localhost")?.any(fn(address) => address == "127.0.0.1" or address == "::1"))
     Ok(())
 
 def test "a long line is not kept forever" -> Result[(), {message: String}] =
@@ -119,7 +119,7 @@ def test "a long line is not kept forever" -> Result[(), {message: String}] =
         | Err(ConnectionLost(e)) => e.message.endsWith("a line is too long")
         | _ => false)
     # So that the other task can go on
-    while !connection.read().or([]).isEmpty(): ()
+    while not connection.read().or([]).isEmpty(): ()
     task.wait()
     Ok(())
 

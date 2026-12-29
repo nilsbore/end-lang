@@ -38,14 +38,14 @@ def talk(room: Room, socket: WebSocket) -> () =
         for text in before: own.send(text).or(())
         for text in heard: if own.send(text).isErr(): return)
     for message in socket.messages():
-        if let Text(text) = message && !text.trim().isEmpty() && text.len() <= 500: room.say(text.trim())
+        if let Text(text) = message and not text.trim().isEmpty() and text.len() <= 500: room.say(text.trim())
     # The task ends when nobody can say anything to it any more.
     let _ = leave.give
     sending.wait()
 
 def main() -> Result[(), Unreachable | HttpError] =
     let words = args()
-    if words.len() == 2 && words[0] == "say":
+    if words.len() == 2 and words[0] == "say":
         let socket = connectWebSocket("ws://127.0.0.1:8000/live")?
         socket.send(words[1])?
         socket.give.close()

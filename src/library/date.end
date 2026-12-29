@@ -16,12 +16,12 @@ export def type Date = {private days: i32}
 export def type BadDate = {message: String}
 def ToString^BadDate.toString(self: BadDate) -> String = self.message
 
-export def isLeapYear(year: i32) -> bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+export def isLeapYear(year: i32) -> bool = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
 export def daysInMonth(year: i32, month: i32) -> i32 =
-    if month < 1 || month > 12: panic("a month is from 1 to 12, not " + month.toString())
+    if month < 1 or month > 12: panic("a month is from 1 to 12, not " + month.toString())
     if month == 2: if isLeapYear(year): 29 else: 28
-    elif month == 4 || month == 6 || month == 9 || month == 11: 30
+    elif month == 4 or month == 6 or month == 9 or month == 11: 30
     else: 31
 
 # The days since 1970-01-01, with years that start in March, so that a leap day is the last one.
@@ -37,12 +37,12 @@ def firstDay: i32 = -719162
 def lastDay: i32 = 2932896
 
 def inCalendar(days: i64) -> Date =
-    if days < i64(firstDay) || days > i64(lastDay): panic("only dates from the year 1 to 9999 can be used")
+    if days < i64(firstDay) or days > i64(lastDay): panic("only dates from the year 1 to 9999 can be used")
     {days = i32(days)}
 
 # `None` if there is no such day, as in `Date.of(2023, 2, 29)`.
 export def Date.of(year: i32, month: i32, day: i32) -> Option[Date] =
-    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month): None
+    if year < 1 or year > 9999 or month < 1 or month > 12 or day < 1 or day > daysInMonth(year, month): None
     else: Some({days = dayNumber(year, month, day)})
 
 # The year, month and day.
@@ -88,7 +88,7 @@ export def Date.plusDays(self: Date, days: i32) -> Date = inCalendar(i64(self.da
 export def Date.plusMonths(self: Date, months: i32) -> Date =
     let (year, month, day) = self.parts()
     let all = i64(year) * 12 + i64(month) - 1 + i64(months)
-    if all < 12 || all >= 120000: panic("only dates from the year 1 to 9999 can be used")
+    if all < 12 or all >= 120000: panic("only dates from the year 1 to 9999 can be used")
     let (year, month) = (i32(all / 12), i32(all % 12) + 1)
     {days = dayNumber(year, month, min(day, daysInMonth(year, month)))}
 
@@ -114,7 +114,7 @@ def digits(text: String, start: i32, end: i32) -> Option[i32] =
     if part.chars().all(fn(c) => c.isDigit()): part.toInt().map(fn(n) => i32(n)) else: None
 
 def readDate(text: String) -> Option[Date] =
-    if text.len() != 10 || text.get(4, 5) != Some("-") || text.get(7, 8) != Some("-"): return None
+    if text.len() != 10 or text.get(4, 5) != Some("-") or text.get(7, 8) != Some("-"): return None
     Date.of(digits(text, 0, 4)?, digits(text, 5, 7)?, digits(text, 8, 10)?)
 
 # Only in the order of `2024-03-31`, since `03/04/2024` is another day in other countries.
@@ -126,7 +126,7 @@ export def type DateTime = {date: Date, private second_of_day: i32}
 
 # `None` if there is no such time.
 export def Date.at(self: Date, hour: i32, minute: i32, second: i32) -> Option[DateTime] =
-    if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59: None
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59: None
     else: Some({date = self, second_of_day = hour * 3600 + minute * 60 + second})
 
 export def DateTime.hour(self: DateTime) -> i32 = self.second_of_day / 3600
@@ -142,8 +142,8 @@ def ToString^DateTime.toString(self: DateTime) -> String =
     self.date.toString() + "T" + padded(self.hour(), 2) + ":" + padded(self.minute(), 2) + ":" + padded(self.second(), 2)
 
 def readDateTime(text: String) -> Option[DateTime] =
-    let is_like_one = text.len() == 19 && ["T", "t", " "].contains(text.get(10, 11)?) && text.get(13, 14)? == ":" && text.get(16, 17)? == ":"
-    if !is_like_one: return None
+    let is_like_one = text.len() == 19 and ["T", "t", " "].contains(text.get(10, 11)?) and text.get(13, 14)? == ":" and text.get(16, 17)? == ":"
+    if not is_like_one: return None
     readDate(text.get(0, 10)?)?.at(digits(text, 11, 13)?, digits(text, 14, 16)?, digits(text, 17, 19)?)
 
 # `2024-03-31T12:00:00`, without a time zone.
@@ -167,7 +167,7 @@ def systemTime() -> (i64, i32) = builtin
 
 # Seconds since the start of 1970 in UTC, which many other programs count.
 export def Moment.ofUnix(seconds: i64) -> Moment =
-    if seconds < i64(firstDay) * 86400 || seconds >= i64(lastDay + 1) * 86400: panic("only times from the year 1 to 9999 can be used")
+    if seconds < i64(firstDay) * 86400 or seconds >= i64(lastDay + 1) * 86400: panic("only times from the year 1 to 9999 can be used")
     {seconds, nanoseconds = 0}
 export def Moment.toUnix(self: Moment) -> i64 = self.seconds
 
@@ -200,7 +200,7 @@ def Zone.ahead(self: Zone, seconds: i64) -> i32 = match self:
     | Utc => 0
     | Local => localOffset(seconds)
     | Offset(minutes) =>
-        if minutes < -1440 || minutes > 1440: panic("a zone is not more than 1440 minutes from UTC, not " + minutes.toString())
+        if minutes < -1440 or minutes > 1440: panic("a zone is not more than 1440 minutes from UTC, not " + minutes.toString())
         minutes * 60
 def localOffset(seconds: i64) -> i32 = builtin
 
@@ -246,11 +246,11 @@ def readMoment(text: String) -> Option[Moment] =
         let digits_ = rest.slice(1, min(length, 9) + 1)
         nanoseconds = i32(digits_.toInt()?) * i32(pow(10.0, f64(9 - digits_.len())))
         rest = rest.slice(length + 1, rest.len())
-    let minutes = if rest == "Z" || rest == "z": 0
+    let minutes = if rest == "Z" or rest == "z": 0
     else:
-        if rest.len() != 6 || rest.get(3, 4)? != ":" || !["+", "-"].contains(rest.get(0, 1)?): return None
+        if rest.len() != 6 or rest.get(3, 4)? != ":" or not ["+", "-"].contains(rest.get(0, 1)?): return None
         let (hours, minutes) = (digits(rest, 1, 3)?, digits(rest, 4, 6)?)
-        if hours > 23 || minutes > 59: return None
+        if hours > 23 or minutes > 59: return None
         (hours * 60 + minutes) * (if rest.startsWith("-"): -1 else: 1)
     let moment = shown.moment(Offset(minutes))?
     moment.nanoseconds = nanoseconds

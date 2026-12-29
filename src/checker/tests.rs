@@ -115,13 +115,13 @@ fn literals_must_fit() {
 
 #[test]
 fn operators_need_matching_operands() {
-    accepts("def a(x: String) -> bool = x + \"!\" == \"hi!\" && 'a' < 'b' && true != false");
-    accepts("def a(x: bool) -> bool = x < true && max(x, false)");
+    accepts("def a(x: String) -> bool = x + \"!\" == \"hi!\" and 'a' < 'b' and true != false");
+    accepts("def a(x: bool) -> bool = x < true and max(x, false)");
     rejects("def a(x: bool) -> bool = x + true", "`+` cannot be applied to `bool`");
     rejects("def a(x: i32) -> bool = (1 < x) < 3", "`<` cannot be applied to `bool` and an integer");
     rejects("def a(x: String) -> String = x - x", "`-` cannot be applied to `String`");
-    rejects("def a(x: i32) -> bool = x && true", "expected `bool`, found `i32`");
-    rejects("def a(x: i32) -> bool = !x", "expected `bool`, found `i32`");
+    rejects("def a(x: i32) -> bool = x and true", "expected `bool`, found `i32`");
+    rejects("def a(x: i32) -> bool = not x", "expected `bool`, found `i32`");
     rejects("def a(x: String) -> String = -x", "`-` needs a number");
     rejects_with_common("def f(a: Person, b: Person) -> bool = a == b", "`==` cannot be applied");
 }
@@ -299,17 +299,17 @@ fn type_arguments_are_inferred() {
         "
 def same(x: given T) -> T for T: type = x
 def pair(x: given T, y: given U) -> (T, U) for T: type, U: type = (x.give, y.give)
-def or(x: given Option[T], y: given T) -> T for T: type = match x:
+def either(x: given Option[T], y: given T) -> T for T: type = match x:
     | None => y
     | Some(z) => z
 def a() -> i64 = same(5)
 def b() -> (Option[u8], String) = pair(Some(3), \"a\")
-def c() -> Person = or(None, Person(name = \"a\", age = 1))
+def c() -> Person = either(None, Person(name = \"a\", age = 1))
 def d() -> Option[Person] = Some({name = \"a\", age = 1})
 def e() -> i64 = same[i64](1)
 def f() -> i32 =
     let x = None
-    or(x, 1)
+    either(x, 1)
 def g() -> (i32) -> i32 = same
 ",
     );
@@ -669,7 +669,7 @@ fn operators_use_traits() {
 def type P = {x: i32}
 def Equal^P.equals(a: P, b: P) -> bool = a.x == b.x
 def Order^P.compare(a: P, b: P) -> i32 = a.x - b.x
-def f(a: P, b: P) -> bool = a == b || a != b || a < b || a >= b
+def f(a: P, b: P) -> bool = a == b or a != b or a < b or a >= b
 def largest(v: Vec[T]) -> Option[ref T] for T: Order =
     if v.len() == 0: return None
     let best = v[0].ref
@@ -683,7 +683,7 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
 
 #[test]
 fn many_constant_conditions_are_fast() {
-    let conditions = vec!["(true && false) || true"; 100].join(" && ");
+    let conditions = vec!["(true and false) or true"; 100].join(" and ");
     accepts(&body(&["let t = a", &format!("if {}: see(t)", conditions)]));
 }
 
@@ -1477,7 +1477,7 @@ fn traits_without_a_body() {
         "def type P for T: type, U: type = {x: T, y: U}\ndef Equal^P[T, U] for T: Equal, U: Equal\ndef type X = P[i32, String]",
         "def type V for N: size = {x: Array[i32, N]}\ndef Equal^V[N] for N: size\ndef type X = V[3]",
     ] {
-        accepts(&with(ty, "a == b && !(a != b)"));
+        accepts(&with(ty, "a == b and not (a != b)"));
     }
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
@@ -2239,7 +2239,7 @@ fn moves_follow_the_flow_of_control() {
     rejects(&body(&["if x: eat(a.give)", "see(a)"]), "`a` is used after it was moved");
     rejects(&body(&["while x:", "    eat(a.give)"]), "`a` is used after it was moved");
     rejects(&body(&["for i in range(0, 3):", "    see(a)", "    eat(a.give)"]), "`a` is used after it was moved");
-    rejects(&body(&["let t = x && eat(a.give) == 1", "see(a)"]), "`a` is used after it was moved");
+    rejects(&body(&["let t = x and eat(a.give) == 1", "see(a)"]), "`a` is used after it was moved");
     let errors = run(&[("", &body(&["while x:", "    eat(a.give)"]))], 1).unwrap_err();
     assert_eq!(errors.len(), 1, "{:?}", errors);
 }
@@ -3321,23 +3321,23 @@ fn conditions_with_patterns() {
         )
     };
     accepts(&with("if let Some(n) = o: print(n)"));
-    accepts(&with("if let Some(n) = o && n > 1 && let Some(m) = p && m > n: print(n + m)\n    elif let A(n) = e: print(n)\n    else: print(0)"));
-    accepts(&with("if (o == p || p == o) && let Some(n) = o: print(n)"));
+    accepts(&with("if let Some(n) = o and n > 1 and let Some(m) = p and m > n: print(n + m)\n    elif let A(n) = e: print(n)\n    else: print(0)"));
+    accepts(&with("if (o == p or p == o) and let Some(n) = o: print(n)"));
     accepts(&with("let s: String = if let A(n) = e: n.toString() else: \"none\"\n    print(s)"));
-    accepts(&with("while let Some(x) = v.mut.pop() && let Some(y) = x.first(): print(y)"));
+    accepts(&with("while let Some(x) = v.mut.pop() and let Some(y) = x.first(): print(y)"));
     // The variables of a pattern are there for what comes after it, up to the end of the branch.
-    rejects(&with("if n > 1 && let Some(n) = o: print(n)"), "`n` is not defined");
+    rejects(&with("if n > 1 and let Some(n) = o: print(n)"), "`n` is not defined");
     rejects(&with("if let Some(n) = o: print(n)\n    else: print(n)"), "`n` is not defined");
     rejects(&with("if let Some(n) = o: print(n)\n    print(n)"), "`n` is not defined");
-    accepts(&with("if let Some(n) = o && let Some(n) = Some(n.toString()): print(n + \"\")"));
+    accepts(&with("if let Some(n) = o and let Some(n) = Some(n.toString()): print(n + \"\")"));
 
     rejects(&with("if let n = o: print(n)"), "this pattern fits every value, so it is no condition");
     rejects(&with("while let (a, b) = (o, p): print(a == b)"), "this pattern fits every value, so it is no condition");
     rejects(&with("if let Same(n) = o: print(n)"), "has no variant `Same`");
-    rejects(&with("if let Some(n) = o && n: print(n)"), "expected `bool`");
+    rejects(&with("if let Some(n) = o and n: print(n)"), "expected `bool`");
     rejects(&with("let n: i32 = if let Some(n) = o: n"), "there is no `else`");
     // One mistake in an `else` that several conditions share is one error.
-    let errors = run(&[("", &with("if let Some(n) = o && let Some(m) = p && n > m: print(n)\n    else: print(missing)"))], 1).unwrap_err();
+    let errors = run(&[("", &with("if let Some(n) = o and let Some(m) = p and n > m: print(n)\n    else: print(missing)"))], 1).unwrap_err();
     assert_eq!(errors.len(), 1, "{:?}", errors);
 }
 
@@ -3351,21 +3351,21 @@ fn conditions_move_and_borrow() {
         )
     };
     accepts(&with("if let Some(x) = t.give: eat(x.give)"));
-    accepts(&with("if let Some(x) = t && c: eat(x.give)\n    else: all(t.give)"));
-    accepts(&with("if c && let Some(x) = t.give: eat(x.give)"));
+    accepts(&with("if let Some(x) = t and c: eat(x.give)\n    else: all(t.give)"));
+    accepts(&with("if c and let Some(x) = t.give: eat(x.give)"));
     // It is only gone if `c` is true, but nobody knows that.
-    rejects(&with("if c && let Some(x) = t.give && let Node(_, _, _) = x: eat(x.give)\n    else: all(t.give)"), "`t` is used after it was moved");
-    rejects(&with("if let Some(x) = t.give && c: eat(x.give)\n    all(t.give)"), "`t` is used after it was moved");
-    rejects(&with("while let Some(x) = t.give && c: eat(x.give)"), "`t` is used after it was moved");
-    rejects(&with("while let Some(x) = t && c: eat(x.give)"), "`t` is used after it was moved");
+    rejects(&with("if c and let Some(x) = t.give and let Node(_, _, _) = x: eat(x.give)\n    else: all(t.give)"), "`t` is used after it was moved");
+    rejects(&with("if let Some(x) = t.give and c: eat(x.give)\n    all(t.give)"), "`t` is used after it was moved");
+    rejects(&with("while let Some(x) = t.give and c: eat(x.give)"), "`t` is used after it was moved");
+    rejects(&with("while let Some(x) = t and c: eat(x.give)"), "`t` is used after it was moved");
     rejects(&with("let Some(x) = t.give else: return all(t.give)\n    eat(x.give)"), "`t` is used after it was moved");
     accepts(&with("let Some(x) = t.give else: return\n    eat(x.give)"));
     accepts(&with("let Some(x) = v.first() else:\n        v.mut.push([1])\n        return\n    print(x)"));
     // A `return` in the `else` does not count for what comes after it.
     accepts(&with("let Some(x) = v.first() else: return all(t.give)\n    print(x)\n    all(t.give)"));
 
-    accepts(&with("if let Some(x) = v.first() && x.len() > 1: print(x)\n    else: v.mut.push([1])"));
-    rejects(&with("if let Some(x) = v.first() && let Some(y) = v.mut.pop(): print((x.len(), y.len()))"), "`v` cannot be changed while it is borrowed");
+    accepts(&with("if let Some(x) = v.first() and x.len() > 1: print(x)\n    else: v.mut.push([1])"));
+    rejects(&with("if let Some(x) = v.first() and let Some(y) = v.mut.pop(): print((x.len(), y.len()))"), "`v` cannot be changed while it is borrowed");
     rejects(&with("if let Some(x) = v.first():\n        v.mut.push([1])\n        print(x)"), "`v` cannot be changed while it is borrowed");
     rejects(&with("while let Some(x) = v.first():\n        v.mut.pop()\n        print(x)"), "`v` cannot be changed while it is borrowed");
     rejects(&with("let Some(x) = v.first() else: return\n    v.mut.push([1])\n    print(x)"), "`v` cannot be changed while it is borrowed");
@@ -3373,19 +3373,19 @@ fn conditions_move_and_borrow() {
     let kept = |last: &str| {
         with(&format!(
             "let refs: Vec[ref Vec[i32]] = []\n    let empty = [1]\n    refs.mut.push(empty.ref)\n    \
-             if let Some(x) = v.mut.pop() && add(refs.mut, x) && c: print(1)\n    else: {}\n\
+             if let Some(x) = v.mut.pop() and add(refs.mut, x) and c: print(1)\n    else: {}\n\
              def add(refs: mut Vec[ref Vec[i32]], x: ref Vec[i32]) -> bool =\n    refs.mut.push(x)\n    true",
             last
         ))
     };
     rejects(&kept("print(refs.len())"), "`x`");
     accepts(&kept("print(2)"));
-    let result = "def f(v: Vec[Vec[i32]], other: Vec[i32]) -> ref[v] Vec[i32] =\n    if let Some(x) = v.first() && x.len() > 1: x\n    else: ";
+    let result = "def f(v: Vec[Vec[i32]], other: Vec[i32]) -> ref[v] Vec[i32] =\n    if let Some(x) = v.first() and x.len() > 1: x\n    else: ";
     accepts(&format!("{}v[0]", result));
     rejects(&format!("{}other", result), "`other`");
 
-    accepts("def f(o: mut Option[i32]) -> () =\n    if let Some(x) = o.mut && x > 1: x = 2");
-    rejects("def f(o: Option[i32]) -> () =\n    if let Some(x) = o && x > 1: x = 2", "To change what is in `o`, take `o.mut` apart");
+    accepts("def f(o: mut Option[i32]) -> () =\n    if let Some(x) = o.mut and x > 1: x = 2");
+    rejects("def f(o: Option[i32]) -> () =\n    if let Some(x) = o and x > 1: x = 2", "To change what is in `o`, take `o.mut` apart");
     accepts("def f(o: mut Option[i32]) -> () =\n    let Some(x) = o.mut else: return\n    x = 2");
 }
 
@@ -3419,12 +3419,12 @@ fn what_must_be_used_needs_an_else() {
     rejects(&with("if let Ok(n) = risky(): print(n)"), &format!("{}. Add an `else`. If the error does not matter, write `let Some(...) = value.ok()`", result));
     rejects(&with("if let Err(e) = risky(): print(e)"), &format!("{}. Add an `else`. If only the error matters, write `let Some(...) = value.err()`", result));
     rejects(&with("if let Ok(n) = r: print(n)"), result);
-    rejects(&with("if b && let Ok(n) = r && n > 1: print(n)\n    elif b: print(1)"), result);
+    rejects(&with("if b and let Ok(n) = r and n > 1: print(n)\n    elif b: print(1)"), result);
     rejects(&with("while let Ok(n) = risky(): print(n)"), &format!("{}. Use a `match` in the loop", result));
     // Any type can say it.
     rejects(&with("if let Insert(s) = c: print(s)"), "a `Change` has to be used, but this ignores one that does not fit. Add an `else`");
     accepts(&with("if let X(n) = p: print(n)"));
-    accepts(&with("if let Ok(n) = risky() && n > 1: print(n)\n    else: print(1)"));
+    accepts(&with("if let Ok(n) = risky() and n > 1: print(n)\n    else: print(1)"));
     accepts(&with("if let Insert(s) = c: print(s)\n    else: ()"));
     accepts(&with("if let Some(n) = risky().ok(): print(n)\n    if let Some(e) = r.err(): print(e)\n    while let Some(n) = risky().ok(): print(n)"));
     accepts(&with("let Ok(n) = risky() else: return\n    print(n)"));

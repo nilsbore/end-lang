@@ -2,7 +2,7 @@
 //
 // The grammar decides where a line can end, by which tokens are valid. So inside brackets, and after an operator
 // or comma, nothing is made here, and the line goes on. The scanner adds what the lexer of the compiler knows from
-// the text: a line that starts with an operator or `.` continues the one before if it is indented more, one that
+// the text: a line that starts with an operator, `.`, `and` or `or` continues the one before if it is indented more, one that
 // starts with `else`, `elif` or `|` belongs to what is above it, and a block after `=>` inside brackets ends at
 // the `,` or bracket after it.
 
@@ -51,21 +51,18 @@ static Start line_start(TSLexer *lexer) {
         case '=': case '!':
             advance(lexer);
             return lexer->lookahead == '=' ? CONTINUES : OTHER;
-        case '&':
-            advance(lexer);
-            return lexer->lookahead == '&' ? CONTINUES : OTHER;
         case '|':
-            advance(lexer);
-            return lexer->lookahead == '|' ? CONTINUES : BELONGS_ABOVE;
-        case 'e': {
-            char word[5] = {0};
+            return BELONGS_ABOVE;
+        case 'a': case 'e': case 'o': {
+            char word[6] = {0};
             int length = 0;
             while (is_word(lexer->lookahead) && length < 5) {
                 word[length++] = (char)lexer->lookahead;
                 advance(lexer);
             }
-            bool whole = length == 4 && !is_word(lexer->lookahead);
-            return whole && (strncmp(word, "else", 4) == 0 || strncmp(word, "elif", 4) == 0) ? BELONGS_ABOVE : OTHER;
+            if (is_word(lexer->lookahead)) return OTHER;
+            if (strcmp(word, "and") == 0 || strcmp(word, "or") == 0) return CONTINUES;
+            return strcmp(word, "else") == 0 || strcmp(word, "elif") == 0 ? BELONGS_ABOVE : OTHER;
         }
         default:
             return OTHER;

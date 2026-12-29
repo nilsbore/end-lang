@@ -94,6 +94,10 @@
         "named": true
       },
       {
+        "type": "not_expression",
+        "named": true
+      },
+      {
         "type": "parenthesized",
         "named": true
       },
@@ -496,10 +500,6 @@
             "named": false
           },
           {
-            "type": "&&",
-            "named": false
-          },
-          {
             "type": "*",
             "named": false
           },
@@ -536,7 +536,11 @@
             "named": false
           },
           {
-            "type": "||",
+            "type": "and",
+            "named": false
+          },
+          {
+            "type": "or",
             "named": false
           }
         ]
@@ -1714,6 +1718,22 @@
     }
   },
   {
+    "type": "not_expression",
+    "named": true,
+    "fields": {
+      "operand": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "open",
     "named": true,
     "fields": {
@@ -2395,10 +2415,6 @@
         "required": true,
         "types": [
           {
-            "type": "!",
-            "named": false
-          },
-          {
             "type": "-",
             "named": false
           }
@@ -2580,10 +2596,6 @@
     "fields": {}
   },
   {
-    "type": "!",
-    "named": false
-  },
-  {
     "type": "!=",
     "named": false
   },
@@ -2593,10 +2605,6 @@
   },
   {
     "type": "%",
-    "named": false
-  },
-  {
-    "type": "&&",
     "named": false
   },
   {
@@ -2689,6 +2697,10 @@
   },
   {
     "type": "^",
+    "named": false
+  },
+  {
+    "type": "and",
     "named": false
   },
   {
@@ -2821,7 +2833,15 @@
     "named": false
   },
   {
+    "type": "not",
+    "named": false
+  },
+  {
     "type": "open",
+    "named": false
+  },
+  {
+    "type": "or",
     "named": false
   },
   {
@@ -2898,10 +2918,6 @@
   },
   {
     "type": "|",
-    "named": false
-  },
-  {
-    "type": "||",
     "named": false
   },
   {

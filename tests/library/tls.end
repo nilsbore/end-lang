@@ -81,7 +81,7 @@ def test "large amounts in both directions" -> Result[(), {message: String}] =
         let own = connection.share
         let writer = spawn(fn() => own.writeBytes(data).isOk())
         let found = connection.readExactly(count)?
-        assert(found == data && writer.wait())
+        assert(found == data and writer.wait())
         connection.finish()?
         Ok(()))
 
@@ -136,5 +136,5 @@ def test "too slow" -> Result[(), {message: String}] =
     Ok(())
 
 def test "certificates that are none" =
-    assert(Trust.only("").isErr() && Trust.only("x").isErr() && Trust.only(key).isErr() && Trust.only(certificate).isOk())
-    assert(Identity.of(certificate, "").isErr() && Identity.of(key, certificate).isErr() && Identity.of(certificate, key).isOk())
+    assert(Trust.only("").isErr() and Trust.only("x").isErr() and Trust.only(key).isErr() and Trust.only(certificate).isOk())
+    assert(Identity.of(certificate, "").isErr() and Identity.of(key, certificate).isErr() and Identity.of(certificate, key).isOk())

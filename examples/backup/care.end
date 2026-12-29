@@ -29,7 +29,7 @@ export def check(store: Store, repairs: bool) -> Result[Report, Locked | StoreEr
         report.snapshots = report.snapshots + 1
         match readSnapshot(store, name):
         | Ok(snapshot) => for file in snapshot.files:
-            if !file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(name + ": " + file.path + " cannot be restored completely")
+            if not file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(name + ": " + file.path + " cannot be restored completely")
         | Err(StoreError(e)) => return Err(e)
         | Err({message}) => report.problems.mut.push(message)
     let _ = lock.give
@@ -51,7 +51,7 @@ export def prune(store: Store, keep: i32) -> Result[Pruned, Locked | NotStored |
         count = count + 1
         if count > keep: old.mut.push(name)
         else: for file in snapshot.files: needed.mut.addAll(file.sums.items())
-    let unused = store.list("objects/")?.filter(fn(name) => !needed.contains(sumIn(name)))
+    let unused = store.list("objects/")?.filter(fn(name) => not needed.contains(sumIn(name)))
     # Snapshots first. If this stops in the middle, there are objects that nobody needs, but no snapshot without its objects.
     for name in old: store.remove(name)?
     for name in unused: store.remove(name)?

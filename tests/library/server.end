@@ -22,7 +22,7 @@ def saidWith(bytes: String, size: i32, answer: (Request) -> Response) -> String 
     answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
     let lines = fromUtf8Lossy(answers.get()).split("\r\n")
     let is_known = fn(line: String) => ["Date:", "X-Content", "Content-Type"].any(fn(start) => line.startsWith(start))
-    lines.filter(fn(line) => !is_known(line)).items().join("|")
+    lines.filter(fn(line) => not is_known(line)).items().join("|")
 
 # It must not matter how the bytes arrive.
 def answers(bytes: String) -> String =
@@ -135,7 +135,7 @@ def test "stops without waiting for idle connections" -> Result[(), {message: St
     let connection = connect("127.0.0.1", server.address.port)?.give.within(seconds(20))
     for path in ["/a", "/b"]:
         connection.write("GET " + path + " HTTP/1.1\r\nHost: h\r\n\r\n")?
-        while !connection.readLine()?.or("").isEmpty(): ()
+        while not connection.readLine()?.or("").isEmpty(): ()
         assertEqual(connection.readExactly(2)?, path.bytes())
     let start = Instant.now()
     server.give.stop()

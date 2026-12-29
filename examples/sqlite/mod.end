@@ -70,7 +70,7 @@ export def Database.query(self: Database, sql: String, values: Vec[Value]) -> Re
 export def Database.rows(self: Database, sql: String, values: Vec[Value]) -> Result[Rows, SqlError] =
     let prepared = prepare(self.connection, sql)
     if prepared.code != 0: return Err({code = prepared.code, message = prepared.message + ", in `" + sql + "`"})
-    if !prepared.rest.trim().isEmpty(): return Err(mistake("there is more than one statement in `" + sql + "`. Use `script` for that"))
+    if not prepared.rest.trim().isEmpty(): return Err(mistake("there is more than one statement in `" + sql + "`. Use `script` for that"))
     let statement = prepared.statement.give.okOr(mistake("there is no statement in `" + sql + "`"))?
     let needed = parameters(statement)
     if needed != values.len():

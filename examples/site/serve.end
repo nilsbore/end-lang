@@ -51,7 +51,7 @@ def script: String = join([
 def answer(request: Request, directory: Path, readers: Readers) -> Response =
     if request.path == "/.changes": return webSocket(request, fn(socket) => follow(readers, socket))
     let name = request.path.stripPrefix("/").or("")
-    let found = fileResponse(directory, if name.isEmpty() || name.endsWith("/"): name + "index.html" else: name)
+    let found = fileResponse(directory, if name.isEmpty() or name.endsWith("/"): name + "index.html" else: name)
     if found.status != 404: return found.give.header("Cache-Control", "no-cache")
     fileResponse(directory, "404/index.html").withStatus(404)
 

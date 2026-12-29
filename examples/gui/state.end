@@ -42,7 +42,7 @@ export def Ui.watch(self: Ui, reader: i32, before: Set[i32], compute: () -> T) -
 export def Ui.forget(self: Ui, reader: i32, before: Set[i32], kept: Set[i32]) -> () =
     self.core.change(fn(core) =>
         for id in before:
-            if !kept.contains(id):
+            if not kept.contains(id):
                 let readers = core.readers.mut.at(id, Set.new())
                 readers.mut.remove(reader)
                 # The state could be gone as well
@@ -85,7 +85,7 @@ def State[T].changed(self: State[T]) -> () for T: type =
     let is_first = self.ui.core.change(fn(core) =>
         let was_empty = core.outdated.isEmpty()
         if let Some(readers) = core.readers.get(self.id): core.outdated.mut.addAll(readers.items())
-        was_empty && !core.outdated.isEmpty())
+        was_empty and not core.outdated.isEmpty())
     # Once is enough until somebody takes care of it
     if is_first: self.ui.wake()
 

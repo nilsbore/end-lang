@@ -54,9 +54,9 @@ export def Match.text(self: Match) -> String = self.whole.slice(self.start, self
 # What the group with this number found, from left to right. The first one is 1, and 0 is everything. `None` if that part was not used, as with
 # `(a)|b`.
 export def Match.group(self: Match, number: i32) -> Option[String] =
-    if number < 0 || number >= self.names.len(): panic("there is no group " + number.toString() + " in the pattern")
+    if number < 0 or number >= self.names.len(): panic("there is no group " + number.toString() + " in the pattern")
     let (start, end) = (self.slots[2 * number], self.slots[2 * number + 1])
-    if start < 0 || end < 0: None
+    if start < 0 or end < 0: None
     else: Some(self.whole.slice(start, end))
 
 export def Match.named(self: Match, name: String) -> Option[String] = match self.names.find(Some(name)):
@@ -81,7 +81,7 @@ def Iterate[Match]^Matches.next(self: mut Matches) -> Option[Match] =
         let found = self.regex.search(self.text, self.at, false)?
         self.at = found.end
         # Nothing, right after the one before, does not count.
-        let is_new = found.start < found.end || found.start != self.last
+        let is_new = found.start < found.end or found.start != self.last
         if found.start == found.end:
             self.at = self.at + self.text.slice(self.at, self.text.len()).chars().peek().map(fn(c) => c.utf8Len()).or(1)
         self.last = found.end
@@ -120,7 +120,7 @@ def type Class without copy = {
     ignores_case: bool,
 }
 
-def isWord(c: char) -> bool = c.isAlphanumeric() || c == '_'
+def isWord(c: char) -> bool = c.isAlphanumeric() or c == '_'
 
 def type Node without copy =
     | Nothing
@@ -166,7 +166,7 @@ export def regex(pattern: String) -> Result[Regex, BadRegex] =
 def PatternReader.flags(self: mut PatternReader) -> Result[(), BadRegex] =
     let rest = self.chars.rest().stripPrefix("(?").or("")
     let (letters, _) = rest.splitOnce(")").or(("", ""))
-    if letters.isEmpty() || letters.chars().any(fn(c) => c != 'i' && c != 'm' && c != 's'): return Ok(())
+    if letters.isEmpty() or letters.chars().any(fn(c) => c != 'i' and c != 'm' and c != 's'): return Ok(())
     self.ignores_case = letters.contains("i")
     self.has_lines = letters.contains("m")
     self.dot_is_all = letters.contains("s")
@@ -203,13 +203,13 @@ def PatternReader.repeated(self: mut PatternReader) -> Result[Node, BadRegex] =
         elif self.mut.eat('?'): (0, 1)
         elif self.mut.eat('{'):
             let least = self.mut.number()?
-            let most = if !self.mut.eat(','): least elif self.chars.peek() == Some('}'): -1 else: self.mut.number()?
-            if !self.mut.eat('}'): return Err(bad(self.chars.offset(), "a `}` is missing"))
-            if most >= 0 && most < least: return Err(bad(start, "this is at most less than at least"))
+            let most = if not self.mut.eat(','): least elif self.chars.peek() == Some('}'): -1 else: self.mut.number()?
+            if not self.mut.eat('}'): return Err(bad(self.chars.offset(), "a `}` is missing"))
+            if most >= 0 and most < least: return Err(bad(start, "this is at most less than at least"))
             (least, most)
         else: return Ok(node)
-    let is_greedy = !self.mut.eat('?')
-    if let Some(c) = self.chars.peek() && (c == '*' || c == '+' || c == '?' || c == '{'):
+    let is_greedy = not self.mut.eat('?')
+    if let Some(c) = self.chars.peek() and (c == '*' or c == '+' or c == '?' or c == '{'):
         return Err(bad(self.chars.offset(), "this repeats something that repeats already. Put `(?:...)` around that"))
     Ok(Times(node.give, least, most, is_greedy))
 
@@ -232,7 +232,7 @@ def PatternReader.atom(self: mut PatternReader) -> Result[Node, BadRegex] =
     | '[' => self.mut.class(start)
     | '\\' => self.mut.escape(start)
     | c =>
-        if c == '*' || c == '+' || c == '?': return Err(bad(start, "there is nothing that `" + c.toString() + "` could repeat. Write `\\" + c.toString() + "` for the character"))
+        if c == '*' or c == '+' or c == '?': return Err(bad(start, "there is nothing that `" + c.toString() + "` could repeat. Write `\\" + c.toString() + "` for the character"))
         if c == '{': return Err(bad(start, "there is nothing that `{` could repeat. Write `\\{` for the character"))
         Ok(Letter(c))
 
@@ -242,22 +242,22 @@ def PatternReader.group(self: mut PatternReader, start: i32) -> Result[Node, Bad
     let number = -1
     if self.mut.eat('?'):
         let rest = self.chars.rest()
-        if rest.startsWith("=") || rest.startsWith("!") || rest.startsWith("<=") || rest.startsWith("<!"):
+        if rest.startsWith("=") or rest.startsWith("!") or rest.startsWith("<=") or rest.startsWith("<!"):
             return Err(bad(start, "looking ahead or back is not possible"))
-        if !self.mut.eat(':'):
+        if not self.mut.eat(':'):
             self.mut.eat('P')
-            if !self.mut.eat('<'): return Err(bad(start, "after `(?` comes `:` or `<name>`, and letters such as `i` only at the start of the pattern"))
+            if not self.mut.eat('<'): return Err(bad(start, "after `(?` comes `:` or `<name>`, and letters such as `i` only at the start of the pattern"))
             let name = self.chars.rest().splitOnce(">").map(fn((name, _)) => name).or("")
-            if name.isEmpty() || !name.chars().all(fn(c) => isWord(c)): return Err(bad(self.chars.offset(), "a group needs a name of letters and digits, and a `>` after it"))
+            if name.isEmpty() or not name.chars().all(fn(c) => isWord(c)): return Err(bad(self.chars.offset(), "a group needs a name of letters and digits, and a `>` after it"))
             if self.names.contains(Some(name)): return Err(bad(self.chars.offset(), "there are two groups `" + name + "`"))
-            while !self.mut.eat('>'): self.chars.mut.next()
+            while not self.mut.eat('>'): self.chars.mut.next()
             number = self.names.len()
             self.names.mut.push(Some(name))
     else:
         number = self.names.len()
         self.names.mut.push(None)
     let inside = self.mut.either()?
-    if !self.mut.eat(')'): return Err(bad(start, "this `(` is never closed"))
+    if not self.mut.eat(')'): return Err(bad(start, "this `(` is never closed"))
     self.depth = self.depth - 1
     if number < 0: Ok(inside)
     else: Ok(Group(number, inside.give))
@@ -272,10 +272,10 @@ def PatternReader.escaped(self: mut PatternReader, start: i32) -> Result[(char, 
     | 'u' =>
         let wrong = bad(start, "a character is written as `\\u{e9}`")
         let digits = self.chars.rest().stripPrefix("{").okOr(wrong)?.splitOnce("}").map(fn((digits, _)) => digits).okOr(wrong)?
-        if digits.isEmpty() || digits.len() > 6: return Err(wrong)
+        if digits.isEmpty() or digits.len() > 6: return Err(wrong)
         let code = u32(0)
         for digit in digits.toLower().bytes():
-            let value = if digit >= 48 && digit <= 57: digit - 48 elif digit >= 97 && digit <= 102: digit - 87 else: return Err(wrong)
+            let value = if digit >= 48 and digit <= 57: digit - 48 elif digit >= 97 and digit <= 102: digit - 87 else: return Err(wrong)
             code = code * 16 + u32(value)
         for _ in range(0, digits.len() + 2): self.chars.mut.next()
         Ok((toChar(code).okOr(wrong)?, false))
@@ -297,22 +297,22 @@ def PatternReader.class(self: mut PatternReader, start: i32) -> Result[Node, Bad
     let is_other = self.mut.eat('^')
     let ranges: Vec[(char, char)] = []
     let kinds: Vec[char] = []
-    while !self.mut.eat(']'):
+    while not self.mut.eat(']'):
         let at = self.chars.offset()
         let first = self.chars.mut.next().okOr(bad(start, "this `[` is never closed"))?
         if first == '[': return Err(bad(at, "write `\\[` for this character"))
         let (first, is_kind) = if first == '\\': self.mut.escaped(at)? else: (first, false)
         let rest = self.chars.rest()
         if is_kind: kinds.mut.push(first)
-        elif rest.startsWith("-") && !rest.startsWith("-]"):
+        elif rest.startsWith("-") and not rest.startsWith("-]"):
             self.chars.mut.next()
             let at = self.chars.offset()
             let last = self.chars.mut.next().okOr(bad(start, "this `[` is never closed"))?
             let (last, is_kind) = if last == '\\': self.mut.escaped(at)? else: (last, false)
-            if is_kind || last < first: return Err(bad(at, "this is not after `" + first.toString() + "`"))
+            if is_kind or last < first: return Err(bad(at, "this is not after `" + first.toString() + "`"))
             ranges.mut.push((first, last))
         else: ranges.mut.push((first, first))
-    if ranges.isEmpty() && kinds.isEmpty(): return Err(bad(start, "there is nothing in these brackets. Write `\\]` for that character"))
+    if ranges.isEmpty() and kinds.isEmpty(): return Err(bad(start, "there is nothing in these brackets. Write `\\]` for that character"))
     Ok(OneOf({is_other, ranges.give, kinds.give, ignores_case = self.ignores_case}))
 
 def type Maker without copy = {code: Vec[i32], classes: Vec[i32], ignores_case: bool, has_lines: bool, dot_is_all: bool}
@@ -342,7 +342,7 @@ def Maker.add(self: mut Maker, node: Node) -> () =
     | Nothing => ()
     | Letter(c) =>
         let (lower, upper) = (c.toLower(), c.toUpper())
-        if self.ignores_case && lower != upper: self.mut.step(6, i32(u32(lower)), i32(u32(upper)))
+        if self.ignores_case and lower != upper: self.mut.step(6, i32(u32(lower)), i32(u32(upper)))
         else: self.mut.step(5, i32(u32(c)), 0)
     | Dot => self.mut.step(if self.dot_is_all: 8 else: 7, 0, 0)
     | OneOf(class) =>
