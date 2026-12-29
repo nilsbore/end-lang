@@ -11,7 +11,7 @@ def test "every day follows the one before" =
         for month in range(1, 13):
             for day in range(1, daysInMonth(year, month) + 1):
                 let found = date(year, month, day)
-                if found != expected.plusDays(count) || found.parts() != (year, month, day): panic(found.toString())
+                if found != expected.plusDays(count) or found.parts() != (year, month, day): panic(found.toString())
                 count = count + 1
     assertEqual((count, date(1, 1, 1).daysUntil(date(9999, 12, 31))), (3652059, 3652058))
 
@@ -27,7 +27,7 @@ def test "calculating with dates" =
     let start = date(2024, 1, 31)
     assertEqual([1, 2, 12, 13, -1, -2, -11].map(fn(n) => start.plusMonths(n).toString()), ["2024-02-29", "2024-03-31", "2025-01-31", "2025-02-28", "2023-12-31", "2023-11-30", "2023-02-28"])
     assertEqual((start.plusDays(30), start.plusDays(-31), start.daysUntil(date(2023, 12, 31))), (date(2024, 3, 1), date(2023, 12, 31), -31))
-    assert(start < date(2024, 2, 1) && toSet([start, date(2024, 1, 31)]).len() == 1)
+    assert(start < date(2024, 2, 1) and toSet([start, date(2024, 1, 31)]).len() == 1)
 
 def test "beyond the calendar" =
     shouldStop("only dates from the year 1 to 9999 can be used")
@@ -40,7 +40,7 @@ def test "reading dates" =
         | Ok(date) => panic(date.toString())
         | Err(e) => assertEqual(e.message, "`" + text + "` is not a date such as `2024-03-31`")
     assertEqual(parseDateTime("2024-02-29T23:59:58").map(fn(t) => (t.date.day(), t.hour(), t.minute(), t.second())).ok(), Some((29, 23, 59, 58)))
-    assert(parseDateTime("2024-02-29T24:00:00").isErr() && parseDateTime("2024-02-29T12:00:00Z").isErr())
+    assert(parseDateTime("2024-02-29T24:00:00").isErr() and parseDateTime("2024-02-29T12:00:00Z").isErr())
 
 def test "moments" =
     let read = fn(text: String) => match parseMoment(text):
@@ -61,7 +61,7 @@ def test "calculating with moments" =
     assertEqual((start + seconds(90) - start, start - (start + seconds(1))), (seconds(90), seconds(0)))
     assert(start < start + microseconds(1))
     let now = Moment.now()
-    assert(now.toUnix() > 1700000000 && Moment.now() >= now && now.text(Local).startsWith(today(Local).year().toString()))
+    assert(now.toUnix() > 1700000000 and Moment.now() >= now and now.text(Local).startsWith(today(Local).year().toString()))
 
 def test "zones" =
     let moment = Moment.ofUnix(1000000000)

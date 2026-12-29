@@ -87,7 +87,7 @@ export def startRude(count: i32, extra: String) -> (Address, Task[()]) =
             for i in range(0, count):
                 match own.accept():
                 | Some(connection) =>
-                    while !connection.readLine().or(None).or("").isEmpty(): ()
+                    while not connection.readLine().or(None).or("").isEmpty(): ()
                     connection.write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + i.toString() + extra).or(())
                 | None => ())
         (listener.address, task)

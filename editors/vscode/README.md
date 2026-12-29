@@ -45,3 +45,5 @@ indent = { tab-width = 4, unit = "    " }
 roots = ["dacapo.toml"]
 language-servers = ["end"]
 ```
+
+Colors in Helix and Neovim come from the tree-sitter grammar in `editors/tree-sitter-end`, whose README says how to install it.

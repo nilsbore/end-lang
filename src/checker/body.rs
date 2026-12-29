@@ -227,7 +227,7 @@ fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignE
             Err(format!("`{}` is `{}`, which cannot be compared{}", name, env.show(part), hint))
         }
     };
-    let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" && ") };
+    let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" and ") };
     let shape = Infer::new(env, &def.generics);
     let code = if let Some((id, args)) = shape.as_enum(ty) {
         let variants = env.variants(id).unwrap_or_default();

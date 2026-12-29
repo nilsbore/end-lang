@@ -62,10 +62,10 @@ def is_empty(text: String) -> bool = ["", "-", "n/a", "NULL"].contains(text)
 # Not everybody has an account
 def customer_of(text: String) -> String =
     if is_empty(text): "(guest)"
-    else: join(text.split(" ").filter(fn(part) => !part.isEmpty()), " ")
+    else: join(text.split(" ").filter(fn(part) => not part.isEmpty()), " ")
 
 def quantity_of(text: String) -> Result[i32, Missing | Invalid] =
-    if let Some(n) = required(text, "quantity")?.toInt() && n >= 1 && n <= 10000: Ok(i32(n))
+    if let Some(n) = required(text, "quantity")?.toInt() and n >= 1 and n <= 10000: Ok(i32(n))
     else: Err(Invalid(column = "quantity", text = text))
 
 # `1234.5`, `EUR 1,234.50` or `12.50 EUR`
@@ -73,7 +73,7 @@ export def cents_of(text: String) -> Result[i64, Missing | Invalid] =
     let invalid = Invalid(column = "price", text = text)
     let digits = required(text, "price")?.replace("EUR", "").replace(",", "").trim()
     let parts = digits.split(".")
-    if parts.len() > 2 || digits.startsWith("-"): return Err(invalid)
+    if parts.len() > 2 or digits.startsWith("-"): return Err(invalid)
     let whole = parts[0].toInt().okOr(invalid)?
     if parts.len() == 1: return Ok(whole * 100)
     let fraction = parts[1].toInt().okOr(invalid)?
@@ -89,7 +89,7 @@ export def date_of(text: String) -> Result[Date, Missing | Invalid] =
     let (year, month, day) = if given_as.contains("-"): order_of(given_as.split("-"), 0, 1, 2).okOr(invalid)?
     elif given_as.contains("."): order_of(given_as.split("."), 2, 1, 0).okOr(invalid)?
     else: order_of(given_as.split("/"), 2, 0, 1).okOr(invalid)?
-    if year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > days_in(year, month): return Err(invalid)
+    if year < 1990 or year > 2100 or month < 1 or month > 12 or day < 1 or day > days_in(year, month): return Err(invalid)
     Ok({year, month, day})
 
 def order_of(parts: Vec[String], year: i32, month: i32, day: i32) -> Option[(i32, i32, i32)] =
@@ -97,12 +97,12 @@ def order_of(parts: Vec[String], year: i32, month: i32, day: i32) -> Option[(i32
     Some((number(parts[year])?, number(parts[month])?, number(parts[day])?))
 
 def number(text: String) -> Option[i32] = match text.toInt():
-    | Some(n) => if n >= 0 && n < 10000: Some(i32(n))
+    | Some(n) => if n >= 0 and n < 10000: Some(i32(n))
     else: None
     | None => None
 
 def days_in(year: i32, month: i32) -> i32 =
-    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let is_leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     if month == 2: if is_leap: 29
     else: 28
     elif [4, 6, 9, 11].contains(month): 30

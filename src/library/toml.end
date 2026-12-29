@@ -64,7 +64,7 @@ export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value
 # An integer that is in the range, which does not include its end.
 export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
     let value = self.integer()?
-    if value >= i64(numbers.start) && value < i64(numbers.end): return Ok(i32(value))
+    if value >= i64(numbers.start) and value < i64(numbers.end): return Ok(i32(value))
     let expected = "from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
     Err(WrongType(path = self.path, message = self.path + " should be " + expected + ", but is " + value.toString()))
 
@@ -121,7 +121,7 @@ export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = 
 # An error if there are other keys, for settings that somebody could have misspelled.
 export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
     for (key, part) in self.entries()?:
-        if !keys.contains(key):
+        if not keys.contains(key):
             return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
     Ok(())
 
@@ -224,21 +224,21 @@ export def parseToml(text: String) -> Result[Value, TomlError] =
 def add_header(table: mut Branch, path: Vec[String], at: i32, is_group: bool) -> Result[(), String] =
     let name = path[at]
     let is_last = at == path.len() - 1
-    if !table.entries.contains(name):
-        table.entries[name] = if !is_last: Tree(branch(Implied))
+    if not table.entries.contains(name):
+        table.entries[name] = if not is_last: Tree(branch(Implied))
         elif is_group: Group([])
         else: Tree(branch(Implied))
     match table.entries[name].mut:
     | Leaf(_) => Err(shown(path, at) + " has a value already")
     | Tree(inner) =>
-        if !is_last: return add_header(inner.mut, path, at + 1, is_group)
+        if not is_last: return add_header(inner.mut, path, at + 1, is_group)
         if is_group: return Err(shown(path, at) + " is a table already, and not a list of tables")
         if inner.origin != Implied: return Err(shown(path, at) + " is defined twice")
         inner.origin = Header
         Ok(())
     | Group(all) =>
         if is_last:
-            if !is_group: return Err(shown(path, at) + " is a list of tables, so it needs [[...]]")
+            if not is_group: return Err(shown(path, at) + " is a list of tables, so it needs [[...]]")
             all.mut.push(branch(Header))
             return Ok(())
         let last = all.len() - 1
@@ -261,7 +261,7 @@ def add_value(table: mut Branch, path: Vec[String], at: i32, value: given Value)
         if is_known: return Err(shown(path, at) + " is defined twice")
         table.entries[name] = Leaf(value.give)
         return Ok(())
-    if !is_known: table.entries[name] = Tree(branch(Dotted))
+    if not is_known: table.entries[name] = Tree(branch(Dotted))
     match table.entries[name].mut:
     | Tree(inner) =>
         if inner.origin != Dotted: return Err(shown(path, at) + " has a header, so nothing can be added to it here")
@@ -321,19 +321,19 @@ def Parser.expect(self: mut Parser, expected: char) -> Result[(), TomlError] =
     self.mut.expect_here(expected)
 
 def Parser.skip_spaces(self: mut Parser) -> () =
-    while self.mut.eat(' ') || self.mut.eat('\t'): pass
+    while self.mut.eat(' ') or self.mut.eat('\t'): pass
 
 # A line break, if there is one. A `\r` alone is not.
 def Parser.line_break(self: mut Parser) -> bool =
     if self.mut.eat('\n'): return true
     let ahead = self.chars.share
-    if ahead.mut.next() == Some('\r') && ahead.mut.next() == Some('\n'):
+    if ahead.mut.next() == Some('\r') and ahead.mut.next() == Some('\n'):
         self.chars = ahead.give
         return true
     false
 
 def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
-    if !self.mut.eat('#'): return Ok(())
+    if not self.mut.eat('#'): return Ok(())
     while true:
         match self.chars.peek():
         | None => return Ok(())
@@ -349,7 +349,7 @@ def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
 def Parser.end_of_line(self: mut Parser) -> Result[(), TomlError] =
     self.mut.skip_spaces()
     self.mut.comment()?
-    if self.chars.peek().isNone() || self.mut.line_break(): Ok(())
+    if self.chars.peek().isNone() or self.mut.line_break(): Ok(())
     else: Err(self.error("expected the end of the line, found " + self.next_shown()))
 
 # Spaces, line breaks and comments.
@@ -357,11 +357,11 @@ def Parser.skip_lines(self: mut Parser) -> Result[(), TomlError] =
     while true:
         self.mut.skip_spaces()
         self.mut.comment()?
-        if !self.mut.line_break(): return Ok(())
+        if not self.mut.line_break(): return Ok(())
 
-def is_forbidden(c: char) -> bool = c < ' ' && c != '\t' || c == '\x7f'
+def is_forbidden(c: char) -> bool = c < ' ' and c != '\t' or c == '\x7f'
 
-def is_bare(c: char) -> bool = c.isAscii() && c.isAlphanumeric() || c == '_' || c == '-'
+def is_bare(c: char) -> bool = c.isAscii() and c.isAlphanumeric() or c == '_' or c == '-'
 
 # Keys
 
@@ -381,15 +381,15 @@ def Parser.key(self: mut Parser) -> Result[Vec[String], TomlError] =
             | _ => self.mut.while_(fn(c) => is_bare(c)))
         let last = parts[parts.len() - 1]
         # Only one in quotes can be empty
-        if last.isEmpty() && !self.is_after_quote(): return Err(self.error("expected a key, found " + self.next_shown()))
+        if last.isEmpty() and not self.is_after_quote(): return Err(self.error("expected a key, found " + self.next_shown()))
         self.check_depth(parts.len())?
         self.mut.skip_spaces()
-        if !self.mut.eat('.'): return Ok(parts)
+        if not self.mut.eat('.'): return Ok(parts)
 
 def Parser.is_after_quote(self: Parser) -> bool =
     let at = self.chars.offset()
     let before = self.text.get(at - 1, at)
-    before == Some("\"") || before == Some("'")
+    before == Some("\"") or before == Some("'")
 
 def Parser.while_(self: mut Parser, test: (char) -> bool) -> String =
     let start = self.chars.offset()
@@ -419,14 +419,14 @@ def Parser.value(self: mut Parser) -> Result[Value, TomlError] = match self.char
     | Some('{') => self.mut.inline_table()
     | _ =>
         let start = self.chars.offset()
-        let word = self.mut.while_(fn(c) => is_bare(c) || c == '+' || c == '.' || c == ':')
+        let word = self.mut.while_(fn(c) => is_bare(c) or c == '+' or c == '.' or c == ':')
         if word.isEmpty(): return Err(self.error("expected a value, found " + self.next_shown()))
         # A date and a time can have a space between them
         let ahead = self.chars.share
-        if word.len() == 10 && word.get(4, 5) == Some("-") && ahead.mut.next() == Some(' ')
-            && ahead.peek().map(fn(c) => c.isDigit()).or(false):
+        if word.len() == 10 and word.get(4, 5) == Some("-") and ahead.mut.next() == Some(' ')
+            and ahead.peek().map(fn(c) => c.isDigit()).or(false):
             self.chars = ahead.give
-            word = word + "T" + self.mut.while_(fn(c) => is_bare(c) || c == '+' || c == '.' || c == ':')
+            word = word + "T" + self.mut.while_(fn(c) => is_bare(c) or c == '+' or c == '.' or c == ':')
         scalar(word).mapErr(fn(message) => self.error_at(start, message))
 
 def Parser.list(self: mut Parser) -> Result[Value, TomlError] =
@@ -437,7 +437,7 @@ def Parser.list(self: mut Parser) -> Result[Value, TomlError] =
         if self.mut.eat(']'): return Ok(List(items))
         items.mut.push(self.mut.value_in(1)?)
         self.mut.skip_lines()?
-        if !self.mut.eat(','):
+        if not self.mut.eat(','):
             if self.mut.eat(']'): return Ok(List(items))
             return Err(self.error("expected `,` or `]`, found " + self.next_shown()))
 
@@ -454,7 +454,7 @@ def Parser.inline_table(self: mut Parser) -> Result[Value, TomlError] =
         let value = self.mut.value_in(path.len())?
         add_value(table.mut, path, 0, value.give).mapErr(fn(message) => self.error_at(start, message))?
         self.mut.skip_lines()?
-        if !self.mut.eat(','):
+        if not self.mut.eat(','):
             if self.mut.eat('}'): return Ok(finished(table.give))
             return Err(self.error("expected `,` or `}`, found " + self.next_shown()))
 
@@ -472,7 +472,7 @@ def Parser.eat_quotes(self: mut Parser, quote: char) -> bool =
 def Parser.last_quotes(self: mut Parser, quote: char) -> Option[String] =
     let ahead = self.chars.share
     let count = 0
-    while count < 5 && ahead.peek() == Some(quote):
+    while count < 5 and ahead.peek() == Some(quote):
         ahead.mut.next()
         count = count + 1
     if count < 3: return None
@@ -487,7 +487,7 @@ def Parser.literal(self: mut Parser, has_lines: bool) -> Result[String, TomlErro
         let end = self.chars.offset()
         match self.chars.peek():
         | Some('\'') =>
-            if !has_lines:
+            if not has_lines:
                 self.chars.mut.next()
                 return Ok(self.text.slice(start, end))
             match self.mut.last_quotes('\''):
@@ -505,7 +505,7 @@ def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError]
         let end = self.chars.offset()
         match self.chars.peek():
         | Some('"') =>
-            if !has_lines:
+            if not has_lines:
                 self.chars.mut.next()
                 parts.mut.push(self.text.slice(start, end))
                 return Ok(join(parts, ""))
@@ -517,7 +517,7 @@ def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError]
         | Some('\\') =>
             parts.mut.push(self.text.slice(start, end))
             self.chars.mut.next()
-            if has_lines && self.mut.continues(): pass
+            if has_lines and self.mut.continues(): pass
             else: parts.mut.push(self.mut.escape()?)
             start = self.chars.offset()
         | _ => self.mut.text_char(has_lines)?
@@ -526,8 +526,8 @@ def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError]
 def Parser.text_char(self: mut Parser, has_lines: bool) -> Result[(), TomlError] = match self.chars.peek():
     | None => Err(self.error("this text has no end"))
     | Some(c) =>
-        if has_lines && self.mut.line_break(): return Ok(())
-        if c == '\n' || c == '\r': return Err(self.error("this text has no end in its line"))
+        if has_lines and self.mut.line_break(): return Ok(())
+        if c == '\n' or c == '\r': return Err(self.error("this text has no end in its line"))
         if is_forbidden(c): return Err(self.error("a text cannot have control characters. Use an escape such as `\\u0000`"))
         self.chars.mut.next()
         Ok(())
@@ -536,10 +536,10 @@ def Parser.text_char(self: mut Parser, has_lines: bool) -> Result[(), TomlError]
 def Parser.continues(self: mut Parser) -> bool =
     let ahead = self.share
     ahead.mut.skip_spaces()
-    if !ahead.mut.line_break(): return false
+    if not ahead.mut.line_break(): return false
     while true:
         ahead.mut.skip_spaces()
-        if !ahead.mut.line_break():
+        if not ahead.mut.line_break():
             self.chars = ahead.chars.give
             return true
 
@@ -570,9 +570,9 @@ def Parser.code(self: mut Parser, length: i32) -> Result[String, TomlError] =
     Ok(toChar(code).okOr(error)?.toString())
 
 def hexDigit(c: char) -> Option[u32] =
-    if c >= '0' && c <= '9': Some(u32(c) - 48)
-    elif c >= 'a' && c <= 'f': Some(u32(c) - 87)
-    elif c >= 'A' && c <= 'F': Some(u32(c) - 55)
+    if c >= '0' and c <= '9': Some(u32(c) - 48)
+    elif c >= 'a' and c <= 'f': Some(u32(c) - 87)
+    elif c >= 'A' and c <= 'F': Some(u32(c) - 55)
     else: None
 
 # Numbers, dates and times, which are words without quotes
@@ -590,15 +590,15 @@ def scalar(word: String) -> Result[Value, String] =
     | "+nan" => return Ok(Float(infinity - infinity))
     | "-nan" => return Ok(Float(infinity - infinity))
     | _ => pass
-    if word.get(4, 5) == Some("-") && all_digits(word.slice(0, 4)): return date_time(word)
+    if word.get(4, 5) == Some("-") and all_digits(word.slice(0, 4)): return date_time(word)
     if word.get(2, 3) == Some(":"): return Ok(LocalTime(time(word)?))
-    let is_number = word.chars().peek().map(fn(c) => c.isDigit() || c == '+' || c == '-').or(false)
-    if !is_number: return Err("`" + word + "` is not a value. A text needs quotes")
+    let is_number = word.chars().peek().map(fn(c) => c.isDigit() or c == '+' or c == '-').or(false)
+    if not is_number: return Err("`" + word + "` is not a value. A text needs quotes")
     number(word)
 
 def infinity: f64 = 1.0 / 0.0
 
-def all_digits(text: String) -> bool = !text.isEmpty() && text.chars().all(fn(c) => c.isDigit())
+def all_digits(text: String) -> bool = not text.isEmpty() and text.chars().all(fn(c) => c.isDigit())
 
 # Numbers
 
@@ -616,9 +616,9 @@ def number(word: String) -> Result[Value, String] =
         | Some((whole, fraction)) => (whole, Some(fraction))
         | None => (mantissa, None)
     let digits = without_underscores(whole).okOr(invalid)?
-    if digits.len() > 1 && digits.startsWith("0"): return Err(invalid + ", since it starts with a 0")
+    if digits.len() > 1 and digits.startsWith("0"): return Err(invalid + ", since it starts with a 0")
     let sign = if word.startsWith("-"): "-" else: ""
-    if fraction.isNone() && exponent.isNone():
+    if fraction.isNone() and exponent.isNone():
         return match (sign + digits).toInt():
             | Some(n) => Ok(Integer(n))
             | None => Err("`" + word + "` does not fit into 64 bits")
@@ -636,7 +636,7 @@ def number(word: String) -> Result[Value, String] =
 # Digits with single underscores between them.
 def without_underscores(text: String) -> Option[String] =
     for part in text.split("_"):
-        if !all_digits(part): return None
+        if not all_digits(part): return None
     Some(text.replace("_", ""))
 
 def in_base(text: String, base: i64) -> Result[i64, String] =
@@ -657,7 +657,7 @@ def date_time(word: String) -> Result[Value, String] =
     let day = date(word.get(0, 10).okOr("`" + word + "` is not a date")?)?
     if word.len() == 10: return Ok(LocalDate(day))
     let separator = word.get(10, 11).or("")
-    if separator != "T" && separator != "t": return Err("`" + word + "` is not a date and time")
+    if separator != "T" and separator != "t": return Err("`" + word + "` is not a date and time")
     let rest = word.slice(11, word.len())
     match rest.toUpper().stripSuffix("Z"):
     | Some(rest) => return Ok(OffsetDateTime(day, time(rest)?, 0))
@@ -665,7 +665,7 @@ def date_time(word: String) -> Result[Value, String] =
     # An offset always has the same length
     let cut = rest.len() - 6
     let sign = rest.get(cut, cut + 1).or("")
-    if sign != "+" && sign != "-": return Ok(LocalDateTime(day, time(rest)?))
+    if sign != "+" and sign != "-": return Ok(LocalDateTime(day, time(rest)?))
     let offset = rest.slice(cut + 1, rest.len())
     let hours = two_digits(offset, 0, 23).okOr("the offset of `" + word + "` is not valid")?
     let minutes = two_digits(offset, 3, 59).okOr("the offset of `" + word + "` is not valid")?
@@ -688,7 +688,7 @@ def time(text: String) -> Result[Time, String] =
     let nanosecond = 0
     if text.len() > 8:
         let fraction = text.slice(8, text.len()).stripPrefix(".").okOr(invalid)?
-        if !all_digits(fraction): return Err(invalid)
+        if not all_digits(fraction): return Err(invalid)
         # More digits are left out
         let nine = (fraction + "00000000").slice(0, 9)
         nanosecond = i32(nine.toInt().okOr(invalid)?)
@@ -696,7 +696,7 @@ def time(text: String) -> Result[Time, String] =
 
 def two_digits(text: String, at: i32, most: i32) -> Option[i32] =
     let digits = text.get(at, at + 2)?
-    if !all_digits(digits): return None
+    if not all_digits(digits): return None
     let n = i32(digits.toInt()?)
     if n > most: None else: Some(n)
 
@@ -711,7 +711,7 @@ export def toToml(document: Value) -> String =
 def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () = match table:
     | Table(entries) =>
         for (key, value) in entries:
-            if !has_header(value): lines.mut.push(keyText(key) + " = " + inline(value))
+            if not has_header(value): lines.mut.push(keyText(key) + " = " + inline(value))
         for (key, value) in entries:
             if has_header(value):
                 let inner = path.share
@@ -727,18 +727,18 @@ def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () =
     | _ => panic("only a table can be a document")
 
 def header(text: String, lines: mut Vec[String]) -> () =
-    if !lines.isEmpty(): lines.mut.push("")
+    if not lines.isEmpty(): lines.mut.push("")
     lines.mut.push(text)
 
 def has_header(value: Value) -> bool = match value:
     | Table(_) => true
-    | List(items) => !items.isEmpty() && items.all(fn(item) => match item:
+    | List(items) => not items.isEmpty() and items.all(fn(item) => match item:
         | Table(_) => true
         | _ => false)
     | _ => false
 
 def keyText(key: String) -> String =
-    let is_bare = !key.isEmpty() && key.chars().all(fn(c) => c.isAscii() && c.isAlphanumeric() || c == '_' || c == '-')
+    let is_bare = not key.isEmpty() and key.chars().all(fn(c) => c.isAscii() and c.isAlphanumeric() or c == '_' or c == '-')
     if is_bare: key else: quoted(key)
 
 def inline(value: Value) -> String = match value:
@@ -769,6 +769,6 @@ def quoted(text: String) -> String =
         | '\n' => "\\n"
         | '\r' => "\\r"
         | '\t' => "\\t"
-        | _ => if c < ' ' || c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString()).join("") + "\""
+        | _ => if c < ' ' or c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString()).join("") + "\""
 
 def hex(digit: u32) -> String = "0123456789abcdef".slice(i32(digit), i32(digit) + 1)

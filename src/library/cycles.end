@@ -52,7 +52,7 @@ export def Pool[T].get(self: Pool[T], id: Id[T]) -> Option[ref[self] T] for T: t
 #     let person = people.mut.at(ann)
 #     person.name = "Anna"
 export def Pool[T].at(self: mut Pool[T], id: Id[T]) -> mut[self] T for T: type =
-    if !self.items.contains(id.number): panic("the pool does not have this value, or not any more")
+    if not self.items.contains(id.number): panic("the pool does not have this value, or not any more")
     self.items[id.number].mut
 
 # Others can still have its `Id`, for which there is nothing from now on.
@@ -76,12 +76,12 @@ export def Pool[T].keepReachable(self: mut Pool[T], roots: Vec[Id[T]], links: (T
     let reached: Set[i64] = Set.new()
     let next = roots.share
     while let Some(id) = next.mut.pop():
-        if let Some(item) = self.items.get(id.number) && !reached.contains(id.number):
+        if let Some(item) = self.items.get(id.number) and not reached.contains(id.number):
             reached.mut.add(id.number)
             next.mut.append(links(item))
     let before = self.len()
     for id in self.ids():
-        if !reached.contains(id.number): self.items.mut.remove(id.number)
+        if not reached.contains(id.number): self.items.mut.remove(id.number)
     before - self.len()
 
 open Collection[(Id[T], ref T), i32]^Pool[T] for T: type

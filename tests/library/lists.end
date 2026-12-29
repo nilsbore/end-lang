@@ -52,7 +52,7 @@ def test "own types are sorted and compared" =
     for item in items.mut: item.price = item.price * 2
     assertEqual(items[0].price + items[1].price, 6.0)
     assert(items.contains(Item(name = "y", price = 9.0)))
-    assert(items[0] != items[1] && items[0] < items[1])
+    assert(items[0] != items[1] and items[0] < items[1])
 
 def test "loops take pairs apart, and can change them" =
     let pairs = [(1, "one"), (2, "two")]
@@ -148,7 +148,7 @@ def test "iterators can be changed on the way" =
     assertEqual(collect("ab".chars().zip(range(5, 100))), [('a', 5), ('b', 6)])
     assertEqual(collect(range(0, 100).zip("ab".chars())), [(0, 'a'), (1, 'b')])
     let lists = [["x".repeat(2)], [], ["y"]]
-    assertEqual(collect(lists.give.taken().filter(fn(list) => !list.isEmpty())), [["xx"], ["y"]])
+    assertEqual(collect(lists.give.taken().filter(fn(list) => not list.isEmpty())), [["xx"], ["y"]])
 
 def test "a part of an iterator" =
     assertEqual((collect(range(0, 5).take(2)), collect(range(0, 5).take(9)).len(), collect(range(0, 5).take(0)).len()), ([0, 1], 5, 0))

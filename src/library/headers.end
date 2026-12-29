@@ -25,7 +25,7 @@ export def Headers.set(self: mut Headers, name: String, value: String) -> () =
 
 # One more. That is mostly for `Set-Cookie`.
 export def Headers.add(self: mut Headers, name: String, value: String) -> () =
-    if !isToken(name): panic("`" + name + "` cannot be the name of a header")
+    if not isToken(name): panic("`" + name + "` cannot be the name of a header")
     self.list.mut.push((name, join(value.split("\r"), " ").replace("\n", " ").replace("\0", " ")))
 
 export def Headers.remove(self: mut Headers, name: String) -> () =
@@ -39,7 +39,7 @@ export def Headers.has(self: Headers, name: String, word: String) -> bool =
     self.all(name).any(fn(value) => value.split(",").any(fn(part) => part.trim().toLower() == word))
 
 export def isToken(text: String) -> bool =
-    !text.isEmpty() && text.chars().all(fn(c) => c.isDigit() || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || "!#$%&'*+-.^_`|~".contains(c.toString()))
+    not text.isEmpty() and text.chars().all(fn(c) => c.isDigit() or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or "!#$%&'*+-.^_`|~".contains(c.toString()))
 
 # As they are sent, without the empty line at the end.
 export def Headers.text(self: Headers) -> String = self.list.items().map(fn((name, value)) => name + ": " + value + "\r\n").join("")
@@ -80,7 +80,7 @@ def Source.fill(self: mut Source) -> Result[bool, Lost] =
     if self.at < self.bytes.len(): return Ok(true)
     self.bytes = self.wire.read()?
     self.at = 0
-    Ok(!self.bytes.isEmpty())
+    Ok(not self.bytes.isEmpty())
 
 # The first line of a message and its headers. `None` if nothing more comes.
 export def Source.head(self: mut Source) -> Result[Option[(String, Headers)], Lost | BadMessage] =
@@ -88,7 +88,7 @@ export def Source.head(self: mut Source) -> Result[Option[(String, Headers)], Lo
     let first = ""
     # Empty lines in front of a message are allowed.
     while first.isEmpty():
-        if !self.mut.fill()?: return Ok(None)
+        if not self.mut.fill()?: return Ok(None)
         first = self.mut.line(left.mut, 431)?
     let headers = Headers.new()
     while true:
@@ -96,24 +96,24 @@ export def Source.head(self: mut Source) -> Result[Option[(String, Headers)], Lo
         if line.isEmpty(): return Ok(Some((first, headers.give)))
         # A space in front would continue the line before. Others read that in another way, so nobody should send it.
         let (name, value) = line.splitOnce(":").okOr(bad("a header has no `:`"))?
-        if !isToken(name): return Err(bad("a header has a wrong name"))
+        if not isToken(name): return Err(bad("a header has a wrong name"))
         headers.mut.add(name, value.trim())
 
 # Without its end. All lines together have at most `left` bytes. If there are more, `status` is the answer to that.
 def Source.line(self: mut Source, left: mut i32, status: i32) -> Result[String, Lost | BadMessage] =
     let found: Vec[u8] = []
     while true:
-        if !self.mut.fill()?: return Err(bad("the message ends too early"))
+        if not self.mut.fill()?: return Err(bad("the message ends too early"))
         let start = self.at
-        while self.at < self.bytes.len() && self.bytes[self.at] != 10: self.at = self.at + 1
+        while self.at < self.bytes.len() and self.bytes[self.at] != 10: self.at = self.at + 1
         found.mut.extend(self.bytes.slice(start, self.at))
         let is_done = self.at < self.bytes.len()
         left = left - (self.at - start) - (if is_done: 1 else: 0)
         if left < 0: return Err({status, message = if status == 431: "the headers are too long" else: "a part does not end where it should"})
         if is_done:
             self.at = self.at + 1
-            if !found.isEmpty() && found[found.len() - 1] == 13: found.mut.pop()
-            if found.contains(13) || found.contains(0): return Err(bad("a header has a line break inside"))
+            if not found.isEmpty() and found[found.len() - 1] == 13: found.mut.pop()
+            if found.contains(13) or found.contains(0): return Err(bad("a header has a line break inside"))
             return Ok(fromUtf8Lossy(found))
 
 # How long the body of a message is.
@@ -125,14 +125,14 @@ def Equal^Framing
 export def framingOf(headers: Headers, without: Framing) -> Result[Framing, BadMessage] =
     let lengths = headers.all("Content-Length")
     let codings = headers.all("Transfer-Encoding")
-    if !codings.isEmpty():
-        if codings.len() != 1 || codings[0].toLower() != "chunked": return Err(BadMessage(status = 501, message = "this `Transfer-Encoding` is not known"))
-        if !lengths.isEmpty(): return Err(bad("there are a `Content-Length` and a `Transfer-Encoding`"))
+    if not codings.isEmpty():
+        if codings.len() != 1 or codings[0].toLower() != "chunked": return Err(BadMessage(status = 501, message = "this `Transfer-Encoding` is not known"))
+        if not lengths.isEmpty(): return Err(bad("there are a `Content-Length` and a `Transfer-Encoding`"))
         return Ok(InParts)
     if lengths.isEmpty(): return Ok(without)
     let text = lengths[0]
     if lengths.any(fn(other) => other != text): return Err(bad("there are several lengths"))
-    if text.isEmpty() || text.len() > 15 || text.chars().any(fn(c) => !c.isDigit()): return Err(bad("the length is no number"))
+    if text.isEmpty() or text.len() > 15 or text.chars().any(fn(c) => not c.isDigit()): return Err(bad("the length is no number"))
     Ok(Exactly(text.toInt().or(0)))
 
 # Gives the body to a function, piece by piece. More than `most` bytes are an error.
@@ -161,18 +161,18 @@ export def Source.body(self: mut Source, framing: Framing, most: i64, take: mut 
             if size == 0:
                 # There can be more headers, which nobody needs.
                 let room = 65536
-                while !self.mut.line(room.mut, 400)?.isEmpty(): ()
+                while not self.mut.line(room.mut, 400)?.isEmpty(): ()
                 return Ok(())
             left = left - size
             if left < 0: return Err(too_much())
             self.mut.part(size, take)?
             let room = 2
-            if !self.mut.line(room.mut, 400)?.isEmpty(): return Err(bad("a part is longer than it says"))
+            if not self.mut.line(room.mut, 400)?.isEmpty(): return Err(bad("a part is longer than it says"))
 
 def Source.part(self: mut Source, count: i64, take: mut (Vec[u8]) -> Result[(), E]) -> Result[(), E | Lost | BadMessage] for E: type =
     let left = count
     while left > 0:
-        if !self.mut.fill()?: return Err(bad("the message ends too early"))
+        if not self.mut.fill()?: return Err(bad("the message ends too early"))
         let end = i32(min(i64(self.bytes.len()), i64(self.at) + left))
         let bytes = self.bytes.slice(self.at, end)
         self.at = end
@@ -181,13 +181,13 @@ def Source.part(self: mut Source, count: i64, take: mut (Vec[u8]) -> Result[(), 
     Ok(())
 
 def hexSize(text: String) -> Option[i64] =
-    if text.isEmpty() || text.len() > 12: return None
+    if text.isEmpty() or text.len() > 12: return None
     let size = i64(0)
     for byte in text.bytes():
         let digit =
-            if byte >= 48 && byte <= 57: byte - 48
-            elif byte >= 97 && byte <= 102: byte - 87
-            elif byte >= 65 && byte <= 70: byte - 55
+            if byte >= 48 and byte <= 57: byte - 48
+            elif byte >= 97 and byte <= 102: byte - 87
+            elif byte >= 65 and byte <= 70: byte - 55
             else: return None
         size = size * 16 + i64(digit)
     Some(size)

@@ -33,12 +33,12 @@ export def parseAddress(text: String) -> Option[Address] =
     let at = text.findLast(":")?
     let host = text.slice(0, at)
     let digits = text.slice(at + 1, text.len())
-    if digits.isEmpty() || digits.len() > 5 || digits.chars().any(fn(c) => !c.isDigit()): return None
+    if digits.isEmpty() or digits.len() > 5 or digits.chars().any(fn(c) => not c.isDigit()): return None
     let port = digits.toInt()?
-    let is_inside = host.startsWith("[") && host.endsWith("]")
+    let is_inside = host.startsWith("[") and host.endsWith("]")
     let host = if is_inside: host.slice(1, host.len() - 1) else: host
     # Without the brackets, nobody knows where the port starts.
-    if host.isEmpty() || port > 65535 || !is_inside && host.contains(":"): None
+    if host.isEmpty() or port > 65535 or not is_inside and host.contains(":"): None
     else: Some({host, port = u16(port)})
 
 # The addresses of a computer in numbers, the best one first.
@@ -108,7 +108,7 @@ export def Connection.readExactly(self: Connection, count: i32) -> Result[Vec[u8
 export def Connection.readLine(self: Connection) -> Result[Option[String], ConnectionLost | TimedOut | NotUtf8] =
     let {problem, reason, bytes, is_line} = receiveLine(self.input, 1048576, self.limit).give
     if problem != 0: return Err(self.error(problem, reason))
-    if !is_line: return Ok(None)
+    if not is_line: return Ok(None)
     Ok(Some(fromUtf8(bytes)?))
 
 # All lines until the end, or until something goes wrong. If that matters, call `readLine` in a loop.

@@ -92,7 +92,7 @@ def main() -> Result[(), {message: String}] =
         let found = check(openStore(place)?, repairs)?.give
         for problem in found.problems: printError(problem)
         if repairs: print(found.removed.toString() + " damaged objects removed. Make a new backup now")
-        if !found.problems.isEmpty(): return Err(Problem(message = "there are " + found.problems.len().toString() + " problems"))
+        if not found.problems.isEmpty(): return Err(Problem(message = "there are " + found.problems.len().toString() + " problems"))
         print(found.snapshots.toString() + " backups with " + found.objects.toString() + " objects are fine")
         Ok(())
     | Prune(keep) =>
@@ -108,7 +108,7 @@ def main() -> Result[(), {message: String}] =
 
 # Some files could not be stored or restored, but the others were. Nothing is open any more here, since `exit` does not clean up.
 def incomplete(problems: Vec[T]) -> () for T: {message: String} =
-    if !problems.isEmpty():
+    if not problems.isEmpty():
         for {message} in problems: printError(message)
         printError(problems.len().toString() + " files are missing")
         exit(3)

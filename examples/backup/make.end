@@ -2,7 +2,7 @@
 # backup at all, because a part of one would look like a whole one.
 from lock import lock, Locked
 from objects import Damaged, sumOf, nameOf, writeObject, partSize
-from snapshot import Snapshot, Saved, Folder, Link, snapshots, readSnapshot, writeSnapshot, isInside
+from snapshot import Snapshot, Saved, Folder, Link, snapshots, readSnapshot, writeSnapshot, isInside, sortable
 from store import Store, StoreError, NotStored, Unavailable, Refused
 from std.date import Moment
 from std.files import walk, fileInfo, linkTarget, absolutePath, FileKind
@@ -28,12 +28,12 @@ def type Work without copy = {
 }
 
 export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Result[Made, NotMade | Locked | StoreError] =
-    let made = Moment.now()
     let source = absolutePath(directory).mapErr(fn(e) => NotMade(message = e.message))?
     let {files, directories, links, skipped} = find(source, exclude)?.give
     # Such as a disk that is not there today. With `prune`, empty backups would replace the good ones.
-    if files.isEmpty() && links.isEmpty(): return Err(NotMade(message = "there are no files in " + source.toString() + ", so there is no backup of it"))
+    if files.isEmpty() and links.isEmpty(): return Err(NotMade(message = "there are no files in " + source.toString() + ", so there is no backup of it"))
     let lock = lock(store, "backup")?
+    let made = after(store.list(snapshots)?, Moment.now())
     let known: Set[String] = gather(store.list("objects/")?.items().map(fn(name) => path(name).name()))
     let before = lastOf(store, source.toString())?
     let work = Work(store = store, directory = source, known = Mutex.new(known.give), new_bytes = Mutex.new(0), problem = Mutex.new(None))
@@ -42,7 +42,7 @@ export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Res
         | Ok(file) => saved.mut.push(file.give)
         | Err(Skipped(e)) => skipped.mut.push(e)
         | Err(problem) => return Err(problem)
-    if let Some(problem) = skipped.first() && saved.isEmpty() && links.isEmpty():
+    if let Some(problem) = skipped.first() and saved.isEmpty() and links.isEmpty():
         return Err(NotMade(message = "none of the files could be stored, such as " + problem.message))
     let (count, link_count) = (saved.len(), links.len())
     let bytes = saved.fold(0, fn(sum, file) => sum + file.size)
@@ -50,6 +50,14 @@ export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Res
     let name = writeSnapshot(store, snapshot)?
     let _ = lock.give
     Ok({name, files = count, links = link_count, bytes, new_bytes = work.new_bytes.get(), skipped.give})
+
+# Names of snapshots sort by their time, to the millisecond. One right after another gets a later time, so that the newest is always last.
+def after(names: Vec[String], now: Moment) -> Moment =
+    let Some(newest) = names.last() else: return now
+    let time = newest.stripPrefix(snapshots).or("").splitOnce("-").map(fn((time, _)) => time).or("")
+    let made = now
+    while sortable(made) <= time: made = made + milliseconds(1)
+    made
 
 # What there is, before anything is read
 def type Found without copy = {files: Vec[String], directories: Vec[Folder], links: Vec[Link], skipped: Vec[Skipped]}
@@ -60,7 +68,7 @@ def find(source: Path, exclude: Vec[Regex]) -> Result[Found, NotMade] =
         | Err(e) => found.skipped.mut.push({path = e.path.toString(), message = e.message})
         | Ok(place) =>
             let name = place.relativeTo(source).orPanic("it is in there").toString()
-            if !name.isEmpty() && !exclude.any(fn(pattern) => pattern.isIn(name)): match look(place, name):
+            if not name.isEmpty() and not exclude.any(fn(pattern) => pattern.isIn(name)): match look(place, name):
                 | Ok(OneFile) => found.files.mut.push(name)
                 | Ok(OneLink(link)) => found.links.mut.push(link)
                 | Ok(OneFolder(folder)) => found.directories.mut.push(folder)
@@ -71,7 +79,7 @@ def type Item = | OneFile | OneLink(Link) | OneFolder(Folder)
 
 def look(place: Path, name: String) -> Result[Item, String] =
     let message = fn(e: {message: String}) => e.message
-    if !isInside(name): return Err(place.toString() + ": other systems could not have a file with this name")
+    if not isInside(name): return Err(place.toString() + ": other systems could not have a file with this name")
     # It can lead nowhere, so this comes first.
     if let Some(target) = linkTarget(place).mapErr(message)?: return Ok(OneLink({path = name, target = target.toString()}))
     let {kind, modified, permissions} = fileInfo(place).mapErr(message)?
@@ -85,7 +93,11 @@ def lastOf(store: Store, source: String) -> Result[Map[String, Saved], StoreErro
     let names = store.list(snapshots)?
     names.mut.reverse()
     for name in names: match readSnapshot(store, name):
-        | Ok(snapshot) => if snapshot.source == source: return Ok(gather(snapshot.files.items().map(fn(file) => (file.path, file.share))))
+        | Ok(snapshot) => if snapshot.source == source:
+            # The clock of a file system ticks in steps, of milliseconds on Linux and of 2 seconds on FAT. So a file that changed just
+            # before that backup could change again within the same step, and keep its size and time. Only older ones are trusted.
+            let settled = snapshot.made.earlier(seconds(2))
+            return Ok(gather(snapshot.files.items().filter(fn(file) => file.modified < settled).map(fn(file) => (file.path, file.share))))
         | Err(NotStored) => ()
         | Err(Damaged) => ()
         | Err(problem) => return Err(problem)
@@ -100,8 +112,8 @@ def save(work: Work, name: String, before: Option[ref Saved]) -> Result[Saved, S
         tries = tries + 1
         let start = fileInfo(place).mapErr(fn(e) => skipped(e.message))?
         if let Some(old) = before:
-            let is_same = old.size == start.size && old.modified == start.modified
-            if is_same && work.known.change(fn(known) => old.sums.all(fn(sum) => known.contains(sum))): return Ok({path = name, size = start.size, modified = start.modified, permissions = start.permissions, sums = old.sums.share})
+            let is_same = old.size == start.size and old.modified == start.modified
+            if is_same and work.known.change(fn(known) => old.sums.all(fn(sum) => known.contains(sum))): return Ok({path = name, size = start.size, modified = start.modified, permissions = start.permissions, sums = old.sums.share})
         let sums = match store(work, place):
             | Ok(sums) => sums.give
             | Err(StoreError(problem)) => return Err(problem)
@@ -117,11 +129,11 @@ def store(work: Work, place: Path) -> Result[Vec[String], AccessError | NotText 
     let sums: Vec[String] = []
     let file = File.open(place)?
     let bytes = file.readBytes(partSize)
-    while !bytes.isEmpty():
+    while not bytes.isEmpty():
         let sum = sumOf(bytes)
         # Whoever is first stores it. If that fails, there is no backup at all, so nobody has to wait for it.
         let is_new = work.known.change(fn(known) =>
-            let is_new = !known.contains(sum)
+            let is_new = not known.contains(sum)
             known.mut.add(sum)
             is_new)
         if is_new:

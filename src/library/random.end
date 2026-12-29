@@ -51,7 +51,7 @@ export def Random.fraction(self: mut Random) -> f64 = f64(self.mut.next() / 2048
 
 # `true` with this probability, which is from 0 to 1.
 export def Random.chance(self: mut Random, probability: f64) -> bool =
-    if !(probability >= 0.0 && probability <= 1.0): panic("a probability is from 0 to 1, not " + probability.toString())
+    if not (probability >= 0.0 and probability <= 1.0): panic("a probability is from 0 to 1, not " + probability.toString())
     self.mut.fraction() < probability
 
 # One of the elements, or `None` if there are none.

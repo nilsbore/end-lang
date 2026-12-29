@@ -74,7 +74,7 @@ def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result
     if is_fine: Ok(()) else: Err(Problem(message = "not all tasks worked"))
 
 # What a task wrote, below its name
-def show(text: String) -> () = if !text.trim().isEmpty():
+def show(text: String) -> () = if not text.trim().isEmpty():
     for line in text.trimEnd().lines(): print("         | " + line)
 
 def show_history(runs: Vec[Run]) -> () =

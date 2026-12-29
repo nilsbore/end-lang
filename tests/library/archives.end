@@ -82,7 +82,7 @@ def test "archives" -> Result[(), {message: String}] =
     assert(match zip.extractAtMost(work.path / "other", 1000):
         | Err(BadArchive(e)) => e.message == "the files have more than 1000 bytes"
         | _ => false)
-    assert(!(work.path / "other").exists())
+    assert(not (work.path / "other").exists())
     assertEqual(readZip(makeZip([]))?.entries.len(), 0)
     Ok(())
 

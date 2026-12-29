@@ -40,7 +40,7 @@ def main() -> () =
     print((flags.len(), flags.all(fn(x) => x)))
     let sum = 0
     let many = collect(range(0, 1000))
-    while !many.isEmpty(): sum = sum + many.mut.pop().or(0)
+    while not many.isEmpty(): sum = sum + many.mut.pop().or(0)
     print(sum)
     many.mut.push(7)
     print((many.share, [1, 2, 3].zip(["a", "b"])))

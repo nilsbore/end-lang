@@ -4,7 +4,7 @@ def build(depth: i32) -> Tree =
     else: {n = 1, kids = [build(depth - 1), build(depth - 1)]}
 def total(tree: Tree) -> i32 = tree.kids.fold(tree.n, fn(sum, kid) => sum + total(kid))
 def parallel_total(tree: Tree, depth: i32) -> i32 =
-    if depth == 0 || tree.kids.isEmpty(): return total(tree)
+    if depth == 0 or tree.kids.isEmpty(): return total(tree)
     let (a, b) = both(fn() => parallel_total(tree.kids[0], depth - 1), fn() => parallel_total(tree.kids[1], depth - 1))
     a + b + tree.n
 def slow: Vec[i32] = range_vec(1000)
@@ -72,7 +72,7 @@ def main() -> () =
     let (unused, gone) = channel()
     unused.put([1, 2, 3])
     unused.put([4])
-    print(unused.isOpen() && gone.get().isSome())
+    print(unused.isOpen() and gone.get().isSome())
     let (nobody, dropped) = channel()
     print(first_only(dropped, nobody))
     # Every thread changes its own copy
@@ -90,7 +90,7 @@ def jobs_into(jobs: Sender[i32], n: i32) -> () =
 def first_only(receiver: Receiver[i32], sender: Sender[i32]) -> Option[i32] =
     let endless = spawn(fn() =>
         let i = 7
-        while sender.isOpen() && i < 1000000:
+        while sender.isOpen() and i < 1000000:
             sender.put(i)
             i = i + 1)
     receiver.get()

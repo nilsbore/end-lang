@@ -3,7 +3,7 @@ def save() -> Result[i32, String] = Ok(1)
 
 def ignores(n: Option[i32]) -> () =
     if let Ok(size) = save(): print(size)
-    if let Some(m) = n && let Err(e) = save(): print((m, e))
+    if let Some(m) = n and let Err(e) = save(): print((m, e))
     while let Ok(size) = save(): print(size)
     if let size = n: print(size)
 

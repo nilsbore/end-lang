@@ -1,1 +1,1 @@
-def f(a: bool, b: bool) -> bool = a && b || !a
+def f(a: bool, b: bool) -> bool = a and b or not a

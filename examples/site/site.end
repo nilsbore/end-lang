@@ -44,12 +44,12 @@ export def readSite(directory: Path, with_drafts: bool) -> Result[Site, Mistakes
     # Each page has its own mistakes, and the author wants to see all of them.
     let pages: Result[Vec[Page], Vec[Mistake]] = gatherAll(found.filter(isPage).parallelMap(fn(file) => readPage(file, content)).give.taken())
     let templates: Result[Map[String, Template], Vec[Mistake]] = gatherAll(filesIn(directory / "templates")?.map(readTemplate).give.taken())
-    let copied = found.filter(fn(file) => !isPage(file)).map(fn(file) => (file, content))
+    let copied = found.filter(fn(file) => not isPage(file)).map(fn(file) => (file, content))
     copied.mut.addAll(filesIn(fixed)?.items().map(fn(file) => (file.share, fixed)))
     let files: Result[Vec[File], Vec[Mistake]] = gatherAll(copied.parallelMap(fn((file, start)) => readCopied(file, start)).give.taken())
     match (pages.give, templates.give, files.give):
     | (Ok(pages), Ok(templates), Ok(files)) =>
-        let pages: Vec[Page] = gather(pages.give.taken().filter(fn(page) => with_drafts || !page.is_draft))
+        let pages: Vec[Page] = gather(pages.give.taken().filter(fn(page) => with_drafts or not page.is_draft))
         Ok({settings, pages.give, templates.give, files.give})
     | (pages, templates, files) => Err(mistakes([pages.give.err().or([]), templates.give.err().or([]), files.give.err().or([])].flatten()))
 
@@ -70,9 +70,9 @@ def isPage(file: Path) -> bool = file.extension() == Some("md")
 
 # Nothing if there is no such directory. Those that start with a `.` are for editors and others.
 def filesIn(directory: Path) -> Result[Vec[Path], AccessError] =
-    if !directory.exists(): return Ok([])
+    if not directory.exists(): return Ok([])
     let all: Vec[Path] = gatherOk(walk(directory)?.give)?
-    Ok(all.filter(fn(file) => file.isFile() && !nameIn(file, directory).split("/").any(fn(part) => part.startsWith("."))))
+    Ok(all.filter(fn(file) => file.isFile() and not nameIn(file, directory).split("/").any(fn(part) => part.startsWith("."))))
 
 def nameIn(file: Path, directory: Path) -> String = file.relativeTo(directory).orPanic("this file is in the directory").toString()
 
@@ -97,7 +97,7 @@ export def Site.address(self: Site, page: {name: String}, link: String) -> Resul
     let place = self.settings.url
     place.path = "/" + urlPath(page.name)
     let found = place.resolve(link)?
-    if found.origin() == self.settings.url.origin() && found.path.endsWith(".md"):
+    if found.origin() == self.settings.url.origin() and found.path.endsWith(".md"):
         let name = fromUrlPart(found.path).or(found.path)
         found.path = urlPath(urlOf(name.slice(1, name.len())))
     Ok(found)
@@ -112,7 +112,7 @@ def output(name: String, text: String) -> Output = {name, bytes = text.bytes()}
 # The file that a server gives for an address
 export def fileOf(url: String) -> String =
     let name = url.stripPrefix("/").or(url)
-    if name.isEmpty() || name.endsWith("/"): name + "index.html" else: name
+    if name.isEmpty() or name.endsWith("/"): name + "index.html" else: name
 
 # What a server shows if there is no such page. Nobody should find it.
 def notFound: String = "404.md"
@@ -149,7 +149,7 @@ export def Site.render(self: Site, script: String) -> Result[Vec[Output], Mistak
         ]))))
         own.mut.set("minutes", Text(max(1, words(page) / 200).toString()))
         fill(page.template, page.url, page.source, own))
-    let tagged = if !self.templates.contains("tag"): []
+    let tagged = if not self.templates.contains("tag"): []
     else: tags.map(fn((tag, posts)) => fill("tag", tagUrl(tag), path("templates/tag.html"), toMap([
         ("title", Text(tag)),
         ("posts", List(posts.map(fn(post) => entry(post)))),

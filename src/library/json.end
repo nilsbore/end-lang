@@ -72,7 +72,7 @@ def Parser.eat(self: mut Parser, wanted: char) -> bool =
     found
 
 def Parser.word(self: mut Parser, word: String, value: given Json) -> Result[Json, JsonError] =
-    if !self.chars.rest().startsWith(word): return Err(self.unexpected("a value"))
+    if not self.chars.rest().startsWith(word): return Err(self.unexpected("a value"))
     for _ in range(0, word.len()): self.chars.mut.next()
     Ok(value)
 
@@ -85,7 +85,7 @@ def Parser.value(self: mut Parser) -> Result[Json, JsonError] =
     | Some('t') => self.mut.word("true", Bool(true))
     | Some('f') => self.mut.word("false", Bool(false))
     | Some('n') => self.mut.word("null", Null)
-    | Some(c) => if c == '-' || c.isDigit(): self.mut.number()
+    | Some(c) => if c == '-' or c.isDigit(): self.mut.number()
     else: Err(self.unexpected("a value"))
     | None => Err(self.unexpected("a value"))
 
@@ -105,7 +105,7 @@ def Parser.list(self: mut Parser) -> Result[Json, JsonError] =
         items.mut.push(self.mut.value()?)
         self.mut.skip()
         if self.mut.eat(']'): return Ok(List(items))
-        if !self.mut.eat(','): return Err(self.unexpected("`,` or `]`"))
+        if not self.mut.eat(','): return Err(self.unexpected("`,` or `]`"))
 
 def Parser.object(self: mut Parser) -> Result[Json, JsonError] =
     self.chars.mut.next()
@@ -119,14 +119,14 @@ def Parser.object(self: mut Parser) -> Result[Json, JsonError] =
         let key = self.mut.string()?
         if entries.contains(key): return Err(self.error(start, "the key `" + key + "` is there already"))
         self.mut.skip()
-        if !self.mut.eat(':'): return Err(self.unexpected("`:`"))
+        if not self.mut.eat(':'): return Err(self.unexpected("`:`"))
         entries[key] = self.mut.value()?
         self.mut.skip()
         if self.mut.eat('}'): return Ok(Object(entries))
-        if !self.mut.eat(','): return Err(self.unexpected("`,` or `}`"))
+        if not self.mut.eat(','): return Err(self.unexpected("`,` or `}`"))
 
 def Parser.digits(self: mut Parser) -> Result[(), JsonError] =
-    if !self.chars.peek().map(fn(c) => c.isDigit()).or(false): return Err(self.unexpected("a digit"))
+    if not self.chars.peek().map(fn(c) => c.isDigit()).or(false): return Err(self.unexpected("a digit"))
     while self.chars.peek().map(fn(c) => c.isDigit()).or(false): self.chars.mut.next()
     Ok(())
 
@@ -138,8 +138,8 @@ def Parser.number(self: mut Parser) -> Result[Json, JsonError] =
             return Err(self.error(start, "a number cannot start with a 0"))
     else: self.mut.digits()?
     if self.mut.eat('.'): self.mut.digits()?
-    if self.mut.eat('e') || self.mut.eat('E'):
-        if !self.mut.eat('+'): self.mut.eat('-')
+    if self.mut.eat('e') or self.mut.eat('E'):
+        if not self.mut.eat('+'): self.mut.eat('-')
         self.mut.digits()?
     Ok(Number({text = self.text.slice(start, self.chars.offset())}))
 
@@ -172,11 +172,11 @@ def Parser.escape(self: mut Parser, at: i32) -> Result[String, JsonError] = matc
     | Some('/') => Ok("/")
     | Some('u') =>
         let half = self.mut.hex(at)?
-        if half < 55296 || half > 57343: return Ok(fromChars([char(half)]))
+        if half < 55296 or half > 57343: return Ok(fromChars([char(half)]))
         # Characters above U+FFFF are written as two halves
-        if half < 56320 && self.mut.eat('\\') && self.mut.eat('u'):
+        if half < 56320 and self.mut.eat('\\') and self.mut.eat('u'):
             let other = self.mut.hex(at)?
-            if other >= 56320 && other <= 57343:
+            if other >= 56320 and other <= 57343:
                 return Ok(fromChars([char(65536 + (half - 55296) * 1024 + (other - 56320))]))
         Err(self.error(at, "this is only half of a character"))
     | _ => Err(self.error(at, "there is no such escape sequence"))
@@ -243,7 +243,7 @@ export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value
 # An integer that is in the range, which does not include its end.
 export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
     let value = self.integer()?
-    if value >= i64(numbers.start) && value < i64(numbers.end): return Ok(i32(value))
+    if value >= i64(numbers.start) and value < i64(numbers.end): return Ok(i32(value))
     Err(self.wrong("from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()))
 
 export def Part.number(self: Part) -> Result[f64, WrongType] = match self.value:
@@ -284,7 +284,7 @@ export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = 
 # An error if there are other keys, for settings that somebody could have misspelled.
 export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
     for (key, part) in self.entries()?:
-        if !keys.contains(key):
+        if not keys.contains(key):
             return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
     Ok(())
 
@@ -362,7 +362,7 @@ def Json.write(self: Json, parts: mut Vec[String], line: String, step: String, s
         parts.mut.push(if entries.isEmpty(): "{}" else: line + "}")
 
 def quoted(text: String) -> String =
-    if !text.chars().any(fn(c) => c == '"' || c == '\\' || c < ' '): return "\"" + text + "\""
+    if not text.chars().any(fn(c) => c == '"' or c == '\\' or c < ' '): return "\"" + text + "\""
     let parts = text.chars().map(fn(c) => match c:
         | '"' => "\\\""
         | '\\' => "\\\\"

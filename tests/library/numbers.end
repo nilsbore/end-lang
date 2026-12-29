@@ -24,8 +24,8 @@ def test "numbers with a decimal point are shown so that they can be read again"
 
 def test "comparisons" =
     assert(0.0 / 0.0 != 0.0 / 0.0)
-    assert(!(1 < 2 && 2 <= 2 && 3 >= 4 || 1 != 1))
-    assert('a' < 'b' && "abc" < "abd" && "ab" < "abc" && "b" > "abc")
+    assert(not (1 < 2 and 2 <= 2 and 3 >= 4 or 1 != 1))
+    assert('a' < 'b' and "abc" < "abd" and "ab" < "abc" and "b" > "abc")
     assertEqual((min(3, 2), max("a", "b"), min(1.5, 2.5)), (2, "b", 1.5))
 
 def test "numbers are converted" =

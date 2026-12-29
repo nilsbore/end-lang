@@ -1,0 +1,248 @@
+================================================================================
+Arms level with the match
+================================================================================
+
+def unwrap(opt: given Option[T], default: given T) -> T for T: type =
+    match opt:
+    | None => default
+    | Some(value) => value
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (permission_type
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (permission_type
+          (type_identifier))))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (block
+      (match
+        (identifier)
+        (arm
+          (identifier)
+          (expression_statement
+            (identifier)))
+        (arm
+          (variant_pattern
+            (constructor)
+            (identifier))
+          (expression_statement
+            (identifier)))))))
+
+================================================================================
+Arms indented, after =
+================================================================================
+
+def describe(address: {city: String, code: i32}) -> String = match address:
+    | {code = 0} => "nowhere"
+    | {city = name, code} => name + " " + code.toString()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (record_type
+          (field_declaration
+            (field_identifier)
+            (type_identifier))
+          (field_declaration
+            (field_identifier)
+            (type_identifier)))))
+    (type_identifier)
+    (match
+      (identifier)
+      (arms
+        (arm
+          (field_pattern
+            (field_pattern_item
+              (field_identifier)
+              (integer)))
+          (expression_statement
+            (string
+              (string_content))))
+        (arm
+          (field_pattern
+            (field_pattern_item
+              (field_identifier)
+              (identifier))
+            (field_pattern_item
+              (shorthand_field_identifier)))
+          (expression_statement
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (string
+                  (string_content)))
+              (call
+                (member
+                  (identifier)
+                  (identifier))
+                (arguments)))))))))
+
+================================================================================
+The else of a loop, after its block
+================================================================================
+
+def firstOver(numbers: Vec[i32], limit: i32) -> i32 =
+    for n in numbers:
+        if n < 0: continue
+        if n > limit: break n
+    else: limit
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (for
+        (identifier)
+        (identifier)
+        (block
+          (if
+            (conditions
+              (binary_expression
+                (identifier)
+                (integer)))
+            (continue_statement))
+          (if
+            (conditions
+              (binary_expression
+                (identifier)
+                (identifier)))
+            (break_statement
+              (identifier))))
+        (else
+          (expression_statement
+            (identifier)))))))
+
+================================================================================
+An else on the next line
+================================================================================
+
+def sign(n: i32) -> i32 =
+    if n < 0: -1
+    elif n == 0: 0
+    else: 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (if
+        (conditions
+          (binary_expression
+            (identifier)
+            (integer)))
+        (expression_statement
+          (unary_expression
+            (integer)))
+        (elif
+          (conditions
+            (binary_expression
+              (identifier)
+              (integer)))
+          (expression_statement
+            (integer)))
+        (else
+          (expression_statement
+            (integer)))))))
+
+================================================================================
+Conditions with patterns
+================================================================================
+
+def both(a: Option[i32], b: Option[i32]) -> i32 =
+    if let Some(x) = a and x > 3 and let Some(y) = b: x + y
+    let Some(z) = a else: return 0
+    z
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (if
+        (conditions
+          (let_condition
+            (variant_pattern
+              (constructor)
+              (identifier))
+            (identifier))
+          (binary_expression
+            (identifier)
+            (integer))
+          (let_condition
+            (variant_pattern
+              (constructor)
+              (identifier))
+            (identifier)))
+        (expression_statement
+          (binary_expression
+            (identifier)
+            (identifier))))
+      (let_statement
+        (variant_pattern
+          (constructor)
+          (identifier))
+        (identifier)
+        (return_statement
+          (integer)))
+      (expression_statement
+        (identifier)))))

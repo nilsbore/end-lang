@@ -72,7 +72,7 @@ def test "the end of a WebSocket" -> Result[(), {message: String}] =
     let quiet = connectWebSocket(url + "/talk")?
     let begin = Instant.now()
     server.give.stop()
-    assert(quiet.receive().isErr() && begin.elapsed() < seconds(5))
+    assert(quiet.receive().isErr() and begin.elapsed() < seconds(5))
     Ok(())
 
 def test "who can connect" -> Result[(), {message: String}] =
@@ -94,7 +94,7 @@ def test "who can connect" -> Result[(), {message: String}] =
     # Somebody who does not know it
     let answer = request("GET", url + "/talk")?.sendAny()?
     assertEqual((answer.status, answer.headers.get("Upgrade")), (426, Some("websocket")))
-    assert(connectWebSocket("http://example.org").isErr() && connectWebSocket("ws://" + server.address.toString() + "/no").isErr())
+    assert(connectWebSocket("http://example.org").isErr() and connectWebSocket("ws://" + server.address.toString() + "/no").isErr())
     assertEqual(acceptedKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
     Ok(())
 
@@ -121,14 +121,14 @@ def said(bytes: Vec[u8], size: i32) -> (String, String) =
     let found = shownAll(socket.share)
     # A pong comes from another task. The pings that get one have a `p` in them.
     let begin = Instant.now()
-    while bytes.contains(112) && !answers.get().contains(138) && begin.elapsed() < seconds(10): sleep(milliseconds(1))
+    while bytes.contains(112) and not answers.get().contains(138) and begin.elapsed() < seconds(10): sleep(milliseconds(1))
     # It says goodbye if nothing else did.
     let _ = socket.give
     let (all, at, frames) = (answers.get(), 0, "")
     while at < all.len():
         let (kind, count) = (i32(all[at]) - 128, i32(all[at + 1]))
         frames = frames + kind.toString()
-        if kind == 8 && count > 1: frames = frames + ":" + (i32(all[at + 2]) * 256 + i32(all[at + 3])).toString()
+        if kind == 8 and count > 1: frames = frames + ":" + (i32(all[at + 2]) * 256 + i32(all[at + 3])).toString()
         frames = frames + " "
         at = at + 2 + count
     (found, frames.trim())
@@ -163,7 +163,7 @@ def test "frames" =
     let masked: Vec[u8] = [129, 130, 1, 2, 3, 4, 96, 96]
     assertEqual(check([masked.give, end.give]), ("ab|end", "8:1000"))
     let (found, frames) = said(joined([frame(1, "a".bytes()), frame(137, "p".bytes()), frame(128, "b".bytes())]), 100)
-    assert(found.startsWith("ab|") && frames.split(" ").contains("10"))
+    assert(found.startsWith("ab|") and frames.split(" ").contains("10"))
     assertEqual(check([frame(136, [15, 160, 97]), frame(129, "x".bytes())]), ("the other side ended this with code 4000: a|end", "8:4000"))
     let (found, _) = check([frame(129, "a".bytes())])
     assertEqual(found, "a|the connection ended without a goodbye|end")

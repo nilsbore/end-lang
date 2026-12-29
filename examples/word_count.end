@@ -12,7 +12,7 @@ def Order^Count.compare(a: Count, b: Count) -> i32 =
 def add_line(counts: mut Map[String, i32], line: String) -> () =
     for word in line.split(" "):
         let word = word.trim()
-        if !word.isEmpty():
+        if not word.isEmpty():
             let times = counts.mut.at(word, 0)
             times = times + 1
 

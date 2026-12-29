@@ -1,0 +1,525 @@
+/**
+ * @file The grammar of End, for editors. `src/parser.rs` is the one that counts, and this one follows it. It
+ * accepts more than the compiler, because it only has to find out what each word is.
+ */
+
+/// <reference types="tree-sitter-cli/dsl" />
+// @ts-check
+
+const PREC = {
+  closure: -1,
+  or: 1,
+  and: 2,
+  // `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`, as in `src/parser.rs`.
+  not: 3,
+  // `let Some(x) = a and b` is a pattern and a condition.
+  let_condition: 4,
+  compare: 5,
+  add: 6,
+  multiply: 7,
+  unary: 8,
+  postfix: 9,
+};
+
+const sep1 = (rule, separator) => seq(rule, repeat(seq(separator, rule)));
+const commas = (rule) => optional(seq(sep1(rule, ','), optional(',')));
+
+module.exports = grammar({
+  name: 'end',
+
+  externals: $ => [$._newline, $._indent, $._dedent, $._error_sentinel],
+
+  extras: $ => [/\s/, $.comment],
+
+  word: $ => $.identifier,
+
+  supertypes: $ => [$._definition, $._statement, $._expression, $._type, $._pattern],
+
+  conflicts: $ => [
+  ],
+
+  rules: {
+    source_file: $ => seq(
+      optional($._newline),
+      optional(seq(sep1($._definition, $._newline), optional($._newline))),
+    ),
+
+    comment: _ => token(seq('#', /.*/)),
+
+    // Definitions
+
+    _definition: $ => choice(
+      $.import,
+      $.type_definition,
+      $.trait_definition,
+      $.function_definition,
+      $.test_definition,
+      $.constant_definition,
+      $.implementation,
+      $.open,
+      $.close,
+    ),
+
+    import: $ => choice(
+      seq(optional('export'), 'from', field('module', $.module_path), 'import', sep1($.imported, ',')),
+      seq(optional('export'), 'import', field('module', $.module_path)),
+    ),
+
+    module_path: $ => sep1($.identifier, '.'),
+
+    imported: $ => seq($.identifier, optional(seq('^', alias($.identifier, $.type_identifier)))),
+
+    type_definition: $ => seq(
+      optional('export'),
+      'def',
+      'type',
+      field('name', alias($.identifier, $.type_identifier)),
+      optional($.type_parameters),
+      optional($.without_copy),
+      '=',
+      choice(
+        $._type_body,
+        alias($._indented_type, $.indented),
+      ),
+    ),
+
+    // A body on the lines after `=`. Only `indents.scm` needs a node for it.
+    _indented_type: $ => seq($._indent, $._type_body, optional($._newline), $._dedent),
+
+    _indented_members: $ => seq($._indent, $.trait_members, optional($._newline), $._dedent),
+
+    _indented_value: $ => seq($._indent, $._expression, optional($._newline), $._dedent),
+
+    _type_body: $ => choice($._type, $.variants),
+
+    without_copy: _ => seq('without', 'copy'),
+
+    variants: $ => repeat1(seq('|', $.variant)),
+
+    variant: $ => seq(
+      field('name', alias($.identifier, $.constructor)),
+      optional(seq('(', commas($._type), ')')),
+    ),
+
+    trait_definition: $ => seq(
+      optional('export'),
+      'def',
+      'trait',
+      field('name', alias($.identifier, $.type_identifier)),
+      $.type_parameters,
+      '=',
+      choice(
+        $.trait_members,
+        alias($._indented_members, $.indented),
+      ),
+    ),
+
+    trait_members: $ => seq('{', commas($.trait_member), '}'),
+
+    trait_member: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
+
+    function_definition: $ => seq(
+      optional('export'),
+      'def',
+      optional(seq(field('owner', $._owner), '.')),
+      field('name', $.function_name),
+      $.parameters,
+      '->',
+      field('result', $._type),
+      optional($.type_parameters),
+      '=',
+      field('body', $._function_body),
+    ),
+
+    _owner: $ => choice($._simple_type, $.intersection_type),
+
+    function_name: $ => $._member_name,
+
+    // `def test "an empty text has no words" = ...`
+    test_definition: $ => seq(
+      'def',
+      alias($.identifier, $.test),
+      field('name', $.string),
+      optional(seq('->', field('result', $._type))),
+      '=',
+      field('body', $._function_body),
+    ),
+
+    constant_definition: $ => seq(
+      optional('export'),
+      'def',
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+      optional($.type_parameters),
+      '=',
+      field('value', choice($._expression, alias($._indented_value, $.indented))),
+    ),
+
+    // `def Equal^Pair[T, U] for T: Equal, U: Equal`
+    implementation: $ => seq('def', field('type', $.intersection_type), optional($.type_parameters)),
+
+    open: $ => seq(optional('export'), 'open', field('type', choice($._simple_type, $.intersection_type)), optional($.type_parameters)),
+
+    close: $ => seq('close', field('type', choice($._simple_type, $.intersection_type))),
+
+    parameters: $ => seq('(', commas($.parameter), ')'),
+
+    parameter: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
+
+    type_parameters: $ => seq('for', sep1($.type_parameter, ',')),
+
+    type_parameter: $ => prec.right(seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      ':',
+      field('bound', $._type),
+      optional($.without_copy),
+    )),
+
+    _function_body: $ => choice($._value_body, $.assignment),
+
+    // Statements
+
+    // Only empty while it is being written. See `must_start_block` in `src/scanner.c`.
+    block: $ => seq(
+      $._indent,
+      optional(seq(sep1($._statement, $._newline), optional($._newline))),
+      $._dedent,
+    ),
+
+    _statement: $ => choice(
+      $.let_statement,
+      $.return_statement,
+      $.break_statement,
+      $.continue_statement,
+      $.assignment,
+      $.expression_statement,
+      $._control,
+    ),
+
+    let_statement: $ => prec.right(seq(
+      'let',
+      field('pattern', $._pattern),
+      optional(seq(':', field('type', $._type))),
+      '=',
+      field('value', $._value_body),
+      optional(seq('else', ':', field('else', $._control_body))),
+    )),
+
+    return_statement: $ => prec.right(seq('return', optional($._value_body))),
+
+    break_statement: $ => prec.right(seq('break', optional($._value_body))),
+
+    continue_statement: _ => 'continue',
+
+    assignment: $ => prec.right(1, seq(field('target', $._expression), '=', field('value', $._value_body))),
+
+    expression_statement: $ => $._expression,
+
+    // What can be given to a variable, or be the body of a function.
+    _value_body: $ => choice($._expression, $._control, $.block),
+
+    // After `:` or `=>`: one statement on the same line, or a block.
+    _control_body: $ => choice($._statement, $.block),
+
+    _control: $ => choice($.if, $.match, $.while, $.for),
+
+    if: $ => prec.right(seq(
+      'if',
+      field('condition', $.conditions),
+      ':',
+      field('body', $._control_body),
+      repeat($.elif),
+      optional($.else),
+    )),
+
+    elif: $ => prec.right(seq('elif', field('condition', $.conditions), ':', field('body', $._control_body))),
+
+    else: $ => prec.right(seq('else', ':', field('body', $._control_body))),
+
+    conditions: $ => sep1(choice(prec(PREC.let_condition, $._expression), $.let_condition), 'and'),
+
+    let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', $._pattern), '=', field('value', $._expression))),
+
+    match: $ => prec.right(seq(
+      'match',
+      field('value', $._expression),
+      ':',
+      choice(
+        repeat1($.arm),
+        $.arms,
+      ),
+    )),
+
+    // Arms that are indented more than the `match`
+    arms: $ => seq($._indent, optional(seq(repeat1($.arm), optional($._newline))), $._dedent),
+
+    arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
+
+    while: $ => prec.right(seq(
+      'while',
+      field('condition', $.conditions),
+      ':',
+      field('body', $._control_body),
+      optional($.else),
+    )),
+
+    for: $ => prec.right(seq(
+      'for',
+      field('pattern', $._pattern),
+      'in',
+      field('items', $._expression),
+      ':',
+      field('body', $._control_body),
+      optional($.else),
+    )),
+
+    // Expressions
+
+    _expression: $ => choice(
+      $.identifier,
+      $.scoped_identifier,
+      $.integer,
+      $.float,
+      $.string,
+      $.character,
+      $.boolean,
+      $.list,
+      $.record,
+      $.tuple,
+      $.parenthesized,
+      $.unit,
+      $.closure,
+      $.call,
+      $.index,
+      $.member,
+      $.access,
+      $.try,
+      $.unary_expression,
+      $.not_expression,
+      $.binary_expression,
+      alias($._primitive_type, $.primitive_type),
+    ),
+
+    // Inside brackets, `if` and `match` are values too.
+    _value: $ => choice($._expression, $.if, $.match),
+
+    scoped_identifier: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
+
+    list: $ => seq('[', commas($._value), ']'),
+
+    record: $ => seq('{', commas($.field_value), '}'),
+
+    field_value: $ => choice(
+      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
+      $.spread,
+      $._expression,
+    ),
+
+    spread: $ => seq('**', $._expression),
+
+    unit: _ => seq('(', ')'),
+
+    parenthesized: $ => seq('(', $._value, ')'),
+
+    tuple: $ => seq('(', $._value, ',', commas($._value), ')'),
+
+    closure: $ => prec.right(PREC.closure, seq(
+      'fn',
+      field('parameters', choice($.closure_parameters, $.identifier, $.field_pattern)),
+      optional(seq('->', field('result', $._type))),
+      '=>',
+      field('body', $._function_body),
+    )),
+
+    closure_parameters: $ => seq('(', commas($.closure_parameter), ')'),
+
+    closure_parameter: $ => seq(field('pattern', $._pattern), optional(seq(':', field('type', $._type)))),
+
+    call: $ => prec(PREC.postfix, seq(field('function', $._expression), $.arguments)),
+
+    arguments: $ => seq('(', commas($.argument), ')'),
+
+    argument: $ => choice(
+      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
+      $.spread,
+      $._value,
+    ),
+
+    index: $ => prec(PREC.postfix, seq(field('value', $._expression), '[', commas($._type_argument_or_value), ']')),
+
+    // `v[i]` and `Vec[i32]` look the same.
+    _type_argument_or_value: $ => $._value,
+
+    member: $ => prec(PREC.postfix, seq(field('value', $._expression), '.', field('name', $._member_name))),
+
+    // Words of definitions can be names after a dot, as in `File.open(path)`.
+    _member_name: $ => choice(
+      $.identifier,
+      alias(choice('open', 'close', 'from', 'import', 'break', 'continue', 'and', 'or', 'not'), $.identifier),
+    ),
+
+    access: $ => prec(PREC.postfix, seq(field('value', $._expression), '.', field('permission', $.permission))),
+
+    permission: _ => choice('give', 'share', 'ref', 'mut'),
+
+    try: $ => prec(PREC.postfix, seq($._expression, '?')),
+
+    unary_expression: $ => prec(PREC.unary, seq(field('operator', '-'), field('operand', $._expression))),
+
+    not_expression: $ => prec(PREC.not, seq('not', field('operand', $._expression))),
+
+    binary_expression: $ => {
+      const table = [
+        [PREC.or, 'or', prec.left],
+        [PREC.and, 'and', prec.left],
+        [PREC.compare, choice('==', '!=', '<', '<=', '>', '>='), prec.left],
+        [PREC.add, choice('+', '-'), prec.left],
+        [PREC.multiply, choice('*', '/', '%'), prec.left],
+      ];
+      return choice(...table.map(([precedence, operator, associate]) =>
+        // @ts-ignore
+        associate(precedence, seq(field('left', $._expression), field('operator', operator), field('right', $._expression)))));
+    },
+
+    // Types
+
+    _type: $ => choice(
+      $._simple_type,
+      $.intersection_type,
+      $.union_type,
+      $.permission_type,
+      $.function_type,
+    ),
+
+    _simple_type: $ => choice(
+      alias($.identifier, $.type_identifier),
+      alias($._primitive_type, $.primitive_type),
+      alias('type', $.primitive_type),
+      $.generic_type,
+      $.scoped_type,
+      $.tuple_type,
+      $.unit_type,
+      $.record_type,
+      alias($.integer, $.size),
+    ),
+
+    _primitive_type: _ => choice('bool', 'int', 'nat', 'real', 'char', 'str'),
+
+    generic_type: $ => seq(
+      field('name', choice(alias($.identifier, $.type_identifier), $.scoped_type)),
+      $.type_arguments,
+    ),
+
+    scoped_type: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
+
+    type_arguments: $ => seq('[', commas($._type_argument), ']'),
+
+    // A type, or a size such as `N * M + 1`.
+    _type_argument: $ => choice($._type, $.size_expression),
+
+    size_expression: $ => choice(
+      prec.left(PREC.add, seq($._type_argument, choice('+', '-'), $._type_argument)),
+      prec.left(PREC.multiply, seq($._type_argument, '*', $._type_argument)),
+    ),
+
+    unit_type: _ => seq('(', ')'),
+
+    // Also the parameters of a function type, which can have names: `(c: C, place: P) -> T`
+    tuple_type: $ => seq('(', sep1(choice($._type_argument, $.parameter), ','), optional(','), ')'),
+
+    record_type: $ => seq('{', commas($.field_declaration), '}'),
+
+    field_declaration: $ => seq(
+      optional(alias('private', $.private)),
+      field('name', alias($.identifier, $.field_identifier)),
+      ':',
+      field('type', $._type),
+    ),
+
+    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('^', $._simple_type)))),
+
+    union_type: $ => prec.left(1, seq(
+      choice($._simple_type, $.intersection_type),
+      repeat1(seq('|', choice($._simple_type, $.intersection_type))),
+    )),
+
+    permission_type: $ => prec.right(seq(
+      choice('given', 'ref', 'mut'),
+      optional(seq('[', commas($.place), ']')),
+      $._type,
+    )),
+
+    place: $ => sep1($.identifier, '.'),
+
+    function_type: $ => prec.right(seq(
+      choice($._simple_type, $.intersection_type, $.union_type),
+      '->',
+      $._type,
+    )),
+
+    // Patterns
+
+    _pattern: $ => choice(
+      $.identifier,
+      $.wildcard,
+      $.integer,
+      $.float,
+      $.negative,
+      $.string,
+      $.character,
+      $.boolean,
+      $.tuple_pattern,
+      $.field_pattern,
+      $.variant_pattern,
+    ),
+
+    wildcard: _ => '_',
+
+    negative: $ => seq('-', choice($.integer, $.float)),
+
+    tuple_pattern: $ => seq('(', commas($._pattern), ')'),
+
+    field_pattern: $ => seq('{', commas($.field_pattern_item), '}'),
+
+    field_pattern_item: $ => choice(
+      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('pattern', $._pattern)),
+      field('name', alias($.identifier, $.shorthand_field_identifier)),
+    ),
+
+    // `Some(x)`, `i32(n)` and `char(c)`
+    variant_pattern: $ => seq(
+      field('name', choice(alias($.identifier, $.constructor), alias($._primitive_type, $.primitive_type))),
+      '(',
+      commas($._pattern),
+      ')',
+    ),
+
+    // Literals
+
+    identifier: _ => /[\p{L}_][\p{L}\p{N}_]*/u,
+
+    integer: _ => /\d[\d_]*/,
+
+    float: _ => token(choice(
+      /\d[\d_]*\.\d[\d_]*([eE][+-]?\d[\d_]*)?/,
+      /\d[\d_]*[eE][+-]?\d[\d_]*/,
+    )),
+
+    boolean: _ => choice('true', 'false'),
+
+    string: $ => seq(
+      '"',
+      repeat(choice(alias(token.immediate(prec(1, /[^"\\\n]+/)), $.string_content), $.escape_sequence)),
+      token.immediate('"'),
+    ),
+
+    escape_sequence: _ => token.immediate(choice(
+      /\\[ntr0\\"']/,
+      /\\x[0-9a-fA-F]{2}/,
+      /\\u\{[0-9a-fA-F]+\}/,
+    )),
+
+    character: _ => token(seq("'", choice(/[^'\\\n]/, /\\[ntr0\\"']/, /\\x[0-9a-fA-F]{2}/, /\\u\{[0-9a-fA-F]+\}/), "'")),
+  },
+});

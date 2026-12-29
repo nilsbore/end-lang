@@ -45,7 +45,7 @@ Error: `&` has no meaning here
    │               ┬
    │               ╰── here
    │
-   │ Help: Write `&&` for "and"
+   │ Help: Write `and`
 ───╯
 
 Error: this has several characters of Unicode, but a `char` is one

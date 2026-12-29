@@ -16,7 +16,7 @@ export def type Restored without copy = {files: i32, links: i32, bytes: i64, fai
 export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Restored, NotRestored | StoreError] =
     let wrong = fn(e: {message: String}) => NotRestored(message = e.message)
     makeDirectory(target).mapErr(wrong)?
-    if !listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = target.toString() + " is not empty, so nothing was restored"))
+    if not listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = target.toString() + " is not empty, so nothing was restored"))
     for folder in snapshot.directories: makeDirectory(target / folder.path).mapErr(wrong)?
     let results = snapshot.files.parallelMap(fn(file) => restoreFile(store, file, target / file.path))
     let done = Restored(files = 0, links = 0, bytes = 0, failed = [])

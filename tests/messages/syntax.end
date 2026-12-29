@@ -26,10 +26,10 @@ def g1() -> () =
     if a = 1: b()
 
 def g2() -> () =
-    if a and b: c()
+    if a && b: c()
 
 def g3() -> () =
-    if not a: b()
+    if !a: b()
 
 def g4() -> () =
     if a: b()

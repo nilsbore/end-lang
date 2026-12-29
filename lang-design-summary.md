@@ -532,6 +532,8 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 ## Control Flow
 
 - `if`/`elif`/`else` and `match` are values, and so are loops with a `break x`
+- Conditions are put together with `and`, `or` and `not`, which only evaluate what they need. As in Python, `not` takes a whole comparison:
+  `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`. After a dot they are names, as in `option.or(0)`
 - `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
   pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter
@@ -549,7 +551,7 @@ def total(lines: Vec[String]) -> Result[i64, String] =
     let Some(title) = lines.first() else: return Err("there are no lines")
     let sum: i64 = 0
     for line in lines.slice(1, lines.len()):
-        if let Some((_, amount)) = line.splitOnce(": ") && let Some(n) = amount.toInt(): sum = sum + n
+        if let Some((_, amount)) = line.splitOnce(": ") and let Some(n) = amount.toInt(): sum = sum + n
         else: return Err(title + " has a line without a number")
     Ok(sum)
 
@@ -566,7 +568,7 @@ def main() -> () =
         print(describe(left, "day"))
         left = left - 1
     if let Some(e) = total(["Costs", "tea"]).err(): print(e)
-    while let Some(line) = readLine() && line != "end": print(line)
+    while let Some(line) = readLine() and line != "end": print(line)
 ```
 
 ## Threads

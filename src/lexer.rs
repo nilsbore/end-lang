@@ -92,9 +92,13 @@ pub enum Token {
     LessEq,
     Greater,
     GreaterEq,
+    And,
+    Or,
+    Not,
+    /// `&&`, `||` and `!` of other languages, which only the advice of the parser knows
     AndAnd,
     OrOr,
-    Not,
+    Bang,
     Question,
 }
 
@@ -126,6 +130,9 @@ fn keyword(word: &str) -> Option<Token> {
         "for" => Token::For,
         "in" => Token::In,
         "match" => Token::Match,
+        "and" => Token::And,
+        "or" => Token::Or,
+        "not" => Token::Not,
         "fn" => Token::Fn,
         "given" => Token::Given,
         "give" => Token::Give,
@@ -215,9 +222,12 @@ impl fmt::Display for Token {
             Token::LessEq => "<=",
             Token::Greater => ">",
             Token::GreaterEq => ">=",
+            Token::And => "and",
+            Token::Or => "or",
+            Token::Not => "not",
             Token::AndAnd => "&&",
             Token::OrOr => "||",
-            Token::Not => "!",
+            Token::Bang => "!",
             Token::Question => "?",
         };
         write!(f, "`{}`", text)
@@ -261,8 +271,8 @@ impl Token {
                 | Token::LessEq
                 | Token::Greater
                 | Token::GreaterEq
-                | Token::AndAnd
-                | Token::OrOr
+                | Token::And
+                | Token::Or
                 | Token::Not
                 | Token::Dot
                 | Token::Hat
@@ -389,7 +399,7 @@ impl Lexer {
         self.start_line();
     }
 
-    /// Whether the next line starts with an operator, a `.` or the `for` of a signature, and is indented more than this one.
+    /// Whether the next line starts with an operator, a `.`, `and`, `or` or the `for` of a signature, and is indented more than this one.
     fn is_continued(&self) -> bool {
         let mut line_start = self.pos;
         let mut at = self.pos;
@@ -409,11 +419,10 @@ impl Lexer {
         let is_operator = match (self.chars.get(at), self.chars.get(at + 1)) {
             (Some('+' | '-' | '*' | '/' | '%' | '<' | '>' | '.'), _) => true,
             (Some('='), Some('=')) | (Some('!'), Some('=')) => true,
-            (Some('&'), Some('&')) | (Some('|'), Some('|')) => true,
-            // The type parameters of a long signature. A loop never comes directly after a value.
+            // `and`, `or`, and the type parameters of a long signature. A loop never comes directly after a value.
             _ => {
-                let word: String = self.chars[at..].iter().take(4).collect();
-                word == "for "
+                let word: String = self.chars[at..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+                matches!(&word[..], "for" | "and" | "or")
             }
         };
         is_operator && self.indents.last().map_or(false, |current| at - line_start > *current)
@@ -707,15 +716,15 @@ impl Lexer {
             ('%', _) => (Token::Percent, 1),
             ('<', _) => (Token::Less, 1),
             ('>', _) => (Token::Greater, 1),
-            ('!', _) => (Token::Not, 1),
             ('?', _) => (Token::Question, 1),
+            ('!', _) => (Token::Bang, 1),
             _ => {
                 self.pos += 1;
                 let advice = match c {
                     ';' => ". Lines end without one",
                     '“' | '”' | '„' => ". Texts are written with `\"`",
                     '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
-                    '&' => ". Write `&&` for \"and\"",
+                    '&' => ". Write `and`",
                     '\u{a0}' => ". It looks like a space, but is one that does not break a line",
                     _ => "",
                 };

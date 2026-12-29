@@ -30,10 +30,10 @@ def batch_size: i32 = 2000
 def main() -> Result[(), FileError | BadTable | Usage] =
     let usage = Usage(message = "usage: sales make DIR SHOPS ROWS, or sales run DIR")
     let words = args()
-    if words.len() == 4 && words[0] == "make":
+    if words.len() == 4 and words[0] == "make":
         let (shops, rows) = (words[2].toInt().okOr(usage)?, words[3].toInt().okOr(usage)?)
         make(path(words[1]), i32(shops), i32(rows))?
-    elif words.len() == 2 && words[0] == "run":
+    elif words.len() == 2 and words[0] == "run":
         pipeline(path(words[1]))?
     else:
         return Err(usage)

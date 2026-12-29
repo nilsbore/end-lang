@@ -12,7 +12,7 @@ export def token() -> Result[String, Refused] = match environment("BACKUP_TOKEN"
 
 # A directory, or the address of a server
 def anyStore(place: String) -> Result[Store, Refused] =
-    if !place.startsWith("http://") && !place.startsWith("https://"): return Ok(directoryStore(path(place)))
+    if not place.startsWith("http://") and not place.startsWith("https://"): return Ok(directoryStore(path(place)))
     # Around 15 seconds in all
     Ok(patient(remoteStore(place, token()?)?, 5, seconds(1), fn(problem) => printError(problem)))
 

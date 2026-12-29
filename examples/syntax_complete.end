@@ -162,7 +162,7 @@ def unwrapOrDefault(opt: given Option[T], default: given T) -> T for T: type =
 def lastHalf(numbers: Vec[i32]) -> Option[i32] =
     let rest = numbers.share
     while let Some(n) = rest.mut.pop():
-        if let Some(half) = halfOf(n) && half > 0: return Some(half)
+        if let Some(half) = halfOf(n) and half > 0: return Some(half)
     None
 
 def halfOf(n: i32) -> Option[i32] = if n % 2 == 0: Some(n / 2) else: None

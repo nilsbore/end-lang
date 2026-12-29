@@ -78,7 +78,7 @@ def main() -> () =
     let people = [Person(name = "Bo", age = 40), Person(name = "Al", age = 30)]
     people.mut.sortBy(fn(p) => p.age)
     print(people.map(fn(p) => p.name))
-    print(people.any(fn(p) => p.age > 35) && !people.all(fn(p) => p.age > 35))
+    print(people.any(fn(p) => p.age > 35) and not people.all(fn(p) => p.age > 35))
     print(Some(3).map(fn(x) => f64(x) * 1.5))
 
     # A long chain is released without overflowing the stack

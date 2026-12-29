@@ -80,7 +80,7 @@ def ToString^BadPermissions.toString(self: BadPermissions) -> String = self.mess
 
 # Such as `rw-r--r--`, or `644` as for `chmod`.
 export def parsePermissions(text: String) -> Result[Permissions, BadPermissions] =
-    if text.len() == 3 && text.chars().all(fn(c) => c >= '0' && c <= '7'): return Ok(ofMode(text.chars().fold(0, fn(mode, c) => mode * 8 + i32(c) - i32('0'))))
+    if text.len() == 3 and text.chars().all(fn(c) => c >= '0' and c <= '7'): return Ok(ofMode(text.chars().fold(0, fn(mode, c) => mode * 8 + i32(c) - i32('0'))))
     let permissions = ofMode(text.chars().fold(0, fn(mode, c) => mode % 512 * 2 + (if c == '-': 0 else: 1)))
     if permissions.toString() == text: return Ok(permissions)
     Err({message = "`" + text + "` should look like `rw-r--r--` or `644`"})
@@ -131,7 +131,7 @@ export def type Walk without copy = {private left: Vec[Path]}
 
 def Iterate[Result[Path, AccessError]]^Walk.next(self: mut Walk) -> Option[Result[Path, AccessError]] =
     let path = self.left.mut.pop()?
-    if path.isDirectory() && !info(path.toString()).is_link:
+    if path.isDirectory() and not info(path.toString()).is_link:
         match listDirectory(path):
         | Ok(inside) =>
             for at in range(0, inside.len()): self.left.mut.push(inside[inside.len() - 1 - at])

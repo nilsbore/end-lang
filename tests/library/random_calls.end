@@ -15,7 +15,7 @@ def someText(random: mut Random) -> String =
 # A position in a text, which can be at its end.
 def boundary(random: mut Random, text: String) -> i32 =
     let at = random.mut.within(range(0, text.len() + 1))
-    while !text.isCharBoundary(at): at = at - 1
+    while not text.isCharBoundary(at): at = at - 1
     at
 
 def callText(random: mut Random, a: String, b: String) -> String =

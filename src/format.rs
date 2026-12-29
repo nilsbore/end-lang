@@ -285,7 +285,6 @@ impl Formatter {
     /// Whether there is a space between two tokens in the same line.
     fn has_space(&self, left: usize, right: usize) -> bool {
         let is_unary = |at: usize| match self.tokens[at].0 {
-            Token::Not => true,
             // At the start of a statement as well.
             Token::Minus => at == 0 || !self.is_value(at - 1),
             // Both of `**order`
@@ -296,7 +295,7 @@ impl Formatter {
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
             (Token::Dot | Token::Hat | Token::DoubleColon, _) | (_, Token::Dot | Token::Hat | Token::DoubleColon) => false,
-            (Token::Minus | Token::Not | Token::Star, _) if is_unary(left) => false,
+            (Token::Minus | Token::Star, _) if is_unary(left) => false,
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
             (Token::Ref | Token::Mut | Token::Given, Token::LBracket) => false,
@@ -335,8 +334,8 @@ mod tests {
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );
         becomes(
-            "def Show ^ P . show(self:ref P)->ref [self] String=if !self.a&&x<-1:f (x) . y?else:( a, )",
-            "def Show^P.show(self: ref P) -> ref[self] String = if !self.a && x < -1: f(x).y? else: (a,)\n",
+            "def Show ^ P . show(self:ref P)->ref [self] String=if not self.a and x<-1:f (x) . y?else:( a, )",
+            "def Show^P.show(self: ref P) -> ref[self] String = if not self.a and x < -1: f(x).y? else: (a,)\n",
         );
         becomes(
             "def f(g:mut (i32)->(),h:(mut T)->())->() for T:type=h (x . mut )",
@@ -350,7 +349,7 @@ mod tests {
             "def f() -> i32 = match a:\n    | {b, c = 1} => b\n    | D({b}) => fn({b}) => b\n",
         );
         becomes("def f() -> i32 =\n  let (a,Some (b))=c  else :return -1\n", "def f() -> i32 =\n    let (a, Some(b)) = c else: return -1\n");
-        becomes("def f() -> () = if let A (x)=a&&let ( b,_ )=c :g()", "def f() -> () = if let A(x) = a && let (b, _) = c: g()\n");
+        becomes("def f() -> () = if let A (x)=a and let ( b,_ )=c :g()", "def f() -> () = if let A(x) = a and let (b, _) = c: g()\n");
         becomes("def f() -> P = { ** a,x=1 }", "def f() -> P = {**a, x = 1}\n");
         becomes("def f() -> i32 =\n    a()\n    -1\n", "def f() -> i32 =\n    a()\n    -1\n");
         becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");

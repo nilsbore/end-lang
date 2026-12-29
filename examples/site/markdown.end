@@ -87,11 +87,11 @@ def block(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, Markdown
         return Ok(Line)
     if item.fits(text).isSome(): return list(lines.mut, ids.mut)
     let start = number
-    let words = lines.mut.takeWhile(fn(line) => line.number == start || !interrupts(line)).items().map(fn(line) => line.text.trimStart())
+    let words = lines.mut.takeWhile(fn(line) => line.number == start or not interrupts(line)).items().map(fn(line) => line.text.trimStart())
     Ok(Paragraph(inlines(words.give.join("\n"))))
 
 # What ends a paragraph without an empty line before it
-def interrupts(line: Source) -> bool = line.isEmpty() || line.text.startsWith(">") || [heading, rule, item, fence].any(fn(kind) => kind.fits(line.text).isSome())
+def interrupts(line: Source) -> bool = line.isEmpty() or line.text.startsWith(">") or [heading, rule, item, fence].any(fn(kind) => kind.fits(line.text).isSome())
 
 def code(lines: mut Lines) -> Result[Block, MarkdownError] =
     let first = lines.all[lines.at]
@@ -114,11 +114,11 @@ def list(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownE
     while let Some((number, Some(found))) = lines.peek().map(fn(line) => (line.number, item.fits(line.text))):
         # A list with numbers ends where one without them starts.
         let own = found.group(2)
-        if !items.isEmpty() && own.isSome() != start.isSome(): break
+        if not items.isEmpty() and own.isSome() != start.isSome(): break
         if items.isEmpty(): start = own
         lines.at = lines.at + 1
         let indent = " ".repeat(found.group(1).or("").len())
-        let more = lines.mut.takeWhile(fn(line) => line.isEmpty() || line.text.startsWith(indent))
+        let more = lines.mut.takeWhile(fn(line) => line.isEmpty() or line.text.startsWith(indent))
         let inside = [Source(number = number, text = found.group(3).or(""))]
         inside.mut.extend(more.map(fn(line) => Source(number = line.number, text = line.text.stripPrefix(indent).or(""))))
         items.mut.push(blocks(inside.give, ids.mut)?)
@@ -128,7 +128,7 @@ def list(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownE
 
 # Small letters, digits and `-`. A second heading with the same words gets a number.
 def newId(ids: mut Map[String, i32], words: String) -> String =
-    let parts = regex("\\W+").orPanic().split(words.toLower()).filter(fn(part) => !part.isEmpty())
+    let parts = regex("\\W+").orPanic().split(words.toLower()).filter(fn(part) => not part.isEmpty())
     let id = if parts.isEmpty(): "part" else: join(parts, "-")
     let count = ids.mut.at(id, 0)
     count = count + 1
@@ -154,7 +154,7 @@ def inlines(text: String) -> Vec[Inline] =
 # Whether the text starts with something else than a letter, and how long that is
 def special(text: String) -> Option[(Inline, i32)] =
     if text.startsWith("\n"): return Some((Break, 1))
-    if text.startsWith("\\") && text.len() > 1:
+    if text.startsWith("\\") and text.len() > 1:
         let next = text.slice(1, text.len()).chars().peek()?
         return if next.isAlphanumeric(): None else: Some((Plain(next.toString()), 1 + next.utf8Len()))
     if text.startsWith("`"): return between(text, "`").map(fn(inside) => (CodeSpan(inside), inside.len() + 2))
@@ -172,7 +172,7 @@ def special(text: String) -> Option[(Inline, i32)] =
 def between(text: String, mark: String) -> Option[String] =
     let rest = text.slice(mark.len(), text.len())
     let inside = rest.slice(0, rest.find(mark)?)
-    if inside.trim() != inside || inside.isEmpty(): None else: Some(inside)
+    if inside.trim() != inside or inside.isEmpty(): None else: Some(inside)
 
 # The words and the address of `[words](address)`, and how long it is
 def target(text: String) -> Option[(String, String, i32)] =

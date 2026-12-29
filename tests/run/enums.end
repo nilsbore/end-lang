@@ -28,7 +28,7 @@ def count(x: Option[Option[i32]]) -> i32 =
     | Some(None) => 1
     | Some(Some(n)) => n
 
-def or(x: given Option[T], y: given T) -> T for T: type = match x:
+def either(x: given Option[T], y: given T) -> T for T: type = match x:
     | Some(z) => z
     | None => y
 
@@ -40,10 +40,10 @@ def main() -> () =
     print(describe(Named("b", None, false)))
     print(show(half(10)) + ", " + show(half(7)))
     print(count(None) + count(Some(None)) * 10 + count(Some(Some(5))) * 100)
-    print(or(Some(3), 4) + or(None, 5))
-    print(or(None, "text"))
-    print(or(None, Point(x = 1, y = 1000000000000)).y)
-    print(or(Some({x = 7, y = 8}), Point(x = 1, y = 2)).x)
+    print(either(Some(3), 4) + either(None, 5))
+    print(either(None, "text"))
+    print(either(None, Point(x = 1, y = 1000000000000)).y)
+    print(either(Some({x = 7, y = 8}), Point(x = 1, y = 2)).x)
     let state = Some(3)
     let steps = 0
     let going = true

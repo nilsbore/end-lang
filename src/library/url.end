@@ -59,7 +59,7 @@ export def Url.with(self: Url, name: String, value: String) -> Url =
 
 # With another part of the path. A `/` in it does not start one more.
 export def Url.divide(self: Url, part: String) -> Url =
-    if part == "." || part == "..": panic("`" + part + "` in a path would not be a name")
+    if part == "." or part == "..": panic("`" + part + "` in a path would not be a name")
     let url = self
     url.path = (if url.path.endsWith("/"): url.path else: url.path + "/") + urlPart(part)
     url
@@ -68,12 +68,12 @@ export def Url.divide(self: Url, part: String) -> Url =
 export def parseUrl(text: String) -> Result[Url, BadUrl] =
     let bad = fn(why: String) => BadUrl(message = "`" + text + "` is not a URL: " + why)
     for c in text.chars():
-        if c <= ' ' || !c.isAscii() || c == '\u{7f}' || c == '\\' || c == '"' || c == '<' || c == '>':
+        if c <= ' ' or not c.isAscii() or c == '\u{7f}' or c == '\\' or c == '"' or c == '<' or c == '>':
             return Err(bad("`" + c.toString() + "` has to be written with `urlPart` or `urlPath`"))
     let (scheme, rest) = match text.splitOnce("://"):
         | Some((scheme, rest)) => (scheme.toLower(), rest)
         | None => return Err(bad("it has to start with something like `https://`"))
-    if !isScheme(scheme):
+    if not isScheme(scheme):
         return Err(bad("it has to start with something like `https://`"))
     let (rest, fragment) = cut(rest, "#")
     let (rest, query) = cut(rest, "?")
@@ -89,13 +89,13 @@ export def parseUrl(text: String) -> Result[Url, BadUrl] =
             | Some((host, after)) => (host, after.stripPrefix(":").okOr(bad("after the `]` comes only a port"))?)
         else: authority.splitOnce(":").or((authority, ""))
     let is_numbers = authority.startsWith("[")
-    let is_part = fn(c: char) => if is_numbers: c == ':' || c == '.' || c.isAlphanumeric() else: c == '-' || c == '.' || c == '_' || c.isAlphanumeric()
-    if host.isEmpty() || host.chars().any(fn(c) => !is_part(c)): return Err(bad("`" + host + "` is no host"))
+    let is_part = fn(c: char) => if is_numbers: c == ':' or c == '.' or c.isAlphanumeric() else: c == '-' or c == '.' or c == '_' or c.isAlphanumeric()
+    if host.isEmpty() or host.chars().any(fn(c) => not is_part(c)): return Err(bad("`" + host + "` is no host"))
     let port = if digits.isEmpty(): None
     else:
-        let number = if digits.len() <= 5 && digits.chars().all(fn(c) => c.isDigit()): digits.toInt() else: None
+        let number = if digits.len() <= 5 and digits.chars().all(fn(c) => c.isDigit()): digits.toInt() else: None
         match number:
-        | Some(number) => if number <= 65535 && number > 0: Some(u16(number))
+        | Some(number) => if number <= 65535 and number > 0: Some(u16(number))
         else: return Err(bad("a port is from 1 to 65535"))
         | None => return Err(bad("`" + digits + "` is no port"))
     let port = if port == usualPort(scheme): None else: port
@@ -103,7 +103,7 @@ export def parseUrl(text: String) -> Result[Url, BadUrl] =
 
 # In small letters
 def isScheme(text: String) -> bool =
-    !text.isEmpty() && text.chars().all(fn(c) => c >= 'a' && c <= 'z' || c.isDigit() || c == '+' || c == '-' || c == '.')
+    not text.isEmpty() and text.chars().all(fn(c) => c >= 'a' and c <= 'z' or c.isDigit() or c == '+' or c == '-' or c == '.')
 
 # Before and after the first `mark`, if there is one.
 def cut(text: String, mark: String) -> (String, Option[String]) = match text.splitOnce(mark):
@@ -119,7 +119,7 @@ def withoutDots(path: String) -> String =
         # Also as servers would read them
         let name = part.toLower().replace("%2e", ".")
         if name == "..": parts.mut.pop()
-        if name == "." || name == "..":
+        if name == "." or name == "..":
             if is_last: parts.mut.push("")
         elif at > 0: parts.mut.push(part)
     "/" + parts.items().join("/")
@@ -128,7 +128,7 @@ def withoutDots(path: String) -> String =
 export def Url.resolve(self: Url, link: String) -> Result[Url, BadUrl] =
     let (before, fragment) = cut(link, "#")
     # A scheme comes before everything else.
-    if let Some((scheme, rest)) = before.splitOnce(":") && isScheme(scheme.toLower()):
+    if let Some((scheme, rest)) = before.splitOnce(":") and isScheme(scheme.toLower()):
         if rest.startsWith("//"): return parseUrl(link)
         return Err(BadUrl(message = "`" + link + "` does not lead to another page"))
     let end = fragment.map(fn(text) => "#" + text).or("")

@@ -142,7 +142,7 @@ def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool
         if hasOutgoing(self.session):
             let own = self.share
             let _ = spawn(fn() => own.flush().or(()))
-        if !bytes.isEmpty():
+        if not bytes.isEmpty():
             arrived.mut.extend(bytes)
             return Ok(true)
         if state == 0: return Ok(false)
@@ -154,13 +154,13 @@ def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool
 def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] = self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
 
 # Whether nothing has arrived, and the other side has not ended it as far as this computer knows. Does not wait.
-export def TlsConnection.isQuiet(self: TlsConnection) -> bool = self.arrived.change(fn(arrived) => arrived.isEmpty()) && self.connection.isQuiet()
+export def TlsConnection.isQuiet(self: TlsConnection) -> bool = self.arrived.change(fn(arrived) => arrived.isEmpty()) and self.connection.isQuiet()
 
 # Exactly this many bytes. It is an error if the other side sends less.
 export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[Vec[u8], Lost] = self.arrived.change(fn(arrived) =>
     if count < 0: panic("nobody can read " + count.toString() + " bytes")
     while arrived.len() < count:
-        if !self.more(arrived.mut)?: return Err(ConnectionLost(message = self.peer.toString() + ": the connection ended too early"))
+        if not self.more(arrived.mut)?: return Err(ConnectionLost(message = self.peer.toString() + ": the connection ended too early"))
     let found = arrived.slice(0, count)
     arrived = arrived.slice(count, arrived.len())
     Ok(found))
@@ -169,10 +169,10 @@ export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[
 export def TlsConnection.readLine(self: TlsConnection) -> Result[Option[String], Lost | NotUtf8] = self.arrived.change(fn(arrived) -> Result[Option[String], Lost | NotUtf8] =>
     let at = 0
     while true:
-        while at < arrived.len() && arrived[at] != 10: at = at + 1
-        if at < arrived.len() || !self.more(arrived.mut)?:
+        while at < arrived.len() and arrived[at] != 10: at = at + 1
+        if at < arrived.len() or not self.more(arrived.mut)?:
             if arrived.isEmpty(): return Ok(None)
-            let end = if at > 0 && at < arrived.len() && arrived[at - 1] == 13: at - 1 else: at
+            let end = if at > 0 and at < arrived.len() and arrived[at - 1] == 13: at - 1 else: at
             let line = arrived.slice(0, end)
             arrived = arrived.slice(min(at + 1, arrived.len()), arrived.len())
             return Ok(Some(fromUtf8(line)?))
@@ -186,7 +186,7 @@ export def TlsConnection.writeBytes(self: TlsConnection, bytes: Vec[u8]) -> Resu
     while at < bytes.len():
         let end = min(at + 262144, bytes.len())
         let {reason, encrypted} = encrypt(self.session, bytes.slice(at, end))
-        if !reason.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
+        if not reason.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
         self.connection.writeBytes(encrypted)?
         at = end
     Ok(()))

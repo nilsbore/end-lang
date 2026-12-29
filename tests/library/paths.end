@@ -19,7 +19,7 @@ def test "parts of a path" =
     assertEqual(parts("home/.profile"), (".profile", Some("home"), None))
     assertEqual(parts("a/.."), ("..", Some("a"), None))
     assertEqual(parts("grüße.é"), ("grüße.é", None, Some("é")))
-    assert(path("/a").isAbsolute() && !path("a").isAbsolute())
+    assert(path("/a").isAbsolute() and not path("a").isAbsolute())
 
 def test "paths of Windows" =
     if environment("SystemRoot").isNone():
@@ -34,8 +34,8 @@ def test "paths of Windows" =
     assertEqual(parts("é/a"), ("é/a", "a", Some("é")))
     assertEqual((path("a") / "b\\c").toString(), "a/b/c")
     assertEqual((path("C:/") / "a").toString(), "C:/a")
-    assert(path("c:\\a").isAbsolute() && path("\\\\computer\\files").isAbsolute() && !path("a\\b").isAbsolute())
-    assert(path("C:/").isDirectory() && !path("C:/no such file").exists())
+    assert(path("c:\\a").isAbsolute() and path("\\\\computer\\files").isAbsolute() and not path("a\\b").isAbsolute())
+    assert(path("C:/").isDirectory() and not path("C:/no such file").exists())
 
 def test "paths can be compared and used as keys" =
     let all = [path("b"), path("a"), path("a/b")]
@@ -62,7 +62,7 @@ def test "files are written and read" -> Result[(), FileError] =
     assertEqual(readFile(found[0])?, "0\n1\n2\nend")
     assertEqual(found.map(fn(p) => (p.exists(), p.isFile(), p.isDirectory())), [(true, true, false), (true, false, true)])
     removeFile(directory / "a.txt")?
-    assert(!(directory / "a.txt").exists())
+    assert(not (directory / "a.txt").exists())
     match readFile(directory / "a.txt"):
     | Err(NotFound(e)) => assertEqual(e.path, directory / "a.txt")
     | _ => panic("it was removed")
@@ -70,7 +70,7 @@ def test "files are written and read" -> Result[(), FileError] =
     assert(removeDirectory(directory).isErr())
     removeDirectory(directory / "inner")?
     removeDirectory(directory)?
-    assert(!directory.exists() && removeDirectory(directory).isErr())
+    assert(not directory.exists() and removeDirectory(directory).isErr())
     Ok(())
 
 def test "shares of a file are the same file" -> Result[(), FileError] =

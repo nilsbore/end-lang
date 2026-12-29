@@ -154,13 +154,13 @@ export def panic(message: String) -> () = builtin
 
 # For tests, but they can be used everywhere. They stop the program if it is not so.
 export def assert(condition: bool) -> () =
-    if !condition: panic("this is false")
+    if not condition: panic("this is false")
 
 export def assertEqual(found: T, expected: T) -> () for T: Equal^ToString =
     if found != expected:
         let (found, expected) = (found.toString(), expected.toString())
         if found == expected: panic("not equal, although both are shown as " + found)
-        if found.len() + expected.len() < 60 && !(found + expected).contains("\n"):
+        if found.len() + expected.len() < 60 and not (found + expected).contains("\n"):
             panic("found " + found + ", expected " + expected)
         panic("not equal\nfound:\n" + found + "\nexpected:\n" + expected)
 
@@ -318,7 +318,7 @@ def any(self: given I, test: mut (T) -> bool) -> bool =
     for item in self.give: if test(item): return true
     false
 def all(self: given I, test: mut (T) -> bool) -> bool =
-    for item in self.give: if !test(item): return false
+    for item in self.give: if not test(item): return false
     true
 def count(self: given I) -> i32 =
     let count = 0
@@ -463,7 +463,7 @@ export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
     | None => false
     | Some(_) => true
 
-export def Option[T].isNone(self: Option[T]) -> bool for T: type = !self.isSome()
+export def Option[T].isNone(self: Option[T]) -> bool for T: type = not self.isSome()
 
 # A value of your own, if this one is only borrowed, such as `people.first().shared()`.
 export def Option[ref T].shared(self: Option[ref T]) -> Option[T]^MustUse for T: type = match self:
@@ -493,7 +493,7 @@ export def Result[T, E].isOk(self: Result[T, E]) -> bool for T: type, E: type = 
     | Ok(_) => true
     | Err(_) => false
 
-export def Result[T, E].isErr(self: Result[T, E]) -> bool for T: type, E: type = !self.isOk()
+export def Result[T, E].isErr(self: Result[T, E]) -> bool for T: type, E: type = not self.isOk()
 
 # The same for a value that is only borrowed. The error gets another owner.
 export def Result[ref T, E].shared(self: Result[ref T, E]) -> Result[T, E] for T: type, E: type = match self:
@@ -682,7 +682,7 @@ export def Vec[T].pop(self: mut Vec[T]) -> Option[T] for T: type =
 
 # The element at this position, or `None` if there is none. `vec[index]` stops the program then.
 export def Vec[T].get(self: Vec[T], index: i32) -> Option[ref T] for T: type =
-    if index < 0 || index >= self.len(): None
+    if index < 0 or index >= self.len(): None
     else: Some(self[index].ref)
 
 export def Vec[T].first(self: Vec[T]) -> Option[ref T] for T: type =
@@ -694,7 +694,7 @@ export def Vec[T].last(self: Vec[T]) -> Option[ref T] for T: type =
     else: Some(self[self.len() - 1].ref)
 
 export def Vec[T].insert(self: mut Vec[T], index: i32, item: given T) -> () for T: type =
-    if index < 0 || index > self.len(): panic("cannot insert at index " + index.toString())
+    if index < 0 or index > self.len(): panic("cannot insert at index " + index.toString())
     self.mut.push(item.give)
     let i = self.len() - 1
     while i > index:
@@ -702,7 +702,7 @@ export def Vec[T].insert(self: mut Vec[T], index: i32, item: given T) -> () for 
         i = i - 1
 
 export def Vec[T].remove(self: mut Vec[T], index: i32) -> T for T: type =
-    if index < 0 || index >= self.len(): panic("cannot remove index " + index.toString())
+    if index < 0 or index >= self.len(): panic("cannot remove index " + index.toString())
     for i in range(index, self.len() - 1): self.mut.swap(i, i + 1)
     self.mut.takeLast()
 
@@ -715,15 +715,15 @@ export def Vec[T].extend(self: mut Vec[T], other: Vec[T]) -> () for T: type =
 # Like `extend`, but moves the elements.
 export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: type =
     other.mut.reverse()
-    while !other.isEmpty(): self.mut.push(other.mut.takeLast())
+    while not other.isEmpty(): self.mut.push(other.mut.takeLast())
 
 # The elements from `start` up to, but not including, `end`.
 export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T]^MustUse for T: type =
     let result: Vec[T] = []
     if start >= end: return result
     # The first one that is not there stops the program.
-    if start < 0 || start >= self.len() || end > self.len():
-        let missing = if start < 0 || start >= self.len(): start else: self.len()
+    if start < 0 or start >= self.len() or end > self.len():
+        let missing = if start < 0 or start >= self.len(): start else: self.len()
         panic("index " + missing.toString() + " is outside of the " + self.len().toString() + " elements")
     result.mut.addRange(self, start, end)
     result
@@ -771,7 +771,7 @@ export def Vec[T].any(self: Vec[T], test: mut (T) -> bool) -> bool for T: type =
 
 export def Vec[T].all(self: Vec[T], test: mut (T) -> bool) -> bool for T: type =
     for item in self:
-        if !test(item): return false
+        if not test(item): return false
     true
 
 # The position of the first element that equals this one.
@@ -806,7 +806,7 @@ def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32)
     let root = start
     while 2 * root + 1 < end:
         let child = 2 * root + 1
-        if child + 1 < end && compare(heap[child], heap[child + 1]) < 0: child = child + 1
+        if child + 1 < end and compare(heap[child], heap[child + 1]) < 0: child = child + 1
         if compare(heap[root], heap[child]) >= 0: return
         heap.mut.swap(root, child)
         root = child
@@ -1191,7 +1191,7 @@ def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
     for item in self: parts.mut.push(item.toString())
     "{" + join(parts, ", ") + "}"
 
-def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() && a.map.allKeys.all(fn(item) => b.contains(item))
+def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() and a.map.allKeys.all(fn(item) => b.contains(item))
 
 # Threads
 
@@ -1366,7 +1366,7 @@ export def String.slice(self: String, start: i32, end: i32) -> String = match se
 
 # Like `slice`, or `None` if there is no such part.
 export def String.get(self: String, start: i32, end: i32) -> Option[String] =
-    if start <= end && self.isCharBoundary(start) && self.isCharBoundary(end): Some(sliceText(self, start, end))
+    if start <= end and self.isCharBoundary(start) and self.isCharBoundary(end): Some(sliceText(self, start, end))
     else: None
 def sliceText(text: String, start: i32, end: i32) -> String = builtin
 
@@ -1456,7 +1456,7 @@ def Iterate[char]^Chars.next(self: mut Chars) -> Option[char] =
 export def Chars.nextBack(self: mut Chars) -> Option[char] =
     if self.at >= self.end: return None
     self.end = self.end - 1
-    while !self.text.isCharBoundary(self.end): self.end = self.end - 1
+    while not self.text.isCharBoundary(self.end): self.end = self.end - 1
     Some(charAt(self.text, self.end))
 
 # The next character, which stays the next one.
@@ -1518,13 +1518,13 @@ def Iterate[(i32, String)]^GraphemeIndices.next(self: mut GraphemeIndices) -> Op
 # Characters. What they are is as in Unicode, for all scripts.
 export def char.isAlphabetic(self: char) -> bool = builtin
 export def char.isNumeric(self: char) -> bool = builtin
-export def char.isAlphanumeric(self: char) -> bool = self.isAlphabetic() || self.isNumeric()
+export def char.isAlphanumeric(self: char) -> bool = self.isAlphabetic() or self.isNumeric()
 export def char.isWhitespace(self: char) -> bool = builtin
 export def char.isUppercase(self: char) -> bool = builtin
 export def char.isLowercase(self: char) -> bool = builtin
-export def char.isControl(self: char) -> bool = self < ' ' || self >= '\u{7f}' && self < '\u{a0}'
+export def char.isControl(self: char) -> bool = self < ' ' or self >= '\u{7f}' and self < '\u{a0}'
 # Only 0 to 9, which `toInt` can read.
-export def char.isDigit(self: char) -> bool = self >= '0' && self <= '9'
+export def char.isDigit(self: char) -> bool = self >= '0' and self <= '9'
 export def char.isAscii(self: char) -> bool = self < '\u{80}'
 
 # The number of bytes in a text.
@@ -1542,7 +1542,7 @@ def lowerCase(c: char) -> char = builtin
 
 # The character with this number, if there is one. `char(code)` stops the program if not.
 export def toChar(code: u32) -> Option[char] =
-    if code > 1114111 || code >= 55296 && code < 57344: None
+    if code > 1114111 or code >= 55296 and code < 57344: None
     else: Some(char(code))
 
 export def join(parts: Vec[String], separator: String) -> String = joined(parts, separator)
@@ -1580,7 +1580,7 @@ def isWindows() -> bool = builtin
 
 # How much of it is where a path starts: `/`, or `C:/` on Windows.
 def rootLength(text: String) -> i32 =
-    if isWindows() && text.get(1, 3).or("") == ":/": 3
+    if isWindows() and text.get(1, 3).or("") == ":/": 3
     elif text.startsWith("/"): 1
     else: 0
 
@@ -1588,7 +1588,7 @@ def rootLength(text: String) -> i32 =
 export def Path.divide(self: Path, name: String) -> Path =
     let rest = withSlashes(name)
     while rest.startsWith("/"): rest = rest.slice(1, rest.len())
-    if self.text.isEmpty() || rest.isEmpty() || self.text.endsWith("/"): {text = self.text + rest}
+    if self.text.isEmpty() or rest.isEmpty() or self.text.endsWith("/"): {text = self.text + rest}
     else: {text = self.text + "/" + rest}
 
 def ToString^Path.toString(self: Path) -> String = self.text
@@ -1600,7 +1600,7 @@ def Hash^Path.hash(path: Path) -> u64 = path.text.hash()
 def Path.trimmed(self: Path) -> String =
     let text = self.text
     let root = max(rootLength(text), 1)
-    while text.len() > root && text.endsWith("/"): text = text.slice(0, text.len() - 1)
+    while text.len() > root and text.endsWith("/"): text = text.slice(0, text.len() - 1)
     text
 
 # The last part, such as `may.csv`.
@@ -1624,16 +1624,16 @@ export def Path.parent(self: Path) -> Option[Path] =
 # by the texts, so it does not know about links or a `..`.
 export def Path.relativeTo(self: Path, directory: Path) -> Option[Path] =
     let start = directory.trimmed()
-    if start.isEmpty() || start == ".": return if self.isAbsolute(): None else: Some({text = self.text.stripPrefix("./").or(self.text)})
+    if start.isEmpty() or start == ".": return if self.isAbsolute(): None else: Some({text = self.text.stripPrefix("./").or(self.text)})
     let rest = self.text.stripPrefix(start)?
-    if rest.isEmpty() || rest.startsWith("/") || start.endsWith("/"): Some(path("") / rest)
+    if rest.isEmpty() or rest.startsWith("/") or start.endsWith("/"): Some(path("") / rest)
     else: None
 
 # What comes after the last `.` of the name, such as `csv`. A name like `.profile` has none.
 export def Path.extension(self: Path) -> Option[String] =
     let name = self.name()
     match name.findLast("."):
-    | Some(at) => if at == 0 || name == "..": None
+    | Some(at) => if at == 0 or name == "..": None
     else: Some(name.slice(at + 1, name.len()))
     | None => None
 
@@ -1792,10 +1792,10 @@ export def type Writer without copy = {path: Path, private number: i64, private 
 
 # Whether it worked is only known after `close`.
 export def Writer.write(self: Writer, text: String) -> () =
-    if !fileWrite(self.number, text): closedAlready(self.path)
+    if not fileWrite(self.number, text): closedAlready(self.path)
 
 export def Writer.writeBytes(self: Writer, bytes: Vec[u8]) -> () =
-    if !fileWriteBytes(self.number, bytes): closedAlready(self.path)
+    if not fileWriteBytes(self.number, bytes): closedAlready(self.path)
 
 export def Writer.close(self: given Writer) -> Result[(), IoError] =
     let (problem, reason) = fileClose(self.number)
@@ -1847,7 +1847,7 @@ export def minutes(count: f64) -> Duration = durationOf(count, 60000000000.0)
 export def hours(count: f64) -> Duration = durationOf(count, 3600000000000.0)
 
 def durationOf(count: f64, unit: f64) -> Duration =
-    if !(count >= 0.0): panic("a duration cannot be negative")
+    if not (count >= 0.0): panic("a duration cannot be negative")
     {nanoseconds = i64(floor(count * unit + 0.5))}
 
 export def Duration.toSeconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000000.0

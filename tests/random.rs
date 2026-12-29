@@ -982,7 +982,7 @@ fn write(statements: &[Statement], depth: usize, rejected: &HashSet<usize>, line
                 lines.push(line("    ()"));
             }
             What::IfLet { option, way, name, even, yes, no } => {
-                lines.push(line(&format!("if let Some({}) = {}{} && sum{:?}({}) % 2 == 0:", name, option.text, way, even.kind, even.text)));
+                lines.push(line(&format!("if let Some({}) = {}{} and sum{:?}({}) % 2 == 0:", name, option.text, way, even.kind, even.text)));
                 write(yes, depth + 1, rejected, lines);
                 lines.extend([line("    ()"), line("else:")]);
                 write(no, depth + 1, rejected, lines);
@@ -991,7 +991,7 @@ fn write(statements: &[Statement], depth: usize, rejected: &HashSet<usize>, line
             What::WhileLet { list, name, count, inner } => {
                 let sum = format!("sum{:?}({})", list.kind.item(), name);
                 lines.push(line(&format!("let {} = 0", count)));
-                lines.push(line(&format!("while {} < 3 && let Some({}) = {}.mut.pop() && {} % 3 != 0:", count, name, list.text, sum)));
+                lines.push(line(&format!("while {} < 3 and let Some({}) = {}.mut.pop() and {} % 3 != 0:", count, name, list.text, sum)));
                 lines.push(line(&format!("    {} = {0} + 1", count)));
                 write(inner, depth + 1, rejected, lines);
                 lines.push(line("    ()"));

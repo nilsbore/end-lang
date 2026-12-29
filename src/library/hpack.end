@@ -46,9 +46,9 @@ export def Decoder.headers(self: mut Decoder, bytes: Vec[u8], most: i32) -> Resu
     let cursor = Cursor(bytes = bytes.share, at = 0)
     while cursor.at < cursor.bytes.len():
         let first = i32(cursor.bytes[cursor.at])
-        if first >= 32 && first < 64:
+        if first >= 32 and first < 64:
             let limit = cursor.mut.number(32)?
-            if !found.isEmpty(): return Err(bad("the size of the table changes between headers"))
+            if not found.isEmpty(): return Err(bad("the size of the table changes between headers"))
             if limit > largest: return Err(bad("the table is larger than allowed"))
             self.limit = limit
             self.mut.shrink(limit)
@@ -84,7 +84,7 @@ def Cursor.number(self: mut Cursor, size: i32) -> Result[i32, BadHeaders] =
     while true:
         let byte = self.mut.next()?
         number = number + i64(byte % 128) * factor
-        if number > 1000000 || factor > 1000000: return Err(bad("a number is too large"))
+        if number > 1000000 or factor > 1000000: return Err(bad("a number is too large"))
         if byte < 128: return Ok(i32(number))
         factor = factor * 128
 
@@ -133,7 +133,7 @@ def unpacked(bytes: Vec[u8]) -> Result[Vec[u8], BadHeaders] =
                 first = 0
             else: first = first + here.len()
     # At the end, there are only ones until the byte is full.
-    if length > 7 || code != ones(length): return Err(bad("a text does not end where it should"))
+    if length > 7 or code != ones(length): return Err(bad("a text does not end where it should"))
     Ok(found)
 
 def ones(count: i32) -> i32 =

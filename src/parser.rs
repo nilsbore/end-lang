@@ -152,8 +152,10 @@ impl Parser {
         let before = |offset: usize| self.pos.checked_sub(offset).map(|index| &self.tokens[index].0);
         let text = |token: &Token| token.to_string().trim_matches('`').to_string();
         let found = self.peek();
-        let is_after_value = matches!(expected, "end of line" | "`:`");
         Some(match (expected, before(1), found) {
+            (_, _, Token::AndAnd) => "Write `and`".to_string(),
+            (_, _, Token::OrOr) => "Write `or`".to_string(),
+            (_, _, Token::Bang) => "Write `not`".to_string(),
             ("a definition", _, Token::Slash) => "A comment starts with `#`".to_string(),
             ("a definition", _, Token::Ident(word)) => match hints::definition(word) {
                 Some(advice) => advice.to_string(),
@@ -198,15 +200,13 @@ impl Parser {
                 "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
             }
             ("an expression", _, Token::Let) => {
-                "In a condition, it is directly after `if`, `elif`, `while` or an `&&` between conditions, and never next to `||`".to_string()
+                "In a condition, it is directly after `if`, `elif`, `while` or an `and` between conditions, and never next to `or`".to_string()
             }
             ("an expression", _, Token::Else | Token::Elif) => "It belongs to an `if` or a loop, in the same column. After `if a: for x in v: ...`, it can only belong to the `if`".to_string(),
             ("an expression", _, found) if is_builtin_type(found) => hints::value(&text(found))?.to_string(),
             // Conditions
             ("`:`", _, Token::Assign) => "Write `==` to compare".to_string(),
             ("`:`", Some(Token::Else), Token::If) => "Write `elif`".to_string(),
-            (_, _, Token::Ident(word)) if is_after_value && matches!(&word[..], "and" | "or") => hints::value(word)?.to_string(),
-            (_, Some(Token::Ident(word)), _) if is_after_value && word == "not" => "Write `!`".to_string(),
             ("end of line", Some(Token::Ident(_)), Token::Ident(word)) if word == "as" => {
                 "An import keeps its name. If two modules have the same one, use them in different modules".to_string()
             }
@@ -249,7 +249,8 @@ impl Parser {
     /// a meaning at the start of a definition can be names here, as in `File.open(path)`.
     fn member_name(&mut self, what: &str) -> Parse<Spanned<String>> {
         let is_dot = self.pos > 0 && self.tokens[self.pos - 1].0 == Token::Dot;
-        if let (true, Token::Open | Token::Close | Token::From | Token::Import | Token::Break | Token::Continue) = (is_dot, self.peek()) {
+        let is_word = matches!(self.peek(), Token::Open | Token::Close | Token::From | Token::Import | Token::Break | Token::Continue | Token::And | Token::Or | Token::Not);
+        if let (true, true) = (is_dot, is_word) {
             let (name, span) = (self.peek().to_string().trim_matches('`').to_string(), self.span());
             self.advance();
             return Ok((name, span));
@@ -1108,7 +1109,7 @@ impl Parser {
         Ok(IfExpr { branches, else_body })
     }
 
-    /// An expression, or several and patterns as in `a && let Some(x) = b && x > 1`.
+    /// An expression, or several and patterns as in `a and let Some(x) = b and x > 1`.
     fn conditions(&mut self) -> Parse<Vec<Condition>> {
         let mut found: Vec<Condition> = Vec::new();
         loop {
@@ -1119,20 +1120,20 @@ impl Parser {
             } else {
                 None
             };
-            // An `&&` after a pattern belongs to the condition, and not to the value.
+            // An `and` after a pattern belongs to the condition, and not to the value.
             let lowest = if pattern.is_some() { COMPARISON } else { 2 };
             let start = self.span().start;
             let mut value = self.nested(|parser| parser.binary(lowest))?;
-            let is_or = self.at(&Token::OrOr) && !self.is_after_block();
+            let is_or = self.at(&Token::Or) && !self.is_after_block();
             if is_or && pattern.is_none() && found.is_empty() {
                 value = self.nested(|parser| parser.binary_after(value, start, 1))?;
             }
-            let is_chain = !found.is_empty() || pattern.is_some() || self.at(&Token::AndAnd);
+            let is_chain = !found.is_empty() || pattern.is_some() || self.at(&Token::And);
             if is_or && is_chain {
-                return Err(Diagnostic::new("a `||` cannot be next to a `let`, because nothing would say if the pattern fits. Put what belongs to the `||` in parentheses", value.1));
+                return Err(Diagnostic::new("an `or` cannot be next to a `let`, because nothing would say if the pattern fits. Put what belongs to the `or` in parentheses", value.1));
             }
             found.push(Condition { pattern, value });
-            if !self.eat(&Token::AndAnd) {
+            if !self.eat(&Token::And) {
                 return Ok(found);
             }
         }
@@ -1261,24 +1262,26 @@ impl Parser {
 /// How tightly a binary operator binds. All are left-associative.
 fn binary_operator(token: &Token) -> Option<(BinaryOp, u8)> {
     Some(match token {
-        Token::OrOr => (BinaryOp::Or, 1),
-        Token::AndAnd => (BinaryOp::And, 2),
+        Token::Or => (BinaryOp::Or, 1),
+        Token::And => (BinaryOp::And, 2),
         Token::EqEq => (BinaryOp::Eq, COMPARISON),
         Token::NotEq => (BinaryOp::NotEq, COMPARISON),
         Token::Less => (BinaryOp::Less, COMPARISON),
         Token::LessEq => (BinaryOp::LessEq, COMPARISON),
         Token::Greater => (BinaryOp::Greater, COMPARISON),
         Token::GreaterEq => (BinaryOp::GreaterEq, COMPARISON),
-        Token::Plus => (BinaryOp::Add, 4),
-        Token::Minus => (BinaryOp::Sub, 4),
-        Token::Star => (BinaryOp::Mul, 5),
-        Token::Slash => (BinaryOp::Div, 5),
-        Token::Percent => (BinaryOp::Rem, 5),
+        Token::Plus => (BinaryOp::Add, 5),
+        Token::Minus => (BinaryOp::Sub, 5),
+        Token::Star => (BinaryOp::Mul, 6),
+        Token::Slash => (BinaryOp::Div, 6),
+        Token::Percent => (BinaryOp::Rem, 6),
         _ => return None,
     })
 }
 
-const COMPARISON: u8 = 3;
+/// `not a == b` is `not (a == b)`, as in Python, and `not a and b` is `(not a) and b`.
+const NOT: u8 = 3;
+const COMPARISON: u8 = 4;
 
 fn is_place(expr: &Expr) -> bool {
     match expr {
@@ -1308,14 +1311,28 @@ impl Parser {
 
     fn binary(&mut self, min_precedence: u8) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
-        let left = self.unary()?;
+        let left = match self.at(&Token::Not) {
+            true => self.not(min_precedence)?,
+            false => self.unary()?,
+        };
         self.binary_after(left, start, min_precedence)
+    }
+
+    /// `not` takes a whole comparison, so it cannot come after an operator that binds more tightly.
+    fn not(&mut self, min_precedence: u8) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        if min_precedence > NOT {
+            return self.error("`not` would take everything up to the next `and` or `or` here. Put it in parentheses, as in `a == (not b)`");
+        }
+        self.advance();
+        let operand = Box::new(self.nested(|parser| parser.binary(NOT))?);
+        Ok((Expr::Unary(UnaryOp::Not, operand), self.span_from(start)))
     }
 
     /// The operators after `left`, which starts at `start`.
     fn binary_after(&mut self, mut left: Spanned<Expr>, start: usize, min_precedence: u8) -> Parse<Spanned<Expr>> {
         while let Some((op, precedence)) = binary_operator(self.peek()) {
-            // `a && let Some(x) = b` is for `conditions`.
+            // `a and let Some(x) = b` is for `conditions`.
             let is_chain = op == BinaryOp::And && *self.peek_at(1) == Token::Let;
             if precedence < min_precedence || is_chain || self.is_after_block() {
                 break;
@@ -1329,7 +1346,7 @@ impl Parser {
             if precedence == COMPARISON
                 && matches!(binary_operator(self.peek()), Some((_, COMPARISON)))
             {
-                return self.error("comparisons cannot be chained, combine them with `&&`");
+                return self.error("comparisons cannot be chained, combine them with `and`");
             }
         }
         Ok(left)
@@ -1339,7 +1356,7 @@ impl Parser {
         let start = self.span().start;
         let op = match self.peek() {
             Token::Minus => UnaryOp::Neg,
-            Token::Not => UnaryOp::Not,
+            Token::Not => return self.not(u8::MAX),
             _ => return self.postfix(),
         };
         self.advance();
@@ -1998,10 +2015,19 @@ def localHelper() -> i32 = 42
     fn operators_group_by_precedence() {
         assert_eq!(expr("a + b * c - d"), "((a Add (b Mul c)) Sub d)");
         assert_eq!(expr("(a + b) * c % d"), "(((a Add b) Mul c) Rem d)");
-        assert_eq!(expr("a || b && c == d + 1"), "(a Or (b And (c Eq (d Add 1))))");
-        assert_eq!(expr("-a * !b.c"), "((Neg a) Mul (Not b.c))");
+        assert_eq!(expr("a or b and c == d + 1"), "(a Or (b And (c Eq (d Add 1))))");
+        // As in Python, `not` takes a whole comparison, but not an `and`.
+        assert_eq!(expr("not a == b + 1"), "(Not (a Eq (b Add 1)))");
+        assert_eq!(expr("not a and not not b or c"), "(((Not a) And (Not (Not b))) Or c)");
+        assert_eq!(expr("-a * (not b.c)"), "((Neg a) Mul (Not b.c))");
+        assert_eq!(expr("o.or(1).and"), "o.or(1).and");
         assert_eq!(expr("a - -1"), "(a Sub (Neg 1))");
         assert!(error("def x: bool = a < b < c").starts_with("comparisons cannot be chained"));
+        assert!(error("def x: bool = a == not b").starts_with("`not` would take everything up to the next `and` or `or` here"));
+        assert!(error("def x: bool = -not b").starts_with("`not` would take everything"));
+        assert_eq!(error("def x: bool = a && b"), "expected end of line, found `&&`. Write `and` @ &&");
+        assert_eq!(error("def x: bool = a || b"), "expected end of line, found `||`. Write `or` @ ||");
+        assert_eq!(error("def x: bool = !b"), "expected an expression, found `!`. Write `not` @ !");
     }
 
     #[test]
@@ -2045,12 +2071,14 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn lines_that_start_with_an_operator() {
-        let sum = "def f(a: i32)\n    -> i32 = a\n    + 1\n    - 2\ndef g() -> i32 =\n    a\n        .b()\n        && c\n    -d";
+        let sum = "def f(a: i32)\n    -> i32 = a\n    + 1\n    - 2\ndef g() -> i32 =\n    a\n        .b()\n        and c\n        or d\n    -d";
         assert_eq!(parse_program(sum).expect(sum).defs.len(), 2);
         let needs = "a line that starts with `+` must be indented more than the one before";
         assert!(error("def f() -> i32 =\n    a\n    + 1").contains(needs));
         assert!(error("def f() -> i32 =\n    if a:\n        1\n    + 1").contains(needs));
         assert!(error("def f() -> i32 =\n    a\n        b").contains("belongs to nothing above it"));
+        // A word that only starts with `or` is no operator.
+        assert!(error("def f() -> i32 =\n    a\n        order").contains("belongs to nothing above it"));
     }
 
     #[test]
@@ -2255,16 +2283,16 @@ def localHelper() -> i32 = 42
                 _ => panic!("{}", source),
             }
         };
-        assert_eq!(conditions("if a && b || c: ()"), [false]);
+        assert_eq!(conditions("if a and b or c: ()"), [false]);
         assert_eq!(conditions("if let A(x) = a: ()"), [true]);
-        assert_eq!(conditions("if let A(x) = a && b == c && d: ()"), [true, false]);
-        assert_eq!(conditions("if a && b && let A(x) = c: ()"), [false, true]);
-        assert_eq!(conditions("if (a || b) && let A = c && (d || e): ()"), [false, true, false]);
-        assert_eq!(conditions("while let {b = 1} = a && let (x, _) = f(b): ()"), [true, true]);
-        for source in ["a || b && let A(x) = c", "a || f(b) && let A(x) = c", "let A(x) = a || b", "let A(x) = a && b || c"] {
-            assert!(error(&format!("def f() -> () =\n    if {}: ()", source)).starts_with("a `||` cannot be next to a `let`"), "{}", source);
+        assert_eq!(conditions("if let A(x) = a and b == c and d: ()"), [true, false]);
+        assert_eq!(conditions("if a and b and let A(x) = c: ()"), [false, true]);
+        assert_eq!(conditions("if (a or b) and let A = c and (d or e): ()"), [false, true, false]);
+        assert_eq!(conditions("while let {b = 1} = a and let (x, _) = f(b): ()"), [true, true]);
+        for source in ["a or b and let A(x) = c", "a or f(b) and let A(x) = c", "let A(x) = a or b", "let A(x) = a and b or c"] {
+            assert!(error(&format!("def f() -> () =\n    if {}: ()", source)).starts_with("an `or` cannot be next to a `let`"), "{}", source);
         }
-        assert!(error("def f() -> bool = a && (let A(x) = b)").starts_with("expected an expression, found `let`"));
+        assert!(error("def f() -> bool = a and (let A(x) = b)").starts_with("expected an expression, found `let`"));
 
         let has_else = |lines: &[&str]| match &body(lines)[0] {
             Statement::Let(let_) => let_.otherwise.is_some(),

@@ -71,7 +71,7 @@ export def Screen.look(self: Screen, id: i32) -> Option[Look] = match self.nodes
 # Compute what is outdated, until nothing is. Gives everything that has changed since the last time, which is all of it at first.
 export def Screen.refresh(self: mut Screen) -> Vec[Change] =
     let outdated: Vec[i32] = self.ui.takeOutdated()
-    while !outdated.isEmpty():
+    while not outdated.isEmpty():
         # Something further out could have removed it in the meantime
         for id in outdated:
             if self.nodes.contains(id): self.mut.compute(id)
@@ -92,7 +92,7 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
             use.enter = fn(text) => value.change(fn(old) => old = text)
             (Input(label, ""), LiveInput(label, value.get))
         | Toggle(label, value) =>
-            use.press = fn() => value.change(fn(on) => on = !on)
+            use.press = fn() => value.change(fn(on) => on = not on)
             (Check(label, false), LiveCheck(label, value.get))
         | Stack(is_row, views) =>
             for view in views: children.mut.push(self.mut.mount(view))
@@ -104,7 +104,7 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
             (Group(false), Fixed)
     self.changes.mut.push(Make(id, look, use))
     self.work.made = self.work.made + 1
-    if !children.isEmpty(): self.changes.mut.push(Arrange(id, children.share))
+    if not children.isEmpty(): self.changes.mut.push(Arrange(id, children.share))
     self.nodes[id] = {look, live, reads = Set.new(), children.give, keys = [], use, kept.give}
     self.mut.compute(id)
     id
@@ -179,7 +179,7 @@ export def Screen.enter(self: Screen, number: i32, text: String) -> () = if let 
 def Screen.usable(self: Screen, number: i32) -> Option[ref[self] Node] =
     let ids: Vec[i32] = []
     self.list_usable(self.root, ids.mut)
-    if number < 1 || number > ids.len(): None
+    if number < 1 or number > ids.len(): None
     else: self.nodes.get(ids[number - 1])
 
 def Screen.list_usable(self: Screen, id: i32, found: mut Vec[i32]) -> () =

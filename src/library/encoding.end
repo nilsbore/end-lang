@@ -34,16 +34,16 @@ export def fromHex(text: String) -> Result[Vec[u8], BadEncoding] =
     let found: Vec[u8] = []
     for i in range(0, bytes.len() / 2):
         let (high, low) = (hexDigit(bytes[2 * i]), hexDigit(bytes[2 * i + 1]))
-        if high == 255 || low == 255: return Err(bad(2 * i + (if high == 255: 0 else: 1), "this is not a hexadecimal digit"))
+        if high == 255 or low == 255: return Err(bad(2 * i + (if high == 255: 0 else: 1), "this is not a hexadecimal digit"))
         found.mut.push(high * 16 + low)
     if bytes.len() % 2 == 1: Err(bad(bytes.len() - 1, "a digit is missing"))
     else: Ok(found)
 
 # 255 if it is none.
 def hexDigit(byte: u8) -> u8 =
-    if byte >= 48 && byte <= 57: byte - 48
-    elif byte >= 97 && byte <= 102: byte - 87
-    elif byte >= 65 && byte <= 70: byte - 55
+    if byte >= 48 and byte <= 57: byte - 48
+    elif byte >= 97 and byte <= 102: byte - 87
+    elif byte >= 65 and byte <= 70: byte - 55
     else: 255
 
 def alphabet: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -90,9 +90,9 @@ def unbase64(text: String, second_last: u8, last: u8) -> Result[Vec[u8], BadEnco
     let (group, bits) = (u32(0), 0)
     for (at, byte) in bytes.items().enumerate():
         let value =
-            if byte >= 65 && byte <= 90: byte - 65
-            elif byte >= 97 && byte <= 122: byte - 71
-            elif byte >= 48 && byte <= 57: byte + 4
+            if byte >= 65 and byte <= 90: byte - 65
+            elif byte >= 97 and byte <= 122: byte - 71
+            elif byte >= 48 and byte <= 57: byte + 4
             elif byte == second_last: 62
             elif byte == last: 63
             else: 255
@@ -104,7 +104,7 @@ def unbase64(text: String, second_last: u8, last: u8) -> Result[Vec[u8], BadEnco
             let unit: u32 = if bits == 0: 1 elif bits == 2: 4 else: 16
             found.mut.push(u8(group / unit))
             group = group % unit
-    if bits == 6 || group != 0: Err(bad(bytes.len() - 1, "the last character cannot be the end"))
+    if bits == 6 or group != 0: Err(bad(bytes.len() - 1, "the last character cannot be the end"))
     else: Ok(found)
 
 # A text as a part of a URL: everything but letters, digits and `-._~` becomes `%` and two digits, also `/`.
@@ -115,7 +115,7 @@ def escaped(text: String, kept: String) -> String =
     let others = ("-._~" + kept).bytes()
     let found: Vec[u8] = []
     for byte in text.bytes():
-        if byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 48 && byte <= 57 || others.contains(byte): found.mut.push(byte)
+        if byte >= 97 and byte <= 122 or byte >= 65 and byte <= 90 or byte >= 48 and byte <= 57 or others.contains(byte): found.mut.push(byte)
         else:
             found.mut.push(37)
             found.mut.push(all[i32(byte / 16)])
@@ -133,7 +133,7 @@ export def fromUrlPart(text: String) -> Result[String, BadEncoding] =
     while at < bytes.len():
         if bytes[at] == 37:
             let (high, low) = if at + 2 < bytes.len(): (hexDigit(bytes[at + 1]), hexDigit(bytes[at + 2])) else: (u8(255), u8(255))
-            if high == 255 || low == 255: return Err(bad(at, "after a `%` come two hexadecimal digits"))
+            if high == 255 or low == 255: return Err(bad(at, "after a `%` come two hexadecimal digits"))
             found.mut.push(high * 16 + low)
             at = at + 3
         else:
@@ -149,7 +149,7 @@ export def toQuery(values: Vec[(String, String)]) -> String =
 export def parseQuery(text: String) -> Result[Vec[(String, String)], BadEncoding] =
     let found: Vec[(String, String)] = []
     for part in text.split("&"):
-        if !part.isEmpty():
+        if not part.isEmpty():
             # Forms write a space like that
             let (name, value) = part.replace("+", " ").splitOnce("=").or((part.replace("+", " "), ""))
             found.mut.push((fromUrlPart(name)?, fromUrlPart(value)?))

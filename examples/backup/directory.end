@@ -49,7 +49,7 @@ def tidy(directory: Path, before: Moment) -> Result[(), Refused] =
     for file in walk(directory).mapErr(refused)?.give:
         let file = file.mapErr(refused)?
         # Only those that `replaceBytes` and `create` make. Everything else could belong to somebody.
-        if (file.name().startsWith(".end-part-") || file.name().startsWith(".new-")) && file.isFile(): if let Some(info) = fileInfo(file).ok() && info.modified < before:
+        if (file.name().startsWith(".end-part-") or file.name().startsWith(".new-")) and file.isFile(): if let Some(info) = fileInfo(file).ok() and info.modified < before:
             match removeFile(file):
             | Ok(_) => ()
             | Err(NotFound) => ()
@@ -61,6 +61,6 @@ def list(directory: Path, start: String) -> Result[Vec[String], Refused] =
     for file in walk(directory).mapErr(refused)?.give:
         let name = file.mapErr(refused)?.relativeTo(directory).orPanic("it is in there").toString()
         # Not what was left by a program that stopped in the middle
-        if name.startsWith(start) && isName(name): found.mut.push(name)
+        if name.startsWith(start) and isName(name): found.mut.push(name)
     found.mut.sort()
     Ok(found)

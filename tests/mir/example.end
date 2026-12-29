@@ -12,7 +12,7 @@ def size(tree: Tree) -> i32 =
 # Changes it. What others have too is copied first
 def rename(tree: mut Tree, name: String) -> () =
     tree.name = name
-    if !tree.kids.isEmpty(): tree.kids[0].name = name + "'s first"
+    if not tree.kids.isEmpty(): tree.kids[0].name = name + "'s first"
 
 # Borrows a part, and gives another owner of it
 def first(tree: Tree) -> Result[String, Missing | Empty] =

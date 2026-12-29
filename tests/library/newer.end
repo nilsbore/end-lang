@@ -88,7 +88,7 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
                 let start = at
                 at = min(at + size, all.len())
                 all.slice(start, at))
-            if !part.isEmpty(): return Ok(part)
+            if not part.isEmpty(): return Ok(part)
             # As if the client waits for the answers
             sleep(milliseconds(10))
             Err(TimedOut(message = "nothing more")),
@@ -117,7 +117,7 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
         let (kind, flags) = (i32(found[at + 3]), i32(found[at + 4]))
         let stream = (i32(found[at + 7]) * 256 + i32(found[at + 8])).toString()
         let body = found.slice(at + 9, at + 9 + size)
-        let end = if kind < 2 && flags % 2 == 1: "." else: ""
+        let end = if kind < 2 and flags % 2 == 1: "." else: ""
         let last = fn() => i32(body[body.len() - 1]).toString()
         if kind == 0: shown.mut.push("D" + stream + ":" + fromUtf8Lossy(body) + end)
         elif kind == 1: shown.mut.push("H" + stream + end)
@@ -160,12 +160,12 @@ def test "requests in frames" =
 
 def test "requests at the same time" =
     let both = saidTo([settings.share, frame(1, 5, 1, asked("GET", "/together", [])), frame(1, 5, 3, asked("GET", "/", []))], 100000)
-    assert(both.contains("D1:both.") && both.contains("D3:home."))
+    assert(both.contains("D1:both.") and both.contains("D3:home."))
     # Not more than was allowed, and only as much as the other side has room for
     let all = collect(range(0, 101)).map(fn(i) => frame(1, 5, 2 * i + 1, asked("GET", "/slow", [])))
     all.mut.insert(0, settings.share)
     let many = saidTo(all, 100000)
-    assert(many.contains("R201:7") && many.contains("D199:slow."))
+    assert(many.contains("R201:7") and many.contains("D199:slow."))
     # The first byte can come alone.
     let small = frame(4, 0, 0, [0, 4, 0, 0, 0, 1])
     let found = saidTo([settings.share, small.give, frame(1, 5, 1, asked("GET", "/", [])), frame(8, 0, 1, [0, 0, 0, 3])], 100000)
@@ -233,7 +233,7 @@ def test "one connection for all" -> Result[(), {message: String}] =
     let trust = Trust.only(certificate)?
     # Also if they start at the same time, and nobody knows the server yet
     let found = collect(range(0, 40)).parallelMap(fn(_) => ask(client, start + "/peer").ok().or("?"))
-    assert(found[0] != "?" && found.all(fn(port) => port == found[0]))
+    assert(found[0] != "?" and found.all(fn(port) => port == found[0]))
     let post = fn(path: String) => client.request("POST", start + path)
     let body = "Grüße".repeat(100000)
     assertEqual(post("/peer")?.trusting(trust).text(body).send()?.text()?, found[0] + " 700000")

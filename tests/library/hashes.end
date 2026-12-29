@@ -6,9 +6,9 @@ def test "checksums" -> Result[(), {message: String}] =
     assertEqual(sha256Text("abc").toString(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assertEqual(sha256Text("a".repeat(1000000)).toString(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
     let digest = parseDigest("BA7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
-    assert(digest == sha256Text("abc") && digest != sha256Text("abd"))
+    assert(digest == sha256Text("abc") and digest != sha256Text("abd"))
     assertEqual(digest.bytes().len(), 32)
-    assert(parseDigest("ba78").isErr() && parseDigest("x".repeat(64)).isErr())
+    assert(parseDigest("ba78").isErr() and parseDigest("x".repeat(64)).isErr())
     Ok(())
 
 def test "bit by bit" =
@@ -27,7 +27,7 @@ def test "bit by bit" =
     let two = one.share
     one.mut.add("c".bytes())
     two.mut.add("d".bytes())
-    assert(one.digest() == sha256Text("abc") && two.digest() == sha256Text("abd"))
+    assert(one.digest() == sha256Text("abc") and two.digest() == sha256Text("abd"))
 
 def test "files" -> Result[(), {message: String}] =
     # This file is read as a text, too
@@ -50,9 +50,9 @@ def test "signatures" =
 
 def test "passwords" =
     let stored = hashPassword("Grüße")
-    assert(stored.startsWith("pbkdf2-sha256$600000$") && checkPassword("Grüße", stored))
+    assert(stored.startsWith("pbkdf2-sha256$600000$") and checkPassword("Grüße", stored))
     # Made by `hashlib.pbkdf2_hmac` of Python
     assert(checkPassword("secret", "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$4efb2bbb6d2eb58ea8deaed54417ae2fd87fd50a8a8568709363da60d4560606"))
     let stored = stored.replace("$600000$", "$2$")
-    for wrong in ["Grüße", "Grüsse", ""]: assert(!checkPassword(wrong, stored))
-    for wrong in ["", "secret", stored + "0", stored.slice(0, stored.len() - 1), "pbkdf2-sha256$0$00$00"]: assert(!checkPassword("Grüße", wrong))
+    for wrong in ["Grüße", "Grüsse", ""]: assert(not checkPassword(wrong, stored))
+    for wrong in ["", "secret", stored + "0", stored.slice(0, stored.len() - 1), "pbkdf2-sha256$0$00$00"]: assert(not checkPassword("Grüße", wrong))
