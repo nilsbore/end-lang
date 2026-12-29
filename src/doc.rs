@@ -553,12 +553,12 @@ impl<'a> Docs<'a> {
         let source = &self.modules[module];
         let end = generics_end(&func.generics).unwrap_or(func.rtn.1.end);
         let code = self.code(module, &[Piece::Source(source.start_of(func.ident_span.start)..end)], sheet);
-        format!("<pre>{}</pre>\n{}", code, self.prose(&source.comment(func.ident_span.start), module, sheet))
+        format!("<pre class=\"signature\">{}</pre>\n{}", code, self.prose(&source.comment(func.ident_span.start), module, sheet))
     }
 
     fn topic(&self, topic: Topic<'a>, sheet: usize) -> String {
         let name = escaped(self.name(topic));
-        let mut html = format!("<section id=\"{0}\">\n<h2><a href=\"#{0}\">{0}</a> <small>{1}</small></h2>\n", name, self.kind(topic));
+        let mut html = format!("<section id=\"{0}\">\n<h2><a href=\"#{0}\">{0}</a> <span class=\"kind {1}\">{1}</span></h2>\n", name, self.kind(topic));
         if let Topic::Defined(symbol) = topic {
             html += &self.definition(symbol, sheet);
         }
@@ -666,12 +666,12 @@ impl<'a> Docs<'a> {
             main += &self.prose(comment, *module, number);
         }
         if number == 0 && self.sheets.len() > 1 {
-            main += "<h2>Modules</h2>\n<dl>\n";
+            main += "<h2>Modules</h2>\n<dl class=\"modules\">\n";
             for (other, sheet) in self.sheets.iter().enumerate().skip(1) {
                 let module = sheet.module.expect("only the first page is about no module");
                 let first = self.modules[module].introduction().into_iter().take_while(|line| !line.trim().is_empty()).collect::<Vec<_>>().join(" ");
                 let first = self.prose(&[sentences(&first).0.trim_end_matches(['.', ':']).to_string()], module, number);
-                let _ = write!(main, "<dt><a href=\"{}\">{}</a></dt>\n<dd>{}</dd>\n", encoded(&self.sheets[other].file), escaped(&sheet.title), first);
+                let _ = write!(main, "<div>\n<dt><a href=\"{}\">{}</a></dt>\n<dd>{}</dd>\n</div>\n", encoded(&self.sheets[other].file), escaped(&sheet.title), first);
             }
             main += "</dl>\n";
         }

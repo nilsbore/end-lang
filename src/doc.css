@@ -1,43 +1,89 @@
-:root { color-scheme: light dark; --text: #1f2328; --back: #fff; --soft: #f4f5f7; --line: #dcdfe4; --pale: #626a73; --link: #0b5cad; --word: #8a3ea8; --value: #1a7040; }
+:root {
+    color-scheme: light dark;
+    --text: #1c2230; --back: #ffffff; --side: #f7f8fb; --soft: #f7f8fb; --line: #e3e6ee; --pale: #5d667a;
+    --accent: #4a48c8; --tint: #ecebfc; --shadow: 0 1px 2px rgb(28 34 48 / 0.05), 0 4px 14px rgb(28 34 48 / 0.06);
+    --word: #8b2fa8; --value: #17704a;
+    --type: #2458b8; --trait: #8b2fa8; --function: #17704a; --constant: #99500a;
+}
 @media (prefers-color-scheme: dark) {
-    :root { --text: #dfe2e6; --back: #17191c; --soft: #212429; --line: #363b42; --pale: #9aa3ad; --link: #7ab7f5; --word: #d09be6; --value: #86cf9f; }
+    :root {
+        --text: #dde1ea; --back: #12151c; --side: #171b24; --soft: #1a1f29; --line: #2a303d; --pale: #98a1b5;
+        --accent: #a9a7ff; --tint: #282a4a; --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
+        --word: #d6a0ea; --value: #84d0a6;
+        --type: #8fb6fb; --trait: #d6a0ea; --function: #84d0a6; --constant: #edb377;
+    }
 }
 * { box-sizing: border-box; }
-html { scroll-padding-top: 1rem; }
-body { margin: 0; display: grid; grid-template-columns: 16rem minmax(0, 1fr); color: var(--text); background: var(--back); font: 16px/1.55 system-ui, sans-serif; }
-a { color: var(--link); text-decoration: none; }
-a:hover { text-decoration: underline; }
-nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 1.5rem 1rem; border-right: 1px solid var(--line); font-size: 0.9rem; overflow-wrap: anywhere; }
-nav .title { font-size: 1.15rem; font-weight: 600; color: inherit; }
-nav h2 { margin: 1.2rem 0 0.2rem; font-size: 0.8rem; color: var(--pale); }
-nav ul { margin: 0; padding: 0; list-style: none; }
-nav [aria-current] { font-weight: 600; color: inherit; }
-main { max-width: 56rem; width: 100%; padding: 1.5rem 2rem 4rem; }
-h1 { margin: 0 0 1rem; font-size: 1.8rem; }
-section { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
-section h2 { margin: 0 0 0.6rem; font-size: 1.25rem; }
-section h2 a { color: inherit; }
-section h3 { margin: 1.2rem 0 0.4rem; font-size: 0.95rem; }
-small { font-weight: 400; font-size: 0.8rem; color: var(--pale); }
-pre, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.875rem; }
-pre { margin: 0.6rem 0; padding: 0.6rem 0.8rem; overflow-x: auto; background: var(--soft); border-radius: 6px; line-height: 1.45; }
-code { padding: 0.1em 0.3em; background: var(--soft); border-radius: 4px; }
+html { scroll-padding-top: 1.5rem; -webkit-text-size-adjust: 100%; }
+body { margin: 0; display: grid; grid-template-columns: 17rem minmax(0, 1fr); color: var(--text); background: var(--back); font: 1rem/1.65 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+p { margin: 0.75rem 0; }
+ul { padding-left: 1.4rem; }
+pre, code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.85rem; }
+code { padding: 0.12em 0.36em; background: var(--soft); border: 1px solid var(--line); border-radius: 5px; overflow-wrap: anywhere; }
+pre { margin: 1rem 0; padding: 0.85rem 1.1rem; overflow-x: auto; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; line-height: 1.6; }
 pre b, code b { font-weight: 400; color: var(--word); }
 pre var { font-style: normal; color: var(--value); }
 pre i { font-style: normal; color: var(--pale); }
-p { margin: 0.6rem 0; }
-.private { color: var(--pale); font-size: 0.9rem; }
-.method, .traits { margin-left: 1rem; }
-.method { margin-top: 1.2rem; }
-.traits { padding: 0; list-style: none; }
-.traits li { margin: 0.4rem 0; }
-.traits code { background: none; padding: 0; overflow-wrap: anywhere; }
-:target > h2, .method:target > pre:first-child { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 6px; }
-dt { margin-top: 0.8rem; font-weight: 600; }
-dd { margin: 0; }
-dd p { margin: 0; }
-@media (max-width: 48rem) {
+/* Long signatures go on in the next line, a bit further in. */
+.signature { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 3.1rem; text-indent: -2rem; }
+
+nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 1.75rem 1rem 2rem; background: var(--side); border-right: 1px solid var(--line); font-size: 0.875rem; overflow-wrap: anywhere; }
+nav .title { display: block; padding: 0 0.6rem 1rem; border-bottom: 1px solid var(--line); font-size: 1.1rem; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
+nav h2 { margin: 1.4rem 0 0.35rem; padding: 0 0.6rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--pale); }
+nav ul { margin: 0; padding: 0; list-style: none; }
+nav li a { display: block; padding: 0.2rem 0.6rem; border-radius: 6px; color: var(--text); }
+nav li a:hover { background: var(--tint); text-decoration: none; }
+nav [aria-current] { background: var(--tint); color: var(--accent); font-weight: 600; }
+
+main { width: 100%; max-width: 62rem; margin: 0 auto; padding: 2.75rem 3rem 6rem; }
+main > p, main > ul, .method > p, section > p { max-width: 46rem; }
+h1 { margin: 0 0 1.25rem; font-size: 2.25rem; line-height: 1.2; letter-spacing: -0.025em; overflow-wrap: anywhere; }
+main > h2 { margin: 2.5rem 0 1rem; font-size: 1.35rem; letter-spacing: -0.01em; }
+section { margin-top: 3rem; padding-top: 2.25rem; border-top: 1px solid var(--line); }
+section h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem; margin: 0 0 0.9rem; font-size: 1.45rem; line-height: 1.3; letter-spacing: -0.015em; }
+section h2 a { color: inherit; overflow-wrap: anywhere; }
+section h3 { margin: 2rem 0 0.6rem; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--pale); }
+.kind { padding: 0.2rem 0.6rem; border-radius: 99px; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4; color: var(--kind); background: color-mix(in srgb, var(--kind) 12%, transparent); }
+.kind.type { --kind: var(--type); }
+.kind.trait { --kind: var(--trait); }
+.kind.function { --kind: var(--function); }
+.kind.constant { --kind: var(--constant); }
+.private { font-size: 0.875rem; color: var(--pale); }
+
+.method { margin: 0.75rem 0 0; padding-left: 1.25rem; }
+.method:has(> p) { margin-bottom: 1.75rem; }
+.method pre:first-child { margin-top: 0; }
+.method > :last-child { margin-bottom: 0; }
+.traits { margin: 0; padding: 0; list-style: none; }
+.traits > li { padding: 0.55rem 0; border-top: 1px solid var(--line); }
+.traits > li:first-child { border-top: 0; }
+.traits > li > code { padding: 0; background: none; border: 0; }
+:target > h2 a { color: var(--accent); }
+.method:target > pre:first-child { border-color: var(--accent); background: var(--tint); }
+
+.modules { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.9rem; margin: 0; }
+.modules div { position: relative; padding: 1rem 1.15rem; background: var(--back); border: 1px solid var(--line); border-radius: 10px; }
+.modules div:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.modules dt { font-weight: 600; }
+/* The whole card is the link. */
+.modules dt a::after { content: ""; position: absolute; inset: 0; }
+.modules dd { margin: 0.25rem 0 0; font-size: 0.9rem; line-height: 1.5; color: var(--pale); }
+.modules dd p { margin: 0; }
+.modules dd a { position: relative; z-index: 1; }
+
+@media (max-width: 56rem) {
     body { display: block; }
-    nav { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
-    main { padding: 1.5rem 1rem 3rem; }
+    nav { position: static; height: auto; max-height: 38vh; padding: 1.25rem 0.75rem; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 1.75rem 1.15rem 4rem; }
+    h1 { font-size: 1.8rem; }
+    .method { padding-left: 0.8rem; }
+}
+@media print {
+    body { display: block; }
+    nav { display: none; }
+    main { max-width: none; padding: 0; }
+    pre { white-space: pre-wrap; }
 }
