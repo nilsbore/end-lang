@@ -850,6 +850,19 @@ Decided on 2026-12-26, and built:
 - Builds are not optimized unless `--release` is given. They take a quarter of the time, and most programs are about half as fast.
 - [ ] A test that never ends is not stopped
 
+#### Pages about a program
+
+`dacapo doc`, all open to change:
+
+- **Ordinary comments are the documentation**, as the library and the examples already had them, and editors show them. So there is no `##` or `"""`.
+  A comment that is only for whoever works on the code belongs into the body, or needs an empty line after it.
+- **Signatures are shown as they are written**, since all types at a boundary are. Only bodies and private fields are left out.
+- **A library is what its `mod.end` exports**, on a single page. Where something is defined inside of it does not matter to others.
+- Pages need no script and no other files, so they can be opened, sent and put on any server.
+- [ ] Names from the library or a dependency have no links, because there is no place yet where its pages are
+- [ ] No search, other than that of the browser
+- [ ] The code in comments is not checked
+
 #### Packages
 
 How they work is in `CLAUDE.md`. What was decided, all open to change:

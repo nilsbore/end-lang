@@ -76,6 +76,13 @@ pub fn inside(module: &str) -> Option<String> {
     Some(format!("{}{}", PREFIX, module.strip_prefix(NAME)?.strip_prefix('.')?))
 }
 
+/// All of them, ordered by name.
+pub fn all() -> Vec<SourceFile> {
+    let mut files: Vec<SourceFile> = MODULES.iter().map(source).collect();
+    files.sort_by(|a, b| a.module.cmp(&b.module));
+    files
+}
+
 /// Add the modules that these files import, and those that they import themselves. They come last.
 pub fn add(files: &mut Vec<SourceFile>) {
     let mut known: BTreeSet<&str> = BTreeSet::new();

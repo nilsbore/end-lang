@@ -685,7 +685,7 @@ fn examples() {
 #[test]
 fn bad_command_lines_are_errors() {
     assert_eq!(compile(Path::new("does/not/exist.end"), &["check"]).code, Some(1));
-    for wrong in [&["check", "--nonsense"][..], &["build", "--opt=4"], &["check", "--threads=0"], &["check", "-o", "x"], &["run", "-o", "x"], &["fly"], &[]] {
+    for wrong in [&["check", "--nonsense"][..], &["build", "--opt=4"], &["check", "--threads=0"], &["check", "-o", "x"], &["doc"], &["doc", "--library", "-o", "x"], &["check", "--library"], &["run", "-o", "x"], &["fly"], &[]] {
         assert_eq!(compile(Path::new("examples/const.end"), wrong).code, Some(2), "{:?}", wrong);
     }
 }
