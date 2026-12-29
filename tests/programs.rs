@@ -728,6 +728,11 @@ fn threads_do_not_change_the_code() {
     assert!(code[0] == code[1]);
 }
 
+fn objects_in(cache: &Path) -> usize {
+    let files = fs::read_dir(cache).into_iter().flatten().flatten();
+    files.filter(|file| file.path().extension().map_or(false, |ending| ending == "o")).count()
+}
+
 #[test]
 fn only_changed_modules_are_compiled_again() {
     let directory = tempfile::tempdir().unwrap();
@@ -735,7 +740,7 @@ fn only_changed_modules_are_compiled_again() {
     let program = directory.path().join("program");
     fs::create_dir(&program).unwrap();
     let write = |name: &str, text: &str| fs::write(program.join(name), text).unwrap();
-    // Builds, runs, and tells how many files are in the cache.
+    // Builds, runs, and tells how many object files are in the cache.
     let build = |extra: &[&str], expected: &str| {
         let executable = directory.path().join("executable");
         let mut command = compiler();
@@ -744,7 +749,7 @@ fn only_changed_modules_are_compiled_again() {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         let output = Command::new(&executable).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
-        fs::read_dir(&cache).map_or(0, |files| files.count())
+        objects_in(&cache)
     };
     write("main.end", "from a import f\nfrom b import g\ndef main() -> () = print(f() + g())\n");
     write("a.end", "export def f() -> i32 = 1\n");
@@ -761,6 +766,155 @@ fn only_changed_modules_are_compiled_again() {
     write("b.end", "from a import h\nexport def g() -> i32 = h(20)\n");
     assert_eq!(build(&[], "22\n"), 8);
     assert_eq!(build(&["--release"], "22\n"), 14);
+}
+
+/// Programs in a directory, built with a `clang` that writes down what it is asked for.
+#[cfg(unix)]
+struct Watched {
+    directory: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Watched {
+    fn new(files: &[(&str, &str)]) -> Watched {
+        use std::os::unix::fs::PermissionsExt;
+        let watched = Watched { directory: tempfile::tempdir().unwrap() };
+        let clang = std::env::var("CLANG").unwrap_or("clang".to_string());
+        let script = watched.path("clang.sh");
+        fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexec {} \"$@\"\n", watched.path("calls").display(), clang)).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(watched.path("program")).unwrap();
+        files.iter().for_each(|(name, text)| watched.write(name, text));
+        watched
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path("program").join(name), text).unwrap();
+    }
+
+    /// The code and output of the compiler or program, and how often `clang` has compiled and linked.
+    fn run(&self, arguments: &[&str]) -> (Option<i32>, String, usize, usize) {
+        let _ = fs::remove_file(self.path("calls"));
+        let mut command = compiler();
+        command.env("END_CACHE", self.path("cache")).env("CLANG", self.path("clang.sh"));
+        let output = command.args(arguments).arg(self.path("program")).output().unwrap();
+        let calls = fs::read_to_string(self.path("calls")).unwrap_or_default();
+        let compiled = calls.lines().filter(|call| call.split(' ').any(|word| word == "-c")).count();
+        let linked = calls.lines().filter(|call| !call.contains("--version")).count() - compiled;
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr), compiled, linked)
+    }
+
+    fn prints(&self, expected: &str, compiled: usize, linked: usize) {
+        assert_eq!(self.run(&["run"]), (Some(0), expected.to_string(), compiled, linked));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn nothing_is_done_if_nothing_has_changed() {
+    let program = Watched::new(&[
+        ("main.end", "from a import f\ndef main() -> () = print(f())\ndef test \"f\" = assert(f() > 0)\n"),
+        ("a.end", "export def f() -> i32 = 1\n"),
+    ]);
+    // Two modules, the prelude and two files of the runtime.
+    program.prints("1\n", 5, 1);
+    program.prints("1\n", 0, 0);
+    // A program with tests is another one.
+    let (code, output, compiled, linked) = program.run(&["test"]);
+    assert!(code == Some(0) && output.contains("main: f"), "{}", output);
+    assert_eq!((compiled, linked), (1, 1));
+    let (code, output, compiled, linked) = program.run(&["test"]);
+    assert!(code == Some(0) && output.contains("main: f"), "{}", output);
+    assert_eq!((compiled, linked), (0, 0));
+
+    // The same code does not have to be linked again.
+    program.write("a.end", "# one\nexport def f() -> i32 = 1\n");
+    program.prints("1\n", 0, 0);
+    program.write("a.end", "export def f() -> i32 = 2\n");
+    program.prints("2\n", 1, 1);
+    program.write("a.end", "export def f() -> i32 = 1\n");
+    program.prints("1\n", 0, 0);
+
+    // Somebody has changed the program that was made. So it is made again.
+    let output = program.path("output");
+    fs::write(&output, "old").unwrap();
+    assert_eq!(program.run(&["build", "-o", output.to_str().unwrap()]).0, Some(0));
+    assert_eq!(Command::new(&output).output().unwrap().stdout, b"1\n");
+    assert_eq!(program.run(&["build", "-o", "/dev/null"]).0, Some(0));
+    assert!(!fs::metadata("/dev/null").unwrap().is_file());
+
+    // Pages about a program are not the program.
+    let pages = program.path("pages");
+    let (code, output, ..) = program.run(&["doc", "-o", pages.to_str().unwrap()]);
+    assert!(code == Some(0) && output.starts_with("wrote ") && pages.is_dir(), "{}", output);
+
+    let (code, _, compiled, linked) = program.run(&["run", "--no-cache"]);
+    assert_eq!((code, compiled, linked), (Some(0), 5, 1));
+}
+
+#[test]
+#[cfg(unix)]
+fn mistakes_are_found_next_to_modules_from_the_cache() {
+    let program = Watched::new(&[
+        ("main.end", "from a import x\ndef main() -> () = print(x)\n"),
+        ("a.end", "from b import f\nexport def x: i32 = f(1)\n"),
+        ("b.end", "export def y: i32 = 5 + 1\nexport def f(n: i32) -> i32 = n\n"),
+    ]);
+    program.prints("1\n", 6, 1);
+    // Only what these two modules do together is wrong, and one of them has not changed.
+    program.write("b.end", "from a import x\nexport def y: i32 = 5 + 1\nexport def f(n: i32) -> i32 = n + x\n");
+    let (code, output, ..) = program.run(&["run"]);
+    assert!(code == Some(1) && output.contains("the value of `x` depends on itself"), "{}", output);
+    program.write("b.end", "export def y: i32 = 5 + 1\nexport def f(n: i32) -> i32 = \"a\"\n");
+    assert_eq!(program.run(&["run"]).0, Some(1));
+    // Mistakes are not remembered as something that works.
+    assert_eq!(program.run(&["run"]).0, Some(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn modules_that_are_not_used_are_not_compiled() {
+    let program = Watched::new(&[
+        ("main.end", "def main() -> () = print(1)\n"),
+        ("other.end", "from more import g\nexport def f() -> i32 = g()\n"),
+        ("more.end", "export def g() -> i32 = 2\n"),
+    ]);
+    program.prints("1\n", 4, 1);
+    program.write("other.end", "from more import g\nexport def f() -> i32 = g() + 1\n");
+    program.prints("1\n", 0, 0);
+    // Mistakes in there are still found.
+    program.write("other.end", "export def f() -> i32 = \"a\"\n");
+    assert_eq!(program.run(&["run"]).0, Some(1));
+    program.write("other.end", "from more import g\nexport def f() -> i32 = g()\n");
+    program.write("main.end", "from other import f\ndef main() -> () = print(f())\n");
+    program.prints("2\n", 3, 1);
+    // A test needs its module.
+    program.write("main.end", "def main() -> () = print(1)\n");
+    program.write("more.end", "export def g() -> i32 = 2\ndef test \"g\" = assertEqual(g(), 2)\n");
+    let (code, output, ..) = program.run(&["test"]);
+    assert!(code == Some(0) && output.contains("more: g"), "{}", output);
+}
+
+#[test]
+#[cfg(unix)]
+fn changes_of_c_files_are_noticed() {
+    let program = Watched::new(&[
+        ("main.end", "from a import f\ndef main() -> () = print(f())\n"),
+        ("a.end", "def number() -> i32 = c\nexport def f() -> i32 = number()\n"),
+        ("a.c", "#include \"a.end.h\"\n#include \"number.h\"\nint32_t a_number(void) { return NUMBER; }\n"),
+        ("number.h", "#define NUMBER 3 // \u{e9}\n"),
+    ]);
+    program.prints("3\n", 6, 1);
+    program.prints("3\n", 0, 0);
+    program.write("number.h", "#define NUMBER 4\n");
+    program.prints("4\n", 1, 1);
+    program.write("a.c", "#include \"a.end.h\"\nint32_t a_number(void) { return 5; }\n");
+    program.prints("5\n", 1, 1);
+    program.prints("5\n", 0, 0);
 }
 
 #[test]

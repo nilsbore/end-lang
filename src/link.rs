@@ -1,6 +1,6 @@
-//! Turns LLVM IR into an executable, with `clang`.
+//! Turns LLVM IR into an executable, with `clang`, and keeps what it makes for later builds.
 
-use crate::codegen::{runtime, PROMISES};
+use crate::codegen::{runtime, Calls, PROMISES};
 use crate::native::{self, Unit, Units};
 use crate::parallel;
 use std::collections::hash_map::DefaultHasher;
@@ -26,7 +26,7 @@ pub fn write_modules(directory: &Path, modules: &[(String, &str)], ending: &str)
 }
 
 /// What `clang` adds to find mistakes while a program runs.
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Debug)]
 pub enum Sanitizer {
     /// Memory that is used after it was released, or never released.
     Address,
@@ -64,6 +64,25 @@ pub struct Settings<'a> {
     pub target: Option<&'a str>,
     pub threads: usize,
     pub cache: Option<&'a Cache>,
+    /// From `toolchain`, if that was asked for before.
+    pub toolchain: Option<&'a str>,
+}
+
+/// The code of a module.
+pub enum Module<'a> {
+    New(&'a str),
+    /// The object file of an earlier build.
+    Known(PathBuf),
+}
+
+/// What later builds can use, if there is a cache.
+pub struct Built {
+    /// The object file of each module.
+    pub objects: Vec<PathBuf>,
+    /// The program in the cache. Not there if it needs something of the system, which can change at any time.
+    pub program: Option<PathBuf>,
+    /// Every file that was compiled as C or included there, with a hash.
+    pub included: Vec<(String, String)>,
 }
 
 enum Input<'a> {
@@ -74,7 +93,7 @@ enum Input<'a> {
 }
 
 /// Compile every module and C file at the same time, and link them together with the runtime.
-pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings: Settings) -> Result<(), String> {
+pub fn build(modules: &[(String, Module)], units: &Units, output: &Path, settings: Settings) -> Result<Built, String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let error = |error: std::io::Error| error.to_string();
     let is_windows = native::system(settings.target) == "windows";
@@ -83,7 +102,12 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
         // There, LLVM always does that, and would take this as the name of a function for it.
         if is_windows { code.replace(" \"probe-stack\"=\"inline-asm\"", "") } else { code }
     };
-    let codes: Vec<(String, String)> = modules.iter().map(|(name, code)| (name.clone(), marked(code))).collect();
+    let new = modules.iter().filter_map(|(name, module)| match module {
+        Module::New(code) => Some((name.clone(), marked(code))),
+        Module::Known(_) => None,
+    });
+    let codes: Vec<(String, String)> = new.collect();
+    let mut included = Vec::new();
     let paths = write_modules(directory.path(), &codes.iter().map(|(name, code)| (name.clone(), &code[..])).collect::<Vec<_>>(), "ll")?;
     let mut inputs: Vec<Input> = paths.into_iter().zip(codes).map(|(path, (_, code))| Input::Module(path, code)).collect();
     let promises = (settings.sanitize == Some(Sanitizer::Promises)).then_some(("promises", PROMISES));
@@ -104,12 +128,7 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     // These usually take the longest.
     inputs.reverse();
 
-    let mut version = clang();
-    version.arg("--version");
-    let version = run(version)?;
-    if let Some(old @ ..=14) = major_version(&version) {
-        return Err(too_old(old));
-    }
+    let version = settings.toolchain.map_or_else(|| toolchain(settings.cache), |known| Ok(known.to_string()))?;
     let level = format!("-O{}", settings.optimize);
     // There are several kinds of `clang` for Windows, which compile for something else otherwise.
     let own = cfg!(windows).then(|| format!("{}-w64-mingw32", std::env::consts::ARCH));
@@ -117,7 +136,7 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
     let sanitize = settings.sanitize.and_then(Sanitizer::name).map(|name| format!("-fsanitize={}", name));
     let shared: Vec<&str> = target.as_deref().into_iter().chain(sanitize.as_deref()).collect();
     let common: Vec<&str> = ["-c", "-ffunction-sections", "-fdata-sections"].into_iter().chain(shared.iter().copied()).collect();
-    let objects = parallel::map(settings.threads, &inputs, |input| {
+    let objects = parallel::map(settings.threads, &inputs, |input| -> Result<(PathBuf, Files), String> {
         let (path, kind, code) = match input {
             Input::Module(path, code) => (path, "ll", &code[..]),
             Input::Runtime(path, code) => (path, "c", *code),
@@ -130,34 +149,139 @@ pub fn build(modules: &[(String, &str)], units: &Units, output: &Path, settings:
             run(command).map(|_| ())
         };
         let options = format!("{} {}", level, common.join(" "));
-        match settings.cache {
+        let object = match settings.cache {
             Some(cache) => cache.object(&[&version, &options, kind, code], compile),
             None => {
                 let object = path.with_extension("o");
                 compile(&object).map(|()| object)
             }
-        }
+        };
+        Ok((object?, Vec::new()))
     });
     let mut objects = objects.into_iter().collect::<Result<Vec<_>, _>>().map_err(|error| match is_windows && error.contains("file not found") {
         true if error.contains("'pthread.h'") => format!("this `clang` has no headers for Windows. {}", FOR_WINDOWS),
         _ => error,
     })?;
     objects.reverse();
-    let mut command = clang();
-    command.args(&shared).args(&objects).args(&units.link).arg("-lm");
-    match native::system(settings.target) {
-        // Programs should need no other files. The main thread gets as much space for calls as on other systems.
-        "windows" => command.args(["-static-libgcc", "-lbcrypt", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic", "-Wl,--stack,8388608", "-Wl,--gc-sections"]),
-        "macos" => command.args(["-pthread", "-Wl,-dead_strip"]),
-        _ => command.args(["-pthread", "-Wl,--gc-sections"]),
+    let mut objects = objects.into_iter().map(|(object, files)| {
+        included.extend(files);
+        object
+    });
+    let found = modules.iter().map(|(_, module)| match module {
+        Module::New(_) => objects.next().expect("each has one"),
+        Module::Known(object) => object.clone(),
+    });
+    let found: Vec<PathBuf> = found.collect();
+    let all: Vec<PathBuf> = found.iter().cloned().chain(objects).collect();
+    // Programs should need no other files. The main thread gets as much space for calls as on other systems.
+    let system: &[&str] = match native::system(settings.target) {
+        "windows" => &["-static-libgcc", "-lbcrypt", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic", "-Wl,--stack,8388608", "-Wl,--gc-sections"],
+        "macos" => &["-pthread", "-Wl,-dead_strip"],
+        _ => &["-pthread", "-Wl,--gc-sections"],
     };
-    command.arg("-o").arg(output);
-    run(command).map(|_| ()).map_err(|error| units.files.iter().find_map(|unit| unit.missing(&error)).unwrap_or(error))
+    let link = |output: &Path| {
+        let mut command = clang();
+        command.args(&shared).args(&all).args(&units.link).arg("-lm").args(system).arg("-o").arg(output);
+        run(command).map(|_| ()).map_err(|error| units.files.iter().find_map(|unit| unit.missing(&error)).unwrap_or(error))
+    };
+    let program = match settings.cache.filter(|_| units.link.is_empty()) {
+        None => {
+            link(output)?;
+            None
+        }
+        Some(cache) => {
+            let names: Vec<String> = all.iter().map(|object| object.display().to_string()).collect();
+            let parts: Vec<&str> = [&version[..], "program"].into_iter().chain(shared.iter().copied()).chain(system.iter().copied()).chain(names.iter().map(String::as_str)).collect();
+            let program = cache.linked(&parts, link)?;
+            put(&program, output)?;
+            Some(program)
+        }
+    };
+    included.sort();
+    included.dedup();
+    Ok(Built { objects: found, program, included })
 }
+
+/// Copy a program out of the cache.
+pub fn put(program: &Path, output: &Path) -> Result<(), String> {
+    // It can be running, and then only a new file can have its name. What is no file, such as `/dev/null`, has to stay.
+    if fs::symlink_metadata(output).map_or(false, |found| found.is_file()) {
+        let _ = fs::remove_file(output);
+    }
+    fs::copy(program, output).map(|_| ()).map_err(|error| format!("cannot write {}: {}", crate::module_system::shown(output), error))
+}
+
+/// Which `clang` this is, and what else decides what it makes.
+pub fn toolchain(cache: Option<&Cache>) -> Result<String, String> {
+    let ask = || {
+        let mut command = clang();
+        command.arg("--version");
+        let version = run(command)?;
+        match major_version(&version) {
+            Some(old @ ..=14) => Err(too_old(old)),
+            _ => Ok(version),
+        }
+    };
+    let mut found = match cache.and_then(|cache| Some(cache.builds.join(format!("{}.version", hash_of(&[&clang_file()?]))))) {
+        // Asking takes longer than anything else if nothing has changed.
+        Some(known) => match fs::read_to_string(&known) {
+            Ok(version) if !version.is_empty() => version,
+            _ => {
+                let version = ask()?;
+                write_whole(&known, &version);
+                version
+            }
+        },
+        None => ask()?,
+    };
+    const VARIABLES: [&str; 8] = [
+        "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET",
+    ];
+    for name in VARIABLES {
+        if let Some(value) = std::env::var_os(name) {
+            found += &format!("{}={}\n", name, value.to_string_lossy());
+        }
+    }
+    Ok(found)
+}
+
+/// The file of `clang`, and when it was written. `None` if what it does can change without that: a script, `ccache`, or the one of macOS, which
+/// only starts another.
+fn clang_file() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let name = PathBuf::from(clang().get_program());
+    let path = match name.components().count() {
+        1 => std::env::split_paths(&std::env::var_os("PATH")?).map(|directory| directory.join(&name)).find(|path| path.is_file())?,
+        _ => name,
+    };
+    let path = fs::canonicalize(path).ok()?;
+    let mut start = [0; 4];
+    std::io::Read::read_exact(&mut fs::File::open(&path).ok()?, &mut start).ok()?;
+    if start != *b"\x7fELF" || !path.file_name()?.to_str()?.starts_with("clang") {
+        return None;
+    }
+    let found = fs::metadata(&path).ok()?;
+    Some(format!("{} {} {:?}", path.display(), found.len(), found.modified().ok()?))
+}
+
+/// Others never see half of it. It is only for later, so it does not matter if this fails.
+fn write_whole(path: &Path, text: &str) {
+    let write = || {
+        let new = tempfile::Builder::new().suffix(".new").tempfile_in(path.parent()?).ok()?.into_temp_path();
+        fs::write(&new, text).ok()?;
+        new.persist(path).ok()
+    };
+    write();
+}
+
+/// Paths, each with a hash of what is there.
+type Files = Vec<(String, String)>;
 
 /// Compile a C file, always optimized, since nobody looks for mistakes in there with each build. It is compiled again if the file or
 /// something that it includes has changed.
-fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: Settings) -> Result<PathBuf, String> {
+fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: Settings) -> Result<(PathBuf, Files), String> {
     let compile = |object: &Path, list: &Path| {
         let mut command = clang();
         command.args(["-O2", "-g1", "-std=gnu17", "-fno-strict-aliasing"]).args(common);
@@ -173,7 +297,7 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
     };
     let Some(cache) = settings.cache else {
         let object = made.join("code.o");
-        return compile(&object, &made.join("code.d")).map(|_| object);
+        return compile(&object, &made.join("code.d")).map(|_| (object, Vec::new()));
     };
     let path = unit.path.display().to_string();
     let header = unit.header.as_ref().map_or("", |(_, text)| text);
@@ -181,21 +305,14 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
     // Which files it includes is only known from the last time.
     let list = cache.directory.join(format!("{}.files.o", hash_of(&own)));
     let key = |list: &str| {
-        let mut key = own.map(str::to_string).to_vec();
-        for file in list.lines() {
-            key.push(file.to_string());
-            key.push(hash_of(&[&String::from_utf8_lossy(&fs::read(file).ok()?)]));
-        }
-        let parts: Vec<&str> = key.iter().map(String::as_str).collect();
-        Some(cache.directory.join(format!("{}.o", hash_of(&parts))))
+        let files = list.lines().map(|file| Some((file.to_string(), hash_of_file(Path::new(file))?))).collect::<Option<Files>>()?;
+        let parts: Vec<&str> = own.into_iter().chain(files.iter().flat_map(|(file, hash)| [&file[..], &hash[..]])).collect();
+        Some((cache.directory.join(format!("{}.o", hash_of(&parts))), files))
     };
     let known = fs::read_to_string(&list).ok().and_then(|files| key(&files));
-    if let Some(object) = known.filter(|object| object.is_file()) {
-        for path in [&object, &list] {
-            if let Ok(file) = fs::File::options().append(true).open(path) {
-                let _ = file.set_modified(SystemTime::now());
-            }
-        }
+    if let Some(object) = known.filter(|(object, _)| object.is_file()) {
+        used(&object.0);
+        used(&list);
         return Ok(object);
     }
     let error = |error: std::io::Error| error.to_string();
@@ -207,12 +324,12 @@ fn c_object(unit: &Unit, made: &Path, version: &str, common: &[&str], settings: 
         .filter(|file| !Path::new(file).starts_with(made))
         .map(|file| file + "\n")
         .collect();
-    let place = key(&files).ok_or_else(|| format!("{} changed while it was compiled", crate::module_system::shown(&unit.path)))?;
+    let (place, hashes) = key(&files).ok_or_else(|| format!("{} changed while it was compiled", crate::module_system::shown(&unit.path)))?;
     // Another build can have made the same one, and be using it.
     fs::rename(&object, &place).or_else(|problem| if place.is_file() { Ok(()) } else { Err(error(problem)) })?;
     fs::write(&included, &files).map_err(error)?;
     fs::rename(&included, &list).or_else(|problem| if list.is_file() { Ok(()) } else { Err(error(problem)) })?;
-    Ok(place)
+    Ok((place, hashes))
 }
 
 /// From the format of `make`: `code.o: a.c \` and more lines, with `\ ` for spaces.
@@ -242,6 +359,8 @@ fn included_files(list: &str) -> Vec<String> {
 /// Keeps compiled modules for later builds, by a hash of everything they depend on.
 pub struct Cache {
     directory: PathBuf,
+    /// Finished programs, and what led to them.
+    builds: PathBuf,
 }
 
 /// Also has the packages that were downloaded.
@@ -262,16 +381,46 @@ pub fn hash_of(parts: &[&str]) -> String {
     format!("{:016x}{:016x}", hash(0), hash(1))
 }
 
-/// Files that were not used for this long are removed.
-const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Of all bytes, since C files can be anything.
+fn hash_of_file(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(format!("{:016x}{:x}", hasher.finish(), bytes.len()))
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Files that were not used for this long are removed. Whole programs are large, and there is a new one after every change.
+fn kept_for(path: &Path) -> Option<Duration> {
+    match path.extension()?.to_str()? {
+        "o" | "new" | "module" | "version" => Some(30 * DAY),
+        "program" | "build" => Some(DAY),
+        _ => None,
+    }
+}
+
+/// Keep a file longer. Whether it is there.
+fn used(path: &Path) -> bool {
+    let file = fs::File::options().append(true).open(path);
+    file.map(|file| file.set_modified(SystemTime::now())).is_ok()
+}
+
+/// A program in the cache.
+pub struct Found {
+    pub program: PathBuf,
+    /// The names of its tests.
+    pub tests: Vec<String>,
+}
 
 impl Cache {
     /// In `END_CACHE`, or where the system wants caches. `None` if there is no such place, which
     /// is not an error.
     pub fn open() -> Option<Cache> {
         let directory = cache_directory()?;
-        fs::create_dir_all(&directory).ok()?;
-        let cache = Cache { directory };
+        let builds = directory.join("builds");
+        fs::create_dir_all(&builds).ok()?;
+        let cache = Cache { directory, builds };
         cache.clean();
         Some(cache)
     }
@@ -283,8 +432,7 @@ impl Cache {
         compile: impl Fn(&Path) -> Result<(), String>,
     ) -> Result<PathBuf, String> {
         let path = self.directory.join(format!("{}.o", hash_of(parts)));
-        if let Ok(file) = fs::File::options().append(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
+        if used(&path) {
             return Ok(path);
         }
         // Another build may be making the same file, so only a finished one gets the name.
@@ -300,13 +448,63 @@ impl Cache {
         Ok(path)
     }
 
+    /// The program that is linked from these parts, made by `link` if it is not there yet.
+    fn linked(&self, parts: &[&str], link: impl Fn(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
+        let path = self.builds.join(format!("{}.program", hash_of(parts)));
+        if used(&path) {
+            return Ok(path);
+        }
+        // The linker makes a file that can be run, but not from one that is there already.
+        let new = tempfile::Builder::new().suffix(".new").tempdir_in(&self.builds).map_err(|error| error.to_string())?;
+        // With this ending, it stays the same on Windows.
+        let program = new.path().join("program.exe");
+        link(&program)?;
+        fs::rename(&program, &path).or_else(|error| if path.is_file() { Ok(()) } else { Err(error.to_string()) })?;
+        Ok(path)
+    }
+
+    /// The program that an earlier build has made for this key, if the C files are still the same.
+    pub fn program(&self, key: &str) -> Option<Found> {
+        let path = self.builds.join(format!("{}.build", key));
+        let (name, included, tests): (String, Files, Vec<String>) = serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+        let program = self.builds.join(name);
+        let is_same = included.iter().all(|(file, hash)| hash_of_file(Path::new(file)).as_ref() == Some(hash));
+        (is_same && used(&program) && used(&path)).then_some(Found { program, tests })
+    }
+
+    pub fn keep_program(&self, key: &str, built: &Built, tests: &[String]) {
+        let Some(name) = built.program.as_ref().and_then(|program| program.file_name()) else { return };
+        let text = serde_json::to_string(&(name.to_string_lossy(), &built.included, tests));
+        write_whole(&self.builds.join(format!("{}.build", key)), &text.expect("these are only texts"));
+    }
+
+    /// The object file that an earlier build has made for the module with this key, and the calls in it.
+    pub fn module(&self, key: &str) -> Option<(PathBuf, Calls)> {
+        let path = self.builds.join(format!("{}.module", key));
+        let (name, calls): (String, Calls) = serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+        let object = self.directory.join(name);
+        (used(&object) && used(&path)).then_some((object, calls))
+    }
+
+    pub fn keep_module(&self, key: &str, object: &Path, calls: &Calls) {
+        let name = object.file_name().unwrap_or_default().to_string_lossy();
+        let text = serde_json::to_string(&(name, calls));
+        write_whole(&self.builds.join(format!("{}.module", key)), &text.expect("these are only texts"));
+    }
+
+    /// Once a day, because there can be thousands of files.
     fn clean(&self) {
-        for entry in fs::read_dir(&self.directory).into_iter().flatten().flatten() {
-            let is_ours = entry.path().extension().map_or(false, |extension| extension == "o" || extension == "new");
-            let modified = entry.metadata().and_then(|metadata| metadata.modified());
-            let age = modified.ok().and_then(|modified| modified.elapsed().ok());
-            if is_ours && age.map_or(false, |age| age > KEEP) {
-                let _ = fs::remove_file(entry.path());
+        let age = |path: &Path| fs::symlink_metadata(path).and_then(|found| found.modified()).ok()?.elapsed().ok();
+        let last = self.builds.join("cleaned");
+        if age(&last).map_or(false, |age| age < DAY) {
+            return;
+        }
+        let _ = fs::write(&last, "");
+        for entry in [&self.directory, &self.builds].into_iter().filter_map(|directory| fs::read_dir(directory).ok()).flatten().flatten() {
+            let path = entry.path();
+            if kept_for(&path).map_or(false, |time| age(&path).map_or(false, |age| age > time)) {
+                // What a build that was stopped has left can be a directory.
+                let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
             }
         }
     }

@@ -14,7 +14,10 @@ pub fn verify(checked: &Checked) {
     for (module, bodies) in checked.modules.iter().enumerate() {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
-        for (def, body) in env.modules[module].funcs.iter().zip(&bodies.funcs) {
+        for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
+            if checked.skipped.contains(&FuncId { module, index }) {
+                continue;
+            }
             let params = body.locals.iter().zip(&def.params);
             assert!(body.locals.len() >= def.params.len());
             params.for_each(|(local, param)| assert_eq!(local.ty, param.ty));

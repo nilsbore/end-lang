@@ -5,13 +5,17 @@ use super::index::Index;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// All modules, checked. This is what later compiler stages work from.
 #[derive(Debug)]
 pub struct Checked {
     pub env: Env,
     pub modules: Vec<CheckedModule>,
+    /// The modules that each of them imports.
+    pub imports: Vec<Vec<usize>>,
+    /// Functions that an earlier build has checked, and nobody needs now. Their bodies here mean nothing.
+    pub skipped: HashSet<FuncId>,
 }
 
 /// Bodies are in the order of their definitions in the interface.
