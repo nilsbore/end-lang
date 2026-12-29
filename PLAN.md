@@ -30,7 +30,7 @@ Small probe programs:
 | `a = "str"`, or assigning an undefined name | reject | **accepted** |
 | Calling a 2-argument function with 3 arguments | reject | **accepted**: tuples are zipped, extras dropped |
 | Non-exhaustive `match` | reject | **accepted** |
-| `open Show^A` / `close Show^A` with no methods | reject | **accepted** |
+| `open Show & A` / `close Show & A` with no methods | reject | **accepted** |
 | `Point[f64].x` returned as `i32` | reject | **accepted** |
 | `P` with fields x, y, z passed as `{x: i32, y: i32}` | accept | **rejected** |
 | Two types implementing the same trait method | accept | **rejected**: methods share one global namespace |
@@ -45,7 +45,7 @@ Small probe programs:
 
 - **Failure is a panic.** Subtyping backtracks with `catch_unwind`, so there are no spans in
   errors and a compiler bug is indistinguishable from a type error.
-- **Intersections are binary trees.** `A^B^C` has many shapes, so there are special cases per
+- **Intersections are binary trees.** `A & B & C` has many shapes, so there are special cases per
   shape, and results depend on order.
 - **`Unknown` is both top and bottom.** Every unhandled case silently succeeds.
 - **Names are guessed.** Type parameters are matched by letter (`T`→0, `U`→1, `E`→1), and
@@ -61,9 +61,9 @@ Small probe programs:
 My reading of the examples and notes:
 
 1. A type is a set of facts: *nominal tags*, *fields*, *traits*. `def type Person = {name: String}`
-   gives `Person ^ {name: String}`.
+   gives `Person & {name: String}`.
 2. `A <: B` when every fact B asks for is provided by A.
-3. `open Trait^Type ... close` supplies the implementation. It holds globally, so `Type` gains the
+3. `open Trait & Type ... close` supplies the implementation. It holds globally, so `Type` gains the
    trait everywhere, including before the block.
 4. Signatures are fully annotated. Inference is local to a body.
 5. `for T: Bound` is bounded generics, where a bound can mix nominals, fields and traits.
@@ -107,6 +107,11 @@ local dies there anyway. Moves elsewhere are written `x.give`.
 **D7. How are tuples written? Decided: `(a, b, c)`** for values, types and patterns (2026-12-23). `[a, b, c]` was
 the old syntax for values, and is now a `Vec`.
 
+**D8. How is an intersection written? Decided: `A & B`** (2026-12-29), instead of `A^B`. It is the partner of `A | B`, as in
+TypeScript, Scala 3 and MLscript, and `&` meant nothing else, since values say `and`. `+` was not possible, because sizes
+use it in types. With spaces, `def Show & Box.show(...)` looks as if `.show` belonged to `Box`, so a method of an intersection
+is `def (Show & Box).show(...)`. `def Equal & Box` and `open Show & Box` need no parentheses. `&` binds tighter than `|`.
+
 ## 4. Type checker design
 
 **Normalized types.** Replace the binary intersection tree with one flat form:
@@ -116,7 +121,7 @@ Ty   = Prim | Tuple | Func | Param(id) | Meta(id) | Meet
 Meet = { nominals: {TypeId -> args}, fields: {name -> Ty}, traits: {TraitId -> args} }
 ```
 
-`A^B` merges two meets, so order and nesting vanish. A field in both sides gets the meet of its
+`A & B` merges two meets, so order and nesting vanish. A field in both sides gets the meet of its
 types, and two different primitives are an error. Nominals are ids resolved up front and expand to
 their fields on demand, so recursive types terminate.
 
@@ -557,7 +562,7 @@ A value can usually be copied without a word, ignored, shared with `.share`, and
 - [x] `without copy` for types, and `MustUse` for types and functions. The latter was `must use` first. It became a trait
   (2026-12-24), because forgetting it is harmless, like using a value as one with fewer facts. `without copy` is a restriction, which
   must not be forgotten, so it stays with the name
-- [x] `def Trait^Type` without a body, for traits without methods and for `Equal`. `Hash` and `Order` could follow. `ToString` would
+- [x] `def Trait & Type` without a body, for traits without methods and for `Equal`. `Hash` and `Order` could follow. `ToString` would
   not help, since programs choose their own words
 - [x] Types that contain something `without copy` have to say it too (2026-12-24), so that one can see it without looking at the
   types of all fields. A quarter of the types in this repository do
@@ -662,7 +667,7 @@ function runs once, when no owner is left. It only has what it captured, so it c
 A variable that is given away on some paths keeps its value until the end of the block on the others, or until it meets a path
 where it is gone. After that point nothing could use it.
 
-Two alternatives were not chosen. With a trait such as `Release^TempFile`, a value that is changed while it has two owners
+Two alternatives were not chosen. With a trait such as `Release & TempFile`, a value that is changed while it has two owners
 becomes two, and both would clean up. So such types could not be changed at all. With types that have exactly one owner,
 as in Rust, every generic function would have to say whether it shares its values.
 
@@ -1003,8 +1008,8 @@ How `Map` works, all open to change:
 
 How traits with several type parameters work, all open to change:
 
-- `Iterate[i32]^Countdown` implements `Iterate` for `Countdown`. The arguments of the trait do not have to follow from
-  the type, so `Multiply[f64, Vec2]^Vec2` and `Multiply[Vec2, f64]^Vec2` can exist together.
+- `Iterate[i32] & Countdown` implements `Iterate` for `Countdown`. The arguments of the trait do not have to follow from
+  the type, so `Multiply[f64, Vec2] & Vec2` and `Multiply[Vec2, f64] & Vec2` can exist together.
 - Where only one implementation fits, it decides the unknown arguments. So adding a second one can make code
   ambiguous that was not before, which is then an error. Nothing silently changes its meaning.
 - An iterator gives `Option[Item]`. An `Item` can be a `ref`, but the loop then counts as its owner: such values cannot

@@ -259,7 +259,7 @@
               "members": [
                 {
                   "type": "STRING",
-                  "value": "^"
+                  "value": "&"
                 },
                 {
                   "type": "ALIAS",
@@ -835,8 +835,25 @@
           "name": "_simple_type"
         },
         {
-          "type": "SYMBOL",
-          "name": "intersection_type"
+          "type": "PREC",
+          "value": 3,
+          "content": {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "("
+              },
+              {
+                "type": "SYMBOL",
+                "name": "intersection_type"
+              },
+              {
+                "type": "STRING",
+                "value": ")"
+              }
+            ]
+          }
         }
       ]
     },
@@ -3734,7 +3751,7 @@
               "members": [
                 {
                   "type": "STRING",
-                  "value": "^"
+                  "value": "&"
                 },
                 {
                   "type": "SYMBOL",

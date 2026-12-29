@@ -3,7 +3,7 @@ def type NotFound = {path: String, message: String}
 def type BadNumber = {line: i32, message: String}
 def type Timeout without copy = {seconds: f64, message: String, tries: Vec[i32]}
 def type Person = {name: String}
-def type Employee = Person^{salary: i32}
+def type Employee = Person & {salary: i32}
 def type Tree without copy = {n: i32, kids: Vec[Tree]}
 def type Loud without copy = {name: String, cleanup: Cleanup}
 def loud(name: String) -> Loud = {name = name, cleanup = onRelease(fn() => print("  clean " + name))}

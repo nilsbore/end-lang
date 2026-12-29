@@ -15,7 +15,7 @@ export from std.net import Unreachable, ConnectionLost
 
 # The other side could not prove who it is. This can also mean that somebody is in between.
 export def type NotTrusted = {message: String}
-def ToString^NotTrusted.toString(self: NotTrusted) -> String = self.message
+def (ToString & NotTrusted).toString(self: NotTrusted) -> String = self.message
 
 export def type TlsError = Unreachable | ConnectionLost | TimedOut | NotTrusted
 
@@ -31,10 +31,10 @@ export def Trust.only(certificates: String) -> Result[Trust, BadCertificate] =
     if reason.isEmpty(): Ok({certificates})
     else: Err(BadCertificate(message = "this is no certificate: " + reason))
 
-def Equal^Trust
+def Equal & Trust
 
 export def type BadCertificate = {message: String}
-def ToString^BadCertificate.toString(self: BadCertificate) -> String = self.message
+def (ToString & BadCertificate).toString(self: BadCertificate) -> String = self.message
 
 # Like a `Connection`. A `.share` means the same one, so one task can read while another one writes.
 export def type TlsConnection without copy = {
@@ -45,7 +45,7 @@ export def type TlsConnection without copy = {
     private arrived: Mutex[Vec[u8]],
     private sending: Mutex[()],
 }
-def MustUse^TlsConnection
+def MustUse & TlsConnection
 
 export def connectTls(host: String, port: u16) -> Result[TlsConnection, TlsError] = connectTlsWith(host, port, Trust.system(), seconds(30))
 

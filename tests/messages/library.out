@@ -367,10 +367,10 @@ Error: expected `Moment`, found `Date`
      │                    ──┬─
      │                      ╰─── this is `b` of `compare`
      │
-     ├─[ std/date.end:195:37 ]
+     ├─[ std/date.end:195:41 ]
      │
- 195 │ def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
-     │                                     ────┬────
-     │                                         ╰────── it is defined here
+ 195 │ def (Order & Moment).compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
+     │                                         ────┬────
+     │                                             ╰────── it is defined here
 ─────╯
 

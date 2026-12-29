@@ -3,7 +3,7 @@
 def type Tree without copy = | Leaf | Node(Tree, String, Tree)
 def type Thing without copy = {name: String, cleanup: Cleanup}
 def type Change = | Insert(String) | Delete(i32)
-def MustUse^Change
+def MustUse & Change
 
 def leaf(name: String) -> Tree = Node(Leaf, name, Leaf)
 

@@ -36,7 +36,7 @@ def add_to(sums: mut Map[K, Sum], key: given K, sum: Sum) -> () for K: Hash =
     let found = sums.mut.at(key.give, nothing)
     found = found.add(sum)
 
-def ToString^Report.toString(self: Report) -> String =
+def (ToString & Report).toString(self: Report) -> String =
     let months: Vec[((i32, i32), Sum)] = entries(self.months)
     months.mut.sortBy(fn(entry) =>
         let (month, _) = entry

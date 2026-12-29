@@ -24,9 +24,9 @@ export def type Pool for T: type without copy = {private items: Map[i64, T]}
 # another value, and one of another pool means nothing. A snapshot knows those from before.
 export def type Id for T: type = {private number: i64}
 
-def Equal^Id[T].equals(a: Id[T], b: Id[T]) -> bool for T: type = a.number == b.number
-def Hash^Id[T].hash(x: Id[T]) -> u64 for T: type = x.number.hash()
-def ToString^Id[T].toString(self: Id[T]) -> String for T: type = "#" + self.number.toString()
+def (Equal & Id[T]).equals(a: Id[T], b: Id[T]) -> bool for T: type = a.number == b.number
+def (Hash & Id[T]).hash(x: Id[T]) -> u64 for T: type = x.number.hash()
+def (ToString & Id[T]).toString(self: Id[T]) -> String for T: type = "#" + self.number.toString()
 
 # Never the same one twice.
 def uniqueNumber() -> i64 = builtin
@@ -84,12 +84,12 @@ export def Pool[T].keepReachable(self: mut Pool[T], roots: Vec[Id[T]], links: (T
         if not reached.contains(id.number): self.items.mut.remove(id.number)
     before - self.len()
 
-open Collection[(Id[T], ref T), i32]^Pool[T] for T: type
+open Collection[(Id[T], ref T), i32] & Pool[T] for T: type
 def nextPlace(self: Pool[T], place: given Option[i32]) -> Option[i32] = self.items.nextPlace(place.give)
 def itemAt(self: Pool[T], place: i32) -> (Id[T], ref[self] T) =
     let (number, item) = self.items.itemAt(place)
     ({number}, item)
-close Collection[(Id[T], ref T), i32]^Pool[T]
+close Collection[(Id[T], ref T), i32] & Pool[T]
 
 # Weak
 

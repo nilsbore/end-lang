@@ -67,7 +67,7 @@ module.exports = grammar({
 
     module_path: $ => sep1($.identifier, '.'),
 
-    imported: $ => seq($.identifier, optional(seq('^', alias($.identifier, $.type_identifier)))),
+    imported: $ => seq($.identifier, optional(seq('&', alias($.identifier, $.type_identifier)))),
 
     type_definition: $ => seq(
       optional('export'),
@@ -131,7 +131,8 @@ module.exports = grammar({
       field('body', $._function_body),
     ),
 
-    _owner: $ => choice($._simple_type, $.intersection_type),
+    // `def (Show & Box).show(...)`
+    _owner: $ => choice($._simple_type, prec(3, seq('(', $.intersection_type, ')'))),
 
     function_name: $ => $._member_name,
 
@@ -156,7 +157,7 @@ module.exports = grammar({
       field('value', choice($._expression, alias($._indented_value, $.indented))),
     ),
 
-    // `def Equal^Pair[T, U] for T: Equal, U: Equal`
+    // `def Equal & Pair[T, U] for T: Equal, U: Equal`
     implementation: $ => seq('def', field('type', $.intersection_type), optional($.type_parameters)),
 
     open: $ => seq(optional('export'), 'open', field('type', choice($._simple_type, $.intersection_type)), optional($.type_parameters)),
@@ -437,7 +438,7 @@ module.exports = grammar({
       field('type', $._type),
     ),
 
-    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('^', $._simple_type)))),
+    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._simple_type)))),
 
     union_type: $ => prec.left(1, seq(
       choice($._simple_type, $.intersection_type),

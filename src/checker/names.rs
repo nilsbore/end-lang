@@ -34,7 +34,7 @@ pub struct FuncAst<'a> {
 
 pub struct Import<'a> {
     pub module: String,
-    /// `Add^Number` is stored as `Number^Add`.
+    /// `Add & Number` is stored as `Number^Add`.
     pub items: Vec<&'a str>,
     pub item_spans: Vec<Span>,
     pub module_span: Span,

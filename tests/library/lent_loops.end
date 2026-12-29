@@ -2,11 +2,11 @@
 def lent(x: mut T) -> mut[x] T for T: type = x.mut
 
 def type Bag without copy = {things: Vec[Vec[String]]}
-open Collection[Vec[String], i32]^Bag
+open Collection[Vec[String], i32] & Bag
 def nextPlace(self: Bag, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
 def itemAt(self: Bag, place: i32) -> ref[self] Vec[String] = self.things[place]
-close Collection[Vec[String], i32]^Bag
-def CollectionMut[Vec[String], i32]^Bag.changeAt(self: mut Bag, place: i32) -> mut[self] Vec[String] = self.things[place].mut
+close Collection[Vec[String], i32] & Bag
+def (CollectionMut[Vec[String], i32] & Bag).changeAt(self: mut Bag, place: i32) -> mut[self] Vec[String] = self.things[place].mut
 
 def test "of a list" =
     let numbers = [1, 2]

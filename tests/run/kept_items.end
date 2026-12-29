@@ -1,7 +1,7 @@
 # What a loop over an iterator finds belongs to the collection, and can be kept
 def type Tree without copy = {name: String, kids: Vec[Tree]}
 def type Nodes without copy = {next_: Vec[ref Tree]}
-def Iterate[ref Tree]^Nodes.next(self: mut Nodes) -> Option[ref Tree] =
+def (Iterate[ref Tree] & Nodes).next(self: mut Nodes) -> Option[ref Tree] =
     if self.next_.isEmpty(): return None
     let node: ref Tree = self.next_[self.next_.len() - 1]
     self.next_.mut.pop()

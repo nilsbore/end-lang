@@ -14,7 +14,7 @@
 export def type Date = {private days: i32}
 
 export def type BadDate = {message: String}
-def ToString^BadDate.toString(self: BadDate) -> String = self.message
+def (ToString & BadDate).toString(self: BadDate) -> String = self.message
 
 export def isLeapYear(year: i32) -> bool = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
@@ -68,8 +68,8 @@ export def Date.day(self: Date) -> i32 =
     day
 
 export def type Weekday = | Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
-def Equal^Weekday
-def ToString^Weekday.toString(self: Weekday) -> String = match self:
+def Equal & Weekday
+def (ToString & Weekday).toString(self: Weekday) -> String = match self:
     | Monday => "Monday"
     | Tuesday => "Tuesday"
     | Wednesday => "Wednesday"
@@ -95,16 +95,16 @@ export def Date.plusMonths(self: Date, months: i32) -> Date =
 # Negative if the other one is earlier.
 export def Date.daysUntil(self: Date, other: Date) -> i32 = other.days - self.days
 
-def Equal^Date
-def Order^Date.compare(a: Date, b: Date) -> i32 = a.days.compare(b.days)
-def Hash^Date.hash(date: Date) -> u64 = date.days.hash()
+def Equal & Date
+def (Order & Date).compare(a: Date, b: Date) -> i32 = a.days.compare(b.days)
+def (Hash & Date).hash(date: Date) -> u64 = date.days.hash()
 
 def padded(n: i32, width: i32) -> String =
     let text = n.toString()
     "0".repeat(width - text.len()) + text
 
 # Such as `2024-03-31`.
-def ToString^Date.toString(self: Date) -> String =
+def (ToString & Date).toString(self: Date) -> String =
     let (year, month, day) = self.parts()
     padded(year, 4) + "-" + padded(month, 2) + "-" + padded(day, 2)
 
@@ -133,12 +133,12 @@ export def DateTime.hour(self: DateTime) -> i32 = self.second_of_day / 3600
 export def DateTime.minute(self: DateTime) -> i32 = self.second_of_day / 60 % 60
 export def DateTime.second(self: DateTime) -> i32 = self.second_of_day % 60
 
-def Equal^DateTime
-def Order^DateTime.compare(a: DateTime, b: DateTime) -> i32 = (a.date, a.second_of_day).compare((b.date, b.second_of_day))
-def Hash^DateTime.hash(time: DateTime) -> u64 = (time.date, time.second_of_day).hash()
+def Equal & DateTime
+def (Order & DateTime).compare(a: DateTime, b: DateTime) -> i32 = (a.date, a.second_of_day).compare((b.date, b.second_of_day))
+def (Hash & DateTime).hash(time: DateTime) -> u64 = (time.date, time.second_of_day).hash()
 
 # Such as `2024-03-31T12:00:00`.
-def ToString^DateTime.toString(self: DateTime) -> String =
+def (ToString & DateTime).toString(self: DateTime) -> String =
     self.date.toString() + "T" + padded(self.hour(), 2) + ":" + padded(self.minute(), 2) + ":" + padded(self.second(), 2)
 
 def readDateTime(text: String) -> Option[DateTime] =
@@ -191,9 +191,9 @@ export def Moment.subtract(self: Moment, earlier: Moment) -> Duration =
     if self < earlier: return seconds(0)
     seconds(f64(self.seconds - earlier.seconds) + f64(self.nanoseconds - earlier.nanoseconds) / 1000000000.0)
 
-def Equal^Moment
-def Order^Moment.compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
-def Hash^Moment.hash(moment: Moment) -> u64 = (moment.seconds, moment.nanoseconds).hash()
+def Equal & Moment
+def (Order & Moment).compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
+def (Hash & Moment).hash(moment: Moment) -> u64 = (moment.seconds, moment.nanoseconds).hash()
 
 # The seconds that a zone is ahead of UTC at some time.
 def Zone.ahead(self: Zone, seconds: i64) -> i32 = match self:
@@ -233,7 +233,7 @@ export def Moment.text(self: Moment, zone: Zone) -> String =
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
     self.dateTime(zone).toString() + (if fraction.isEmpty(): "" else: "." + fraction) + offset
 
-def ToString^Moment.toString(self: Moment) -> String = self.text(Utc)
+def (ToString & Moment).toString(self: Moment) -> String = self.text(Utc)
 
 def readMoment(text: String) -> Option[Moment] =
     let shown = readDateTime(text.get(0, 19)?)?

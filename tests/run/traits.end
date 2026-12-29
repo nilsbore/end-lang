@@ -1,21 +1,21 @@
 # Traits with arguments, and loops over types of the program
 def type Countdown without copy = {left_: i32}
-def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
+def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] =
     if self.left_ == 0: return None
     self.left_ = self.left_ - 1
     Some(self.left_ + 1)
 
 # An iterator around another one, whose values it does not name
 def type Every for I: type without copy = {values: I, step: i32}
-open Iterate[T]^Every[I] for I: Iterate[T], T: type
+open Iterate[T] & Every[I] for I: Iterate[T], T: type
 def next(self: mut Every[I]) -> Option[T] =
     let result = self.values.mut.next()
     for _ in range(1, self.step): self.values.mut.next()
     result
-close Iterate[T]^Every[I]
+close Iterate[T] & Every[I]
 
 def type Mapped for A: type, B: type, I: type without copy = {values: I, f: (A) -> B}
-def Iterate[B]^Mapped[A, B, I].next(self: mut Mapped[A, B, I]) -> Option[B] for A: type, B: type, I: Iterate[A] =
+def (Iterate[B] & Mapped[A, B, I]).next(self: mut Mapped[A, B, I]) -> Option[B] for A: type, B: type, I: Iterate[A] =
     match self.values.mut.next():
     | Some(x) => Some((self.f)(x))
     | None => None
@@ -34,7 +34,7 @@ def Tree.walk(self: Tree) -> Walk =
     let walk = Walk(waiting = [])
     walk.mut.go(Some(self.share))
     walk
-def Iterate[Tree]^Walk.next(self: mut Walk) -> Option[Tree] = match self.waiting.mut.pop():
+def (Iterate[Tree] & Walk).next(self: mut Walk) -> Option[Tree] = match self.waiting.mut.pop():
     | None => None
     | Some(t) =>
         self.mut.go(t.right)
@@ -51,21 +51,21 @@ def firstOf(values: mut I) -> Option[T] for I: Iterate[T], T: type = values.mut.
 # One trait, implemented several times
 def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
 def type Vec2 = {x: f64, y: f64}
-def Multiply[f64, Vec2]^Vec2.multiply(a: Vec2, b: f64) -> Vec2 = {x = a.x * b, y = a.y * b}
-def Multiply[Vec2, f64]^Vec2.multiply(a: Vec2, b: Vec2) -> f64 = a.x * b.x + a.y * b.y
-def Multiply[Vec2, Vec2]^f64.multiply(a: f64, b: Vec2) -> Vec2 = b * a
+def (Multiply[f64, Vec2] & Vec2).multiply(a: Vec2, b: f64) -> Vec2 = {x = a.x * b, y = a.y * b}
+def (Multiply[Vec2, f64] & Vec2).multiply(a: Vec2, b: Vec2) -> f64 = a.x * b.x + a.y * b.y
+def (Multiply[Vec2, Vec2] & f64).multiply(a: f64, b: Vec2) -> Vec2 = b * a
 def square(x: T) -> R for T: Multiply[T, R], R: type = x * x
 def scaled(x: T, by: S) -> T for T: Multiply[S, T], S: type = x * by
 
 def trait Into for A: type, B: type = {into: (A) -> B}
-def Into[String]^Vec2.into(a: Vec2) -> String = "(" + a.x.toString() + " " + a.y.toString() + ")"
-def Into[f64]^Vec2.into(a: Vec2) -> f64 = a.x + a.y
+def (Into[String] & Vec2).into(a: Vec2) -> String = "(" + a.x.toString() + " " + a.y.toString() + ")"
+def (Into[f64] & Vec2).into(a: Vec2) -> f64 = a.x + a.y
 def text(a: T) -> String for T: Into[String] = a.into()
-def number(a: T) -> f64 for T: Into[f64]^Into[String] = a.into()
+def number(a: T) -> f64 for T: Into[f64] & Into[String] = a.into()
 
 # A trait that needs another with arguments
 def trait Sized for C: Iterate[E], E: type = {size: (C) -> E}
-def Sized[i32]^Countdown.size(c: Countdown) -> i32 = c.left_
+def (Sized[i32] & Countdown).size(c: Countdown) -> i32 = c.left_
 def both(c: given C) -> E for C: Sized[E], E: type =
     let size = c.size()
     match c.mut.next():

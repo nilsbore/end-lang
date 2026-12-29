@@ -154,7 +154,7 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
         let Some(member) = trait_.members.iter().find(|member| member.name == *name) else {
             error(
                 format!(
-                    "`{0}` is not a member of the trait `{1}`. End its block with `close {1}^{2}` \
+                    "`{0}` is not a member of the trait `{1}`. End its block with `close {1} & {2}` \
                      before defining other functions",
                     name, trait_.name, target
                 ),

@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is **end-lang**, an experimental programming language that combines structural typing with nominal classes, featuring intersection types via the `^` operator. The language draws inspiration from Python syntax, OCaml's type system, Rust's traits, and MLscript's structural subtyping.
+This is **end-lang**, an experimental programming language that combines structural typing with nominal classes, featuring intersection types via the `&` operator. The language draws inspiration from Python syntax, OCaml's type system, Rust's traits, and MLscript's structural subtyping.
 
 ## Language Design Principles
 
 - **Structural typing with nominal anchoring**: Types are compared structurally but retain nominal identity
-- **Intersection types**: The `^` operator creates intersections like `i32^Add` (a type that is both i32 AND has the Add trait)
+- **Intersection types**: The `&` operator creates intersections like `i32 & Add` (a type that is both i32 AND has the Add trait)
 - **Retroactive trait implementation**: Types can gain new capabilities after definition through open/close blocks
 - **Strict names**: A type name in a signature asks for that name. A function that only needs fields asks for them: `p: {name: String}`
 - **No automatic trait propagation**: Generic code can use a field's trait implementation, but the containing type does not implement the trait itself
@@ -112,9 +112,9 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
 - **Traits**: `def trait Print for T: type = { print: (T) -> String }`
-- **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32]^Countdown`
-- **Trait implementation**: Open/close blocks for retroactive implementation
-- **Intersection types**: `i32^Add` creates a subtype of both i32 and Add
+- **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32] & Countdown`
+- **Trait implementation**: Open/close blocks for retroactive implementation, or one method at a time as `def (Show & Box).show(self: Box) -> String`, with parentheses around an intersection
+- **Intersection types**: `i32 & Add` creates a subtype of both i32 and Add. `A | B & C` is an `A`, or both a `B` and a `C`
 - **One of several types**: `NotFound | BadNumber`, taken apart with `match`
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
 - **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
@@ -263,8 +263,8 @@ def patient(r: given Result[T, E | Timeout], other: T) -> Result[T, E] for T: ty
 ```python
 def type Random without copy = {private state: i32}
 def type Change = | Insert(String) | Delete(i32)
-def MustUse^Change
-export def String.replace(self: String, part: String, other: String) -> String^MustUse = ...
+def MustUse & Change
+export def String.replace(self: String, part: String, other: String) -> String & MustUse = ...
 ```
 
 - `without copy` makes values move like a `Vec`. Without `.give` or `.share`, there never is a second one. It is for types where a
@@ -273,7 +273,7 @@ export def String.replace(self: String, part: String, other: String) -> String^M
   a `Vec` or `Map` in them, and trees. So every definition tells if its values move. For `Option[T]` and other types with type
   parameters, it depends on what those stand for, and only the rest counts. Editors can add the words
 - `MustUse` is a trait without methods. It is an error to call a function that gives a value of such a type, and do nothing with it.
-  `-> String^MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter.
+  `-> String & MustUse` says that about one function. Whatever is done with its result makes it a `String`. `let _ = f()` says that it does not matter.
   An `if let` without an `else` cannot ignore such a value either. It does not look inside of other types, or at unused variables
 - Both only add errors, and change nothing about how a program runs. In the library, `Vec` is `without copy`, `Result` is
   `MustUse`, and `Cleanup` both. The compiler has no list of such types
@@ -287,19 +287,19 @@ export def String.replace(self: String, part: String, other: String) -> String^M
 
 ```python
 def type Color = | Red | Green | Mixed(i32, String)
-def Equal^Color                                  # compares all parts
-def Equal^Pair[T, U] for T: Equal, U: Equal
-def MustUse^Change                               # there is nothing to write
+def Equal & Color                                  # compares all parts
+def Equal & Pair[T, U] for T: Equal, U: Equal
+def MustUse & Change                               # there is nothing to write
 ```
 
-- `def Trait^Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
+- `def Trait & Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
   `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
 
 ### Spreading Fields
 
 ```python
 def type Order = {id: i32, item: String, count: i32}
-def type Priced = Order^{price: i64}
+def type Priced = Order & {price: i64}
 
 def withPrice(order: Order, price: i64) -> Priced = {**order, price}
 def worth(price: i64, count: i32) -> i64 = price * i64(count)
@@ -494,7 +494,7 @@ def main() -> () =
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==` (`def Equal^T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
+- Implement `ToString` to print a type, `Equal` for `==` (`def Equal & T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
@@ -1061,9 +1061,9 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
-- The body of `def Equal^T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
+- The body of `def Equal & T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
   function, which `names.rs` ignores if `Equal` is not the one of the library
-- Only calls know about the `^MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
+- Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not

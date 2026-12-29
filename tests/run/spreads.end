@@ -1,8 +1,8 @@
 # `**value` in a call or a record: all fields that are needed there.
 def type Order = {id: i32, item: String, count: i32}
-def type Priced = Order^{price: i32}
+def type Priced = Order & {price: i32}
 def type Box without copy = {tags: Vec[String], n: i32}
-def type Big without copy = Box^{more: Vec[i32]}
+def type Big without copy = Box & {more: Vec[i32]}
 
 def show(item: String, count: i32) -> String = item + " " + count.toString()
 def worth(price: i32, count: i32) -> i32 = price * count

@@ -17,4 +17,4 @@ def main() -> () =
 
 # An own iterator that asks for borrowed items
 def type Own for I: type without copy = {inner: I}
-def Iterate[T]^Own[I].next(self: mut Own[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()
+def (Iterate[T] & Own[I]).next(self: mut Own[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()

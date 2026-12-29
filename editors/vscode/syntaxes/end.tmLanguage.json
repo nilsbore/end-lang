@@ -63,6 +63,6 @@
       ]
     },
     "call": { "name": "entity.name.function.end", "match": "\\b[\\p{Ll}_][\\p{L}\\p{N}_]*(?=\\()" },
-    "operator": { "name": "keyword.operator.end", "match": "->|=>|==|!=|<=|>=|[-+*/%<>=|^?]" }
+    "operator": { "name": "keyword.operator.end", "match": "->|=>|==|!=|<=|>=|[-+*/%<>=|&?]" }
   }
 }

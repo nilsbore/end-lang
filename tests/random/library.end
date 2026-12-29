@@ -85,7 +85,7 @@ def follow(t: Tree, way: Vec[i32], d: i32) -> ref[t] Tree =
 def go(t: mut Tree, way: Vec[i32], d: i32) -> mut[t] Tree =
     if d == way.len(): t.mut
     else: go(t.kids[way[d]].mut, way, d + 1)
-open Collection[Tree, Vec[i32]]^Tree
+open Collection[Tree, Vec[i32]] & Tree
 def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = match place.give:
     | None => Some([])
     | Some(way) =>
@@ -99,8 +99,8 @@ def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = m
                 return Some(way.give)
         None
 def itemAt(self: Tree, place: Vec[i32]) -> ref[self] Tree = follow(self, place, 0)
-close Collection[Tree, Vec[i32]]^Tree
-def CollectionMut[Tree, Vec[i32]]^Tree.changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = go(self.mut, place, 0)
+close Collection[Tree, Vec[i32]] & Tree
+def (CollectionMut[Tree, Vec[i32]] & Tree).changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = go(self.mut, place, 0)
 def found(t: Tree, n: i32) -> Option[ref Tree] =
     for x in t: if x.n % 3 == n: return Some(x)
     None

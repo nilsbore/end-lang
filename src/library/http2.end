@@ -831,7 +831,7 @@ export def Http2.ask(self: given Http2, headers: given Vec[(String, String)], en
 
 # A request to a server and its answer, seen from the client
 export def type Exchange without copy = {private connection: Http2, private id: i32, private cleanup: Cleanup}
-def MustUse^Exchange
+def MustUse & Exchange
 
 export def Exchange.write(self: Exchange, bytes: Vec[u8], ends: bool, limit: Duration) -> Result[(), Problem] = self.connection.writeTo(self.id, bytes, ends, limit)
 

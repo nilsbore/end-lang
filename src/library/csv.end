@@ -15,7 +15,7 @@
 
 # A mistake in a file. The line is where the row starts, and the first one is 1.
 export def type CsvError = {line: i32, message: String}
-def ToString^CsvError.toString(self: CsvError) -> String = self.message
+def (ToString & CsvError).toString(self: CsvError) -> String = self.message
 
 def mistake(line: i32, what: String) -> CsvError = {line, message = "line " + line.toString() + ": " + what}
 
@@ -81,7 +81,7 @@ export def type CsvRows for I: Iterate[String] without copy = {
 
 export def CsvRows[I].columns(self: CsvRows[I]) -> Vec[String] for I: Iterate[String] = self.columns.share
 
-def Iterate[Result[Row, CsvError]]^CsvRows[I].next(self: mut CsvRows[I]) -> Option[Result[Row, CsvError]] for I: Iterate[String] =
+def (Iterate[Result[Row, CsvError]] & CsvRows[I]).next(self: mut CsvRows[I]) -> Option[Result[Row, CsvError]] for I: Iterate[String] =
     let line = self.line + 1
     match self.mut.values():
     | Err(e) => Some(Err(e))

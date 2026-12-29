@@ -143,7 +143,7 @@ pub enum Type {
     Tuple(Vec<Spanned<Self>>),
     Struct(Vec<Item>),
     Enum(Vec<EnumVariant>),
-    /// `A^B`
+    /// `A & B`
     Intersection(Box<Spanned<Self>>, Box<Spanned<Self>>),
     /// `A | B`, a value of one of these types.
     Union(Vec<Spanned<Type>>),
@@ -203,7 +203,13 @@ impl fmt::Display for Type {
                 }
                 Ok(())
             }
-            Type::Intersection(a, b) => write!(f, "{}^{}", a.0, b.0),
+            Type::Intersection(a, b) => {
+                let part = |ty: &Type| match ty {
+                    Type::Union(_) => format!("({})", ty),
+                    _ => ty.to_string(),
+                };
+                write!(f, "{} & {}", part(&a.0), part(&b.0))
+            }
             Type::Union(types) => {
                 for (index, ty) in types.iter().enumerate() {
                     write!(f, "{}{}", if index == 0 { "" } else { " | " }, ty.0)?;
@@ -256,7 +262,7 @@ pub struct Open {
     pub exported: bool,
 }
 
-/// `def MustUse^Change`: the type has this trait, and there is nothing to write for it.
+/// `def MustUse & Change`: the type has this trait, and there is nothing to write for it.
 #[derive(Debug)]
 pub struct Implement {
     pub open: Open,

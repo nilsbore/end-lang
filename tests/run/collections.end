@@ -6,7 +6,7 @@ def Tree.follow(self: Tree, way: Vec[i32], depth: i32) -> ref[self] Tree =
 def Tree.go(self: mut Tree, way: Vec[i32], depth: i32) -> mut[self] Tree =
     if depth == way.len(): self.mut
     else: self.kids[way[depth]].mut.go(way, depth + 1)
-open Collection[Tree, Vec[i32]]^Tree
+open Collection[Tree, Vec[i32]] & Tree
 def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = match place.give:
     | None => Some([])
     | Some(way) =>
@@ -20,30 +20,30 @@ def nextPlace(self: Tree, place: given Option[Vec[i32]]) -> Option[Vec[i32]] = m
                 return Some(way.give)
         None
 def itemAt(self: Tree, place: Vec[i32]) -> ref[self] Tree = self.follow(place, 0)
-close Collection[Tree, Vec[i32]]^Tree
-def CollectionMut[Tree, Vec[i32]]^Tree.changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = self.mut.go(place, 0)
+close Collection[Tree, Vec[i32]] & Tree
+def (CollectionMut[Tree, Vec[i32]] & Tree).changeAt(self: mut Tree, place: Vec[i32]) -> mut[self] Tree = self.mut.go(place, 0)
 
 def node(n: i32, kids: given Vec[Tree]) -> Tree = {n = n, name = "n".repeat(n), kids = kids.give}
 
 # Around a list
 def type Bag for T: type without copy = {things: Vec[T]}
-open Collection[T, i32]^Bag[T] for T: type
+open Collection[T, i32] & Bag[T] for T: type
 def nextPlace(self: Bag[T], place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
 def itemAt(self: Bag[T], place: i32) -> ref[self] T = self.things.itemAt(place)
-close Collection[T, i32]^Bag[T]
-def CollectionMut[T, i32]^Bag[T].changeAt(self: mut Bag[T], place: i32) -> mut[self] T for T: type = self.things.mut.changeAt(place)
-def CollectionGive[Taken[T]]^Bag[T].taken(self: given Bag[T]) -> Taken[T] for T: type = self.things.give.taken()
+close Collection[T, i32] & Bag[T]
+def (CollectionMut[T, i32] & Bag[T]).changeAt(self: mut Bag[T], place: i32) -> mut[self] T for T: type = self.things.mut.changeAt(place)
+def (CollectionGive[Taken[T]] & Bag[T]).taken(self: given Bag[T]) -> Taken[T] for T: type = self.things.give.taken()
 
 # Around a map
 def type Phones without copy = {numbers: Map[String, Vec[i32]]}
-open Collection[(String, ref Vec[i32]), i32]^Phones
+open Collection[(String, ref Vec[i32]), i32] & Phones
 def nextPlace(self: Phones, place: given Option[i32]) -> Option[i32] = self.numbers.nextPlace(place.give)
 def itemAt(self: Phones, place: i32) -> (String, ref[self] Vec[i32]) = self.numbers.itemAt(place)
-close Collection[(String, ref Vec[i32]), i32]^Phones
+close Collection[(String, ref Vec[i32]), i32] & Phones
 
 # With places that are pairs
 def type Grid without copy = {rows: Vec[Vec[String]]}
-open Collection[String, (i32, i32)]^Grid
+open Collection[String, (i32, i32)] & Grid
 def nextPlace(self: Grid, place: given Option[(i32, i32)]) -> Option[(i32, i32)] =
     let (y, x) = match place:
         | Some((y, x)) => (y, x + 1)
@@ -56,24 +56,24 @@ def nextPlace(self: Grid, place: given Option[(i32, i32)]) -> Option[(i32, i32)]
 def itemAt(self: Grid, place: (i32, i32)) -> ref[self] String =
     let (y, x) = place
     self.rows[y][x]
-close Collection[String, (i32, i32)]^Grid
-def CollectionMut[String, (i32, i32)]^Grid.changeAt(self: mut Grid, place: (i32, i32)) -> mut[self] String =
+close Collection[String, (i32, i32)] & Grid
+def (CollectionMut[String, (i32, i32)] & Grid).changeAt(self: mut Grid, place: (i32, i32)) -> mut[self] String =
     let (y, x) = place
     self.rows[y][x].mut
 
 # These only refer to what changes, so `next` does not change them
 def type Small = {left: Mutex[i32]}
-def Iterate[String]^Small.next(self: Small) -> Option[String] = self.left.change(fn(n) =>
+def (Iterate[String] & Small).next(self: Small) -> Option[String] = self.left.change(fn(n) =>
     n = n - 1
     if n < 0: None
     else: Some("s".repeat(n + 1)))
 def type Large without copy = {name: String, more: Vec[String], left: Mutex[i32], number: i64}
-def Iterate[String]^Large.next(self: Large) -> Option[String] = self.left.change(fn(n) =>
+def (Iterate[String] & Large).next(self: Large) -> Option[String] = self.left.change(fn(n) =>
     n = n - 1
     if n < 0: None
     else: Some(self.name + self.more[n]))
 def type Boxed without copy = | End | More(i32, Boxed, Mutex[i32])
-def Iterate[i32]^Boxed.next(self: Boxed) -> Option[i32] = match self:
+def (Iterate[i32] & Boxed).next(self: Boxed) -> Option[i32] = match self:
     | End => None
     | More(k, _, left) => left.change(fn(n) =>
         n = n - 1

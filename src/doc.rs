@@ -67,7 +67,7 @@ struct Sheet<'a> {
     elsewhere: Vec<Symbol>,
 }
 
-/// `def ToString^Digits.toString(...)`, or an `open` block.
+/// `def (ToString & Digits).toString(...)`, or an `open` block.
 struct Implementation<'a> {
     module: usize,
     trait_: Symbol,
@@ -913,10 +913,10 @@ mod tests {
             "# About all of it.\n\n# A house\nexport def type House = {rooms: i32}\ndef type Secret = {n: i32}\n\
              # How many\nexport def House.count(self: House) -> i32 =\n    # inside\n    self.rooms\n\
              def House.hidden(self: House) -> i32 = 1\nexport def build(n: i32) -> House = {rooms = n}\ndef helper() -> () = ()\n\
-             def ToString^House.toString(self: House) -> String = \"\"\ndef ToString^Secret.toString(self: Secret) -> String = \"\"\n\
+             def (ToString & House).toString(self: House) -> String = \"\"\ndef (ToString & Secret).toString(self: Secret) -> String = \"\"\n\
              def test \"nothing\" = ()\n",
         );
-        for there in ["<p>About all of it.</p>", "<p>A house</p>", "id=\"House.count\"", "<p>How many</p>", "id=\"build\"", "<code>ToString^<a href=\"#House\">House</a></code>"] {
+        for there in ["<p>About all of it.</p>", "<p>A house</p>", "id=\"House.count\"", "<p>How many</p>", "id=\"build\"", "<code>ToString &amp; <a href=\"#House\">House</a></code>"] {
             assert!(page.contains(there), "{}\n{}", there, page);
         }
         assert!(plain(&page).contains("def build(n: i32) -> House\n"), "{}", page);
@@ -950,19 +950,19 @@ mod tests {
         let page = page(
             "export def limit: i32 = 5 # five\nexport def table: Vec[i32] = [\n    123,\n]\n\
              export def trait Show for T: type = {\n    # As a text\n    show: (T) -> String,\n}\n\
-             open Show^i32\n# In words\ndef show(n: i32) -> String = \"\"\nclose Show^i32\n\
-             def Show^Vec[T].show(v: Vec[T]) -> String for T: Show = \"\"\n\
-             export def type Shape =\n    # Round\n    | Circle(i32)\n    | Point\ndef Equal^Shape\n",
+             open Show & i32\n# In words\ndef show(n: i32) -> String = \"\"\nclose Show & i32\n\
+             def (Show & Vec[T]).show(v: Vec[T]) -> String for T: Show = \"\"\n\
+             export def type Shape =\n    # Round\n    | Circle(i32)\n    | Point\ndef Equal & Shape\n",
         );
         let text = plain(&page);
         for there in [
             "def limit: i32 = 5\n",
             "def table: Vec[i32]\n",
             "def trait Show for T: type = {\n    # As a text\n    show: (T) -> String,\n}\n",
-            "Show^i32\ndef show(n: i32) -> String\nIn words\n",
-            "Show^Vec[T] for T: Show\n",
+            "Show & i32\ndef show(n: i32) -> String\nIn words\n",
+            "Show & Vec[T] for T: Show\n",
             "def type Shape =\n    # Round\n    | Circle(i32)\n    | Point\n",
-            "Equal^Shape\n",
+            "Equal & Shape\n",
         ] {
             assert!(text.contains(there), "{}\n{}", there, text);
         }

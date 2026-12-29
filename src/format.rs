@@ -294,7 +294,7 @@ impl Formatter {
         match (&self.tokens[left].0, &self.tokens[right].0) {
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
-            (Token::Dot | Token::Hat | Token::DoubleColon, _) | (_, Token::Dot | Token::Hat | Token::DoubleColon) => false,
+            (Token::Dot | Token::DoubleColon, _) | (_, Token::Dot | Token::DoubleColon) => false,
             (Token::Minus | Token::Star, _) if is_unary(left) => false,
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
@@ -334,8 +334,8 @@ mod tests {
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );
         becomes(
-            "def Show ^ P . show(self:ref P)->ref [self] String=if not self.a and x<-1:f (x) . y?else:( a, )",
-            "def Show^P.show(self: ref P) -> ref[self] String = if not self.a and x < -1: f(x).y? else: (a,)\n",
+            "def ( Show&P ) . show(self:ref P)->ref [self] String=if not self.a and x<-1:f (x) . y?else:( a, )",
+            "def (Show & P).show(self: ref P) -> ref[self] String = if not self.a and x < -1: f(x).y? else: (a,)\n",
         );
         becomes(
             "def f(g:mut (i32)->(),h:(mut T)->())->() for T:type=h (x . mut )",

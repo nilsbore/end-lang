@@ -29,7 +29,7 @@ export def type Snapshot without copy = {
 
 export def snapshots: String = "snapshots/"
 
-def ToJson^Saved.toJson(self: Saved) -> Json = object([
+def (ToJson & Saved).toJson(self: Saved) -> Json = object([
     ("path", self.path.toJson()),
     ("size", self.size.toJson()),
     ("modified", self.modified.text(Utc).toJson()),
@@ -37,15 +37,15 @@ def ToJson^Saved.toJson(self: Saved) -> Json = object([
     ("sums", self.sums.toJson()),
 ])
 
-def ToJson^Folder.toJson(self: Folder) -> Json = object([
+def (ToJson & Folder).toJson(self: Folder) -> Json = object([
     ("path", self.path.toJson()),
     ("modified", self.modified.text(Utc).toJson()),
     ("permissions", self.permissions.toString().toJson()),
 ])
 
-def ToJson^Link.toJson(self: Link) -> Json = object([("path", self.path.toJson()), ("target", self.target.toJson())])
+def (ToJson & Link).toJson(self: Link) -> Json = object([("path", self.path.toJson()), ("target", self.target.toJson())])
 
-def ToJson^Snapshot.toJson(self: Snapshot) -> Json = object([
+def (ToJson & Snapshot).toJson(self: Snapshot) -> Json = object([
     ("version", 2.toJson()),
     ("made", self.made.text(Utc).toJson()),
     ("source", self.source.toJson()),

@@ -319,7 +319,7 @@ export def Limits.usual() -> Limits = {connections = 200, bytes = 10000000, time
 
 # A server that runs until nobody has it any more, or until `stop`.
 export def type Server without copy = {address: Address, private listener: Listener, private task: Task[()], private open_ones: Mutex[Open], private cleanup: Cleanup}
-def MustUse^Server
+def MustUse & Server
 
 # Connections that wait for their next request, so that `stop` does not have to wait for them.
 def type Open without copy = {next: i32, waiting: Map[i32, Connection], is_over: bool}

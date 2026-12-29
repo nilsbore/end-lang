@@ -5,7 +5,7 @@ from gtk import startGtk, handleEvents, wakeUp, NoDisplay, Window, scroll
 from mod import Content
 
 def type Item = {id: i32, title: String, done: bool}
-def Equal^Item
+def Equal & Item
 
 # After random changes, the widgets have to be like those of a window that is made anew.
 def test "updated like made anew, first" -> Result[(), NoDisplay] = compare(1)

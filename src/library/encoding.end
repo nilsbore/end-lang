@@ -10,7 +10,7 @@
 
 # A text that is not what it should be. `position` is that of the first mistake, in bytes.
 export def type BadEncoding = {position: i32, message: String}
-def ToString^BadEncoding.toString(self: BadEncoding) -> String = self.message
+def (ToString & BadEncoding).toString(self: BadEncoding) -> String = self.message
 
 def bad(position: i32, what: String) -> BadEncoding = {position, message = what + " at position " + position.toString()}
 

@@ -15,7 +15,7 @@ def is_ready: bool = true
 # ============================================================================
 
 # Define a structural type with nominal identity
-# This creates Person^{name: String, age: i32, address: String}
+# This creates Person & {name: String, age: i32, address: String}
 def type Person = {
     name: String,
     age: i32,
@@ -57,14 +57,14 @@ def trait Comparable for T: type = {
 }
 
 # Retroactive trait implementation using open/close blocks
-open Printable^Person
+open Printable & Person
 
 def toString(p: Person) -> String =
     "Person(name=" + p.name + ", age=" + p.age.toString() + ")"
 
-close Printable^Person
+close Printable & Person
 
-# Now Person has type Person^{name: String, age: i32, address: String}^Printable
+# Now Person has type Person & {name: String, age: i32, address: String} & Printable
 # This means Person is a subtype of:
 # - Person (nominal)
 # - {name: String, age: i32, address: String} (structural)
@@ -115,29 +115,29 @@ def trait Multiply for T: type = {
 }
 
 # Function requiring intersection of two traits
-def quadratic(a: T, b: T, c: T, x: T) -> T for T: Add^Multiply =
+def quadratic(a: T, b: T, c: T, x: T) -> T for T: Add & Multiply =
     # T must implement both Add AND Multiply
     let ax2 = a.multiply(x.multiply(x))
     let bx = b.multiply(x)
     return ax2.add(bx).add(c)
 
 # Implement both traits for f64
-open Add^f64
+open Add & f64
 def add(a: f64, b: f64) -> f64 = a + b
-close Add^f64
+close Add & f64
 
-open Multiply^f64
+open Multiply & f64
 def multiply(a: f64, b: f64) -> f64 = a * b
-close Multiply^f64
+close Multiply & f64
 
-# Now f64 has type f64^Add^Multiply
+# Now f64 has type f64 & Add & Multiply
 
 # Traits without methods need no block, and neither does `Equal`, which compares all parts
 def type Celsius = {degrees: f64}
-def Equal^Celsius
+def Equal & Celsius
 
 # Nobody can call this and ignore what it gives
-def measure() -> Celsius^MustUse = {degrees = 21.5}
+def measure() -> Celsius & MustUse = {degrees = 21.5}
 
 # ============================================================================
 # ENUM TYPES WITH INTERSECTION SUPPORT
@@ -234,7 +234,7 @@ def Person.getDisplayName(self: Person) -> String =
 # close Person
 
 # Methods work with intersection types
-def Person.greet(self: T) -> String for T: Person^Printable =
+def Person.greet(self: T) -> String for T: Person & Printable =
     "Hello, I am " + self.toString()
 
 # ============================================================================
@@ -265,10 +265,10 @@ def example4() -> f64 =
 # ============================================================================
 
 # Type that is the intersection of multiple structural and nominal types
-def type RichEntity = Person^Employee^Printable^Comparable
+def type RichEntity = Person & Employee & Printable & Comparable
 
 # Functions can work with complex intersection requirements
-def processRichEntity(entity: Person^Printable) -> String =
+def processRichEntity(entity: Person & Printable) -> String =
     # entity has both Person properties AND Printable behavior
     "Processing: " + entity.toString() + " at " + entity.address
 
@@ -336,7 +336,7 @@ def trait Logged for T: type = {
 }
 
 # Function requiring data that is both encrypted and logged
-def processSecureData(data: T) -> T for T: SecureData^Encrypted^Logged =
+def processSecureData(data: T) -> T for T: SecureData & Encrypted & Logged =
     data.log_access()
     let encrypted = data.encrypt()
     let processed = encrypted  # Do processing

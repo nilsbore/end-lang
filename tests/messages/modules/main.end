@@ -23,10 +23,10 @@ def passing(items: Vec[i32]) -> () =
     restock(own.mut, items)
 
 def type Own = {x: i32}
-def Describe^Own.describe(self: Own) -> i32 = 1
+def (Describe & Own).describe(self: Own) -> i32 = 1
 
 def type Other = {x: i32}
-def Describe^Other.describe(self: Other) -> String = "other"
+def (Describe & Other).describe(self: Other) -> String = "other"
 
 def type Plain = {x: i32}
 

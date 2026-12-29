@@ -207,7 +207,7 @@ pub fn check_func(
     (body, errors)
 }
 
-/// The body of `def Equal^T`: whether all fields are equal, or it is the same variant with equal values.
+/// The body of `def Equal & T`: whether all fields are equal, or it is the same variant with equal values.
 fn derived_equals(env: &Env, def: &FuncDef, module: usize) -> Result<Box<AssignExpr>, String> {
     let ty = &def.params[0].ty;
     // Traits for an `A | B` are reported elsewhere.

@@ -1,7 +1,7 @@
 def type Item = {name: String, price: f64}
-def Order^Item.compare(a: Item, b: Item) -> i32 = a.price.compare(b.price)
-def Equal^Item.equals(a: Item, b: Item) -> bool = a.name == b.name
-def ToString^Item.toString(self: Item) -> String = self.name + " " + self.price.toString()
+def (Order & Item).compare(a: Item, b: Item) -> i32 = a.price.compare(b.price)
+def (Equal & Item).equals(a: Item, b: Item) -> bool = a.name == b.name
+def (ToString & Item).toString(self: Item) -> String = self.name + " " + self.price.toString()
 
 def test "elements are changed, and copies are independent" =
     let v = [3, 1, 2]
@@ -104,10 +104,10 @@ def test "every collection has items" =
     assertEqual(collect(none.items()).len() + collect(Map[i32, i32].new().items()).len(), 0)
 
 def type Bag without copy = {things: Vec[String]}
-open CollectionFrom[String]^Bag
+open CollectionFrom[String] & Bag
 def empty() -> Bag = {things = []}
 def addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)
-close CollectionFrom[String]^Bag
+close CollectionFrom[String] & Bag
 
 def lengths(words: Vec[String]) -> Map[String, i32] = gather(words.map(fn(word) => (word, word.len())).give.taken())
 

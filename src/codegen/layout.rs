@@ -130,7 +130,7 @@ impl<'a> Layouts<'a> {
         layout
     }
 
-    /// `Tree^{size: i32}` is a `Tree` if trees have that field, and must have the same layout.
+    /// `Tree & {size: i32}` is a `Tree` if trees have that field, and must have the same layout.
     fn plainest(&self, ty: &Ty) -> Ty {
         let Ty::Meet(meet) = ty else { return ty.clone() };
         let infer = || Infer::new(self.env, &[]);

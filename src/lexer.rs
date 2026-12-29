@@ -77,7 +77,7 @@ pub enum Token {
     FatArrow,
     Arrow,
     Dot,
-    Hat,
+    Amp,
     Wildcard,
 
     // Operators
@@ -209,7 +209,7 @@ impl fmt::Display for Token {
             Token::FatArrow => "=>",
             Token::Arrow => "->",
             Token::Dot => ".",
-            Token::Hat => "^",
+            Token::Amp => "&",
             Token::Wildcard => "_",
             Token::Plus => "+",
             Token::Minus => "-",
@@ -275,7 +275,7 @@ impl Token {
                 | Token::Or
                 | Token::Not
                 | Token::Dot
-                | Token::Hat
+                | Token::Amp
                 | Token::Pipe
                 | Token::Arrow
                 | Token::Comma
@@ -708,7 +708,7 @@ impl Lexer {
             ('|', _) => (Token::Pipe, 1),
             ('=', _) => (Token::Assign, 1),
             ('.', _) => (Token::Dot, 1),
-            ('^', _) => (Token::Hat, 1),
+            ('&', _) => (Token::Amp, 1),
             ('+', _) => (Token::Plus, 1),
             ('-', _) => (Token::Minus, 1),
             ('*', _) => (Token::Star, 1),
@@ -724,7 +724,7 @@ impl Lexer {
                     ';' => ". Lines end without one",
                     '“' | '”' | '„' => ". Texts are written with `\"`",
                     '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
-                    '&' => ". Write `and`",
+                    '^' => ". Write `&`, as in `i32 & Add`",
                     '\u{a0}' => ". It looks like a space, but is one that does not break a line",
                     _ => "",
                 };

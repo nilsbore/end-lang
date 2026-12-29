@@ -1197,7 +1197,10 @@ fn the_runtime_keeps_its_promises() {
     let mut missing = Vec::new();
     for path in modules.iter().filter(|path| path.extension().map_or(false, |extension| extension == "end")) {
         for line in fs::read_to_string(path).unwrap().lines().filter(|line| line.ends_with("= builtin") || line.ends_with("= c")) {
-            let Some((name, _)) = line.split_once('(').filter(|_| line.starts_with("def ") || line.starts_with("export def ")) else { continue };
+            let Some(rest) = line.strip_prefix("def ").or(line.strip_prefix("export def ")) else { continue };
+            // `def (Show & Box).show(...)`
+            let rest = rest.strip_prefix('(').and_then(|rest| rest.split_once(").")).map_or(rest, |(_, rest)| rest);
+            let Some((name, _)) = rest.split_once('(') else { continue };
             let name = name.rsplit([' ', '.']).next().unwrap();
             if !checked.contains(name) {
                 missing.push(name.to_string());

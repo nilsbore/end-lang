@@ -201,7 +201,7 @@ Error: `Person` does not implement `ToString`
     │     ──┬──
     │       ╰──── `print` asks for it
     │
-    │ Help: Write `def ToString^Person.toString(self: Person) -> String = ...`
+    │ Help: Write `def (ToString & Person).toString(self: Person) -> String = ...`
 ────╯
 
 Error: `==` cannot be applied to `Person` and `Person`
@@ -211,7 +211,7 @@ Error: `==` cannot be applied to `Person` and `Person`
     │           ──────────────────────────────┬──────────────────────────────
     │                                         ╰──────────────────────────────── here
     │
-    │ Help: It calls a method `equals`, which `Person` does not have. Write `def Equal^Person` to compare all parts
+    │ Help: It calls a method `equals`, which `Person` does not have. Write `def Equal & Person` to compare all parts
 ────╯
 
 Error: this function has 2 parameters, but it is called with 1 value

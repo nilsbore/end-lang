@@ -5,7 +5,7 @@ def texts() -> () =
 def characters() -> () =
     let a = 1;
     let b = “x”
-    let c = a & b
+    let c: i32^Add = a
     let d = 'ab'
     let e = "\q"
 

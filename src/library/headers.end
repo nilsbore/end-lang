@@ -50,7 +50,7 @@ export def type BadMessage = {
     status: i32,
     message: String,
 }
-def ToString^BadMessage.toString(self: BadMessage) -> String = self.message
+def (ToString & BadMessage).toString(self: BadMessage) -> String = self.message
 
 def bad(what: String) -> BadMessage = {status = 400, message = what}
 
@@ -118,7 +118,7 @@ def Source.line(self: mut Source, left: mut i32, status: i32) -> Result[String, 
 
 # How long the body of a message is.
 export def type Framing = | Nothing | Exactly(i64) | InParts | UntilTheEnd
-def Equal^Framing
+def Equal & Framing
 
 # What the headers say. If they are not clear, that is an error: two programs that understand them differently would disagree about where the
 # next message starts, which attackers use. `without` is for a message that says nothing.

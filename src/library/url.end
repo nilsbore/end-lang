@@ -20,12 +20,12 @@ export def type Url = {
     query: Option[String],
     fragment: Option[String],
 }
-def Equal^Url
+def Equal & Url
 
 export def type BadUrl = {message: String}
-def ToString^BadUrl.toString(self: BadUrl) -> String = self.message
+def (ToString & BadUrl).toString(self: BadUrl) -> String = self.message
 
-def ToString^Url.toString(self: Url) -> String = self.origin() + self.target() + self.fragment.map(fn(text) => "#" + text).or("")
+def (ToString & Url).toString(self: Url) -> String = self.origin() + self.target() + self.fragment.map(fn(text) => "#" + text).or("")
 
 # `https://example.org:8080`, which is who is asked.
 export def Url.origin(self: Url) -> String = self.scheme + "://" + self.authority()

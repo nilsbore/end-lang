@@ -8,7 +8,7 @@ def test "tuples are printed" =
     assertEqual([(1, 2, 3, (4, 5))].toString(), "[(1, 2, 3, (4, 5))]")
 
 # Changes each value on its own, and looks if everything notices
-def differs(a: T, others: Vec[T]) -> () for T: Order^Hash^ToString =
+def differs(a: T, others: Vec[T]) -> () for T: Order & Hash & ToString =
     assert(a == a and a.compare(a) == 0 and a.hash() == a.hash())
     for other in others:
         assert(a != other and a < other and other > a)

@@ -1,10 +1,10 @@
 # The comparisons that the compiler writes, for valgrind. `tests/library/equality.end` has the rest
 def type Color = | Red | Mixed(i32, String)
-def Equal^Color
+def Equal & Color
 def type Tree without copy = {name: String, kids: Vec[Tree], color: Option[Color]}
-def Equal^Tree
+def Equal & Tree
 def type List without copy = | End | Item(i32, List)
-def Equal^List
+def Equal & List
 def tree(name: String, last: Color) -> Tree =
     {name = "root", color = None, kids = [
         {name = name, kids = [], color = Some(Red)},

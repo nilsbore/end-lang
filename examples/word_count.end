@@ -5,7 +5,7 @@
 def type Count = {word: String, times: i32}
 
 # Most frequent first, then by the alphabet
-def Order^Count.compare(a: Count, b: Count) -> i32 =
+def (Order & Count).compare(a: Count, b: Count) -> i32 =
     if a.times != b.times: b.times.compare(a.times)
     else: a.word.compare(b.word)
 

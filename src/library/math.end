@@ -109,12 +109,12 @@ export def trait Signed for T: type = {
     sign: (T) -> i32,
 }
 
-def Signed^i32.abs(self: i32) -> i32 = if self < 0: -self else: self
-def Signed^i32.sign(self: i32) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
-def Signed^i64.abs(self: i64) -> i64 = if self < 0: -self else: self
-def Signed^i64.sign(self: i64) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
-def Signed^f64.abs(self: f64) -> f64 = if self < 0.0: -self else: self + 0.0
-def Signed^f64.sign(self: f64) -> i32 = if self < 0.0: -1 elif self > 0.0: 1 else: 0
+def (Signed & i32).abs(self: i32) -> i32 = if self < 0: -self else: self
+def (Signed & i32).sign(self: i32) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
+def (Signed & i64).abs(self: i64) -> i64 = if self < 0: -self else: self
+def (Signed & i64).sign(self: i64) -> i32 = if self < 0: -1 elif self > 0: 1 else: 0
+def (Signed & f64).abs(self: f64) -> f64 = if self < 0.0: -self else: self + 0.0
+def (Signed & f64).sign(self: f64) -> i32 = if self < 0.0: -1 elif self > 0.0: 1 else: 0
 
 # For a `Vec` of numbers. An empty one has a sum, but no mean.
 export def trait Numbers for V: type, T: type = {
@@ -126,32 +126,32 @@ export def trait Numbers for V: type, T: type = {
     deviation: (V) -> Option[f64],
 }
 
-def Numbers[i32]^Vec[i32].sum(self: Vec[i32]) -> i32 = self.fold(0, fn(sum, x) => sum + x)
-def Numbers[i32]^Vec[i32].mean(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
-def Numbers[i32]^Vec[i32].median(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
-def Numbers[i32]^Vec[i32].deviation(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
+def (Numbers[i32] & Vec[i32]).sum(self: Vec[i32]) -> i32 = self.fold(0, fn(sum, x) => sum + x)
+def (Numbers[i32] & Vec[i32]).mean(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
+def (Numbers[i32] & Vec[i32]).median(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
+def (Numbers[i32] & Vec[i32]).deviation(self: Vec[i32]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
 
-def Numbers[i64]^Vec[i64].sum(self: Vec[i64]) -> i64 = self.fold(0, fn(sum, x) => sum + x)
-def Numbers[i64]^Vec[i64].mean(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
-def Numbers[i64]^Vec[i64].median(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
-def Numbers[i64]^Vec[i64].deviation(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
+def (Numbers[i64] & Vec[i64]).sum(self: Vec[i64]) -> i64 = self.fold(0, fn(sum, x) => sum + x)
+def (Numbers[i64] & Vec[i64]).mean(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).mean()
+def (Numbers[i64] & Vec[i64]).median(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).median()
+def (Numbers[i64] & Vec[i64]).deviation(self: Vec[i64]) -> Option[f64] = self.map(fn(x) => f64(x)).deviation()
 
 # Remembers what is lost with each addition (Neumaier), so that ten times 0.1 is 1.
-def Numbers[f64]^Vec[f64].sum(self: Vec[f64]) -> f64 =
+def (Numbers[f64] & Vec[f64]).sum(self: Vec[f64]) -> f64 =
     let (sum, lost) = (0.0, 0.0)
     for x in self:
         let next = sum + x
         if isFinite(next): lost = lost + (if sum.abs() >= x.abs(): sum - next + x else: x - next + sum)
         sum = next
     sum + lost
-def Numbers[f64]^Vec[f64].mean(self: Vec[f64]) -> Option[f64] = if self.isEmpty(): None
+def (Numbers[f64] & Vec[f64]).mean(self: Vec[f64]) -> Option[f64] = if self.isEmpty(): None
 else: Some(self.sum() / f64(self.len()))
-def Numbers[f64]^Vec[f64].median(self: Vec[f64]) -> Option[f64] =
+def (Numbers[f64] & Vec[f64]).median(self: Vec[f64]) -> Option[f64] =
     if self.isEmpty(): return None
     let sorted = self.share
     sorted.mut.sort()
     let middle = sorted.len() / 2
     if sorted.len() % 2 == 1: Some(sorted[middle]) else: Some((sorted[middle - 1] + sorted[middle]) / 2.0)
-def Numbers[f64]^Vec[f64].deviation(self: Vec[f64]) -> Option[f64] =
+def (Numbers[f64] & Vec[f64]).deviation(self: Vec[f64]) -> Option[f64] =
     let mean = self.mean()?
     self.map(fn(x) => (x - mean) * (x - mean)).mean().map(fn(x) => sqrt(x))

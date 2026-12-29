@@ -113,7 +113,7 @@ fn folders_are_dependencies() {
                         export def area(c: Circle) -> i32 = pi * c.radius * c.radius\n\
                         export def helper() -> String = \"round\"\n\
                         export def broken(v: Vec[i32]) -> i32 = v[9]\n\
-                        def ToString^Circle.toString(self: Circle) -> String = \"O\""),
+                        def (ToString & Circle).toString(self: Circle) -> String = \"O\""),
         ("value.end", "export def pi: i32 = 3"),
         // Only for running it alone, so this mistake does not matter to others.
         ("main.end", "def main() -> () = nonsense"),
@@ -153,7 +153,7 @@ fn folders_are_dependencies() {
     fails("from shapes import Circle", "there is no module `shapes`");
     fails("from numbers import double", "there is no module `numbers`");
     fails("from circles import Circle\ndef f(c: Circle) -> i32 = c.radius", "private to the module `shapes.circle`");
-    fails("from circles import Circle\ndef ToString^Circle.toString(self: Circle) -> String = \"\"", "must be defined in this module");
+    fails("from circles import Circle\ndef (ToString & Circle).toString(self: Circle) -> String = \"\"", "must be defined in this module");
     // Where something went wrong does not depend on where the package is.
     world.write("app", &[
         ("dacapo.toml", "name = \"app\"\n[dependencies]\nnumbers = { path = \"../numbers\" }"),
