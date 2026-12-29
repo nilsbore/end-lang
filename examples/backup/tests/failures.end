@@ -253,6 +253,17 @@ def test "large files have several parts" =
     assertEqual(restored(place, made.name, 0), content(place.source))
     assertEqual(makeBackup(place.store, place.source, []).orPanic().new_bytes, 0)
 
+# The clock of the file system can stay the same for a while, and the size is the same as well.
+def test "a change that keeps the size and the time is found" =
+    let place = newPlace()
+    let file = place.source / "a.txt"
+    let {modified} = fileInfo(file).orPanic()
+    makeBackup(place.store, place.source, []).orPanic()
+    write(file, "two")
+    setModified(file, modified).orPanic()
+    let made = makeBackup(place.store, place.source, []).orPanic()
+    assertEqual(restored(place, made.name, 0), content(place.source))
+
 def test "old backups" =
     let place = newPlace()
     let names: Vec[String] = []

@@ -2,7 +2,7 @@
 # backup at all, because a part of one would look like a whole one.
 from lock import lock, Locked
 from objects import Damaged, sumOf, nameOf, writeObject, partSize
-from snapshot import Snapshot, Saved, Folder, Link, snapshots, readSnapshot, writeSnapshot, isInside
+from snapshot import Snapshot, Saved, Folder, Link, snapshots, readSnapshot, writeSnapshot, isInside, sortable
 from store import Store, StoreError, NotStored, Unavailable, Refused
 from std.date import Moment
 from std.files import walk, fileInfo, linkTarget, absolutePath, FileKind
@@ -28,12 +28,12 @@ def type Work without copy = {
 }
 
 export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Result[Made, NotMade | Locked | StoreError] =
-    let made = Moment.now()
     let source = absolutePath(directory).mapErr(fn(e) => NotMade(message = e.message))?
     let {files, directories, links, skipped} = find(source, exclude)?.give
     # Such as a disk that is not there today. With `prune`, empty backups would replace the good ones.
     if files.isEmpty() and links.isEmpty(): return Err(NotMade(message = "there are no files in " + source.toString() + ", so there is no backup of it"))
     let lock = lock(store, "backup")?
+    let made = after(store.list(snapshots)?, Moment.now())
     let known: Set[String] = gather(store.list("objects/")?.items().map(fn(name) => path(name).name()))
     let before = lastOf(store, source.toString())?
     let work = Work(store = store, directory = source, known = Mutex.new(known.give), new_bytes = Mutex.new(0), problem = Mutex.new(None))
@@ -50,6 +50,14 @@ export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Res
     let name = writeSnapshot(store, snapshot)?
     let _ = lock.give
     Ok({name, files = count, links = link_count, bytes, new_bytes = work.new_bytes.get(), skipped.give})
+
+# Names of snapshots sort by their time, to the millisecond. One right after another gets a later time, so that the newest is always last.
+def after(names: Vec[String], now: Moment) -> Moment =
+    let Some(newest) = names.last() else: return now
+    let time = newest.stripPrefix(snapshots).or("").splitOnce("-").map(fn((time, _)) => time).or("")
+    let made = now
+    while sortable(made) <= time: made = made + milliseconds(1)
+    made
 
 # What there is, before anything is read
 def type Found without copy = {files: Vec[String], directories: Vec[Folder], links: Vec[Link], skipped: Vec[Skipped]}
@@ -85,7 +93,11 @@ def lastOf(store: Store, source: String) -> Result[Map[String, Saved], StoreErro
     let names = store.list(snapshots)?
     names.mut.reverse()
     for name in names: match readSnapshot(store, name):
-        | Ok(snapshot) => if snapshot.source == source: return Ok(gather(snapshot.files.items().map(fn(file) => (file.path, file.share))))
+        | Ok(snapshot) => if snapshot.source == source:
+            # The clock of a file system ticks in steps, of milliseconds on Linux and of 2 seconds on FAT. So a file that changed just
+            # before that backup could change again within the same step, and keep its size and time. Only older ones are trusted.
+            let settled = snapshot.made.earlier(seconds(2))
+            return Ok(gather(snapshot.files.items().filter(fn(file) => file.modified < settled).map(fn(file) => (file.path, file.share))))
         | Err(NotStored) => ()
         | Err(Damaged) => ()
         | Err(problem) => return Err(problem)
