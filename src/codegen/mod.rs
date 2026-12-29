@@ -5,6 +5,7 @@
 //! are generated in parallel.
 
 mod build;
+mod characters;
 mod constants;
 mod emit;
 mod layout;
@@ -23,8 +24,9 @@ use crate::graph::cycles;
 use crate::ir::{Callee, Constant, End, Function, Operand, Place, Statement, Step, Value};
 use crate::lower::lower;
 use crate::parallel;
+use constants::Computed;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// What the C files of the library can include as `system.h`.
 pub const SYSTEM: &str = include_str!("system.h");
@@ -86,6 +88,9 @@ struct Program<'a> {
     shows_functions: bool,
     /// Whether each function of the runtime is checked when it is called.
     checks_promises: bool,
+    /// The constants, if modules can have the values of those that are open. That lets LLVM see them. Without optimizations, it does not look, and
+    /// they can be computed later, only as far as somebody needs them.
+    inlined: Option<Arc<Computed>>,
 }
 
 impl<'a> Program<'a> {
@@ -105,12 +110,17 @@ impl<'a> Program<'a> {
             has_tests: false,
             shows_functions: false,
             checks_promises: false,
+            inlined: None,
         }
     }
 
     fn func(&self, id: FuncId) -> &Function {
         let def = self.env.func(id);
         self.modules[id.module].funcs[id.index].get_or_init(|| lower(self.env, Some(def), &def.result, &self.checked.body(id)))
+    }
+
+    fn is_inlined(&self, id: ConstId) -> bool {
+        self.inlined.as_ref().map_or(false, |computed| computed.is_open(id))
     }
 
     fn const_(&self, id: ConstId) -> &Function {
@@ -193,6 +203,7 @@ pub fn generate(
     trace: bool,
     shows_functions: bool,
     checks_promises: bool,
+    is_optimized: bool,
 ) -> Result<Generation, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
@@ -217,6 +228,11 @@ pub fn generate(
     program.has_tests = tests.is_some();
     program.shows_functions = shows_functions;
     program.checks_promises = checks_promises;
+    let is_used = |module: usize| !matches!(needs.get(module), Some(Need::Unused));
+    if is_optimized {
+        let computed = Computed::new(&program, &is_used, &|_| true).with_open(&program);
+        program.inlined = Some(Arc::new(computed));
+    }
     let program = program;
     // The main module is the first of the sources.
     let needed = |module: usize| matches!(needs.get(module), None | Some(Need::Compile));
@@ -235,7 +251,7 @@ pub fn generate(
     });
 
     let is_needed: Vec<bool> = modules.iter().map(|module| needed(*module)).collect();
-    let is_used: Vec<bool> = modules.iter().map(|module| !matches!(needs.get(*module), Some(Need::Unused))).collect();
+    let is_used: Vec<bool> = modules.iter().map(|module| is_used(*module)).collect();
     for (generated, need) in generated.iter_mut().zip(needs) {
         if let Need::Known(calls) = need {
             generated.calls = calls;
@@ -243,7 +259,7 @@ pub fn generate(
     }
     let mut errors: Vec<ModuleError> =
         generated.iter().flat_map(|generated| generated.errors.iter().cloned()).collect();
-    let symbols: HashSet<String> = const_ids(env).filter(|id| program.plain(*id).is_none()).map(|id| emit::const_symbol(env, id)).collect();
+    let symbols: HashSet<String> = const_ids(env).filter(|id| program.plain(*id).is_none() && !program.is_inlined(*id)).map(|id| emit::const_symbol(env, id)).collect();
     let callees = generated.iter().flat_map(|generated| &generated.calls).flat_map(|(_, callees)| callees);
     let called: BTreeSet<&str> = callees.map(String::as_str).filter(|symbol| symbols.contains(*symbol)).collect();
     let called: Vec<String> = called.into_iter().map(str::to_string).collect();
@@ -253,8 +269,11 @@ pub fn generate(
             Constants::Known
         }
         None => {
-            let wanted = called.iter().map(String::as_str).collect();
-            let constants::Constants { generated: mut found, read } = constants::compute(&program, &wanted, &|module| is_used[module], trace);
+            let wanted: BTreeSet<&str> = called.iter().map(String::as_str).collect();
+            let is_wanted = |id| wanted.contains(emit::const_symbol(env, id).as_str());
+            let compute = || Arc::new(Computed::new(&program, &|module| is_used[module], &is_wanted));
+            let computed = program.inlined.clone().unwrap_or_else(compute);
+            let constants::Constants { generated: mut found, read } = constants::write(&program, computed, &wanted, trace);
             errors.append(&mut found.errors);
             let code = (!found.calls.is_empty()).then(|| Code {
                 llvm: std::mem::take(&mut found.text),

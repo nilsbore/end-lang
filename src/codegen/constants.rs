@@ -6,7 +6,7 @@
 
 use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CONSTANTS, VEC_ELEMENTS};
 use super::run::{Data, Failure, Machine, Mistake, ObjectId, Shown, State, Value};
-use super::{main_function, numbers, Ending, File, Generated, ModuleGraphs, Program};
+use super::{const_ids, main_function, numbers, Ending, File, Generated, ModuleGraphs, Program};
 use crate::checker::typed::Checked;
 use crate::checker::types::*;
 use crate::checker::ModuleError;
@@ -17,23 +17,87 @@ use crate::parallel;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::Write;
+use std::sync::Arc;
 
 /// In bytes, with everything that belongs to it. Something larger would only make the program larger.
 const LARGEST_VALUE: usize = 1 << 20;
+/// Each module that uses such a value has its own copy, if they can have one.
+const LARGEST_COPY: usize = 1 << 12;
 /// Calls that lead to a mistake, and are shown.
 const SHOWN_CALLS: usize = 4;
 
 /// What was found out about constants.
 #[derive(Default)]
 pub struct Computed {
-    values: HashMap<ConstId, Value>,
+    constants: HashMap<ConstId, State>,
     objects: Vec<Data>,
+    mistakes: Vec<ModuleError>,
+    /// The modules whose functions were used for that.
+    read: BTreeSet<usize>,
+    /// Those that every module can have itself, as they only depend on what all of them see: other constants, generic functions and the
+    /// library. `changes::module_keys` stands for that.
+    open: BTreeSet<ConstId>,
+}
+
+/// What a file has of these.
+#[derive(Default)]
+pub struct Writing {
+    computed: Arc<Computed>,
     /// Objects that are in the file already.
     names: HashMap<ObjectId, String>,
     /// Those of the constant that is being written.
     new: Vec<ObjectId>,
-    /// The modules of those that the program has to compute.
+    /// The modules of constants that the program has to compute.
     pub later: BTreeSet<usize>,
+}
+
+impl Writing {
+    pub fn new(computed: Arc<Computed>) -> Self {
+        Writing { computed, ..Writing::default() }
+    }
+}
+
+impl Computed {
+    /// Compute the constants in these modules, as far as somebody wants to know. Those of the program are always there, so that mistakes are found.
+    pub fn new(program: &Program, is_used: &dyn Fn(usize) -> bool, is_wanted: &dyn Fn(ConstId) -> bool) -> Computed {
+        let env = program.env;
+        let mut writer = ModuleWriter::new(program, CONSTANTS);
+        let mut machine = Machine::new(&mut writer);
+        for id in const_ids(env).filter(|id| is_used(id.module)) {
+            if (!env.is_library(id.module) || is_wanted(id)) && program.plain(id).is_none() {
+                machine.compute(id);
+            }
+        }
+        let (constants, objects, mistakes, read) = machine.finish();
+        let mistakes = mistakes.into_iter().map(|mistake| explained(env, mistake)).collect();
+        Computed { constants, objects, mistakes, read, open: BTreeSet::new() }
+    }
+
+    /// Find out which of them can be in every module.
+    pub fn with_open(self, program: &Program) -> Computed {
+        // Only to see how large they are.
+        let mut writer = ModuleWriter::new(program, CONSTANTS);
+        let computed = Arc::new(self);
+        writer.constants = Writing::new(computed.clone());
+        let mut open = BTreeSet::new();
+        for (id, state) in &computed.constants {
+            let State::Known(value, false) = state else { continue };
+            let Ok(ty) = writer.intern(&program.env.const_(*id).ty.erased()) else { continue };
+            let size = writer.interned.types.get(ty).size as usize;
+            let mut left = LARGEST_COPY;
+            if size <= left && writer.put(value, ty, 0, &mut Image::new(size), &mut left).is_ok() {
+                open.insert(*id);
+            }
+            writer.constants.names.clear();
+        }
+        drop(writer);
+        let computed = Arc::into_inner(computed).expect("the writer is gone");
+        Computed { open, ..computed }
+    }
+
+    pub fn is_open(&self, id: ConstId) -> bool {
+        self.open.contains(&id)
+    }
 }
 
 /// The file of all constants.
@@ -43,50 +107,33 @@ pub struct Constants {
     pub read: BTreeSet<usize>,
 }
 
-/// Compute the constants with these symbols, and all that the program itself has in these modules, so that mistakes are found.
-pub fn compute(program: &Program, called: &BTreeSet<&str>, is_used: &dyn Fn(usize) -> bool, says_why: bool) -> Constants {
+/// The file with the constants that have these symbols, and what is wrong with any of them.
+pub fn write(program: &Program, computed: Arc<Computed>, called: &BTreeSet<&str>, says_why: bool) -> Constants {
     let env = program.env;
-    let mut wanted = Vec::new();
-    for (module, interface) in env.modules.iter().enumerate().filter(|(module, _)| is_used(*module)) {
-        for index in 0..interface.consts.len() {
-            let id = ConstId { module, index };
-            let is_called = called.contains(const_symbol(env, id).as_str());
-            if (is_called || !env.is_library(module)) && program.plain(id).is_none() {
-                wanted.push((id, is_called));
-            }
-        }
-    }
-    let mut writer = ModuleWriter::new(program, CONSTANTS);
-    let mut machine = Machine::new(&mut writer);
-    wanted.iter().for_each(|(id, _)| machine.compute(*id));
-    let (constants, objects, mistakes, mut read) = machine.finish();
+    let mut ids: Vec<ConstId> = const_ids(env).filter(|id| computed.constants.contains_key(id)).collect();
     if says_why {
-        for (id, _) in &wanted {
-            if let State::Impossible(why) = &constants[id] {
+        for id in &ids {
+            if let State::Impossible(why) = &computed.constants[id] {
                 println!("`{}` is computed when the program uses it: {}", const_symbol(env, *id), why);
             }
         }
     }
-    let known = |id: &ConstId| matches!(constants[id], State::Known(_));
     // Those that the program has to compute are compiled in any case, because that can find mistakes too.
-    let requested: Vec<ConstId> = wanted.iter().filter(|(id, is_called)| *is_called || !known(id)).map(|(id, _)| *id).collect();
-    let values = constants.into_iter().filter_map(|(id, state)| if let State::Known(value) = state { Some((id, value)) } else { None });
-    writer.computed = Computed { values: values.collect(), objects, ..Computed::default() };
-    writer.instances = None;
-    requested.into_iter().for_each(|id| writer.request(Instance::Const(id)));
+    let is_known = |id: &ConstId| matches!(computed.constants[id], State::Known(..));
+    ids.retain(|id| called.contains(const_symbol(env, *id).as_str()) || !is_known(id) && !env.is_library(id.module));
+    let mut writer = ModuleWriter::new(program, CONSTANTS);
+    writer.constants = Writing::new(computed.clone());
+    ids.into_iter().for_each(|id| writer.request(Instance::Const(id)));
     let (mut generated, later) = writer.write();
-    read.extend(later);
-    generated.errors.extend(mistakes.into_iter().map(|mistake| explained(env, mistake)));
-    Constants { generated, read }
+    generated.errors.extend(computed.mistakes.iter().cloned());
+    Constants { generated, read: computed.read.iter().copied().chain(later).collect() }
 }
 
 /// Only the mistakes in constants of the program, without compiling anything.
 pub fn mistakes(checked: &Checked, threads: usize) -> Vec<ModuleError> {
     let program = Program::new(checked, Vec::new());
     let env = program.env;
-    let own = env.modules.iter().enumerate().filter(|(module, _)| !env.is_library(*module));
-    let ids = own.flat_map(|(module, interface)| (0..interface.consts.len()).map(move |index| ConstId { module, index }));
-    let ids: Vec<ConstId> = ids.filter(|id| program.plain(*id).is_none()).collect();
+    let ids: Vec<ConstId> = const_ids(env).filter(|id| !env.is_library(id.module) && program.plain(*id).is_none()).collect();
     if ids.is_empty() {
         return Vec::new();
     }
@@ -176,23 +223,24 @@ struct TooLarge;
 impl ModuleWriter<'_> {
     /// Write the function for a constant that is known. `false` if the program should compute it.
     pub fn write_known(&mut self, id: ConstId, symbol: &str, signature: &Signature) -> Result<bool, String> {
-        let Some(value) = self.computed.values.get(&id).cloned() else {
-            self.computed.later.insert(id.module);
+        let computed = self.constants.computed.clone();
+        let Some(State::Known(value, _)) = computed.constants.get(&id) else {
+            self.constants.later.insert(id.module);
             return Ok(false);
         };
         let ty = self.intern(&signature.result)?;
         let found = self.interned.types.get(ty).clone();
         let mut image = Image::new(found.size as usize);
         let mut left = LARGEST_VALUE;
-        if self.put(&value, ty, 0, &mut image, &mut left).is_err() {
-            for id in std::mem::take(&mut self.computed.new) {
-                self.computed.names.remove(&id);
+        if self.put(value, ty, 0, &mut image, &mut left).is_err() {
+            for id in std::mem::take(&mut self.constants.new) {
+                self.constants.names.remove(&id);
             }
-            self.computed.later.insert(id.module);
+            self.constants.later.insert(id.module);
             return Ok(false);
         }
-        self.computed.new.clear();
-        let (result, param, code) = match (found.scalar(), &value) {
+        self.constants.new.clear();
+        let (result, param, code) = match (found.scalar(), value) {
             (Some("ptr"), _) => ("ptr", "", format!("  ret ptr {}\n", image.addresses[&0])),
             (Some("i1"), Value::Int(value)) => ("i1", "", format!("  ret i1 {}\n", *value != 0)),
             (Some(llvm), Value::Int(value)) => (llvm, "", format!("  ret {} {}\n", llvm, value)),
@@ -257,16 +305,15 @@ impl ModuleWriter<'_> {
 
     /// The name of an object, which is written if it is not there yet.
     fn object(&mut self, id: ObjectId, shape: &Shape, left: &mut usize) -> Result<String, TooLarge> {
-        if let Some(name) = self.computed.names.get(&id) {
+        if let Some(name) = self.constants.names.get(&id) {
             return Ok(name.clone());
         }
         let mut take = |size: usize| {
             *left = left.checked_sub(size).ok_or(TooLarge)?;
             Ok(())
         };
-        // Nobody asks for it again.
-        let data = std::mem::replace(&mut self.computed.objects[id as usize], Data::Free);
-        let name = match (&data, shape) {
+        let computed = self.constants.computed.clone();
+        let name = match (&computed.objects[id as usize], shape) {
             (Data::Text(text), _) => take(text.len()).map(|()| self.string(text)),
             (Data::List(items), Shape::Vec(element)) => {
                 let size = self.interned.types.get(*element).size as usize;
@@ -292,10 +339,9 @@ impl ModuleWriter<'_> {
             }
             (data, shape) => unreachable!("{:?} as {:?}", data, shape),
         };
-        self.computed.objects[id as usize] = data;
         let name = name?;
-        self.computed.names.insert(id, name.clone());
-        self.computed.new.push(id);
+        self.constants.names.insert(id, name.clone());
+        self.constants.new.push(id);
         Ok(name)
     }
 }

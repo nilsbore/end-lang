@@ -5,7 +5,7 @@
 //!
 //! A function is translated when it is called first, so that names and types are looked up only once.
 
-use super::emit::{Instance, ModuleWriter};
+use super::emit::{Definition, Instance, ModuleWriter};
 use super::natives::{self, Native};
 use super::numbers::{self, Wrong};
 use crate::ast::BinaryOp;
@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 /// How much a constant may do before the program has to compute it itself. Each statement counts, and so does each part of a value that is
 /// copied. So this also limits the memory. It is no time, or a slow computer would make other programs.
-const WORK: i64 = 4_000_000;
+const WORK: i64 = 2_000_000;
 /// Calls inside each other.
 const DEPTH: usize = 20_000;
 
@@ -181,6 +181,8 @@ struct Code {
     blocks: Box<[(Box<[(Op, Span)]>, End)]>,
     /// The module that it was written in. `None` if nobody has written it.
     home: Option<usize>,
+    /// Other modules must not depend on what is in it.
+    is_hidden: bool,
 }
 
 #[derive(Clone)]
@@ -190,6 +192,9 @@ enum Entry {
     Code(Rc<Code>),
     Native(Native),
     Constant(ConstId),
+    /// Only in a whole program: `taskResult`. A task is its function here, which runs when somebody waits for it. It changes nothing outside, so
+    /// nobody can tell.
+    Task,
 }
 
 struct Frame {
@@ -210,11 +215,14 @@ struct Task {
     /// What the one that needs it has left.
     work: i64,
     depth: usize,
+    /// Whether that one has used something hidden.
+    has_hidden: bool,
 }
 
 pub enum State {
     Running,
-    Known(Value),
+    /// With whether it depends on something hidden.
+    Known(Value, bool),
     /// The program has to compute it, for this reason.
     Impossible(String),
     /// There was an error.
@@ -249,6 +257,8 @@ pub struct Machine<'w, 'a> {
     work: i64,
     /// Frames below this one belong to something else that waits for a constant.
     depth: usize,
+    /// Whether the constant that is being computed has used something hidden.
+    has_hidden: bool,
     pub constants: HashMap<ConstId, State>,
     pub mistakes: Vec<Mistake>,
     /// The modules whose functions were used.
@@ -271,6 +281,7 @@ impl<'w, 'a> Machine<'w, 'a> {
             frames: Vec::new(),
             work: WORK,
             depth: 0,
+            has_hidden: false,
             constants: HashMap::new(),
             mistakes: Vec::new(),
             read: BTreeSet::new(),
@@ -705,6 +716,10 @@ impl<'w, 'a> Machine<'w, 'a> {
                 return Ok(());
             }
             Entry::Constant(id) => return self.enter_constant(*id, new, target),
+            Entry::Task => {
+                let task = self.stack.pop().expect("it has an argument");
+                return self.apply(&task, new, target);
+            }
             Entry::Known(_) => unreachable!("it was loaded"),
         };
         debug_assert_eq!(self.stack.len() - new, code.params);
@@ -712,14 +727,32 @@ impl<'w, 'a> Machine<'w, 'a> {
             return impossible("there are too many calls inside each other");
         }
         self.work(code.locals / 8)?;
+        self.has_hidden |= code.is_hidden;
         self.stack.resize(new + code.locals, Value::Nothing);
         self.frames.push(Frame { code, base: new, block: 0, statement: 0, target, constant: None });
         Ok(())
     }
 
+    /// The same for a function that is a value.
+    fn apply(&mut self, function: &Value, new: usize, target: usize) -> Done<()> {
+        let Value::Object(id) = function else { unreachable!("{:?} is no function", function) };
+        let Data::Function(entry, _) = self.objects[*id as usize].data else { unreachable!("{:?} is no function", function) };
+        let depth = self.frames.len();
+        self.enter(entry, new, target)?;
+        if self.frames.len() > depth {
+            let code = self.frames.last().expect("it was called").code.clone();
+            let Data::Function(_, captured) = &self.objects[*id as usize].data else { unreachable!("it was one before") };
+            for (local, (value, _)) in code.captures.iter().zip(captured) {
+                self.stack[new + local] = value.clone();
+            }
+        }
+        Ok(())
+    }
+
     fn enter_constant(&mut self, id: ConstId, new: usize, target: usize) -> Done<()> {
         match self.constants.get(&id) {
-            Some(State::Known(value)) => {
+            Some(State::Known(value, is_hidden)) => {
+                self.has_hidden |= is_hidden;
                 let value = value.clone();
                 self.count_copy(&value)?;
                 self.stack[target] = value;
@@ -741,7 +774,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
         let code = self.translated(&Instance::Const(id))?;
         self.constants.insert(id, State::Running);
-        let task = Task { id, work: self.work, depth: self.depth };
+        let task = Task { id, work: self.work, depth: self.depth, has_hidden: std::mem::take(&mut self.has_hidden) };
         if self.shown.is_none() {
             self.work = WORK;
         }
@@ -758,9 +791,10 @@ impl<'w, 'a> Machine<'w, 'a> {
         if let Some(task) = &frame.constant {
             let id = task.id;
             self.keep(&result)?;
-            self.constants.insert(id, State::Known(result.clone()));
+            self.constants.insert(id, State::Known(result.clone(), self.has_hidden));
             let task = self.frames.last_mut().and_then(|frame| frame.constant.take()).expect("it was there before");
             self.depth = task.depth;
+            self.has_hidden |= task.has_hidden;
             if self.shown.is_none() {
                 self.work = task.work;
             }
@@ -832,16 +866,9 @@ impl<'w, 'a> Machine<'w, 'a> {
                             let value = self.arg(base, arg)?;
                             self.stack.push(value);
                         }
-                        let Value::Object(id) = function else { unreachable!("{:?} is no function", function) };
-                        let Data::Function(entry, _) = self.objects[id as usize].data else { unreachable!("{:?} is no function", function) };
                         let depth = self.frames.len();
-                        self.enter(entry, new, base + target)?;
+                        self.apply(&function, new, base + target)?;
                         if self.frames.len() > depth {
-                            let code = self.frames.last().expect("it was called").code.clone();
-                            let Data::Function(_, captured) = &self.objects[id as usize].data else { unreachable!("it was one before") };
-                            for (local, (value, _)) in code.captures.iter().zip(captured) {
-                                self.stack[new + local] = value.clone();
-                            }
                             is_called = true;
                             break;
                         }
@@ -903,6 +930,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
         self.work = WORK;
         self.depth = 0;
+        self.has_hidden = false;
     }
 
     /// Everything that waits for this constant is not possible either. `first` is what somebody has asked for.
@@ -997,9 +1025,12 @@ impl<'w, 'a> Machine<'w, 'a> {
                 if program.env.modules[id.module].has_c {
                     return impossible(format!("`{}` is written in C", name));
                 }
+                if self.shown.is_some() && name == "taskResult" {
+                    return Ok(Entry::Task);
+                }
                 let signature = self.writer.signature(instance);
                 let native = natives::find(name, &signature.params, &signature.result, self.shown.is_some());
-                return native.map(Entry::Native).ok_or_else(|| Failure::Impossible(format!("`{}` only works in a program that runs", name)));
+                return native.map(Entry::Native).ok_or_else(|| Failure::Impossible(format!("`{}` only works in a running program", name)));
             }
         }
         Ok(Entry::Code(self.translated(instance)?))
@@ -1015,6 +1046,13 @@ impl<'w, 'a> Machine<'w, 'a> {
             _ => None,
         };
         self.read.extend(home);
+        // Like in `checker::hidden`. The functions inside of a constant belong to it, and everybody sees that.
+        let is_hidden = match instance {
+            Instance::Func(_, args) => args.is_empty(),
+            Instance::Closure(id, args) => args.is_empty() && matches!(id.definition, Definition::Func(_)),
+            _ => false,
+        };
+        let is_hidden = is_hidden && home.map_or(false, |home| !self.writer.program.env.is_library(home));
         let function = &built.function;
         self.work(function.blocks.len())?;
         let mut blocks = Vec::new();
@@ -1032,6 +1070,7 @@ impl<'w, 'a> Machine<'w, 'a> {
             captures: function.captures.clone().into(),
             blocks: blocks.into(),
             home,
+            is_hidden,
         }))
     }
 

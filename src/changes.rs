@@ -114,7 +114,7 @@ mod tests {
     }
 
     /// Compiles what is needed after an earlier build. Gives the errors as text.
-    fn compile(files: &[SourceFile], before: Option<&Compiled>) -> Result<Compiled, String> {
+    fn compile(files: &[SourceFile], before: Option<&Compiled>, is_optimized: bool) -> Result<Compiled, String> {
         let known: &[String] = before.map_or(&[], |before| &before.keys);
         crate::mir::tests::IS_PLANTING.set(false);
         let programs = files.iter().map(|file| parser::parse_program(&file.text)).collect::<Result<Vec<_>, _>>().map_err(|_| "syntax")?;
@@ -144,7 +144,7 @@ mod tests {
             is_same.then(|| code.as_ref().map(|(_, calls)| calls.clone()).unwrap_or_default())
         };
         let texts: Vec<_> = files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-        let code = generate(&checked, &texts, None, needs, &known_constants, 1, false, false, false).map_err(|errors| format!("{:?}", errors))?;
+        let code = generate(&checked, &texts, None, needs, &known_constants, 1, false, false, false, is_optimized).map_err(|errors| format!("{:?}", errors))?;
         let kept = |code: Option<Code>| code.map(|code| (code.llvm, code.calls));
         let constants = match code.constants {
             Constants::Known => before.expect("somebody knew it").constants.clone(),
@@ -168,10 +168,10 @@ mod tests {
     }
 
     /// Changes a program in many ways, and looks at what would come from the cache.
-    fn nothing_is_missed(path: &str, step: usize) {
+    fn nothing_is_missed(path: &str, step: usize, is_optimized: bool) {
         let mut files = module_system::load(std::path::Path::new(path)).unwrap();
         library::add(&mut files);
-        let before = compile(&files, None).unwrap_or_else(|error| panic!("{}: {}", path, error));
+        let before = compile(&files, None, is_optimized).unwrap_or_else(|error| panic!("{}: {}", path, error));
         let own = files.iter().filter(|file| !file.module.starts_with(library::PREFIX)).count();
         let mut changed = Vec::new();
         for (index, file) in files[..own].iter().enumerate() {
@@ -187,7 +187,7 @@ mod tests {
             let lines: Vec<&str> = files[*index].text.lines().enumerate().map(|(at, line)| if at == *number { new } else { line }).collect();
             files[*index].text = lines.join("\n") + "\n";
             let shown = format!("{}, line {} of `{}`, now `{}`", path, number + 1, files[*index].module, new);
-            let (all, some) = match (compile(&files, None), compile(&files, Some(&before))) {
+            let (all, some) = match (compile(&files, None, is_optimized), compile(&files, Some(&before), is_optimized)) {
                 (Ok(all), Ok(some)) => (all, some),
                 // Mistakes are found all the same.
                 (Err(all), Err(some)) => return assert_eq!(all, some, "{}", shown),
@@ -206,22 +206,25 @@ mod tests {
         });
         let (programs, known) = count.into_inner().unwrap();
         println!("{}: {} programs of {}, {} modules known", path, programs, changed.len(), known);
+        let has_constants = before.constants.2.is_some();
+        assert!(has_constants || path != "tests/changes", "there are no constants");
         assert!(programs > 20 && known > programs, "{}: too little was tested: {} programs, {} modules", path, programs, known);
     }
 
     #[test]
     fn nothing_is_missed_in_small_modules() {
-        nothing_is_missed("tests/changes", 1);
+        nothing_is_missed("tests/changes", 1, false);
+        nothing_is_missed("tests/changes", 1, true);
     }
 
     #[test]
     fn nothing_is_missed_in_the_module_example() {
-        nothing_is_missed("examples/module_system", 5);
+        nothing_is_missed("examples/module_system", 5, false);
     }
 
     #[test]
     fn nothing_is_missed_in_the_sales_example() {
-        nothing_is_missed("examples/sales", 9);
+        nothing_is_missed("examples/sales", 9, true);
     }
 
     #[test]

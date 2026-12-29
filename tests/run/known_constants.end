@@ -1,0 +1,89 @@
+# Constants that the compiler computes, and others that it has to leave to the program.
+def type Tree without copy = {n: i32, kids: Vec[Tree]}
+def type Shape = | Empty | Circle(f64) | Named(String, i8)
+def type Meters = {value: f64}
+
+def day: i32 = 60 * 60 * 24
+def is_long: bool = day > 1000
+def small: f32 = 0.1
+def primes: Vec[i32] = collect(range(2, 100)).filter(isPrime)
+def isPrime(n: i32) -> bool = range(2, n).all(fn(d) => n % d != 0)
+def lengths: Map[String, i32] = toMap(["one", "three", "one"].map(fn(word) => (word, word.len())))
+def tree: Tree = grown(3)
+def grown(depth: i32) -> Tree = {n = depth, kids = collect(range(0, depth)).map(grown)}
+def shapes: Vec[Shape] = [Empty, Circle(sqrt(2.0)), Named("a" + "\"\\\n", -3)]
+def grid: Array[Array[f32, 2], 2] = [[0.1, 0.2], [0.3, small]]
+def either: Vec[i32 | String | Meters] = [1, "two", Meters(value = 3.5)]
+def nothing: () = ()
+def no_words: Vec[String] = []
+def letter: char = "Grüße".chars().toVec()[2]
+def highest: u64 = 18446744073709551615
+def maybe: Option[(i64, String)] = Some((-1, "x"))
+def same: (Vec[i32], Vec[i32]) = (primes, primes)
+# Needs others, also one that comes later.
+def total: i32 = primes.fold(0, fn(a, b) => a + b) + later
+def later: i32 = lengths["three"]
+
+# These are left to the program.
+def start: Instant = Instant.now()
+def counter: Mutex[i32] = Mutex.new(5)
+def adder: (i32) -> i32 = plus(day)
+def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
+def sum: i32 = plus(1)(2)
+def uses_adder: i32 = adder(1)
+def many: Vec[i64] = collect(range(0, 200000)).map(fn(x) => i64(x))
+def deep: i32 = count(30000)
+def count(n: i32) -> i32 = if n == 0: 0 else: 1 + count(n - 1)
+def wave: f64 = sin(0.0) + cos(0.0)
+# It would never end, but nobody asks for it.
+def endless: i32 = forever(1)
+def forever(n: i32) -> i32 =
+    let i = n
+    while i > 0: i = i % 7 + 1
+    i
+
+def describe(shape: Shape) -> String = match shape:
+    | Empty => "empty"
+    | Circle(r) => "circle " + r.toString()
+    | Named(name, n) => name + n.toString()
+
+def main() -> () =
+    print(day.toString() + " " + is_long.toString() + " " + small.toString())
+    print(primes.items().map(fn(x) => x.toString()).join(" "))
+    for (word, length) in lengths: print(word + " " + length.toString())
+    # Whoever changes one has a copy.
+    let own = primes.share
+    own.mut.push(101)
+    own[0] = -2
+    print((own.len(), own[0], primes.len(), primes[0]))
+    let other = tree.share
+    other.kids[2].kids[1].n = 100
+    print((other.kids[2].kids[1].n, tree.kids[2].kids[1].n, tree.kids.len()))
+    for shape in shapes: print(describe(shape))
+    print(grid[0][1] + grid[1][1])
+    for x in either:
+        match x:
+            | i32(n) => print(n)
+            | String(s) => print(s)
+            | Meters(m) => print(m.value)
+    print(nothing)
+    print((no_words.len(), letter, highest))
+    let mine = no_words.share
+    mine.mut.push("a")
+    print((mine.len(), no_words.len()))
+    if let Some((n, text)) = maybe: print(text + n.toString())
+    let (first, second) = same
+    print(first.len() + second.len())
+    print(total)
+    # Several threads can have the same ones, and copy them.
+    let sums = collect(range(0, 100)).parallelMap(fn(i) =>
+        let list = primes.share
+        list.mut.push(i)
+        let words = lengths.share
+        words["three"] = i
+        list[list.len() - 1] + words["three"] + lengths["three"])
+    print(sums.fold(0, fn(a, b) => a + b))
+    print(start.elapsed() < seconds(60))
+    counter.change(fn(n) => n = n + 1)
+    print(counter.get())
+    print((adder(1), sum, uses_adder, many.len(), many[199999], deep, wave))

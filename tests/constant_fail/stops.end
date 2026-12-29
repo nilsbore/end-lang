@@ -1,0 +1,24 @@
+# error: 12: the constant `chosen` cannot be computed: index 3 is outside of the 2 elements
+# error: 13: the constant `large` cannot be computed: integer overflow
+# error: 14: the constant `small` cannot be computed: the value does not fit in `u8`
+# error: 15: the constant `none` cannot be computed: there is a first one
+# error: 19: the constant `inside` cannot be computed: division by zero
+# error: 21: the constant `word` cannot be computed: there is no such key in this Map with 1 entries
+# error: 22: the constant `pattern` cannot be computed: this `(` is never closed
+# error: 23: the constant `own` cannot be computed: this is wrong
+# Nothing uses these, and `uses_chosen` has no error of its own.
+from std.regex import regex, Regex
+
+def chosen: i32 = [1, 2][3]
+def large: i32 = 2147483647 + 1
+def small: u8 = u8(large_enough() * 2)
+def none: i32 = nobody().first().orPanic("there is a first one")
+def nobody() -> Vec[i32] = []
+def large_enough() -> i32 = 200
+def uses_chosen: i32 = chosen + 1
+def divided(n: i32) -> i32 = 10 / n
+def inside: Vec[i32] = [1, 0].map(divided)
+def word: i32 = toMap([("a", 1)])["b"]
+def pattern: Regex = regex("(a").orPanic()
+def own: () = panic("this is wrong")
+def main() -> () = print(1)

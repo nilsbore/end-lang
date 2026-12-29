@@ -272,7 +272,7 @@ fn compile_for_tests(text: &str) -> codegen::Generation {
     let program = parser::parse_program(text).expect("the program has no syntax errors");
     let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
     let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
-    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), &|_| None, 2, false, true, false).unwrap_or_else(|errors| panic!("{:?}", errors))
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), &|_| None, 2, false, true, false, false).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
@@ -409,7 +409,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         Some(calls)
     };
     let codegen::Generation { modules: code, constants } =
-        codegen::generate(&checked, &texts, tested, needs, &find_constants, options.threads, options.trace, options.emit_mir.is_some(), checks_promises)?;
+        codegen::generate(&checked, &texts, tested, needs, &find_constants, options.threads, options.trace, options.emit_mir.is_some(), checks_promises, options.optimize > 0)?;
     let names = files.iter().map(|file| if file.module.is_empty() { "main" } else { &file.module });
     let names: Vec<String> = std::iter::once("-prelude").chain(names).map(str::to_string).collect();
     let shown = |text: fn(&codegen::Code) -> &str| -> Vec<(String, &str)> {

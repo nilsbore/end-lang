@@ -2,7 +2,7 @@
 //!
 //! What is not in here only works in a program that runs, and `NOT_POSSIBLE` in the tests says why. So a new one is refused until somebody adds it.
 
-use super::numbers;
+use super::{characters, numbers};
 use super::run::{impossible, stops, Data, Done, Failure, Machine, Value};
 use crate::checker::permissions::Passing;
 use crate::checker::types::*;
@@ -57,12 +57,6 @@ fn boolean(value: bool) -> Done<Value> {
 /// Of a text, or nothing.
 fn position(found: Option<usize>) -> Done<Value> {
     Ok(Value::Int(found.map_or(-1, |at| at as i64)))
-}
-
-/// If a character becomes several, it stays the same.
-fn single(c: char, mut changed: impl Iterator<Item = char>) -> Done<Value> {
-    let first = changed.next().filter(|_| changed.next().is_none());
-    Ok(Value::Int(first.unwrap_or(c) as i64))
 }
 
 const HASH_FACTOR: u64 = 0x9e3779b97f4a7c15;
@@ -138,6 +132,7 @@ fn find_shown(name: &str) -> Option<Call> {
         "exp" => |machine, args, _| machine.number(float(&args[0]).exp()),
         "log" => |machine, args, _| machine.number(float(&args[0]).ln()),
         "pow" => |machine, args, _| machine.number(float(&args[0]).powf(float(&args[1]))),
+        "startTask" => |_, args, _| Ok(args[0].clone()),
         "isWindows" => |_, _, _| boolean(cfg!(windows)),
         _ => return None,
     })
@@ -283,20 +278,20 @@ fn find_call(name: &str) -> Option<Call> {
             machine.new_text(text)
         },
         "upperText" => |machine, args, _| {
-            let text = machine.text(&args[0]).to_uppercase();
+            let text = characters::upper_text(machine.text(&args[0]));
             machine.new_text(text)
         },
         "lowerText" => |machine, args, _| {
-            let text = machine.text(&args[0]).to_lowercase();
+            let text = characters::lower_text(machine.text(&args[0]));
             machine.new_text(text)
         },
         "trimmed" => |machine, args, _| {
             let mut text = machine.text(&args[0]);
             if int(&args[1]) != 0 {
-                text = text.trim_start();
+                text = text.trim_start_matches(characters::is_whitespace);
             }
             if int(&args[2]) != 0 {
-                text = text.trim_end();
+                text = text.trim_end_matches(characters::is_whitespace);
             }
             let text = text.to_string();
             machine.new_text(text)
@@ -332,13 +327,13 @@ fn find_call(name: &str) -> Option<Call> {
             Ok(pair(Value::Int(found.is_some() as i64), Value::Float(found.unwrap_or(0.0))))
         },
 
-        "isAlphabetic" => |_, args, _| boolean(character(&args[0]).is_alphabetic()),
-        "isNumeric" => |_, args, _| boolean(character(&args[0]).is_numeric()),
-        "isWhitespace" => |_, args, _| boolean(character(&args[0]).is_whitespace()),
-        "isUppercase" => |_, args, _| boolean(character(&args[0]).is_uppercase()),
-        "isLowercase" => |_, args, _| boolean(character(&args[0]).is_lowercase()),
-        "upperCase" => |_, args, _| single(character(&args[0]), character(&args[0]).to_uppercase()),
-        "lowerCase" => |_, args, _| single(character(&args[0]), character(&args[0]).to_lowercase()),
+        "isAlphabetic" => |_, args, _| boolean(characters::is_alphabetic(character(&args[0]))),
+        "isNumeric" => |_, args, _| boolean(characters::is_numeric(character(&args[0]))),
+        "isWhitespace" => |_, args, _| boolean(characters::is_whitespace(character(&args[0]))),
+        "isUppercase" => |_, args, _| boolean(characters::is_uppercase(character(&args[0]))),
+        "isLowercase" => |_, args, _| boolean(characters::is_lowercase(character(&args[0]))),
+        "upperCase" => |_, args, _| Ok(Value::Int(characters::upper(character(&args[0])) as i64)),
+        "lowerCase" => |_, args, _| Ok(Value::Int(characters::lower(character(&args[0])) as i64)),
 
         // Of `std.random`, whose numbers are the same everywhere if they start with the same one.
         "randomStep" => |_, args, _| {
@@ -363,4 +358,53 @@ fn find_call(name: &str) -> Option<Call> {
         },
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With the reason, for each kind.
+    const NOT_POSSIBLE: [&[&str]; 6] = [
+        // They reach something outside of the program, or have another result each time.
+        &[
+            "printLine", "printErrorLine", "exit", "shouldStop", "tryReadLine", "args", "programPath", "pathKind", "tryReadFile", "tryReadBytes", "tryWriteBytes",
+            "tryWriteFile", "tryRemoveFile", "tryRemoveDirectory", "tryListDirectory", "tryMakeDirectory", "tryOpen", "fileLine", "fileWrite", "fileBytes",
+            "fileWriteBytes", "fileClose", "fileRelease", "clock", "sleepFor", "systemTime", "localOffset", "findVariable", "runProcess", "systemRandom", "randomText", "uniqueNumber",
+        ],
+        // Threads, and what the runtime keeps for them
+        &[
+            "startTask", "taskResult", "changeParts", "newReceiver", "senderOf", "channelGetWithin", "hasTimedOut", "channelPut", "channelIsOpen", "channelGet",
+            "startTimer", "stopTimer", "weakOf", "strongOf",
+        ],
+        // It would have to run when the program releases the value.
+        &["cleanupWith"],
+        // The system that the program is for can be another one.
+        &["isWindows", "threadCount"],
+        // These round in another way on some systems.
+        &["sin", "cos", "exp", "log", "pow", "mathTan", "mathAsin", "mathAcos", "mathAtan", "mathAtan2", "mathHypot", "mathLog2", "mathLog10", "mathCbrt"],
+        // Possible, but nobody has needed them yet.
+        &["graphemeEnd", "graphemeStart"],
+    ];
+
+    #[test]
+    fn everybody_has_decided_about_each_builtin() {
+        let library = std::fs::read_dir("src/library").unwrap().map(|entry| entry.unwrap().path());
+        let texts = library.filter(|path| path.extension().map_or(false, |extension| extension == "end")).map(|path| std::fs::read_to_string(path).unwrap());
+        let mut count = 0;
+        for text in texts.chain([crate::checker::PRELUDE_SOURCE.to_string()]) {
+            let lines: Vec<&str> = text.lines().collect();
+            for at in (0..lines.len()).filter(|at| lines[*at].ends_with("= builtin")) {
+                // Some have their parameters in lines of their own.
+                let start = lines[..=at].iter().rev().find(|line| line.starts_with("def ") || line.starts_with("export def ")).unwrap();
+                let start = start.trim_start_matches("export ").trim_start_matches("def ");
+                let start = if start.starts_with('(') { start.split_once(").").unwrap().1 } else { start };
+                let name = start.split('(').next().unwrap().rsplit('.').next().unwrap();
+                let (is_possible, is_not) = (find_call(name).is_some(), NOT_POSSIBLE.iter().any(|names| names.contains(&name)));
+                assert!(is_possible != is_not, "`{}` belongs into `find_call`, or else into `NOT_POSSIBLE`", name);
+                count += 1;
+            }
+        }
+        assert!(count > 100, "only {} found", count);
+    }
 }

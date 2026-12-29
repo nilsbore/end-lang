@@ -5,7 +5,7 @@
 //! own aggregate types.
 
 use super::build::{self, Built, Interned};
-use super::constants::Computed;
+use super::constants::Writing;
 use super::layout::{Kind as LayoutKind, Layout, Layouts};
 use super::{Ending, Generated, Program, Start};
 use crate::ast::BinaryOp;
@@ -141,8 +141,8 @@ pub struct ModuleWriter<'a> {
     generated: Generated,
     /// While functions only run, these are the ones that others mention, with their symbols. Nothing of them is written then.
     pub instances: Option<Vec<(String, Instance)>>,
-    /// Only in the file of all constants.
-    pub computed: Computed,
+    /// The constants that this file has.
+    pub constants: Writing,
 }
 
 pub fn const_symbol(env: &Env, id: ConstId) -> String {
@@ -151,6 +151,9 @@ pub fn const_symbol(env: &Env, id: ConstId) -> String {
 
 pub fn module<'a>(program: &'a Program<'a>, module: usize, start: Option<Start>) -> Generated {
     let mut writer = ModuleWriter::new(program, module);
+    if let Some(computed) = &program.inlined {
+        writer.constants = Writing::new(computed.clone());
+    }
     let interface = &program.env.modules[module];
     for (index, def) in interface.funcs.iter().enumerate() {
         if def.generics.is_empty() && (!def.is_test || program.has_tests) {
@@ -201,7 +204,7 @@ impl ModuleWriter<'_> {
             }
         }
         let module = self.module;
-        let ModuleWriter { text, declarations, mut generated, shown, declared, interned, computed, .. } = self;
+        let ModuleWriter { text, declarations, mut generated, shown, declared, interned, constants, .. } = self;
         if let Some(shown) = shown {
             let path = if module == CONSTANTS { "-constants" } else { &program.env.modules[module].path };
             let declared: String = declared.into_values().collect();
@@ -212,7 +215,7 @@ impl ModuleWriter<'_> {
             generated.text.push('\n');
         }
         generated.text += &text;
-        (generated, computed.later)
+        (generated, constants.later)
     }
 }
 
@@ -250,7 +253,7 @@ impl<'a> ModuleWriter<'a> {
             sized: HashMap::new(),
             generated: Generated::default(),
             instances: None,
-            computed: Computed::default(),
+            constants: Writing::default(),
         }
     }
 
@@ -418,7 +421,7 @@ impl<'a> ModuleWriter<'a> {
         let symbol = quote(&name);
         let (types, home): (&[Ty], usize) = match &instance {
             Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
-            Instance::Const(_) => (&[], CONSTANTS),
+            Instance::Const(id) => (&[], if self.program.is_inlined(*id) { self.module } else { CONSTANTS }),
             Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
             Instance::Choose(_, _, ty)
             | Instance::Retain(ty)
@@ -890,7 +893,8 @@ impl<'a> ModuleWriter<'a> {
     /// The function for a constant whose value is known.
     pub fn define_constant(&mut self, symbol: &str, result: &str, param: &str, code: &str) {
         let name = quote(symbol);
-        let _ = write!(self.text, "\ndefine {} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\n{}}}\n", result, name, param, code);
+        let linkage = if self.module == CONSTANTS { "" } else { "linkonce_odr " };
+        let _ = write!(self.text, "\ndefine {}{} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\n{}}}\n", linkage, result, name, param, code);
     }
 
     /// A constant is computed when it is first used.

@@ -1161,6 +1161,12 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
     }
 }
 
+/// Run a program in the compiler, with what computes constants.
+fn interpret(program: &Program, path: &Path) -> Result<(), String> {
+    let output = compiler().args(["run", "--interpret"]).arg(path).output().unwrap();
+    compare(program, &output).map_err(|error| format!("without compiling it, {}", error))
+}
+
 /// Build a program, run it, and compare.
 fn check(program: &Program, path: &Path, sanitizer: Option<&str>) -> Result<(), String> {
     let executable = path.with_extension(sanitizer.unwrap_or("plain"));
@@ -1172,6 +1178,10 @@ fn check(program: &Program, path: &Path, sanitizer: Option<&str>) -> Result<(), 
     }
     let output = Command::new(&executable).output().unwrap();
     fs::remove_file(&executable).unwrap();
+    compare(program, &output)
+}
+
+fn compare(program: &Program, output: &std::process::Output) -> Result<(), String> {
     let printed = String::from_utf8_lossy(&output.stdout).into_owned();
     let printed: Vec<_> = printed.lines().collect();
     if let Some(at) = (0..printed.len().max(program.expected.len()))
@@ -1235,7 +1245,8 @@ fn random_programs_do_what_they_should() {
                 println!("seed {}: {} lines, {} given to nobody", seed, program.size, program.source.matches("let _ = ").count());
                 // Those of `clang` find what is wrong in the end, and the last one which function of the runtime was wrong.
                 let kinds: Vec<_> = sanitizers.iter().copied().chain(["promises"]).map(Some).collect();
-                kinds.into_iter().try_for_each(|kind| check(&program, &path, kind)).map_err(|error| {
+                let result = interpret(&program, &path).and_then(|()| kinds.into_iter().try_for_each(|kind| check(&program, &path, kind)));
+                result.map_err(|error| {
                     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("random{}.end", seed));
                     fs::write(&kept, &program.source).unwrap();
                     format!("{}\nThe program is {}", error, kept.display())
