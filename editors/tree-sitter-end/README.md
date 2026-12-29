@@ -1,14 +1,18 @@
 # A tree-sitter grammar for End
 
-Colors and text objects in editors that use tree-sitter, such as Helix and Neovim. Mistakes, types, definitions and
+Colors, indentation and text objects in editors that use tree-sitter, such as Helix and Neovim. Mistakes, types, definitions and
 renaming come from `dacapo lsp`, which `editors/vscode/README.md` explains.
 
 - `grammar.js` follows `src/parser.rs`, but accepts more, since it only has to tell what each word is
 - `src/scanner.c` makes lines and blocks, like `src/lexer.rs`: a line that starts with an operator or `.` continues
   the one before if it is indented more, `else`, `elif` and `|` at the start of a line belong to what is above them, and a
-  block after `=>` inside brackets ends at the `,` or bracket after it
+  block after `=>` inside brackets ends at the `,` or bracket after it. A line that ends in `=`, `:` or `=>` without an
+  indented one after it starts an empty block, which only happens while somebody writes it
 - `src/parser.c` is made from `grammar.js`, and in the repository, because editors build the grammar from it
 - `queries/highlights.scm` says which node gets which color, and `queries/textobjects.scm` what `maf` and the like select
+- `queries/indents.scm` is for Helix: after Enter, a line is indented one step more after `=`, `:` or `=>` at the end of a
+  line and inside brackets, and one step less after `return`, `break` and `continue`. A line that goes back a step for
+  another reason, such as an `else`, needs a Backspace
 
 ## Helix
 

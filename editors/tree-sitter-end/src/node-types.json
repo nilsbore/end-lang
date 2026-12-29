@@ -409,6 +409,21 @@
     }
   },
   {
+    "type": "arms",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "arm",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "assignment",
     "named": true,
     "fields": {
@@ -544,7 +559,7 @@
     "fields": {},
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "_statement",
@@ -820,11 +835,15 @@
         ]
       },
       "value": {
-        "multiple": true,
+        "multiple": false,
         "required": true,
         "types": [
           {
             "type": "_expression",
+            "named": true
+          },
+          {
+            "type": "indented",
             "named": true
           }
         ]
@@ -1382,6 +1401,33 @@
     }
   },
   {
+    "type": "indented",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        },
+        {
+          "type": "_type",
+          "named": true
+        },
+        {
+          "type": "trait_members",
+          "named": true
+        },
+        {
+          "type": "variants",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "index",
     "named": true,
     "fields": {
@@ -1598,6 +1644,10 @@
       "types": [
         {
           "type": "arm",
+          "named": true
+        },
+        {
+          "type": "arms",
           "named": true
         }
       ]
@@ -2083,6 +2133,10 @@
       "required": true,
       "types": [
         {
+          "type": "indented",
+          "named": true
+        },
+        {
           "type": "trait_members",
           "named": true
         },
@@ -2250,6 +2304,10 @@
       "types": [
         {
           "type": "_type",
+          "named": true
+        },
+        {
+          "type": "indented",
           "named": true
         },
         {

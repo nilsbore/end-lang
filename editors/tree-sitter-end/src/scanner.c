@@ -129,10 +129,19 @@ bool tree_sitter_end_external_scanner_scan(void *payload, TSLexer *lexer, const 
         lexer->result_symbol = DEDENT;
         return true;
     }
-    if (recovering || !valid_symbols[NEWLINE] && !valid_symbols[DEDENT]) return false;
+    if (recovering) return false;
+    bool must_start_block = valid_symbols[INDENT] && !valid_symbols[NEWLINE];
+    if (!valid_symbols[NEWLINE] && !valid_symbols[DEDENT] && !must_start_block) return false;
 
     bool at_end = lexer->eof(lexer);
     Start start = at_end ? OTHER : line_start(lexer);
+    // A line ends in `=`, `:` or `=>`, but the next one is not indented more. That only happens while the body
+    // is being written. An empty block keeps what it belongs to whole, so that `indents.scm` can find that.
+    if (must_start_block && indent <= now && start != BELONGS_ABOVE && start != CLOSER && scanner->depth < MAX_DEPTH) {
+        scanner->indents[scanner->depth++] = now + 1;
+        lexer->result_symbol = INDENT;
+        return true;
+    }
     if (start == CLOSER && valid_symbols[DEDENT] && scanner->depth > 1) {
         scanner->depth--;
         lexer->result_symbol = DEDENT;

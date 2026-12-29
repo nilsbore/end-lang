@@ -71,32 +71,33 @@ def describe(address: {city: String, code: i32}) -> String = match address:
     (type_identifier)
     (match
       (identifier)
-      (arm
-        (field_pattern
-          (field_pattern_item
-            (field_identifier)
-            (integer)))
-        (expression_statement
-          (string
-            (string_content))))
-      (arm
-        (field_pattern
-          (field_pattern_item
-            (field_identifier)
-            (identifier))
-          (field_pattern_item
-            (shorthand_field_identifier)))
-        (expression_statement
-          (binary_expression
+      (arms
+        (arm
+          (field_pattern
+            (field_pattern_item
+              (field_identifier)
+              (integer)))
+          (expression_statement
+            (string
+              (string_content))))
+        (arm
+          (field_pattern
+            (field_pattern_item
+              (field_identifier)
+              (identifier))
+            (field_pattern_item
+              (shorthand_field_identifier)))
+          (expression_statement
             (binary_expression
-              (identifier)
-              (string
-                (string_content)))
-            (call
-              (member
+              (binary_expression
                 (identifier)
-                (identifier))
-              (arguments))))))))
+                (string
+                  (string_content)))
+              (call
+                (member
+                  (identifier)
+                  (identifier))
+                (arguments)))))))))
 
 ================================================================================
 The else of a loop, after its block

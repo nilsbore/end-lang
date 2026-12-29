@@ -86,6 +86,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
    - `editors/tree-sitter-end` is the grammar for Helix and Neovim. `src/scanner.c` makes lines and blocks like the lexer. New syntax needs a rule
      in `grammar.js`, a case in `test/corpus`, and `npm run generate`, since `src/parser.c` is in the repository
+   - Its `queries/indents.scm` works on the tree from before the Enter, so a body that is being written has to be in it. The scanner makes
+     an empty block for that. Helix indents from what a block belongs to, such as the `if`, and not from the block itself
 
 10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
     works on tokens, and refuses a result with other tokens or comments, or that means something else (`shape`). New syntax may need a rule in `has_space`

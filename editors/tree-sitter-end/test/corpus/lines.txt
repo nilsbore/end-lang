@@ -147,3 +147,31 @@ def other() -> () = ()
     (parameters)
     (unit_type)
     (unit)))
+
+================================================================================
+A body that is being written is an empty block
+================================================================================
+
+def f() -> () =
+    if a:
+    print(1)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (if
+        (conditions
+          (identifier))
+        (block))
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (integer))))))))

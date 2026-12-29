@@ -67,12 +67,13 @@ def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
       (type_parameter
         (type_identifier)
         (primitive_type)))
-    (variants
-      (variant
-        (constructor))
-      (variant
-        (constructor)
-        (type_identifier))))
+    (indented
+      (variants
+        (variant
+          (constructor))
+        (variant
+          (constructor)
+          (type_identifier)))))
   (type_definition
     (type_identifier)
     (union_type

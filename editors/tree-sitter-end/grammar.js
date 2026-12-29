@@ -77,9 +77,16 @@ module.exports = grammar({
       '=',
       choice(
         $._type_body,
-        seq($._indent, $._type_body, optional($._newline), $._dedent),
+        alias($._indented_type, $.indented),
       ),
     ),
+
+    // A body on the lines after `=`. Only `indents.scm` needs a node for it.
+    _indented_type: $ => seq($._indent, $._type_body, optional($._newline), $._dedent),
+
+    _indented_members: $ => seq($._indent, $.trait_members, optional($._newline), $._dedent),
+
+    _indented_value: $ => seq($._indent, $._expression, optional($._newline), $._dedent),
 
     _type_body: $ => choice($._type, $.variants),
 
@@ -101,7 +108,7 @@ module.exports = grammar({
       '=',
       choice(
         $.trait_members,
-        seq($._indent, $.trait_members, optional($._newline), $._dedent),
+        alias($._indented_members, $.indented),
       ),
     ),
 
@@ -144,7 +151,7 @@ module.exports = grammar({
       field('type', $._type),
       optional($.type_parameters),
       '=',
-      field('value', choice($._expression, seq($._indent, $._expression, optional($._newline), $._dedent))),
+      field('value', choice($._expression, alias($._indented_value, $.indented))),
     ),
 
     // `def Equal^Pair[T, U] for T: Equal, U: Equal`
@@ -171,10 +178,10 @@ module.exports = grammar({
 
     // Statements
 
+    // Only empty while it is being written. See `must_start_block` in `src/scanner.c`.
     block: $ => seq(
       $._indent,
-      sep1($._statement, $._newline),
-      optional($._newline),
+      optional(seq(sep1($._statement, $._newline), optional($._newline))),
       $._dedent,
     ),
 
@@ -238,9 +245,12 @@ module.exports = grammar({
       ':',
       choice(
         repeat1($.arm),
-        seq($._indent, repeat1($.arm), optional($._newline), $._dedent),
+        $.arms,
       ),
     )),
+
+    // Arms that are indented more than the `match`
+    arms: $ => seq($._indent, optional(seq(repeat1($.arm), optional($._newline))), $._dedent),
 
     arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
 
