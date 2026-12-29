@@ -3,9 +3,9 @@ from shapes import Shape, unit, total, loud, Range, Loud
 from even import is_even
 
 def type Mine = {x: i32}
-open Loud^Mine
+open Loud & Mine
 def shout(m: Mine) -> String = "MINE"
-close Loud^Mine
+close Loud & Mine
 
 # Same name as a private function of another module
 def helper() -> i32 = 1

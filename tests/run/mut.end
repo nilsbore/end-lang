@@ -19,10 +19,10 @@ def set(x: mut T, y: given T) -> () for T: type =
 def last(a: i32, b: i32, p: mut P) -> i32 =
     p.n = 0
     a + b
-open Reset^P
+open Reset & P
 def reset(p: mut P) -> () =
     p.n = 0
-close Reset^P
+close Reset & P
 def reset_all(x: mut T) -> () for T: Reset = x.mut.reset()
 def rename(x: mut {name: String}, name: String) -> () =
     x.name = x.name + name

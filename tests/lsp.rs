@@ -156,8 +156,8 @@ const SHAPES: &str = "# How big it is.\n# In squares.\nexport def area(width: i3
 const DRAW: &str = "from shapes import Box\n\
     export def type Color = | Red | Mixed(i32, i32)\n\
     export def trait Show for T: type = {show: (T) -> String}\n\
-    def Show^Color.show(self: Color) -> String = \"c\"\n\
-    def Show^Box.show(self: Box) -> String = \"b\"\n\
+    def (Show & Color).show(self: Color) -> String = \"c\"\n\
+    def (Show & Box).show(self: Box) -> String = \"b\"\n\
     export def paint(c: Color) -> String = match c:\n    | Red => \"red\"\n    | Mixed(a, b) => a.toString() + c.show()\n";
 const MAIN: &str = "from shapes import area, Box\n\
     from draw import Color, Show, paint\n\
@@ -191,7 +191,7 @@ fn names_are_explained_and_found() {
         ("in li|st:", "list: Vec[i32]", "app/main.end:7:8"),
         ("fn(x) => |x +", "x: i32", "app/main.end:7:29"),
         ("paint(Re|d)", "Red\n```\nin `Color`", "app/draw.end:1:26"),
-        ("b.sho|w()", "def Show^Box.show(self: Box) -> String", "app/draw.end:4:13"),
+        ("b.sho|w()", "def (Show & Box).show(self: Box) -> String", "app/draw.end:4:17"),
         ("import Col|or,", "def type Color = | Red | Mixed(i32, i32)", "app/draw.end:1:16"),
     ];
     for (place, expected, defined) in cases {
@@ -224,7 +224,7 @@ fn names_are_explained_and_found() {
     let params = json!({"textDocument": {"uri": editor.uri("app/draw.end")}});
     let outline = editor.request("textDocument/documentSymbol", params)["result"].clone();
     let names: Vec<_> = outline.as_array().unwrap().iter().map(|symbol| symbol["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Color", "Show", "Show.show", "Show^Color.show", "Show^Box.show", "paint"]);
+    assert_eq!(names, ["Color", "Show", "Show.show", "(Show & Color).show", "(Show & Box).show", "paint"]);
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn renaming_keeps_the_meaning() {
     fs::write(directory.path().join("traits.end"), "").unwrap();
     editor.open(
         "traits.end",
-        "def type Color = | Red | Green(i32)\ndef Equal^Color\ndef MustUse^Color\ndef f() -> Color^MustUse = Red\ndef g() -> bool = f() == Red\n",
+        "def type Color = | Red | Green(i32)\ndef Equal & Color\ndef MustUse & Color\ndef f() -> Color & MustUse = Red\ndef g() -> bool = f() == Red\n",
     );
     let answer = editor.at("rename", "traits.end", "def type Co|", json!({"newName": "Paint"}));
     assert_eq!(answer["result"]["changes"][editor.uri("traits.end")].as_array().map(|edits| edits.len()), Some(4), "{}", answer);
@@ -525,7 +525,7 @@ fn a_forgotten_without_copy_can_be_added() {
     assert!(editor.problems("single.end").is_empty());
 
     // Also if a trait asks for it
-    let text = "def type C = {n: i32}\ndef Iterate[i32]^C.next(self: mut C) -> Option[i32] = None\n";
+    let text = "def type C = {n: i32}\ndef (Iterate[i32] & C).next(self: mut C) -> Option[i32] = None\n";
     editor.change("single.end", text);
     assert_eq!(editor.problems("single.end").len(), 1);
     let problems = editor.problems["single.end"].clone();

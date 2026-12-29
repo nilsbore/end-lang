@@ -18,20 +18,20 @@ export def type Database without copy = {private connection: Connection}
 export def type SqlError = {code: i32, message: String}
 
 export def type Value without copy = | Null | Integer(i64) | Real(f64) | Text(String) | Bytes(Vec[u8])
-def Equal^Value
+def Equal & Value
 
 export def trait ToValue for T: type = {toValue: (T) -> Value}
-def ToValue^i32.toValue(self: i32) -> Value = Integer(i64(self))
-def ToValue^i64.toValue(self: i64) -> Value = Integer(self)
-def ToValue^bool.toValue(self: bool) -> Value = Integer(if self: 1 else: 0)
-def ToValue^f64.toValue(self: f64) -> Value = Real(self)
-def ToValue^String.toValue(self: String) -> Value = Text(self)
-def ToValue^Vec[u8].toValue(self: Vec[u8]) -> Value = Bytes(self.share)
-def ToValue^Option[T].toValue(self: Option[T]) -> Value for T: ToValue = match self:
+def (ToValue & i32).toValue(self: i32) -> Value = Integer(i64(self))
+def (ToValue & i64).toValue(self: i64) -> Value = Integer(self)
+def (ToValue & bool).toValue(self: bool) -> Value = Integer(if self: 1 else: 0)
+def (ToValue & f64).toValue(self: f64) -> Value = Real(self)
+def (ToValue & String).toValue(self: String) -> Value = Text(self)
+def (ToValue & Vec[u8]).toValue(self: Vec[u8]) -> Value = Bytes(self.share)
+def (ToValue & Option[T]).toValue(self: Option[T]) -> Value for T: ToValue = match self:
     | Some(value) => value.toValue()
     | None => Null
 
-def ToString^Value.toString(self: Value) -> String = match self:
+def (ToString & Value).toString(self: Value) -> String = match self:
     | Null => "null"
     | Integer(n) => n.toString()
     | Real(x) => x.toString()
@@ -112,7 +112,7 @@ def mistake(message: String) -> SqlError = {code = 0, message}
 # Reads one row with each step. The connection stays open as long as there is one of these.
 export def type Rows without copy = {private statement: Statement, private names: Vec[String], private is_done: bool}
 
-def Iterate[Result[Row, SqlError]]^Rows.next(self: mut Rows) -> Option[Result[Row, SqlError]] =
+def (Iterate[Result[Row, SqlError]] & Rows).next(self: mut Rows) -> Option[Result[Row, SqlError]] =
     if self.is_done: return None
     let found = step(self.statement)
     if found.code == ROW:

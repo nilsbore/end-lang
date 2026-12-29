@@ -15,7 +15,7 @@ from std.date import Moment, Zone
 
 # Not something that was compressed, or not all of it, or larger than allowed.
 export def type BadArchive = {message: String}
-def ToString^BadArchive.toString(self: BadArchive) -> String = self.message
+def (ToString & BadArchive).toString(self: BadArchive) -> String = self.message
 
 def bad(what: String) -> BadArchive = {message = what}
 

@@ -5,22 +5,22 @@ def type A without copy = {name: String, list: Vec[i32]}
 def type B = {name: String}
 def type C = {n: i32}
 def trait Shape for T: type = {area: (T, i32) -> i32, describe: (T, mut String, given Vec[i32]) -> String}
-def ToString^A.toString(self: A) -> String = "A " + self.name
-def ToString^B.toString(self: B) -> String = "B " + self.name
-def ToString^C.toString(self: C) -> String = "with n " + self.n.toString()
-open Shape^A
+def (ToString & A).toString(self: A) -> String = "A " + self.name
+def (ToString & B).toString(self: B) -> String = "B " + self.name
+def (ToString & C).toString(self: C) -> String = "with n " + self.n.toString()
+open Shape & A
 def area(self: A, k: i32) -> i32 = self.list.len() * k
 def describe(self: A, log: mut String, v: given Vec[i32]) -> String =
     log = log + "a"
     self.name + v.len().toString()
-close Shape^A
-open Shape^i32
+close Shape & A
+open Shape & i32
 def area(self: i32, k: i32) -> i32 = self + k
 def describe(self: i32, log: mut String, v: given Vec[i32]) -> String =
     log = log + "i"
     v.mut.push(1)
     v.toString()
-close Shape^i32
+close Shape & i32
 def total(v: Vec[T]) -> i32 for T: Shape = v.fold(0, fn(sum, x) => sum + x.area(2))
 def show(x: T) -> String for T: ToString = "<" + x.toString() + ">"
 

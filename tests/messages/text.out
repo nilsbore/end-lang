@@ -38,14 +38,14 @@ Error: `”` has no meaning here
    │ Help: Texts are written with `"`
 ───╯
 
-Error: `&` has no meaning here
+Error: `^` has no meaning here
    ╭─[ tests/messages/text.end:8:15 ]
    │
- 8 │     let c = a & b
+ 8 │     let c: i32^Add = a
    │               ┬
    │               ╰── here
    │
-   │ Help: Write `and`
+   │ Help: Write `&`, as in `i32 & Add`
 ───╯
 
 Error: this has several characters of Unicode, but a `char` is one

@@ -39,13 +39,13 @@ export def type BadStatus = {
     details: String,
     message: String,
 }
-def ToString^BadStatus.toString(self: BadStatus) -> String = self.message
+def (ToString & BadStatus).toString(self: BadStatus) -> String = self.message
 
 export def type HttpError = BadUrl | Unreachable | ConnectionLost | TimedOut | NotTrusted | BadMessage | BadStatus | BadUpload
 
 # The file that should be sent cannot be read.
 export def type BadUpload = {path: Path, message: String}
-def ToString^BadUpload.toString(self: BadUpload) -> String = self.message
+def (ToString & BadUpload).toString(self: BadUpload) -> String = self.message
 
 export def type Response without copy = {
     # Such as 200
@@ -141,7 +141,7 @@ export def type Request without copy = {
     # Is sent instead of the body
     private file: Option[Path],
 }
-def MustUse^Request
+def MustUse & Request
 
 export def request(method: String, url: String) -> Result[Request, BadUrl] = Client(idle = Mutex.new([]), shared = Mutex.new([]), gates = Mutex.new(Map.new()), keeps = false).request(method, url)
 

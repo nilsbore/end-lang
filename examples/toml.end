@@ -32,7 +32,7 @@ def task(cli: mut Cli) -> Task =
 
 # An error, and the file that it is in
 def type InFile = {path: Path, error: TomlError}
-def ToString^InFile.toString(self: InFile) -> String = self.path.toString() + ": " + self.error.toString()
+def (ToString & InFile).toString(self: InFile) -> String = self.path.toString() + ": " + self.error.toString()
 
 def load(path: Path) -> Result[Value, FileError | InFile] =
     parseToml(readFile(path)?).mapErr(fn(error) => InFile(path = path, error = error))

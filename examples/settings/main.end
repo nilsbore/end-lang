@@ -5,7 +5,7 @@ from std.toml import parseToml, TomlError
 from config import servers, ConfigError
 
 def type Usage = {message: String}
-def ToString^Usage.toString(self: Usage) -> String = self.message
+def (ToString & Usage).toString(self: Usage) -> String = self.message
 
 def main() -> Result[(), FileError | TomlError | Usage | ConfigError] =
     let path = path(args().get(0).okOr(Usage(message = "expected the path of a TOML file"))?)

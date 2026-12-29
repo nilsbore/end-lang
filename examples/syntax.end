@@ -84,12 +84,12 @@ def trait ScreenPrint for T: Print = {
     screen_print: (T) -> (),
 }
 
-open ScreenPrint^T for T: Print
+open ScreenPrint & T for T: Print
 
 def screen_print(t: T) -> () =
     print(t.print())
 
-close ScreenPrint^T
+close ScreenPrint & T
 
 def trait Add for T: type = {
     add: (T, T) -> T,
@@ -102,16 +102,16 @@ def trait Multiply for T: type = {
 def double(a: T) -> T for T: Add =
     return a.add(a)
 
-open Add^i32
+open Add & i32
 
 def add(a: i32, b: i32) -> i32 =
     a + b
 
-close Add^i32
+close Add & i32
 
-# type of i32 is now i32^Add, so it is a subtype of i32 and Add
+# type of i32 is now i32 & Add, so it is a subtype of i32 and Add
 
-def Add^Vec[T].add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
+def (Add & Vec[T]).add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
     let c: Vec[T] = []
     for i in range(0, a.len()):
         c.mut.push(a[i].add(b[i]))
@@ -119,9 +119,9 @@ def Add^Vec[T].add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
 
 # is equivalent to
 #
-# open Add^Vec[T] for T: Add
+# open Add & Vec[T] for T: Add
 # def add(a: Vec[T], b: Vec[T]) -> Vec[T] = ...
-# close Add^Vec[T]
+# close Add & Vec[T]
 
 def Person.changeAddress(self: mut Person, address: String) -> () =
     self.address = address

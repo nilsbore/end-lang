@@ -3,13 +3,13 @@ def type Named without copy = {name: String, cleanup: Cleanup}
 def Named.new(name: String) -> Named = {name = name, cleanup = onRelease(fn() => print(name + " is gone"))}
 def type Tree without copy = {name: String, kids: Vec[Tree]}
 def type Parts without copy = {rest: Vec[Tree]}
-def Iterate[String]^Parts.next(self: mut Parts) -> Option[String] = match self.rest.mut.pop().give:
+def (Iterate[String] & Parts).next(self: mut Parts) -> Option[String] = match self.rest.mut.pop().give:
     | None => None
     | Some(tree) =>
         tree.kids.mut.reverse()
         for kid in tree.kids.give: self.rest.mut.push(kid.give)
         Some(tree.name)
-def CollectionGive[Parts]^Tree.taken(self: given Tree) -> Parts = {rest = [self.give]}
+def (CollectionGive[Parts] & Tree).taken(self: given Tree) -> Parts = {rest = [self.give]}
 
 def make() -> Vec[Named] = [Named.new("a"), Named.new("b"), Named.new("c")]
 def first(all: given Vec[Vec[String]]) -> Vec[String] =

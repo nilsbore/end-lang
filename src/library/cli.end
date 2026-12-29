@@ -32,8 +32,8 @@ export def type Cli without copy = {
 export def type BadArgs = {message: String}
 # Somebody asked for `--help`, and this is the text.
 export def type Help = {message: String}
-def ToString^BadArgs.toString(self: BadArgs) -> String = self.message
-def ToString^Help.toString(self: Help) -> String = self.message
+def (ToString & BadArgs).toString(self: BadArgs) -> String = self.message
+def (ToString & Help).toString(self: Help) -> String = self.message
 
 # Reads the arguments of this program with a function. `about` says what the program does.
 export def readArgs(about: String, read: mut (mut Cli) -> T) -> T for T: type = match parseArgs(args(), about, read):

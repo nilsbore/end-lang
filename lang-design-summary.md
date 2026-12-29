@@ -15,7 +15,7 @@ in here that are marked as `python`.
 
 ```python
 def type Named = {name: String}
-def type Person = Named^{age: i32}
+def type Person = Named & {age: i32}
 
 def title(x: Named) -> String = "Dear " + x.name
 def shout(x: {name: String}) -> String = x.name.toUpper()
@@ -28,10 +28,13 @@ def main() -> () =
     print(shout({name = "x"}))
 ```
 
-### Intersection Types via `^` Operator
-- `^` puts facts together: `Named^{age: i32}` has the name `Named` and one more field, and `i32^Add` is an `i32` that has the trait `Add`
+### Intersection Types via `&` Operator
+- `&` puts facts together: `Named & {age: i32}` has the name `Named` and one more field, and `i32 & Add` is an `i32` that has the trait `Add`
 - The result can be used as each of its parts: `Person <: Named` and `Person <: {age: i32}`
-- Traits can be chained as bounds: `for T: Add^Print^Order`
+- Traits can be chained as bounds: `for T: Add & Print & Order`
+- It binds tighter than `|`: `A | B & C` is an `A`, or something that is both a `B` and a `C`
+- A method of an intersection has parentheses around it, as in `def (Show & i32).show(self: i32) -> String`, so that `.show` does not
+  seem to belong to `i32` alone
 - A type has the traits of what it is based on. If `Named` has `Show`, so does `Person`
 - **It does not get the traits of its fields.** If `i32` has `Add`, a `{x: i32}` has not. Generic code can use the `Add` of the field. The
   first design wanted this to happen by itself, but nobody can say what `Person + Person` means
@@ -64,7 +67,7 @@ nothing is overwritten: a field that is there twice is an error.
 
 ```python
 def type Order = {id: i32, item: String, count: i32}
-def type Priced = Order^{price: i64}
+def type Priced = Order & {price: i64}
 
 def withPrice(order: Order, price: i64) -> Priced = {**order, price}
 def worth(price: i64, count: i32) -> i64 = price * i64(count)
@@ -175,9 +178,9 @@ def trait Into for A: type, B: type = {
     into: (A) -> B,
 }
 
-def Show^i32.show(self: i32) -> String = self.toString()
-def Loud^i32.loud(self: i32) -> String = self.show() + "!"
-def Into[f64]^i32.into(self: i32) -> f64 = f64(self)
+def (Show & i32).show(self: i32) -> String = self.toString()
+def (Loud & i32).loud(self: i32) -> String = self.show() + "!"
+def (Into[f64] & i32).into(self: i32) -> f64 = f64(self)
 
 def twice(x: T) -> String for T: Loud = x.show() + x.loud()
 
@@ -189,7 +192,7 @@ def main() -> () = print(twice(1))
 - It can come later than the type, also in another module. It has to be in the module of the trait or that of the type, so that
   there cannot be two that nobody knows about
 - It holds everywhere, also for modules that do not import it
-- `def Equal^Color` without a body compares all parts, and `def MustUse^Change` is enough for traits without functions
+- `def Equal & Color` without a body compares all parts, and `def MustUse & Change` is enough for traits without functions
 
 ## Open/Close Blocks
 
@@ -208,11 +211,11 @@ def new(euros: i64) -> Money = {cents = euros * 100}
 close Money
 
 # The functions of a trait
-open Order^Money
+open Order & Money
 def compare(a: Money, b: Money) -> i32 = a.cents.compare(b.cents)
-close Order^Money
+close Order & Money
 
-def Equal^Money
+def Equal & Money
 def main() -> () = print((Money.new(3).euros(), Money.new(1) < Money.new(2)))
 ```
 
@@ -332,7 +335,7 @@ a loop finds can be returned, and nothing has to be trusted for changing items.
 ```python
 def type Grid without copy = {rows: Vec[Vec[String]]}
 
-open Collection[String, (i32, i32)]^Grid
+open Collection[String, (i32, i32)] & Grid
 def nextPlace(self: Grid, place: given Option[(i32, i32)]) -> Option[(i32, i32)] =
     let (y, x) = match place:
         | Some((y, x)) => (y, x + 1)
@@ -345,9 +348,9 @@ def nextPlace(self: Grid, place: given Option[(i32, i32)]) -> Option[(i32, i32)]
 def itemAt(self: Grid, place: (i32, i32)) -> ref[self] String =
     let (y, x) = place
     self.rows[y][x]
-close Collection[String, (i32, i32)]^Grid
+close Collection[String, (i32, i32)] & Grid
 
-def CollectionMut[String, (i32, i32)]^Grid.changeAt(self: mut Grid, place: (i32, i32)) -> mut[self] String =
+def (CollectionMut[String, (i32, i32)] & Grid).changeAt(self: mut Grid, place: (i32, i32)) -> mut[self] String =
     let (y, x) = place
     self.rows[y][x].mut
 
@@ -363,17 +366,17 @@ A type around another collection passes the calls on:
 ```python
 def type Bag without copy = {private things: Vec[String]}
 
-open Collection[String, i32]^Bag
+open Collection[String, i32] & Bag
 def nextPlace(self: Bag, place: given Option[i32]) -> Option[i32] = self.things.nextPlace(place.give)
 def itemAt(self: Bag, place: i32) -> ref[self] String = self.things.itemAt(place)
-close Collection[String, i32]^Bag
+close Collection[String, i32] & Bag
 
-def CollectionGive[Taken[String]]^Bag.taken(self: given Bag) -> Taken[String] = self.things.give.taken()
+def (CollectionGive[Taken[String]] & Bag).taken(self: given Bag) -> Taken[String] = self.things.give.taken()
 
-open CollectionFrom[String]^Bag
+open CollectionFrom[String] & Bag
 def empty() -> Bag = {things = []}
 def addItem(self: mut Bag, item: given String) -> () = self.things.mut.push(item.give)
-close CollectionFrom[String]^Bag
+close CollectionFrom[String] & Bag
 
 def main() -> () =
     let bag: Bag = gather("a b c".split(" ").items())
@@ -393,7 +396,7 @@ def main() -> () =
 ```python
 def type Countdown without copy = {left: i32}
 
-def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
+def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] =
     if self.left == 0: return None
     self.left = self.left - 1
     Some(self.left + 1)
@@ -605,7 +608,7 @@ number needs a type of its own.
 
 ## How It Is Implemented
 
-- **Types** are kept as sets of facts, and not as trees of `^`. So order and nesting do not matter
+- **Types** are kept as sets of facts, and not as trees of `&`. So order and nesting do not matter
 - **Checking goes both ways:** an expected type is passed down, and one that is found is passed up. Types are only inferred inside of bodies
 - **Implementations** are found by trait and type. Two that overlap are an error
 - **Generic functions** are compiled once for each type that they are used with. There are no tables of functions at run time

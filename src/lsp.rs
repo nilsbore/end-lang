@@ -607,6 +607,8 @@ impl Project {
                 _ => return None,
             };
             let name = match &definition.inside {
+                // As it is written: `(Show & Box).show`
+                Some(inside) if inside.contains(" & ") => format!("({}).{}", inside, definition.name),
                 Some(inside) => format!("{}.{}", inside, definition.name),
                 None => definition.name.clone(),
             };

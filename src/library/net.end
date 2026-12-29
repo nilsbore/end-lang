@@ -17,15 +17,15 @@ export def type Unreachable = {message: String}
 
 # A connection ended in the middle, or the system does not let the program use the network.
 export def type ConnectionLost = {message: String}
-def ToString^Unreachable.toString(self: Unreachable) -> String = self.message
-def ToString^ConnectionLost.toString(self: ConnectionLost) -> String = self.message
+def (ToString & Unreachable).toString(self: Unreachable) -> String = self.message
+def (ToString & ConnectionLost).toString(self: ConnectionLost) -> String = self.message
 
 export def type NetError = Unreachable | ConnectionLost | TimedOut
 
 # A computer and a port. The host is a name, or numbers such as `192.0.2.1` and `2001:db8::1`.
 export def type Address = {host: String, port: u16}
-def Equal^Address
-def ToString^Address.toString(self: Address) -> String =
+def Equal & Address
+def (ToString & Address).toString(self: Address) -> String =
     (if self.host.contains(":"): "[" + self.host + "]" else: self.host) + ":" + self.port.toString()
 
 # Such as `example.org:80` or `[::1]:80`.
@@ -58,7 +58,7 @@ export def type Connection without copy = {
     private output: Output,
     private limit: i64,
 }
-def MustUse^Connection
+def MustUse & Connection
 
 # Tries all addresses of the host, for half a minute at most.
 export def connect(host: String, port: u16) -> Result[Connection, Unreachable | TimedOut] = connectWithin(host, port, seconds(30))
@@ -114,7 +114,7 @@ export def Connection.readLine(self: Connection) -> Result[Option[String], Conne
 # All lines until the end, or until something goes wrong. If that matters, call `readLine` in a loop.
 export def Connection.lines(self: Connection) -> Lines = {connection = self.share}
 export def type Lines without copy = {private connection: Connection}
-def Iterate[String]^Lines.next(self: mut Lines) -> Option[String] = self.connection.readLine().ok()?
+def (Iterate[String] & Lines).next(self: mut Lines) -> Option[String] = self.connection.readLine().ok()?
 
 # Sends all of it right away. That it worked does not mean that the other side has got it: that is only known once it answers.
 export def Connection.write(self: Connection, text: String) -> Result[(), ConnectionLost | TimedOut] = self.writeBytes(text.bytes())
@@ -140,7 +140,7 @@ export def type Listener without copy = {
     private socket: Waiting,
     private stopper: Stopper,
 }
-def MustUse^Listener
+def MustUse & Listener
 
 # `127.0.0.1` is only for programs on this computer, and `0.0.0.0` or `::` for all. With port 0, the system chooses one that is free.
 export def listen(host: String, port: u16) -> Result[Listener, Unreachable] =
@@ -157,7 +157,7 @@ export def Listener.accept(self: Listener) -> Option[Connection] =
     | (Some(input), Some(output)) => Some({peer = {host, port = u16(port)}, input.give, output.give, limit = -1})
     | _ => None
 
-def Iterate[Connection]^Listener.next(self: Listener) -> Option[Connection] = self.accept()
+def (Iterate[Connection] & Listener).next(self: Listener) -> Option[Connection] = self.accept()
 
 # Nobody can connect any more. Can be called by any task that has a share.
 export def Listener.stop(self: Listener) -> () = stopWaiting(self.stopper)
@@ -179,7 +179,7 @@ export def Listener.serve(self: Listener, most: i32, answer: (Connection) -> ())
 
 # Messages without a connection. Each one arrives as a whole, or not at all, and in any order.
 export def type Udp without copy = {address: Address, private socket: Messages, private limit: i64}
-def MustUse^Udp
+def MustUse & Udp
 
 # With port 0, the system chooses one that is free. That is enough to ask somebody else.
 export def Udp.bind(host: String, port: u16) -> Result[Udp, Unreachable] =

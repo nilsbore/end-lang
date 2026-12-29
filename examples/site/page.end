@@ -33,7 +33,7 @@ export def mistake(path: Path, line: i32, message: String) -> Mistake =
     let place = path.toString() + (if line == 0: "" else: ":" + line.toString())
     {path, line, message = place + ": " + message}
 
-def Order^Mistake.compare(a: Mistake, b: Mistake) -> i32 = (a.path, a.line, a.message).compare((b.path, b.line, b.message))
+def (Order & Mistake).compare(a: Mistake, b: Mistake) -> i32 = (a.path, a.line, a.message).compare((b.path, b.line, b.message))
 
 # `blog/first.md` is at `/blog/first/`, and `blog/index.md` at `/blog/`.
 export def urlOf(name: String) -> String =

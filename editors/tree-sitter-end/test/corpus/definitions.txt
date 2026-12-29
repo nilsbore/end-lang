@@ -2,7 +2,7 @@
 Imports
 ================================================================================
 
-from std.random import Random, Add^Number
+from std.random import Random, Add & Number
 export from value import Value
 import math.geometry
 
@@ -111,10 +111,10 @@ Traits and implementations
 def trait Collection for C: type, T: type, P: type = {
     itemAt: (c: C, place: P) -> ref[c] T,
 }
-def Equal^Pair[T, U] for T: Equal, U: Equal
-open Printable^Person
+def Equal & Pair[T, U] for T: Equal, U: Equal
+open Printable & Person
 def toString(p: Person) -> String = p.name
-close Printable^Person
+close Printable & Person
 
 --------------------------------------------------------------------------------
 
@@ -185,8 +185,9 @@ close Printable^Person
 Functions, methods and tests
 ================================================================================
 
-def Person.greet(self: T) -> String for T: Person^Printable = "Hello " + self.toString()
+def Person.greet(self: T) -> String for T: Person & Printable = "Hello " + self.toString()
 def File.open(path: Path) -> Result[Reader, FileError] = c
+def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] = None
 def twice(f: mut () -> ()) -> () = f()
 def answer: i32 = 42
 def test "an empty text has no words" =
@@ -230,6 +231,25 @@ def test "an empty text has no words" =
       (type_identifier)
       (type_arguments
         (type_identifier)
+        (type_identifier)))
+    (identifier))
+  (function_definition
+    (intersection_type
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier)))
+      (type_identifier))
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (permission_type
+          (type_identifier))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
         (type_identifier)))
     (identifier))
   (function_definition

@@ -2,7 +2,7 @@ def type Point for T: type = {x: T, y: T}
 def type Point3 for T: type = {x: T, y: T, z: T}
 def type Person = {name: String, age: u8, home: Address}
 def type Address = {city: String, zip: i32}
-def type Student = Person^{school: String}
+def type Student = Person & {school: String}
 def type Metres = f64
 def type Pair = (i32, String)
 

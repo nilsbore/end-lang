@@ -149,7 +149,7 @@ def padded(n: i32, width: i32) -> String =
     let text = n.toString()
     "0".repeat(width - text.len()) + text
 
-def ToString^Time.toString(self: Time) -> String =
+def (ToString & Time).toString(self: Time) -> String =
     let whole = padded(self.hour, 2) + ":" + padded(self.minute, 2) + ":" + padded(self.second, 2)
     let fraction = padded(self.nanosecond, 9)
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
@@ -163,7 +163,7 @@ def offsetText(minutes: i32) -> String =
 # Reading
 
 export def type TomlError = {line: i32, column: i32, message: String}
-def ToString^TomlError.toString(self: TomlError) -> String =
+def (ToString & TomlError).toString(self: TomlError) -> String =
     "line " + self.line.toString() + ", column " + self.column.toString() + ": " + self.message
 
 # How a table came to be decides what can be added to it later.
@@ -174,7 +174,7 @@ def type Origin =
     # `a.b = 1` makes an `a` that nothing else can define
     | Dotted
 
-def Equal^Origin
+def Equal & Origin
 
 def type Branch without copy = {entries: Map[String, Node], origin: Origin}
 

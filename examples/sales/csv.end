@@ -2,7 +2,7 @@
 
 # A quote was opened and never closed.
 export def type BadQuotes = {field: i32}
-def ToString^BadQuotes.toString(self: BadQuotes) -> String = "quotes of field " + self.field.toString() + " are not closed"
+def (ToString & BadQuotes).toString(self: BadQuotes) -> String = "quotes of field " + self.field.toString() + " are not closed"
 
 export def fields(line: String) -> Result[Vec[String], BadQuotes] =
     # Most rows have no quotes, and this is much faster

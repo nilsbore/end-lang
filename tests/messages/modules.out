@@ -193,11 +193,11 @@ Error: `items` is only borrowed here, so it cannot be moved
 ────╯
 
 Error: `Describe` for `Own` is missing `rank`
-    ╭─[ tests/messages/modules/main.end:26:5 ]
+    ╭─[ tests/messages/modules/main.end:26:6 ]
     │
- 26 │ def Describe^Own.describe(self: Own) -> i32 = 1
-    │     ──────┬─────
-    │           ╰─────── here
+ 26 │ def (Describe & Own).describe(self: Own) -> i32 = 1
+    │      ───────┬──────
+    │             ╰──────── here
     │
     ├─[ tests/messages/modules/shop.end:5:5 ]
     │
@@ -207,11 +207,11 @@ Error: `Describe` for `Own` is missing `rank`
 ────╯
 
 Error: `describe` must have the type `(Own) -> String` to implement `Describe`, not `(Own) -> i32`
-    ╭─[ tests/messages/modules/main.end:26:18 ]
+    ╭─[ tests/messages/modules/main.end:26:22 ]
     │
- 26 │ def Describe^Own.describe(self: Own) -> i32 = 1
-    │                  ────┬───
-    │                      ╰───── here
+ 26 │ def (Describe & Own).describe(self: Own) -> i32 = 1
+    │                      ────┬───
+    │                          ╰───── here
     │
     ├─[ tests/messages/modules/shop.end:4:5 ]
     │
@@ -221,11 +221,11 @@ Error: `describe` must have the type `(Own) -> String` to implement `Describe`, 
 ────╯
 
 Error: `Describe` for `Other` is missing `rank`
-    ╭─[ tests/messages/modules/main.end:29:5 ]
+    ╭─[ tests/messages/modules/main.end:29:6 ]
     │
- 29 │ def Describe^Other.describe(self: Other) -> String = "other"
-    │     ───────┬──────
-    │            ╰──────── here
+ 29 │ def (Describe & Other).describe(self: Other) -> String = "other"
+    │      ────────┬───────
+    │              ╰───────── here
     │
     ├─[ tests/messages/modules/shop.end:5:5 ]
     │
@@ -247,7 +247,7 @@ Error: `Plain` does not implement `Order`
     │                                                         ────┬───
     │                                                             ╰───── `cheapest` asks for it here
     │
-    │ Help: Write `def Order^Plain.compare(a: Plain, b: Plain) -> i32 = ...`
+    │ Help: Write `def (Order & Plain).compare(a: Plain, b: Plain) -> i32 = ...`
 ────╯
 
 Error: `Plain` does not implement `Describe`
@@ -285,7 +285,7 @@ Error: `Plain` does not implement `ToString`
     │     ──┬──
     │       ╰──── `print` asks for it
     │
-    │ Help: Write `def ToString^Plain.toString(self: Plain) -> String = ...`
+    │ Help: Write `def (ToString & Plain).toString(self: Plain) -> String = ...`
 ────╯
 
 Error: `Plain` does not implement `Order`
@@ -295,6 +295,6 @@ Error: `Plain` does not implement `Order`
     │             ──┬─
     │               ╰─── `sort` asks for it
     │
-    │ Help: Write `def Order^Plain.compare(a: Plain, b: Plain) -> i32 = ...`
+    │ Help: Write `def (Order & Plain).compare(a: Plain, b: Plain) -> i32 = ...`
 ────╯
 

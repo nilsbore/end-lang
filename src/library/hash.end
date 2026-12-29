@@ -10,18 +10,18 @@
 export def type Digest without copy = {private bytes: Vec[u8]}
 
 # With 64 characters of `0` to `9` and `a` to `f`, as other programs show it.
-def ToString^Digest.toString(self: Digest) -> String =
+def (ToString & Digest).toString(self: Digest) -> String =
     let digits = "0123456789abcdef"
     self.bytes.items().map(fn(byte) => digits.slice(i32(byte / 16), i32(byte / 16) + 1) + digits.slice(i32(byte % 16), i32(byte % 16) + 1)).join("")
 
 export def Digest.bytes(self: Digest) -> Vec[u8] = self.bytes.share
 
 # Always takes the same time, so that nobody can find out how much was right.
-def Equal^Digest.equals(a: Digest, b: Digest) -> bool = sameBytes(a.bytes, b.bytes)
-def Hash^Digest.hash(digest: Digest) -> u64 = digest.toString().hash()
+def (Equal & Digest).equals(a: Digest, b: Digest) -> bool = sameBytes(a.bytes, b.bytes)
+def (Hash & Digest).hash(digest: Digest) -> u64 = digest.toString().hash()
 
 export def type BadDigest = {message: String}
-def ToString^BadDigest.toString(self: BadDigest) -> String = self.message
+def (ToString & BadDigest).toString(self: BadDigest) -> String = self.message
 
 export def parseDigest(text: String) -> Result[Digest, BadDigest] =
     let bytes = parseHex(text)

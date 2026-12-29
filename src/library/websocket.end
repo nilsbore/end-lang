@@ -31,7 +31,7 @@ export def type Message without copy = | Text(String) | Binary(Vec[u8])
 
 # The other side has ended it with a code that is not for a normal end. Those from 4000 on are for the program itself.
 export def type EndedWith = {code: i32, reason: String, message: String}
-def ToString^EndedWith.toString(self: EndedWith) -> String = self.message
+def (ToString & EndedWith).toString(self: EndedWith) -> String = self.message
 
 def type Lost = ConnectionLost | TimedOut
 
@@ -49,7 +49,7 @@ export def type WebSocket without copy = {
     private receiving: Mutex[i32],
     private cleanup: Cleanup,
 }
-def MustUse^WebSocket
+def MustUse & WebSocket
 
 def type Incoming without copy = {
     bytes: Vec[u8],
@@ -133,7 +133,7 @@ export def WebSocket.receive(self: WebSocket) -> Result[Option[Message], SocketE
 # All messages until the end, or until something goes wrong. If that matters, call `receive` in a loop.
 export def WebSocket.messages(self: WebSocket) -> Messages = {socket = self.share}
 export def type Messages without copy = {private socket: WebSocket}
-def Iterate[Message]^Messages.next(self: mut Messages) -> Option[Message] = self.socket.receive().ok()?
+def (Iterate[Message] & Messages).next(self: mut Messages) -> Option[Message] = self.socket.receive().ok()?
 
 # Ends it. What was sent before still arrives.
 export def WebSocket.close(self: given WebSocket) -> () = self.give.closeWith(1000, "")

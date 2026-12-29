@@ -1,7 +1,7 @@
 from mod import Ui, State, Binding, Screen, Look, Change, View, each, live, column, either, text, toggle, field
 
 def type Todo = {id: i32, title: String, done: bool}
-def Equal^Todo
+def Equal & Todo
 
 # What a window has after it did all changes. It checks that they make sense.
 def type Window without copy = {parts: Map[i32, Part]}

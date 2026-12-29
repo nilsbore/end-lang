@@ -1,6 +1,6 @@
 # Every parameter is borrowed unless it says `given`, also if its type is a type parameter.
 def type Tree without copy = {name: String, kids: Vec[Tree]}
-def ToString^Tree.toString(self: Tree) -> String = self.name + self.kids.toString()
+def (ToString & Tree).toString(self: Tree) -> String = self.name + self.kids.toString()
 
 def show(x: T) -> () for T: ToString = print(x)
 def copied(x: T) -> T for T: type = x.share

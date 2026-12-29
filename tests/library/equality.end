@@ -1,16 +1,16 @@
-# `def Equal^T` compares all parts
+# `def Equal & T` compares all parts
 def type Color = | Red | Green | Mixed(i32, String)
-def Equal^Color
+def Equal & Color
 def type Point = {x: i32, y: f64}
-def Equal^Point
+def Equal & Point
 def type Tree without copy = {name: String, kids: Vec[Tree], color: Option[Color]}
-def Equal^Tree
+def Equal & Tree
 def type List without copy = | End | Item(i32, List)
-def Equal^List
+def Equal & List
 def type Pair for T: type, U: type = {first: T, second: U}
-def Equal^Pair[T, U] for T: Equal, U: Equal
+def Equal & Pair[T, U] for T: Equal, U: Equal
 def type One = | One(i32)
-def Equal^One
+def Equal & One
 
 def test "variants and their values" =
     assert(Red == Red and Red != Green)

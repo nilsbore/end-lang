@@ -20,7 +20,7 @@
 # - Other characters mean themselves, and those with a meaning do after a `\`. `quoted(text)` writes a text like that
 
 export def type BadRegex = {position: i32, message: String}
-def ToString^BadRegex.toString(self: BadRegex) -> String = self.message
+def (ToString & BadRegex).toString(self: BadRegex) -> String = self.message
 
 export def type Regex without copy = {
     # The pattern as it was written
@@ -33,7 +33,7 @@ export def type Regex without copy = {
     # For each byte, whether a match can start with it
     private first: Vec[u8],
 }
-def ToString^Regex.toString(self: Regex) -> String = self.pattern
+def (ToString & Regex).toString(self: Regex) -> String = self.pattern
 
 # A text as a pattern that only fits exactly this text.
 export def quoted(text: String) -> String =
@@ -76,7 +76,7 @@ export def Regex.fits(self: Regex, text: String) -> Option[Match] = self.search(
 export def Regex.findAll(self: Regex, text: String) -> Matches = {regex = self.share, text, at = 0, last = -1}
 
 export def type Matches without copy = {private regex: Regex, private text: String, private at: i32, private last: i32}
-def Iterate[Match]^Matches.next(self: mut Matches) -> Option[Match] =
+def (Iterate[Match] & Matches).next(self: mut Matches) -> Option[Match] =
     while self.at <= self.text.len():
         let found = self.regex.search(self.text, self.at, false)?
         self.at = found.end
@@ -89,7 +89,7 @@ def Iterate[Match]^Matches.next(self: mut Matches) -> Option[Match] =
     None
 
 # With something else in all places, which can depend on what was found.
-export def Regex.replaceAll(self: Regex, text: String, other: (Match) -> String) -> String^MustUse =
+export def Regex.replaceAll(self: Regex, text: String, other: (Match) -> String) -> String & MustUse =
     let parts: Vec[String] = []
     let at = 0
     for found in self.findAll(text).give:

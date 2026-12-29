@@ -348,7 +348,7 @@ impl<'a> Infer<'a> {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.unify(a, b))
     }
 
-    /// `Person` and `Person^{name: String}` are the same type.
+    /// `Person` and `Person & {name: String}` are the same type.
     fn same_facts(&mut self, a: &Ty, b: &Ty) -> bool {
         // Also ends the comparison of types that contain themselves.
         if self.resolve(a) == self.resolve(b) {
@@ -921,7 +921,7 @@ impl<'a> Infer<'a> {
                 if trait_.args.is_empty() {
                     return format!("`{}`", self.env.show(target));
                 }
-                format!("`{}^{}`", self.env.show_trait(&trait_.subst(args)), self.env.show(target))
+                format!("`{} & {}`", self.env.show_trait(&trait_.subst(args)), self.env.show(target))
             }
         }
     }
@@ -1166,9 +1166,9 @@ impl<'a> Infer<'a> {
             _ => return String::new(),
         };
         let member = match &def.members[..] {
-            [] => return format!(". Write `def {}^{}`", def.name, name),
+            [] => return format!(". Write `def {} & {}`", def.name, name),
             _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
-                return format!(". Write `def Equal^{}` to compare all parts", name);
+                return format!(". Write `def Equal & {}` to compare all parts", name);
             }
             [member] => member,
             _ => return String::new(),
@@ -1181,7 +1181,7 @@ impl<'a> Infer<'a> {
         };
         let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
         let result = self.env.show(&member.result.subst(own));
-        format!(". Write `def {}^{}.{}({}) -> {} = ...`", def.name, name, member.name, params.join(", "), result)
+        format!(". Write `def ({} & {}).{}({}) -> {} = ...`", def.name, name, member.name, params.join(", "), result)
     }
 
     /// Why a tuple does not implement a trait that others do: because of one of its values, or because it is too long.

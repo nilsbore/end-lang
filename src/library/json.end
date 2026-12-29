@@ -19,13 +19,13 @@ export def type Json without copy =
 
 # A number that is valid in JSON.
 export def type Digits = {private text: String}
-def ToString^Digits.toString(self: Digits) -> String = self.text
-def Equal^Digits
+def (ToString & Digits).toString(self: Digits) -> String = self.text
+def Equal & Digits
 
-def Equal^Json
+def Equal & Json
 
 export def type JsonError = {line: i32, column: i32, message: String}
-def ToString^JsonError.toString(self: JsonError) -> String = self.message
+def (ToString & JsonError).toString(self: JsonError) -> String = self.message
 
 # Reading
 
@@ -193,8 +193,8 @@ def Parser.hex(self: mut Parser, at: i32) -> Result[u32, JsonError] =
 
 export def type Missing = {path: String, message: String}
 export def type WrongType = {path: String, message: String}
-def ToString^Missing.toString(self: Missing) -> String = self.message
-def ToString^WrongType.toString(self: WrongType) -> String = self.message
+def (ToString & Missing).toString(self: Missing) -> String = self.message
+def (ToString & WrongType).toString(self: WrongType) -> String = self.message
 
 # A part of a document, which knows where it is, so that errors can say it.
 export def type Part without copy = {value: Json, path: String}
@@ -297,25 +297,25 @@ export def trait ToJson for T: type = {
 
 def digits(text: String) -> Json = Number({text})
 
-def ToJson^Json.toJson(self: Json) -> Json = self.share
-def ToJson^bool.toJson(self: bool) -> Json = Bool(self)
-def ToJson^i8.toJson(self: i8) -> Json = digits(self.toString())
-def ToJson^i16.toJson(self: i16) -> Json = digits(self.toString())
-def ToJson^i32.toJson(self: i32) -> Json = digits(self.toString())
-def ToJson^i64.toJson(self: i64) -> Json = digits(self.toString())
-def ToJson^u8.toJson(self: u8) -> Json = digits(self.toString())
-def ToJson^u16.toJson(self: u16) -> Json = digits(self.toString())
-def ToJson^u32.toJson(self: u32) -> Json = digits(self.toString())
-def ToJson^u64.toJson(self: u64) -> Json = digits(self.toString())
-def ToJson^f64.toJson(self: f64) -> Json =
+def (ToJson & Json).toJson(self: Json) -> Json = self.share
+def (ToJson & bool).toJson(self: bool) -> Json = Bool(self)
+def (ToJson & i8).toJson(self: i8) -> Json = digits(self.toString())
+def (ToJson & i16).toJson(self: i16) -> Json = digits(self.toString())
+def (ToJson & i32).toJson(self: i32) -> Json = digits(self.toString())
+def (ToJson & i64).toJson(self: i64) -> Json = digits(self.toString())
+def (ToJson & u8).toJson(self: u8) -> Json = digits(self.toString())
+def (ToJson & u16).toJson(self: u16) -> Json = digits(self.toString())
+def (ToJson & u32).toJson(self: u32) -> Json = digits(self.toString())
+def (ToJson & u64).toJson(self: u64) -> Json = digits(self.toString())
+def (ToJson & f64).toJson(self: f64) -> Json =
     if self - self != 0.0: panic("JSON has no number for " + self.toString())
     digits(self.toString())
-def ToJson^String.toJson(self: String) -> Json = Text(self)
-def ToJson^Option[T].toJson(self: Option[T]) -> Json for T: ToJson = match self:
+def (ToJson & String).toJson(self: String) -> Json = Text(self)
+def (ToJson & Option[T]).toJson(self: Option[T]) -> Json for T: ToJson = match self:
     | Some(value) => value.toJson()
     | None => Null
-def ToJson^Vec[T].toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
-def ToJson^Map[String, T].toJson(self: Map[String, T]) -> Json for T: ToJson =
+def (ToJson & Vec[T]).toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
+def (ToJson & Map[String, T]).toJson(self: Map[String, T]) -> Json for T: ToJson =
     let entries: Map[String, Json] = Map.new()
     for (key, value) in self: entries[key] = value.toJson()
     Object(entries)
@@ -329,7 +329,7 @@ export def object(entries: Vec[(String, Json)]) -> Json =
     Object(found)
 
 # On one line, for other programs.
-def ToString^Json.toString(self: Json) -> String =
+def (ToString & Json).toString(self: Json) -> String =
     let parts: Vec[String] = []
     self.write(parts.mut, "", "", "")
     join(parts, "")

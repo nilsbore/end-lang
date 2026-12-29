@@ -71,10 +71,10 @@ def trait Add for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
 def sum(x: T, y: T) -> T for T: Add = x.add(y)
 
@@ -128,10 +128,10 @@ def trait Add for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
 def increment(x: T) -> T for T: Add = x.add(x)
 
@@ -185,9 +185,9 @@ def trait Display for T: type = {
     show: (T) -> String,
 }
 
-open Display^Person
+open Display & Person
 def show(p: Person) -> String = p.name
-close Display^Person
+close Display & Person
 "#,
     );
 }
@@ -198,9 +198,9 @@ fn complete_module_registry_1() {
         r#"
 def type Counter = { value: i32 }
 def trait Add for T: type = { add: (T, T) -> T }
-open Add^Counter
+open Add & Counter
 def add(a: Counter, b: Counter) -> Counter = a
-close Add^Counter
+close Add & Counter
 "#,
     );
 }
@@ -261,9 +261,9 @@ def trait Greet for T: type = {
 
 def type Person = { name: String, age: i32 }
 
-open Greet^Person
+open Greet & Person
 def greet(self: Person, greeting: String) -> String = greeting
-close Greet^Person
+close Greet & Person
 
 def test_method_with_args() -> String =
     let p: Person = { name = "Alice", age = 30 }
@@ -286,21 +286,21 @@ def trait Multiply for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
-open Multiply^Number
+open Multiply & Number
 def multiply(a: Number, b: Number) -> Number =
     Number(value = a.value * b.value)
-close Multiply^Number
+close Multiply & Number
 
 def addTwice(x: T, y: T) -> T for T: Add =
     let temp = x.add(y)
     temp.add(y)
 
-def multiplyAndAdd(x: T, y: T) -> T for T: Add^Multiply =
+def multiplyAndAdd(x: T, y: T) -> T for T: Add & Multiply =
     let prod = x.multiply(y)
     addTwice(prod, x)
 
@@ -322,10 +322,10 @@ def trait Add for T: type = {
 
 def type Counter = {value: i32}
 
-open Add^Counter
+open Add & Counter
 def add(a: Counter, b: Counter) -> Counter =
     Counter(value = a.value + b.value)
-close Add^Counter
+close Add & Counter
 
 def double(x: T) -> T for T: Add = x.add(x)
 
@@ -407,9 +407,9 @@ fn enhanced_intersection_types_in_blocks() {
         r#"
 def type Counter = { value: i32 }
 def trait Add for T: type = { add: (T, T) -> T }
-open Add^Counter
+open Add & Counter
 def add(a: Counter, b: Counter) -> Counter = a
-close Add^Counter
+close Add & Counter
 
 def type Option for T: type =
     | None
@@ -452,9 +452,9 @@ fn enhancement_registry_population() {
 def type Person = { name: String }
 def trait Add for T: type = {}
 
-open Add^Person
+open Add & Person
 def add(a: Person, b: Person) -> Person = a
-close Add^Person
+close Add & Person
 "#,
         "`add` is not a member",
     );
@@ -730,9 +730,9 @@ fn in_place_enhancement_with_debug_output() {
 def type Person = { name: String }
 def trait Display for T: type = { show: (T) -> String }
 
-open Display^Person
+open Display & Person
 def show(p: Person) -> String = p.name
-close Display^Person
+close Display & Person
 "#,
     );
 }
@@ -1016,11 +1016,11 @@ def type Counter = {
     value: i32,
 }
 
-open Add^Counter
+open Add & Counter
 
 def add(a: Counter, b: Counter) -> Counter = a
 
-close Add^Counter
+close Add & Counter
 "#,
     );
 }
@@ -1038,11 +1038,11 @@ def trait Display for T: type = {
 }
 
 # MyCounter is local, Display is local -> should work
-open Display^MyCounter
+open Display & MyCounter
 
 def show(c: MyCounter) -> String = "counter"
 
-close Display^MyCounter
+close Display & MyCounter
 "#,
     );
 }
@@ -1058,10 +1058,10 @@ def trait Fluent for T: type = {
 
 def type FluentNumber = { value: i32 }
 
-open Fluent^FluentNumber
+open Fluent & FluentNumber
 def setValue(self: FluentNumber, newValue: i32) -> FluentNumber = FluentNumber(value = newValue)
 def getValue(self: FluentNumber) -> i32 = self.value
-close Fluent^FluentNumber
+close Fluent & FluentNumber
 
 def test() -> i32 =
     let num: FluentNumber = FluentNumber(value = 0)
@@ -1101,12 +1101,12 @@ def trait Multiply for T: type = {
 
 def type Number = { value: i32 }
 
-open Add^Number
+open Add & Number
 def add(self: Number, other: Number) -> Number = Number(value = 42)
-close Add^Number
-open Multiply^Number
+close Add & Number
+open Multiply & Number
 def multiply(self: Number, other: Number) -> Number = Number(value = 84)
-close Multiply^Number
+close Multiply & Number
 
 def test() -> Number =
     let a: Number = Number(value = 5)
@@ -1127,9 +1127,9 @@ def trait Calculator for T: type = {
 
 def type Calc = { name: String }
 
-open Calculator^Calc
+open Calculator & Calc
 def calculate(self: Calc, a: i32, b: i32, c: i32) -> i32 = a + b + c
-close Calculator^Calc
+close Calculator & Calc
 
 def test() -> i32 =
     let calc: Calc = { name = "test" }
@@ -1168,11 +1168,11 @@ def type Person = {
     age: i32,
 }
 
-open Greet^Person
+open Greet & Person
 
 def greet(self: Person, greeting: String) -> String = greeting
 
-close Greet^Person
+close Greet & Person
 
 def test(p: Person) -> String = p.greet("Hello")
 "#,
@@ -1189,9 +1189,9 @@ def trait Display for T: type = {
 
 def type Person = { name: String, age: i32 }
 
-open Display^Person
+open Display & Person
 def show(self: Person) -> String = self.name
-close Display^Person
+close Display & Person
 
 def test() -> String =
     let obj: Person = { name = "Alice", age = 30 }
@@ -1209,9 +1209,9 @@ def type Counter = { value: i32 }
 
 def regularFunction() -> i32 = 42
 
-open Add^Counter
+open Add & Counter
 def traitMethod() -> i32 = 42  
-close Add^Counter
+close Add & Counter
 
 def anotherRegularFunction() -> i32 = 42
 "#,
@@ -1310,14 +1310,14 @@ def trait Show for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
-open Show^Number
+open Show & Number
 def show(self: Number) -> String = "num"
-close Show^Number
+close Show & Number
 
 def combine(a: T, b: U) -> T for T: Add, U: Show =
     let msg = b.show()
@@ -1344,12 +1344,12 @@ def type Number = {
     value: i32,
 }
 
-open Math^Number
+open Math & Number
 
 def add(a: Number, b: Number) -> Number = a
 def multiply(a: Number, b: Number) -> Number = a
 
-close Math^Number
+close Math & Number
 "#,
     );
 }
@@ -1368,16 +1368,16 @@ def trait Print for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
-open Print^Number
+open Print & Number
 def print(self: Number) -> String = "number"
-close Print^Number
+close Print & Number
 
-def processAndDisplay(x: T, y: T) -> String for T: Add^Print =
+def processAndDisplay(x: T, y: T) -> String for T: Add & Print =
     let sum = x.add(y)
     sum.print()
 
@@ -1470,17 +1470,17 @@ def trait Add for T: type = {
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
-open Multiply^Number
+open Multiply & Number
 def multiply(a: Number, b: Number) -> Number =
     Number(value = a.value * b.value)
-close Multiply^Number
+close Multiply & Number
 
-def compute(a: T, b: T) -> T for T: Add^Multiply =
+def compute(a: T, b: T) -> T for T: Add & Multiply =
     let sum = a.add(b)
     sum.multiply(a)
 
@@ -1555,11 +1555,11 @@ def trait A for T: type = {}
 def trait B for T: type = {}
 def type MyType = { x: i32 }
 
-open A^MyType
-open B^MyType
+open A & MyType
+open B & MyType
 def method() -> i32 = 42
-close B^MyType  
-close A^MyType
+close B & MyType  
+close A & MyType
 "#,
         "`method` is not a member",
     );
@@ -1642,11 +1642,11 @@ fn orphan_rule_in_method_collection() {
     rejects(
         r#"
 # Both i32 and String are built-in (external) types
-open i32^String
+open i32 & String
 
 def convert(x: i32) -> String = "test"
 
-close i32^String
+close i32 & String
 "#,
         "no value can have both",
     );
@@ -1657,9 +1657,9 @@ fn orphan_rule_with_open_blocks() {
     accepts(
         r#"
 # Open block appears before type definitions - should now work with two-pass approach
-open Processor^DataProcessor
+open Processor & DataProcessor
 def process(dp: DataProcessor) -> ProcessedResult = { output = "processed" }
-close Processor^DataProcessor
+close Processor & DataProcessor
 
 def type DataProcessor = { 
     input: String,
@@ -1736,9 +1736,9 @@ def person1: Person = { name = "Alice" }
 def getName(p: Person) -> String = p.name
 
 # LATER: Open block should enhance all existing Person types
-open Display^Person
+open Display & Person
 def show(p: Person) -> String = p.name
-close Display^Person
+close Display & Person
 
 # Variables declared AFTER should also get enhanced type
 def person2: Person = { name = "Bob" }
@@ -1759,10 +1759,10 @@ def counter1: Counter = { value = 10 }
 # Early function using base type
 def getCounterValue(c: Counter) -> i32 = c.value
 
-# Later: open block should retroactively enhance ALL Counter types to Counter^Add
-open Add^Counter
+# Later: open block should retroactively enhance ALL Counter types to Counter & Add
+open Add & Counter
 def add(a: Counter, b: Counter) -> Counter = { value = a.value + b.value }
-close Add^Counter
+close Add & Counter
 
 # After open block: all Counter types are enhanced but we don't test method dispatch yet
 def counter2: Counter = { value = 20 }
@@ -1877,9 +1877,9 @@ def trait Add for T: type = {
     add: (T, T) -> T
 }
 
-open Add^i32
+open Add & i32
 def add(a: i32, b: i32) -> i32 = a + b
-close Add^i32
+close Add & i32
 
 def sum(x: T, y: T) -> T for T: Add = x.add(y)
 
@@ -1902,10 +1902,10 @@ def sum(x: T, y: T) -> T for T: Add = x.add(y)
 
 def type Number = {value: i32}
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number =
     Number(value = a.value + b.value)
-close Add^Number
+close Add & Number
 
 def test() -> Number =
     let n = Number(value = 5)
@@ -1925,7 +1925,7 @@ def type Person = {
 }
 
 # This should work because:
-# 1. Person gets stored as Person^{name: String}^{age: i32} 
+# 1. Person gets stored as Person & {name: String} & {age: i32} 
 # 2. When we access p: Person, we get the full intersection type
 # 3. Member access p.name works through intersection field lookup
 def getPersonInfo(p: Person) -> String = p.name
@@ -1955,11 +1955,11 @@ def trait Add for T: type = {
     add: (T, T) -> T,
 }
 
-open Add^Person
+open Add & Person
 
 def add(a: Person, b: Person) -> Person = a
 
-close Add^Person
+close Add & Person
 
 def alice: Person = {
     name = "Alice",
@@ -1982,11 +1982,11 @@ def trait ExternalTrait for T: type = {
 }
 
 # This should be allowed: MyType is locally defined
-open ExternalTrait^MyType
+open ExternalTrait & MyType
 
 def process(x: MyType) -> MyType = x
 
-close ExternalTrait^MyType
+close ExternalTrait & MyType
 
 def instance: MyType = {
     value = 42,
@@ -2011,13 +2011,13 @@ def trait Multiply for T: type = {
     multiply: (T, T) -> T,
 }
 
-open Add^Number
+open Add & Number
 def add(a: Number, b: Number) -> Number = a
-close Add^Number
+close Add & Number
 
-open Multiply^Number  
+open Multiply & Number  
 def multiply(a: Number, b: Number) -> Number = a
-close Multiply^Number
+close Multiply & Number
 
 def num: Number = {
     value = 42,
@@ -2032,11 +2032,11 @@ fn week4_orphan_rule_enforcement() {
         r#"
 # This should fail orphan rule: neither i32 nor String are locally defined
 # Both are built-in types, so neither is defined in current module
-open i32^String
+open i32 & String
 
 def convert(x: i32) -> String = "test"
 
-close i32^String
+close i32 & String
 "#,
         "no value can have both",
     );
@@ -2060,11 +2060,11 @@ def trait Incrementable for T: type = {
 }
 
 # This enhancement should apply to ALL Counter variables in the module
-open Incrementable^Counter
+open Incrementable & Counter
 
 def increment(c: Counter) -> Counter = c
 
-close Incrementable^Counter
+close Incrementable & Counter
 
 def anotherCounter: Counter = {
     count = 5,

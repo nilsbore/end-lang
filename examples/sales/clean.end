@@ -23,13 +23,13 @@ export def type Invalid = {column: String, text: String}
 export def type UnknownProduct = {code: String}
 export def type Problem = BadQuotes | WrongColumns | Missing | Invalid | UnknownProduct
 
-def ToString^WrongColumns.toString(self: WrongColumns) -> String = "expected 6 columns, found " + self.found.toString()
-def ToString^Missing.toString(self: Missing) -> String = self.column + " is missing"
-def ToString^Invalid.toString(self: Invalid) -> String = self.column + " is invalid: " + self.text
-def ToString^UnknownProduct.toString(self: UnknownProduct) -> String = "unknown product " + self.code
+def (ToString & WrongColumns).toString(self: WrongColumns) -> String = "expected 6 columns, found " + self.found.toString()
+def (ToString & Missing).toString(self: Missing) -> String = self.column + " is missing"
+def (ToString & Invalid).toString(self: Invalid) -> String = self.column + " is invalid: " + self.text
+def (ToString & UnknownProduct).toString(self: UnknownProduct) -> String = "unknown product " + self.code
 
-def ToString^Date.toString(self: Date) -> String = join([self.year.toString(), two(self.month), two(self.day)], "-")
-def Order^Date.compare(a: Date, b: Date) -> i32 = (a.year, a.month, a.day).compare((b.year, b.month, b.day))
+def (ToString & Date).toString(self: Date) -> String = join([self.year.toString(), two(self.month), two(self.day)], "-")
+def (Order & Date).compare(a: Date, b: Date) -> i32 = (a.year, a.month, a.day).compare((b.year, b.month, b.day))
 
 export def two(n: i32) -> String = if n < 10: "0" + n.toString()
 else: n.toString()

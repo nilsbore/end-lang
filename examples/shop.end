@@ -7,8 +7,8 @@ def type Supplier = {name: String, street: String, city: String, minimum: i64}
 
 def type Order = {id: i32, customer: String, item: String, count: i32, date: Date}
 # An order gets more fields on its way
-def type Priced = Order^{price: i64}
-def type Packed = Priced^{parcels: i32}
+def type Priced = Order & {price: i64}
+def type Packed = Priced & {parcels: i32}
 
 def type Refund = {order: i32, price: i64, count: i32, date: Date, reason: String}
 def type Purchase = {supplier: String, item: String, price: i64, count: i32, date: Date}

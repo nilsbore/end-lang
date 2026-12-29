@@ -13,12 +13,12 @@ def mmul(a: tensor[f64, M, N], b: tensor[f64, N, L]) -> tensor[f64, M, L] for L:
 def shape(t: tensor[T, M, N]) -> (i32, i32) for T: type, M: size, N: size = (M, N)
 def identity() -> tensor[f64, N, N] for N: size = tensor.build(fn(i, j) => if i == j: 1.0
     else: 0.0)
-def ToString^tensor[T, M, N].toString(self: tensor[T, M, N]) -> String for T: ToString, M: size, N: size =
+def (ToString & tensor[T, M, N]).toString(self: tensor[T, M, N]) -> String for T: ToString, M: size, N: size =
     self.rows.toString()
 
 # A trait with a size, and an implementation for one size only
 def trait Flat for A: type, T: type, N: size = {flat: (A) -> Array[T, N]}
-def Flat[T, 4]^tensor[T, 2, 2].flat(a: tensor[T, 2, 2]) -> Array[T, 4] for T: type =
+def (Flat[T, 4] & tensor[T, 2, 2]).flat(a: tensor[T, 2, 2]) -> Array[T, 4] for T: type =
     [a.rows[0][0].share, a.rows[0][1].share, a.rows[1][0].share, a.rows[1][1].share]
 def type Row = Array[i32, 3]
 def type Tree without copy = {n: i32, kids: Array[Option[Tree], 2]}

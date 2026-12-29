@@ -153,7 +153,7 @@ impl Parser {
         let text = |token: &Token| token.to_string().trim_matches('`').to_string();
         let found = self.peek();
         Some(match (expected, before(1), found) {
-            (_, _, Token::AndAnd) => "Write `and`".to_string(),
+            (_, _, Token::AndAnd | Token::Amp) => "Write `and`".to_string(),
             (_, _, Token::OrOr) => "Write `or`".to_string(),
             (_, _, Token::Bang) => "Write `not`".to_string(),
             ("a definition", _, Token::Slash) => "A comment starts with `#`".to_string(),
@@ -417,8 +417,8 @@ impl Parser {
         let mut items = Vec::new();
         loop {
             let (name, span) = self.name("a name to import")?;
-            // `Add^Number` is stored with the type first.
-            let name = match self.eat(&Token::Hat) {
+            // `Add & Number` is stored as `Number & Add`, with the type first.
+            let name = match self.eat(&Token::Amp) {
                 true => format!("{}^{}", self.name("a type name")?.0, name),
                 false => name,
             };
@@ -549,25 +549,45 @@ impl Parser {
             match self.peek_at(1) {
                 Token::Colon => return Ok(Def::Const(self.constant()?)),
                 Token::LParen => return Ok(Def::Func(self.function(None)?)),
-                Token::Dot | Token::DoubleColon | Token::Hat | Token::LBracket => {}
+                Token::Dot | Token::DoubleColon | Token::Amp | Token::LBracket => {}
                 _ => {
                     self.advance();
                     return self.unexpected("`(` or `:` after the name");
                 }
             }
         }
-        if !matches!(self.peek(), Token::Ident(_)) && !is_builtin_type(self.peek()) {
+        // `def (Show & Box).show(...)`
+        let parenthesized = self.at(&Token::LParen);
+        if !parenthesized && !matches!(self.peek(), Token::Ident(_)) && !is_builtin_type(self.peek()) {
             self.name("a name")?;
         }
-        let owner = self.intersection_type()?;
+        let owner = match parenthesized {
+            true => {
+                self.advance();
+                let owner = self.intersection_type()?;
+                self.expect(Token::RParen)?;
+                owner
+            }
+            false => self.intersection_type()?,
+        };
         if matches!(owner.0, Type::Intersection(..)) && matches!(self.peek(), Token::Newline | Token::For | Token::Eof) {
             return Ok(Def::Implement(self.implement(owner)?));
+        }
+        if matches!(owner.0, Type::Intersection(..)) && !parenthesized && self.at(&Token::Dot) {
+            let method = match self.peek_at(1) {
+                Token::Ident(name) => name.clone(),
+                _ => "name".to_string(),
+            };
+            return Err(Diagnostic::new(
+                format!("a method of `{0}` needs parentheses around it. Write `def ({0}).{1}(...)`", owner.0, method),
+                owner.1,
+            ));
         }
         self.expect(Token::Dot)?;
         Ok(Def::Func(self.function(Some(owner))?))
     }
 
-    /// `def Equal^Pair[T] for T: Equal`
+    /// `def Equal & Pair[T] for T: Equal`
     fn implement(&mut self, ty: Spanned<Type>) -> Parse<Implement> {
         let generics = self.optional_generics()?;
         let span = &ty.1;
@@ -718,7 +738,7 @@ fn builtin_type(token: &Token) -> Option<LiteralType> {
     })
 }
 
-// Types. From loosest to tightest: `->`, permissions, `^`.
+// Types. From loosest to tightest: `->`, permissions, `|`, `&`.
 impl Parser {
     fn type_(&mut self) -> Parse<Spanned<Type>> {
         self.nested(|parser| {
@@ -802,7 +822,7 @@ impl Parser {
         Ok((Place { root, fields }, self.span_from(start)))
     }
 
-    /// `A | B^C` is an `A`, or something that is both `B` and `C`.
+    /// `A | B & C` is an `A`, or something that is both `B` and `C`.
     fn union_type(&mut self) -> Parse<Spanned<Type>> {
         let start = self.span().start;
         let first = self.intersection_type()?;
@@ -819,7 +839,7 @@ impl Parser {
     fn intersection_type(&mut self) -> Parse<Spanned<Type>> {
         let start = self.span().start;
         let mut ty = self.simple_type()?;
-        while self.eat(&Token::Hat) {
+        while self.eat(&Token::Amp) {
             let right = self.simple_type()?;
             ty = (
                 Type::Intersection(Box::new(ty), Box::new(right)),
@@ -1652,7 +1672,7 @@ mod tests {
 
     #[test]
     fn test_export_open_block() {
-        let input = "export open Print^Number";
+        let input = "export open Print & Number";
         let program = parse_test_program(input).expect("Should parse export open");
 
         match &program.defs[0] {
@@ -1669,7 +1689,7 @@ mod tests {
 
     #[test]
     fn test_private_open_block() {
-        let input = "open LocalTrait^Number";
+        let input = "open LocalTrait & Number";
         let program = parse_test_program(input).expect("Should parse private open");
 
         match &program.defs[0] {
@@ -1738,7 +1758,7 @@ mod tests {
     #[test]
     fn traits_can_be_implemented_without_a_body() {
         let program = parse_test_program(
-            "def type A without copy = i32\ndef Equal^A\ndef MustUse^B[T] for T: type\ndef B^Equal\ndef without(copy: i32) -> i32 = copy\ndef Equal^A.equals(a: A, b: A) -> bool = true",
+            "def type A without copy = i32\ndef Equal & A\ndef MustUse & B[T] for T: type\ndef B & Equal\ndef without(copy: i32) -> i32 = copy\ndef (Equal & A).equals(a: A, b: A) -> bool = true",
         )
         .unwrap();
         let found = program.defs.iter().map(|def| match def {
@@ -1751,7 +1771,10 @@ mod tests {
         for (wrong, message) in [
             ("def type A without = i32", "expected `copy` after `without`"),
             ("def type A = i32 without copy", "expected end of line"),
-            ("def Equal^A = 1", "expected `.`"),
+            ("def Equal & A = 1", "expected `.`"),
+            ("def Equal & A.equals(a: A, b: A) -> bool = true", "a method of `Equal & A` needs parentheses around it. Write `def (Equal & A).equals(...)`"),
+            ("def (Equal & A.equals(a: A, b: A) -> bool = true", "this `(` is never closed"),
+            ("def Equal^A", "`^` has no meaning here. Write `&`, as in `i32 & Add`"),
             ("def A", "expected `(` or `:` after the name"),
             ("def A[i32]", "expected `.`"),
         ] {
@@ -1787,7 +1810,7 @@ mod tests {
 
     #[test]
     fn test_from_import_with_enhancements() {
-        let input = "from utils import Print^Number, Scale^Vector";
+        let input = "from utils import Print & Number, Scale & Vector";
         let import = parse_test_import(input).expect("Should parse enhancement import");
 
         match import {
@@ -1888,7 +1911,7 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn test_complex_enhancement_imports() {
-        let input = "from math.advanced import Add^Number, Multiply^Vector, Print^Circle";
+        let input = "from math.advanced import Add & Number, Multiply & Vector, Print & Circle";
         let import = parse_test_import(input).expect("Should parse complex enhancement import");
 
         match import {
@@ -1938,7 +1961,7 @@ def localHelper() -> i32 = 42
             "export def type A = {x: i32}",
             "export def func() -> i32 = 42",
             "export def const: i32 = 42",
-            "export open Print^A",
+            "export open Print & A",
         ];
 
         for input in valid_inputs {
@@ -2027,6 +2050,7 @@ def localHelper() -> i32 = 42
         assert!(error("def x: bool = -not b").starts_with("`not` would take everything"));
         assert_eq!(error("def x: bool = a && b"), "expected end of line, found `&&`. Write `and` @ &&");
         assert_eq!(error("def x: bool = a || b"), "expected end of line, found `||`. Write `or` @ ||");
+        assert_eq!(error("def x: bool = a & b"), "expected end of line, found `&`. Write `and` @ &");
         assert_eq!(error("def x: bool = !b"), "expected an expression, found `!`. Write `not` @ !");
     }
 
@@ -2050,9 +2074,11 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn types() {
-        assert_eq!(ty("A^B^C[T]"), "A^B^C[T]");
+        assert_eq!(ty("A & B & C[T]"), "A & B & C[T]");
+        assert_eq!(ty("(A | B) & C"), "(A | B) & C");
+        assert_eq!(ty("A | B & C"), "A | B & C");
         assert_eq!(ty("mut Person"), "mut Person");
-        assert_eq!(ty("ref[p, q.a.b] A^B"), "ref[p, q.a.b] A^B");
+        assert_eq!(ty("ref[p, q.a.b] A & B"), "ref[p, q.a.b] A & B");
         assert_eq!(ty("Vec[ref Person]"), "Vec[ref Person]");
         assert_eq!(ty("(A)"), "A");
         assert_eq!(ty("(A) -> B"), "fn/1 -> B");
@@ -2145,12 +2171,12 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn one_of_several_types() {
-        let program = parse_program("def type A = B | C^D |\n    E[F | G]\ndef type H = | B | C").unwrap();
+        let program = parse_program("def type A = B | C & D |\n    E[F | G]\ndef type H = | B | C").unwrap();
         let shown = |index: usize| match &program.defs[index] {
             Def::Type(def) => def.ty.0.to_string(),
             other => panic!("{:?}", other),
         };
-        assert_eq!(shown(0), "B | C^D | E[F | G]");
+        assert_eq!(shown(0), "B | C & D | E[F | G]");
         // With a `|` in front, it is an enum.
         assert!(matches!(&program.defs[1], Def::Type(def) if matches!(def.ty.0, Type::Enum(_))));
         assert!(parse_program("def f(x: given A | B) -> (C | D) -> E | F = match x:\n    | bool(y) => y").is_ok());
@@ -2416,7 +2442,7 @@ def localHelper() -> i32 = 42
     fn methods_name_the_type_they_belong_to() {
         for (source, owner) in [
             ("def Person.greet(self: Person) -> () = ()", "Person"),
-            ("def Add^Vec[T].add(a: Vec[T]) -> Vec[T] for T: Add = a", "Add^Vec[T]"),
+            ("def (Add & Vec[T]).add(a: Vec[T]) -> Vec[T] for T: Add = a", "Add & Vec[T]"),
             ("def str.len(self: str) -> i32 = 0", "str"),
         ] {
             match &parse_program(source).expect(source).defs[0] {

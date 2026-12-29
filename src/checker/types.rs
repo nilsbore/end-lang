@@ -110,7 +110,7 @@ pub enum Ty {
     /// Such as `N + 2 * M + 1`: how often each product of parameters is there, and the number that is added. Only made by `Polynomial::size`, so
     /// that sizes which are always the same look the same.
     Sum(Vec<(Vec<Ty>, u64)>, u64),
-    /// What `^` and `{...}` build: any number of named types, and fields.
+    /// What `&` and `{...}` build: any number of named types, and fields.
     Meet(Meet),
     /// `A | B`, one of these types. Only made by `Ty::union`, so that the order in which they were
     /// written does not matter.
@@ -564,7 +564,7 @@ pub struct GenericParam {
 pub struct Claims {
     /// Type arguments must satisfy their bounds, and intersections must not conflict.
     pub types: Vec<(Ty, Span)>,
-    /// `Person^Printable` claims that `Person` implements `Printable`.
+    /// `Person & Printable` claims that `Person` implements `Printable`.
     pub traits: Vec<(Ty, TraitRef, Span)>,
     /// The arguments of a trait must satisfy its bounds, when it is implemented for this type.
     pub trait_args: Vec<(Ty, TraitRef, Span)>,
@@ -605,7 +605,7 @@ pub struct TypeDef {
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,
-    /// Traits in the definition, as in `def type A = B^Printable`. They must be implemented
+    /// Traits in the definition, as in `def type A = B & Printable`. They must be implemented
     /// before a value of the type can be built.
     pub required_traits: Vec<TraitRef>,
     pub claims: Claims,
@@ -1002,7 +1002,7 @@ impl Env {
                         .collect();
                     parts.push(format!("{{{}}}", fields.join(", ")));
                 }
-                parts.join("^")
+                parts.join(" & ")
             }
             Ty::Held(Hold::Ref, ty) => format!("ref {}", self.show(ty)),
             Ty::Held(Hold::Mut | Hold::MutParam, ty) => format!("mut {}", self.show(ty)),

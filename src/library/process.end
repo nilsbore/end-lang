@@ -18,7 +18,7 @@ export def type Command without copy = {
     private input: Option[String],
     private limit: Option[Duration],
 }
-def MustUse^Command
+def MustUse & Command
 
 # It is searched where the shell would look for it, if the name has no `/`.
 export def command(program: String, args: Vec[String]) -> Command =
@@ -62,8 +62,8 @@ export def type NotStarted = {message: String}
 
 # It ended with another code than 0. `errors` is what it wrote to the error output, if that was not shown.
 export def type Failed = {code: i32, errors: String, message: String}
-def ToString^NotStarted.toString(self: NotStarted) -> String = self.message
-def ToString^Failed.toString(self: Failed) -> String = self.message
+def (ToString & NotStarted).toString(self: NotStarted) -> String = self.message
+def (ToString & Failed).toString(self: Failed) -> String = self.message
 
 export def type CommandError = NotStarted | Failed | TimedOut
 

@@ -51,7 +51,7 @@ pub fn definition(word: &str) -> Option<&'static str> {
         "enum" | "union" => "Write `def type Name = | First | Second(i32)`",
         "type" | "typedef" | "newtype" => "Write `def type Name = ...`",
         "trait" | "interface" | "protocol" | "typeclass" => "Write `def trait Name for T: type = {method: (T) -> i32}`",
-        "impl" | "instance" | "extend" | "extension" => "Write `def Trait^Type.method(self: Type) -> ... = ...` for each method",
+        "impl" | "instance" | "extend" | "extension" => "Write `def (Trait & Type).method(self: Type) -> ... = ...` for each method",
         "let" | "const" | "var" | "val" | "static" => "Write `def name: i32 = ...` for a constant. Variables belong into a function",
         "use" | "include" | "using" | "require" => "Write `from module import name`",
         "pub" | "public" => "Write `export def ...`",

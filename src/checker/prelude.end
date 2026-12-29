@@ -6,63 +6,63 @@ export def trait ToString for T: type = {
     toString: (T) -> String,
 }
 
-open ToString^bool
+open ToString & bool
 def toString(value: bool) -> String = builtin
-close ToString^bool
+close ToString & bool
 
-open ToString^char
+open ToString & char
 def toString(value: char) -> String = builtin
-close ToString^char
+close ToString & char
 
-open ToString^String
+open ToString & String
 def toString(value: String) -> String = builtin
-close ToString^String
+close ToString & String
 
-open ToString^i8
+open ToString & i8
 def toString(value: i8) -> String = builtin
-close ToString^i8
+close ToString & i8
 
-open ToString^i16
+open ToString & i16
 def toString(value: i16) -> String = builtin
-close ToString^i16
+close ToString & i16
 
-open ToString^i32
+open ToString & i32
 def toString(value: i32) -> String = builtin
-close ToString^i32
+close ToString & i32
 
-open ToString^i64
+open ToString & i64
 def toString(value: i64) -> String = builtin
-close ToString^i64
+close ToString & i64
 
-open ToString^u8
+open ToString & u8
 def toString(value: u8) -> String = builtin
-close ToString^u8
+close ToString & u8
 
-open ToString^u16
+open ToString & u16
 def toString(value: u16) -> String = builtin
-close ToString^u16
+close ToString & u16
 
-open ToString^u32
+open ToString & u32
 def toString(value: u32) -> String = builtin
-close ToString^u32
+close ToString & u32
 
-open ToString^u64
+open ToString & u64
 def toString(value: u64) -> String = builtin
-close ToString^u64
+close ToString & u64
 
-open ToString^f32
+open ToString & f32
 def toString(value: f32) -> String = builtin
-close ToString^f32
+close ToString & f32
 
-open ToString^f64
+open ToString & f64
 def toString(value: f64) -> String = builtin
-close ToString^f64
+close ToString & f64
 
-# For types whose values nobody should ignore, such as `Result`: `def MustUse^Change`. A call that gives one cannot stand
-# alone. A function can say that about its result: `-> String^MustUse`.
+# For types whose values nobody should ignore, such as `Result`: `def MustUse & Change`. A call that gives one cannot stand
+# alone. A function can say that about its result: `-> String & MustUse`.
 export def trait MustUse for T: type = {}
 
-# `a == b` and `a != b` for types that are not built in call this. `def Equal^Color` without more compares all parts.
+# `a == b` and `a != b` for types that are not built in call this. `def Equal & Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
 }
@@ -72,70 +72,70 @@ export def trait Order for T: type = {
     compare: (T, T) -> i32,
 }
 
-def Equal^bool.equals(a: bool, b: bool) -> bool = a == b
-def Equal^char.equals(a: char, b: char) -> bool = a == b
-def Equal^String.equals(a: String, b: String) -> bool = a == b
-def Equal^i8.equals(a: i8, b: i8) -> bool = a == b
-def Equal^i16.equals(a: i16, b: i16) -> bool = a == b
-def Equal^i32.equals(a: i32, b: i32) -> bool = a == b
-def Equal^i64.equals(a: i64, b: i64) -> bool = a == b
-def Equal^u8.equals(a: u8, b: u8) -> bool = a == b
-def Equal^u16.equals(a: u16, b: u16) -> bool = a == b
-def Equal^u32.equals(a: u32, b: u32) -> bool = a == b
-def Equal^u64.equals(a: u64, b: u64) -> bool = a == b
-def Equal^f32.equals(a: f32, b: f32) -> bool = a == b
-def Equal^f64.equals(a: f64, b: f64) -> bool = a == b
+def (Equal & bool).equals(a: bool, b: bool) -> bool = a == b
+def (Equal & char).equals(a: char, b: char) -> bool = a == b
+def (Equal & String).equals(a: String, b: String) -> bool = a == b
+def (Equal & i8).equals(a: i8, b: i8) -> bool = a == b
+def (Equal & i16).equals(a: i16, b: i16) -> bool = a == b
+def (Equal & i32).equals(a: i32, b: i32) -> bool = a == b
+def (Equal & i64).equals(a: i64, b: i64) -> bool = a == b
+def (Equal & u8).equals(a: u8, b: u8) -> bool = a == b
+def (Equal & u16).equals(a: u16, b: u16) -> bool = a == b
+def (Equal & u32).equals(a: u32, b: u32) -> bool = a == b
+def (Equal & u64).equals(a: u64, b: u64) -> bool = a == b
+def (Equal & f32).equals(a: f32, b: f32) -> bool = a == b
+def (Equal & f64).equals(a: f64, b: f64) -> bool = a == b
 
 # `false` comes before `true`.
-def Order^bool.compare(a: bool, b: bool) -> i32 =
+def (Order & bool).compare(a: bool, b: bool) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^char.compare(a: char, b: char) -> i32 =
+def (Order & char).compare(a: char, b: char) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^String.compare(a: String, b: String) -> i32 =
+def (Order & String).compare(a: String, b: String) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^i8.compare(a: i8, b: i8) -> i32 =
+def (Order & i8).compare(a: i8, b: i8) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^i16.compare(a: i16, b: i16) -> i32 =
+def (Order & i16).compare(a: i16, b: i16) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^i32.compare(a: i32, b: i32) -> i32 =
+def (Order & i32).compare(a: i32, b: i32) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^i64.compare(a: i64, b: i64) -> i32 =
+def (Order & i64).compare(a: i64, b: i64) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^u8.compare(a: u8, b: u8) -> i32 =
+def (Order & u8).compare(a: u8, b: u8) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^u16.compare(a: u16, b: u16) -> i32 =
+def (Order & u16).compare(a: u16, b: u16) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^u32.compare(a: u32, b: u32) -> i32 =
+def (Order & u32).compare(a: u32, b: u32) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^u64.compare(a: u64, b: u64) -> i32 =
+def (Order & u64).compare(a: u64, b: u64) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^f32.compare(a: f32, b: f32) -> i32 =
+def (Order & f32).compare(a: f32, b: f32) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
-def Order^f64.compare(a: f64, b: f64) -> i32 =
+def (Order & f64).compare(a: f64, b: f64) -> i32 =
     if a < b: -1
     elif a == b: 0
     else: 1
@@ -156,7 +156,7 @@ export def panic(message: String) -> () = builtin
 export def assert(condition: bool) -> () =
     if not condition: panic("this is false")
 
-export def assertEqual(found: T, expected: T) -> () for T: Equal^ToString =
+export def assertEqual(found: T, expected: T) -> () for T: Equal & ToString =
     if found != expected:
         let (found, expected) = (found.toString(), expected.toString())
         if found == expected: panic("not equal, although both are shown as " + found)
@@ -199,7 +199,7 @@ export def trait Iterate for T: type without copy, Item: type = {
     next: (mut T) -> Option[Item],
 }
 
-def Iterate[i32]^Range.next(self: mut Range) -> Option[i32] =
+def (Iterate[i32] & Range).next(self: mut Range) -> Option[i32] =
     if self.start >= self.end: return None
     let value = self.start
     self.start = value + 1
@@ -228,11 +228,11 @@ export def trait HasItems for C: type, I: type = {
     items: (ref C) -> I,
 }
 
-def HasItems[Items[C, P]]^C.items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None, is_done = false}
+def (HasItems[Items[C, P]] & C).items(self: C) -> Items[C, P] for C: Collection[T, P], T: type, P: type = {all = self.ref, place = None, is_done = false}
 
 export def type Items for C: type, P: type without copy = {private all: ref C, private place: Option[P], private is_done: bool}
 
-def Iterate[ref T]^Items[C, P].next(self: mut Items[C, P]) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
+def (Iterate[ref T] & Items[C, P]).next(self: mut Items[C, P]) -> Option[ref T] for C: Collection[T, P], T: type, P: type =
     # Without a place, `nextPlace` would start again.
     if self.is_done: return None
     self.place = self.all.nextPlace(replace(self.place.mut, None))
@@ -283,7 +283,7 @@ export def trait HasAddAll for C: type, I: type = {
     addAll: (mut C, given I) -> (),
 }
 
-def HasAddAll[I]^C.addAll(self: mut C, items: given I) -> () for C: CollectionFrom[T], I: Iterate[T], T: type =
+def (HasAddAll[I] & C).addAll(self: mut C, items: given I) -> () for C: CollectionFrom[T], I: Iterate[T], T: type =
     for item in items.give: self.mut.addItem(item.give)
 
 # What every iterator can do. These give another iterator, which does nothing until somebody asks for its items, as with `for`,
@@ -309,7 +309,7 @@ export def trait Iterator for I: type, T: type = {
     first: (given I) -> Option[T],
 }
 
-open Iterator[T]^I for I: Iterate[T], T: type
+open Iterator[T] & I for I: Iterate[T], T: type
 def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep}
 def take(self: given I, count: i32) -> Limited[I] = {inner = self.give, left = count}
 def skip(self: given I, count: i32) -> Skipping[I] = {inner = self.give, left = count}
@@ -325,7 +325,7 @@ def count(self: given I) -> i32 =
     for item in self.give: count = count + 1
     count
 def first(self: given I) -> Option[T] = self.mut.next()
-close Iterator[T]^I
+close Iterator[T] & I
 
 # The largest and the smallest item, the first of them if there are several, or `None` if there are no items.
 export def trait HasOrder for I: type, T: type = {
@@ -333,7 +333,7 @@ export def trait HasOrder for I: type, T: type = {
     min: (given I) -> Option[T],
 }
 
-open HasOrder[T]^I for I: Iterate[T], T: Order
+open HasOrder[T] & I for I: Iterate[T], T: Order
 def max(self: given I) -> Option[T] =
     let found: Option[T] = self.mut.next()
     for item in self.give:
@@ -350,7 +350,7 @@ def min(self: given I) -> Option[T] =
             | None => true
         if is_smaller: found = Some(item.give)
     found
-close HasOrder[T]^I
+close HasOrder[T] & I
 
 # `items.shared()` gives a `.share` of each item, for a collection of your own: `collect(people.items().shared())`. The items of `items()` are
 # only borrowed. If nobody needs `people` after that, `people.give.taken()` moves them instead.
@@ -358,35 +358,35 @@ export def trait HasShared for I: type = {
     shared: (given I) -> Shared[I],
 }
 
-def HasShared^I.shared(self: given I) -> Shared[I] for I: Iterate[ref T], T: type = {inner = self.give}
+def (HasShared & I).shared(self: given I) -> Shared[I] for I: Iterate[ref T], T: type = {inner = self.give}
 
 # `words.join(", ")` is one text, with this between the items.
 export def trait HasJoin for I: type = {
     join: (given I, String) -> String,
 }
 
-def HasJoin^I.join(self: given I, separator: String) -> String for I: Iterate[String] = join(collect(self.give), separator)
+def (HasJoin & I).join(self: given I, separator: String) -> String for I: Iterate[String] = join(collect(self.give), separator)
 
 # `items.map(fn(item) => ...)` gives what the function makes of each.
 export def trait HasMap for I: type, T: type, U: type = {
     map: (given I, (T) -> U) -> Mapped[I, T, U],
 }
 
-def HasMap[T, U]^I.map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
+def (HasMap[T, U] & I).map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
 
 # `items.zip(others)` gives pairs, until one of them ends.
 export def trait HasZip for I: type, J: type = {
     zip: (given I, given J) -> Zipped[I, J],
 }
 
-def HasZip[J]^I.zip(self: given I, other: given J) -> Zipped[I, J] for I: Iterate[T], J: Iterate[U], T: type, U: type = {left = self.give, right = other.give}
+def (HasZip[J] & I).zip(self: given I, other: given J) -> Zipped[I, J] for I: Iterate[T], J: Iterate[U], T: type, U: type = {left = self.give, right = other.give}
 
 # `items.fold(0, fn(sum, item) => sum + item)` goes through the items right away.
 export def trait HasFold for I: type, T: type, U: type = {
     fold: (given I, given U, mut (U, T) -> U) -> U,
 }
 
-def HasFold[T, U]^I.fold(self: given I, start: given U, step: mut (U, T) -> U) -> U for I: Iterate[T], T: type, U: type =
+def (HasFold[T, U] & I).fold(self: given I, start: given U, step: mut (U, T) -> U) -> U for I: Iterate[T], T: type, U: type =
     let result: U = start.give
     for item in self.give: result = step(result, item)
     result
@@ -400,46 +400,46 @@ export def type Shared for I: type without copy = {private inner: I}
 export def type Zipped for I: type, J: type without copy = {private left: I, private right: J}
 
 # Without anybody who asks for the items, the functions are never called.
-def MustUse^Filtered[I, T] for I: type, T: type
-def MustUse^Mapped[I, T, U] for I: type, T: type, U: type
-def MustUse^Limited[I] for I: type
-def MustUse^Skipping[I] for I: type
-def MustUse^Numbered[I] for I: type
-def MustUse^Shared[I] for I: type
-def MustUse^Zipped[I, J] for I: type, J: type
+def MustUse & Filtered[I, T] for I: type, T: type
+def MustUse & Mapped[I, T, U] for I: type, T: type, U: type
+def MustUse & Limited[I] for I: type
+def MustUse & Skipping[I] for I: type
+def MustUse & Numbered[I] for I: type
+def MustUse & Shared[I] for I: type
+def MustUse & Zipped[I, J] for I: type, J: type
 
-def Iterate[T]^Filtered[I, T].next(self: mut Filtered[I, T]) -> Option[T] for I: Iterate[T], T: type =
+def (Iterate[T] & Filtered[I, T]).next(self: mut Filtered[I, T]) -> Option[T] for I: Iterate[T], T: type =
     while true:
         match self.inner.mut.next().give:
         | Some(item) => if self.keep(item): return Some(item.give)
         | None => return None
 
-def Iterate[U]^Mapped[I, T, U].next(self: mut Mapped[I, T, U]) -> Option[U] for I: Iterate[T], T: type, U: type =
+def (Iterate[U] & Mapped[I, T, U]).next(self: mut Mapped[I, T, U]) -> Option[U] for I: Iterate[T], T: type, U: type =
     match self.inner.mut.next():
     | Some(item) => Some(self.change(item))
     | None => None
 
-def Iterate[T]^Shared[I].next(self: mut Shared[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()
+def (Iterate[T] & Shared[I]).next(self: mut Shared[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()
 
-def Iterate[T]^Limited[I].next(self: mut Limited[I]) -> Option[T] for I: Iterate[T], T: type =
+def (Iterate[T] & Limited[I]).next(self: mut Limited[I]) -> Option[T] for I: Iterate[T], T: type =
     if self.left <= 0: return None
     self.left = self.left - 1
     self.inner.mut.next()
 
-def Iterate[T]^Skipping[I].next(self: mut Skipping[I]) -> Option[T] for I: Iterate[T], T: type =
+def (Iterate[T] & Skipping[I]).next(self: mut Skipping[I]) -> Option[T] for I: Iterate[T], T: type =
     while self.left > 0:
         self.left = self.left - 1
         if self.inner.mut.next().isNone(): return None
     self.inner.mut.next()
 
-def Iterate[(i32, T)]^Numbered[I].next(self: mut Numbered[I]) -> Option[(i32, T)] for I: Iterate[T], T: type =
+def (Iterate[(i32, T)] & Numbered[I]).next(self: mut Numbered[I]) -> Option[(i32, T)] for I: Iterate[T], T: type =
     match self.inner.mut.next().give:
     | Some(item) =>
         self.position = self.position + 1
         Some((self.position - 1, item.give))
     | None => None
 
-def Iterate[(T, U)]^Zipped[I, J].next(self: mut Zipped[I, J]) -> Option[(T, U)] for I: Iterate[T], J: Iterate[U], T: type, U: type =
+def (Iterate[(T, U)] & Zipped[I, J]).next(self: mut Zipped[I, J]) -> Option[(T, U)] for I: Iterate[T], J: Iterate[U], T: type, U: type =
     match self.left.mut.next().give:
     | None => None
     | Some(item) => match self.right.mut.next().give:
@@ -457,7 +457,7 @@ export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
 export def type Option for T: type = | None | Some(T)
 
 export def type Result for T: type, E: type = | Ok(T) | Err(E)
-def MustUse^Result[T, E] for T: type, E: type
+def MustUse & Result[T, E] for T: type, E: type
 
 export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
     | None => false
@@ -466,7 +466,7 @@ export def Option[T].isSome(self: Option[T]) -> bool for T: type = match self:
 export def Option[T].isNone(self: Option[T]) -> bool for T: type = not self.isSome()
 
 # A value of your own, if this one is only borrowed, such as `people.first().shared()`.
-export def Option[ref T].shared(self: Option[ref T]) -> Option[T]^MustUse for T: type = match self:
+export def Option[ref T].shared(self: Option[ref T]) -> Option[T] & MustUse for T: type = match self:
     | None => None
     | Some(value) => Some(value.share)
 
@@ -528,7 +528,7 @@ export def Result[T, E].map(self: given Result[T, E], f: mut (T) -> U) -> Result
 # Change the error, for example to say what the program was doing.
 # An error that only has a message, for the end of the way: the user of the program.
 export def type Problem = {message: String}
-def ToString^Problem.toString(self: Problem) -> String = self.message
+def (ToString & Problem).toString(self: Problem) -> String = self.message
 
 # Says what the error is about, as in `parseToml(text).context("settings.toml")?`. It is only a `Problem` then.
 export def Result[T, E].context(self: given Result[T, E], text: String) -> Result[T, Problem] for T: type, E: {message: String} =
@@ -550,61 +550,61 @@ def endWithMessage(result: given Result[(), E]) -> i32 for E: Message = match re
 
 # A trait, because an `A | B` does not have the field in the same place as other types.
 def trait Message for T: type = {messageText: (T) -> String}
-def Message^{message: String}.messageText(error: {message: String}) -> String = error.message
+def (Message & {message: String}).messageText(error: {message: String}) -> String = error.message
 
 def failMain(message: String) -> i32 =
     printErrorLine("error: " + message)
     1
 
-def ToString^Option[T].toString(self: Option[T]) -> String for T: ToString = match self:
+def (ToString & Option[T]).toString(self: Option[T]) -> String for T: ToString = match self:
     | None => "None"
     | Some(value) => "Some(" + value.toString() + ")"
 
-def Equal^Result[T, E].equals(a: Result[T, E], b: Result[T, E]) -> bool for T: Equal, E: Equal = match (a.ref, b.ref):
+def (Equal & Result[T, E]).equals(a: Result[T, E], b: Result[T, E]) -> bool for T: Equal, E: Equal = match (a.ref, b.ref):
     | (Ok(a), Ok(b)) => a == b
     | (Err(a), Err(b)) => a == b
     | _ => false
 
-def Equal^Option[T].equals(a: Option[T], b: Option[T]) -> bool for T: Equal = match (a.ref, b.ref):
+def (Equal & Option[T]).equals(a: Option[T], b: Option[T]) -> bool for T: Equal = match (a.ref, b.ref):
     | (None, None) => true
     | (Some(x), Some(y)) => x == y
     | _ => false
 
 # No value comes before all others.
-def Order^Option[T].compare(a: Option[T], b: Option[T]) -> i32 for T: Order = match (a.ref, b.ref):
+def (Order & Option[T]).compare(a: Option[T], b: Option[T]) -> i32 for T: Order = match (a.ref, b.ref):
     | (Some(a), Some(b)) => a.compare(b)
     | (Some(_), None) => 1
     | (None, Some(_)) => -1
     | (None, None) => 0
 
-def ToString^Result[T, E].toString(self: Result[T, E]) -> String for T: ToString, E: ToString = match self:
+def (ToString & Result[T, E]).toString(self: Result[T, E]) -> String for T: ToString, E: ToString = match self:
     | Ok(value) => "Ok(" + value.toString() + ")"
     | Err(error) => "Err(" + error.toString() + ")"
 
-def ToString^().toString(self: ()) -> String = "()"
+def (ToString & ()).toString(self: ()) -> String = "()"
 
-def ToString^(A,).toString(self: (A,)) -> String for A: ToString =
+def (ToString & (A,)).toString(self: (A,)) -> String for A: ToString =
     let (a,) = self
     "(" + a.toString() + ",)"
 
-def ToString^(A, B).toString(self: (A, B)) -> String for A: ToString, B: ToString =
+def (ToString & (A, B)).toString(self: (A, B)) -> String for A: ToString, B: ToString =
     let (a, b) = self
     "(" + a.toString() + ", " + b.toString() + ")"
 
-def ToString^(A, B, C).toString(self: (A, B, C)) -> String for A: ToString, B: ToString, C: ToString =
+def (ToString & (A, B, C)).toString(self: (A, B, C)) -> String for A: ToString, B: ToString, C: ToString =
     let (a, b, c) = self
     "(" + a.toString() + ", " + b.toString() + ", " + c.toString() + ")"
 
-def Equal^(A,) for A: Equal
-def Equal^(A, B) for A: Equal, B: Equal
-def Equal^(A, B, C) for A: Equal, B: Equal, C: Equal
+def Equal & (A,) for A: Equal
+def Equal & (A, B) for A: Equal, B: Equal
+def Equal & (A, B, C) for A: Equal, B: Equal, C: Equal
 
-def Order^(A,).compare(a: (A,), b: (A,)) -> i32 for A: Order =
+def (Order & (A,)).compare(a: (A,), b: (A,)) -> i32 for A: Order =
     let (a1,) = a
     let (b1,) = b
     a1.compare(b1)
 
-def Order^(A, B, C).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: Order, C: Order =
+def (Order & (A, B, C)).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: Order, C: Order =
     let (a1, a2, a3) = a
     let (b1, b2, b3) = b
     let first = a1.compare(b1)
@@ -613,7 +613,7 @@ def Order^(A, B, C).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: 
     if second != 0: second
     else: a3.compare(b3)
 
-def Order^(A, B).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
+def (Order & (A, B)).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
     let (a1, a2) = a
     let (b1, b2) = b
     let first = a1.compare(b1)
@@ -635,7 +635,7 @@ export def Vec[T].new() -> Vec[T] for T: type = []
 
 export def Vec[T].len(self: Vec[T]) -> i32 for T: type = builtin
 
-open Collection[T, i32]^Vec[T] for T: type
+open Collection[T, i32] & Vec[T] for T: type
 def nextPlace(self: Vec[T], place: given Option[i32]) -> Option[i32] =
     let next = match place:
         | Some(position) => position + 1
@@ -643,23 +643,23 @@ def nextPlace(self: Vec[T], place: given Option[i32]) -> Option[i32] =
     if next < self.len(): Some(next)
     else: None
 def itemAt(self: Vec[T], place: i32) -> ref[self] T = self[place]
-close Collection[T, i32]^Vec[T]
+close Collection[T, i32] & Vec[T]
 
-def CollectionMut[T, i32]^Vec[T].changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
+def (CollectionMut[T, i32] & Vec[T]).changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
 
-open CollectionFrom[T]^Vec[T] for T: type
+open CollectionFrom[T] & Vec[T] for T: type
 def empty() -> Vec[T] = []
 def addItem(self: mut Vec[T], item: given T) -> () = self.mut.push(item.give)
-close CollectionFrom[T]^Vec[T]
+close CollectionFrom[T] & Vec[T]
 
-def CollectionGive[Taken[T]]^Vec[T].taken(self: given Vec[T]) -> Taken[T] for T: type =
+def (CollectionGive[Taken[T]] & Vec[T]).taken(self: given Vec[T]) -> Taken[T] for T: type =
     self.mut.reverse()
     {rest = self.give}
 
 # The items that are left, the next one last, where it can be taken out without moving the others.
 export def type Taken for T: type without copy = {private rest: Vec[T]}
 
-def Iterate[T]^Taken[T].next(self: mut Taken[T]) -> Option[T] for T: type = self.rest.mut.pop()
+def (Iterate[T] & Taken[T]).next(self: mut Taken[T]) -> Option[T] for T: type = self.rest.mut.pop()
 
 export def Vec[T].isEmpty(self: Vec[T]) -> bool for T: type = self.len() == 0
 
@@ -718,7 +718,7 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
     while not other.isEmpty(): self.mut.push(other.mut.takeLast())
 
 # The elements from `start` up to, but not including, `end`.
-export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T]^MustUse for T: type =
+export def Vec[T].slice(self: Vec[T], start: i32, end: i32) -> Vec[T] & MustUse for T: type =
     let result: Vec[T] = []
     if start >= end: return result
     # The first one that is not there stops the program.
@@ -735,24 +735,24 @@ export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
 export def Vec[T].each(self: Vec[T], f: mut (T) -> ()) -> () for T: type =
     for item in self: f(item)
 
-export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U]^MustUse for T: type, U: type =
+export def Vec[T].map(self: Vec[T], f: mut (T) -> U) -> Vec[U] & MustUse for T: type, U: type =
     let result: Vec[U] = roomFor(self.len())
     for item in self: result.mut.push(f(item))
     result
 
 # Pairs of the elements at the same position, as many as the shorter one has.
-export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)]^MustUse for T: type, U: type =
+export def Vec[T].zip(self: Vec[T], other: Vec[U]) -> Vec[(T, U)] & MustUse for T: type, U: type =
     let result: Vec[(T, U)] = roomFor(min(self.len(), other.len()))
     for i in range(0, min(self.len(), other.len())): result.mut.push((self[i].share, other[i].share))
     result
 
 # The elements of all elements, one after the other.
-export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T]^MustUse for T: type =
+export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] & MustUse for T: type =
     let result: Vec[T] = []
     for part in self: result.mut.extend(part)
     result
 
-export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T]^MustUse for T: type =
+export def Vec[T].filter(self: Vec[T], keep: mut (T) -> bool) -> Vec[T] & MustUse for T: type =
     let result: Vec[T] = []
     for item in self:
         if keep(item): result.mut.push(item.share)
@@ -811,12 +811,12 @@ def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32)
         heap.mut.swap(root, child)
         root = child
 
-def ToString^Vec[T].toString(self: Vec[T]) -> String for T: ToString =
+def (ToString & Vec[T]).toString(self: Vec[T]) -> String for T: ToString =
     let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "[" + join(parts, ", ") + "]"
 
-def Equal^Vec[T].equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
+def (Equal & Vec[T]).equals(a: Vec[T], b: Vec[T]) -> bool for T: Equal =
     if a.len() != b.len(): return false
     for i in range(0, a.len()):
         if a[i] != b[i]: return false
@@ -884,7 +884,7 @@ export def Array[T, N].toVec(self: Array[T, N]) -> Vec[T] for T: type, N: size =
     for item in self: result.mut.push(item.share)
     result
 
-open Collection[T, i32]^Array[T, N] for T: type, N: size
+open Collection[T, i32] & Array[T, N] for T: type, N: size
 def nextPlace(self: Array[T, N], place: given Option[i32]) -> Option[i32] =
     let next = match place:
         | Some(position) => position + 1
@@ -892,23 +892,23 @@ def nextPlace(self: Array[T, N], place: given Option[i32]) -> Option[i32] =
     if next < N: Some(next)
     else: None
 def itemAt(self: Array[T, N], place: i32) -> ref[self] T = self[place]
-close Collection[T, i32]^Array[T, N]
+close Collection[T, i32] & Array[T, N]
 
-def CollectionMut[T, i32]^Array[T, N].changeAt(self: mut Array[T, N], place: i32) -> mut[self] T for T: type, N: size = self[place].mut
+def (CollectionMut[T, i32] & Array[T, N]).changeAt(self: mut Array[T, N], place: i32) -> mut[self] T for T: type, N: size = self[place].mut
 
-def CollectionGive[Taken[T]]^Array[T, N].taken(self: given Array[T, N]) -> Taken[T] for T: type, N: size = self.toVec().taken()
+def (CollectionGive[Taken[T]] & Array[T, N]).taken(self: given Array[T, N]) -> Taken[T] for T: type, N: size = self.toVec().taken()
 
 # `None` if the number of elements is another one.
 export def Vec[T].toArray(self: Vec[T]) -> Option[Array[T, N]] for T: type, N: size =
     if self.len() != N: return None
     Some(Array[T, N].build(fn(i) => self[i].share))
 
-def ToString^Array[T, N].toString(self: Array[T, N]) -> String for T: ToString, N: size =
+def (ToString & Array[T, N]).toString(self: Array[T, N]) -> String for T: ToString, N: size =
     let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "[" + join(parts, ", ") + "]"
 
-def Equal^Array[T, N].equals(a: Array[T, N], b: Array[T, N]) -> bool for T: Equal, N: size =
+def (Equal & Array[T, N]).equals(a: Array[T, N], b: Array[T, N]) -> bool for T: Equal, N: size =
     for i in range(0, N):
         if a[i] != b[i]: return false
     true
@@ -921,41 +921,41 @@ export def trait Hash for T: Equal = {
     hash: (T) -> u64,
 }
 
-def Hash^bool.hash(x: bool) -> u64 = builtin
-def Hash^char.hash(x: char) -> u64 = builtin
-def Hash^String.hash(x: String) -> u64 = builtin
-def Hash^i8.hash(x: i8) -> u64 = builtin
-def Hash^i16.hash(x: i16) -> u64 = builtin
-def Hash^i32.hash(x: i32) -> u64 = builtin
-def Hash^i64.hash(x: i64) -> u64 = builtin
-def Hash^u8.hash(x: u8) -> u64 = builtin
-def Hash^u16.hash(x: u16) -> u64 = builtin
-def Hash^u32.hash(x: u32) -> u64 = builtin
-def Hash^u64.hash(x: u64) -> u64 = builtin
+def (Hash & bool).hash(x: bool) -> u64 = builtin
+def (Hash & char).hash(x: char) -> u64 = builtin
+def (Hash & String).hash(x: String) -> u64 = builtin
+def (Hash & i8).hash(x: i8) -> u64 = builtin
+def (Hash & i16).hash(x: i16) -> u64 = builtin
+def (Hash & i32).hash(x: i32) -> u64 = builtin
+def (Hash & i64).hash(x: i64) -> u64 = builtin
+def (Hash & u8).hash(x: u8) -> u64 = builtin
+def (Hash & u16).hash(x: u16) -> u64 = builtin
+def (Hash & u32).hash(x: u32) -> u64 = builtin
+def (Hash & u64).hash(x: u64) -> u64 = builtin
 
-def Hash^(A,).hash(x: (A,)) -> u64 for A: Hash =
+def (Hash & (A,)).hash(x: (A,)) -> u64 for A: Hash =
     let (a,) = x
     a.hash()
 
-def Hash^(A, B).hash(x: (A, B)) -> u64 for A: Hash, B: Hash =
+def (Hash & (A, B)).hash(x: (A, B)) -> u64 for A: Hash, B: Hash =
     let (a, b) = x
     combinedHash(a.hash(), b.hash())
 
-def Hash^(A, B, C).hash(x: (A, B, C)) -> u64 for A: Hash, B: Hash, C: Hash =
+def (Hash & (A, B, C)).hash(x: (A, B, C)) -> u64 for A: Hash, B: Hash, C: Hash =
     let (a, b, c) = x
     combinedHash(combinedHash(a.hash(), b.hash()), c.hash())
 
-def Hash^Vec[T].hash(x: Vec[T]) -> u64 for T: Hash =
+def (Hash & Vec[T]).hash(x: Vec[T]) -> u64 for T: Hash =
     let result = x.len().hash()
     for item in x: result = combinedHash(result, item.hash())
     result
 
-def Hash^Array[T, N].hash(x: Array[T, N]) -> u64 for T: Hash, N: size =
+def (Hash & Array[T, N]).hash(x: Array[T, N]) -> u64 for T: Hash, N: size =
     let result: u64 = 0
     for item in x: result = combinedHash(result, item.hash())
     result
 
-def Hash^Option[T].hash(x: Option[T]) -> u64 for T: Hash = match x:
+def (Hash & Option[T]).hash(x: Option[T]) -> u64 for T: Hash = match x:
     | None => 0
     | Some(value) => combinedHash(1, value.hash())
 
@@ -1024,12 +1024,12 @@ export def Map[K, V].valuesMut(self: mut Map[K, V]) -> mut[self] Values[V] for K
 
 export def type Values for V: type without copy = {private allValues: Vec[V]}
 
-open Collection[V, i32]^Values[V] for V: type
+open Collection[V, i32] & Values[V] for V: type
 def nextPlace(self: Values[V], place: given Option[i32]) -> Option[i32] = self.allValues.nextPlace(place.give)
 def itemAt(self: Values[V], place: i32) -> ref[self] V = self.allValues[place]
-close Collection[V, i32]^Values[V]
+close Collection[V, i32] & Values[V]
 
-def CollectionMut[V, i32]^Values[V].changeAt(self: mut Values[V], place: i32) -> mut[self] V for V: type = self.allValues[place].mut
+def (CollectionMut[V, i32] & Values[V]).changeAt(self: mut Values[V], place: i32) -> mut[self] V for V: type = self.allValues[place].mut
 
 # Take out the value of a key.
 export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Hash, V: type =
@@ -1050,25 +1050,25 @@ export def Map[K, V].remove(self: mut Map[K, V], key: K) -> Option[V] for K: Has
     self.kept.allValues.mut.pop()
 
 # Pairs, in the order of `keys()`. A pair with a part that can be changed is not a type, so generic code changes `valuesMut()`.
-open Collection[(ref K, ref V), i32]^Map[K, V] for K: type, V: type
+open Collection[(ref K, ref V), i32] & Map[K, V] for K: type, V: type
 def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.allKeys.nextPlace(place.give)
 def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.kept.allValues[place].ref)
-close Collection[(ref K, ref V), i32]^Map[K, V]
+close Collection[(ref K, ref V), i32] & Map[K, V]
 
 # A later pair replaces one with the same key.
-open CollectionFrom[(K, V)]^Map[K, V] for K: Hash, V: type
+open CollectionFrom[(K, V)] & Map[K, V] for K: Hash, V: type
 def empty() -> Map[K, V] = Map.new()
 def addItem(self: mut Map[K, V], item: given (K, V)) -> () =
     let (key, value) = item.give
     self.mut.set(key.give, value.give)
-close CollectionFrom[(K, V)]^Map[K, V]
+close CollectionFrom[(K, V)] & Map[K, V]
 
-def CollectionGive[TakenPairs[K, V]]^Map[K, V].taken(self: given Map[K, V]) -> TakenPairs[K, V] for K: type, V: type =
+def (CollectionGive[TakenPairs[K, V]] & Map[K, V]).taken(self: given Map[K, V]) -> TakenPairs[K, V] for K: type, V: type =
     {keys = self.allKeys.give.taken(), values = self.kept.allValues.give.taken()}
 
 export def type TakenPairs for K: type, V: type without copy = {private keys: Taken[K], private values: Taken[V]}
 
-def Iterate[(K, V)]^TakenPairs[K, V].next(self: mut TakenPairs[K, V]) -> Option[(K, V)] for K: type, V: type =
+def (Iterate[(K, V)] & TakenPairs[K, V]).next(self: mut TakenPairs[K, V]) -> Option[(K, V)] for K: type, V: type =
     match (self.keys.mut.next(), self.values.mut.next()):
     | (Some(key), Some(value)) => Some((key.give, value.give))
     | _ => None
@@ -1134,13 +1134,13 @@ def Map[K, V].empty(self: mut Map[K, V], slot: i32) -> () for K: type, V: type =
         next = nextSlot(next, size)
     self.slots[gap] = -1
 
-def ToString^Map[K, V].toString(self: Map[K, V]) -> String for K: ToString, V: ToString =
+def (ToString & Map[K, V]).toString(self: Map[K, V]) -> String for K: ToString, V: ToString =
     let parts: Vec[String] = []
     for (key, value) in self: parts.mut.push(key.toString() + ": " + value.toString())
     "{" + join(parts, ", ") + "}"
 
 # The order does not matter.
-def Equal^Map[K, V].equals(a: Map[K, V], b: Map[K, V]) -> bool for K: Hash, V: Equal =
+def (Equal & Map[K, V]).equals(a: Map[K, V], b: Map[K, V]) -> bool for K: Hash, V: Equal =
     if a.len() != b.len(): return false
     for (key, value) in a:
         match b.get(key):
@@ -1163,17 +1163,17 @@ export def Set[T].len(self: Set[T]) -> i32 for T: type = self.map.len()
 
 export def Set[T].isEmpty(self: Set[T]) -> bool for T: type = self.map.isEmpty()
 
-open Collection[T, i32]^Set[T] for T: type
+open Collection[T, i32] & Set[T] for T: type
 def nextPlace(self: Set[T], place: given Option[i32]) -> Option[i32] = self.map.allKeys.nextPlace(place.give)
 def itemAt(self: Set[T], place: i32) -> ref[self] T = self.map.allKeys[place]
-close Collection[T, i32]^Set[T]
+close Collection[T, i32] & Set[T]
 
-open CollectionFrom[T]^Set[T] for T: Hash
+open CollectionFrom[T] & Set[T] for T: Hash
 def empty() -> Set[T] = Set.new()
 def addItem(self: mut Set[T], item: given T) -> () = self.mut.add(item.give)
-close CollectionFrom[T]^Set[T]
+close CollectionFrom[T] & Set[T]
 
-def CollectionGive[Taken[T]]^Set[T].taken(self: given Set[T]) -> Taken[T] for T: type = self.map.allKeys.give.taken()
+def (CollectionGive[Taken[T]] & Set[T]).taken(self: given Set[T]) -> Taken[T] for T: type = self.map.allKeys.give.taken()
 
 export def Set[T].contains(self: Set[T], item: T) -> bool for T: Hash = self.map.contains(item)
 
@@ -1186,12 +1186,12 @@ export def Set[T].add(self: mut Set[T], item: given T) -> bool for T: Hash =
 # Whether it was there.
 export def Set[T].remove(self: mut Set[T], item: T) -> bool for T: Hash = self.map.mut.remove(item).isSome()
 
-def ToString^Set[T].toString(self: Set[T]) -> String for T: ToString =
+def (ToString & Set[T]).toString(self: Set[T]) -> String for T: ToString =
     let parts: Vec[String] = []
     for item in self: parts.mut.push(item.toString())
     "{" + join(parts, ", ") + "}"
 
-def Equal^Set[T].equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() and a.map.allKeys.all(fn(item) => b.contains(item))
+def (Equal & Set[T]).equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() == b.len() and a.map.allKeys.all(fn(item) => b.contains(item))
 
 # Threads
 
@@ -1288,11 +1288,11 @@ export def Receiver[T].get(self: Receiver[T]) -> Option[T] for T: type =
 
 # There was no value in time.
 export def type TimedOut = {message: String}
-def ToString^TimedOut.toString(self: TimedOut) -> String = self.message
+def (ToString & TimedOut).toString(self: TimedOut) -> String = self.message
 
 # There is nobody who could send something, and nothing is left.
 export def type Closed = {message: String}
-def ToString^Closed.toString(self: Closed) -> String = self.message
+def (ToString & Closed).toString(self: Closed) -> String = self.message
 
 # Like `get`, but does not wait longer than this.
 export def Receiver[T].getWithin(self: Receiver[T], time: Duration) -> Result[T, TimedOut | Closed] for T: type =
@@ -1302,7 +1302,7 @@ export def Receiver[T].getWithin(self: Receiver[T], time: Duration) -> Result[T,
 def channelGetWithin(receiver: Receiver[T], seconds: f64) -> Vec[T] for T: type = builtin
 def hasTimedOut(value: Vec[T]) -> bool for T: type = builtin
 
-def Iterate[T]^Receiver[T].next(self: Receiver[T]) -> Option[T] for T: type = self.get()
+def (Iterate[T] & Receiver[T]).next(self: Receiver[T]) -> Option[T] for T: type = self.get()
 
 # A value that several tasks can change, one after the other. All copies of a mutex mean the same one.
 export def type Mutex for T: type = {private value: Receiver[T], private back: Sender[T]}
@@ -1387,11 +1387,11 @@ export def String.startsWith(self: String, part: String) -> bool = builtin
 export def String.endsWith(self: String, part: String) -> bool = builtin
 
 # What comes after `prefix`, if the text starts with it.
-export def String.stripPrefix(self: String, prefix: String) -> Option[String]^MustUse =
+export def String.stripPrefix(self: String, prefix: String) -> Option[String] & MustUse =
     if self.startsWith(prefix): Some(sliceText(self, prefix.len(), self.len()))
     else: None
 
-export def String.stripSuffix(self: String, suffix: String) -> Option[String]^MustUse =
+export def String.stripSuffix(self: String, suffix: String) -> Option[String] & MustUse =
     if self.endsWith(suffix): Some(sliceText(self, 0, self.len() - suffix.len()))
     else: None
 
@@ -1410,29 +1410,29 @@ export def String.lines(self: String) -> Vec[String] =
     lines.map(fn(line) => line.stripSuffix("\r").or(line))
 
 # With `other` in every place where `part` is.
-export def String.replace(self: String, part: String, other: String) -> String^MustUse =
+export def String.replace(self: String, part: String, other: String) -> String & MustUse =
     if part.isEmpty(): panic("an empty text cannot be replaced")
     joined(splitAt(self, part), other)
 
-export def String.repeat(self: String, times: i32) -> String^MustUse = joined(collect(range(0, times)).map(fn(_) => self), "")
+export def String.repeat(self: String, times: i32) -> String & MustUse = joined(collect(range(0, times)).map(fn(_) => self), "")
 
 # In all scripts that have them. The text can get longer, as with `ß`, which becomes `SS`.
-export def String.toUpper(self: String) -> String^MustUse = upperText(self)
-export def String.toLower(self: String) -> String^MustUse = lowerText(self)
+export def String.toUpper(self: String) -> String & MustUse = upperText(self)
+export def String.toLower(self: String) -> String & MustUse = lowerText(self)
 def upperText(text: String) -> String = builtin
 def lowerText(text: String) -> String = builtin
 
 # Without white space at the start and end, which includes line breaks, and all that Unicode has.
-export def String.trim(self: String) -> String^MustUse = trimmed(self, true, true)
-export def String.trimStart(self: String) -> String^MustUse = trimmed(self, true, false)
-export def String.trimEnd(self: String) -> String^MustUse = trimmed(self, false, true)
+export def String.trim(self: String) -> String & MustUse = trimmed(self, true, true)
+export def String.trimStart(self: String) -> String & MustUse = trimmed(self, true, false)
+export def String.trimEnd(self: String) -> String & MustUse = trimmed(self, false, true)
 def trimmed(text: String, start: bool, end: bool) -> String = builtin
 
 export def fromChars(chars: Vec[char]) -> String = builtin
 
 # The bytes from `validUpTo` on are not UTF-8.
 export def type NotUtf8 = {validUpTo: i32, message: String}
-def ToString^NotUtf8.toString(self: NotUtf8) -> String = self.message
+def (ToString & NotUtf8).toString(self: NotUtf8) -> String = self.message
 
 export def fromUtf8(bytes: Vec[u8]) -> Result[String, NotUtf8] =
     let valid = validBytes(bytes)
@@ -1447,7 +1447,7 @@ export def fromUtf8Lossy(bytes: Vec[u8]) -> String = builtin
 # Goes through the characters of a text, from both ends if needed.
 export def type Chars without copy = {private text: String, private at: i32, private end: i32}
 
-def Iterate[char]^Chars.next(self: mut Chars) -> Option[char] =
+def (Iterate[char] & Chars).next(self: mut Chars) -> Option[char] =
     let c = self.peek()?
     self.at = self.at + c.utf8Len()
     Some(c)
@@ -1474,14 +1474,14 @@ export def Chars.rest(self: Chars) -> String = sliceText(self.text, self.at, sel
 export def Chars.toVec(self: Chars) -> Vec[char] = collect(self.share)
 
 export def type CharIndices without copy = {private chars: Chars}
-def Iterate[(i32, char)]^CharIndices.next(self: mut CharIndices) -> Option[(i32, char)] =
+def (Iterate[(i32, char)] & CharIndices).next(self: mut CharIndices) -> Option[(i32, char)] =
     let at = self.chars.offset()
     Some((at, self.chars.mut.next()?))
 
 # Goes through a text like `Chars`.
 export def type Graphemes without copy = {private text: String, private at: i32, private end: i32}
 
-def Iterate[String]^Graphemes.next(self: mut Graphemes) -> Option[String] =
+def (Iterate[String] & Graphemes).next(self: mut Graphemes) -> Option[String] =
     let found = self.peek()?
     self.at = self.at + found.len()
     Some(found)
@@ -1511,7 +1511,7 @@ export def Graphemes.count(self: Graphemes) -> i32 =
     count
 
 export def type GraphemeIndices without copy = {private graphemes: Graphemes}
-def Iterate[(i32, String)]^GraphemeIndices.next(self: mut GraphemeIndices) -> Option[(i32, String)] =
+def (Iterate[(i32, String)] & GraphemeIndices).next(self: mut GraphemeIndices) -> Option[(i32, String)] =
     let at = self.graphemes.offset()
     Some((at, self.graphemes.mut.next()?))
 
@@ -1591,10 +1591,10 @@ export def Path.divide(self: Path, name: String) -> Path =
     if self.text.isEmpty() or rest.isEmpty() or self.text.endsWith("/"): {text = self.text + rest}
     else: {text = self.text + "/" + rest}
 
-def ToString^Path.toString(self: Path) -> String = self.text
-def Equal^Path
-def Order^Path.compare(a: Path, b: Path) -> i32 = a.text.compare(b.text)
-def Hash^Path.hash(path: Path) -> u64 = path.text.hash()
+def (ToString & Path).toString(self: Path) -> String = self.text
+def Equal & Path
+def (Order & Path).compare(a: Path, b: Path) -> i32 = a.text.compare(b.text)
+def (Hash & Path).hash(path: Path) -> u64 = path.text.hash()
 
 # Without a `/` at the end, which means nothing.
 def Path.trimmed(self: Path) -> String =
@@ -1659,10 +1659,10 @@ export def type NotText = {path: Path, message: String}
 # Everything else, such as a full disk.
 export def type IoError = {path: Path, message: String}
 
-def ToString^NotFound.toString(self: NotFound) -> String = self.message
-def ToString^NoPermission.toString(self: NoPermission) -> String = self.message
-def ToString^NotText.toString(self: NotText) -> String = self.message
-def ToString^IoError.toString(self: IoError) -> String = self.message
+def (ToString & NotFound).toString(self: NotFound) -> String = self.message
+def (ToString & NoPermission).toString(self: NoPermission) -> String = self.message
+def (ToString & NotText).toString(self: NotText) -> String = self.message
+def (ToString & IoError).toString(self: IoError) -> String = self.message
 
 # All of them. Most functions only have some of these.
 export def type FileError = NotFound | NoPermission | NotText | IoError
@@ -1776,7 +1776,7 @@ export def Reader.readBytes(self: Reader, most: i32) -> Vec[u8] =
     if problem == 5: closedAlready(self.path)
     bytes
 
-def Iterate[String]^Reader.next(self: Reader) -> Option[String] = self.readLine()
+def (Iterate[String] & Reader).next(self: Reader) -> Option[String] = self.readLine()
 
 # Close it now, and tell if anything went wrong since it was opened. If nobody does this, problems are printed to the
 # error output, and the program ends with code 1. Nothing can use the file after `file.give.close()`.
@@ -1833,7 +1833,7 @@ export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(f
     ())
 
 export def type Cleanup without copy = pass
-def MustUse^Cleanup
+def MustUse & Cleanup
 
 def cleanupWith(work: given () -> ()) -> Cleanup = builtin
 
@@ -1860,12 +1860,12 @@ export def Duration.subtract(self: Duration, other: Duration) -> Duration = {nan
 export def Duration.multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
 export def Duration.divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
 
-def Equal^Duration
-def Order^Duration.compare(a: Duration, b: Duration) -> i32 = a.nanoseconds.compare(b.nanoseconds)
-def Hash^Duration.hash(duration: Duration) -> u64 = duration.nanoseconds.hash()
+def Equal & Duration
+def (Order & Duration).compare(a: Duration, b: Duration) -> i32 = a.nanoseconds.compare(b.nanoseconds)
+def (Hash & Duration).hash(duration: Duration) -> u64 = duration.nanoseconds.hash()
 
 # Such as `1.25 s` or `2 min 5 s`. That is for people, and leaves out what is too small to matter.
-def ToString^Duration.toString(self: Duration) -> String =
+def (ToString & Duration).toString(self: Duration) -> String =
     let all = self.nanoseconds
     let whole = all / 1000000000
     if all < 1000: all.toString() + " ns"
@@ -1897,8 +1897,8 @@ export def Instant.subtract(self: Instant, earlier: Instant) -> Duration =
     {nanoseconds = max(self.nanoseconds - earlier.nanoseconds, 0)}
 export def Instant.add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
 
-def Equal^Instant
-def Order^Instant.compare(a: Instant, b: Instant) -> i32 = a.nanoseconds.compare(b.nanoseconds)
+def Equal & Instant
+def (Order & Instant).compare(a: Instant, b: Instant) -> i32 = a.nanoseconds.compare(b.nanoseconds)
 
 # Does nothing for this time. Other tasks can use the thread.
 export def sleep(time: Duration) -> () = sleepFor(time.toSeconds())
@@ -1928,13 +1928,13 @@ export def args() -> Vec[String] = builtin
 #
 # Up to 8 values. With more, or if it is not clear what each of them is, a type with names is better.
 
-def Equal^(A, B, C, D) for A: Equal, B: Equal, C: Equal, D: Equal
+def Equal & (A, B, C, D) for A: Equal, B: Equal, C: Equal, D: Equal
 
-def ToString^(A, B, C, D).toString(self: (A, B, C, D)) -> String for A: ToString, B: ToString, C: ToString, D: ToString =
+def (ToString & (A, B, C, D)).toString(self: (A, B, C, D)) -> String for A: ToString, B: ToString, C: ToString, D: ToString =
     let (a, b, c, d) = self
     "(" + join([a.toString(), b.toString(), c.toString(), d.toString()], ", ") + ")"
 
-def Order^(A, B, C, D).compare(a: (A, B, C, D), b: (A, B, C, D)) -> i32 for A: Order, B: Order, C: Order, D: Order =
+def (Order & (A, B, C, D)).compare(a: (A, B, C, D), b: (A, B, C, D)) -> i32 for A: Order, B: Order, C: Order, D: Order =
     let (a1, a2, a3, a4) = a
     let (b1, b2, b3, b4) = b
     let order = a1.compare(b1)
@@ -1943,20 +1943,20 @@ def Order^(A, B, C, D).compare(a: (A, B, C, D), b: (A, B, C, D)) -> i32 for A: O
     if order == 0: order = a4.compare(b4)
     order
 
-def Hash^(A, B, C, D).hash(x: (A, B, C, D)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash =
+def (Hash & (A, B, C, D)).hash(x: (A, B, C, D)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash =
     let (a, b, c, d) = x
     let hash = combinedHash(a.hash(), b.hash())
     hash = combinedHash(hash, c.hash())
     hash = combinedHash(hash, d.hash())
     hash
 
-def Equal^(A, B, C, D, E) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal
+def Equal & (A, B, C, D, E) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal
 
-def ToString^(A, B, C, D, E).toString(self: (A, B, C, D, E)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString =
+def (ToString & (A, B, C, D, E)).toString(self: (A, B, C, D, E)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString =
     let (a, b, c, d, e) = self
     "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString()], ", ") + ")"
 
-def Order^(A, B, C, D, E).compare(a: (A, B, C, D, E), b: (A, B, C, D, E)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order =
+def (Order & (A, B, C, D, E)).compare(a: (A, B, C, D, E), b: (A, B, C, D, E)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order =
     let (a1, a2, a3, a4, a5) = a
     let (b1, b2, b3, b4, b5) = b
     let order = a1.compare(b1)
@@ -1966,7 +1966,7 @@ def Order^(A, B, C, D, E).compare(a: (A, B, C, D, E), b: (A, B, C, D, E)) -> i32
     if order == 0: order = a5.compare(b5)
     order
 
-def Hash^(A, B, C, D, E).hash(x: (A, B, C, D, E)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash =
+def (Hash & (A, B, C, D, E)).hash(x: (A, B, C, D, E)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash =
     let (a, b, c, d, e) = x
     let hash = combinedHash(a.hash(), b.hash())
     hash = combinedHash(hash, c.hash())
@@ -1974,13 +1974,13 @@ def Hash^(A, B, C, D, E).hash(x: (A, B, C, D, E)) -> u64 for A: Hash, B: Hash, C
     hash = combinedHash(hash, e.hash())
     hash
 
-def Equal^(A, B, C, D, E, F) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal
+def Equal & (A, B, C, D, E, F) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal
 
-def ToString^(A, B, C, D, E, F).toString(self: (A, B, C, D, E, F)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString =
+def (ToString & (A, B, C, D, E, F)).toString(self: (A, B, C, D, E, F)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString =
     let (a, b, c, d, e, f) = self
     "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString()], ", ") + ")"
 
-def Order^(A, B, C, D, E, F).compare(a: (A, B, C, D, E, F), b: (A, B, C, D, E, F)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order =
+def (Order & (A, B, C, D, E, F)).compare(a: (A, B, C, D, E, F), b: (A, B, C, D, E, F)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order =
     let (a1, a2, a3, a4, a5, a6) = a
     let (b1, b2, b3, b4, b5, b6) = b
     let order = a1.compare(b1)
@@ -1991,7 +1991,7 @@ def Order^(A, B, C, D, E, F).compare(a: (A, B, C, D, E, F), b: (A, B, C, D, E, F
     if order == 0: order = a6.compare(b6)
     order
 
-def Hash^(A, B, C, D, E, F).hash(x: (A, B, C, D, E, F)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash =
+def (Hash & (A, B, C, D, E, F)).hash(x: (A, B, C, D, E, F)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash =
     let (a, b, c, d, e, f) = x
     let hash = combinedHash(a.hash(), b.hash())
     hash = combinedHash(hash, c.hash())
@@ -2000,13 +2000,13 @@ def Hash^(A, B, C, D, E, F).hash(x: (A, B, C, D, E, F)) -> u64 for A: Hash, B: H
     hash = combinedHash(hash, f.hash())
     hash
 
-def Equal^(A, B, C, D, E, F, G) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal
+def Equal & (A, B, C, D, E, F, G) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal
 
-def ToString^(A, B, C, D, E, F, G).toString(self: (A, B, C, D, E, F, G)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString =
+def (ToString & (A, B, C, D, E, F, G)).toString(self: (A, B, C, D, E, F, G)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString =
     let (a, b, c, d, e, f, g) = self
     "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString()], ", ") + ")"
 
-def Order^(A, B, C, D, E, F, G).compare(a: (A, B, C, D, E, F, G), b: (A, B, C, D, E, F, G)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order =
+def (Order & (A, B, C, D, E, F, G)).compare(a: (A, B, C, D, E, F, G), b: (A, B, C, D, E, F, G)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order =
     let (a1, a2, a3, a4, a5, a6, a7) = a
     let (b1, b2, b3, b4, b5, b6, b7) = b
     let order = a1.compare(b1)
@@ -2018,7 +2018,7 @@ def Order^(A, B, C, D, E, F, G).compare(a: (A, B, C, D, E, F, G), b: (A, B, C, D
     if order == 0: order = a7.compare(b7)
     order
 
-def Hash^(A, B, C, D, E, F, G).hash(x: (A, B, C, D, E, F, G)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash =
+def (Hash & (A, B, C, D, E, F, G)).hash(x: (A, B, C, D, E, F, G)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash =
     let (a, b, c, d, e, f, g) = x
     let hash = combinedHash(a.hash(), b.hash())
     hash = combinedHash(hash, c.hash())
@@ -2028,13 +2028,13 @@ def Hash^(A, B, C, D, E, F, G).hash(x: (A, B, C, D, E, F, G)) -> u64 for A: Hash
     hash = combinedHash(hash, g.hash())
     hash
 
-def Equal^(A, B, C, D, E, F, G, H) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal, H: Equal
+def Equal & (A, B, C, D, E, F, G, H) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal, H: Equal
 
-def ToString^(A, B, C, D, E, F, G, H).toString(self: (A, B, C, D, E, F, G, H)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString, H: ToString =
+def (ToString & (A, B, C, D, E, F, G, H)).toString(self: (A, B, C, D, E, F, G, H)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString, H: ToString =
     let (a, b, c, d, e, f, g, h) = self
     "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString(), h.toString()], ", ") + ")"
 
-def Order^(A, B, C, D, E, F, G, H).compare(a: (A, B, C, D, E, F, G, H), b: (A, B, C, D, E, F, G, H)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order, H: Order =
+def (Order & (A, B, C, D, E, F, G, H)).compare(a: (A, B, C, D, E, F, G, H), b: (A, B, C, D, E, F, G, H)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order, H: Order =
     let (a1, a2, a3, a4, a5, a6, a7, a8) = a
     let (b1, b2, b3, b4, b5, b6, b7, b8) = b
     let order = a1.compare(b1)
@@ -2047,7 +2047,7 @@ def Order^(A, B, C, D, E, F, G, H).compare(a: (A, B, C, D, E, F, G, H), b: (A, B
     if order == 0: order = a8.compare(b8)
     order
 
-def Hash^(A, B, C, D, E, F, G, H).hash(x: (A, B, C, D, E, F, G, H)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash =
+def (Hash & (A, B, C, D, E, F, G, H)).hash(x: (A, B, C, D, E, F, G, H)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash =
     let (a, b, c, d, e, f, g, h) = x
     let hash = combinedHash(a.hash(), b.hash())
     hash = combinedHash(hash, c.hash())

@@ -8,15 +8,15 @@ def thing(name: String) -> Thing = {name, cleanup = onRelease(fn() => print("rel
 def leaf(name: String) -> Tree = {name, kids = []}
 
 def type Countdown without copy = {n: i32}
-def Iterate[i32]^Countdown.next(self: mut Countdown) -> Option[i32] =
+def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] =
     if self.n == 0: return None
     self.n = self.n - 1
     Some(self.n)
 
 # A collection of the program
 def type Row without copy = {things: Vec[Tree]}
-def Collection[Tree, i32]^Row.nextPlace(self: Row, before: given Option[i32]) -> Option[i32] = self.things.nextPlace(before)
-def Collection[Tree, i32]^Row.itemAt(self: Row, place: i32) -> ref[self] Tree = self.things.itemAt(place)
+def (Collection[Tree, i32] & Row).nextPlace(self: Row, before: given Option[i32]) -> Option[i32] = self.things.nextPlace(before)
+def (Collection[Tree, i32] & Row).itemAt(self: Row, place: i32) -> ref[self] Tree = self.things.itemAt(place)
 
 def position(words: Vec[String], wanted: String) -> Option[i32] =
     for (i, word) in words.items().enumerate():

@@ -448,7 +448,7 @@ impl<'a> Resolver<'a> {
                     expected
                 }
                 Some(Symbol::Trait(id)) => {
-                    // The type that implements it is written before or after the `^`.
+                    // The type that implements it is written before or after the `&`.
                     let expected = sizes.len();
                     if expected == args.len() {
                         parts.traits.push((TraitRef { id, args }, span.clone()));
@@ -759,7 +759,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The type of a result, and if it was a `T^MustUse`. Whatever is done with the result forgets that, so only calls
+    /// The type of a result, and if it was a `T & MustUse`. Whatever is done with the result forgets that, so only calls
     /// have to know it.
     fn without_must_use(&mut self, ty: &Spanned<Type>) -> (Spanned<Type>, bool) {
         let marker = self.prelude.defined.get("MustUse").map(|def| def.symbol);
@@ -860,7 +860,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The `Trait^Type` or `Type` that methods are defined for.
+    /// The `Trait & Type` or `Type` that methods are defined for.
     fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitRef>, Ty)> {
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
@@ -871,7 +871,7 @@ impl<'a> Resolver<'a> {
         let target = self.combine(parts);
         match (&traits[..], target) {
             (_, None) => {
-                self.error(format!("expected a type to implement `{0}` for: `{0}^Type`", ty.0), &ty.1);
+                self.error(format!("expected a type to implement `{0}` for: `{0} & Type`", ty.0), &ty.1);
                 None
             }
             ([], Some(target)) => Some((None, target)),
@@ -901,7 +901,7 @@ pub fn was(number: usize) -> String {
     }
 }
 
-/// `Iterate^List` for `Iterate[T]^List[T]`.
+/// `Iterate & List` for `Iterate[T] & List[T]`.
 fn without_args(ty: &str) -> String {
     let mut depth = 0;
     let is_outside = |c: &char| {
@@ -1000,14 +1000,14 @@ fn scope(module: usize, names: &[Names], errors: &mut Vec<Diagnostic>) -> BTreeM
                 // Implementations apply everywhere. The import only documents the dependency.
                 let implements = source.opens.iter().any(|open| {
                     let head = without_args(&open.ty.0.to_string());
-                    head == format!("{}^{}", trait_, ty) || head == format!("{}^{}", ty, trait_)
+                    head == format!("{} & {}", trait_, ty) || head == format!("{} & {}", ty, trait_)
                 }) || source.funcs.iter().any(|func| {
                     let owner = func.func.ty.as_ref().map(|ty| ty.0.to_string());
-                    owner.map_or(false, |owner| without_args(&owner) == format!("{}^{}", trait_, ty))
+                    owner.map_or(false, |owner| without_args(&owner) == format!("{} & {}", trait_, ty))
                 });
                 if !implements {
                     error(format!(
-                        "module `{}` does not implement `{}^{}`",
+                        "module `{}` does not implement `{} & {}`",
                         import.module, trait_, ty
                     ), item_span, None);
                 }
@@ -1160,7 +1160,7 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
 }
 
 /// Finds or adds the implementation that a block or method belongs to. Methods written as
-/// `def Trait^Type.name` can together make up one implementation.
+/// `def (Trait & Type).name` can together make up one implementation.
 fn add_owner(
     resolver: &mut Resolver,
     impls: &mut Vec<ImplDef>,

@@ -46,7 +46,7 @@ def type Node without copy = {
 # How much work there was
 export def type Work = {computed: i32, made: i32, changed: i32, moved: i32, removed: i32}
 def no_work: Work = {computed = 0, made = 0, changed = 0, moved = 0, removed = 0}
-def ToString^Work.toString(self: Work) -> String =
+def (ToString & Work).toString(self: Work) -> String =
     "computed " + self.computed.toString() + ", made " + self.made.toString() + ", changed " + self.changed.toString()
         + ", moved " + self.moved.toString() + ", removed " + self.removed.toString()
 
@@ -169,7 +169,7 @@ def in_order(positions: Vec[i32]) -> i32 =
         else: ends[low] = at
     ends.len()
 
-def Equal^Look
+def Equal & Look
 
 # What a user does. Everything that can be used has a number, from top to bottom.
 export def Screen.press(self: Screen, number: i32) -> () = if let Some(node) = self.usable(number): node.use.press()
@@ -189,7 +189,7 @@ def Screen.list_usable(self: Screen, id: i32, found: mut Vec[i32]) -> () =
     | _ => found.mut.push(id)
     for child in self.nodes[id].children: self.list_usable(child, found.mut)
 
-def ToString^Screen.toString(self: Screen) -> String =
+def (ToString & Screen).toString(self: Screen) -> String =
     let number = 0
     join(self.lines(self.root, number.mut), "\n")
 
