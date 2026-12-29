@@ -1061,9 +1061,9 @@ and releases are statements of their own. The interpreter only reads it, so no r
   function, the constant is computed at first use
 - There are limits for steps, memory, depth, and the size of the value. They count, and never measure time, or the same program would be compiled
   differently on a slow computer. Beyond a limit, the constant is computed at first use
-- **To decide:** a `panic`, an overflow or a wrong index would be an error of the compiler, at the place where it happens, with a note at the constant.
-  Today, a program only stops if it uses the constant. The other way is to leave such constants to the program too, which changes nothing, but
-  hides a mistake that is known. The plan assumes the error
+- **Decided (2026-12-29):** a `panic`, an overflow or a wrong index is an error of the compiler, at the place where it happens, with a note at the constant.
+  That is also so if nothing uses the constant, so some programs that compile today will not any more. The other way was to leave such constants to the
+  program, which hides a mistake that is known
 
 **Where the value goes.** A module must not depend on bodies in other modules, and the value of a constant does: `def a: i32 = f()` changes with the body
 of `f`. If it were in the object file of its module, a build after a change could use an old value.
@@ -1105,12 +1105,14 @@ Most of the work is in steps 3 and 4. The dangerous ones are 2 and 5, since a mi
 - `nothing_is_missed` in `src/changes.rs` has to compare the file of constants too. `tests/changes` needs a constant that calls a function of another module,
   through a third one
 - `tests/run` needs constants that are data and get changed after `.share`, which have to be copied, also by several threads. valgrind and `--sanitize=promises` check these
+- `tests/build_fail` needs constants that stop, also one that nothing uses, and one that stops in a function of another module
 - Limits: a constant that never ends, one that recurses forever, and one that would be huge. The first two still have to behave as they do today
 
 **Risks**
 
 - A difference between both ways changes what a program does, depending on a limit. The comparison above is what this rests on, so it comes before step 5
-- Each build runs all constants of the library that a program uses. If that takes long, only those that something calls should run
+- Each build runs all constants of the modules that a program uses. If that takes long, those of the library that nothing calls can be left out, but not
+  those of the program, whose mistakes have to be found
 
 #### Functions that change what they capture
 
