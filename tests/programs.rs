@@ -685,7 +685,7 @@ fn examples() {
 #[test]
 fn bad_command_lines_are_errors() {
     assert_eq!(compile(Path::new("does/not/exist.end"), &["check"]).code, Some(1));
-    for wrong in [&["check", "--nonsense"][..], &["build", "--opt=4"], &["check", "--threads=0"], &["check", "-o", "x"], &["run", "-o", "x"], &["fly"], &[]] {
+    for wrong in [&["check", "--nonsense"][..], &["build", "--opt=4"], &["check", "--threads=0"], &["check", "-o", "x"], &["doc"], &["doc", "--library", "-o", "x"], &["check", "--library"], &["run", "-o", "x"], &["fly"], &[]] {
         assert_eq!(compile(Path::new("examples/const.end"), wrong).code, Some(2), "{:?}", wrong);
     }
 }
@@ -846,6 +846,11 @@ fn nothing_is_done_if_nothing_has_changed() {
     assert_eq!(Command::new(&output).output().unwrap().stdout, b"1\n");
     assert_eq!(program.run(&["build", "-o", "/dev/null"]).0, Some(0));
     assert!(!fs::metadata("/dev/null").unwrap().is_file());
+
+    // Pages about a program are not the program.
+    let pages = program.path("pages");
+    let (code, output, ..) = program.run(&["doc", "-o", pages.to_str().unwrap()]);
+    assert!(code == Some(0) && output.starts_with("wrote ") && pages.is_dir(), "{}", output);
 
     let (code, _, compiled, linked) = program.run(&["run", "--no-cache"]);
     assert_eq!((code, compiled, linked), (Some(0), 5, 1));

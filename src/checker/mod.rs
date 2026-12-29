@@ -97,6 +97,12 @@ pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
     Analysis { errors, ..analysis }
 }
 
+/// For descriptions of a program, which has to be right.
+pub fn describe(sources: &[Source], threads: usize) -> Result<(Env, Analysis), Vec<ModuleError>> {
+    let (checked, errors, analysis) = check_all(sources, threads, true, None);
+    if errors.is_empty() { Ok((checked.env, analysis)) } else { Err(errors) }
+}
+
 fn check_all(sources: &[Source], threads: usize, is_indexing: bool, known: Option<&dyn Fn(&[Hidden]) -> Vec<bool>>) -> (Checked, Vec<ModuleError>, Analysis) {
     let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");

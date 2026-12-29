@@ -128,7 +128,7 @@ pub fn drawn(diagnostic: &Diagnostic, path: &str, source: &str, files: &[Shown],
 }
 
 /// The first sentence, and the others. A `.` in code does not end one.
-fn sentences(message: &str) -> (&str, Option<&str>) {
+pub fn sentences(message: &str) -> (&str, Option<&str>) {
     let mut is_code = false;
     for (at, c) in message.char_indices() {
         is_code ^= c == '`';

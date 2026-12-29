@@ -478,6 +478,7 @@ def main() -> Result[(), {message: String}] =
 - A file is a module, and a directory with a `mod.end` too. `math/geometry.end` is `math.geometry`
 - Only what is marked with `export` can be used by others
 - A package is a directory with a `dacapo.toml`, which names other packages that it needs
+- `dacapo doc` makes pages from the comments above what a package exports
 
 ```
 from math.geometry import area, Shape
