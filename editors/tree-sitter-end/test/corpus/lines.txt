@@ -1,0 +1,149 @@
+================================================================================
+A block inside brackets ends at the bracket
+================================================================================
+
+def main() -> () =
+    let sum = [1, 2, 3].fold(0, fn(total, x) =>
+        let double = x * 2
+        total + double)
+    print(sum)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (let_statement
+        (identifier)
+        (call
+          (member
+            (list
+              (integer)
+              (integer)
+              (integer))
+            (identifier))
+          (arguments
+            (argument
+              (integer))
+            (argument
+              (closure
+                (closure_parameters
+                  (closure_parameter
+                    (identifier))
+                  (closure_parameter
+                    (identifier)))
+                (block
+                  (let_statement
+                    (identifier)
+                    (binary_expression
+                      (identifier)
+                      (integer)))
+                  (expression_statement
+                    (binary_expression
+                      (identifier)
+                      (identifier)))))))))
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (identifier))))))))
+
+================================================================================
+Lines that start with an operator continue
+================================================================================
+
+def main() -> () =
+    let words = text
+        .split(" ")
+        .map(fn w => w.len())
+    let total = a
+        + b
+    print(words)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (let_statement
+        (identifier)
+        (call
+          (member
+            (call
+              (member
+                (identifier)
+                (identifier))
+              (arguments
+                (argument
+                  (string
+                    (string_content)))))
+            (identifier))
+          (arguments
+            (argument
+              (closure
+                (identifier)
+                (call
+                  (member
+                    (identifier)
+                    (identifier))
+                  (arguments)))))))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (identifier))))))))
+
+================================================================================
+Comments do not end blocks
+================================================================================
+
+def main() -> () =
+    let a = 1 # after code
+    # alone
+
+    print(a)
+# at the start
+def other() -> () = ()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (comment)
+      (comment)
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (identifier)))))))
+  (comment)
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (unit)))

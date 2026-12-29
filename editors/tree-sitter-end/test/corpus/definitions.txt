@@ -1,0 +1,369 @@
+================================================================================
+Imports
+================================================================================
+
+from std.random import Random, Add^Number
+export from value import Value
+import math.geometry
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import
+    (module_path
+      (identifier)
+      (identifier))
+    (imported
+      (identifier))
+    (imported
+      (identifier)
+      (type_identifier)))
+  (import
+    (module_path
+      (identifier))
+    (imported
+      (identifier)))
+  (import
+    (module_path
+      (identifier)
+      (identifier))))
+
+================================================================================
+Types
+================================================================================
+
+def type Person = {name: String, private age: i32}
+def type Random without copy = {private state: i32}
+def type Option for T: type =
+    | None
+    | Some(T)
+def type LoadError = NotFound | BadNumber
+def type tensor for T: type, M: size, N: size = {rows: Array[Array[T, N], M]}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_identifier)
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (private)
+        (field_identifier)
+        (type_identifier))))
+  (type_definition
+    (type_identifier)
+    (without_copy)
+    (record_type
+      (field_declaration
+        (private)
+        (field_identifier)
+        (type_identifier))))
+  (type_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (variants
+      (variant
+        (constructor))
+      (variant
+        (constructor)
+        (type_identifier))))
+  (type_definition
+    (type_identifier)
+    (union_type
+      (type_identifier)
+      (type_identifier)))
+  (type_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type))
+      (type_parameter
+        (type_identifier)
+        (type_identifier))
+      (type_parameter
+        (type_identifier)
+        (type_identifier)))
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)
+                (type_identifier)))
+            (type_identifier)))))))
+
+================================================================================
+Traits and implementations
+================================================================================
+
+def trait Collection for C: type, T: type, P: type = {
+    itemAt: (c: C, place: P) -> ref[c] T,
+}
+def Equal^Pair[T, U] for T: Equal, U: Equal
+open Printable^Person
+def toString(p: Person) -> String = p.name
+close Printable^Person
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type))
+      (type_parameter
+        (type_identifier)
+        (primitive_type))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (trait_members
+      (trait_member
+        (identifier)
+        (function_type
+          (tuple_type
+            (parameter
+              (identifier)
+              (type_identifier))
+            (parameter
+              (identifier)
+              (type_identifier)))
+          (permission_type
+            (place
+              (identifier))
+            (type_identifier))))))
+  (implementation
+    (intersection_type
+      (type_identifier)
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier)
+          (type_identifier))))
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_identifier))
+      (type_parameter
+        (type_identifier)
+        (type_identifier))))
+  (open
+    (intersection_type
+      (type_identifier)
+      (type_identifier)))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (member
+      (identifier)
+      (identifier)))
+  (close
+    (intersection_type
+      (type_identifier)
+      (type_identifier))))
+
+================================================================================
+Functions, methods and tests
+================================================================================
+
+def Person.greet(self: T) -> String for T: Person^Printable = "Hello " + self.toString()
+def File.open(path: Path) -> Result[Reader, FileError] = c
+def twice(f: mut () -> ()) -> () = f()
+def answer: i32 = 42
+def test "an empty text has no words" =
+    assertEqual(words(""), [])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (type_identifier)
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (intersection_type
+          (type_identifier)
+          (type_identifier))))
+    (binary_expression
+      (string
+        (string_content))
+      (call
+        (member
+          (identifier)
+          (identifier))
+        (arguments))))
+  (function_definition
+    (type_identifier)
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))
+    (identifier))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (permission_type
+          (function_type
+            (unit_type)
+            (unit_type)))))
+    (unit_type)
+    (call
+      (identifier)
+      (arguments)))
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (integer))
+  (test_definition
+    (test)
+    (string
+      (string_content))
+    (block
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (string)))))
+            (argument
+              (list))))))))
+
+================================================================================
+Values
+================================================================================
+
+def main() -> () =
+    let p = {name = "Ann", age, **rest}
+    let t = (1, 'x', "a\n\u{e9}", 1.5e3, true, ())
+    v.mut.push(x.give)
+    let n = parse(load(path)?)? + 1
+    m[key] = Person(name = "Bob")
+    let half = (if n % 2 == 0: n / 2 else: n)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (let_statement
+        (identifier)
+        (record
+          (field_value
+            (field_identifier)
+            (string
+              (string_content)))
+          (field_value
+            (identifier))
+          (field_value
+            (spread
+              (identifier)))))
+      (let_statement
+        (identifier)
+        (tuple
+          (integer)
+          (character)
+          (string
+            (string_content)
+            (escape_sequence)
+            (escape_sequence))
+          (float)
+          (boolean)
+          (unit)))
+      (expression_statement
+        (call
+          (member
+            (access
+              (identifier)
+              (permission))
+            (identifier))
+          (arguments
+            (argument
+              (access
+                (identifier)
+                (permission))))))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (try
+            (call
+              (identifier)
+              (arguments
+                (argument
+                  (try
+                    (call
+                      (identifier)
+                      (arguments
+                        (argument
+                          (identifier)))))))))
+          (integer)))
+      (assignment
+        (index
+          (identifier)
+          (identifier))
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (field_identifier)
+              (string
+                (string_content))))))
+      (let_statement
+        (identifier)
+        (parenthesized
+          (if
+            (conditions
+              (binary_expression
+                (binary_expression
+                  (identifier)
+                  (integer))
+                (integer)))
+            (expression_statement
+              (binary_expression
+                (identifier)
+                (integer)))
+            (else
+              (expression_statement
+                (identifier)))))))))

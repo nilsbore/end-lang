@@ -84,6 +84,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - For completion, the program is checked with a marker at the cursor, and `suggest_members` or `suggest_names` sees it
    - With a syntax error anywhere, only those are shown. `parse_partly` gives the definitions without one
    - `editors/vscode` is an extension for Visual Studio Code, with the grammar for colors
+   - `editors/tree-sitter-end` is the grammar for Helix and Neovim. `src/scanner.c` makes lines and blocks like the lexer. New syntax needs a rule
+     in `grammar.js`, a case in `test/corpus`, and `npm run generate`, since `src/parser.c` is in the repository
 
 10. **Formatter** (`src/format.rs`): `dacapo format` changes indentation, spaces and empty lines, but never where a line ends. It
     works on tokens, and refuses a result with other tokens or comments, or that means something else (`shape`). New syntax may need a rule in `has_space`
