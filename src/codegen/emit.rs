@@ -88,8 +88,8 @@ impl ClosureId {
 
     fn graph<'a>(&self, program: &'a Program) -> &'a ir::Function {
         let graph = match self.definition {
-            Definition::Func(id) => program.modules[id.module].func(id.index),
-            Definition::Const(id) => &program.modules[id.module].consts[id.index],
+            Definition::Func(id) => program.func(id),
+            Definition::Const(id) => program.const_(id),
         };
         self.path.iter().fold(graph, |graph, index| &graph.closures[*index])
     }
@@ -568,9 +568,9 @@ impl<'a> ModuleWriter<'a> {
     fn instance(&mut self, instance: &Instance) -> Result<(), String> {
         let program = self.program;
         let symbol = self.symbol(instance);
-        let (id, args) = match instance {
+        match instance {
             Instance::Func(id, args) => {
-                let graph = program.modules[id.module].func(id.index);
+                let graph = program.func(*id);
                 let signature = self.signature(instance);
                 let code = if graph.builtin {
                     self.show_declaration(&symbol, &signature)?;
@@ -591,66 +591,78 @@ impl<'a> ModuleWriter<'a> {
                         code
                     }
                 } else {
-                    let definition = ClosureId { definition: Definition::Func(*id), path: Vec::new() };
-                    self.compile(id.module, graph, Some(&definition), args, &symbol, &signature)?
+                    self.compile(instance, &symbol, &signature)?
                 };
                 let linkage = if args.is_empty() { "" } else { "linkonce_odr " };
-                return self.define(linkage, &symbol, &symbol, &signature, code);
+                self.define(linkage, &symbol, &symbol, &signature, code)
             }
-            Instance::Const(id) => {
-                let graph = &program.modules[id.module].consts[id.index];
+            Instance::Const(_) => {
                 let signature = self.signature(instance);
-                let definition = ClosureId { definition: Definition::Const(*id), path: Vec::new() };
                 self.show_declaration(&symbol, &signature)?;
                 // What computes it is a function of its own.
                 let name = format!("{}.value", symbol);
-                let code = self.compile(id.module, graph, Some(&definition), &[], &name, &signature)?;
+                let code = self.compile(instance, &name, &signature)?;
                 self.define("internal ", &name, &symbol, &signature, code)?;
-                return self.constant(&symbol, &signature.result);
+                self.constant(&symbol, &signature.result)
             }
-            Instance::Closure(id, args) => {
+            Instance::Closure(_, args) => {
                 let signature = self.signature(instance);
-                let code = self.compile(id.module(), id.graph(program), Some(id), args, &symbol, &signature)?;
+                let code = self.compile(instance, &symbol, &signature)?;
                 let linkage = if args.is_empty() { "internal " } else { "linkonce_odr " };
-                return self.define(linkage, &symbol, &symbol, &signature, code);
+                self.define(linkage, &symbol, &symbol, &signature, code)
             }
-            Instance::Retain(ty) => return self.counting_function(&symbol, ty, Count::Retain, false),
-            Instance::Release(ty) => return self.counting_function(&symbol, ty, Count::Release, false),
-            Instance::RetainContents(ty) => {
-                return self.counting_function(&symbol, ty, Count::Retain, true)
-            }
-            Instance::ReleaseContents(ty) => {
-                return self.counting_function(&symbol, ty, Count::Release, true)
-            }
-            Instance::Visit(ty) => return self.counting_function(&symbol, ty, Count::Visit, false),
-            Instance::VisitContents(ty) => return self.counting_function(&symbol, ty, Count::Visit, true),
-            Instance::Choose(id, member, ty) => {
+            Instance::Choose(..) | Instance::Borrowing(..) => {
                 let signature = self.signature(instance);
-                let graph = build::choosing(&signature, *id, *member, ty);
-                let code = self.compile(self.module, &graph, None, &[], &symbol, &signature)?;
-                return self.define("linkonce_odr ", &symbol, &symbol, &signature, code);
+                let code = self.compile(instance, &symbol, &signature)?;
+                self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
             }
-            Instance::Borrowing(id, args) => (*id, args),
-        };
-        // Call the real function with values of its own.
-        let owning = self.signature(&Instance::Func(id, args.clone()));
-        let signature = self.signature(instance);
-        let graph = build::borrowing(&signature, &owning, id, args);
-        let code = self.compile(id.module, &graph, None, &[], &symbol, &signature)?;
-        self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
+            Instance::Retain(ty) => self.counting_function(&symbol, ty, Count::Retain, false),
+            Instance::Release(ty) => self.counting_function(&symbol, ty, Count::Release, false),
+            Instance::RetainContents(ty) => self.counting_function(&symbol, ty, Count::Retain, true),
+            Instance::ReleaseContents(ty) => self.counting_function(&symbol, ty, Count::Release, true),
+            Instance::Visit(ty) => self.counting_function(&symbol, ty, Count::Visit, false),
+            Instance::VisitContents(ty) => self.counting_function(&symbol, ty, Count::Visit, true),
+        }
     }
 
-    /// Everything from the graph of a function to its LLVM code. `home` is the module of its source code.
-    fn compile(
-        &mut self,
-        home: usize,
-        graph: &ir::Function,
-        definition: Option<&ClosureId>,
-        args: &[Ty],
-        symbol: &str,
-        signature: &Signature,
-    ) -> Result<Code, String> {
-        let Built { mut function, names, calls } = build::build(self, graph, definition, args, symbol.to_string(), signature)?;
+    /// The last form of a function with these types, before anything has checked it. That is all that somebody needs who only wants to run it.
+    pub fn form(&mut self, instance: &Instance, symbol: &str, signature: &Signature) -> Result<Built, String> {
+        let program = self.program;
+        let whole = |definition: Definition| ClosureId { definition, path: Vec::new() };
+        let made;
+        let (graph, definition, args): (&ir::Function, Option<ClosureId>, &[Ty]) = match instance {
+            Instance::Func(id, args) => (program.func(*id), Some(whole(Definition::Func(*id))), args),
+            Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id))), &[]),
+            Instance::Closure(id, args) => (id.graph(program), Some(id.clone()), args),
+            Instance::Choose(id, member, ty) => {
+                made = build::choosing(signature, *id, *member, ty);
+                (&made, None, &[])
+            }
+            // Calls the real function with values of its own.
+            Instance::Borrowing(id, args) => {
+                let owning = self.signature(&Instance::Func(*id, args.clone()));
+                made = build::borrowing(signature, &owning, *id, args);
+                (&made, None, &[])
+            }
+            _ => unreachable!("only the compiler knows what these do"),
+        };
+        build::build(self, graph, definition.as_ref(), args, symbol.to_string(), signature)
+    }
+
+    /// The module of the source code of a function.
+    pub fn home(&self, instance: &Instance) -> usize {
+        match instance {
+            Instance::Func(id, _) | Instance::Borrowing(id, _) => id.module,
+            Instance::Const(id) => id.module,
+            Instance::Closure(id, _) => id.module(),
+            _ => self.module,
+        }
+    }
+
+    /// The last form of a function as LLVM code, once it is checked.
+    fn compile(&mut self, instance: &Instance, symbol: &str, signature: &Signature) -> Result<Code, String> {
+        let home = self.home(instance);
+        let Built { mut function, names, calls } = self.form(instance, symbol, signature)?;
         let types = &self.interned.types;
         let found = mir::check::annotate(types, &mut function)
             .and_then(|()| mir::optimize::simplify(types, &mut function))

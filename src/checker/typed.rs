@@ -1,21 +1,47 @@
 //! The result of type checking: every name, method, conversion and type argument is resolved.
 
 
+use super::body::check_func;
 use super::index::Index;
+use super::names::Names;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::Span;
 use std::collections::{BTreeMap, HashSet};
+use std::borrow::Cow;
 
 /// All modules, checked. This is what later compiler stages work from.
 #[derive(Debug)]
-pub struct Checked {
+pub struct Checked<'a> {
     pub env: Env,
     pub modules: Vec<CheckedModule>,
     /// The modules that each of them imports.
     pub imports: Vec<Vec<usize>>,
-    /// Functions that an earlier build has checked, and nobody needs now. Their bodies here mean nothing.
+    /// Functions that an earlier build has checked. Their bodies here mean nothing, but `body` can check them again.
     pub skipped: HashSet<FuncId>,
+    pub(super) sources: Definitions<'a>,
+}
+
+/// Where the bodies of functions come from.
+pub(super) struct Definitions<'a>(pub Vec<Names<'a>>);
+
+impl std::fmt::Debug for Definitions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} modules", self.0.len())
+    }
+}
+
+impl Checked<'_> {
+    /// The body of a function, also if it was skipped. An earlier build has found no mistakes in it then.
+    pub fn body(&self, id: FuncId) -> Cow<'_, Body> {
+        if !self.skipped.contains(&id) {
+            return Cow::Borrowed(&self.modules[id.module].funcs[id.index]);
+        }
+        let func = self.sources.0[id.module].funcs[id.index].func;
+        let (body, errors) = check_func(&self.env, &self.sources.0, id, func);
+        assert!(errors.is_empty(), "this was right before: {:?}", errors);
+        Cow::Owned(body)
+    }
 }
 
 /// Bodies are in the order of their definitions in the interface.

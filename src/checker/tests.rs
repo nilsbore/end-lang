@@ -1,8 +1,8 @@
-use super::{check, typed::Checked, Source};
+use super::{check, Source};
 use crate::parser::parse_program;
 
 /// Check modules given as (path, source). Errors are `path:line: message`.
-fn run(modules: &[(&str, &str)], threads: usize) -> Result<Checked, Vec<String>> {
+fn run(modules: &[(&str, &str)], threads: usize) -> Result<(), Vec<String>> {
     let programs: Vec<_> = modules
         .iter()
         .map(|(_, source)| parse_program(source).expect("the test program should parse"))
@@ -12,7 +12,7 @@ fn run(modules: &[(&str, &str)], threads: usize) -> Result<Checked, Vec<String>>
         .zip(&programs)
         .map(|((path, _), program)| Source { path: path.to_string(), imports: Default::default(), has_c: false, program })
         .collect();
-    check(&sources, threads).map_err(|errors| {
+    check(&sources, threads).map(|_| ()).map_err(|errors| {
         let show = |(module, error): (usize, crate::diagnostics::Diagnostic)| {
             let (path, source) = modules[module];
             let (line, _) = crate::diagnostics::line_and_column(source, error.span.start);

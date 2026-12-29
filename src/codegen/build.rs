@@ -685,7 +685,7 @@ impl Builder<'_, '_> {
             }
             ir::Value::Closure(index, values) => self.closure(*index, values)?,
             ir::Value::Const(id) => {
-                let graph = &self.module.program.modules[id.module].consts[id.index];
+                let graph = self.module.program.const_(*id);
                 if let [ir::Block { statements, .. }] = &graph.blocks[..] {
                     if let [ir::Statement::Assign { value: ir::Value::Use(ir::Operand::Constant(constant, _)), .. }] = &statements[..] {
                         self.assign(target, Value::Use(Operand::Constant(constant.clone(), ty)));

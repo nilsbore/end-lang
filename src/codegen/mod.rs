@@ -18,6 +18,7 @@ use crate::ir::{Callee, End, Function, Operand, Place, Statement, Step, Value};
 use crate::lower::lower;
 use crate::parallel;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// What the C files of the library can include as `system.h`.
 pub const SYSTEM: &str = include_str!("system.h");
@@ -56,21 +57,15 @@ impl File {
     }
 }
 
-/// The graphs of one module, in the order of the definitions.
+/// The graphs of one module, in the order of the definitions. Each is made when somebody needs it.
 #[derive(Debug)]
 struct ModuleGraphs {
-    /// Without those that `Checked::skipped` has.
-    funcs: Vec<Option<Function>>,
-    consts: Vec<Function>,
-}
-
-impl ModuleGraphs {
-    fn func(&self, index: usize) -> &Function {
-        self.funcs[index].as_ref().expect("only its own module compiles this function")
-    }
+    funcs: Vec<OnceLock<Function>>,
+    consts: Vec<OnceLock<Function>>,
 }
 
 struct Program<'a> {
+    checked: &'a Checked<'a>,
     env: &'a Env,
     modules: Vec<ModuleGraphs>,
     /// The prelude comes first, like in `env`.
@@ -83,6 +78,36 @@ struct Program<'a> {
     shows_functions: bool,
     /// Whether each function of the runtime is checked when it is called.
     checks_promises: bool,
+}
+
+impl<'a> Program<'a> {
+    fn new(checked: &'a Checked<'a>, files: Vec<File>) -> Self {
+        let empty = |module: &Interface| ModuleGraphs {
+            funcs: module.funcs.iter().map(|_| OnceLock::new()).collect(),
+            consts: module.consts.iter().map(|_| OnceLock::new()).collect(),
+        };
+        let env = &checked.env;
+        Program {
+            checked,
+            env,
+            modules: env.modules.iter().map(empty).collect(),
+            files,
+            placed: HashSet::new(),
+            has_tests: false,
+            shows_functions: false,
+            checks_promises: false,
+        }
+    }
+
+    fn func(&self, id: FuncId) -> &Function {
+        let def = self.env.func(id);
+        self.modules[id.module].funcs[id.index].get_or_init(|| lower(self.env, Some(def), &def.result, &self.checked.body(id)))
+    }
+
+    fn const_(&self, id: ConstId) -> &Function {
+        let body = || &self.checked.modules[id.module].consts[id.index];
+        self.modules[id.module].consts[id.index].get_or_init(|| lower(self.env, None, &self.env.const_(id).ty, body()))
+    }
 }
 
 /// What a program does when it starts.
@@ -137,24 +162,28 @@ pub fn generate(
 ) -> Result<Vec<Option<Code>>, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
-    let graphs = parallel::map(threads, &modules, |module| {
-        let bodies = &checked.modules[*module];
-        let interface = &env.modules[*module];
-        let funcs = interface.funcs.iter().zip(&bodies.funcs).enumerate();
-        let is_there = |index| !checked.skipped.contains(&FuncId { module: *module, index });
-        let consts = interface.consts.iter().zip(&bodies.consts);
-        ModuleGraphs {
-            funcs: funcs.map(|(index, (def, body))| is_there(index).then(|| lower(env, Some(def), &def.result, body))).collect(),
-            consts: consts.map(|(def, body)| lower(env, None, &def.ty, body)).collect(),
+    let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
+    files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
+    let mut program = Program::new(checked, files);
+    parallel::map(threads, &modules, |module| {
+        for index in 0..env.modules[*module].funcs.len() {
+            let id = FuncId { module: *module, index };
+            if !checked.skipped.contains(&id) {
+                program.func(id);
+            }
+        }
+        for index in 0..env.modules[*module].consts.len() {
+            program.const_(ConstId { module: *module, index });
         }
     });
     if trace {
-        println!("{:#?}", graphs);
+        println!("{:#?}", program.modules);
     }
-    let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
-    files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
-    let placed = placed_functions(env, &graphs);
-    let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some(), shows_functions, checks_promises };
+    program.placed = placed_functions(&program);
+    program.has_tests = tests.is_some();
+    program.shows_functions = shows_functions;
+    program.checks_promises = checks_promises;
+    let program = program;
     // The main module is the first of the sources.
     let needed = |module: usize| matches!(needs.get(module), None | Some(Need::Compile));
     let mut generated = parallel::map(threads, &modules, |module| {
@@ -202,16 +231,17 @@ fn test_ending(env: &Env, id: FuncId) -> Result<Ending, ModuleError> {
 }
 
 /// Those that call `panic`, look at an element that may not be there, or call one of the others.
-fn placed_functions(env: &Env, modules: &[ModuleGraphs]) -> HashSet<FuncId> {
+fn placed_functions(program: &Program) -> HashSet<FuncId> {
+    let env = program.env;
     fn has_element(place: &Place) -> bool {
         place.path.iter().any(|step| matches!(step, Step::Element(..)))
     }
     let is_element = |operand: &&Operand| matches!(operand, Operand::Place(place, _) if has_element(place));
     let mut placed = HashSet::new();
     let mut calls: Vec<(FuncId, Vec<FuncId>)> = Vec::new();
-    let library = modules.iter().enumerate().filter(|(module, _)| env.is_library(*module));
+    let library = program.modules.iter().enumerate().filter(|(module, _)| env.is_library(*module));
     let funcs = library.flat_map(|(module, graphs)| {
-        (0..graphs.funcs.len()).map(move |index| (FuncId { module, index }, graphs.func(index)))
+        (0..graphs.funcs.len()).map(move |index| FuncId { module, index }).map(|id| (id, program.func(id)))
     });
     for (id, func) in funcs {
         let mut called = Vec::new();
