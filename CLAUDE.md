@@ -90,6 +90,14 @@ This is **end-lang**, an experimental programming language that combines structu
 
 11. **Threads** (`src/parallel.rs`): Runs independent work in parallel, keeping results in order
 
+12. **Changes** (`src/changes.rs`): Finds out what a build can take from an earlier one, by keys in the cache
+   - `program_key` stands for all inputs. If it is known, the finished program is only copied, before anything is parsed
+   - `module_keys` has one for each module: its own text, and what others can see of all modules. That is every token, except for the bodies of
+     functions that are not generic. If it is known, its bodies are not checked, and it is not compiled
+   - Modules that nothing imports, starting at `main` and the tests, are checked but not compiled (`used`)
+   - What a module is compiled to must not depend on anything else, or programs are wrong after a change. `build.rs` puts a hash of `src` into the keys,
+     so another compiler never uses them. New options that change the code belong into the settings in `compile` of `lib.rs`
+
 ### Key Language Features
 
 - **Type definitions**: `def type Person = { name: String, age: u8 }`
@@ -872,6 +880,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   belongs into `Maker::what`
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
   starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
+- `nothing_is_missed...` in `src/changes.rs` changes each line of some programs, and compares what would come from the cache with what a whole build gives.
+  `tests/changes` is for that. If modules can depend on each other in a new way, it belongs there
 - `tests/lsp.rs` talks to the language server like an editor. It also renames everything in some examples
 - `tests/packages.rs` makes packages and git repositories in a temporary directory
 - `windows_work` runs the tests of `examples/gtk` and `examples/gui_gtk`, if `libgtk-4-dev` and `xvfb` are installed. They are not on GitHub
@@ -1159,7 +1169,9 @@ Rules that are easy to miss:
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found
 - Threads that C has started only count as running between `end_enter` and `end_leave`, around calls of functions that C can keep
 - `c_object` in `link.rs` remembers which files a C file includes, and compiles it again if one of them has changed
-- Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them
+- Object files are kept in `~/.cache/end-lang`, or `END_CACHE`, by a hash of the code. `--no-cache` ignores them. In `builds` there are finished programs, for a
+  day after they were used, and what `changes.rs` knows. A program with libraries of the system (`link`, `pkg-config`) is always linked again
+- Only on Linux, and only for a file called `clang...`, its version is remembered. Elsewhere `clang --version` runs each time, since it may only start another one
 - Symbols look like `math.geometry:area` and `:main`, and contain the type arguments of generic functions
 
 ### Error Reporting
@@ -1186,6 +1198,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 - `src/ast.rs` - Complete AST definitions
 - `src/parser.rs` - Parser implementation
 - `src/checker/mod.rs` - Entry point of the type checker
+- `src/changes.rs` - What is not compiled again
 
 ## Status
 

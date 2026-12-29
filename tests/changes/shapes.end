@@ -1,0 +1,17 @@
+from tools import Show, pick
+
+export def type Shape = | Circle(i32) | Square(i32, i32)
+
+open Show^Shape
+def show(shape: Shape) -> String = "a shape of " + area(shape).toString()
+close Show^Shape
+
+export def area(shape: Shape) -> i32 = match shape:
+    | Circle(r) => 3 * r * r
+    | Square(a, b) => a * b
+
+export def largest(all: Vec[i32]) -> i32 =
+    let best = pick(all, 0)
+    for x in all:
+        if x > best: best = x
+    best

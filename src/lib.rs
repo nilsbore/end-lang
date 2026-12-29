@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::{env, thread};
 
 mod ast;
+mod changes;
 mod checker;
 mod codegen;
 mod diagnostics;
@@ -31,6 +32,7 @@ use crate::checker::Source;
 use crate::diagnostics::{report, Diagnostic, ErrorFormat};
 use crate::checker::foreign;
 use crate::checker::typed::Checked;
+use crate::codegen::Need;
 use module_system::SourceFile;
 use crate::native::{Native, Units};
 use crate::packages::Problem;
@@ -244,16 +246,33 @@ impl From<String> for Failure {
 
 /// Makes the code of a program with one module, but no executable.
 #[cfg(test)]
-fn compile_for_tests(text: &str) -> Vec<codegen::Code> {
+fn compile_for_tests(text: &str) -> Vec<Option<codegen::Code>> {
     let program = parser::parse_program(text).expect("the program has no syntax errors");
     let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
     let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
-    codegen::generate(&checked, &[("test.end".to_string(), text)], None, 2, false, true, false).unwrap_or_else(|errors| panic!("{:?}", errors))
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), 2, false, true, false).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
 fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
-    let has_tests = matches!(options.action, Action::Check | Action::Test);
+    let is_shown = options.trace || options.emit_llvm.is_some() || options.emit_mir.is_some();
+    let is_built = options.action != Action::Check && !options.parse_only;
+    let cache = if options.use_cache && is_built { link::Cache::open() } else { None };
+    // If `clang` is not there, mistakes in the program are still more important.
+    let toolchain = cache.as_ref().and_then(|cache| link::toolchain(Some(cache)).ok());
+    // Who wants to see the code of all modules needs all of them.
+    let reused = cache.as_ref().filter(|_| !is_shown).zip(toolchain.as_deref()).map(|(cache, toolchain)| {
+        let action = if options.action == Action::Test { "test" } else { "build" };
+        (cache, format!("{} -O{} {:?} {:?}\n{}", action, options.optimize, options.sanitize, options.target, toolchain))
+    });
+    let key = || {
+        let (_, settings) = reused.as_ref()?;
+        let system = native::system(options.target.as_deref());
+        changes::program_key(settings, files, &all_native(files, native), system)
+    };
+    if let Some(found) = reused.as_ref().and_then(|(cache, _)| cache.program(&key()?)) {
+        return finish(files, package, options, |output| link::put(&found.program, output).map(|()| found.tests));
+    }
     let parsed = parallel::map(options.threads, files, |file| parser::parse_program(&file.text));
     let mut programs = Vec::new();
     let mut errors = Vec::new();
@@ -283,7 +302,18 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         Source { path: file.module.clone(), imports: file.imports.clone(), has_c: file.c.is_some(), program }
     };
     let sources: Vec<Source> = files.iter().zip(&programs).map(source).collect();
-    let checked = checker::check(&sources, options.threads)?;
+    let mut keys = Vec::new();
+    let mut known = Vec::new();
+    let checked = {
+        let found = std::sync::Mutex::new((&mut keys, &mut known));
+        checker::check_changed(&sources, options.threads, &|hidden| {
+            let Some((cache, settings)) = &reused else { return Vec::new() };
+            let mut found = found.lock().expect("this is only called once");
+            *found.0 = changes::module_keys(settings, files, hidden);
+            *found.1 = parallel::map(options.threads, found.0, |key| cache.module(key));
+            found.1.iter().map(Option::is_some).collect()
+        })?
+    };
     if options.trace {
         println!("{:#?}", checked);
     }
@@ -305,28 +335,88 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
     let texts: Vec<_> =
         files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-    let code = codegen::generate(&checked, &texts, has_tests.then_some(&tests[..]), options.threads, options.trace, options.emit_mir.is_some(), options.sanitize == Some(link::Sanitizer::Promises))?;
-    let mut modules = vec![("-prelude".to_string(), code[0].llvm.as_str())];
-    for (file, code) in files.iter().zip(&code[1..]) {
-        let name = if file.module.is_empty() { "main" } else { &file.module };
-        modules.push((name.to_string(), code.llvm.as_str()));
+    let is_test = options.action == Action::Test;
+    let used = {
+        // Tests can be in any module. The main one comes after the library.
+        let tested = tests.iter().map(|id| id.module);
+        changes::used(&checked.imports, [checker::types::PRELUDE, checker::types::PRELUDE + 1].into_iter().chain(tested))
+    };
+    let mut objects = Vec::new();
+    let mut needs = Vec::new();
+    if !is_shown {
+        known.resize_with(checked.modules.len(), || None);
+        for (module, known) in known.into_iter().enumerate() {
+            let (object, need) = match known {
+                _ if !used.contains(&module) => (None, Need::Unused),
+                Some((object, calls)) => (Some(object), Need::Known(calls)),
+                None => (None, Need::Compile),
+            };
+            objects.push(object);
+            needs.push(need);
+        }
     }
+    let checks_promises = options.sanitize == Some(link::Sanitizer::Promises);
+    let tested = is_test.then_some(&tests[..]);
+    let code = codegen::generate(&checked, &texts, tested, needs, options.threads, options.trace, options.emit_mir.is_some(), checks_promises)?;
+    let names = files.iter().map(|file| if file.module.is_empty() { "main" } else { &file.module });
+    let names: Vec<String> = std::iter::once("-prelude").chain(names).map(str::to_string).collect();
+    let shown = |text: fn(&codegen::Code) -> &str| -> Vec<(String, &str)> {
+        names.iter().zip(&code).filter_map(|(name, code)| Some((name.clone(), text(code.as_ref()?)))).collect()
+    };
     if let Some(directory) = &options.emit_mir {
-        let shown: Vec<_> = modules.iter().zip(&code).map(|((name, _), code)| (name.clone(), code.mir.as_str())).collect();
-        link::write_modules(directory, &shown, "mir")?;
+        link::write_modules(directory, &shown(|code| &code.mir), "mir")?;
     }
     if let Some(directory) = &options.emit_llvm {
-        link::write_modules(directory, &modules, "ll")?;
+        link::write_modules(directory, &shown(|code| &code.llvm), "ll")?;
     }
-    let cache = if options.use_cache { link::Cache::open() } else { None };
+    let mut modules = Vec::new();
+    let mut new = Vec::new();
+    objects.resize(code.len(), None);
+    for (index, (code, object)) in code.iter().zip(objects).enumerate() {
+        let module = match (code, object) {
+            (Some(code), _) => {
+                new.push((modules.len(), index, &code.calls));
+                link::Module::New(&code.llvm)
+            }
+            (None, Some(object)) => link::Module::Known(object),
+            (None, None) => continue,
+        };
+        modules.push((names[index].clone(), module));
+    }
     let settings = link::Settings {
         optimize: options.optimize,
         sanitize: options.sanitize,
         target: options.target.as_deref(),
         threads: options.threads,
         cache: cache.as_ref(),
+        toolchain: toolchain.as_deref(),
     };
     let units = units(files, native, &checked, options.target.as_deref())?;
+    let tests: Vec<String> = tests.iter().map(|id| {
+        let name = checked.env.func(*id).name.trim_matches('"');
+        let module = match &files[id.module - 1].module[..] {
+            "" => "main",
+            module => module.strip_prefix("tests.").unwrap_or(module),
+        };
+        format!("{}: {}", module, name)
+    }).collect();
+    finish(files, package, options, |output| {
+        let built = link::build(&modules, &units, output, settings)?;
+        if let Some((cache, _)) = &reused {
+            for (position, index, calls) in new {
+                cache.keep_module(&keys[index], &built.objects[position], calls);
+            }
+            // Now everything is downloaded.
+            if let Some(key) = key() {
+                cache.keep_program(&key, &built, &tests);
+            }
+        }
+        Ok(tests)
+    })
+}
+
+/// Put the program where it belongs, and run it if that is wanted. `make` does the first, and gives the names of its tests.
+fn finish(files: &[SourceFile], package: Option<&str>, options: &Options, make: impl FnOnce(&Path) -> Result<Vec<String>, String>) -> Result<ExitCode, Failure> {
     if options.action == Action::Build {
         let output = match &options.output {
             // The linker would add it, and nobody would know.
@@ -334,7 +424,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
             Some(output) => output.clone(),
             None => with_ending(default_output(options, package)?, options),
         };
-        link::build(&modules, &units, &output, settings)?;
+        make(&output)?;
         if options.tool == Tool::Dacapo {
             println!("built {}", module_system::shown(&output));
         }
@@ -344,27 +434,19 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     let program = with_ending(directory.path().join("program"), options);
     if options.action == Action::Test {
         let program = options.output.clone().unwrap_or(program);
-        link::build(&modules, &units, &program, settings)?;
+        let tests = make(&program)?;
         if options.output.is_some() {
             return Ok(ExitCode::SUCCESS);
         }
-        let named = tests.iter().enumerate().map(|(number, id)| {
-            let name = checked.env.func(*id).name.trim_matches('"');
-            let module = match &files[id.module - 1].module[..] {
-                "" => "main",
-                module => module.strip_prefix("tests.").unwrap_or(module),
-            };
-            Test { name: format!("{}: {}", module, name), number }
-        });
         let is_wanted = |test: &Test| options.arguments.is_empty() || options.arguments.iter().any(|word| test.name.contains(word));
-        let named: Vec<Test> = named.filter(is_wanted).collect();
+        let named: Vec<Test> = tests.into_iter().enumerate().map(|(number, name)| Test { name, number }).filter(is_wanted).collect();
         // Where files that they read are.
         let directory = if options.path.is_dir() { &options.path } else { options.path.parent().unwrap_or(&options.path) };
         let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
         let is_fine = testing::run(&program, &named, files, directory, options.threads)?;
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
-    link::build(&modules, &units, &program, settings)?;
+    make(&program)?;
     let status = testing::command(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // Windows keeps all of it.
@@ -375,12 +457,16 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
 }
 
+/// What packages say about C. Those of the library are not in a `dacapo.toml`.
+fn all_native(files: &[SourceFile], native: &[Arc<Native>]) -> Vec<Arc<Native>> {
+    let library = files.iter().filter(|file| file.module.starts_with(library::PREFIX)).filter_map(|file| Some(file.c.as_ref()?.1.clone()));
+    native.iter().cloned().chain(library).collect()
+}
+
 /// Everything that is written in C: the files next to modules, if something in there is `= c`, and those that packages have.
 fn units(files: &[SourceFile], native: &[Arc<Native>], checked: &Checked, target: Option<&str>) -> Result<Units, String> {
     let system = native::system(target);
-    // Those of the library are not in a `dacapo.toml`.
-    let library = files.iter().filter(|file| file.module.starts_with(library::PREFIX)).filter_map(|file| Some(file.c.as_ref()?.1.clone()));
-    let native: Vec<Arc<Native>> = native.iter().cloned().chain(library).collect();
+    let native = all_native(files, native);
     native.iter().try_for_each(|native| native.fetch(system))?;
     let mut units = Units::default();
     for (index, file) in files.iter().enumerate() {

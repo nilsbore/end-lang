@@ -1,0 +1,16 @@
+export def type Full = {message: String}
+export def type Missing = {message: String, at: i32}
+export def type NotStored = Full | Missing
+
+export def limit: i32 = 5
+export def start: i32 = limit * 2
+
+export def type Store for T: type without copy = {private items: Vec[T]}
+
+export def Store[T].new() -> Store[T] for T: type = {items = []}
+export def Store[T].size(self: Store[T]) -> i32 for T: type = i32(self.items.len())
+
+export def Store[T].put(self: mut Store[T], x: given T) -> Result[(), NotStored] for T: type =
+    if self.size() >= limit: return Err(Full(message = "full"))
+    self.items.mut.push(x.give)
+    Ok(())

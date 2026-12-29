@@ -88,7 +88,7 @@ impl ClosureId {
 
     fn graph<'a>(&self, program: &'a Program) -> &'a ir::Function {
         let graph = match self.definition {
-            Definition::Func(id) => &program.modules[id.module].funcs[id.index],
+            Definition::Func(id) => program.modules[id.module].func(id.index),
             Definition::Const(id) => &program.modules[id.module].consts[id.index],
         };
         self.path.iter().fold(graph, |graph, index| &graph.closures[*index])
@@ -137,6 +137,10 @@ pub struct ModuleWriter<'a> {
     generated: Generated,
 }
 
+pub fn const_symbol(env: &Env, id: ConstId) -> String {
+    format!("{}:{}", env.modules[id.module].path, env.const_(id).name)
+}
+
 pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generated {
     let mut writer = ModuleWriter {
         program,
@@ -157,7 +161,6 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
             shown: String::new(),
             errors: Vec::new(),
             calls: Vec::new(),
-            consts: Vec::new(),
         },
     };
     let interface = &program.env.modules[module];
@@ -169,8 +172,6 @@ pub fn module(program: &Program, module: usize, start: Option<Start>) -> Generat
     for index in 0..interface.consts.len() {
         let id = ConstId { module, index };
         writer.request(Instance::Const(id));
-        let symbol = writer.symbol(&Instance::Const(id));
-        writer.generated.consts.push((symbol, id));
     }
     // First, because it can need another function.
     if let Err((id, message)) = start.map_or(Ok(()), |start| writer.start(start)) {
@@ -253,9 +254,7 @@ impl<'a> ModuleWriter<'a> {
     pub fn symbol(&self, instance: &Instance) -> String {
         let env = self.program.env;
         match instance {
-            Instance::Const(id) => {
-                format!("{}:{}", env.modules[id.module].path, env.const_(*id).name)
-            }
+            Instance::Const(id) => const_symbol(env, *id),
             Instance::Func(id, args) => {
                 let def = env.func(*id);
                 let owner = match &def.owner {
@@ -571,7 +570,7 @@ impl<'a> ModuleWriter<'a> {
         let symbol = self.symbol(instance);
         let (id, args) = match instance {
             Instance::Func(id, args) => {
-                let graph = &program.modules[id.module].funcs[id.index];
+                let graph = program.modules[id.module].func(id.index);
                 let signature = self.signature(instance);
                 let code = if graph.builtin {
                     self.show_declaration(&symbol, &signature)?;

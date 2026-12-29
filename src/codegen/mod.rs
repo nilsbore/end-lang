@@ -50,7 +50,7 @@ impl File {
         File { path: path.to_string(), lines }
     }
 
-    fn position(&self, offset: usize) -> String {
+    pub fn position(&self, offset: usize) -> String {
         let line = self.lines.partition_point(|start| *start <= offset);
         format!("{}:{}:{}", self.path, line, offset - self.lines[line - 1] + 1)
     }
@@ -59,8 +59,15 @@ impl File {
 /// The graphs of one module, in the order of the definitions.
 #[derive(Debug)]
 struct ModuleGraphs {
-    funcs: Vec<Function>,
+    /// Without those that `Checked::skipped` has.
+    funcs: Vec<Option<Function>>,
     consts: Vec<Function>,
+}
+
+impl ModuleGraphs {
+    fn func(&self, index: usize) -> &Function {
+        self.funcs[index].as_ref().expect("only its own module compiles this function")
+    }
 }
 
 struct Program<'a> {
@@ -93,9 +100,19 @@ struct Generated {
     shown: String,
     errors: Vec<ModuleError>,
     /// What each generated function calls, by symbol.
-    calls: Vec<(String, Vec<String>)>,
-    /// The symbols of this module's constants.
-    consts: Vec<(String, ConstId)>,
+    calls: Calls,
+}
+
+/// The symbols of functions, and of those that each of them calls.
+pub type Calls = Vec<(String, Vec<String>)>;
+
+/// Whether a module has to be compiled.
+pub enum Need {
+    Compile,
+    /// It is no part of the program.
+    Unused,
+    /// An earlier build has done that. These are the calls in there.
+    Known(Calls),
 }
 
 /// Of one module.
@@ -103,28 +120,31 @@ pub struct Code {
     pub llvm: String,
     /// Empty if nobody asked for it.
     pub mir: String,
+    pub calls: Calls,
 }
 
-/// The code of every module, starting with the prelude. `sources` are the path and text of
+/// The code of every module that needs it, starting with the prelude. `needs` has one for each, or nothing if all do. `sources` are the path and text of
 /// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`.
 pub fn generate(
     checked: &Checked,
     sources: &[(String, &str)],
     tests: Option<&[FuncId]>,
+    needs: Vec<Need>,
     threads: usize,
     trace: bool,
     shows_functions: bool,
     checks_promises: bool,
-) -> Result<Vec<Code>, Vec<ModuleError>> {
+) -> Result<Vec<Option<Code>>, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
     let graphs = parallel::map(threads, &modules, |module| {
         let bodies = &checked.modules[*module];
         let interface = &env.modules[*module];
-        let funcs = interface.funcs.iter().zip(&bodies.funcs);
+        let funcs = interface.funcs.iter().zip(&bodies.funcs).enumerate();
+        let is_there = |index| !checked.skipped.contains(&FuncId { module: *module, index });
         let consts = interface.consts.iter().zip(&bodies.consts);
         ModuleGraphs {
-            funcs: funcs.map(|(def, body)| lower(env, Some(def), &def.result, body)).collect(),
+            funcs: funcs.map(|(index, (def, body))| is_there(index).then(|| lower(env, Some(def), &def.result, body))).collect(),
             consts: consts.map(|(def, body)| lower(env, None, &def.ty, body)).collect(),
         }
     });
@@ -136,7 +156,11 @@ pub fn generate(
     let placed = placed_functions(env, &graphs);
     let program = Program { env, modules: graphs, files, placed, has_tests: tests.is_some(), shows_functions, checks_promises };
     // The main module is the first of the sources.
-    let generated = parallel::map(threads, &modules, |module| {
+    let needed = |module: usize| matches!(needs.get(module), None | Some(Need::Compile));
+    let mut generated = parallel::map(threads, &modules, |module| {
+        if !needed(*module) {
+            return Generated::default();
+        }
         let start = (*module == PRELUDE + 1).then(|| match tests {
             None => main_function(env).map(|(id, ending)| Start::Main(id, ending)).map_err(|error| (PRELUDE + 1, error)),
             Some(tests) => tests.iter().map(|id| Ok((*id, test_ending(env, *id)?))).collect::<Result<_, _>>().map(Start::Tests),
@@ -147,6 +171,12 @@ pub fn generate(
         }
     });
 
+    let is_needed: Vec<bool> = modules.iter().map(|module| needed(*module)).collect();
+    for (generated, need) in generated.iter_mut().zip(needs) {
+        if let Need::Known(calls) = need {
+            generated.calls = calls;
+        }
+    }
     let mut errors: Vec<ModuleError> =
         generated.iter().flat_map(|generated| generated.errors.iter().cloned()).collect();
     errors.extend(circular_constants(env, &generated));
@@ -154,7 +184,8 @@ pub fn generate(
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.message.clone()));
     errors.dedup();
     if errors.is_empty() {
-        Ok(generated.into_iter().map(|generated| Code { llvm: generated.text, mir: generated.shown }).collect())
+        let code = |generated: Generated| Code { llvm: generated.text, mir: generated.shown, calls: generated.calls };
+        Ok(generated.into_iter().zip(is_needed).map(|(generated, is_needed)| is_needed.then(|| code(generated))).collect())
     } else {
         Err(errors.into_iter().map(|(module, error)| (module - 1, error)).collect())
     }
@@ -180,7 +211,7 @@ fn placed_functions(env: &Env, modules: &[ModuleGraphs]) -> HashSet<FuncId> {
     let mut calls: Vec<(FuncId, Vec<FuncId>)> = Vec::new();
     let library = modules.iter().enumerate().filter(|(module, _)| env.is_library(*module));
     let funcs = library.flat_map(|(module, graphs)| {
-        graphs.funcs.iter().enumerate().map(move |(index, func)| (FuncId { module, index }, func))
+        (0..graphs.funcs.len()).map(move |index| (FuncId { module, index }, graphs.func(index)))
     });
     for (id, func) in funcs {
         let mut called = Vec::new();
@@ -292,9 +323,10 @@ fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     }
     let groups = cycles(&calls);
     let mut errors = Vec::new();
-    for (symbol, id) in generated.iter().flat_map(|generated| &generated.consts) {
-        if groups.contains(&symbol.as_str()) {
-            let def = env.const_(*id);
+    let ids = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.consts.len()).map(move |index| ConstId { module, index }));
+    for id in ids {
+        if groups.contains(&emit::const_symbol(env, id).as_str()) {
+            let def = env.const_(id);
             let message = format!("the value of `{}` depends on itself", def.name);
             errors.push((id.module, Diagnostic::new(message, def.span.clone())));
         }
