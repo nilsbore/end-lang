@@ -266,6 +266,17 @@ fn problems_link_to_definitions_in_other_files() {
 }
 
 #[test]
+fn constants_that_stop_are_problems() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    editor.open("app/main.end", "def most: i32 = half(0)\ndef half(n: i32) -> i32 = 10 / n\ndef main() -> () = print(most)\n");
+    assert_eq!(editor.problems("app/main.end"), ["the constant `most` cannot be computed: division by zero"]);
+    assert_eq!(editor.problems["app/main.end"][0]["range"]["start"], json!({"line": 1, "character": 27}));
+    editor.change("app/main.end", "def most: i32 = half(2)\ndef half(n: i32) -> i32 = 10 / n\ndef main() -> () = print(most)\n");
+    assert!(editor.problems("app/main.end").is_empty());
+}
+
+#[test]
 fn problems_are_reported_while_typing() {
     let directory = app();
     let mut editor = Editor::new(directory.path());
