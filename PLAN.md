@@ -360,7 +360,13 @@ other. Existing modules keep working unchanged.
   this with two modules sharing a function, compiled in parallel: they linked, ran, and kept one copy.
   The cost is some repeated work.
 - **Incremental builds** follow from the same split: a module is rebuilt only when its source or an
-  interface it uses changes. Editing a non-generic body rebuilds one module.
+  interface changes. Editing a non-generic body rebuilds one module, and without a change nothing is done.
+  - **Decided (2026-12-29): a module depends on the interfaces of all others,** and not only on those it uses. Finding out what it uses
+    is possible, but an implementation in any module can decide which type is inferred, and a mistake there gives wrong programs that nobody can explain. After a
+    change of an interface, all modules are generated again, but `clang` only compiles those whose code is different
+  - **The last form (`mir`) is not kept.** It depends on the same things as the object file, and making it is a small part of the work
+  - [ ] With `--release`, a changed module is compiled as a whole, which takes most of the time. Smaller parts would lose some inlining
+  - [ ] `check` and the language server do not use any of this
 
 ## 8. Tasks
 

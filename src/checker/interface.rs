@@ -913,6 +913,13 @@ fn without_args(ty: &str) -> String {
     ty.chars().filter(is_outside).collect()
 }
 
+/// The modules that each module imports.
+pub fn imports(names: &[Names]) -> Vec<Vec<usize>> {
+    let index = |found: &Names| names.iter().position(|other| std::ptr::eq(other, found)).expect("it is one of them");
+    let of = |own: &Names| own.imports.iter().filter_map(|import| imported_module(names, own, import)).map(index).collect();
+    names.iter().map(of).collect()
+}
+
 fn imported_module<'n, 'a>(names: &'n [Names<'a>], own: &Names, import: &names::Import) -> Option<&'n Names<'a>> {
     let path = own.imported(&import.module);
     // The prelude cannot be imported.

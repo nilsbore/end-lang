@@ -26,8 +26,8 @@ pub mod typed;
 pub mod types;
 mod verify;
 
-use crate::ast::Program;
-use crate::diagnostics::Diagnostic;
+use crate::ast::{AssignExpr, Program};
+use crate::diagnostics::{Diagnostic, Span};
 use crate::packages::Imports;
 use crate::parallel;
 use index::Analysis;
@@ -64,8 +64,24 @@ enum Done {
     Const(ConstId, typed::Body),
 }
 
+/// What nobody can see from outside of a module.
+#[derive(Debug, Default)]
+pub struct Hidden {
+    /// The bodies of functions that are compiled once, in their own module.
+    pub bodies: Vec<Span>,
+    /// The other functions. Whoever uses one compiles it.
+    pub generic: Vec<Span>,
+}
+
+#[cfg(test)]
 pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
-    let (checked, errors, _) = check_all(sources, threads, false);
+    check_changed(sources, threads, &|_| Vec::new())
+}
+
+/// Without the bodies of modules that `known` says were checked before, when everything that they depend on was the same. It gets what is
+/// hidden in each module. The library is always checked, since it is only known afterwards which functions of it are told where their calls are.
+pub fn check_changed(sources: &[Source], threads: usize, known: &dyn Fn(&[Hidden]) -> Vec<bool>) -> Result<Checked, Vec<ModuleError>> {
+    let (checked, errors, _) = check_all(sources, threads, false, Some(known));
     if errors.is_empty() {
         if cfg!(debug_assertions) {
             verify::verify(&checked);
@@ -77,17 +93,17 @@ pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleEr
 
 /// For editors, which also want to know something about programs with mistakes.
 pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
-    let (_, errors, analysis) = check_all(sources, threads, true);
+    let (_, errors, analysis) = check_all(sources, threads, true, None);
     Analysis { errors, ..analysis }
 }
 
 /// For descriptions of a program, which has to be right.
 pub fn describe(sources: &[Source], threads: usize) -> Result<(Env, Analysis), Vec<ModuleError>> {
-    let (checked, errors, analysis) = check_all(sources, threads, true);
+    let (checked, errors, analysis) = check_all(sources, threads, true, None);
     if errors.is_empty() { Ok((checked.env, analysis)) } else { Err(errors) }
 }
 
-fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked, Vec<ModuleError>, Analysis) {
+fn check_all(sources: &[Source], threads: usize, is_indexing: bool, known: Option<&dyn Fn(&[Hidden]) -> Vec<bool>>) -> (Checked, Vec<ModuleError>, Analysis) {
     let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
         .expect("the prelude should parse");
     let mut programs: Vec<(usize, String, Arc<Imports>, bool, &Program)> =
@@ -113,6 +129,14 @@ fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked,
     let (env, problems) = interface::merge(interfaces);
     errors.extend(problems);
 
+    let hidden = || names.iter().zip(&env.modules).map(|(names, interface)| hidden(names, interface)).collect::<Vec<_>>();
+    let known = known.filter(|_| errors.is_empty()).map(|known| known(&hidden())).unwrap_or_default();
+    // Others only need those that are generic, or for C.
+    let is_skipped = |id: FuncId| {
+        let is_known = known.get(id.module).copied().unwrap_or(false) && !env.is_library(id.module);
+        is_known && env.func(id).generics.is_empty() && !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body)
+    };
+
     let mut work = Vec::new();
     for (module, interface) in env.modules.iter().enumerate() {
         work.push(Work::Declarations(module));
@@ -123,6 +147,7 @@ fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked,
         Work::Declarations(module) => {
             (*module, Done::Declarations, declarations::check(&env, *module))
         }
+        Work::Func(id) if is_skipped(*id) => (id.module, Done::Func(*id, body::nothing()), Vec::new()),
         Work::Func(id) => {
             let func = names[id.module].funcs[id.index].func;
             let (body, problems) = body::check_func(&env, &names, *id, func);
@@ -158,7 +183,27 @@ fn check_all(sources: &[Source], threads: usize, is_indexing: bool) -> (Checked,
     });
     let errors = errors.collect();
     let analysis = if is_indexing { analysis(&names, &env, &mut checked) } else { Analysis::default() };
-    (Checked { env, modules: checked }, errors, analysis)
+    let funcs = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.funcs.len()).map(move |index| FuncId { module, index }));
+    let skipped = funcs.filter(|id| is_skipped(*id)).collect();
+    let imports = interface::imports(&names);
+    (Checked { env, modules: checked, imports, skipped }, errors, analysis)
+}
+
+fn hidden(names: &Names, interface: &Interface) -> Hidden {
+    let mut hidden = Hidden::default();
+    for (ast, def) in names.funcs.iter().zip(&interface.funcs) {
+        let body = match &*ast.func.body {
+            AssignExpr::Expr(body) => body.1.clone(),
+            AssignExpr::BlockExpr(_, span) => span.clone(),
+        };
+        if !def.generics.is_empty() {
+            hidden.generic.push(ast.func.ident_span.start..body.end);
+        } else if !ast.func.is_derived && !foreign::is_body(&ast.func.body) {
+            // Nobody has written the body of a derived one, and what is written in C looks different from outside.
+            hidden.bodies.push(body);
+        }
+    }
+    hidden
 }
 
 /// Put together what was found in all modules.

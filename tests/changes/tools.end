@@ -1,0 +1,17 @@
+export def trait Show for T: type = {
+    show: (T) -> String
+}
+
+def spare(n: i32) -> i32 = n - 1
+
+export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))
+
+export def pick(all: Vec[i32], at: i32) -> i32 =
+    # A panic in here says where it is.
+    all[at]
+
+export def first(all: Vec[T]) -> ref T for T: type = all[0]
+
+export def checked(n: i32) -> i32 =
+    let half = n / 2
+    spare(half) + 1

@@ -157,6 +157,22 @@ impl Native {
         part
     }
 
+    /// Everything that decides how its files are compiled, apart from what is in them. `None` if some of it is not there yet, or belongs to the
+    /// system, which can change at any time.
+    pub fn known(&self, system: &str) -> Option<String> {
+        let part = self.part(system);
+        if !part.link.is_empty() || !part.pkg_config.is_empty() || !part.frameworks.is_empty() {
+            return None;
+        }
+        let archive = match &self.download {
+            Some(download) => Some(download.known()?),
+            None => None,
+        };
+        // A file of the package is used instead of the one in the archive as soon as there is one.
+        let own: Vec<bool> = part.sources.iter().chain(&part.include).map(|path| self.directory.join(path).exists()).collect();
+        Some(format!("{:?}", (&self.directory, part, archive, own)))
+    }
+
     /// Get what is not in the package, and look if everything is there then.
     pub fn fetch(&self, system: &str) -> Result<(), String> {
         let wanted = self.part(system).pkg_config;
@@ -316,14 +332,22 @@ impl Download {
         Ok(Download { urls, sha256: sha256.transpose()? })
     }
 
-    /// The directory with what is in the archive. It is only downloaded once.
-    fn fetch(&self) -> Result<PathBuf, String> {
-        let archives = link::cache_directory().map(|cache| cache.join("archives"));
-        let archives = archives.ok_or("there is no place for downloaded C code. Set `END_CACHE` to a directory")?;
+    fn archives() -> Option<PathBuf> {
+        Some(link::cache_directory()?.join("archives"))
+    }
+
+    /// The directory with what is in the archive, if it was downloaded before.
+    fn known(&self) -> Option<PathBuf> {
         // The checksum was checked before it got this name.
-        let known = self.sha256.as_ref().map(|sum| archives.join(sum)).filter(|directory| directory.is_dir());
-        if let Some(directory) = known {
-            return Ok(inside(directory));
+        let directory = Self::archives()?.join(self.sha256.as_ref()?);
+        directory.is_dir().then(|| inside(directory))
+    }
+
+    /// The same, but gets it if it is not there. That is only done once.
+    fn fetch(&self) -> Result<PathBuf, String> {
+        let archives = Self::archives().ok_or("there is no place for downloaded C code. Set `END_CACHE` to a directory")?;
+        if let Some(directory) = self.known() {
+            return Ok(directory);
         }
         fs::create_dir_all(&archives).map_err(|error| format!("cannot write {}: {}", module_system::shown(&archives), error))?;
         let new = tempfile::tempdir_in(&archives).map_err(|error| error.to_string())?;

@@ -142,6 +142,11 @@ impl Places {
     }
 }
 
+/// Stands for a body that nobody looks at.
+pub fn nothing() -> typed::Body {
+    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), spreads: Vec::new(), index: None }
+}
+
 pub fn check_func(
     env: &Env,
     names: &[Names],
@@ -172,9 +177,7 @@ pub fn check_func(
         None => &func.body,
         Some(Ok(body)) => body,
         Some(Err(message)) => {
-            let value = Expr { ty: Ty::Error, ..error_expr(&func.ident_span) };
-            let body = typed::Body { locals: Vec::new(), value, gives: Default::default(), spreads: Vec::new(), index: None };
-            return (body, vec![Diagnostic::new(message, func.ident_span.clone())]);
+            return (nothing(), vec![Diagnostic::new(message, func.ident_span.clone())]);
         }
     };
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());

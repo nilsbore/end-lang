@@ -8,8 +8,16 @@ use std::sync::Mutex;
 /// How many of each kind there were.
 static PLANTED: Mutex<BTreeMap<&str, usize>> = Mutex::new(BTreeMap::new());
 
+thread_local! {
+    /// For tests about something else, which compile a lot.
+    pub static IS_PLANTING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// Called for every function that a test compiles.
 pub fn plant_mistakes(types: &Types, function: &Function) {
+    if !IS_PLANTING.get() {
+        return;
+    }
     let plant = |kind: &'static str, change: &mut dyn FnMut(&mut Function)| {
         let mut wrong = function.clone();
         change(&mut wrong);
