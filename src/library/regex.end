@@ -8,6 +8,10 @@
 #     | None => ()
 #     date.replaceAll(text, fn(found) => found.group(2).or(""))
 #
+# For a pattern that is always the same, make it a constant. Then the compiler reads it, and says what is wrong with it:
+#
+#     def date: Regex = regex("(?<year>\\d{4})-(\\d\\d)").orPanic()
+#
 # The time is always in proportion to the length of the text, whatever the pattern is. So patterns from others cannot stop a program. That is
 # why there are no references such as `\1`, and nothing that looks ahead, as in Rust and Go.
 #

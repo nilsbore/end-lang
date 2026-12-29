@@ -421,7 +421,7 @@ Choices made on the way, all open to change:
 
 - Integer overflow and division by zero stop the program with a message, the position and exit code 101.
 - Integer division rounds towards zero, and the remainder has the sign of the left operand.
-- A constant is computed when it is first used, not at compile time. One that depends on itself is an error.
+- A constant is computed when it is first used, unless the compiler can do it (2026-12-29). One that depends on itself is an error.
   With threads, each has its own state (2026-12-27). There was one lock for all: a task that a constant waited for could not use another one, and
   a constant that started the first task let two threads compute the same one
 - `main` gives `i32`, the exit code, or `()`.
@@ -501,7 +501,7 @@ Choices made on the way, all open to change:
 - [x] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
-- [ ] Constants that are computed while compiling, where that is possible
+- [x] Constants that are computed while compiling, where that is possible
 
 #### Threads
 
@@ -992,7 +992,8 @@ How sizes work, all open to change:
   `Vec` unless an `Array` is expected.
 - Sizes are computed with `+` and `*`, and compared as sums of products (2026-12-26). There is no `-`: `Array[T, N - 1]` would need a proof that `N` is
   not 0, or an error that only shows up in the program that calls the function. `rest: Array[T, N + 1] -> Array[T, N]` says the same without that
-- A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body.
+- A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body. The compiler can compute those now, but only after
+  all signatures are known.
 - An `Array` can have at most 1 MB, because variables are on the stack. Assigning and capturing one copies it.
 
 How `Map` works, all open to change:
@@ -1030,89 +1031,64 @@ How functions without a name work, all open to change:
 
 #### Constants while compiling
 
-A plan (2026-12-29). Nothing of it is done. Today, a constant is computed when the program first uses it.
-
-**The idea: try it.** The compiler runs the code of each constant. If that works, the value becomes data of the program. If the code needs something
-that is not possible while compiling, nothing changes: the program computes it at first use. So there is no new syntax, nothing has to be marked,
+**Done (2026-12-29): try it.** The compiler runs the code of each constant. If that works, the value becomes data of the program. If the code needs something
+that is not possible while compiling, the program computes it at first use, as before. So there is no new syntax, nothing has to be marked,
 and `def start: Instant = Instant.now()` stays right.
 
-What that gives: `codes` in `std.hpack`, which is made from a text, costs nothing when a program runs. Mistakes in constants show up earlier. And
-an interpreter is a second opinion about `emit.rs`, which the proofs do not cover.
+What that gives: tables such as `codes` in `std.hpack`, and regular expressions in constants, cost nothing when a program runs. A wrong pattern in one of those is an
+error of the compiler. And it is a second opinion about `emit.rs`, which the proofs do not cover.
 
 Not part of this: constants as sizes, functions whose result is part of a type, and templates for traits.
 
-**What runs: the last form (`src/mir`), after `check.rs` has accepted it.** There, types are known, calls of traits are resolved, and conversions, copies
-and releases are statements of their own. The interpreter only reads it, so no rule and no proof changes.
+**What runs is the last form (`src/mir`).** There, types are known, calls of traits are resolved, and conversions, copies
+and releases are statements of their own. `run.rs` only reads it, so no rule and no proof has changed. It does not wait for `check.rs`, since everything that becomes a
+program is checked anyway, and it cannot do harm: using what was released stops the compiler.
 
 - The heap is a table of numbered objects that count their owners, as in `proof/Mir/Machine.lean`. `Rc` of Rust would count what is only borrowed
-  too, and then `Unique` would copy a `Vec` for each `push`. Using what was released is a mistake in the compiler, and stops it
+  too, and then `Unique` would copy a `Vec` for each `push`
 - Values are trees, and no bytes. Offsets do not matter, and the system that the program is for makes no difference
 - It has a stack of its own, so that a deep recursion cannot end the compiler
 
-**What is possible.** A `builtin` works if the interpreter has it. A new one is refused until somebody adds it.
+**What is possible:** a `builtin` works if `natives.rs` has it. A test makes sure that somebody has decided about each. Files, the clock, threads, `onRelease` and
+`= c` are not possible. Neither is what can differ between systems: `isWindows`, `sin` and the like, and every operation that gives a NaN.
 
-| | |
-|---|---|
-| Possible | Arithmetic, conversions, texts, `Vec`, `Array`, hashes, and all that is written in End with these, such as `Map` |
-| Not possible | Files, input, output, `args`, `exit`, the clock, threads, channels, `onRelease`, and all that is `= c` |
-| Not possible, since it can differ | `isWindows`, `threadCount`, `sin`, `cos`, `exp`, `log`, `pow`, and every operation that gives a NaN |
-
-- The value can have numbers, texts, records, variants, `Vec`, `Array`, and types made of these. With a handle of the runtime in it, such as a `Mutex`, or a
-  function, the constant is computed at first use
-- There are limits for steps, memory, depth, and the size of the value. They count, and never measure time, or the same program would be compiled
-  differently on a slow computer. Beyond a limit, the constant is computed at first use
+- A value with a function or a handle of the runtime in it, such as a `Mutex`, is left to the program. So is one of more than 1 MB
+- The limits count statements and copies, and never measure time, or the same program would be compiled differently on a slow computer. A constant that never ends
+  takes 40 ms
 - **Decided (2026-12-29):** a `panic`, an overflow or a wrong index is an error of the compiler, at the place where it happens, with a note at the constant.
-  That is also so if nothing uses the constant, so some programs that compile today will not any more. The other way was to leave such constants to the
+  That is also so if nothing uses the constant, so some programs do not compile any more. The other way was to leave such constants to the
   program, which hides a mistake that is known
+- `dacapo check` and the language server find these errors too
+- One that depends on itself is only an error if it really does, or if the program has to compute it. `if true: 1 else: b` in `a` never asks for `b`
 
 **Where the value goes.** A module must not depend on bodies in other modules, and the value of a constant does: `def a: i32 = f()` changes with the body
-of `f`. If it were in the object file of its module, a build after a change could use an old value.
+of `f`. If it were in the object file of its module, a build after a change would use an old value.
 
-- So constants get a file of their own, for the whole program. It has the function that gives each constant, either with data or with the code that
-  computes it at first use. The modules only call that function, as they do for constants of others today, and never know which one it is
-- A constant that is only a literal stays as it is: `build.rs` puts it where it is used, and others see its text anyway
-- Data has a count of zero owners, like texts and variants without values today. Something that is shared within a value is there once
-- The price: a call for constants of the same module, which LLVM can remove today. Measure that before going on
+- So constants have a file of their own, `-constants`, for the whole program, with a function for each. The modules only call that
+- A constant that is only made of literals and arithmetic is put where it is used, since the texts of constants are never hidden (`Program::plain`)
+- With optimizations, the same goes for small values that only depend on what all modules see: other constants, generic functions, and the library
+  (`Computed::with_open`). Without that, LLVM could not see them, and a loop over a record of two numbers took more than twice as long. Now loops that read tables, records or computed numbers are 1.7 to 3.4 times as fast as
+  when the program computed constants
+- Data has a count of zero owners, like texts before. Whoever changes it copies it first
 
-**Builds after a change.** `check_changed` does not check the bodies of modules that it knows, but the interpreter may need them.
+**Builds after a change.** The file of constants says which modules it has used, and is taken from the cache as long as these are the same (`link::Cache::constants`).
+Bodies of modules that were not checked again are checked when a constant needs one (`Checked::body`). The plan was to check all of them then, but this is simpler and faster.
 
-- While it runs, it notes the modules whose code it has used, also if it had to stop. The cache keeps that with the result: the value, or that it was not possible
-- A result can be used again if `module_keys` is the same for the module of the constant and all of these. The settings and the compiler are in those keys
-- If one cannot, all bodies are checked, but no other module is compiled again. That is simple, and only takes long for large programs. Checking just the
-  functions that are needed can come later
+What it costs: nothing that could be measured for builds. Looking for mistakes took `dacapo check` 8 ms for `examples/site`, with its five regular expressions. It does not
+free its memory any more before it ends, which saves 15.
 
-**Steps.** Each one leaves everything working.
+**How it was tested**
 
-1. [ ] Take making the last form apart from writing LLVM. `ModuleWriter::compile` does both, and nobody can ask for a single function now.
-   The files of `--emit-llvm` and `--emit-mir` have to stay the same, byte for byte
-2. [ ] A file of its own for constants, all still computed at first use. `circular_constants` and `calls` have to know about it. Measure the price
-3. [ ] The interpreter, for numbers, control flow, calls, records, variants and closures (`src/mir/run.rs`). Only tests use it
-4. [ ] Texts, `Vec`, `Array`, boxes and hashes, until `Map` and `codes` of `std.hpack` work. Compare it with compiled programs, see below
-5. [ ] Write values as data, together with what the cache keeps. These belong together: without the second, builds after a change are wrong
-6. [ ] Errors for constants that stop, with the calls that led there. `--trace` says why a constant was left to the program
-7. [ ] `dacapo check` and the language server show these errors too. Until then, only a build finds them, like those of `tests/build_fail`.
-   First measure what it costs an editor, which checks after each change
+- `dacapo run --interpret` runs a whole program in this way. All programs of `tests/run` that need nothing outside have to print the same as when they are compiled, and so do
+  those of `tests/random.rs`
+- `tests/run/builtins.end` calls the functions that are written twice, with many values. That showed that Rust can know a newer Unicode than the runtime, so
+  `characters.rs` reads the tables of `unicode.c`
+- `nothing_is_missed` in `src/changes.rs` also compares the file of constants
 
-Most of the work is in steps 3 and 4. The dangerous ones are 2 and 5, since a mistake there gives wrong programs without a word.
+What could be better:
 
-**Tests**
-
-- The programs of `tests/random.rs` print what they compute. If the interpreter collects what would be printed, it has to be the same. Only that test
-  allows printing. This finds mistakes on both sides
-- Each `builtin` is written twice, in `emit.rs` or `runtime.c` and in the interpreter. So a test calls each with many values both ways, as
-  `tests/library/random_calls.end` does. Printing an `f64`, and upper and lower case, are the most likely to differ
-- A test goes through all `builtin` functions of the prelude, and fails if one is neither possible nor in a list of those that are not
-- `nothing_is_missed` in `src/changes.rs` has to compare the file of constants too. `tests/changes` needs a constant that calls a function of another module,
-  through a third one
-- `tests/run` needs constants that are data and get changed after `.share`, which have to be copied, also by several threads. valgrind and `--sanitize=promises` check these
-- `tests/build_fail` needs constants that stop, also one that nothing uses, and one that stops in a function of another module
-- Limits: a constant that never ends, one that recurses forever, and one that would be huge. The first two still have to behave as they do today
-
-**Risks**
-
-- A difference between both ways changes what a program does, depending on a limit. The comparison above is what this rests on, so it comes before step 5
-- Each build runs all constants of the modules that a program uses. If that takes long, those of the library that nothing calls can be left out, but not
-  those of the program, whose mistakes have to be found
+- [ ] A constant with a function in it that captures nothing could be data as well
+- [ ] `graphemes()` is not possible yet
 
 #### Functions that change what they capture
 
