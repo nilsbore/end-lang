@@ -145,7 +145,8 @@ A name for several types is of use in a pattern too: `| Err(StoreError(e)) => ..
 They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-` for parameters, since every size
 that a type can say has to exist.
 
-A constant can be a size too, also one that the compiler has to compute first. The type then has its value:
+A constant can be a size too, also one that the compiler has to compute first. The type then has its value.
+What computes it can use other constants, but no types whose sizes have to be computed too:
 
 ```python
 def names: Vec[String] = ["x", "y", "z"]

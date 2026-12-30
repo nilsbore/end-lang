@@ -993,8 +993,9 @@ How sizes work, all open to change:
 - Sizes are computed with `+` and `*`, and compared as sums of products (2026-12-26). There is no `-`: `Array[T, N - 1]` would need a proof that `N` is
   not 0, or an error that only shows up in the program that calls the function. `rest: Array[T, N + 1] -> Array[T, N]` says the same without that
 - **Decided (2026-12-30): a constant can be a size,** as in `Array[i32, width]`. The type has the number, and so the constant is only a name for it. That includes constants that need
-  functions, such as `def width: i32 = names.len()`. Signatures are resolved without these first, then the constants are computed, and signatures are resolved again, until
-  nothing changes. One that needs its own value is an error.
+  functions, such as `def width: i32 = names.len()`. Signatures are resolved without these first, then the constants are computed, and signatures are resolved once more.
+- What computes a size cannot have a type whose size has to be computed too. So there is no loop, and the cost has a limit. The value of the other constant can be used, which is nearly
+  always enough. All sizes are computed again in the end, because an implementation for a type with an unknown size can hide a more general one
 - A call in a type, such as `Array[T, padded(N)]`, is still not possible. With an unknown `N`, nobody could say if two of those are the same. So the body of a function only
   gets into a type through a constant, where everybody can see that. `+` and `*` are enough to put arrays and matrices together, as in `examples/matrix.end`
 - What it costs: nothing for programs without such constants, since the text says which names could be sizes. Otherwise, one more round for the signatures

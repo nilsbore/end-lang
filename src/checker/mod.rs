@@ -34,7 +34,7 @@ use crate::parallel;
 use index::Analysis;
 use names::Names;
 use sizes::Sizes;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use typed::{Checked, CheckedModule, Definitions};
 use types::*;
@@ -139,7 +139,7 @@ fn check_all<'a>(
     let definitions = Definitions(names);
     let names = &definitions.0;
 
-    let resolve = || {
+    let resolve = |is_first: bool| {
         let mut errors: Vec<ModuleError> = Vec::new();
         let mut interfaces = Vec::new();
         let results = parallel::map(threads, &modules, |module| interface::interface(*module, names));
@@ -147,33 +147,21 @@ fn check_all<'a>(
             interfaces.push(interface);
             errors.extend(problems.into_iter().map(|problem| (module, problem)));
         }
-        let (env, problems) = interface::merge(interfaces);
+        let (env, problems) = interface::merge(interfaces, is_first && sizes.is_missing());
         errors.extend(problems);
         (env, errors)
     };
-    let (mut env, mut errors) = resolve();
+    let (mut env, mut errors) = resolve(true);
     // See `sizes.rs`. Most programs have none of these.
     let computed = computed_sizes(names, &env);
-    let mut wrong_sizes = Vec::new();
-    // Each round finds at least one more, or the same ones as before. The last one makes sure that all of them are still the same.
-    let mut rounds = if computed.is_empty() { None } else { Some(0) };
-    while let Some(round) = rounds {
-        let (found, wrong) = crate::codegen::sizes(&env, &definitions, &computed);
-        wrong_sizes = wrong;
-        rounds = match sizes.set(found) {
-            false => None,
-            // A value that changes something that it needs itself
-            true if round > computed.len() => {
-                sizes.give_up(&computed);
-                None
-            }
-            true => Some(round + 1),
-        };
-        if rounds.is_some() {
-            // Whatever has a value now is not missing any more.
-            sizes.take_missing();
-            (env, errors) = resolve();
-        }
+    let (mut wrong_sizes, mut others) = (Vec::new(), BTreeMap::new());
+    if !computed.is_empty() {
+        let (found, _) = crate::codegen::sizes(&env, &definitions, &computed);
+        sizes.set(found);
+        // Whatever has a value now is not missing any more.
+        sizes.take_missing();
+        (env, errors) = resolve(false);
+        (others, wrong_sizes) = crate::codegen::sizes(&env, &definitions, &computed);
     }
 
     let hidden = || {
@@ -225,15 +213,24 @@ fn check_all<'a>(
     }
     // Those in signatures, and in bodies
     let missing = sizes.take_missing();
+    let known = sizes.known();
     if !missing.is_empty() {
         errors.append(&mut wrong_sizes);
-        if errors.is_empty() {
-            errors.extend(missing.into_iter().map(|id| {
-                let def = env.const_(id);
-                let message = format!("the value of `{0}` depends on itself, since what computes it has a type with the size `{0}`", def.name);
-                (id.module, Diagnostic::new(message, def.span.clone()))
-            }));
-        }
+    }
+    if errors.is_empty() {
+        // A type with the size decides which implementation computes it.
+        let changed = known.iter().filter(|(id, value)| others.get(id) != Some(value)).map(|(id, _)| *id);
+        errors.extend(changed.chain(missing).map(|id| {
+            let def = env.const_(id);
+            let message = match others.contains_key(&id) && !known.contains_key(&id) {
+                true => format!(
+                    "`{}` cannot be a size, since what computes it has a type whose size has to be computed too. Write a number there, or use the constant with that size instead of the type",
+                    def.name
+                ),
+                false => format!("the value of `{0}` depends on itself, since what computes it has a type with the size `{0}`", def.name),
+            };
+            (id.module, Diagnostic::new(message, def.span.clone()))
+        }));
     }
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.span.end));
     errors.dedup();

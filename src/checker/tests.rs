@@ -3558,7 +3558,14 @@ fn constants_are_sizes() {
     accepts(&with("def f(a: Array[i32, width]) -> i32 for width: size = width\ndef g(v: Vec[i32]) -> i32 = v[width]"));
     // Those that need a function, also one with such a type itself
     accepts("def n: i32 = double(m)\ndef double(x: i32) -> i32 = 2 * x\ndef m: i32 = made().len()\ndef made() -> Array[i32, 2] = [1, 2]\ndef f(a: Array[i32, n]) -> Array[i32, 4] = a");
-    accepts("def m: i32 = [1].len()\ndef made() -> Array[i32, m] = [1]\ndef n: i32 = made().len() + 1\ndef f(a: Array[i32, n]) -> Array[i32, 2] = a");
+    // The value of another one is fine, but not a type with it.
+    accepts("def m: i32 = [1].len()\ndef n: i32 = m + [1].len()\ndef f(a: Array[i32, n], b: Array[i32, m]) -> Array[i32, 2] = a");
+    rejects("def m: i32 = [1].len()\ndef made() -> Array[i32, m] = [1]\ndef n: i32 = made().len() + 1\ndef f(a: Array[i32, n]) -> Array[i32, 2] = a", "`n` cannot be a size, since what computes it has a type whose size has to be computed too");
+    // An implementation for a size that is not known yet is not one for 3, wherever it is.
+    accepts("def type Box for N: size = {a: Array[i32, N]}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[n]).num(self: Box[n]) -> i32 = 4\ndef (Num & Box[3]).num(self: Box[3]) -> i32 = 5\ndef f() -> i32 =\n    let b: Box[3] = {a = Array.filled(0)}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n");
+    accepts("def type Box for N: size = {a: Array[i32, N]}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[3]).num(self: Box[3]) -> i32 = 5\ndef (Num & Box[n]).num(self: Box[n]) -> i32 = 4\ndef f() -> i32 =\n    let b: Box[3] = {a = Array.filled(0)}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n");
+    // Without the second one, `n` would be 3, and then it would be 4.
+    rejects("def type Box for N: size = {a: Array[i32, N]}\ndef type Named for N: size = Box[N] & {name: String}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[N]).num(self: Box[N]) -> i32 for N: size = 3\ndef (Num & Named[n]).num(self: Named[n]) -> i32 = 4\ndef f() -> i32 =\n    let b: Named[3] = {a = Array.filled(0), name = \"\"}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n", "the value of `n` depends on itself");
     accepts_modules(&[
         ("", "from b import n, f\ndef g() -> Array[i32, 2] = f()\ndef h: Array[i32, n + 1] = [1, 2, 3]"),
         ("b", "from c import one\nexport def n: i32 = one() + 1\nexport def f() -> Array[i32, n] = [1, 2]"),

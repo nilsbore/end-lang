@@ -2,8 +2,11 @@
 //!
 //! A type contains the number, and never the constant. Most of them are only made of literals, and `simple` finds their value in the text. Others
 //! need functions, whose bodies can only be checked once all signatures are known, and those can have sizes in them. So the signatures are resolved
-//! without these first, then the constants are computed, and so on, until nothing changes any more (`check_all`). What needs its own value never
-//! gets one.
+//! without these first, then the constants are computed, and the signatures are resolved again (`check_all`). There is never a third time: what
+//! computes a size cannot have a type with another one that has to be computed.
+//!
+//! The first time, implementations for types with an unknown size are left out. That can lead to another one, for a more general type. So all sizes
+//! are computed again in the end, and an error if they are not the same.
 //!
 //! So a type can depend on the body of a function, but only through the value of a constant. `Hidden::sizes` has those for the cache.
 
@@ -28,17 +31,12 @@ impl Sizes {
         self.known.read().expect("nobody stops while writing it").clone()
     }
 
-    /// Whether these are others than before.
-    pub fn set(&self, new: BTreeMap<ConstId, i128>) -> bool {
-        let mut known = self.known.write().expect("nobody stops while reading it");
-        let is_changed = *known != new;
-        *known = new;
-        is_changed
+    pub fn set(&self, new: BTreeMap<ConstId, i128>) {
+        *self.known.write().expect("nobody stops while reading it") = new;
     }
 
-    /// None of these has a value, since it would never be the same twice.
-    pub fn give_up(&self, all: &[ConstId]) {
-        self.missing.lock().expect("nobody stops while adding one").extend(all);
+    pub fn is_missing(&self) -> bool {
+        !self.missing.lock().expect("nobody stops while adding one").is_empty()
     }
 
     pub fn take_missing(&self) -> BTreeSet<ConstId> {

@@ -1244,7 +1244,7 @@ fn add_owner(
 }
 
 /// Combine the interfaces. The errors are paired with the module they are in.
-pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
+pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(usize, Diagnostic)>) {
     let mut env = Env { modules, ..Env::default() };
     let mut errors = Vec::new();
     break_cycles(&mut env, &mut errors);
@@ -1306,6 +1306,10 @@ pub fn merge(modules: Vec<Interface>) -> (Env, Vec<(usize, Diagnostic)>) {
         for index in 0..env.modules[module].impls.len() {
             let id = ImplId { module, index };
             let trait_ = env.impl_(id).trait_.id;
+            let has_error = env.impl_(id).target.has_error() || env.impl_(id).trait_.args.iter().any(Ty::has_error);
+            if leaves_out_unknown && has_error {
+                continue;
+            }
             let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
             if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
                 let message = format!(

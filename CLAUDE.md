@@ -47,7 +47,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `infer.rs` holds the type relations: `unify`, `coerce`, `facts`, and finding trait implementations
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
-     again, until nothing changes. Then `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
+     once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
@@ -380,7 +380,8 @@ def type Grid for T: type, W: size, H: size = {cells: Array[T, W * H]}
 ```
 
 - Constants that are whole numbers can be sizes: `def width: i32 = names.len()`, and then `Array[i32, width]` or `Array[T, N + width]`. The type contains the number, so
-  `Array[i32, width]` is an `Array[i32, 3]`. Only constants can, and no calls such as `Array[i32, f(3)]`, or `lazy` ones
+  `Array[i32, width]` is an `Array[i32, 3]`. Only constants can, and no calls such as `Array[i32, f(3)]`, or `lazy` ones. What computes a size
+  cannot have a type whose size has to be computed too, but can use the value of that constant
 - There is no `-` for parameters, since there could be less than nothing. `width - 1` is fine, as the compiler knows it. A function that takes something away writes the larger size with a `+`, and then cannot be called
   with an array that may be too small
 - `N + 1` and `1 + N` are the same. If a call needs `N + 1` elements and gets 4, `N` is 3. For `a.split()`, the expected type says where
