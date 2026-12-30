@@ -1272,6 +1272,12 @@ impl<'a> Solver<'a> {
     fn solve(self) -> Vec<Diagnostic> {
         let held = self.forward();
         let live = self.used();
+        // The body of a `const for` can be there several times, and the next round can use what this one changes.
+        let used: HashSet<(usize, usize)> = self.nodes.iter().enumerate().filter_map(|(id, node)| match &node.event {
+            Event::Assigned(local, span) | Event::Changed(local, span) if live[id].contains(local) => Some((span.start, span.end)),
+            _ => None,
+        }).collect();
+        let is_used = |span: &Span| used.contains(&(span.start, span.end));
         let mut errors: Vec<Diagnostic> = Vec::new();
         for (id, node) in self.nodes.iter().enumerate() {
             let Some(held) = &held[id] else { continue };
@@ -1286,7 +1292,7 @@ impl<'a> Solver<'a> {
                     let outside = loans.clone().find(|loan| !self.may_leave(loan, leaving));
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
-                Event::Assigned(item, span) if !live[id].contains(item) => {
+                Event::Assigned(item, span) if !live[id].contains(item) && !is_used(span) => {
                     let local = &self.locals[*item];
                     let Local { name, item, copy_of, .. } = local;
                     let advice = match item.as_deref().or(copy_of.as_deref()) {
@@ -1295,7 +1301,7 @@ impl<'a> Solver<'a> {
                     };
                     Some(Diagnostic::new(format!("this has no effect, because nothing uses `{}` after it{}", name, advice), span.clone()))
                 }
-                Event::Changed(part, span) if !live[id].contains(part) => {
+                Event::Changed(part, span) if !live[id].contains(part) && !is_used(span) => {
                     let Local { name, item, .. } = &self.locals[*part];
                     let advice = item.as_deref().unwrap_or_default();
                     Some(Diagnostic::new(format!("this change is lost, because nothing uses `{}` after it{}", name, advice), span.clone()))

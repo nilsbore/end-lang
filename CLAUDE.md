@@ -320,7 +320,23 @@ def square(at: i32) -> i32 =
 - `const` takes everything that comes after it, like `fn`, so it often needs parentheses. With a `:`, a block can follow
 - It is like a constant with a name: it can call everything that needs no running program, its value can be shared and not changed, and if it stops, that is an error of the compiler
 - It cannot use variables or type parameters, and `return` and `?` cannot leave it. It is always computed, also if the function never gets there
-- This is the first step of "Code that the compiler writes" in `PLAN.md`. `const let`, `const if` and `const for` come later
+
+```python
+def main() -> () =
+    let row = (1, "a", 2.5)
+    const for x in row: print(x)                              # the values can have different types
+    const for (i, (x, y)) in row.zip((true, 'c', 0)).enumerate():
+        print(i.toString() + x.toString() + y.toString())
+    const for v in lists.mut: v.mut.push(1)                   # changes a tuple. `lists.give` moves what is in it
+    const for name in ["b", "a"]: print(name + const name.toUpper())
+```
+
+- `const for` goes through something whose length the compiler knows: a tuple, where the body is there once for each value, or a list that it can compute. `break`, `continue`, `else`, `return` and
+  `?` work as in every other loop
+- `a.zip(b)` and `a.enumerate()` of tuples are only possible after the `in`, make no tuple, and need a pattern for both. In `(x, y)` after the `in`, variables are only borrowed
+- What comes from a list or `enumerate()`, or stands in the head, can be used in a `const`. What is in a tuple of the program cannot
+- What a list is made from cannot be a variable of the program. A normal `for` is for that
+- These are the first two steps of "Code that the compiler writes" in `PLAN.md`. `const let`, `const if` and going through the fields of a type come later
 
 ### Spreading Fields
 
@@ -1086,6 +1102,10 @@ Rules that are easy to miss:
 - `const f(x)` is an `ExprKind::Fixed` while a body is checked, like a function without parameters that is called once. `constants::collect` puts all of them behind the other constants of their module,
   as `f const 1` (`ConstDef::is_nameless`), and there are only `ExprKind::Const` after that. `Names::consts` does not have them. A function with a `const` is always checked (`Func::has_const`), also if
   nothing in its module has changed, since the file `-constants` needs all of them
+- A `const for` over a tuple is checked once for each value (`const_rounds` in `body.rs`), so several expressions and variables have the same place in the text. Whatever finds something by its
+  place has to expect that, such as `Gives`. In `finish`, only the first error of a place stays, and `borrows.rs` only says that a change is useless if it is that in all rounds
+- One over a list is a normal loop over a constant. What a module is compiled to can therefore not depend on what is in the list, which bodies of other modules decide. A `const` in the body that uses the item is
+  a table with a value for each round (`computed` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown

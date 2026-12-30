@@ -13,12 +13,12 @@ use super::interface::{count, was, Resolver, TypeParam};
 use super::names::Names;
 use super::patterns;
 use super::permissions;
-use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
+use super::typed::{self, Callee, Expr, ExprKind, Holding, Known, KnownValue, Local, LocalId, Pattern};
 use super::types::*;
 use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::hints;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// At a type that was written, for a value that does not fit.
 const BECAUSE: &str = "this asks for it";
@@ -59,6 +59,57 @@ struct Frame {
     loops: Vec<Loop>,
     /// It is a `const`, which no `return` can leave.
     is_const: bool,
+}
+
+/// What a `const for` goes through, if that is a list.
+struct ConstList {
+    /// How the compiler gets it, with the variables of other loops that it uses.
+    list: typed::Closure,
+    known: Vec<(LocalId, Box<Known>)>,
+    /// The loops around it that it depends on.
+    needs: BTreeSet<usize>,
+    item: Ty,
+    /// Something needs the position of the round.
+    is_counted: bool,
+}
+
+/// What a `const for` over tuples takes from them in each round.
+enum Part {
+    /// One value of the tuple with this position in the list of all.
+    Of(usize),
+    /// Which round this is.
+    Position,
+    Both(Box<Part>, Box<Part>),
+}
+
+/// What is after the `in` of a `const for`.
+enum Source {
+    /// The part of each round, all tuples, and how many rounds there are.
+    Tuples(Part, Vec<Expr>, usize),
+    Other(Expr),
+}
+
+impl Part {
+    /// There are more tuples before those of this one.
+    fn shift(&mut self, by: usize) {
+        match self {
+            Part::Of(tuple) => *tuple += by,
+            Part::Position => {}
+            Part::Both(a, b) => {
+                a.shift(by);
+                b.shift(by);
+            }
+        }
+    }
+
+    /// The types in this round.
+    fn shown(&self, round: usize, types: &[Vec<Ty>], checker: &BodyChecker) -> String {
+        match self {
+            Part::Of(tuple) => checker.described(&types[*tuple][round]),
+            Part::Position => "the position".to_string(),
+            Part::Both(a, b) => format!("{} and {}", a.shown(round, types, checker), b.shown(round, types, checker)),
+        }
+    }
 }
 
 struct Loop {
@@ -116,6 +167,11 @@ pub struct BodyChecker<'a> {
     spreads: Vec<(Span, String)>,
     /// `Local::item` of the loop that starts here.
     item: String,
+    /// All `const for` over lists so far, and the one that starts here.
+    lists: Vec<ConstList>,
+    known_loop: Option<usize>,
+    /// Which obligations are from which round of a `const for`, and what to say about it.
+    rounds: Vec<(std::ops::Range<usize>, Note)>,
     /// The functions around the one that is being checked, outermost first.
     outer: Vec<Frame>,
     obligations: Vec<Obligation>,
@@ -170,6 +226,7 @@ pub fn check_func(
             item: None,
             copy_of: None,
             part_of: None,
+            known: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
@@ -391,6 +448,9 @@ impl<'a> BodyChecker<'a> {
             hoisted: Vec::new(),
             spreads: Vec::new(),
             item: String::new(),
+            lists: Vec::new(),
+            known_loop: None,
+            rounds: Vec::new(),
             ignored: Vec::new(),
             left_out: Vec::new(),
             is_constant: false,
@@ -503,7 +563,9 @@ impl<'a> BodyChecker<'a> {
             let message = format!("a `{}` has to be used, but this ignores one that does not fit. {}{}", name, instead, advice);
             self.error(message, &span);
         }
-        for Obligation { ty, bound, span, asked_by: (name, written) } in std::mem::take(&mut self.obligations) {
+        let rounds = std::mem::take(&mut self.rounds);
+        for (index, obligation) in std::mem::take(&mut self.obligations).into_iter().enumerate() {
+            let Obligation { ty, bound, span, asked_by: (name, written) } = obligation;
             let ty = self.infer.resolve(&ty);
             // An `E | Timeout` with an unknown `E` is reported as that.
             let is_open = ty.members().iter().any(|ty| self.infer.open_kind(ty).is_some());
@@ -516,6 +578,7 @@ impl<'a> BodyChecker<'a> {
                     (PRELUDE, Some(error)) => error.label = Some(format!("`{}` asks for it", name)),
                     _ => self.add_note(Some(Note::within(format!("`{}` asks for it here", name), written.span, written.module))),
                 }
+                self.add_note(rounds.iter().rev().find(|(of, _)| of.contains(&index)).map(|(_, note)| note.clone()));
             }
         }
         for (ty, value, negative, span) in std::mem::take(&mut self.integers) {
@@ -553,12 +616,26 @@ impl<'a> BodyChecker<'a> {
         value.visit(&mut on_type, &mut on_expr);
         captures::split(&mut value);
         for local in &mut self.frame.locals {
+            local.known = None;
             local.ty = infer.resolve(&local.ty);
         }
         // If something else is wrong, that is why nobody knows the type.
         let is_known = |error: &Diagnostic| !["the type must be known before", "the type of this value is not known here"].iter().any(|start| error.message.starts_with(start));
         if self.has_hidden_error || self.errors.iter().any(is_known) {
             self.errors.retain(is_known);
+        }
+        if !rounds.is_empty() {
+            if let Some(index) = &mut self.index {
+                let mut known = HashSet::new();
+                index.uses.retain(|found| known.insert((found.span.start, found.span.end, found.target.clone())));
+            }
+            // The same mistake is there in each round.
+            let mut reported: Vec<Span> = Vec::new();
+            self.errors.retain(|error| {
+                let is_first = !reported.contains(&error.span);
+                reported.push(error.span.clone());
+                is_first
+            });
         }
         (typed::Body { locals: self.frame.locals, value, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
@@ -605,6 +682,7 @@ impl<'a> BodyChecker<'a> {
             item: None,
             copy_of: None,
             part_of: None,
+            known: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -1643,10 +1721,15 @@ impl<'a> BodyChecker<'a> {
         };
         let around = self.outer.pop().expect("it was just added");
         let frame = std::mem::replace(&mut self.frame, around);
-        if let Some((outer, _, place)) = frame.captures.first() {
-            let message = format!("a `const` is computed by the compiler, which does not know the value of `{}`", self.frame.locals[*outer].name);
-            self.error(message, place);
-            return error_expr(span);
+        let mut known = Vec::new();
+        for (outer, inner, place) in frame.captures {
+            let local = &self.frame.locals[outer];
+            let Some(value) = &local.known else {
+                let message = format!("a `const` is computed by the compiler, which does not know the value of `{}`", local.name);
+                self.error(message, &place);
+                return error_expr(span);
+            };
+            known.push((inner, value.clone()));
         }
         if value.ty.is_changing() {
             return self.failed("a function that can change something cannot be a constant", span);
@@ -1654,8 +1737,7 @@ impl<'a> BodyChecker<'a> {
         // One that always stops has no value, which is fine if that is what somebody wants to say.
         let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
         let body = typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
-        let kind = ExprKind::Fixed(Box::new(typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body }));
-        Expr { kind, ty, span: span.clone() }
+        self.computed(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known, span)
     }
 
     fn object(
@@ -3874,7 +3956,14 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
+        if for_.is_const {
+            return self.const_for(for_, span);
+        }
         let values = self.expr(&for_.expr, None);
+        self.for_over(for_, values, span)
+    }
+
+    fn for_over(&mut self, for_: &ast::ForExpr, values: Expr, span: &Span) -> Expr {
         self.item = self.how_to_change(&values);
         if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {
             if let Some((trait_, way)) = self.implements("CollectionGive", &values.ty) {
@@ -3920,6 +4009,438 @@ impl<'a> BodyChecker<'a> {
             let (id, body) = checker.loop_body(for_, ty, op, span);
             unit_expr(ExprKind::For(id, Box::new(values), Box::new(body)), span)
         })
+    }
+
+    /// `const for x in values: body`, where the compiler knows how many rounds there are.
+    ///
+    /// Each value of a tuple has a type of its own, so the body is checked and compiled once for each of them:
+    ///
+    ///     let (x, x', x'') = values
+    ///     body with x
+    ///     body with x'
+    ///     body with x''
+    ///
+    /// All items of a list have the same type. So this is a loop over a constant, and what the body is compiled to does not depend on what is in
+    /// the list. A `const` in the body that uses the item is a constant too, with a value for each round (`computed`).
+    fn const_for(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
+        // The variables that this uses say if the compiler can compute it.
+        let result = self.frame.result.clone();
+        let around = std::mem::replace(&mut self.frame, Frame::new(result));
+        self.outer.push(around);
+        let mut found = self.source(&for_.expr);
+        let place = for_.expr.1.clone();
+        let mut returns = None;
+        if let Source::Other(value) = &mut found {
+            returns = constants::returns(value);
+            // Such as a `Map`, an iterator, or a type of the program
+            let is_list = self.infer.element(&value.ty).is_some();
+            if !value.ty.has_error() && !is_list && self.infer.open_kind(&value.ty) != Some(Kind::Any) {
+                let values = std::mem::replace(value, error_expr(&place));
+                *value = self.collected(values, &place);
+            }
+        }
+        let around = self.outer.pop().expect("it was just added");
+        let frame = std::mem::replace(&mut self.frame, around);
+        let mut value = match found {
+            Source::Tuples(part, mut tuples, rounds) => {
+                let to = self.moved_in(frame);
+                tuples.iter_mut().for_each(|value| constants::renumber(value, &to));
+                return self.const_rounds(for_, part, tuples, rounds, span);
+            }
+            Source::Other(value) => value,
+        };
+        if value.ty.has_error() || self.frame.is_const {
+            // In a `const`, everything is known.
+            let to = self.moved_in(frame);
+            constants::renumber(&mut value, &to);
+            return self.for_over(for_, value, span);
+        }
+        if let Some(place) = returns {
+            return self.failed("the compiler computes what a `const for` goes through, so this cannot leave the function. Use `orPanic()`, or do it before the loop", &place);
+        }
+        let mut known = Vec::new();
+        for (outer, inner, place) in frame.captures {
+            let local = &self.frame.locals[outer];
+            let Some(value) = &local.known else {
+                let message = format!(
+                    "a `const for` goes through a tuple, or something that the compiler knows, but only the program knows `{}`. Leave out the `const`",
+                    local.name
+                );
+                return self.failed(message, &place);
+            };
+            known.push((inner, value.clone()));
+        }
+        let Some(item) = self.infer.element(&value.ty) else {
+            return self.failed("the type must be known before a loop. Add a type annotation", &place);
+        };
+        let ty = value.ty.clone();
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
+        let list = typed::Closure { captures: Vec::new(), params: 0, result: ty, body };
+        let needs = self.loops_of(&known);
+        let index = self.lists.len();
+        self.lists.push(ConstList { list: list.clone(), known: known.clone(), needs, item, is_counted: false });
+        let values = self.computed(list, known, &place);
+        self.scoped(|checker| {
+            let i32_ = Ty::Prim(Prim::Int(32, true));
+            let position = checker.declare(position_name(index), i32_.clone());
+            checker.known_loop = Some(index);
+            let mut loop_ = checker.for_over(for_, values, span);
+            if !checker.lists[index].is_counted {
+                return loop_;
+            }
+            let expr = |kind| Expr { kind, ty: i32_.clone(), span: place.clone() };
+            let one = || Box::new(expr(ExprKind::Literal(Literal::Nat(1))));
+            let local = || Box::new(expr(ExprKind::Local(position)));
+            let start = expr(ExprKind::Unary(ast::UnaryOp::Neg, one()));
+            let next = expr(ExprKind::Binary(local(), ast::BinaryOp::Add, one()));
+            let next = unit_expr(ExprKind::Assign(local(), Box::new(next)), &place);
+            if let ExprKind::For(_, _, body) = &mut loop_.kind {
+                let inner = std::mem::replace(&mut **body, error_expr(span));
+                **body = unit_expr(ExprKind::Block(vec![next, inner]), span);
+            }
+            unit_expr(ExprKind::Block(vec![unit_expr(ExprKind::Let(position, Box::new(start)), &place), loop_]), span)
+        })
+    }
+
+    /// The variables of what was checked like a function of its own become those of this one. Gives their new numbers.
+    fn moved_in(&mut self, frame: Frame) -> Vec<LocalId> {
+        let captured: HashMap<LocalId, LocalId> = frame.captures.iter().map(|(outer, inner, _)| (*inner, *outer)).collect();
+        let mut to = Vec::new();
+        for (id, local) in frame.locals.into_iter().enumerate() {
+            to.push(captured.get(&id).copied().unwrap_or(self.frame.locals.len()));
+            if !captured.contains_key(&id) {
+                self.frame.locals.push(local);
+            }
+        }
+        to
+    }
+
+    /// What a `const for` goes through. For tuples, `zip` and `enumerate` only say what belongs together.
+    fn source(&mut self, values: &Spanned<ast::Expr>) -> Source {
+        if let ast::Expr::Call(callee, args) = &values.0 {
+            if let ast::Expr::Member(object, (name, name_span)) = &callee.0 {
+                if matches!(&name[..], "zip" | "enumerate") && self.type_receiver(object).is_none() {
+                    match (self.source(object), &name[..], &args[..]) {
+                        (Source::Tuples(part, tuples, rounds), "enumerate", []) => {
+                            return Source::Tuples(Part::Both(Box::new(Part::Position), Box::new(part)), tuples, rounds);
+                        }
+                        (Source::Tuples(part, mut tuples, rounds), "zip", [(None, other)]) => match self.source(other) {
+                            Source::Tuples(mut second, others, found) if found == rounds => {
+                                second.shift(tuples.len());
+                                tuples.extend(others);
+                                return Source::Tuples(Part::Both(Box::new(part), Box::new(second)), tuples, rounds);
+                            }
+                            Source::Tuples(_, _, found) => {
+                                let message = format!("both need the same number of values, but the first has {}, and this one {}", rounds, found);
+                                return Source::Other(self.failed(message, &other.1));
+                            }
+                            Source::Other(value) if value.ty.has_error() => return Source::Other(value),
+                            Source::Other(value) => {
+                                let message = format!("the first one is a tuple, so this has to be one too, and not {}", self.described(&value.ty));
+                                return Source::Other(self.failed(message, &other.1));
+                            }
+                        },
+                        (Source::Tuples(..), ..) => {
+                            let message = format!("`{}` of a tuple needs {}", name, if name == "zip" { "another tuple, as in `a.zip(b)`" } else { "no arguments" });
+                            return Source::Other(self.failed(message, name_span));
+                        }
+                        (Source::Other(value), ..) => drop(self.checked.insert(&**object, value)),
+                    }
+                }
+            }
+        }
+        let value = self.expr(values, None);
+        let is_tuple = matches!(self.infer.shallow(&value.ty).unheld(), Ty::Tuple(_));
+        let value = if value.ty.has_error() || is_tuple { value } else { self.matched(value) };
+        match self.infer.shallow(&value.ty).unheld() {
+            Ty::Tuple(items) => {
+                let rounds = items.len();
+                Source::Tuples(Part::Of(0), vec![value], rounds)
+            }
+            _ => Source::Other(value),
+        }
+    }
+
+    /// All items of something as a `Vec`.
+    fn collected(&mut self, values: Expr, span: &Span) -> Expr {
+        // These names cannot be written in a program.
+        const ALL: &str = "all items";
+        const ITEM: &str = "this item";
+        const PARTS: [&str; 2] = ["this key", "this value"];
+        let place = |expr: ast::Expr| (expr, span.clone());
+        let name = |name: &str| place(ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![(name.to_string(), span.clone())], type_args: Vec::new() }));
+        let access = |expr, op| place(ast::Expr::Access(Box::new(expr), op));
+        let pattern = |name: &str| ast::Pattern::Name((name.to_string(), span.clone()), None);
+        let (pattern, item) = match self.prelude_type(&values.ty, "Map") {
+            Some(_) => (
+                ast::Pattern::Tuple(PARTS.map(pattern).to_vec(), span.clone()),
+                place(ast::Expr::Tuple(PARTS.map(|part| access(name(part), ast::AccessOp::Share)).to_vec())),
+            ),
+            None => (pattern(ITEM), access(name(ITEM), ast::AccessOp::Share)),
+        };
+        let push = place(ast::Expr::Member(Box::new(access(name(ALL), ast::AccessOp::Mut)), ("push".to_string(), span.clone())));
+        let push = place(ast::Expr::Call(Box::new(push), vec![(None, item)]));
+        let for_ = ast::ForExpr {
+            pattern,
+            expr: Box::new(name(ITEM)),
+            body: Box::new(ControlExpr::Expr(Box::new(push))),
+            otherwise: None,
+            is_const: false,
+        };
+        let Some(vec) = self.env.vec else { return error_expr(span) };
+        let ty = Ty::Named(vec, vec![self.infer.fresh_any()]);
+        // Nobody wrote this.
+        let index = self.index.take();
+        let before = self.errors.len();
+        let value = self.scoped(|checker| {
+            let all = checker.declare(ALL.to_string(), ty.clone());
+            let loop_ = checker.loop_(Want::Nothing, None, false, span, |checker| checker.for_over(&for_, values, span));
+            let nothing = Expr { kind: ExprKind::List(Vec::new()), ty: ty.clone(), span: span.clone() };
+            let start = unit_expr(ExprKind::Let(all, Box::new(nothing)), span);
+            let all = Expr { kind: ExprKind::Local(all), ty: ty.clone(), span: span.clone() };
+            Expr { kind: ExprKind::Block(vec![start, loop_, all]), ty: ty.clone(), span: span.clone() }
+        });
+        self.index = index;
+        if self.errors.len() > before { error_expr(span) } else { value }
+    }
+
+    /// A `const for` over tuples, with the body for each value.
+    fn const_rounds(&mut self, for_: &ast::ForExpr, part: Part, mut tuples: Vec<Expr>, rounds: usize, span: &Span) -> Expr {
+        if rounds == 0 {
+            return self.failed("there is nothing in this tuple, so nothing would happen", &for_.expr.1);
+        }
+        self.item = match &tuples[..] {
+            [value] if permissions::Path::of(value).is_some() => format!(". To change what is in `{0}`, loop over `{0}.mut`", self.shown_place(value)),
+            _ => String::new(),
+        };
+        let advice = std::mem::take(&mut self.item);
+        let types: Vec<Vec<Ty>> = tuples.iter().map(|value| match self.infer.shallow(&value.ty).unheld() {
+            Ty::Tuple(items) => items.clone(),
+            other => unreachable!("{:?} is no tuple", other),
+        }).collect();
+        let mut patterns: Vec<Vec<Pattern>> = tuples.iter().map(|_| Vec::new()).collect();
+        // The variables of all rounds, and what comes before their bodies
+        let mut starts = Vec::new();
+        for round in 0..rounds {
+            self.frame.scopes.push(HashMap::new());
+            let (first, before) = (self.frame.locals.len(), self.errors.len());
+            let mut start = Vec::new();
+            self.bind_part(&for_.pattern, &part, round, &types, &tuples, &mut patterns, &mut start);
+            self.mark_items(first, &advice);
+            let scope = self.frame.scopes.pop().expect("it was just added");
+            starts.push((scope, start));
+            // They all have the same mistake.
+            if self.errors.len() > before {
+                return error_expr(span);
+            }
+        }
+        let mut items = Vec::new();
+        for (value, patterns) in tuples.drain(..).zip(patterns) {
+            // Nobody has to put them together, so what is in a variable is only borrowed.
+            if let ExprKind::Tuple(values) = value.kind {
+                items.extend(patterns.into_iter().zip(values).map(|(pattern, value)| {
+                    let place = value.span.clone();
+                    unit_expr(ExprKind::Destructure(pattern, Box::new(value), None), &place)
+                }));
+                continue;
+            }
+            let pattern = match self.infer.shallow(&value.ty) {
+                Ty::Held(hold, _) => Pattern::Held(hold, Box::new(Pattern::Tuple(patterns))),
+                _ => Pattern::Tuple(patterns),
+            };
+            items.push(unit_expr(ExprKind::Destructure(pattern, Box::new(value), None), for_.pattern.span()));
+        }
+        for (round, (scope, mut start)) in starts.into_iter().enumerate() {
+            let note = Note::new(format!("this is {} in round {}", part.shown(round, &types, self), round + 1), for_.pattern.span().clone());
+            let (first, before) = (self.obligations.len(), self.errors.len());
+            self.frame.scopes.push(scope);
+            let body = self.round(&for_.body, span);
+            self.frame.scopes.pop();
+            self.rounds.push((first..self.obligations.len(), note.clone()));
+            start.push(body);
+            items.push(unit_expr(ExprKind::Block(start), span));
+            if self.errors.len() > before {
+                self.errors[before].notes.push(note);
+                break;
+            }
+        }
+        unit_expr(ExprKind::Block(items), span)
+    }
+
+    /// The variables of one round.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_part(
+        &mut self,
+        pattern: &ast::Pattern,
+        part: &Part,
+        round: usize,
+        types: &[Vec<Ty>],
+        tuples: &[Expr],
+        patterns: &mut [Vec<Pattern>],
+        start: &mut Vec<Expr>,
+    ) {
+        let span = pattern.span().clone();
+        match part {
+            Part::Both(a, b) => {
+                let (first, second) = match pattern {
+                    ast::Pattern::Tuple(items, _) if items.len() == 2 => (&items[0], &items[1]),
+                    ast::Pattern::Name((name, _), None) if name == "_" => (pattern, pattern),
+                    _ => return self.error("this goes through two things at the same time, so write `const for (a, b) in ...`", &span),
+                };
+                self.bind_part(first, a, round, types, tuples, patterns, start);
+                self.bind_part(second, b, round, types, tuples, patterns, start);
+            }
+            Part::Position => {
+                let ty = Ty::Prim(Prim::Int(32, true));
+                let first = self.frame.locals.len();
+                let value = Expr { kind: ExprKind::Literal(Literal::Nat(round as u64)), ty: ty.clone(), span: span.clone() };
+                let found = self.irrefutable(pattern, &ty);
+                self.know(first, KnownValue::Is(value.clone()), &found);
+                start.push(match found {
+                    Pattern::Bind(id) => unit_expr(ExprKind::Let(id, Box::new(value)), &span),
+                    found => unit_expr(ExprKind::Destructure(found, Box::new(value), None), &span),
+                });
+            }
+            Part::Of(tuple) => {
+                let first = self.frame.locals.len();
+                let found = self.irrefutable(pattern, &types[*tuple][round]);
+                let whole = &tuples[*tuple];
+                match &whole.kind {
+                    ExprKind::Tuple(items) if constants::is_closed(&items[round]) => self.know(first, KnownValue::Is(items[round].clone()), &found),
+                    ExprKind::Const(_) | ExprKind::Fixed(_) => {
+                        let mut all = vec![Pattern::Any; types[*tuple].len()];
+                        all[round] = found.clone();
+                        self.know(first, KnownValue::Is(whole.clone()), &Pattern::Tuple(all));
+                    }
+                    _ => {}
+                }
+                let value = if let ExprKind::Tuple(items) = &whole.kind { &items[round] } else { whole };
+                if !self.is_new(value) {
+                    return patterns[*tuple].push(found);
+                }
+                // The round owns it, so that a `Cleanup` happens when it ends.
+                let ty = types[*tuple][round].clone();
+                let id = self.frame.locals.len();
+                self.frame.locals.push(Local { name: "this value".to_string(), ..plain_local(ty.clone()) });
+                patterns[*tuple].push(Pattern::Bind(id));
+                let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+                let value = Expr { kind: ExprKind::Access(ast::AccessOp::Give, Box::new(value)), ty, span: span.clone() };
+                start.push(unit_expr(ExprKind::Destructure(found, Box::new(value), None), &span));
+            }
+        }
+    }
+
+    /// Whether nothing else has this value.
+    fn is_new(&self, value: &Expr) -> bool {
+        let is_lent = matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut | ast::AccessOp::Ref, _)) || self.gives_mut(value) || self.gives_ref(value);
+        let is_known = matches!(value.kind, ExprKind::Const(_) | ExprKind::Fixed(_)) || constants::is_closed(value);
+        !is_lent && !is_known && permissions::Path::of(value).is_none() && !matches!(self.infer.shallow(&value.ty), Ty::Held(..))
+    }
+
+    /// A pattern that has to fit every value.
+    fn irrefutable(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
+        let before = self.errors.len();
+        let found = self.pattern(pattern, ty);
+        if self.errors.len() == before && !patterns::missing(self.env, std::slice::from_ref(&found)).is_empty() {
+            self.error("this only fits some values. Use a `match` in the loop", pattern.span());
+        }
+        found
+    }
+
+    /// The compiler knows the variables since `first`, which this pattern takes from the value.
+    fn know(&mut self, first: LocalId, value: KnownValue, pattern: &Pattern) {
+        for id in first..self.frame.locals.len() {
+            if permissions::binds(pattern, id) {
+                self.frame.locals[id].known = Some(Box::new(Known { value: value.clone(), pattern: pattern.clone(), id }));
+            }
+        }
+    }
+
+    /// The loops whose items are needed for these variables, also for the lists of other loops.
+    fn loops_of(&self, known: &[(LocalId, Box<Known>)]) -> BTreeSet<usize> {
+        let mut loops = BTreeSet::new();
+        for (_, known) in known {
+            if let KnownValue::Item(index) = known.value {
+                loops.insert(index);
+                loops.extend(&self.lists[index].needs);
+            }
+        }
+        loops
+    }
+
+    /// A value that the compiler computes with some variables that it knows. If one is an item of a list, there is a value for each item, in a constant
+    /// that the program reads. For two loops in each other, it is this, read at `[position of x][position of y]`:
+    ///
+    ///     let all = []
+    ///     let list = the first list
+    ///     for x in list:
+    ///         all.mut.push(the same for the next loop, whose list can use `x`)
+    ///     all
+    fn computed(&mut self, closure: typed::Closure, known: Vec<(LocalId, Box<Known>)>, span: &Span) -> Expr {
+        let loops: Vec<usize> = self.loops_of(&known).into_iter().collect();
+        let fixed = |closure: typed::Closure| {
+            let ty = closure.result.clone();
+            Expr { kind: ExprKind::Fixed(Box::new(closure)), ty, span: span.clone() }
+        };
+        if loops.is_empty() {
+            return fixed(with_known(closure, &known, &HashMap::new(), span));
+        }
+        let mut locals = Vec::new();
+        let value = self.table(closure, &known, &loops, &mut HashMap::new(), &mut locals, span);
+        let body = typed::Body { locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
+        let mut value = fixed(typed::Closure { captures: Vec::new(), params: 0, result: body.value.ty.clone(), body });
+        for index in loops {
+            self.lists[index].is_counted = true;
+            let Some(position) = self.local(&position_name(index), span) else { return error_expr(span) };
+            let position = Expr { kind: ExprKind::Local(position), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
+            let ty = self.infer.element(&value.ty).unwrap_or(Ty::Error);
+            value = Expr { kind: ExprKind::Index(Box::new(value), Box::new(position)), ty, span: span.clone() };
+        }
+        value
+    }
+
+    /// The part of `computed` for the remaining loops. `items` has the variables for those that are around it.
+    fn table(
+        &self,
+        closure: typed::Closure,
+        known: &[(LocalId, Box<Known>)],
+        loops: &[usize],
+        items: &mut HashMap<usize, (LocalId, Ty)>,
+        locals: &mut Vec<Local>,
+        span: &Span,
+    ) -> Expr {
+        let called = |closure: typed::Closure| {
+            let ty = closure.result.clone();
+            let function = Expr { ty: Ty::Func(Vec::new(), Box::new(ty.clone())), kind: ExprKind::Closure(Box::new(closure)), span: span.clone() };
+            Expr { kind: ExprKind::Call(Callee::Value(Box::new(function)), Vec::new()), ty, span: span.clone() }
+        };
+        let Some((index, inner)) = loops.split_first() else { return called(with_known(closure, known, items, span)) };
+        let (Some(vec), Some(push)) = (self.env.vec, self.env.vec.and_then(|vec| self.env.methods.get(&(Head::Named(vec), "push".to_string())))) else {
+            return error_expr(span);
+        };
+        let ConstList { list, known: needed, item, .. } = &self.lists[*index];
+        let mut declare = |ty: &Ty| {
+            locals.push(plain_local(ty.clone()));
+            locals.len() - 1
+        };
+        let local = |id: LocalId, ty: &Ty| Box::new(Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() });
+        let (source, each) = (declare(&list.result), declare(item));
+        let start = unit_expr(ExprKind::Let(source, Box::new(called(with_known(list.clone(), needed, items, span)))), span);
+        items.insert(*index, (each, item.clone()));
+        let value = self.table(closure, known, inner, items, locals, span);
+        let ty = Ty::Named(vec, vec![value.ty.clone()]);
+        locals.push(plain_local(ty.clone()));
+        let all = locals.len() - 1;
+        let nothing = Expr { kind: ExprKind::List(Vec::new()), ty: ty.clone(), span: span.clone() };
+        let changed = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, local(all, &ty)), ty: ty.clone(), span: span.clone() };
+        let push = ExprKind::Call(Callee::Func(*push, vec![value.ty.clone()]), vec![(0, changed), (1, value)]);
+        let items = vec![
+            unit_expr(ExprKind::Let(all, Box::new(nothing)), span),
+            start,
+            unit_expr(ExprKind::For(each, local(source, &list.result), Box::new(unit_expr(push, span))), span),
+            Expr { kind: ExprKind::Access(ast::AccessOp::Give, local(all, &ty)), ty: ty.clone(), span: span.clone() },
+        ];
+        Expr { kind: ExprKind::Block(items), ty, span: span.clone() }
     }
 
     /// How to write a loop so that it changes what it goes through, or nothing if that is not possible.
@@ -3968,10 +4489,14 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
     ) -> (LocalId, Expr) {
         let (first, item) = (self.frame.locals.len(), std::mem::take(&mut self.item));
+        let round = self.known_loop.take();
         if let ast::Pattern::Name((name, name_span), None) = &for_.pattern {
             let id = self.declare(name.clone(), ty);
             self.declared(id, name_span);
             self.mark_items(first, &item);
+            if let Some(round) = round {
+                self.know(first, KnownValue::Item(round), &Pattern::Bind(id));
+            }
             return (id, self.round(&for_.body, span));
         }
         let id = self.declare(String::new(), ty.clone());
@@ -3983,6 +4508,9 @@ impl<'a> BodyChecker<'a> {
         };
         let take_apart = self.destructure(&for_.pattern, value, None, place);
         self.mark_items(first, &item);
+        if let (Some(round), ExprKind::Destructure(pattern, ..)) = (round, &take_apart.kind) {
+            self.know(first, KnownValue::Item(round), &pattern.clone());
+        }
         let body = self.round(&for_.body, span);
         (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
     }
@@ -4714,6 +5242,63 @@ fn tested(tests: Vec<(Option<Pattern>, Expr)>, then: Expr, otherwise: &Expr, ty:
         };
         Expr { kind, ty: ty.clone(), span }
     })
+}
+
+/// The variable that counts the rounds of a `const for`. No other name has a space.
+fn position_name(index: usize) -> String {
+    format!("round {}", index)
+}
+
+fn plain_local(ty: Ty) -> Local {
+    Local {
+        name: String::new(),
+        origin: None,
+        ty,
+        permission: None,
+        is_param: false,
+        is_captured: false,
+        holding: Holding::Own,
+        item: None,
+        copy_of: None,
+        part_of: None,
+        known: None,
+    }
+}
+
+/// A function without parameters that first makes the variables which it needs. `items` has those that are the item of a loop.
+fn with_known(mut closure: typed::Closure, known: &[(LocalId, Box<Known>)], items: &HashMap<usize, (LocalId, Ty)>, span: &Span) -> typed::Closure {
+    let mut captured: HashMap<usize, LocalId> = HashMap::new();
+    let mut start = Vec::new();
+    for (inner, known) in known {
+        let value = match &known.value {
+            KnownValue::Is(value) => value.clone(),
+            KnownValue::Item(index) => {
+                let (item, ty) = &items[index];
+                let local = |id: LocalId| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+                let id = *captured.entry(*index).or_insert_with(|| {
+                    let id = closure.body.locals.len();
+                    closure.body.locals.push(Local { name: "this item".to_string(), is_param: true, is_captured: true, ..plain_local(ty.clone()) });
+                    closure.captures.push(typed::Capture { place: local(*item), id, changes: false });
+                    id
+                });
+                Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(local(id))), ty: ty.clone(), span: span.clone() }
+            }
+        };
+        let local = &mut closure.body.locals[*inner];
+        (local.is_param, local.is_captured) = (false, false);
+        let pattern = constants::rebind(&known.pattern, &|id| if id == known.id { Pattern::Bind(*inner) } else { Pattern::Any });
+        start.push(match pattern {
+            Pattern::Bind(id) => unit_expr(ExprKind::Let(id, Box::new(value)), span),
+            pattern => unit_expr(ExprKind::Destructure(pattern, Box::new(value), None), span),
+        });
+    }
+    if !start.is_empty() {
+        let value = std::mem::replace(&mut closure.body.value, error_expr(span));
+        let ty = value.ty.clone();
+        start.push(value);
+        closure.body.value = Expr { kind: ExprKind::Block(start), ty, span: span.clone() };
+    }
+    closure
 }
 
 fn error_expr(span: &Span) -> Expr {

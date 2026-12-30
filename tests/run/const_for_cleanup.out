@@ -1,0 +1,41 @@
+a
+end a
+b
+end b
+end c
+-- a tuple
+a
+end a
+b
+end b
+end c
+-- a call
+a
+end a
+end b
+c
+end c
+-- moved
+a
+end a
+b
+end b
+end c
+-- borrowed
+a
+b
+c
+end a
+a
+end b
+b
+end c
+c
+-- given away
+3
+end e
+d
+end d
+end a
+end b
+end c

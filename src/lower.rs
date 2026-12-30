@@ -410,7 +410,7 @@ impl<'a> Lowering<'a> {
 
     /// The place that an expression names. Values without a place get a temporary one.
     fn place(&mut self, expr: &Expr) -> Place {
-        if let (Some(ids), Some(_)) = (self.gives.get(&(expr.span.start, expr.span.end)), root(expr)) {
+        if let Some(ids) = root(expr).and_then(|root| self.gives.get(&(expr.span.start, expr.span.end, root))) {
             // Whoever has something without a `Cleanup` does not decide when that of the whole is released.
             let is_cleaning = self.env.is_kept(&expr.ty) || expr.ty.any(&mut |ty| matches!(ty, Ty::Param(_)));
             for id in ids.iter().filter(|_| is_cleaning) {

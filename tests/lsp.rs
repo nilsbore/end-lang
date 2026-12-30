@@ -561,3 +561,17 @@ fn a_forgotten_without_copy_can_be_added() {
     editor.change("single.end", &format!("{} without copy{}", &text[..at], &text[at..]));
     assert!(editor.problems("single.end").is_empty(), "{:?}", editor.problems("single.end"));
 }
+
+#[test]
+fn a_loop_that_is_written_out_is_there_once() {
+    let source = "def main() -> () =\n    let total = 0\n    const for (i, item) in (1, \"a\", 2.5).enumerate():\n        total = total + i\n        print(item.toString() + item.toString())\n    print(total)\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("(i, it|em)", 3), ("let to|tal", 4), ("+ |i", 2)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}", answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}

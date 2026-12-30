@@ -403,6 +403,8 @@ pub struct ForExpr {
     pub body: Box<ControlExpr>,
     /// What happens if no `break` stops the loop.
     pub otherwise: Option<ControlExpr>,
+    /// `const for`: the compiler knows what this goes through.
+    pub is_const: bool,
 }
 
 #[derive(Clone, Debug)]

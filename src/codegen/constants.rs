@@ -96,7 +96,14 @@ impl Computed {
                 open.insert(*id);
             }
         }
-        let mistakes = mistakes.into_iter().map(|mistake| with_files(explained(env, false, mistake))).collect();
+        let mut found: Vec<ModuleError> = Vec::new();
+        for (module, error) in mistakes.into_iter().map(|mistake| with_files(explained(env, false, mistake))) {
+            // What a `const for` goes through can be a part of several constants.
+            if !found.iter().any(|(other, known)| *other == module && known.span == error.span && known.message == error.message) {
+                found.push((module, error));
+            }
+        }
+        let mistakes = found;
         let Computed { objects, functions, .. } = Arc::into_inner(std::mem::take(&mut writer.constants).computed).expect("nobody else has it");
         Computed { constants, objects, functions, mistakes, read, open }
     }
@@ -152,7 +159,7 @@ pub fn mistakes(checked: &Checked, is_for_windows: bool, threads: usize) -> Vec<
     let mut errors = found.concat();
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.message.clone()));
     // Constants of two threads can need the same one.
-    errors.dedup();
+    errors.dedup_by(|(module, error), (other, known)| module == other && error.span == known.span && error.message == known.message);
     errors.into_iter().map(|(module, error)| (module - 1, error)).collect()
 }
 

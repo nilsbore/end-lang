@@ -98,3 +98,51 @@ pub fn open_type(value: &mut Expr) -> Option<(String, Span)> {
     });
     found
 }
+
+/// Whether the compiler can compute this without knowing any variable.
+pub fn is_closed(expr: &Expr) -> bool {
+    use ExprKind::*;
+    let mut is_closed = matches!(
+        expr.kind,
+        Literal(_) | Const(_) | Fixed(_) | Tuple(_) | Unary(..) | Binary(..) | Variant(..) | Record(_) | List(_) | Name(_) | OneOf(_) | Coerce(_) | Convert(_) | Func(..)
+    );
+    expr.children(&mut |child| is_closed &= self::is_closed(child));
+    is_closed
+}
+
+/// The first `return` in it, also that of a `?`.
+pub fn returns(expr: &Expr) -> Option<Span> {
+    let mut found = matches!(expr.kind, ExprKind::Return(_)).then(|| expr.span.clone());
+    expr.children(&mut |child| found = found.take().or_else(|| returns(child)));
+    found
+}
+
+/// Give the variables of an expression other numbers, to put it into another function.
+pub fn renumber(expr: &mut Expr, to: &[LocalId]) {
+    expr.children_mut(&mut |child| renumber(child, to));
+    match &mut expr.kind {
+        ExprKind::Local(id) | ExprKind::Let(id, _) | ExprKind::For(id, ..) => *id = to[*id],
+        ExprKind::Destructure(pattern, ..) => *pattern = rebind(pattern, &|id| Pattern::Bind(to[id])),
+        ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| *pattern = rebind(pattern, &|id| Pattern::Bind(to[id]))),
+        _ => {}
+    }
+}
+
+/// The same pattern with something else for each variable.
+pub fn rebind(pattern: &Pattern, to: &dyn Fn(LocalId) -> Pattern) -> Pattern {
+    let all = |values: &[Pattern]| values.iter().map(|value| rebind(value, to)).collect();
+    let one = |inner: &Pattern| Box::new(rebind(inner, to));
+    match pattern {
+        Pattern::Bind(id) => to(*id),
+        Pattern::Any | Pattern::Is(_) => pattern.clone(),
+        Pattern::Tuple(values) => Pattern::Tuple(all(values)),
+        Pattern::Fields { of, fields, span } => {
+            let fields = fields.iter().map(|(name, value)| (name.clone(), rebind(value, to))).collect();
+            Pattern::Fields { of: of.clone(), fields, span: span.clone() }
+        }
+        Pattern::Held(hold, inner) => Pattern::Held(*hold, one(inner)),
+        Pattern::Variant { of, index, values } => Pattern::Variant { of: of.clone(), index: *index, values: all(values) },
+        Pattern::Several { of, part, inner } => Pattern::Several { of: of.clone(), part: part.clone(), inner: one(inner) },
+        Pattern::Part(ty, inner) => Pattern::Part(ty.clone(), one(inner)),
+    }
+}

@@ -266,7 +266,9 @@ module.exports = grammar({
       optional($.else),
     )),
 
+    // `const for` is one that the compiler writes out.
     for: $ => prec.right(seq(
+      optional('const'),
       'for',
       field('pattern', $._pattern),
       'in',

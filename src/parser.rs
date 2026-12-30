@@ -985,14 +985,16 @@ impl Parser {
                     let (body, otherwise) = parser.loop_body(start)?;
                     BlockExpr::While(WhileExpr { conditions, body, otherwise })
                 }
-                Token::For => {
+                Token::For | Token::Const if parser.at(&Token::For) || *parser.peek_at(1) == Token::For => {
                     let start = parser.pos;
+                    let is_const = parser.eat(&Token::Const);
+                    parser.consts += usize::from(is_const);
                     parser.advance();
                     let pattern = parser.variable()?;
                     parser.expect(Token::In)?;
                     let expr = Box::new(parser.expression()?);
                     let (body, otherwise) = parser.loop_body(start)?;
-                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise })
+                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise, is_const })
                 }
                 Token::Newline => BlockExpr::Block(parser.block()?),
                 _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
@@ -1007,7 +1009,8 @@ impl Parser {
     fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
         let line = self.line_start(start);
         let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::Return | Token::Break);
-        let has_other = matches!(self.tokens[line].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
+        let first = if self.tokens[line].0 == Token::Const { line + 1 } else { line };
+        let has_other = matches!(self.tokens[first].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
         if start != line && (!is_given || has_other) {
             return Ok((Box::new(self.body()?), None));
         }
@@ -2285,6 +2288,10 @@ def localHelper() -> i32 = 42
         assert!(body("\n    let a = const:\n        let b = 1\n        b\n    a").contains("Const(Block("));
         assert!(!matches!(&parse_program("def g() -> i32 = const 1\ndef f() -> i32 = 1").unwrap().defs[1], Def::Func(func) if func.has_const));
         assert!(error("def f() -> i32 =\n    const n = 1\n    n").contains("Write `let name = const ...`"));
+        // A loop, and no value
+        assert!(body("\n    const for x in t: f(x)\n    1").contains("is_const: true"));
+        assert!(body("const:\n        for x in t: f(x)").contains("is_const: false"));
+        assert!(error("def f() -> i32 = g(const for x in t: x)").contains("`for` cannot be used inside an expression"));
         assert!(error("def const(x: i32) -> i32 = x").contains("`const` is a reserved word"));
     }
 

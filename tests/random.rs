@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(69) {
+        Some(match self.random.below(72) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -608,6 +608,66 @@ impl Maker {
                     false => node.parts[0].grow(),
                 };
                 What::Plain(lines, Box::new(move |world| world.change(&tree).change_nodes(&change)))
+            }
+            // The body is there once for each of them, with variables of its own.
+            69 => {
+                let one = self.place(&[V, W, K, T, B])?;
+                let (two, target, name) = (self.place(&[one.kind])?, self.place(&[V])?, self.name("e"));
+                let way = self.random.pick(&["", ".share", ".ref"]);
+                let lines = vec![
+                    format!("const for ({0}, i) in ({1}, {2}{3}).zip((1, 2)):", name, one.text, two.text, way),
+                    format!("    {}.mut.push(cap(sum{:?}({}) + i))", target.text, one.kind, name),
+                ];
+                What::Plain(lines, Box::new(move |world| {
+                    let values = [world.get(&one).sum(), world.get(&two).sum()];
+                    for (value, i) in values.into_iter().zip(1..) {
+                        world.change(&target).parts.push(Value::number(cap(value + i)))
+                    }
+                }))
+            }
+            70 => {
+                let one = self.place(&[V, W, K, T])?;
+                let (two, name) = (self.place(&[one.kind])?, self.name("e"));
+                let grow = format!("grow{:?}({}.mut)", one.kind, name);
+                let lines = match self.random.below(3) {
+                    0 => vec![format!("const for {} in ({}.mut, {}.mut): {}", name, one.text, two.text, grow)],
+                    way => {
+                        let (all, way) = (self.name("t"), if way == 1 { "give" } else { "share" });
+                        vec![
+                            format!("let {} = ({}.{way}, {}.{way})", all, one.text, two.text),
+                            format!("const for {} in {}.mut: {}", name, all, grow),
+                            format!("const for {} in {}.give:", name, all),
+                            format!("    print(sum{:?}({}))", one.kind, name),
+                        ]
+                    }
+                };
+                let is_new = lines.len() > 1;
+                What::Plain(lines, Box::new(move |world| {
+                    for place in [&one, &two] {
+                        if !is_new {
+                            world.change(place).grow();
+                        }
+                    }
+                    if is_new {
+                        let mut values = [world.get(&one), world.get(&two)];
+                        values.iter_mut().for_each(|value| value.grow());
+                        values.iter().for_each(|value| world.print(value.sum()));
+                    }
+                }))
+            }
+            71 => {
+                let one = self.place(&[V, T])?;
+                let (two, name) = (self.place(&[one.kind])?, self.name("e"));
+                let target = self.place(&[if one.kind == V { W } else { K }])?;
+                let ways = [self.random.pick(&["give", "share"]), self.random.pick(&["give", "share"])];
+                let lines = vec![
+                    format!("const for {} in ({}.{}, {}.{}):", name, one.text, ways[0], two.text, ways[1]),
+                    format!("    {}.mut.push({}.give)", target.text, name),
+                ];
+                What::Plain(lines, Box::new(move |world| {
+                    let values = [world.get(&one), world.get(&two)];
+                    values.into_iter().for_each(|value| world.change(&target).parts.push(value))
+                }))
             }
             // References and iterators
             24 => {

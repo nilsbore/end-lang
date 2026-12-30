@@ -1,0 +1,36 @@
+# When values end that a `const for` goes through: like in every other loop
+def type Noisy without copy = {name: String, cleanup: Cleanup}
+def noisy(name: String) -> Noisy = {name, cleanup = onRelease(fn() => print("end " + name))}
+def three() -> (Noisy, Noisy, Noisy) = (noisy("a"), noisy("b"), noisy("c"))
+
+def first(t: given (Noisy, Noisy)) -> Noisy =
+    const for x in t.give: return x
+    noisy("never")
+
+def main() -> () =
+    for x in [noisy("a"), noisy("b"), noisy("c")].give:
+        print(x.name)
+        if x.name == "b": break
+    print("-- a tuple")
+    const for x in (noisy("a"), noisy("b"), noisy("c")):
+        print(x.name)
+        if x.name == "b": break
+    print("-- a call")
+    const for (x, i) in three().zip((1, 2, 3)):
+        if i == 2: continue
+        print(x.name)
+    print("-- moved")
+    let t = three()
+    const for x in t.give:
+        print(x.name)
+        if x.name == "b": break
+    print("-- borrowed")
+    let t = three()
+    const for x in t: print(x.name)
+    const for {name, cleanup = _} in t.give: print(name)
+    print("-- given away")
+    let all = []
+    const for x in three(): all.mut.push(x.give)
+    print(all.len())
+    let one = first((noisy("d"), noisy("e")))
+    print(one.name)

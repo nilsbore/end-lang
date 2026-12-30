@@ -15,4 +15,6 @@ export def first(all: Vec[T]) -> ref T for T: type = all[0]
 export def checked(n: i32) -> i32 =
     # Nobody else sees that this has a constant.
     let half = n / const spare(3)
+    # How often this goes round depends on the body of a private function.
+    const for i in range(0, spare(3)): half = half + i * const spare(i)
     spare(half) + 1

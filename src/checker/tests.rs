@@ -3605,3 +3605,38 @@ fn constants_in_functions() {
     rejects("def f() -> Vec[i32] =\n    let v = const [1]\n    v.mut.push(1)\n    [1]", "constant");
     rejects("def f() -> i32 = const \"a\"", "expected `i32`, found `String`");
 }
+
+#[test]
+fn loops_that_the_compiler_writes_out() {
+    accepts("def f(t: (i32, String)) -> () =\n    const for x in t: print(x)\ndef print(x: T) -> () for T: type = ()");
+    // Each round has types of its own, which can be decided later.
+    accepts("def f() -> f64 =\n    let sum = 0\n    const for (x, y) in (1, 2).zip((3, 4)): sum = sum + x * y\n    sum + 0.5");
+    accepts("def f(x: T, y: U) -> String for T: ToString, U: ToString =\n    const for z in (x, y): return z.toString()\n    \"\"");
+    accepts("def f(t: mut (Vec[i32], Vec[i32])) -> () =\n    const for (i, v) in t.mut.enumerate(): v.mut.push(i)");
+    accepts("def f(t: given (Vec[i32], Vec[i32])) -> Vec[Vec[i32]] =\n    let all = []\n    const for v in t.give: all.mut.push(v.give)\n    all");
+    // The next round uses it.
+    accepts("def f(n: i32) -> () =\n    const for _ in (1, 2):\n        print(n)\n        n = n + 1");
+    accepts("def f() -> i32 =\n    const for i in range(0, 3):\n        const for j in range(0, i): return const i * j\n    1");
+    accepts("def f() -> () =\n    const for i in range(0, 3): g(fn() => i + const i * 2)\ndef g(f: () -> i32) -> () = ()");
+    let rounds = |head: &str, body: &str| format!("def f(t: (i32, String), v: given Vec[i32], n: i32) -> () =\n    const for {}: {}\ndef eat(v: given Vec[i32]) -> () = ()", head, body);
+    rejects(&rounds("x in t", "print(x + 1)"), "`+` cannot be applied to `String` and an integer");
+    rejects(&rounds("x in v", "print(x)"), "only the program knows `v`. Leave out the `const`");
+    rejects(&rounds("x in range(0, n)", "print(x)"), "only the program knows `n`");
+    rejects(&rounds("x in t", "print(const x)"), "does not know the value of `x`");
+    rejects(&rounds("x in t.zip((1, 2, 3))", "print(x)"), "the first has 2, and this one 3");
+    rejects(&rounds("(x, y) in t.zip([1, 2])", "print(x)"), "so this has to be one too, and not `Vec[_]`");
+    rejects(&rounds("x in t.enumerate()", "print(x)"), "write `const for (a, b) in ...`");
+    rejects(&rounds("(x, x) in t.enumerate()", "print(x)"), "`x` is already used in this pattern");
+    rejects(&rounds("Some(x) in (Some(1), None)", "print(x)"), "this only fits some values");
+    rejects(&rounds("x in ()", "print(1)"), "there is nothing in this tuple");
+    rejects(&rounds("x in 5", "print(1)"), "cannot loop over");
+    rejects(&rounds("x in t", "eat(v.give)"), "`v` is used after it was moved");
+    rejects(&rounds("x in (v, v)", "eat(x.give)"), "`x` is only borrowed here");
+    rejects(&rounds("x in (v.mut, v.mut)", "x.mut.push(1)"), "`v`");
+    rejects(&rounds("x in (1, 2)", "x = x + 1"), "this has no effect, because nothing uses `x` after it");
+    rejects("def f() -> Option[i32] =\n    const for x in range(0, Some(1)?): print(x)\n    None", "so this cannot leave the function");
+    rejects("def f(t: (i32, i32)) -> i32 =\n    const for x in t: break x", "this loop can also end without a `break`");
+    // One mistake, although there are two rounds
+    let errors = run(&[("", "def type P = {x: i32}\ndef f(t: (P, P)) -> () =\n    const for x in t:\n        print(x)\n        zz(x)")], 2).err().unwrap_or_default();
+    assert_eq!(errors.len(), 2, "{:#?}", errors);
+}

@@ -70,8 +70,9 @@ pub struct CheckedModule {
     pub consts: Vec<Body>,
 }
 
-/// The variables that an expression gives away, or a part of them, by where it is.
-pub type Gives = BTreeMap<(usize, usize), Vec<LocalId>>;
+/// The variables that an expression gives away, or a part of them, by where it is, and the variable that it starts from. The same place can be there
+/// several times, once for each round of a `const for`.
+pub type Gives = BTreeMap<(usize, usize, LocalId), Vec<LocalId>>;
 
 #[derive(Debug, Clone)]
 pub struct Body {
@@ -104,7 +105,26 @@ pub struct Local {
     pub copy_of: Option<String>,
     /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
     pub part_of: Option<String>,
+    /// How the compiler gets its value.
+    pub known: Option<Box<Known>>,
     pub holding: Holding,
+}
+
+/// A variable whose value the compiler knows, so that a `const` can use it. Only while a body is checked.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub value: KnownValue,
+    /// What takes that apart, and which variable of it this is.
+    pub pattern: Pattern,
+    pub id: LocalId,
+}
+
+#[derive(Debug, Clone)]
+pub enum KnownValue {
+    /// Without any variables in it.
+    Is(Expr),
+    /// The item of this loop over a list.
+    Item(usize),
 }
 
 /// What a variable is at run time.

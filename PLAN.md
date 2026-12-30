@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), step 1 is done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), step 1 and a part of step 2 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1253,17 +1253,24 @@ What was considered instead:
 
 **In the compiler**
 
-- `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
+- **Tuples whose length is in the text** are written out while a body is checked, once for each value. All types are known there, so there is nothing that has to be collected and looked up later. This is different from
+  the design above, and the errors are the same: they say which type it is, and in which round
+- **Lists** are not written out at all. All items have the same type, so it is a loop over a constant, and a `const` that uses the item is a constant with a value for each round. Nobody can see the difference, but what a module
+  is compiled to never depends on a body in another one, and nothing has to be remembered for that. A list of fields can work in the same way: each round chooses what is written for the field with this position
+- Something that is slow to compute after the `in` is computed again for each `const` in the body that uses the item. Nothing needs that so far, and it could be avoided
+- Where types are only known later (`*Ts`, `T: fields X`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
 - `dacapo check` writes out everything that a line asks for, all calls with any number of arguments, and all `const` in ordinary code, since only that finds some of the mistakes
 - Who owns what is checked for the body as it is written, for the errors, and found out again for what is written out, where each field is a place of its own
-- A module can depend on what a `const` in a head computes, and so on bodies in other modules. Like the file `-constants`, it has to remember which modules it has read. A new case in `tests/changes` has to show that
+- Only something whose type contains the length, such as a tuple made from a list, would depend on what a `const` in a head computes, and so on bodies in other modules. That is like a size (`Hidden::sizes`)
 - A `const` without a name becomes a constant like any other, in `-constants`, named after the function that it is in
 
 **Steps.** After each, everything works, and there is only one way to do things
 
 - [x] 1. `const` in expressions, and `const:`. Taken over from the first version. It cannot depend on any type parameter yet. That comes with `const for`
-- [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples.
-  This also moves the writing out to code generation, so it shows early if the plan holds
+- [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples
+  - [x] Tuples and lists, in ordinary code
+  - [ ] What a trait offers, and `T.fields`
+  - [ ] All tuples at once, with `*Ts` in implementations. This moves the writing out to code generation, so it shows if the plan holds
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
 - [ ] 5. `*Ts` in functions, and any number of arguments. Test: `all`

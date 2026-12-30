@@ -1017,7 +1017,7 @@ impl<'a> Checker<'a> {
             return self.fail(message, span);
         }
         self.moves.insert(expr);
-        let place = (expr.span.start, expr.span.end);
+        let place = (expr.span.start, expr.span.end, path.root);
         self.given_away.entry(place).or_default().push(path.root);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
