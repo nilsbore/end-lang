@@ -3778,7 +3778,7 @@ fn values_of_tuples_as_arguments() {
         ("p: P", "add(*p)", "and this is `P`. For its fields, write `**`"),
         ("p: Vec[i32]", "add(*p)", "`*` is for the values of a tuple, and this is `Vec[i32]`"),
         ("p: given (Vec[i32], i32)", "eat(*p) + p.count()", "has no method"),
-        ("p: given (Vec[i32], i32)", "eat(*p)", "value 1 gets a new owner here. Write `*p.give` to move the values, or `*p.share` to keep them too"),
+        ("p: given (Vec[i32], i32)", "eat(*p)", "a value in `*p` gets a new owner here. Write `*p.give` to move the values, or `*p.share` to keep them too"),
         ("p: given (Vec[i32], i32)", "eat(*p.give) + eat(*p.give)", "`p` is used after it was moved"),
         ("p: mut (i32, i32)", "add(*p.mut)", "`*` cannot be used with `.mut`"),
     ] {

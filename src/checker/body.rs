@@ -405,14 +405,14 @@ fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) ->
     errors.retain_mut(|error| {
         let Some((span, shown)) = body.spreads.iter().find(|(span, _)| *span == error.span) else { return true };
         let field = error.message.split('`').nth(1).and_then(|path| path.rsplit('.').next()).unwrap_or_default().to_string();
-        let (part, all, stars) = match field.parse::<usize>() {
-            Ok(position) => (format!("value {}", position + 1), "values", "*"),
-            Err(_) => (format!("field `{}`", field), "fields", "**"),
+        let (part, all) = match shown.starts_with("**") {
+            true => (format!("field `{}`", field), "fields"),
+            false => (format!("a value in `{}`", shown), "values"),
         };
         if error.message.contains(" gets a new owner here") {
-            error.message = format!("{} gets a new owner here. Write `{1}{2}.give` to move the {3}, or `{1}{2}.share` to keep them too", part, stars, shown, all);
+            error.message = format!("{} gets a new owner here. Write `{1}.give` to move the {2}, or `{1}.share` to keep them too", part, shown, all);
         } else if error.message.contains("so it cannot be moved") {
-            error.message = format!("{} cannot be moved from here. Write `{}{}.share` for another owner", part, stars, shown);
+            error.message = format!("{} cannot be moved from here. Write `{}.share` for another owner", part, shown);
         }
         let is_first = !reported.contains(span);
         reported.push(span.clone());
@@ -1982,7 +1982,7 @@ impl<'a> BodyChecker<'a> {
         let Ty::Tuple(types) = self.infer.shallow(&value.ty).unheld().clone() else { unreachable!("it was just looked at") };
         let shown = self.shown_place(&value);
         let (place, op) = self.taken_apart(value, "`*` cannot be used with `.mut`. Take the tuple apart, as in `let (a, b) = pair.mut`")?;
-        self.spreads.push((span.clone(), shown));
+        self.spreads.push((span.clone(), format!("*{}", shown)));
         let part = |(position, ty): (usize, Ty)| self.part_after_star(&place, op, position.to_string(), ty, span);
         Some(types.into_iter().enumerate().map(part).collect())
     }
@@ -2046,7 +2046,7 @@ impl<'a> BodyChecker<'a> {
         }
         let shown = self.shown_place(&value);
         let (place, op) = self.taken_apart(value, "`**` cannot be used with `.mut`. Write the arguments by their names, as in `x = value.x.mut`")?;
-        self.spreads.push((span.clone(), shown.clone()));
+        self.spreads.push((span.clone(), format!("**{}", shown)));
         let fields = fields.into_iter().map(|(name, ty)| (name.clone(), self.part_after_star(&place, op, name, ty, span)));
         Some((fields.collect(), shown))
     }

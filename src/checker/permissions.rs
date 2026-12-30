@@ -203,6 +203,8 @@ impl Path {
                 "allValues" if self.fields.get(index + 1).map_or(false, |next| next == ELEMENT) => {}
                 "kept" if self.fields.get(index + 1).map_or(false, |next| next == "allValues") => {}
                 ELEMENT => text.push_str("[...]"),
+                // A value of a tuple after `*pair`, which has no name.
+                field if field.starts_with(|c: char| c.is_ascii_digit()) => {}
                 field if field.starts_with(PART) => text = format!("{}.of({})", &field[PART.len()..], text),
                 field => {
                     text.push('.');
