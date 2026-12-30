@@ -3922,7 +3922,7 @@ fn values_from_their_parts() {
         ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.zz(n))", "`F` has no function `zz`"),
         ("def M.m(n: i32) -> T for T: fields M =\n    const for f: T in T.fields: print(f.name)\n    panic(\"\")", "there is a type parameter `T` already"),
         ("def M.m(n: i32) -> T for T: fields M =\n    let all: Vec[F] = []\n    panic(\"\")", "type `F` is not defined"),
-        ("def M.m(n: i32) -> T for T: fields M =\n    eat(const for f: F in T.fields: f = F.m(n))\n    panic(\"\")", "only a value with these parts can be made from them"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    eat(const for f: F in T.fields: f = F.m(n))\n    panic(\"\")", "Only a value with these parts can be made from them"),
         ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.m(n))\ndef type Q = {a: String}\ndef M & Q\n", "`a` is `String`, which does not implement `M`"),
         ("def M.m(n: i32) -> T for T: variants M =\n    return T(const for v in T.variants: v = 1)\n    panic(\"\")", "`T` is an enum here, and only one of its variants can be made"),
         ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(1, 2)\n    panic(\"\")", "its only argument is `const for value in v.values: ...`"),
@@ -3932,10 +3932,51 @@ fn values_from_their_parts() {
         ("def M.m(n: i32) -> T for T: variants M =\n    let v = T.variants[0]\n    print(v.values.len())\n    panic(\"\")", "the compiler has to know which variant this is"),
         ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = 1)", "expected `Vec[i32]`, found an integer"),
         ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p))", "`p.b` is only borrowed here"),
-        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share, a = 2)", "field `a` is repeated"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share, a = 2)", "`a` is given twice"),
         ("def f(p: P, c: C) -> () =\n    const for x: X in [1, 2]: print(x)", "all items have the same type here"),
         ("def g(x: T) -> T for T: type = T(x)", "nothing is known about `T`, so nothing can make one"),
         ("def type D without copy = C\ndef Equal & D", "`D` is a `C`, and uses what that has. Write `def Equal & C`"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn several_values_in_brackets() {
+    let common = "def type P without copy = {a: i32, b: Vec[i32]}\ndef add(a: i32, b: i32) -> i32 = a + b\ndef look(a: Vec[i32], b: Vec[i32]) -> i32 = 1\ndef eat(a: given Vec[i32], b: given Vec[i32]) -> i32 = 1\ndef push(a: mut Vec[i32], b: i32) -> i32 = 1\ndef add2(n: mut i32) -> i32 =\n    n = n + 1\n    n\n";
+    for code in [
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in range(0, 3): x])",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let m = (1, 2)\n    print((const for x in m.mut: add2(x.mut)), m)",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let q = {const for f in P.fields: f = f.of(p).share}\n    print(q.a)",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in n: if x > 1: x else: 0])",
+        "def g(*xs: T) -> () for T: tuple ToString =\n    print([const for x in xs: x.toString()], [const for (i, x) in xs.enumerate(): i])",
+        "def h(r: Result[i32, String]) -> Result[Vec[i32], String] = Ok([const for x in (1, 2): x + r?])",
+        "def type K = {a: i32}\ndef trait N for T: type = {n: (T) -> Vec[String]}\ndef N.n(self: T) -> Vec[String] for T: fields ToString = [const for f in T.fields: f.of(self).toString()]\ndef N & K\ndef N.n(self: T) -> Vec[String] for T: variants ToString = [const for v in T.variants: v.name]",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in v: x))", "so that it is known how many there are, and not `Vec[i32]`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in v: x])", "only the program knows `v`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in (1, \"a\"): x))", "expected `i32`, found `String`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: x.foo()))", "`i32` has no method `foo`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: zz))", "`zz` is not defined"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: x, 1))", "`add` takes 2 arguments, but 3 were given"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(eat(const for x in two: x))", "`two` is only borrowed here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(eat(*two))", "a value in `*two` cannot be moved from here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let t = (*two, 1)\n    print(t)", "a value in `*two` cannot be moved from here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print((const for (x, y) in n.zip((1, 2, 3)): x))", "the first has 2, and this one 3"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print({const for x in n: x = 1}.a)", "has to be the variable for a field"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print({const for f in P.fields: f = 1, a = 2}.a)", "`a` is given twice"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let q = P(**p.share, const for f in P.fields: f = f.of(p).share)\n    print(q.a)", "`a` is given twice, because `**p` has it too"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let a: Array[i32, 2] = [*n, 1]\n    print(a.len())", "expected 2 elements, found 3"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let a: Vec[String] = [*n, 1]\n    print(a)", "expected `String`, found `i32`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([*v])", "`*` is for the values of a tuple"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print((const for x in xs: x.toString()))", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print((*xs, 1))", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print([const for x in xs: x])", "which is another one in each round"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    let a: Array[i32, 2] = [const for x in xs: 1]\n    print(a.len())", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print([*xs])", "these values can have different types"),
     ] {
         rejects(&format!("{}{}", common, code), message);
     }

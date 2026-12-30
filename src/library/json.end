@@ -381,16 +381,13 @@ def digits(text: String) -> Json = Number({text})
 def (ToJson & Json).toJson(self: Json) -> Json = self.share
 # `def ToJson & Person` makes an object with all fields, under their names.
 def ToJson.toJson(self: T) -> Json for T: fields ToJson =
-    let all: Vec[(String, Json)] = []
-    const for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
-    object(all)
+    object([const for field in T.fields: (field.name, field.of(self).toJson())])
 
 # An enum becomes `"Nothing"`, `{"Circle": 2}` or `{"Rect": [2, 3]}`.
 def ToJson.toJson(self: T) -> Json for T: variants ToJson = match self:
     const for variant in T.variants:
         | variant(*values) =>
-            let all: Vec[Json] = []
-            const for x in values: all.mut.push(x.toJson())
+            let all: Vec[Json] = [const for x in values: x.toJson()]
             match all.len():
                 | 0 => Text(variant.name)
                 | 1 => object([(variant.name, all[0].share)])
@@ -413,10 +410,7 @@ def (ToJson & Option[T]).toJson(self: Option[T]) -> Json for T: ToJson = match s
     | Some(value) => value.toJson()
     | None => Null
 def (ToJson & Vec[T]).toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
-def (ToJson & T).toJson(self: T) -> Json for T: tuple ToJson =
-    let all: Vec[Json] = []
-    const for x in self: all.mut.push(x.toJson())
-    List(all)
+def (ToJson & T).toJson(self: T) -> Json for T: tuple ToJson = List([const for x in self: x.toJson()])
 def (ToJson & Map[String, T]).toJson(self: Map[String, T]) -> Json for T: ToJson =
     let entries: Map[String, Json] = Map.new()
     for (key, value) in self: entries[key] = value.toJson()

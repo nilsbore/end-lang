@@ -202,9 +202,8 @@ impl Parser {
             ("an expression", Some(Token::Star), Token::Star) => {
                 "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
             }
-            ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `+`".to_string(),
-            ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
-                "`*` is only for arguments, as in `f(*pair)`. Otherwise, a tuple is taken apart first, as in `let (a, b) = pair`".to_string()
+            ("an expression", _, Token::Star) => {
+                "`*` stands for several values, so it is only possible in brackets, as in `f(*pair)`, `(*pair, 1)` and `[*pair]`".to_string()
             }
             ("an expression", _, Token::Let) => {
                 "In a condition, it is directly after `if`, `elif`, `while` or an `and` between conditions, and never next to `or`".to_string()
@@ -1010,20 +1009,49 @@ impl Parser {
         Ok(Some(self.name("a name for the type, such as `F`")?))
     }
 
-    /// `const for field: F in T.fields: field = value` as an argument
+    /// `*pair` or `const for ...` in brackets
+    fn several(&mut self) -> Parse<Option<Spanned<Expr>>> {
+        if self.at_spread() {
+            return self.error("`**` gives names to the values, so it is only possible in a call or in braces. For the values of a tuple, write `*`");
+        }
+        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
+            return self.each_argument().map(Some);
+        }
+        if !self.at(&Token::Star) {
+            return Ok(None);
+        }
+        let start = self.span().start;
+        self.advance();
+        let value = Box::new(self.value()?);
+        Ok(Some((Expr::Unpack(value), self.span_from(start))))
+    }
+
+    /// An element of a list or tuple
+    fn element(&mut self) -> Parse<Spanned<Expr>> {
+        match self.several()? {
+            Some((Expr::Each(each), _)) if each.field.is_some() => {
+                let place = each.field.map(|(_, place)| place).unwrap_or_default();
+                Err(Diagnostic::new("the values in here have no names. Leave out what is before the `=`", place))
+            }
+            Some(several) => Ok(several),
+            None => self.value(),
+        }
+    }
+
+    /// `const for field: F in T.fields: field = value`
     fn each_argument(&mut self) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
         self.advance();
         self.advance();
         self.consts += 1;
-        let variable = self.name("a variable")?;
-        let type_name = self.type_name(&Pattern::Name(variable.clone(), None))?;
+        let pattern = self.variable()?;
+        let type_name = self.type_name(&pattern)?;
         self.expect(Token::In)?;
         let items = self.expression()?;
         self.expect(Token::Colon)?;
         let field = if *self.peek_at(1) == Token::Assign { Some(self.field_name()?) } else { None };
         let value = self.value()?;
-        Ok((Expr::Each(Box::new(EachArg { variable, type_name, items, field, value })), self.span_from(start)))
+        Ok((Expr::Each(Box::new(EachArg { pattern, type_name, items, field, value })), self.span_from(start)))
     }
 
     /// The body of the loop that starts at `start`, and its `else`. After `if c: for x in v: ...`, that belongs to the `if`. So a loop only
@@ -1533,7 +1561,11 @@ impl Parser {
                     self.advance();
                     let args = self.list(Token::RParen, Self::argument)?;
                     let spread = args.iter().position(|(_, value)| matches!(value.0, Expr::Spread(_)));
-                    let is_unnamed = |(name, value): &&(Option<_>, Spanned<Expr>)| name.is_none() && !matches!(value.0, Expr::Spread(_));
+                    let is_unnamed = |(name, value): &&(Option<_>, Spanned<Expr>)| name.is_none() && match &value.0 {
+                        Expr::Spread(_) => false,
+                        Expr::Each(each) => each.field.is_none(),
+                        _ => true,
+                    };
                     if let Some((_, value)) = spread.and_then(|first| args[first..].iter().find(is_unnamed)) {
                         return Err(Diagnostic::new("arguments without a name come before `**`", value.1.clone()));
                     }
@@ -1577,14 +1609,8 @@ impl Parser {
         if self.at_spread() {
             return self.spread();
         }
-        if self.at(&Token::Star) {
-            let start = self.span().start;
-            self.advance();
-            let value = Box::new(self.value()?);
-            return Ok((None, (Expr::Unpack(value), self.span_from(start))));
-        }
-        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
-            return Ok((None, self.each_argument()?));
+        if let Some(several) = self.several()? {
+            return Ok((None, several));
         }
         let name = if *self.peek_at(1) == Token::Assign {
             Some(self.field_name()?)
@@ -1598,6 +1624,13 @@ impl Parser {
     fn field_value(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
         if self.at_spread() {
             return self.spread();
+        }
+        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
+            let several = self.each_argument()?;
+            if matches!(&several.0, Expr::Each(each) if each.field.is_none()) {
+                return Err(Diagnostic::new("in braces, each value needs a name, as in `{const for field in Person.fields: field = ...}`", several.1));
+            }
+            return Ok((None, several));
         }
         let is_short = matches!(self.peek(), Token::Ident(_)) && matches!(self.peek_at(1), Token::Comma | Token::RBrace | Token::Dot);
         if !is_short {
@@ -1666,7 +1699,7 @@ impl Parser {
             }
             Token::LBracket => {
                 self.advance();
-                Expr::List(self.list(Token::RBracket, Self::value)?)
+                Expr::List(self.list(Token::RBracket, Self::element)?)
             }
             Token::LBrace => {
                 self.advance();
@@ -1675,8 +1708,9 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 // `()` is the only value of the type `()`, and `(a)` is only `a`.
-                let mut items = self.list(Token::RParen, Self::value)?;
-                if items.len() == 1 && !self.has_trailing_comma() {
+                let mut items = self.list(Token::RParen, Self::element)?;
+                let is_several = matches!(items[..], [(Expr::Unpack(_) | Expr::Each(_), _)]);
+                if items.len() == 1 && !is_several && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
                     Expr::Tuple(items)
@@ -1932,10 +1966,24 @@ mod tests {
     }
 
     #[test]
+    fn several_values_in_brackets() {
+        let body = |text: &str| format!("{:?}", parse_program(&format!("def f() -> T = {}", text)).unwrap());
+        assert_eq!(body("(*a, 1, const for (x, y) in b: x, *c)").matches("Unpack").count(), 2);
+        // With a single one, it is a tuple all the same.
+        assert!(body("(*a)").contains("Tuple([(Unpack") && body("(const for x in b: x)").contains("Tuple([(Each") && !body("(a)").contains("Tuple"));
+        assert!(body("[*a, const for x in b: x]").contains("List([(Unpack"));
+        assert!(body("{**a, const for f in P.fields: f = 1}").contains("Object([(None, (Spread"));
+        assert!(error("def f() -> T = [**a]").contains("only possible in a call or in braces"));
+        assert!(error("def f() -> T = {*a}").contains("expected"));
+        assert!(error("def f() -> T = {const for x in b: x}").contains("in braces, each value needs a name"));
+        assert!(error("def f() -> T = (const for x in b: x = 1)").contains("the values in here have no names"));
+    }
+
+    #[test]
     fn an_argument_for_each_field() {
         let body = |text: &str| format!("{:?}", parse_program(&format!("def f() -> T = {}", text)).unwrap());
         let shown = body("T(const for a: F in T.fields: a = F.g(1), b = 2)");
-        assert!(shown.contains("EachArg { variable: (\"a\"") && shown.contains("type_name: Some((\"F\"") && shown.contains("field: Some((\"a\""));
+        assert!(shown.contains("EachArg { pattern: Name((\"a\"") && shown.contains("type_name: Some((\"F\"") && shown.contains("field: Some((\"a\""));
         assert!(body("v(const for a in v.values:\n    g(a))").contains("type_name: None"));
         assert!(body("\n    const for a: F in T.fields: g(a)").contains("type_name: Some((\"F\""));
         assert!(error("def f() -> T =\n    const for (a, b): F in c: a").contains("only the type of a single variable"));
@@ -2427,7 +2475,8 @@ def localHelper() -> i32 = 42
         // A loop, and no value
         assert!(body("\n    const for x in t: f(x)\n    1").contains("is_const: true"));
         assert!(body("const:\n        for x in t: f(x)").contains("is_const: false"));
-        assert!(error("def f() -> i32 = [const for x in t: x]").contains("`for` cannot be used inside an expression"));
+        assert!(body("[const for x in t: x]").contains("EachArg"));
+        assert!(error("def f() -> i32 = 1 + const for x in t: x").contains("`for` cannot be used inside an expression"));
         assert!(error("def const(x: i32) -> i32 = x").contains("`const` is a reserved word"));
     }
 
@@ -2457,9 +2506,8 @@ def localHelper() -> i32 = 42
             assert!(parse_program(&format!("def f() -> A = {}", source)).is_ok(), "{}", source);
         }
         assert!(error("def a: A = f(**b, 1)").contains("come before `**`"));
-        assert!(error("def a: A = (*b, 1)").contains("`*` is only for arguments, as in `f(*pair)`"));
+        assert!(error("def a: A = 1 + *b").contains("`*` stands for several values"));
         assert!(error("def a: A = 2 ** 3").contains("`power(a, b)`"));
-        assert!(error("def a: A = [**b]").contains("put together with `+`"));
     }
 
     #[test]

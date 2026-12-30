@@ -2418,6 +2418,23 @@
         }
       ]
     },
+    "_element": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_value"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "unpack"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "each_argument"
+        }
+      ]
+    },
     "list": {
       "type": "SEQ",
       "members": [
@@ -2436,7 +2453,7 @@
                   "members": [
                     {
                       "type": "SYMBOL",
-                      "name": "_value"
+                      "name": "_element"
                     },
                     {
                       "type": "REPEAT",
@@ -2449,7 +2466,7 @@
                           },
                           {
                             "type": "SYMBOL",
-                            "name": "_value"
+                            "name": "_element"
                           }
                         ]
                       }
@@ -2583,6 +2600,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "each_argument"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_expression"
         }
       ]
@@ -2651,50 +2672,63 @@
           "value": "("
         },
         {
-          "type": "SYMBOL",
-          "name": "_value"
-        },
-        {
-          "type": "STRING",
-          "value": ","
-        },
-        {
           "type": "CHOICE",
           "members": [
             {
               "type": "SEQ",
               "members": [
                 {
-                  "type": "SEQ",
-                  "members": [
-                    {
-                      "type": "SYMBOL",
-                      "name": "_value"
-                    },
-                    {
-                      "type": "REPEAT",
-                      "content": {
-                        "type": "SEQ",
-                        "members": [
-                          {
-                            "type": "STRING",
-                            "value": ","
-                          },
-                          {
-                            "type": "SYMBOL",
-                            "name": "_value"
-                          }
-                        ]
-                      }
-                    }
-                  ]
+                  "type": "SYMBOL",
+                  "name": "_element"
+                },
+                {
+                  "type": "STRING",
+                  "value": ","
                 },
                 {
                   "type": "CHOICE",
                   "members": [
                     {
-                      "type": "STRING",
-                      "value": ","
+                      "type": "SEQ",
+                      "members": [
+                        {
+                          "type": "SEQ",
+                          "members": [
+                            {
+                              "type": "SYMBOL",
+                              "name": "_element"
+                            },
+                            {
+                              "type": "REPEAT",
+                              "content": {
+                                "type": "SEQ",
+                                "members": [
+                                  {
+                                    "type": "STRING",
+                                    "value": ","
+                                  },
+                                  {
+                                    "type": "SYMBOL",
+                                    "name": "_element"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "CHOICE",
+                          "members": [
+                            {
+                              "type": "STRING",
+                              "value": ","
+                            },
+                            {
+                              "type": "BLANK"
+                            }
+                          ]
+                        }
+                      ]
                     },
                     {
                       "type": "BLANK"
@@ -2704,7 +2738,12 @@
               ]
             },
             {
-              "type": "BLANK"
+              "type": "SYMBOL",
+              "name": "unpack"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "each_argument"
             }
           ]
         },
@@ -3076,10 +3115,10 @@
           },
           {
             "type": "FIELD",
-            "name": "variable",
+            "name": "pattern",
             "content": {
               "type": "SYMBOL",
-              "name": "identifier"
+              "name": "_pattern"
             }
           },
           {

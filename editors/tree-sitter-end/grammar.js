@@ -333,26 +333,30 @@ module.exports = grammar({
 
     scoped_identifier: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
 
-    list: $ => seq('[', commas($._value), ']'),
+    // `*pair` and `const for ...` stand for several values.
+    _element: $ => choice($._value, $.unpack, $.each_argument),
+
+    list: $ => seq('[', commas($._element), ']'),
 
     record: $ => seq('{', commas($.field_value), '}'),
 
     field_value: $ => choice(
       seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
       $.spread,
+      $.each_argument,
       $._expression,
     ),
 
     spread: $ => seq('**', $._expression),
 
-    // `*pair`, only in calls
+    // `*pair`, in calls, tuples and lists
     unpack: $ => seq('*', $._expression),
 
     unit: _ => seq('(', ')'),
 
     parenthesized: $ => seq('(', $._value, ')'),
 
-    tuple: $ => seq('(', $._value, ',', commas($._value), ')'),
+    tuple: $ => seq('(', choice(seq($._element, ',', commas($._element)), $.unpack, $.each_argument), ')'),
 
     closure: $ => prec.right(PREC.closure, seq(
       'fn',
@@ -385,7 +389,7 @@ module.exports = grammar({
     each_argument: $ => prec.right(seq(
       'const',
       'for',
-      field('variable', $.identifier),
+      field('pattern', $._pattern),
       optional($._type_name),
       'in',
       field('items', $._expression),

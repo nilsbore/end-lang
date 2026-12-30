@@ -865,3 +865,61 @@ def g(v: i32) -> T = v(const for value in v.values:
               (arguments
                 (argument
                   (identifier))))))))))
+
+================================================================================
+Several values in brackets
+================================================================================
+
+def f() -> T = g((*a, 1), (*b), [*a, const for x in b: x + 1], (const for (x, y) in b: x), {const for f in P.fields: f = 1, a = 2})
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (tuple
+            (unpack
+              (identifier))
+            (integer)))
+        (argument
+          (tuple
+            (unpack
+              (identifier))))
+        (argument
+          (list
+            (unpack
+              (identifier))
+            (each_argument
+              (identifier)
+              (identifier)
+              (binary_expression
+                (identifier)
+                (integer)))))
+        (argument
+          (tuple
+            (each_argument
+              (tuple_pattern
+                (identifier)
+                (identifier))
+              (identifier)
+              (identifier))))
+        (argument
+          (record
+            (field_value
+              (each_argument
+                (identifier)
+                (member
+                  (identifier)
+                  (identifier))
+                (field_identifier)
+                (integer)))
+            (field_value
+              (field_identifier)
+              (integer))))))))

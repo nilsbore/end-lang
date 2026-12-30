@@ -144,7 +144,7 @@ def main() -> () =
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
 - Tuples can be printed, compared, sorted and used as keys, if all of their values can. If it is not clear what each value is, a type with names is better
 - `f(*pair)` gives each value of a tuple to a parameter, as `**order` does with fields. It works for functions, methods and variants, with other arguments before and after it. `*pair.give` moves the values,
-  and `*pair.share` shares them. In `(*pair, 1)`, it is not possible
+  and `*pair.share` shares them. `(*pair, 1)` and `[*pair, 3]` have its values too, see Several Values in Brackets
 - An implementation can be for all tuples, whose values all have something. `for T: tuple type` is for any tuple:
 
 ```python
@@ -322,9 +322,7 @@ def MustUse & Change                               # there is nothing to write
 def trait ToJson for T: type = {toJson: (T) -> Json}
 
 def ToJson.toJson(self: T) -> Json for T: fields ToJson =        # offered to types whose fields all have `ToJson`
-    let all: Vec[(String, Json)] = []
-    const for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
-    object(all)
+    object([const for field in T.fields: (field.name, field.of(self).toJson())])
 
 def ToJson & Person                                              # takes it
 
@@ -368,7 +366,20 @@ def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: varia
   a variant `variant(const for value in variant.values: ...)`, without names. It has to go through all of them
 - `field: F` gives the type of the field a name, for `F.fromJson(part)` and `Vec[F]`. That works in every `const for` over fields, values or a tuple
 - For types that are known, every call can have an argument like this, as in `P(const for field in P.fields: field = field.of(p).share)`
-- `const for` is not possible in brackets without a call yet, as in `(const for x in all: ...)`
+
+### Several Values in Brackets
+
+```python
+add(const for x in pair: x + 1)                             # an argument for each value
+let both = (const for x in pair: x.toString(), *pair)       # a tuple with 4 values
+let {name, age} = {const for f in Person.fields: f = f.of(p)}
+def show(*values: T) -> String for T: tuple ToString = join([const for x in values: x.toString()], " ")
+```
+
+- In all brackets, a `const for` stands for the value of each round. `*pair` is short for `const for x in pair: x`, and `*pair.share` for `const for x in pair: x.share`
+- `**order` is short for a loop over the fields, as in `const for f in Order.fields: f = f.of(order)`, but only those that are needed there. It is also possible for a type parameter with some fields
+- The number of values has to be known for an argument, a tuple or an `Array`. A `Vec` can have any number, so a list also goes through `values`, `T.fields` and `T.variants` in generic code, or through everything that the compiler can compute
+- Its elements have the same type all the same, so `[*values]` is an error. For a `Vec` of the program, there is `map`
 
 ### Values That the Compiler Computes
 
@@ -430,9 +441,7 @@ def printAll(*values: T) -> () for T: tuple ToString =
     const for x in values: print(x)
 
 def json(**fields: T) -> Json for T: fields ToJson =
-    let all: Vec[(String, Json)] = []
-    const for field in T.fields: all.mut.push((field.name, field.of(fields).toJson()))
-    object(all)
+    object([const for field in T.fields: (field.name, field.of(fields).toJson())])
 
 printAll(1, "a", *pair)
 json(name = "Ada", **address)
@@ -1162,8 +1171,7 @@ Rules that are easy to miss:
 - `wrapped_function` in `body.rs` makes `fn(x) => f(x)` from `f`, if its type does not fit but calling it would. An `(A) -> B` fits a `(ref A) -> B`
   without that (`Infer::coerce_functions`)
 - An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
-- `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
-  put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
+- The values after `**order` are in `checked` already. What is not a variable is put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `check_left_out` in `permissions.rs` looks for a `Cleanup` that a pattern does not list, and `check_kept` does for fields and conversions. A method of a new
   value is fine, as in `File.open(p)?.readLine()`, unless its result can borrow from the value (`can_borrow_from`), as with
   `-> ref[self] Path`. Functions as results are left out, since they often only keep a share
@@ -1219,7 +1227,9 @@ Rules that are easy to miss:
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
 - An arm for each variant is a `Pattern::Each` in something that a trait offers. The variable for the variant has two type parameters, first for a tuple with references to its values, and then for one with the values (`Local::part`). `Writer::arms` writes it out. For a type
   that is known, `match_` in `body.rs` checks the arm once for each variant (`rounds_of`)
-- `T(const for ...)` is an `ExprKind::Build` in something that a trait offers, and an argument for each field elsewhere (`with_each`). What one round gives is still there in the next one, so `borrows.rs` looks at two of them.
+- `with_several` in `body.rs` replaces `*pair`, `const for x in pair: ...` and `**order` in brackets by arguments that are checked already. In `const for x in pair: x`, `x` becomes `pair.0` where nothing changes it (`with_places`), so it is
+  exactly what `*pair` is. `list_of_several` writes a list as a loop with `push`, since that needs no known number
+- `T(const for ...)` is an `ExprKind::Build` in something that a trait offers. What one round gives is still there in the next one, so `borrows.rs` looks at two of them.
   `F` is in `BodyChecker::type_names`, and only another name for the type parameter or type
 - `*values` in a pattern has a variable for each value, and a `let values = (a.ref, b.ref)` at the start of the arm (`all_values`). `Writer::arm` leaves that out where only one value after another is needed, since making
   a tuple costs something for texts

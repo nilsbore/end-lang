@@ -604,6 +604,8 @@ def lazy start: Instant = Instant.now()
 - `const for x in (1, "a"): print(x)` goes through a tuple, whose values can have different types. The body is there once for each of them. It also goes through lists that the compiler can compute, and then a
   `const` in the body can use the item. Two tuples go together as in `const for (x, y) in a.zip(b): ...`
 - `def (Show & T).show(self: T) -> String for T: tuple Show` is for all tuples, and goes through their values with `const for x in self`. `f(*pair)` gives each value of a tuple to a parameter
+- In all brackets, a `const for` stands for several values: `f(const for x in pair: x + 1)`, `(const for x in pair: x.toString())` and `[const for field in T.fields: field.name]`. `*pair` is short for `const for x in pair: x`, and
+  `**order` for one over the fields that are needed
 - `def printAll(*values: T) -> () for T: tuple ToString` takes any number of arguments, which are a tuple in there. `def json(**fields: T) -> Json for T: fields ToJson` takes any with names, as in `json(name = "Ada", age = 36)`,
   which are a record
 - A trait can offer something to types that ask for it. After `def ToJson.toJson(self: T) -> Json for T: fields ToJson = ...`, a type with fields only needs `def ToJson & Person`. In there, `const for field in T.fields` goes

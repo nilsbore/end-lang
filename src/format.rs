@@ -354,6 +354,10 @@ mod tests {
             "def f() -> T for T: fields A = T(const for a: F in T.fields: a = F.b())\n",
         );
         becomes(
+            "def f()->T=g([ * a,b * c, * d ],( * a ,1),(const for x in b :x *2))\n",
+            "def f() -> T = g([*a, b * c, *d], (*a, 1), (const for x in b: x * 2))\n",
+        );
+        becomes(
             "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );

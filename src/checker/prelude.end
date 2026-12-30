@@ -581,19 +581,14 @@ def Equal & Result[T, E] for T: Equal, E: Equal
 
 # What types with fields get from `def ToString & Person`: `Person(name = Ada, age = 36)`.
 def ToString.toString(self: T) -> String for T: fields ToString =
-    let text = T.name + "("
-    const for field in T.fields:
-        if field.position > 0: text = text + ", "
-        text = text + field.name + " = " + field.of(self).toString()
-    text + ")"
+    T.name + "(" + join([const for field in T.fields: field.name + " = " + field.of(self).toString()], ", ") + ")"
 
 # The same for enums: `Circle(2)`.
 def ToString.toString(self: T) -> String for T: variants ToString = match self:
     const for variant in T.variants:
         | variant(*values) =>
-            let text = variant.name
-            const for (i, x) in values.enumerate(): text = text + (if i == 0: "(" else: ", ") + x.toString()
-            if text == variant.name: text else: text + ")"
+            let all: Vec[String] = [const for x in values: x.toString()]
+            if all.isEmpty(): variant.name else: variant.name + "(" + join(all, ", ") + ")"
 
 def Equal.equals(a: T, b: T) -> bool for T: variants Equal = match (a.ref, b.ref):
     const for variant in T.variants:
@@ -633,11 +628,8 @@ def Order.compare(a: T, b: T) -> i32 for T: fields Order =
 
 # All tuples, if their values can. `(1)` is only a number.
 def (ToString & T).toString(self: T) -> String for T: tuple ToString =
-    let (text, count) = ("", 0)
-    const for x in self:
-        text = text + (if count > 0: ", " else: "") + x.toString()
-        count = count + 1
-    "(" + text + (if count == 1: ",)" else: ")")
+    let all: Vec[String] = [const for x in self: x.toString()]
+    "(" + join(all, ", ") + (if all.len() == 1: ",)" else: ")")
 
 def (Equal & T).equals(a: T, b: T) -> bool for T: tuple Equal =
     const for (x, y) in a.zip(b):

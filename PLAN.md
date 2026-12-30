@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), steps 1, 2, 4 and 5 are done, except for `const for` in brackets without a call. `const let` and `const if` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1, 2, 4 and 5 are done. `const let` and `const if` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1292,7 +1292,8 @@ What was considered instead:
   - [x] `const for` in a `match`, and `T.variants`. The library offers all of its traits to enums, and the compiler writes no `Equal` any more. Comparing enums became 5 % slower
   - [x] Building a record, variant or tuple from its parts, with `FromJson` and `FromToml`. `variant.values` and `T.values` are what is gone through, since these have no names. An argument with a `const for` can be in every call,
     if the type is known
-  - [ ] `(const for f in fs: spawn(f))` for a tuple, and `[const for ...]`. Nothing has needed it so far
+  - [x] `const for` in all brackets. `*pair` and `**order` are short forms of it: `const for x in pair: x`, and a loop over the fields that are needed there. That is all that `**` adds, and the loop cannot say it, because only the function that is
+    called knows what it needs. All three are the same code in the compiler. A list can go through any number of values, since all elements have the same type
 - [x] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
 - [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
 
