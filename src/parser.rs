@@ -969,7 +969,8 @@ impl Parser {
                 .find(|(token, _)| !layout(token))
                 .map_or(parser.span().start, |(_, span)| span.start);
             let block = match parser.peek() {
-                Token::If => BlockExpr::If(parser.if_()?),
+                Token::If => BlockExpr::If(parser.if_(false)?),
+                Token::Const if *parser.peek_at(1) == Token::If => BlockExpr::If(parser.const_if()?),
                 Token::Match => BlockExpr::Match(parser.match_()?),
                 Token::While => {
                     let start = parser.pos;
@@ -1112,6 +1113,24 @@ impl Parser {
                 let otherwise = if self.eat(&Token::Else) { Some(self.body()?) } else { None };
                 Statement::Let(Box::new(Let { pattern, ty, value, otherwise }))
             }
+            Token::Const if *self.peek_at(1) == Token::Let => {
+                self.advance();
+                self.consts += 1;
+                match self.statement()? {
+                    (Statement::Let(let_), _) if let_.otherwise.is_some() => {
+                        return Err(Diagnostic::new("a `const let` has no `else`. Use a `match` in the value, as in `const let x = match ...`", let_.pattern.span().clone()));
+                    }
+                    (Statement::Let(let_), _) => Statement::ConstLet(let_),
+                    _ => unreachable!("it starts with a `let`"),
+                }
+            }
+            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && *self.peek_at(2) == Token::Assign => {
+                self.advance();
+                self.consts += 1;
+                let name = self.name("a variable")?;
+                self.advance();
+                Statement::ConstAssign(name, Box::new(self.block_or_expression()?))
+            }
             Token::Return => {
                 self.advance();
                 Statement::Return(self.optional_value()?)
@@ -1161,7 +1180,7 @@ impl Parser {
         let statement = match expr {
             AssignExpr::Expr(target) if self.at(&Token::Assign) => {
                 if let Expr::Const(_) = &target.0 {
-                    let message = "`const` is not for a new variable. Write `let name = const ...` for a value that the compiler computes";
+                    let message = "a `const let` can only get another value as a whole. Write `const name = ...`";
                     return Err(Diagnostic::new(message, target.1));
                 }
                 if !is_place(&target.0) {
@@ -1193,7 +1212,7 @@ impl Parser {
                     body: vec![(Statement::Expr(Box::new(expr)), span)],
                 }),
             },
-            (Statement::Let(_), span) => {
+            (Statement::Let(_) | Statement::ConstLet(_), span) => {
                 return Err(Diagnostic::new("this variable could never be used. A block with more lines starts after a `:` at the end of a line, and inside of brackets after a `=>`", span));
             }
             statement => ControlExpr::Block(Block {
@@ -1202,7 +1221,13 @@ impl Parser {
         })
     }
 
-    fn if_(&mut self) -> Parse<IfExpr> {
+    fn const_if(&mut self) -> Parse<IfExpr> {
+        self.advance();
+        self.consts += 1;
+        self.if_(true)
+    }
+
+    fn if_(&mut self, is_const: bool) -> Parse<IfExpr> {
         let column = self.columns[self.pos].0;
         // After `for x in v: if c: ...`, an `else` in the next line belongs to the loop.
         let is_in_loop = self.loops.last() == Some(&self.line_start(self.pos));
@@ -1217,7 +1242,7 @@ impl Parser {
         } else {
             None
         });
-        Ok(IfExpr { branches, else_body })
+        Ok(IfExpr { branches, else_body, is_const })
     }
 
     /// An expression, or several and patterns as in `a and let Some(x) = b and x > 1`.
@@ -1465,7 +1490,8 @@ impl Parser {
     fn value(&mut self) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
         let control = match self.peek() {
-            Token::If => BlockExpr::If(self.nested(Self::if_)?),
+            Token::If => BlockExpr::If(self.nested(|parser| parser.if_(false))?),
+            Token::Const if *self.peek_at(1) == Token::If => BlockExpr::If(self.nested(Self::const_if)?),
             Token::Match => BlockExpr::Match(self.nested(Self::match_)?),
             _ => return self.expression(),
         };
@@ -2468,10 +2494,14 @@ def localHelper() -> i32 = 42
         assert!(body("const a + b.c()").starts_with("Expr((Const(Expr((Binary("));
         assert!(body("(const a) + b").starts_with("Expr((Binary((Const("));
         assert!(body("a + const b + c").contains("Const(Expr((Binary("));
-        assert!(body("f(const if a: b else: c, const [1])").contains("Const(Expr((Control(If("));
+        assert!(body("f(const if a: b else: c, const [1])").contains("is_const: true"));
+        assert!(body("(const (if a: b else: c))").contains("Const(Expr((Control(If("));
         assert!(body("\n    let a = const:\n        let b = 1\n        b\n    a").contains("Const(Block("));
         assert!(!matches!(&parse_program("def g() -> i32 = const 1\ndef f() -> i32 = 1").unwrap().defs[1], Def::Func(func) if func.has_const));
-        assert!(error("def f() -> i32 =\n    const n = 1\n    n").contains("Write `let name = const ...`"));
+        assert!(body("\n    const let n: i32 = 1\n    const n = n + 1\n    const if n > 1: f(n)\n    elif b: g()\n    else: h()\n    n").contains("ConstAssign((\"n\""));
+        assert!(error("def f() -> i32 =\n    const n.a = 1\n    n").contains("Write `const name = ...`"));
+        assert!(error("def f() -> i32 =\n    const let Some(n) = a else: return 1\n    n").contains("a `const let` has no `else`"));
+        assert!(error("def f() -> i32 =\n    if a: const let n = 1\n    1").contains("this variable could never be used"));
         // A loop, and no value
         assert!(body("\n    const for x in t: f(x)\n    1").contains("is_const: true"));
         assert!(body("const:\n        for x in t: f(x)").contains("is_const: false"));

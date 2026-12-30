@@ -348,7 +348,7 @@ def ToString.toString(self: T) -> String for T: variants ToString = match self:
 - In a `match`, `const for variant in T.variants:` belongs to the one arm after it, whose pattern has a `variant(*values)`, or `variant(*_)`. If it is there twice, as in `(variant(*xs), variant(*ys))`, both are the same
   variant, and the `match` needs a `| _`. In the arm, `if let variant(*others) = b` is for the same one again
 - For a type that is known, this works in every function. Arms before it can be for some of the variants. `| Rect(*sides)` is a tuple of all values of one variant there, also in an `if let`
-- The values can only be read in something that a trait offers. There, a `const` cannot use the `variant` of a `match` yet
+- The values can only be read in something that a trait offers.
 
 ```python
 def trait FromJson for T: type = {fromJson: (Part) -> Result[T, Missing | WrongType]}
@@ -413,7 +413,26 @@ def main() -> () =
 - `a.zip(b)` and `a.enumerate()` of tuples are only possible after the `in`, make no tuple, and need a pattern for both. In `(x, y)` after the `in`, variables are only borrowed
 - What comes from a list or `enumerate()`, or stands in the head, can be used in a `const`. What is in a tuple of the program cannot
 - What a list is made from cannot be a variable of the program. A normal `for` is for that
-- These are the first two steps of "Code that the compiler writes" in `PLAN.md`. `const let` and `const if` come later
+
+```python
+def Show.show(self: T) -> String for T: fields Show =
+    const if T.fields.len() > 20: const panic("this has too many fields")
+    const let isFirst = true                                  # only the compiler has this variable
+    let text = T.name + "("
+    const for field in T.fields:
+        const if field.name == "password": continue
+        const if not isFirst: text = text + ", "
+        const isFirst = false                                 # from here on, also in the next rounds
+        text = text + field.of(self).show()
+    text + ")"
+```
+
+- `const let n = 0` is a variable of the compiler, and `const n = n + 1` gives it another value from that line on. A `const` can use it, and in the program, it is only its value at this place of the text
+- `const if` has a condition that the compiler knows. Both branches are checked, but a `const` in the other one is not computed. The same goes for what comes after a `const if c: continue`, `break` or `return`
+- The compiler goes through the text once, and through each round of a `const for`. So a `const let` cannot change in a normal `if`, `match` or loop around which it was made, or in a function without a name. It cannot change in a loop over
+  `values` of any length either
+- In a list, `const if c: x` without an `else` leaves the element out: `[const for field in T.fields: const if field.name != "id": field.name]`
+- Everything that starts with `const` in a `const:` or in the value of a `const` is the same as without it, since all of it runs in the compiler
 
 ### Spreading Fields
 
@@ -1055,6 +1074,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. Without it, they are left out, which only `--nocapture` shows. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
   belongs into `Maker::what`
+- `what_the_compiler_decides_is_what_the_program_would` in `tests/random.rs` makes programs in which everything is known, and compares them with the same ones without `const`. After a change to `const let`, `if` or `for`, run
+  more of them, with `RANDOM_PROGRAMS=200`
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
   starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
 - `nothing_is_missed...` in `src/changes.rs` changes each line of some programs, and compares what would come from the cache with what a whole build gives.
@@ -1196,13 +1217,17 @@ Rules that are easy to miss:
 - A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
   fields that are always copied
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
-- `const f(x)` is an `ExprKind::Fixed` while a body is checked, like a function without parameters that is called once. `constants::collect` puts all of them behind the other constants of their module,
+- Each `const f(x)` is one of `Body::fixed` while a body is checked, like a function without parameters that is called once, and `ExprKind::Fixed` refers to it. `constants::collect` puts all of them behind the other constants of their module,
   as `f const 1` (`ConstDef::is_nameless`), and there are only `ExprKind::Const` after that. `Names::consts` does not have them. A function with a `const` is always checked (`Func::has_const`), also if
   nothing in its module has changed, since the file `-constants` needs all of them
 - A `const for` over a tuple is checked once for each value (`const_rounds` in `body.rs`), so several expressions and variables have the same place in the text. Whatever finds something by its
   place has to expect that, such as `Gives`. In `finish`, only the first error of a place stays, and `borrows.rs` only says that a change is useless if it is that in all rounds
 - One over a list is a normal loop over a constant. What a module is compiled to can therefore not depend on what is in the list, which bodies of other modules decide. A `const` in the body that uses the item is
-  a table with a value for each round (`computed` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
+  a table with a value for each round (`number` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
+- A `const let` never is in the program. Each value that it gets is a constant of its own (`new_version`), which others refer to, or they would contain all that came before. Where a list is gone through, `states_of` computes what it is
+  at the start of each round, with a program that only has the lines with a `const` (`const_lines`)
+- A `const if` is an `if` with a constant, since what a module is compiled to cannot depend on it. What is computed in a branch is an `Option`, which is `None` if the compiler does not get there (`guards`). `Left` is for a branch that
+  leaves a round or loop: what comes after that depends on the condition too, and in `come_together`, the values of each `const let` do
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that

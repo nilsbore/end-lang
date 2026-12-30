@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), steps 1, 2, 4 and 5 are done. `const let` and `const if` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1 to 5 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1142,6 +1142,7 @@ For a `Person` with a `name` and an `age`, that is the same as writing `all.mut.
 - They work in ordinary code too, as in `const for i in range(0, 4): step(i)`. `const` is a reserved word
 - Normal lines can use variables of the compiler, and get the value as it is at that place in the text. `const` lines cannot use those of the program, since nobody knows them yet. The values have to be
   possible in a constant, with the same limits
+- `continue`, `break` and `return` in a `const if` count for the compiler too: it does not get to the `const` lines after that. Otherwise, `const if x == 2: continue` would still count that round
 - The compiler goes through the text once, from top to bottom. So a `const let` cannot change under a normal `if`, `match` or loop, or in a function without a name. `if x > 0: const n = n + 1` would always count, which nobody expects
 - Both branches of a `const if` are checked, so a mistake in one does not wait for the first type that needs it. A `const` in the other branch is not computed
 - `return`, `?`, `break` and `continue` in a `const for` work like in every loop. If all items have the same type, it does the same as a normal `for`
@@ -1287,7 +1288,8 @@ What was considered instead:
   - [x] What a trait offers, and `T.fields`
   - [x] All tuples at once, with `for T: tuple Order` in implementations. This makes the function for each length in code generation, and the plan holds
   - [x] `f(*pair)`
-- [ ] 3. `const let` and `const if`
+- [x] 3. `const let` and `const if`. The program has an `if` with a constant, as what a module is compiled to must not depend on bodies in other modules. Nobody can see the difference, but the other branch is still there. In a loop over any tuple, a
+  `const let` cannot change yet
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
   - [x] `const for` in a `match`, and `T.variants`. The library offers all of its traits to enums, and the compiler writes no `Equal` any more. Comparing enums became 5 % slower
   - [x] Building a record, variant or tuple from its parts, with `FromJson` and `FromToml`. `variant.values` and `T.values` are what is gone through, since these have no names. An argument with a `const for` can be in every call,

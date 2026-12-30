@@ -45,4 +45,7 @@ export def checked(n: i32) -> i32 =
     let half = n / const spare(3)
     # How often this goes round depends on the body of a private function.
     const for i in range(0, spare(3)): half = half + i * const spare(i)
+    const let count = spare(2)
+    const for i in range(0, 3): const if i < spare(3): const count = count + spare(i)
+    const if count > 1: half = half + 1
     spare(half) + 1

@@ -923,3 +923,70 @@ def f() -> T = g((*a, 1), (*b), [*a, const for x in b: x + 1], (const for (x, y)
             (field_value
               (field_identifier)
               (integer))))))))
+
+================================================================================
+Variables and branches of the compiler
+================================================================================
+
+def f() -> T =
+    const let n: i32 = 1
+    const n = n + 1
+    const if n > 1: g(n)
+    elif b:
+        h()
+    else: i()
+    [const if a: b]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (type_identifier)
+        (integer))
+      (assignment
+        (const
+          (identifier))
+        (binary_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (const
+          (if
+            (conditions
+              (binary_expression
+                (identifier)
+                (integer)))
+            (expression_statement
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier)))))
+            (elif
+              (conditions
+                (identifier))
+              (block
+                (expression_statement
+                  (call
+                    (identifier)
+                    (arguments)))))
+            (else
+              (expression_statement
+                (call
+                  (identifier)
+                  (arguments)))))))
+      (expression_statement
+        (list
+          (const
+            (if
+              (conditions
+                (identifier))
+              (expression_statement
+                (identifier)))))))))

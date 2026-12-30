@@ -1,6 +1,6 @@
 //! `const f(x)` in the middle of a function: a constant without a name.
 //!
-//! While a body is checked, it is like a function without parameters (`ExprKind::Fixed`). Its type is only known after that, so it cannot be a part of
+//! While a body is checked, it is like a function without parameters (`Body::fixed`). Its type is only known after that, so it cannot be a part of
 //! the interfaces like other constants. `collect` puts it there when all bodies are checked, after those that have a name. From then on, it is a constant like any
 //! other: the compiler computes it, and its value is in the file `-constants`.
 //!
@@ -22,13 +22,13 @@ pub fn collect(env: &mut Env, checked: &mut [CheckedModule]) {
             let home = env.written(id).module;
             let asked = env.func(id).made.is_some().then(|| env.func(id).span.clone());
             let mut found = Vec::new();
-            take(module, written + new.len(), body, &mut found);
+            take(written + new.len(), module, body, &mut found);
             let name = if found.is_empty() { String::new() } else { env.full_name(id) };
             new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, home, asked.clone(), span, closure)));
         }
         for (index, body) in consts.iter_mut().enumerate() {
             let mut found = Vec::new();
-            take(module, written + new.len(), body, &mut found);
+            take(written + new.len(), module, body, &mut found);
             let name = env.modules[module].consts[index].name.clone();
             new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, module, None, span, closure)));
         }
@@ -53,38 +53,43 @@ fn named(function: &str, index: usize, home: usize, asked: Option<Span>, span: S
     (def, closure.body)
 }
 
-/// Replace them by the constants that start at this position. Those inside of others come first.
-fn take(module: usize, first: usize, body: &mut Body, found: &mut Vec<(Span, Closure)>) {
-    body.value.visit(&mut |_| {}, &mut |expr| {
-        if let ExprKind::Fixed(_) = expr.kind {
-            let kind = ExprKind::Const(ConstId { module, index: first + found.len() });
-            let ExprKind::Fixed(closure) = std::mem::replace(&mut expr.kind, kind) else { unreachable!("it was just looked at") };
-            found.push((expr.span.clone(), *closure));
+/// Replace them by the constants that start at this position. Each can use those before it.
+fn take(first: usize, module: usize, body: &mut Body, found: &mut Vec<(Span, Closure)>) {
+    let ids: Vec<ConstId> = (0..body.fixed.len()).map(|index| ConstId { module, index: first + index }).collect();
+    body.visit(&mut |_| {}, &mut |expr| {
+        if let ExprKind::Fixed(number, _) = expr.kind {
+            expr.kind = ExprKind::Const(ids[number]);
         }
     });
+    found.extend(body.fixed.drain(..).map(|closure| (closure.body.value.span.clone(), closure)));
 }
 
 /// For what runs before all bodies are checked: there, each is a function that is called where it is.
 pub fn called(mut body: Body) -> Body {
-    body.value.visit(&mut |_| {}, &mut |expr| {
-        if let ExprKind::Fixed(closure) = &mut expr.kind {
+    let mut fixed: Vec<Closure> = Vec::new();
+    let replace = |value: &mut Expr, fixed: &[Closure]| value.visit(&mut |_| {}, &mut |expr| {
+        if let ExprKind::Fixed(number, _) = expr.kind {
+            let closure: &Closure = &fixed[number];
             let ty = Ty::Func(Vec::new(), Box::new(closure.result.clone()));
-            let nothing = Closure { captures: Vec::new(), params: 0, result: Ty::unit(), body: super::body::nothing() };
-            let closure = std::mem::replace(&mut **closure, nothing);
-            let function = Expr { kind: ExprKind::Closure(Box::new(closure)), ty, span: expr.span.clone() };
+            let function = Expr { kind: ExprKind::Closure(Box::new(closure.clone())), ty, span: expr.span.clone() };
             expr.kind = ExprKind::Call(Callee::Value(Box::new(function)), Vec::new());
         }
     });
+    for mut closure in std::mem::take(&mut body.fixed) {
+        replace(&mut closure.body.value, &fixed);
+        fixed.push(closure);
+    }
+    replace(&mut body.value, &fixed);
     body
 }
 
 /// The first one with a type parameter in it, whose value would not always be the same.
-pub fn open_type(value: &mut Expr) -> Option<(String, Span)> {
+pub fn open_type(body: &mut Body) -> Option<(String, Span)> {
     let mut found = None;
-    value.visit(&mut |_| {}, &mut |expr| {
-        let ExprKind::Fixed(closure) = &mut expr.kind else { return };
+    for closure in &mut body.fixed {
         let mut param = None;
-        let mut look = |ty: &mut Ty| {
+        let span = closure.body.value.span.clone();
+        closure.visit(&mut |ty| {
             ty.any(&mut |ty| match ty {
                 Ty::Param(other) => {
                     param.get_or_insert(other.name.to_string());
@@ -92,13 +97,9 @@ pub fn open_type(value: &mut Expr) -> Option<(String, Span)> {
                 }
                 _ => false,
             });
-        };
-        closure.body.value.visit(&mut look, &mut |_| {});
-        closure.body.locals.iter_mut().for_each(|local| look(&mut local.ty));
-        if found.is_none() {
-            found = param.map(|param| (param, expr.span.clone()));
-        }
-    });
+        }, &mut |_| {});
+        found = found.or(param.map(|param| (param, span)));
+    }
     found
 }
 
@@ -107,7 +108,7 @@ pub fn is_closed(expr: &Expr) -> bool {
     use ExprKind::*;
     let mut is_closed = matches!(
         expr.kind,
-        Literal(_) | Const(_) | Fixed(_) | Tuple(_) | Unary(..) | Binary(..) | Variant(..) | Record(_) | List(_) | Name(_) | OneOf(_) | Coerce(_) | Convert(_) | Func(..)
+        Literal(_) | Const(_) | Fixed(..) | Tuple(_) | Unary(..) | Binary(..) | Variant(..) | Record(_) | List(_) | Name(_) | OneOf(_) | Coerce(_) | Convert(_) | Func(..)
     );
     expr.children(&mut |child| is_closed &= self::is_closed(child));
     is_closed

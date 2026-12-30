@@ -508,12 +508,18 @@ pub struct IfExpr {
     /// The `if`, and every `elif`. There are only several conditions if one has a pattern.
     pub branches: Vec<(Vec<Condition>, ControlExpr)>,
     pub else_body: Box<Option<ControlExpr>>,
+    /// `const if`, which the compiler decides.
+    pub is_const: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Statement {
     Expr(Box<AssignExpr>),
     Let(Box<Let>),
+    /// `const let n = 0`, a variable of the compiler. It never has an `else`.
+    ConstLet(Box<Let>),
+    /// `const n = n + 1`
+    ConstAssign(Spanned<String>, Box<AssignExpr>),
     Assign(Box<Assign>),
     Return(Option<Box<AssignExpr>>),
     Break(Option<Box<AssignExpr>>),

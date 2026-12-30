@@ -1,0 +1,23 @@
+# A `const` in an arm for each variant
+
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(self: i32) -> String = self.toString()
+def (Show & String).show(self: String) -> String = "'" + self + "'"
+def Show.show(self: T) -> String for T: variants Show = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            const let quiet = variant.name.toLower()
+            const if quiet == "hidden": "?"
+            else:
+                let text = const quiet + "!"
+                const for x in values: text = text + " " + x.show()
+                const for word in ["a", "b"]:
+                    const if word != "a": text = text + (const word + variant.name + variant.position.toString()) + quiet
+                let f = fn() => const variant.name.len()
+                text + f().toString() + describe(variant.position)
+def describe(n: i32) -> String = n.toString()
+def type C = | Red | Hidden(i32) | Name(String, i32)
+def Show & C
+def type O for T: type = | N | S(T)
+def Show & O[T] for T: Show
+def main() -> () = print(Red.show(), Hidden(1).show(), Name("x", 2).show(), S(3).show(), S("a").show())

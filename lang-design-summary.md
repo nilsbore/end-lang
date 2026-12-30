@@ -603,6 +603,8 @@ def lazy start: Instant = Instant.now()
 - `const` does the same for a part of a function: `(const regex("[0-9]+").orPanic()).isIn(text)`. It takes everything after it, and cannot use variables or type parameters
 - `const for x in (1, "a"): print(x)` goes through a tuple, whose values can have different types. The body is there once for each of them. It also goes through lists that the compiler can compute, and then a
   `const` in the body can use the item. Two tuples go together as in `const for (x, y) in a.zip(b): ...`
+- `const let n = 0` is a variable that only the compiler has, and `const n = n + 1` changes it. `const if c: ... else: ...` is decided by the compiler, and a `const` in the other branch is not computed. So
+  `const if T.fields.len() > 20: const panic("...")` refuses some types
 - `def (Show & T).show(self: T) -> String for T: tuple Show` is for all tuples, and goes through their values with `const for x in self`. `f(*pair)` gives each value of a tuple to a parameter
 - In all brackets, a `const for` stands for several values: `f(const for x in pair: x + 1)`, `(const for x in pair: x.toString())` and `[const for field in T.fields: field.name]`. `*pair` is short for `const for x in pair: x`, and
   `**order` for one over the fields that are needed

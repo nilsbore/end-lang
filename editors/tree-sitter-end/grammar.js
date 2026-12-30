@@ -209,7 +209,9 @@ module.exports = grammar({
       $._control,
     ),
 
+    // `const let` is a variable of the compiler.
     let_statement: $ => prec.right(seq(
+      optional('const'),
       'let',
       field('pattern', $._pattern),
       optional(seq(':', field('type', $._type))),

@@ -3873,7 +3873,6 @@ fn an_arm_for_each_variant() {
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in C.variants:\n            | v(*xs) => v.name", "`v` is a variant of `C`, but this is `T`"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => xs.toString()", "write `for T: variants (S & ToString)`"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) =>\n                const for x in xs: print(x)\n                \"\"", "Write `for T: variants (S & ToString)`"),
-        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => const v.name", "a `const` cannot use the variable of a `const for` in a `match` yet"),
         ("def S.s(self: T) -> String for T: variants S =\n    match (self.ref, self.ref):\n        const for v in T.variants:\n            | (v(*xs), v(*ys)) => \"\"", "this `match` only covers some values"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => \"\"\n        | _ => \"\"", "the arms above already cover this"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                const for w in T.variants:\n                    | w(*ys) =>\n                        const for (x, y) in xs.zip(ys): print(x.s() + y.s())\n                        \"\"", "these are the values of two variants"),
@@ -3977,6 +3976,57 @@ fn several_values_in_brackets() {
         ("def g(*xs: T) -> () for T: tuple ToString =\n    print([const for x in xs: x])", "which is another one in each round"),
         ("def g(*xs: T) -> () for T: tuple ToString =\n    let a: Array[i32, 2] = [const for x in xs: 1]\n    print(a.len())", "nobody knows how many values this has"),
         ("def g(*xs: T) -> () for T: tuple ToString =\n    print([*xs])", "these values can have different types"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn variables_and_branches_of_the_compiler() {
+    let common = "def type P = {a: i32, b: String}\ndef trait S for T: type = {s: (T) -> String}\ndef fail(n: i32) -> i32 =\n    if n > 0: panic(\"too large\")\n    n\n";
+    for code in [
+        "def f(x: i32, v: Vec[i32]) -> i32 =\n    const if false: const fail(1)\n    else: 2",
+        "def f(x: i32, v: Vec[i32]) -> i32 =\n    const if false:\n        const let n = fail(1)\n        n\n    else: 3",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let (a, b) = (1, \"x\")\n    const a = a + 1\n    print(a, b)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    const let k = k + 1\n    print(k)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    let k = k + x\n    print(k)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    let f = fn(y: i32) =>\n        const let m = k + 1\n        const m = m + 1\n        m + y\n    print(f(1))",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = fail\n    print(k(0))",
+        "def S.s(self: T) -> String for T: fields ToString =\n    const if T.fields.len() > 9: const panic(\"too many\")\n    \"\"\ndef S & P",
+        "def S.s(self: T) -> String for T: fields ToString =\n    const let n = 0\n    const for f in T.fields: const n = n + f.name.len()\n    n.toString()\ndef S & P",
+        "def g(*xs: T) -> i32 for T: tuple type =\n    const let n = 2\n    const if n > 1: n\n    else: 0",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 5\n    const assert(n > 2)\n    const if n > 7: const assert(false)",
+        "def type U without copy = {v: Vec[i32]}\ndef f(u: given U) -> U =\n    const if true: return u\n    u",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = x\n    print(n)", "which does not know the value of `x`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n: String = 1\n    print(n)", "expected `String`, found an integer"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    n = 2", "only the compiler has `n`, so the program cannot change it"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    const n = \"a\"", "expected an integer, found `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    let n = 1\n    const n = 2", "`n` is a variable of the program"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const n = 2", "`n` is not defined, use `const let n = ...`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    if x > 0: const n = 2", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    for i in v: const n = n + i", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    v.each(fn(i) =>\n        const n = 2)", "nobody knows when or how often this function runs"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    while x > n: const n = n + 1", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    match x:\n        | 0 => const n = 2\n        | _ => ()\n    print(n)", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let v = [1]\n    v.mut.push(2)", "only the compiler has `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if x > 0: print(1)", "does not know the value of `x`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if 1: print(1)", "expected `bool`, found an integer"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if true: print(zz)\n    else: print(yy)", "`yy` is not defined"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if let Some(y) = Some(1): print(y)", "a `const if` has a single condition and no patterns"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if true: 1", "but there is no `else`"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if true: 1\n    else: \"a\"", "expected `i32`, found `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if v.len() > 0: 1\n    else: 2", "does not know the value of `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let Some(a) = Some(1)\n    print(a)", "this only fits some values. Use a `match` in the value"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3): const n = n + \"a\"", "`+` cannot be applied to an integer and `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3): const n = n + zz", "`zz` is not defined"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3):\n        if x > 0: const n = n + 1", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in v: const n = n + 1", "only the program knows `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    print([const if x > 1: 1])", "does not know the value of `x`"),
+        ("def g(*xs: T) -> i32 for T: tuple type =\n    const let n = 0\n    const for x in xs: const n = n + 1\n    n", "does not know yet how many rounds there are"),
     ] {
         rejects(&format!("{}{}", common, code), message);
     }

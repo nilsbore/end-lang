@@ -358,6 +358,10 @@ mod tests {
             "def f() -> T = g([*a, b * c, *d], (*a, 1), (const for x in b: x * 2))\n",
         );
         becomes(
+            "def f()->T=\n  const  let n:i32=1\n  const n=n+1\n  const if n>1:g( n )\n  else :  h()\n",
+            "def f() -> T =\n    const let n: i32 = 1\n    const n = n + 1\n    const if n > 1: g(n)\n    else: h()\n",
+        );
+        becomes(
             "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );

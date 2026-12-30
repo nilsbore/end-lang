@@ -1,0 +1,88 @@
+# `const let` and `const if`, also in loops over lists, which are not written out
+
+def type P = {id: i32, name: String, secret: String}
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(self: i32) -> String = self.toString()
+def (Show & String).show(self: String) -> String = "'" + self + "'"
+def Show.show(self: T) -> String for T: fields Show =
+    const if T.fields.len() > 5: const panic("too many fields")
+    const let first = true
+    let text = T.name + "("
+    const for field in T.fields:
+        const if field.name != "secret":
+            const if not first: text = text + ", "
+            const first = false
+            text = text + field.name + "=" + field.of(self).show()
+    text + ")"
+def Show & P
+def type Q = {secret: String, x: i32, y: i32}
+def Show & Q
+def type Pair for T: type = {a: T, secret: T, b: T}
+def Show & Pair[T] for T: Show
+
+def fail(n: i32) -> i32 =
+    if n > 0: panic("no")
+    n
+def list() -> Vec[String] = ["a", "bb", "ccc"]
+
+def main() -> () =
+    print(P(id = 1, name = "n", secret = "s").show(), Q(secret = "", x = 1, y = 2).show(), Pair(a = 1, secret = 2, b = 3).show())
+    const let n = 1
+    print(n, const n + 1)
+    const n = n + 10
+    print(n)
+    const let names = list().map(fn(s) => s.toUpper())
+    print(names, names[1], names.len())
+    const if n == 11: print("eleven")
+    else: const panic("wrong")
+    const if n > 100:
+        const n = fail(1)
+        print(n, const fail(n), const [n].map(fn(x) => fail(x)))
+    elif n > 10:
+        const n = n * 2
+        const let m = n + 1
+        print("m", m)
+    else: print(const fail(3))
+    print(n)
+    # Over a tuple
+    const for x in (1, "a", 2.5):
+        const n = n + 1
+        print(x, n)
+    print(n)
+    # Over a list: all rounds in a table
+    const let longest = ""
+    const let total = 0
+    const for word in list():
+        print(word, total, longest, const total * 2)
+        const total = total + word.len()
+        const if word.len() > longest.len() and word != "ccc": const longest = word
+        print("after", total, longest)
+    print(total, longest)
+    # In each other
+    const let count = 0
+    const for a in [1, 2]:
+        const for b in ["x", "y"]:
+            const count = count + a
+            print(a, b, count)
+        const count = count * 10
+    print(count)
+    let f = fn(x: i32) => x + count
+    print(f(1))
+    let value = const if n > 3: "big" else: "small"
+    print(value, (const if n > 3: 1 else: 2))
+    print([const for x in [1, 2, 3, 4]: const if x % 2 == 0: x * 10], [1, const if n < 3: 2, const if n > 3: 3])
+    let inside = const:
+        const let k = 3
+        const if k == 3: const k = k + 1
+        k
+    print(inside)
+    const let (left, right) = (n, "r")
+    print(left, right)
+    const let nothing: Vec[i32] = []
+    const for x in nothing: print(x)
+    for i in range(0, 2):
+        const let inner = n + 1
+        const inner = inner + 1
+        print(i, inner)
+    const for f in P.fields:
+        const if f.position > 0: print(f.name, f.of(P(id = 1, name = "n", secret = "s")))

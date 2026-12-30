@@ -19,7 +19,7 @@ use super::types::*;
 use crate::ast::{self, AssignExpr, PartsKind, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::hints;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// At a type that was written, for a value that does not fit.
 const BECAUSE: &str = "this asks for it";
@@ -62,6 +62,8 @@ struct Frame {
     loops: Vec<Loop>,
     /// It is a `const`, which no `return` can leave.
     is_const: bool,
+    /// It is what a `const for` goes through, which the program or the compiler computes.
+    is_head: bool,
 }
 
 /// What a `const for` goes through, if that is a list.
@@ -72,9 +74,70 @@ struct ConstList {
     /// The loops around it that it depends on.
     needs: BTreeSet<usize>,
     item: Ty,
+    /// Each `const let` that the loop changes: a list with what it is at the start of each round, and its type.
+    states: Vec<(Known, Ty)>,
+    /// Each `const if` around the loop.
+    guards: Vec<Guard>,
     /// Something needs the position of the round.
     is_counted: bool,
 }
+
+fn is(value: bool) -> Known {
+    let value = Expr { kind: ExprKind::Literal(Literal::Bool(value)), ty: Ty::Prim(Prim::Bool), span: 0..0 };
+    condition(KnownValue::Is(value))
+}
+
+fn condition(value: KnownValue) -> Known {
+    Known { value, pattern: Pattern::Bind(0), id: 0, variable: None }
+}
+
+/// What this branch always leaves, if it does.
+fn what_leaves(branch: &Expr) -> Option<Leaves> {
+    if let ExprKind::If(_, yes, Some(no)) = &branch.kind {
+        // All branches of an `elif`. If they leave different things, only what is certain counts.
+        return match (what_leaves(yes), what_leaves(no)) {
+            (Some(a), Some(b)) => Some(if a == b { a } else { Leaves::Function }),
+            _ => None,
+        };
+    }
+    if branch.ty != Ty::Never {
+        return None;
+    }
+    Some(match last(branch).kind {
+        ExprKind::Continue => Leaves::Round,
+        ExprKind::Break(_) => Leaves::Loop,
+        _ => Leaves::Function,
+    })
+}
+
+/// The condition of a `const if`, and what it has to be here.
+type Guard = (Known, bool);
+
+/// What a branch of a `const if` leaves, as with `const if x == 2: continue`.
+#[derive(Clone, Copy, PartialEq)]
+enum Leaves {
+    Round,
+    Loop,
+    Function,
+}
+
+struct Left {
+    what: Leaves,
+    /// The position of its condition in `guards`.
+    guard: usize,
+    /// What each `const let` was there.
+    scopes: Vec<HashMap<String, LocalId>>,
+}
+
+/// The variables for the item and the states of loops over lists, where a constant is computed for each round.
+/// Also those for a variant in something that a trait offers, by the position of its type parameter.
+type Items = BTreeMap<(usize, Option<usize>), (LocalId, Ty)>;
+
+/// No loop has such a number.
+const VARIANT: usize = usize::MAX;
+
+/// No state either. This is for how many rounds there were before.
+const POSITION: usize = usize::MAX;
 
 /// What a `const for` over tuples takes from them in each round.
 enum Part {
@@ -151,7 +214,7 @@ struct Loop {
 
 impl Frame {
     fn new(result: Ty) -> Self {
-        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new(), loops: Vec::new(), is_const: false }
+        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new(), loops: Vec::new(), is_const: false, is_head: false }
     }
 
     fn find(&self, name: &str) -> Option<LocalId> {
@@ -184,6 +247,13 @@ pub struct BodyChecker<'a> {
     in_variants: usize,
     /// Names for the types of fields, from `const for field: F in ...`.
     type_names: Vec<(String, Ty)>,
+    /// Each `const if` around this, and how many normal branches and loops there are, which the compiler cannot decide.
+    guards: Vec<Guard>,
+    runtime: usize,
+    /// Each `const if` before this that has left a round, loop or function. The rest is only reached if its condition is not so.
+    left: Vec<Left>,
+    /// How the compiler gets the values of the tuples that a `const for` goes through, if they are written there: `(n, 1)`.
+    written: Vec<Vec<Option<KnownValue>>>,
     /// A constant has no function that `?` could return from.
     is_constant: bool,
     /// Where the function says what it gives.
@@ -195,6 +265,8 @@ pub struct BodyChecker<'a> {
     /// Values after `**` that are not a variable, which have to be there before the call.
     hoisted: Vec<Expr>,
     spreads: Vec<(Span, String)>,
+    /// Each `const` so far.
+    fixed: Vec<typed::Closure>,
     /// `Local::item` of the loop that starts here.
     item: String,
     /// All `const for` over lists so far, and the one that starts here.
@@ -235,7 +307,7 @@ impl Places {
 
 /// Stands for a body that nobody looks at.
 pub fn nothing() -> typed::Body {
-    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), spreads: Vec::new(), index: None }
+    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None }
 }
 
 pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Diagnostic>) {
@@ -260,7 +332,7 @@ pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<D
         return (nothing(), Vec::new());
     }
     let mut body = offers::write_out(env, &def.generics, offered_to(env, offer), &body, args, extra);
-    if let Some((param, _)) = constants::open_type(&mut body.value) {
+    if let Some((param, _)) = constants::open_type(&mut body) {
         let message = format!("`{}` cannot be made for this type, since it has a `const` that depends on `{}`. Write it yourself", def.name, param);
         return (nothing(), vec![Diagnostic::new(message, def.span.clone())]);
     }
@@ -315,7 +387,7 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
     }
     let body = &func.body;
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
@@ -338,7 +410,7 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
     if let (Some((part, span)), true) = (offers::escaping(&body.value, def.generics.len()), errors.is_empty()) {
         errors.push(Diagnostic::new(format!("this has the `{}`, which is another one in each round of the loop. So it cannot be used outside of that", part.name), span));
     }
-    if let (Some((param, span)), true) = (constants::open_type(&mut body.value).filter(|_| !env.is_offer(id)), errors.is_empty()) {
+    if let (Some((param, span)), true) = (constants::open_type(&mut body).filter(|_| !env.is_offer(id)), errors.is_empty()) {
         let message = format!("a `const` is computed once, so it cannot depend on `{}`", param);
         errors.push(Diagnostic::new(message, span));
     }
@@ -411,9 +483,6 @@ fn check_closures(
     errors: &mut Vec<Diagnostic>,
 ) {
     expr.children_mut(&mut |child| check_closures(env, child, found, errors));
-    if let ExprKind::Fixed(closure) = &mut expr.kind {
-        errors.append(&mut check_ownership_with(env, None, &mut closure.body, &[]));
-    }
     let ExprKind::Closure(closure) = &mut expr.kind else { return };
     let captured = found.captured.get(&(&**closure as *const _)).cloned().unwrap_or_default();
     let func = borrows::signature(closure, &expr.span);
@@ -466,6 +535,7 @@ impl<'a> BodyChecker<'a> {
             checked: HashMap::new(),
             hoisted: Vec::new(),
             spreads: Vec::new(),
+            fixed: Vec::new(),
             item: String::new(),
             lists: Vec::new(),
             known_loop: None,
@@ -482,6 +552,10 @@ impl<'a> BodyChecker<'a> {
             first_variant: None,
             in_variants: 0,
             type_names: Vec::new(),
+            guards: Vec::new(),
+            runtime: 0,
+            left: Vec::new(),
+            written: Vec::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -505,7 +579,7 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// Settle what is still open, and put the final types into the tree.
-    fn finish(mut self, mut value: Expr) -> (typed::Body, Vec<Diagnostic>) {
+    fn finish(mut self, value: Expr) -> (typed::Body, Vec<Diagnostic>) {
         // Bounds can decide types, so try them before literals fall back to a default.
         for index in 0..self.obligations.len() {
             let Obligation { ty, bound, .. } = &self.obligations[index];
@@ -642,9 +716,12 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         };
-        value.visit(&mut on_type, &mut on_expr);
-        offers::fill(infer, &mut value);
-        captures::split(&mut value);
+        let mut whole = typed::Body { value, fixed: std::mem::take(&mut self.fixed), ..nothing() };
+        whole.visit(&mut on_type, &mut on_expr);
+        offers::fill(infer, &mut whole);
+        captures::split(&mut whole.value);
+        whole.fixed.iter_mut().for_each(|closure| captures::split(&mut closure.body.value));
+        let typed::Body { value, fixed, .. } = whole;
         for local in &mut self.frame.locals {
             local.known = None;
             local.ty = infer.resolve(&local.ty);
@@ -667,7 +744,7 @@ impl<'a> BodyChecker<'a> {
                 is_first
             });
         }
-        (typed::Body { locals: self.frame.locals, value, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
+        (typed::Body { locals: self.frame.locals, value, fixed, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -1277,7 +1354,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 error_expr(&span)
             }
-            ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
+            ast::Expr::Closure(closure) => self.guarded_here(|checker| checker.closure(closure, &span, hint)),
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Try(value) => self.try_(value, &span, hint),
             ast::Expr::Control(control) => self.block_expr(control, &span, Want::Value),
@@ -1294,6 +1371,12 @@ impl<'a> BodyChecker<'a> {
                 self.index(object, index, &span)
             }
             ast::Expr::Access(object, op) => {
+                if let (ast::AccessOp::Mut, ast::Expr::QualifiedIdent(name)) = (op, &object.0) {
+                    let text = &name.path[0].0;
+                    if self.compiler_variable(text).is_some() {
+                        return self.failed(format!("only the compiler has `{0}`, so the program cannot change it. Give it another value with `const {0} = ...`, or take a copy with `let {0} = {0}.share`", text), &object.1);
+                    }
+                }
                 let inner = self.expr(object, hint);
                 let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
                 if inner.ty.is_changing() || expects_function {
@@ -1428,7 +1511,7 @@ impl<'a> BodyChecker<'a> {
         const ALL: &str = "all elements";
         const ONE: &str = "one element";
         let is_array = hint.map_or(false, |hint| self.infer.as_array(hint).is_some());
-        let is_loop = |item: &Spanned<ast::Expr>| matches!(item.0, ast::Expr::Each(_));
+        let is_loop = |item: &Spanned<ast::Expr>| matches!(item.0, ast::Expr::Each(_)) || is_optional(item);
         let is_any = !is_array && items.iter().any(|(item, _)| match item {
             ast::Expr::Unpack(value) => {
                 let tuple = self.expr(value, None);
@@ -1447,6 +1530,20 @@ impl<'a> BodyChecker<'a> {
         }
         let place = |expr: ast::Expr| (expr, span.start..span.start);
         let name = |name: &str| place(ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![(name.to_string(), span.start..span.start)], type_args: Vec::new() }));
+        fn pushed(value: &Spanned<ast::Expr>, push: &dyn Fn(&Spanned<ast::Expr>) -> Spanned<ast::Expr>) -> Spanned<ast::Expr> {
+            let (true, ast::Expr::Control(control)) = (is_optional(value), &value.0) else { return push(value) };
+            let BlockExpr::If(if_) = &**control else { return push(value) };
+            let body = |body: &ControlExpr| match body {
+                ControlExpr::Expr(value) => ControlExpr::Expr(Box::new(pushed(value, push))),
+                body => ControlExpr::Expr(Box::new(push(&(ast::Expr::Control(Box::new(match body {
+                    ControlExpr::Block(block) => BlockExpr::Block(block.clone()),
+                    _ => unreachable!("it was just looked at"),
+                })), value.1.clone())))),
+            };
+            let branches = if_.branches.iter().map(|(conditions, inner)| (conditions.clone(), body(inner))).collect();
+            let if_ = ast::IfExpr { branches, else_body: Box::new(None), is_const: true };
+            (ast::Expr::Control(Box::new(BlockExpr::If(if_))), value.1.clone())
+        }
         let push = |value: &Spanned<ast::Expr>| {
             let all = place(ast::Expr::Access(Box::new(name(ALL)), ast::AccessOp::Mut));
             let push = place(ast::Expr::Member(Box::new(all), ("push".to_string(), span.start..span.start)));
@@ -1473,7 +1570,7 @@ impl<'a> BodyChecker<'a> {
                         (ast::Pattern::Name((ONE.to_string(), item.1.clone()), None), None, items, value)
                     }
                     _ => {
-                        let value = checker.expr(&push(item), None);
+                        let value = checker.wanted_expr(&pushed(item, &push), &Want::Nothing);
                         found.push(value);
                         continue;
                     }
@@ -1481,7 +1578,7 @@ impl<'a> BodyChecker<'a> {
                 let for_ = ast::ForExpr {
                     pattern,
                     expr: Box::new(items),
-                    body: Box::new(ControlExpr::Expr(Box::new(push(&value)))),
+                    body: Box::new(ControlExpr::Expr(Box::new(pushed(&value, &push)))),
                     otherwise: None,
                     is_const: true,
                     type_name,
@@ -1867,6 +1964,9 @@ impl<'a> BodyChecker<'a> {
         }
         let around = self.outer.pop().expect("it was just added");
         let frame = std::mem::replace(&mut self.frame, around);
+        // The program does not have a `const let`, so something has only looked for its name.
+        let is_in_const = self.is_in_const();
+        let is_there = |(outer, ..): &(LocalId, LocalId, Span)| is_in_const || self.frame.locals[*outer].known.as_ref().map_or(true, |known| known.variable.is_none());
         let capture = |(outer, inner, span): (LocalId, LocalId, Span)| {
             let ty = self.frame.locals[outer].ty.clone();
             let place = Expr { kind: ExprKind::Local(outer), ty, span };
@@ -1874,10 +1974,10 @@ impl<'a> BodyChecker<'a> {
         };
         let ty = Ty::Func(params, Box::new(result.clone()));
         let mut closure = typed::Closure {
-            captures: frame.captures.into_iter().map(capture).collect(),
+            captures: frame.captures.into_iter().filter(is_there).map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None },
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -1888,34 +1988,423 @@ impl<'a> BodyChecker<'a> {
 
     /// `const f(x)`, which is like a function that uses nothing around it.
     fn fixed(&mut self, value: &ControlExpr, span: &Span, hint: Option<&Ty>) -> Expr {
+        let is_in_const = self.is_in_const();
+        match self.fixed_parts(value, span, hint, None) {
+            // The compiler is here already.
+            Some((closure, known)) if is_in_const => self.called_with_variables(closure, known, span),
+            Some((closure, known)) => self.computed(What::Call(closure, known), span),
+            None => error_expr(span),
+        }
+    }
+
+    /// In a `const`, all variables are ordinary ones, so another `const` in it is only a part of it.
+    fn called_with_variables(&mut self, mut closure: typed::Closure, known: Vec<(LocalId, Box<Known>)>, span: &Span) -> Expr {
+        for (inner, known) in known {
+            let KnownValue::Outside(id) = known.value else { unreachable!("nothing is known in a `const`") };
+            let place = Expr { kind: ExprKind::Local(id), ty: self.frame.locals[id].ty.clone(), span: span.clone() };
+            closure.captures.push(typed::Capture { place, id: inner, changes: false });
+        }
+        called_here(closure, span)
+    }
+
+    /// The compiler computes this, and it gets a number. Everything that needs it can refer to that.
+    fn number(&mut self, what: What, span: &Span) -> Option<typed::FixedValue> {
+        // Something that cannot stop can be computed in any case.
+        let is_safe = matches!(&what, What::Call(closure, known) if never_stops(&closure.body.value) && !known.iter().any(|(_, known)| matches!(known.value, KnownValue::Of(..) | KnownValue::Fixed(..))));
+        let guards = if is_safe { Vec::new() } else { self.guards.clone() };
+        let mut needed = Items::new();
+        what.each_known(&mut |known| needed_items(known, &mut needed));
+        guards.iter().for_each(|(guard, _)| needed_items(guard, &mut needed));
+        let loops: Vec<usize> = self.loops_for(needed.clone()).into_iter().collect();
+        for index in &loops {
+            let ConstList { known, states, guards, .. } = &self.lists[*index];
+            let all = known.iter().map(|(_, known)| &**known).chain(states.iter().map(|(known, _)| known));
+            all.chain(guards.iter().map(|(guard, _)| guard)).for_each(|known| needed_items(known, &mut needed));
+        }
+        // The function gets a variant from the one around it, until that is written out.
+        let variants: Vec<usize> = needed.keys().filter(|(index, _)| *index == VARIANT).filter_map(|(_, part)| *part).collect();
+        let mut around = Items::new();
+        for part in &variants {
+            around.insert((VARIANT, Some(*part)), self.this_variant_of(*part, span)?);
+        }
+        let (is_guarded, ty) = (!guards.is_empty(), what.ty());
+        let part = Computed { what, guards };
+        let mut closure = typed::Closure { captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
+        let mut items = capture_items(&mut closure, &around, &around, span);
+        let mut locals = std::mem::take(&mut closure.body.locals);
+        closure.body.value = self.table(&part, &loops, &mut items, &mut locals, span);
+        closure.body.locals = locals;
+        let whole = closure.body.value.ty.clone();
+        closure.result = whole.clone();
+        self.fixed.push(closure);
+        Some(typed::FixedValue { number: self.fixed.len() - 1, loops, variants, is_guarded, ty, whole })
+    }
+
+    /// The variable for the variant with this type parameter.
+    fn this_variant_of(&mut self, part: usize, span: &Span) -> Option<(LocalId, Ty)> {
+        let is_this = |local: &Local| local.part.as_ref().map_or(false, |param| param.index == part);
+        let name = std::iter::once(&self.frame).chain(self.outer.iter().rev()).find_map(|frame| frame.locals.iter().find(|local| is_this(local))).map(|local| local.name.clone());
+        let found = name.and_then(|name| self.local(&name, span)).filter(|id| is_this(&self.frame.locals[*id]));
+        if found.is_none() {
+            self.error("another variable has the name of the variant now, so a `const` cannot use it here", span);
+        }
+        found.map(|id| (id, self.frame.locals[id].ty.clone()))
+    }
+
+    /// How the program gets it.
+    fn read(&mut self, value: &typed::FixedValue, span: &Span) -> Option<Expr> {
+        let expr = |kind, ty: &Ty| Expr { kind, ty: ty.clone(), span: span.clone() };
+        let mut variants = Vec::new();
+        for part in &value.variants {
+            let (id, ty) = self.this_variant_of(*part, span)?;
+            variants.push(expr(ExprKind::Local(id), &ty));
+        }
+        let mut found = expr(ExprKind::Fixed(value.number, variants), &value.whole);
+        for index in &value.loops {
+            self.lists[*index].is_counted = true;
+            let position = self.local(&position_name(*index), span)?;
+            let position = expr(ExprKind::Local(position), &Ty::Prim(Prim::Int(32, true)));
+            let ty = self.infer.element(&found.ty).unwrap_or(Ty::Error);
+            found = expr(ExprKind::Index(Box::new(found), Box::new(position)), &ty);
+        }
+        if !value.is_guarded {
+            return Some(found);
+        }
+        let id = self.frame.locals.len();
+        self.frame.locals.push(plain_local(value.ty.clone()));
+        Some(self.without_guards(found, id, &value.ty, span))
+    }
+
+    fn computed(&mut self, what: What, span: &Span) -> Expr {
+        let value = self.number(what, span);
+        value.and_then(|value| self.read(&value, span)).unwrap_or_else(|| error_expr(span))
+    }
+
+    /// Which of two values it is depends on a condition.
+    fn choose(&mut self, guard: &Guard, yes: Known, no: Known, ty: &Ty, span: &Span) -> KnownValue {
+        let (yes, no) = if guard.1 { (yes, no) } else { (no, yes) };
+        match self.number(What::Choice(Box::new([guard.0.clone(), yes, no]), ty.clone()), span) {
+            Some(value) => KnownValue::Fixed(Box::new(value)),
+            None => KnownValue::Is(error_expr(span)),
+        }
+    }
+
+    /// The function, and the values that it needs.
+    #[allow(clippy::type_complexity)]
+    fn fixed_parts(&mut self, value: &ControlExpr, span: &Span, hint: Option<&Ty>, expected: Option<&Ty>) -> Option<(typed::Closure, Vec<(LocalId, Box<Known>)>)> {
         let around = std::mem::replace(&mut self.frame, Frame { is_const: true, ..Frame::new(Ty::Error) });
         self.outer.push(around);
-        let value = match value {
-            ControlExpr::Expr(value) => self.expr(value, hint),
-            block => self.control(block, span, Want::Value),
+        // Everything in it runs in the compiler.
+        let guards = std::mem::take(&mut self.guards);
+        let runtime = std::mem::take(&mut self.runtime);
+        let left = std::mem::take(&mut self.left);
+        let value = match (value, expected) {
+            (ControlExpr::Expr(value), Some(ty)) => self.check(value, ty),
+            (ControlExpr::Expr(value), None) => self.expr(value, hint),
+            (block, Some(ty)) => self.control(block, span, Want::Type(ty.clone())),
+            (block, None) => self.control(block, span, Want::Value),
         };
+        (self.guards, self.runtime, self.left) = (guards, runtime, left);
         let around = self.outer.pop().expect("it was just added");
         let frame = std::mem::replace(&mut self.frame, around);
         let mut known = Vec::new();
         for (outer, inner, place) in frame.captures {
             let local = &self.frame.locals[outer];
-            if let (None, Some(_)) = (&local.known, &local.part) {
-                return self.failed(NO_CONST_VARIANT, &place);
+            if self.frame.is_const {
+                known.push((inner, Box::new(condition(KnownValue::Outside(outer)))));
+                continue;
+            }
+            if let (None, Some(part), true) = (&local.known, &local.part, self.variant_owner(&local.ty).is_some()) {
+                let value = KnownValue::Variant(part.clone());
+                known.push((inner, Box::new(Known { value, pattern: Pattern::Bind(inner), id: inner, variable: None })));
+                continue;
             }
             let Some(value) = &local.known else {
                 let message = format!("a `const` is computed by the compiler, which does not know the value of `{}`", local.name);
                 self.error(message, &place);
-                return error_expr(span);
+                return None;
             };
             known.push((inner, value.clone()));
         }
         if value.ty.is_changing() {
-            return self.failed("a function that can change something cannot be a constant", span);
+            self.error("a function that can change something cannot be a constant", span);
+            return None;
         }
         // One that always stops has no value, which is fine if that is what somebody wants to say.
         let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
-        self.computed(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known, span)
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None };
+        Some((typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known))
+    }
+
+    /// Whether everything here runs in the compiler already.
+    fn is_in_const(&self) -> bool {
+        self.frame.is_const || self.outer.iter().any(|frame| frame.is_const)
+    }
+
+    /// Something that may or may not run, or several times, and only the program knows that.
+    fn at_runtime<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        self.runtime += 1;
+        let result = self.guarded_here(check);
+        self.runtime -= 1;
+        result
+    }
+
+    /// What is left in here does not count for what comes after it.
+    fn guarded_here<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        let (guards, left) = (self.guards.len(), std::mem::take(&mut self.left));
+        let result = check(self);
+        self.guards.truncate(guards);
+        self.left = left;
+        result
+    }
+
+    /// A branch of a `const if`, and what it leaves on the way, with the conditions.
+    fn in_branch(&mut self, check: impl FnOnce(&mut Self) -> Expr) -> (Expr, Vec<(Left, Guard)>) {
+        let outside = std::mem::take(&mut self.left);
+        let depth = self.guards.len();
+        let result = check(self);
+        let left = std::mem::replace(&mut self.left, outside);
+        let left = left.into_iter().map(|left| (self.guards[left.guard].clone(), left)).map(|(guard, left)| (left, guard)).collect();
+        self.guards.truncate(depth);
+        (result, left)
+    }
+
+    /// At the end of a round or loop, those that only left that come together with the others again. Each `const let` is what it was there then.
+    fn come_together(&mut self, what: Leaves, guards: usize) {
+        while let Some(index) = self.left.iter().rposition(|left| left.what == what && left.guard >= guards) {
+            let Left { guard, scopes, .. } = self.left.remove(index);
+            let place = 0..0;
+            // Conditions after this one were only asked if it was not so. Now they stand alone.
+            let later = self.guards.split_off(guard + 1);
+            let this = self.guards.pop().expect("it was there");
+            for (condition_, expected) in later {
+                let value = self.choose(&this, condition_, is(expected), &Ty::Prim(Prim::Bool), &place);
+                self.guards.push((condition(value), expected));
+            }
+            self.left.iter_mut().filter(|left| left.guard > guard).for_each(|left| left.guard -= 1);
+            // This still depends on the others.
+            let now = self.frame.scopes.clone();
+            self.depends_on(&this, &now, &scopes, &place);
+        }
+    }
+
+    /// Whatever is different in these scopes depends on the condition from now on.
+    fn depends_on(&mut self, guard: &Guard, yes: &[HashMap<String, LocalId>], no: &[HashMap<String, LocalId>], span: &Span) {
+        let mut changed = Vec::new();
+        for (yes, no) in yes.iter().zip(no) {
+            let is_variable = |id: &LocalId| self.frame.locals[*id].known.as_ref().map_or(false, |known| known.variable.is_some());
+            let mut names: Vec<_> = yes.iter().filter_map(|(name, id)| Some((name.clone(), *id, *no.get(name)?))).collect();
+            names.retain(|(_, yes, no)| yes != no && is_variable(yes) && is_variable(no));
+            names.sort();
+            changed.extend(names);
+        }
+        for (name, yes, no) in changed {
+            let value = |id: LocalId| *self.frame.locals[id].known.clone().expect("it is a `const let`");
+            let ty = self.frame.locals[yes].ty.clone();
+            let value = self.choose(guard, value(yes), value(no), &ty, span);
+            self.new_version(&name, value);
+        }
+    }
+
+    /// A `const let` that is used in a part of the program, which only gets its value. In a `const`, it is a variable like others.
+    fn compiler_variable(&self, name: &str) -> Option<Local> {
+        if self.frame.is_head {
+            return None;
+        }
+        for frame in std::iter::once(&self.frame).chain(self.outer.iter().rev()) {
+            if frame.is_const {
+                return None;
+            }
+            if let Some(id) = frame.find(name) {
+                let local = &frame.locals[id];
+                return local.known.as_ref()?.variable.is_some().then(|| local.clone());
+            }
+        }
+        None
+    }
+
+    /// The value of a `const let`, as the program gets it.
+    fn value_of_variable(&mut self, local: Local, span: &Span) -> Expr {
+        if let Some(origin) = &local.origin {
+            self.refers(span, Target::Local(self.module, origin.start), Some(local.ty.clone()), false);
+        }
+        let known = local.known.expect("it is a `const let`");
+        if let (KnownValue::Fixed(value), Pattern::Bind(_)) = (&known.value, &known.pattern) {
+            return self.read(value, span).unwrap_or_else(|| error_expr(span));
+        }
+        let ty = local.ty.clone();
+        let value = Expr { kind: ExprKind::Local(0), ty: ty.clone(), span: span.clone() };
+        let value = Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)), ty: ty.clone(), span: span.clone() };
+        let body = typed::Body { locals: vec![plain_local(ty.clone())], value, ..nothing() };
+        self.computed(What::Call(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, vec![(0, known)]), span)
+    }
+
+    /// `const let n = 0`
+    fn const_let(&mut self, let_: &ast::Let, span: &Span) -> Expr {
+        let expected = let_.ty.as_ref().map(|ty| self.annotation(ty));
+        let known = self.errors.len();
+        let found = self.fixed_parts(&as_control(&let_.value), span, None, expected.as_ref());
+        if let (Some(ty), Some(_)) = (&let_.ty, &expected) {
+            self.explain_since(known, &results(&let_.value), None, Some(Note::new(BECAUSE, ty.1.clone())));
+        }
+        let ty = expected.unwrap_or_else(|| found.as_ref().map_or(Ty::Error, |(closure, _)| closure.result.clone()));
+        let first = self.frame.locals.len();
+        let pattern = match &let_.pattern {
+            ast::Pattern::Name((name, place), None) if name != "_" && !name.starts_with(char::is_uppercase) => {
+                let id = self.declare(name.clone(), ty.clone());
+                self.declared(id, place);
+                Pattern::Bind(id)
+            }
+            pattern => {
+                let known = self.errors.len();
+                let found = self.pattern(pattern, &ty);
+                self.nothing_gathered();
+                if self.errors.len() == known && !patterns::missing(self.env, std::slice::from_ref(&found)).is_empty() {
+                    self.error("this only fits some values. Use a `match` in the value, as in `const let x = match ...`", pattern.span());
+                }
+                found
+            }
+        };
+        let Some((closure, needed)) = found else { return error_expr(span) };
+        let Some(value) = self.number(What::Call(closure, needed), span) else { return error_expr(span) };
+        self.know(first, KnownValue::Fixed(Box::new(value.clone())), &pattern);
+        let variable = Some(self.runtime);
+        self.frame.locals[first..].iter_mut().filter_map(|local| local.known.as_mut()).for_each(|known| known.variable = variable);
+        // The program has nothing to do.
+        unit_expr(ExprKind::Block(Vec::new()), span)
+    }
+
+    /// `const n = n + 1`. From here on in the text, the name stands for this value.
+    fn const_assign(&mut self, (name, place): &Spanned<String>, value: &AssignExpr, span: &Span) -> Expr {
+        let local = self.compiler_variable(name);
+        let message = match &local {
+            None if self.frame.find(name).is_some() || self.outer.iter().any(|frame| frame.find(name).is_some()) => {
+                Some(format!("`{0}` is a variable of the program. Write `{0} = ...`, or `const let {0} = ...` where it is made", name))
+            }
+            None => Some(format!("`{0}` is not defined, use `const let {0} = ...`", name)),
+            Some(_) if self.frame.find(name).is_none() => {
+                Some(format!("nobody knows when or how often this function runs, so it cannot change `{}`, which only the compiler has", name))
+            }
+            Some(local) if local.known.as_ref().and_then(|known| known.variable).map_or(false, |depth| depth != self.runtime) => Some(format!(
+                "the compiler goes through the text once, and does not know if this runs, or how often. So `{}` cannot change here. Use `const if` or `const for` around it, or a variable of the program",
+                name
+            )),
+            Some(_) => None,
+        };
+        if let Some(message) = message {
+            self.fixed_parts(&as_control(value), span, None, None);
+            return self.failed(message, place);
+        }
+        let local = local.expect("there is a message otherwise");
+        if let Some(origin) = &local.origin {
+            self.refers(place, Target::Local(self.module, origin.start), Some(local.ty.clone()), false);
+        }
+        let known = self.errors.len();
+        let found = self.fixed_parts(&as_control(value), span, None, Some(&local.ty));
+        if let Some(origin) = local.origin.clone() {
+            self.explain_since(known, &results(value), None, Some(Note::new(format!("`{}` got its type here", name), origin)));
+        }
+        let Some((closure, needed)) = found else { return error_expr(span) };
+        let Some(value) = self.number(What::Call(closure, needed), span) else { return error_expr(span) };
+        self.new_version(name, KnownValue::Fixed(Box::new(value)));
+        unit_expr(ExprKind::Block(Vec::new()), span)
+    }
+
+    /// The name of a `const let` stands for another value from now on.
+    fn new_version(&mut self, name: &str, value: KnownValue) {
+        let scope = self.frame.scopes.iter().rposition(|scope| scope.contains_key(name)).expect("it is there");
+        let old = self.frame.locals[self.frame.scopes[scope][name]].clone();
+        let variable = old.known.as_ref().and_then(|known| known.variable);
+        let id = self.frame.locals.len();
+        let known = Some(Box::new(Known { value, pattern: Pattern::Bind(id), id, variable }));
+        self.frame.locals.push(Local { known, ..old });
+        self.frame.scopes[scope].insert(name.to_string(), id);
+    }
+
+    /// `const if c: a else: b`. The program has an `if` with a constant, and what is computed in a branch is only computed if the compiler gets there.
+    fn const_if(&mut self, if_: &ast::IfExpr, span: &Span, want: Want) -> Expr {
+        let otherwise = (*if_.else_body).as_ref();
+        let mut branches = Branches::new(if otherwise.is_some() { want.clone() } else { Want::Nothing });
+        let value = self.const_branches(&if_.branches, otherwise, &mut branches, span);
+        let ty = if otherwise.is_some() { branches.ty() } else { Ty::unit() };
+        fn typed(value: Expr, ty: &Ty) -> Expr {
+            match value.kind {
+                ExprKind::If(condition, then, Some(rest)) if value.ty == Ty::Error => {
+                    Expr { kind: ExprKind::If(condition, then, Some(Box::new(typed(*rest, ty)))), ty: ty.clone(), span: value.span }
+                }
+                _ => value,
+            }
+        }
+        let value = typed(value, &ty);
+        match &want {
+            Want::Type(ty) if otherwise.is_none() && !self.infer.coerce(&Ty::unit(), ty) => {
+                let message = format!("expected a value of type `{}`, but there is no `else`", self.show(ty));
+                self.failed(message, span)
+            }
+            _ => value,
+        }
+    }
+
+    /// The first branch, and all others as its `else`. The type is not known before all of them are checked.
+    fn const_branches(&mut self, all: &[(Vec<ast::Condition>, ControlExpr)], otherwise: Option<&ControlExpr>, branches: &mut Branches, span: &Span) -> Expr {
+        let Some(((conditions, body), rest)) = all.split_first() else {
+            return match otherwise {
+                Some(body) => branches.check(self, |checker, want| checker.control(body, span, want)),
+                None => unit_expr(ExprKind::Block(Vec::new()), span),
+            };
+        };
+        let bool_ = Ty::Prim(Prim::Bool);
+        let found = match &conditions[..] {
+            [ast::Condition { pattern: None, value }] => self.fixed_parts(&ControlExpr::Expr(Box::new(value.clone())), &value.1, None, Some(&bool_)).map(|found| (found, value.1.clone())),
+            _ => {
+                let place = conditions[0].value.1.clone();
+                self.error("a `const if` has a single condition and no patterns. Use a `match` in it, or a `const let` before it", &place);
+                None
+            }
+        };
+        let Some(((closure, needed), place)) = found else {
+            // What is in the branches can have mistakes too.
+            self.scoped(|checker| branches.check(checker, |checker, want| checker.control(body, span, want)));
+            self.const_branches(rest, otherwise, branches, span);
+            return error_expr(span);
+        };
+        let Some(value) = self.number(What::Call(closure, needed), &place) else { return error_expr(span) };
+        let asked = self.read(&value, &place).unwrap_or_else(|| error_expr(&place));
+        let known = condition(KnownValue::Fixed(Box::new(value)));
+        let before = self.frame.scopes.clone();
+        self.guards.push((known.clone(), true));
+        let (then, left_there) = self.in_branch(|checker| checker.scoped(|checker| branches.check(checker, |checker, want| checker.control(body, span, want))));
+        self.guards.last_mut().expect("it was just added").1 = false;
+        let after = std::mem::replace(&mut self.frame.scopes, before);
+        let (rest, left_here) = self.in_branch(|checker| checker.const_branches(rest, otherwise, branches, span));
+        let other = self.frame.scopes.clone();
+        self.guards.pop();
+        let (is_there, is_here) = (what_leaves(&then), what_leaves(&rest));
+        let mut left = Vec::new();
+        for (expected, inner, what, scopes) in [(true, left_there, is_there, &after), (false, left_here, is_here, &other)] {
+            // The compiler gets to the end of the branch if it does not leave something before that.
+            let mut to_the_end: Guard = (known.clone(), expected);
+            for (Left { what, scopes, .. }, guard) in inner {
+                let has_left = self.choose(&to_the_end, guard.0.clone(), is(guard.1), &bool_, &place);
+                left.push((what, scopes, (condition(has_left), guard.1)));
+                let goes_on = self.choose(&to_the_end, guard.0, is(!guard.1), &bool_, &place);
+                to_the_end = (condition(goes_on), guard.1);
+            }
+            if let Some(what) = what {
+                left.push((what, scopes.clone(), (to_the_end.0, !to_the_end.1)));
+            }
+        }
+        for (what, scopes, guard) in left {
+            self.left.push(Left { what, guard: self.guards.len(), scopes });
+            self.guards.push(guard);
+        }
+        match (is_there, is_here) {
+            (Some(_), None) => {}
+            (None, Some(_)) => self.frame.scopes = after,
+            _ => self.depends_on(&(known, true), &after, &other, &place),
+        }
+        // `Ty::Error` stands for the type of all.
+        Expr { kind: ExprKind::If(Box::new(asked), Box::new(then), Some(Box::new(rest))), ty: Ty::Error, span: place.start..span.end }
     }
 
     fn object(
@@ -2057,7 +2546,7 @@ impl<'a> BodyChecker<'a> {
     /// What a `const for` in brackets stands for: a value for each round, with a name if there is one before the `=`.
     fn values_of_rounds(&mut self, each: &ast::EachArg, given: &mut Vec<String>) -> Option<Vec<(Option<String>, Expr)>> {
         let known = self.errors.len();
-        let (part, tuples, rounds) = match self.source(&each.items) {
+        let (part, tuples, rounds) = match self.head(&each.items).0 {
             Source::Tuples(_, _, ANY_LENGTH) => {
                 let message = "nobody knows how many values this has, so it cannot be an argument or a part of a tuple. To pass all of them on, write `*values`. In a list, as in `[const for x in values: ...]`, it is possible";
                 self.error(message, &each.items.1);
@@ -2076,6 +2565,8 @@ impl<'a> BodyChecker<'a> {
                 return None;
             }
         };
+        // Another loop in the value has others.
+        let written = std::mem::take(&mut self.written);
         let types = self.types_of(&tuples);
         // The values of a variable are read where they are needed. Everything else is taken apart before.
         let places = match (&part, &tuples[..], &each.pattern) {
@@ -2103,7 +2594,10 @@ impl<'a> BodyChecker<'a> {
                     self.declared(id, &name.1);
                     start.push(unit_expr(ExprKind::Let(id, Box::new(value)), &name.1));
                 }
-                None => self.bind_part(&each.pattern, &part, round, &types, &tuples, &mut patterns, &mut start),
+                None => {
+                    self.written = written.clone();
+                    self.bind_part(&each.pattern, &part, round, &types, &tuples, &mut patterns, &mut start);
+                }
             }
             self.mark_items(first, &advice);
             let name = each.field.as_ref().map(|field| self.name_of_field(field));
@@ -2292,7 +2786,7 @@ impl<'a> BodyChecker<'a> {
             // It is only computed once.
             _ => {
                 let is_lent = matches!(value.ty, Ty::Held(..))
-                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_) | ExprKind::Fixed(_))
+                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_) | ExprKind::Fixed(..))
                     || self.gives_ref(&value);
                 let id = self.declare(String::new(), value.ty.clone());
                 let place = Expr { kind: ExprKind::Local(id), ty: value.ty.clone(), span: value.span.clone() };
@@ -2738,7 +3232,7 @@ impl<'a> BodyChecker<'a> {
         let ExprKind::Local(id) = field.kind else { return None };
         match &self.frame.locals[id].known.as_ref()?.value {
             KnownValue::Is(value) => position_of(value),
-            KnownValue::Item(_) => None,
+            _ => None,
         }
     }
 
@@ -2817,14 +3311,17 @@ impl<'a> BodyChecker<'a> {
                 Some(_) => offers::field_value(self.env, &owner, position, name, &place),
                 None => offers::variant_value(self.env, &owner, position, name, &place),
             };
-            self.frame.locals[field].known = Some(Box::new(Known { value: KnownValue::Is(value), pattern: Pattern::Bind(field), id: field }));
+            self.frame.locals[field].known = Some(Box::new(Known { value: KnownValue::Is(value), pattern: Pattern::Bind(field), id: field, variable: None }));
             let note = Note::new(self.shown_part(name, ty.as_ref()), place.clone());
             let is_wrong = self.errors.len();
+            // Only one of these bodies runs in each round.
+            let versions = self.frame.scopes.clone();
             self.in_variants += is_variant as usize;
-            let body = self.scoped(|checker| {
+            let body = self.guarded_here(|checker| checker.scoped(|checker| {
                 checker.with_type_name(&for_.type_name, ty.clone(), |checker| checker.noted(note, |checker| checker.round(&for_.body, span)))
-            });
+            }));
             self.in_variants -= is_variant as usize;
+            self.frame.scopes = versions;
             if self.errors.len() > is_wrong {
                 return error_expr(span);
             }
@@ -3162,6 +3659,11 @@ impl<'a> BodyChecker<'a> {
     fn name(&mut self, name: &ast::QualifiedType, span: &Span, hint: Option<&Ty>) -> Expr {
         let text = &name.path[0].0;
         if name.path.len() == 1 {
+            if let Some(local) = self.compiler_variable(text) {
+                let place = span.start..span.start + text.chars().count();
+                let value = self.value_of_variable(local, &place);
+                return self.indexed(value, name);
+            }
             if let Some(id) = self.local(text, span) {
                 let ty = self.frame.locals[id].ty.clone();
                 return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
@@ -4217,10 +4719,10 @@ impl<'a> BodyChecker<'a> {
                 };
                 self.loop_(want, while_.otherwise.as_ref(), is_endless, span, |checker| {
                     let [ast::Condition { pattern: None, value: condition }] = &while_.conditions[..] else {
-                        return checker.while_let(while_, span);
+                        return checker.at_runtime(|checker| checker.while_let(while_, span));
                     };
                     let condition = Box::new(checker.check(condition, &Ty::Prim(Prim::Bool)));
-                    let body = Box::new(checker.round(&while_.body, span));
+                    let body = Box::new(checker.at_runtime(|checker| checker.round(&while_.body, span)));
                     unit_expr(ExprKind::While(condition, body), span)
                 })
             }
@@ -4273,7 +4775,7 @@ impl<'a> BodyChecker<'a> {
             value.ty = Ty::Never;
         }
         // A `break` in there belongs to the loop around this one.
-        let otherwise = otherwise.map(|body| Box::new(branches.check(self, |checker, want| checker.control(body, span, want))));
+        let otherwise = otherwise.map(|body| Box::new(branches.check(self, |checker, want| checker.at_runtime(|checker| checker.control(body, span, want)))));
         if let (Some(given), false) = (given, is_covered) {
             // Otherwise, there is an error about the `break` without a value.
             if plain.is_none() {
@@ -4479,7 +4981,7 @@ impl<'a> BodyChecker<'a> {
                 let copy_of = self.original(&value);
                 // The variables of the pattern are not there yet.
                 let otherwise = let_.otherwise.as_ref().map(|otherwise| {
-                    let otherwise = self.control(otherwise, span, Want::Nothing);
+                    let otherwise = self.at_runtime(|checker| checker.control(otherwise, span, Want::Nothing));
                     if otherwise.ty != Ty::Never && !otherwise.ty.has_error() {
                         let place = last(&otherwise).span.clone();
                         let ways = if self.frame.loops.is_empty() { "a `return`" } else { "a `return`, `break`, `continue`" };
@@ -4508,6 +5010,13 @@ impl<'a> BodyChecker<'a> {
                 unit_expr(ExprKind::Let(id, Box::new(value)), span)
             }
             Statement::Assign(assign) => self.assign(assign, span),
+            Statement::ConstLet(let_) if self.is_in_const() => return self.statement(&Statement::Let(let_.clone()), span, want),
+            Statement::ConstLet(let_) => self.const_let(let_, span),
+            Statement::ConstAssign(name, value) if self.is_in_const() => {
+                let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
+                self.assign(&ast::Assign { target: (target, name.1.clone()), value: value.clone() }, span)
+            }
+            Statement::ConstAssign(name, value) => self.const_assign(name, value, span),
             Statement::Break(value) => return self.break_(value.as_deref(), span),
             Statement::Continue => {
                 let Some(loop_) = self.this_loop("continue", span) else { return error_expr(span) };
@@ -4766,6 +5275,10 @@ impl<'a> BodyChecker<'a> {
         }
         if let ast::Expr::QualifiedIdent(name) = root {
             let text = &name.path[0].0;
+            if self.compiler_variable(text).is_some() {
+                self.assigned(&assign.value, Want::Value);
+                return self.failed(format!("only the compiler has `{0}`, so the program cannot change it. Write `const {0} = ...`", text), &assign.target.1);
+            }
             if self.local(text, &assign.target.1).is_none() {
                 let message = match self.env.lookup(self.module, text) {
                     _ if self.size_param(text).is_some() => format!("`{}` is a size, so it cannot be changed", text),
@@ -4831,6 +5344,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn if_(&mut self, if_: &ast::IfExpr, span: &Span, want: Want) -> Expr {
+        if if_.is_const && !self.is_in_const() {
+            return self.const_if(if_, span, want);
+        }
         let otherwise = (*if_.else_body).as_ref();
         let mut branches = Branches::new(match otherwise {
             Some(_) => want.clone(),
@@ -4842,11 +5358,11 @@ impl<'a> BodyChecker<'a> {
             // The variables of the patterns are only there in this branch.
             checked.push(self.scoped(|checker| {
                 let tests = checker.tests(conditions, if otherwise.is_some() { None } else { Some("Add an `else`") });
-                (tests, branches.check(checker, |checker, want| checker.control(body, span, want)))
+                (tests, branches.check(checker, |checker, want| checker.at_runtime(|checker| checker.control(body, span, want))))
             }));
         }
         let otherwise = otherwise.map(|body| {
-            branches.check(self, |checker, want| checker.control(body, span, want))
+            branches.check(self, |checker, want| checker.at_runtime(|checker| checker.control(body, span, want)))
         });
         let has_else = otherwise.is_some();
         let ty = if has_else { branches.ty() } else { Ty::unit() };
@@ -4882,7 +5398,7 @@ impl<'a> BodyChecker<'a> {
             return self.const_for(for_, span);
         }
         let values = self.expr(&for_.expr, None);
-        self.for_over(for_, values, span)
+        self.at_runtime(|checker| checker.for_over(for_, values, span))
     }
 
     fn for_over(&mut self, for_: &ast::ForExpr, values: Expr, span: &Span) -> Expr {
@@ -4945,30 +5461,12 @@ impl<'a> BodyChecker<'a> {
     /// All items of a list have the same type. So this is a loop over a constant, and what the body is compiled to does not depend on what is in
     /// the list. A `const` in the body that uses the item is a constant too, with a value for each round (`computed`).
     fn const_for(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
-        // The variables that this uses say if the compiler can compute it.
-        let result = self.frame.result.clone();
-        let around = std::mem::replace(&mut self.frame, Frame::new(result));
-        self.outer.push(around);
-        let mut found = self.source(&for_.expr);
         let place = for_.expr.1.clone();
-        let mut returns = None;
-        if let Source::Other(value) = &mut found {
-            returns = constants::returns(value);
-            // Such as a `Map`, an iterator, or a type of the program
-            let is_list = self.infer.element(&value.ty).is_some();
-            if !value.ty.has_error() && !is_list && self.infer.open_kind(&value.ty) != Some(Kind::Any) {
-                let values = std::mem::replace(value, error_expr(&place));
-                *value = self.collected(values, &place);
-            }
-        }
-        let around = self.outer.pop().expect("it was just added");
-        let frame = std::mem::replace(&mut self.frame, around);
+        let (found, frame, returns) = self.head(&for_.expr);
         let mut value = match found {
-            Source::Tuples(part, mut tuples, rounds) => {
-                let to = self.moved_in(frame);
-                tuples.iter_mut().for_each(|value| constants::renumber(value, &to));
+            Source::Tuples(part, tuples, rounds) => {
                 return match rounds == ANY_LENGTH {
-                    true => self.any_round(for_, part, tuples, span),
+                    true => self.guarded_here(|checker| checker.any_round(for_, part, tuples, span)),
                     false => self.const_rounds(for_, part, tuples, rounds, span),
                 };
             }
@@ -4986,8 +5484,10 @@ impl<'a> BodyChecker<'a> {
         let mut known = Vec::new();
         for (outer, inner, place) in frame.captures {
             let local = &self.frame.locals[outer];
-            if let (None, Some(_)) = (&local.known, &local.part) {
-                return self.failed(NO_CONST_VARIANT, &place);
+            if let (None, Some(part), true) = (&local.known, &local.part, self.variant_owner(&local.ty).is_some()) {
+                let value = KnownValue::Variant(part.clone());
+                known.push((inner, Box::new(Known { value, pattern: Pattern::Bind(inner), id: inner, variable: None })));
+                continue;
             }
             let Some(value) = &local.known else {
                 let message = format!(
@@ -5002,15 +5502,25 @@ impl<'a> BodyChecker<'a> {
             return self.failed("the type must be known before a loop. Add a type annotation", &place);
         };
         let ty = value.ty.clone();
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None };
         let list = typed::Closure { captures: Vec::new(), params: 0, result: ty, body };
-        let needs = self.loops_of(&known);
+        let mut needed = Items::new();
+        known.iter().for_each(|(_, known)| needed_items(known, &mut needed));
+        self.guards.iter().for_each(|(guard, _)| needed_items(guard, &mut needed));
+        let needs = self.loops_for(needed);
         let index = self.lists.len();
-        self.lists.push(ConstList { list: list.clone(), known: known.clone(), needs, item, is_counted: false });
+        self.lists.push(ConstList { list: list.clone(), known: known.clone(), needs, item, states: Vec::new(), guards: self.guards.clone(), is_counted: false });
+        let Some(changed) = self.states_of(index, for_, span) else { return error_expr(span) };
         // Those are written out one after another, and need no constant.
         let is_all = matches!(list.body.value.kind, ExprKind::Fields(_) | ExprKind::Variants(_));
-        let values = if is_all { list.body.value.clone() } else { self.computed(list, known, &place) };
-        self.scoped(|checker| {
+        let values = if is_all { list.body.value.clone() } else { self.computed(What::Call(list, known), &place) };
+        let loop_ = self.guarded_here(|checker| checker.scoped(|checker| {
+            for (state, (name, _)) in changed.iter().enumerate() {
+                let local = checker.frame.locals[checker.frame.find(name).expect("it is there")].clone();
+                checker.frame.scopes.last_mut().expect("it was just added").insert(name.clone(), checker.frame.locals.len());
+                checker.frame.locals.push(local);
+                checker.new_version(name, KnownValue::State(index, state));
+            }
             let i32_ = Ty::Prim(Prim::Int(32, true));
             let position = checker.declare(position_name(index), i32_.clone());
             checker.known_loop = Some(index);
@@ -5029,7 +5539,163 @@ impl<'a> BodyChecker<'a> {
                 **body = unit_expr(ExprKind::Block(vec![next, inner]), span);
             }
             unit_expr(ExprKind::Block(vec![unit_expr(ExprKind::Let(position, Box::new(start)), &place), loop_]), span)
-        })
+        }));
+        for (name, last) in changed {
+            self.new_version(&name, last);
+        }
+        loop_
+    }
+
+    /// What a loop over a list does to each `const let` outside of it: the names, and what they are after it. The list is not written out, so a `const` in it is a table
+    /// with a value for each round. What such a variable is at the start of each round is computed by a program that only has the lines with a `const`:
+    ///
+    ///     let n = n
+    ///     let all = []
+    ///     for x in list:
+    ///         all.mut.push(n.share)
+    ///         n = n + x
+    ///     all
+    fn states_of(&mut self, index: usize, for_: &ast::ForExpr, span: &Span) -> Option<Vec<(String, KnownValue)>> {
+        // No other name has a space.
+        const ALL: &str = "all states";
+        let lines = const_lines(&for_.body);
+        let mut names = Vec::new();
+        changed_names(&lines, &mut names);
+        let depth = self.runtime;
+        names.retain(|name| {
+            let variable = self.compiler_variable(name).filter(|_| self.frame.find(name).is_some()).and_then(|local| local.known?.variable);
+            variable.map_or(false, |found| found == depth)
+        });
+        // Without a variable, it only says how many rounds there are before a `break`.
+        let is_only_count = names.is_empty() && has_break(&lines);
+        let place = |expr: ast::Expr| (expr, for_.expr.1.clone());
+        let ident = |name: &str| place(ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![(name.to_string(), for_.expr.1.clone())], type_args: Vec::new() }));
+        let access = |expr, op| place(ast::Expr::Access(Box::new(expr), op));
+        let value = |expr: Spanned<ast::Expr>| Box::new(AssignExpr::Expr(Box::new(expr)));
+        let statement = |statement: Statement| (statement, for_.expr.1.clone());
+        let let_ = |name: &str, given: Spanned<ast::Expr>| {
+            let pattern = ast::Pattern::Name((name.to_string(), for_.expr.1.clone()), None);
+            statement(Statement::Let(Box::new(ast::Let { pattern, ty: None, value: value(given), otherwise: None })))
+        };
+        let loop_ = |body: Vec<Spanned<Statement>>| {
+            let for_ = ast::ForExpr { pattern: for_.pattern.clone(), expr: for_.expr.clone(), body: Box::new(ControlExpr::Block(ast::Block { body })), otherwise: None, is_const: false, type_name: None };
+            statement(Statement::Expr(Box::new(AssignExpr::BlockExpr(Box::new(BlockExpr::For(for_)), span.clone()))))
+        };
+        let mut found = Vec::new();
+        const COUNT: &str = "rounds";
+        for name in names.iter().map(|name| &name[..]).chain(is_only_count.then_some(COUNT)) {
+            let ty = if is_only_count { Ty::Prim(Prim::Int(32, true)) } else { self.compiler_variable(name).expect("it was just looked at").ty };
+            let mut start: Vec<_> = names.iter().map(|name| let_(name, access(ident(name), ast::AccessOp::Share))).collect();
+            if is_only_count {
+                start.push(let_(COUNT, place(ast::Expr::Literal(Literal::Nat(0)))));
+            }
+            let push = place(ast::Expr::Member(Box::new(access(ident(ALL), ast::AccessOp::Mut)), ("push".to_string(), for_.expr.1.clone())));
+            let push = place(ast::Expr::Call(Box::new(push), vec![(None, access(ident(name), ast::AccessOp::Share))]));
+            let mut body = vec![statement(Statement::Expr(value(push)))];
+            body.extend(lines.iter().cloned());
+            let mut all = start.clone();
+            all.extend([let_(ALL, place(ast::Expr::List(Vec::new()))), loop_(body), statement(Statement::Expr(value(ident(ALL))))]);
+            let mut last = start;
+            last.extend([loop_(lines.clone()), statement(Statement::Expr(value(ident(name))))]);
+            // Whatever is wrong in these lines is found again where they are.
+            let uses = self.index.take();
+            let known = self.errors.len();
+            let states = self.fixed_parts(&ControlExpr::Block(ast::Block { body: all }), span, None, None);
+            let last = self.fixed_parts(&ControlExpr::Block(ast::Block { body: last }), span, None, Some(&ty));
+            self.index = uses;
+            let (Some((closure, needed)), Some((after, after_needs)), true) = (states, last, self.errors.len() == known) else { return None };
+            let Some(states) = self.number(What::Call(closure, needed), span) else { return None };
+            let needs = states.loops.clone();
+            let states = condition(KnownValue::Fixed(Box::new(states)));
+            self.lists[index].needs.extend(needs);
+            self.lists[index].states.push((states, ty));
+            if !is_only_count {
+                let last = self.number(What::Call(after, after_needs), span)?;
+                found.push((name.to_string(), KnownValue::Fixed(Box::new(last))));
+            }
+        }
+        Some(found)
+    }
+
+    /// What is after the `in` of a `const for`. A tuple belongs to the function. Anything else is still like a function of its own, whose variables come with it, and
+    /// where a `return` is.
+    fn head(&mut self, items: &Spanned<ast::Expr>) -> (Source, Frame, Option<Span>) {
+        // The variables that this uses say if the compiler can compute it.
+        let result = self.frame.result.clone();
+        let is_const = self.frame.is_const;
+        let around = std::mem::replace(&mut self.frame, Frame { is_head: true, ..Frame::new(result) });
+        self.outer.push(around);
+        let mut found = self.source(items);
+        let mut returns = None;
+        if let Source::Other(value) = &mut found {
+            returns = constants::returns(value);
+            // Such as a `Map`, an iterator, or a type of the program
+            let is_list = self.infer.element(&value.ty).is_some();
+            if !value.ty.has_error() && !is_list && self.infer.open_kind(&value.ty) != Some(Kind::Any) {
+                let values = std::mem::replace(value, error_expr(&items.1));
+                *value = self.collected(values, &items.1);
+            }
+        }
+        let around = self.outer.pop().expect("it was just added");
+        let frame = std::mem::replace(&mut self.frame, around);
+        let Source::Tuples(part, mut tuples, rounds) = found else { return (found, frame, returns) };
+        let to = self.moved_in(frame);
+        tuples.iter_mut().for_each(|value| constants::renumber(value, &to));
+        let written = tuples.iter().map(|tuple| match &tuple.kind {
+            ExprKind::Tuple(items) if !is_const => items.iter().map(|item| self.value_with(item)).collect(),
+            _ => Vec::new(),
+        });
+        self.written = written.collect();
+        tuples.iter_mut().for_each(|value| self.with_variables(value));
+        (Source::Tuples(part, tuples, rounds), Frame::new(Ty::Error), None)
+    }
+
+    /// The program only gets the value of a `const let`.
+    fn with_variables(&mut self, value: &mut Expr) {
+        if let ExprKind::Local(id) = value.kind {
+            let local = &self.frame.locals[id];
+            if local.known.as_ref().map_or(false, |known| known.variable.is_some()) {
+                let local = Local { origin: None, ..local.clone() };
+                *value = self.value_of_variable(local, &value.span.clone());
+            }
+            return;
+        }
+        value.children_mut(&mut |child| self.with_variables(child));
+    }
+
+    /// How the compiler gets a value, if it knows all variables in it.
+    fn value_with(&self, value: &Expr) -> Option<KnownValue> {
+        fn variables_in(expr: &Expr, found: &mut Vec<LocalId>) -> bool {
+            use ExprKind::*;
+            if let Local(id) = expr.kind {
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+                return true;
+            }
+            let mut is_simple = matches!(
+                expr.kind,
+                Literal(_) | Const(_) | Fixed(..) | Tuple(_) | Unary(..) | Binary(..) | Variant(..) | Record(_) | List(_) | Name(_) | OneOf(_) | Coerce(_) | Convert(_) | Func(..) | Field(..) | Access(ast::AccessOp::Share, _)
+            );
+            expr.children(&mut |child| is_simple &= variables_in(child, found));
+            is_simple
+        }
+        let mut found = Vec::new();
+        if !variables_in(value, &mut found) {
+            return None;
+        }
+        if found.is_empty() {
+            return Some(KnownValue::Is(value.clone()));
+        }
+        let known: Vec<_> = found.iter().enumerate().map(|(new, id)| Some((new, self.frame.locals[*id].known.clone()?))).collect::<Option<_>>()?;
+        let locals = found.iter().map(|id| plain_local(self.frame.locals[*id].ty.clone())).collect();
+        let mut to = vec![0; self.frame.locals.len()];
+        found.iter().enumerate().for_each(|(new, id)| to[*id] = new);
+        let mut value = value.clone();
+        constants::renumber(&mut value, &to);
+        let ty = value.ty.clone();
+        let body = typed::Body { locals, value, ..nothing() };
+        Some(KnownValue::Of(Box::new(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }), known))
     }
 
     /// The variables of what was checked like a function of its own become those of this one. Gives their new numbers.
@@ -5170,6 +5836,12 @@ impl<'a> BodyChecker<'a> {
         let start = tuples[0].span.clone();
         let Ty::Param(whole) = self.infer.shallow(&tuples[0].ty).unheld().clone() else { unreachable!("it is any tuple") };
         let param = self.infer.generics[whole.index].clone();
+        let mut changed = Vec::new();
+        changed_names(&const_lines(&for_.body), &mut changed);
+        if let Some(name) = changed.iter().find(|name| self.compiler_variable(name).is_some()) {
+            let message = format!("this goes through any tuple, and the compiler does not know yet how many rounds there are. So `{}` cannot change in here. Use a variable of the program", name);
+            return self.failed(message, for_.pattern.span());
+        }
         let is_whole = |ty: &Ty| matches!(self.infer.shallow(ty).unheld(), Ty::Param(other) if other.index == whole.index);
         if let Some(other) = tuples.iter().find(|value| !is_whole(&value.ty)) {
             let place = other.span.clone();
@@ -5305,16 +5977,20 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let mut items = taken_apart_first(&self.infer, tuples, patterns, for_.pattern.span());
+        let guards = self.guards.len();
         for (round, (scope, mut start)) in starts.into_iter().enumerate() {
             let note = Note::new(format!("this is {} in round {}", part.shown(round, &types, self), round + 1), for_.pattern.span().clone());
             let before = self.errors.len();
             self.frame.scopes.push(scope);
             let ty = part.type_in(round, &types);
             let is_variant = matches!(part, Part::Variant(..));
+            let guards = self.guards.len();
             self.in_variants += is_variant as usize;
             let body = self.with_type_name(&for_.type_name, ty, |checker| checker.noted(note, |checker| checker.round(&for_.body, span)));
             self.in_variants -= is_variant as usize;
             self.frame.scopes.pop();
+            self.left.iter_mut().for_each(|left| left.scopes.truncate(self.frame.scopes.len()));
+            self.come_together(Leaves::Round, guards);
             // Most of what is known about a field is written where it is needed.
             start.retain(|item| match &item.kind {
                 ExprKind::Let(id, _) if self.frame.locals[*id].known.is_some() => offers::is_used(&body, *id),
@@ -5326,6 +6002,7 @@ impl<'a> BodyChecker<'a> {
                 break;
             }
         }
+        self.come_together(Leaves::Loop, guards);
         unit_expr(ExprKind::Block(items), span)
     }
 
@@ -5366,9 +6043,9 @@ impl<'a> BodyChecker<'a> {
                 let first = self.frame.locals.len();
                 let found = self.irrefutable(pattern, &types[*tuple][round]);
                 let whole = &tuples[*tuple];
-                match &whole.kind {
-                    ExprKind::Tuple(items) if constants::is_closed(&items[round]) => self.know(first, KnownValue::Is(items[round].clone()), &found),
-                    ExprKind::Const(_) | ExprKind::Fixed(_) => {
+                match (&whole.kind, self.written.get(*tuple).and_then(|items| items.get(round)).cloned().flatten()) {
+                    (ExprKind::Tuple(_), Some(value)) => self.know(first, value, &found),
+                    (ExprKind::Const(_) | ExprKind::Fixed(..), _) => {
                         let mut all = vec![Pattern::Any; types[*tuple].len()];
                         all[round] = found.clone();
                         self.know(first, KnownValue::Is(whole.clone()), &Pattern::Tuple(all));
@@ -5394,7 +6071,7 @@ impl<'a> BodyChecker<'a> {
     /// Whether nothing else has this value.
     fn is_new(&self, value: &Expr) -> bool {
         let is_lent = matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut | ast::AccessOp::Ref, _)) || self.gives_mut(value) || self.gives_ref(value);
-        let is_known = matches!(value.kind, ExprKind::Const(_) | ExprKind::Fixed(_)) || constants::is_closed(value);
+        let is_known = matches!(value.kind, ExprKind::Const(_) | ExprKind::Fixed(..)) || constants::is_closed(value);
         !is_lent && !is_known && permissions::Path::of(value).is_none() && !matches!(self.infer.shallow(&value.ty), Ty::Held(..))
     }
 
@@ -5413,21 +6090,148 @@ impl<'a> BodyChecker<'a> {
     fn know(&mut self, first: LocalId, value: KnownValue, pattern: &Pattern) {
         for id in first..self.frame.locals.len() {
             if permissions::binds(pattern, id) {
-                self.frame.locals[id].known = Some(Box::new(Known { value: value.clone(), pattern: pattern.clone(), id }));
+                self.frame.locals[id].known = Some(Box::new(Known { value: value.clone(), pattern: pattern.clone(), id, variable: None }));
             }
         }
     }
 
-    /// The loops whose items are needed for these variables, also for the lists of other loops.
-    fn loops_of(&self, known: &[(LocalId, Box<Known>)]) -> BTreeSet<usize> {
-        let mut loops = BTreeSet::new();
-        for (_, known) in known {
-            if let KnownValue::Item(index) = known.value {
-                loops.insert(index);
-                loops.extend(&self.lists[index].needs);
+    /// The loops whose items are needed, also for the lists of other loops.
+    fn loops_for(&self, found: Items) -> BTreeSet<usize> {
+        let loops: BTreeSet<usize> = found.into_keys().map(|(index, _)| index).filter(|index| *index != VARIANT).collect();
+        let needs: Vec<usize> = loops.iter().flat_map(|index| self.lists[*index].needs.iter().copied()).collect();
+        loops.into_iter().chain(needs).collect()
+    }
+
+    /// How the compiler gets a value that it knows, before a pattern takes it apart. `ty` is its type.
+    fn value_of(&self, known: &Known, ty: &Ty, items: &Items, span: &Span) -> Expr {
+        let local = |(id, ty): &(LocalId, Ty)| Expr { kind: ExprKind::Local(*id), ty: ty.clone(), span: span.clone() };
+        let shared = |value: Expr| Expr { ty: value.ty.clone(), span: span.clone(), kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)) };
+        match &known.value {
+            KnownValue::Is(value) => value.clone(),
+            KnownValue::Item(index) => shared(local(&items[&(*index, None)])),
+            KnownValue::State(index, state) => shared(local(&items[&(*index, Some(*state))])),
+            KnownValue::Variant(part) => shared(local(&items[&(VARIANT, Some(part.index))])),
+            KnownValue::Outside(_) => unreachable!("this is only there in a `const`"),
+            KnownValue::Of(closure, known) => called_here(self.with_known((**closure).clone(), known, items, span), span),
+            KnownValue::Fixed(value) => {
+                let variants = |items: &Items| value.variants.iter().map(|part| local(&items[&(VARIANT, Some(*part))])).collect();
+                let whole = |items: &Items| Expr { kind: ExprKind::Fixed(value.number, variants(items)), ty: value.whole.clone(), span: span.clone() };
+                if value.loops.is_empty() && !value.is_guarded {
+                    return whole(items);
+                }
+                let mut closure = typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body: nothing() };
+                let mut needed = Items::new();
+                needed_items(known, &mut needed);
+                let inside = capture_items(&mut closure, &needed, items, span);
+                let mut found = whole(&inside);
+                for index in &value.loops {
+                    let ty = self.infer.element(&found.ty).unwrap_or(Ty::Error);
+                    let kind = ExprKind::Index(Box::new(found), Box::new(local(&inside[&(*index, Some(POSITION))])));
+                    found = Expr { kind, ty, span: span.clone() };
+                }
+                closure.body.value = shared(found);
+                if value.is_guarded {
+                    let id = closure.body.locals.len();
+                    closure.body.locals.push(plain_local(ty.clone()));
+                    let value = std::mem::replace(&mut closure.body.value, error_expr(span));
+                    closure.body.value = self.without_guards(value, id, ty, span);
+                }
+                called_here(closure, span)
             }
         }
-        loops
+    }
+
+    /// The same after the pattern.
+    fn part_of_value(&self, known: &Known, ty: &Ty, items: &Items, span: &Span) -> Expr {
+        if let Pattern::Bind(_) = known.pattern {
+            return self.value_of(known, ty, items, span);
+        }
+        let value = Expr { kind: ExprKind::Local(0), ty: ty.clone(), span: span.clone() };
+        let value = Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)), ty: ty.clone(), span: span.clone() };
+        let body = typed::Body { locals: vec![plain_local(ty.clone())], value, ..nothing() };
+        let closure = typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body };
+        called_here(self.with_known(closure, &[(0, Box::new(known.clone()))], items, span), span)
+    }
+
+    /// `value` if the compiler gets there, and `otherwise` if not.
+    fn guarded(&self, guards: &[Guard], items: &Items, value: Expr, otherwise: &Expr, span: &Span) -> Expr {
+        guards.iter().rev().fold(value, |value, (condition, expected)| {
+            let asked = self.value_of(condition, &Ty::Prim(Prim::Bool), items, span);
+            let ty = value.ty.clone();
+            let (yes, no) = if *expected { (value, otherwise.clone()) } else { (otherwise.clone(), value) };
+            Expr { kind: ExprKind::If(Box::new(asked), Box::new(yes), Some(Box::new(no))), ty, span: span.clone() }
+        })
+    }
+
+    /// A function without parameters that first makes the variables which it needs. `items` has those that are the item of a loop.
+    fn with_known(&self, mut closure: typed::Closure, known: &[(LocalId, Box<Known>)], items: &Items, span: &Span) -> typed::Closure {
+        let mut needed = Items::new();
+        known.iter().for_each(|(_, known)| needed_items(known, &mut needed));
+        let inside = capture_items(&mut closure, &needed, items, span);
+        let mut start = Vec::new();
+        for (inner, known) in known {
+            let local = &mut closure.body.locals[*inner];
+            (local.is_param, local.is_captured) = (false, false);
+            let value = self.value_of(known, &type_before(known, &local.ty), &inside, span);
+            let pattern = constants::rebind(&known.pattern, &|id| if id == known.id { Pattern::Bind(*inner) } else { Pattern::Any });
+            start.push(match pattern {
+                Pattern::Bind(id) => unit_expr(ExprKind::Let(id, Box::new(value)), span),
+                pattern => unit_expr(ExprKind::Destructure(pattern, Box::new(value), None), span),
+            });
+        }
+        if !start.is_empty() {
+            let value = std::mem::replace(&mut closure.body.value, error_expr(span));
+            let ty = value.ty.clone();
+            start.push(value);
+            closure.body.value = Expr { kind: ExprKind::Block(start), ty, span: span.clone() };
+        }
+        closure
+    }
+
+    /// What to compute, for these items of loops. In a `const if`, it is `Some(value)`, or `None` if the compiler does not get there. So a `const panic(...)` only stops
+    /// it in the branch that counts.
+    fn with_guards(&self, part: &Computed, items: &Items, span: &Span) -> typed::Closure {
+        let mut whole = typed::Closure { captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
+        let mut needed = Items::new();
+        part.what.each_known(&mut |known| needed_items(known, &mut needed));
+        part.guards.iter().for_each(|(guard, _)| needed_items(guard, &mut needed));
+        let inside = capture_items(&mut whole, &needed, items, span);
+        let value = match &part.what {
+            What::Call(closure, known) => called_here(self.with_known(closure.clone(), known, &inside, span), span),
+            What::Choice(all, ty) => {
+                let [condition, yes, no] = &**all;
+                let asked = self.value_of(condition, &Ty::Prim(Prim::Bool), &inside, span);
+                let (yes, no) = (self.part_of_value(yes, ty, &inside, span), self.part_of_value(no, ty, &inside, span));
+                Expr { kind: ExprKind::If(Box::new(asked), Box::new(yes), Some(Box::new(no))), ty: ty.clone(), span: span.clone() }
+            }
+        };
+        if part.guards.is_empty() {
+            (whole.body.value, whole.result) = (value, part.what.ty());
+            return whole;
+        }
+        let Some(option) = self.env.prelude_type("Option") else { return whole };
+        let ty = Ty::Named(option, vec![value.ty.clone()]);
+        let variant = |name: &str, values: Vec<Expr>| Expr { kind: ExprKind::Variant(self.option_variant(name), values), ty: ty.clone(), span: span.clone() };
+        let found = variant("Some", vec![value]);
+        whole.body.value = self.guarded(&part.guards, &inside, found, &variant("None", Vec::new()), span);
+        whole.result = ty;
+        whole
+    }
+
+    fn option_variant(&self, name: &str) -> usize {
+        let variants = self.env.prelude_type("Option").and_then(|id| self.env.variants(id)).unwrap_or_default();
+        variants.iter().position(|variant| variant.name == name).unwrap_or_default()
+    }
+
+    /// The value in the `Some`, which is there wherever the program uses it.
+    fn without_guards(&self, value: Expr, id: LocalId, ty: &Ty, span: &Span) -> Expr {
+        let Some(option) = self.env.prelude_type("Option") else { return error_expr(span) };
+        let Some(Symbol::Func(panic)) = self.env.lookup(PRELUDE, "panic") else { return error_expr(span) };
+        let found = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
+        let message = Expr { kind: ExprKind::Literal(Literal::Str("this branch is never used".to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
+        let never = Expr { kind: ExprKind::Call(Callee::Func(panic, Vec::new()), vec![(0, message)]), ty: Ty::Never, span: span.clone() };
+        let some = Pattern::Variant { of: Cases::Enum(option), index: self.option_variant("Some"), values: vec![Pattern::Bind(id)] };
+        Expr { kind: ExprKind::Match(Box::new(value), vec![(some, found), (Pattern::Any, never)]), ty: ty.clone(), span: span.clone() }
     }
 
     /// A value that the compiler computes with some variables that it knows. If one is an item of a list, there is a value for each item, in a constant
@@ -5438,71 +6242,69 @@ impl<'a> BodyChecker<'a> {
     ///     for x in list:
     ///         all.mut.push(the same for the next loop, whose list can use `x`)
     ///     all
-    fn computed(&mut self, closure: typed::Closure, known: Vec<(LocalId, Box<Known>)>, span: &Span) -> Expr {
-        let loops: Vec<usize> = self.loops_of(&known).into_iter().collect();
-        let fixed = |closure: typed::Closure| {
-            let ty = closure.result.clone();
-            Expr { kind: ExprKind::Fixed(Box::new(closure)), ty, span: span.clone() }
-        };
-        if loops.is_empty() {
-            return fixed(with_known(closure, &known, &HashMap::new(), span));
-        }
-        let mut locals = Vec::new();
-        let value = self.table(closure, &known, &loops, &mut HashMap::new(), &mut locals, span);
-        let body = typed::Body { locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
-        let mut value = fixed(typed::Closure { captures: Vec::new(), params: 0, result: body.value.ty.clone(), body });
-        for index in loops {
-            self.lists[index].is_counted = true;
-            let Some(position) = self.local(&position_name(index), span) else { return error_expr(span) };
-            let position = Expr { kind: ExprKind::Local(position), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
-            let ty = self.infer.element(&value.ty).unwrap_or(Ty::Error);
-            value = Expr { kind: ExprKind::Index(Box::new(value), Box::new(position)), ty, span: span.clone() };
-        }
-        value
-    }
-
-    /// The part of `computed` for the remaining loops. `items` has the variables for those that are around it.
-    fn table(
-        &self,
-        closure: typed::Closure,
-        known: &[(LocalId, Box<Known>)],
-        loops: &[usize],
-        items: &mut HashMap<usize, (LocalId, Ty)>,
-        locals: &mut Vec<Local>,
-        span: &Span,
-    ) -> Expr {
-        let called = |closure: typed::Closure| {
-            let ty = closure.result.clone();
-            let function = Expr { ty: Ty::Func(Vec::new(), Box::new(ty.clone())), kind: ExprKind::Closure(Box::new(closure)), span: span.clone() };
-            Expr { kind: ExprKind::Call(Callee::Value(Box::new(function)), Vec::new()), ty, span: span.clone() }
-        };
-        let Some((index, inner)) = loops.split_first() else { return called(with_known(closure, known, items, span)) };
+    ///
+    /// `items` has the variables for the loops that are around this.
+    fn table(&self, part: &Computed, loops: &[usize], items: &mut Items, locals: &mut Vec<Local>, span: &Span) -> Expr {
+        let Some((index, inner)) = loops.split_first() else { return called_here(self.with_guards(part, items, span), span) };
         let (Some(vec), Some(push)) = (self.env.vec, self.env.vec.and_then(|vec| self.env.methods.get(&(Head::Named(vec), "push".to_string())))) else {
             return error_expr(span);
         };
-        let ConstList { list, known: needed, item, .. } = &self.lists[*index];
+        let ConstList { list, known: needed, item, states, guards, .. } = &self.lists[*index];
         let mut declare = |ty: &Ty| {
             locals.push(plain_local(ty.clone()));
             locals.len() - 1
         };
         let local = |id: LocalId, ty: &Ty| Box::new(Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() });
+        let nothing = |ty: &Ty| Expr { kind: ExprKind::List(Vec::new()), ty: ty.clone(), span: span.clone() };
+        let i32_ = Ty::Prim(Prim::Int(32, true));
+        let number = |value: u64| Box::new(Expr { kind: ExprKind::Literal(Literal::Nat(value)), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() });
         let (source, each) = (declare(&list.result), declare(item));
-        let start = unit_expr(ExprKind::Let(source, Box::new(called(with_known(list.clone(), needed, items, span)))), span);
-        items.insert(*index, (each, item.clone()));
-        let value = self.table(closure, known, inner, items, locals, span);
+        // If the compiler does not get to the loop, there is nothing to go through.
+        let value = called_here(self.with_known(list.clone(), needed, items, span), span);
+        let is_list = self.env.vec.map_or(false, |vec| matches!(&list.result, Ty::Named(id, _) if *id == vec));
+        let value = if is_list { self.guarded(guards, items, value, &nothing(&list.result), span) } else { value };
+        let mut start = vec![unit_expr(ExprKind::Let(source, Box::new(value)), span)];
+        let mut body = Vec::new();
+        let mut counted = None;
+        let at = declare(&i32_);
+        start.push(unit_expr(ExprKind::Let(at, number(0)), span));
+        items.insert((*index, Some(POSITION)), (at, i32_.clone()));
+        if !states.is_empty() {
+            for (state, (known, ty)) in states.iter().enumerate() {
+                let all_ty = Ty::Named(vec, vec![ty.clone()]);
+                let (all, one) = (declare(&all_ty), declare(ty));
+                counted = Some((at, all, all_ty.clone()));
+                let value = self.guarded(guards, items, self.value_of(known, &all_ty, items, span), &nothing(&all_ty), span);
+                start.push(unit_expr(ExprKind::Let(all, Box::new(value)), span));
+                let value = Expr { kind: ExprKind::Index(local(all, &all_ty), local(at, &i32_)), ty: ty.clone(), span: span.clone() };
+                let value = Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)), ty: ty.clone(), span: span.clone() };
+                body.push(unit_expr(ExprKind::Let(one, Box::new(value)), span));
+                items.insert((*index, Some(state)), (one, ty.clone()));
+            }
+        }
+        items.insert((*index, None), (each, item.clone()));
+        let value = self.table(part, inner, items, locals, span);
         let ty = Ty::Named(vec, vec![value.ty.clone()]);
         locals.push(plain_local(ty.clone()));
         let all = locals.len() - 1;
-        let nothing = Expr { kind: ExprKind::List(Vec::new()), ty: ty.clone(), span: span.clone() };
         let changed = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, local(all, &ty)), ty: ty.clone(), span: span.clone() };
         let push = ExprKind::Call(Callee::Func(*push, vec![value.ty.clone()]), vec![(0, changed), (1, value)]);
-        let items = vec![
-            unit_expr(ExprKind::Let(all, Box::new(nothing)), span),
-            start,
-            unit_expr(ExprKind::For(each, local(source, &list.result), Box::new(unit_expr(push, span))), span),
-            Expr { kind: ExprKind::Access(ast::AccessOp::Give, local(all, &ty)), ty: ty.clone(), span: span.clone() },
-        ];
-        Expr { kind: ExprKind::Block(items), ty, span: span.clone() }
+        body.push(unit_expr(push, span));
+        let next = Expr { kind: ExprKind::Binary(local(at, &i32_), BinaryOp::Add, number(1)), ty: i32_.clone(), span: span.clone() };
+        body.push(unit_expr(ExprKind::Assign(local(at, &i32_), Box::new(next)), span));
+        let mut body = unit_expr(ExprKind::Block(body), span);
+        // The compiler does not get to the rounds after a `break`.
+        if let (Some((at, states, states_ty)), Some(len)) = (counted, self.env.methods.get(&(Head::Named(vec), "len".to_string()))) {
+            let Ty::Named(_, args) = &states_ty else { unreachable!("it is a `Vec`") };
+            let len = Expr { kind: ExprKind::Call(Callee::Func(*len, args.clone()), vec![(0, *local(states, &states_ty))]), ty: i32_.clone(), span: span.clone() };
+            let is_there = Expr { kind: ExprKind::Binary(local(at, &i32_), BinaryOp::Less, Box::new(len)), ty: Ty::Prim(Prim::Bool), span: span.clone() };
+            body = unit_expr(ExprKind::If(Box::new(is_there), Box::new(body), None), span);
+        }
+        let mut found = vec![unit_expr(ExprKind::Let(all, Box::new(nothing(&ty))), span)];
+        found.extend(start);
+        found.push(unit_expr(ExprKind::For(each, local(source, &list.result), Box::new(body)), span));
+        found.push(Expr { kind: ExprKind::Access(ast::AccessOp::Give, local(all, &ty)), ty: ty.clone(), span: span.clone() });
+        Expr { kind: ExprKind::Block(found), ty, span: span.clone() }
     }
 
     /// How to write a loop so that it changes what it goes through, or nothing if that is not possible.
@@ -5872,7 +6674,7 @@ impl<'a> BodyChecker<'a> {
                         start.extend(variant.and_then(|(_, start)| start));
                         checker.in_variants += is_known as usize;
                         let body = branches
-                            .check(checker, |checker, want| checker.control(&branch.body, span, want));
+                            .check(checker, |checker, want| checker.at_runtime(|checker| checker.control(&branch.body, span, want)));
                         checker.in_variants -= is_known as usize;
                         starting(start, body)
                     })
@@ -5959,7 +6761,7 @@ impl<'a> BodyChecker<'a> {
         }
         let Round::One(of, position, shown) = round else { return (id, None) };
         let value = offers::variant_value(self.env, of, *position, shown, &name.1);
-        self.frame.locals[id].known = Some(Box::new(Known { value: KnownValue::Is(value.clone()), pattern: Pattern::Bind(id), id }));
+        self.frame.locals[id].known = Some(Box::new(Known { value: KnownValue::Is(value.clone()), pattern: Pattern::Bind(id), id, variable: None }));
         (id, Some(unit_expr(ExprKind::Let(id, Box::new(value)), &name.1)))
     }
 
@@ -6527,7 +7329,6 @@ enum Round {
 
 const NO_MUT_VALUES: &str = "all values of a variant together can only be read. Leave out the `.mut`";
 const NOT_THIS_VARIANT: &str = "the compiler has to know which variant this is. That is only so for the variable of a `const for variant in T.variants`";
-const NO_CONST_VARIANT: &str = "a `const` cannot use the variable of a `const for` in a `match` yet. Leave out the `const`";
 
 /// What `**order` is for.
 enum Needed<'n> {
@@ -6641,40 +7442,197 @@ fn plain_local(ty: Ty) -> Local {
     }
 }
 
-/// A function without parameters that first makes the variables which it needs. `items` has those that are the item of a loop.
-fn with_known(mut closure: typed::Closure, known: &[(LocalId, Box<Known>)], items: &HashMap<usize, (LocalId, Ty)>, span: &Span) -> typed::Closure {
-    let mut captured: HashMap<usize, LocalId> = HashMap::new();
-    let mut start = Vec::new();
-    for (inner, known) in known {
-        let value = match &known.value {
-            KnownValue::Is(value) => value.clone(),
-            KnownValue::Item(index) => {
-                let (item, ty) = &items[index];
-                let local = |id: LocalId| Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
-                let id = *captured.entry(*index).or_insert_with(|| {
-                    let id = closure.body.locals.len();
-                    closure.body.locals.push(Local { name: "this item".to_string(), is_param: true, is_captured: true, ..plain_local(ty.clone()) });
-                    closure.captures.push(typed::Capture { place: local(*item), id, changes: false });
-                    id
-                });
-                Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(local(id))), ty: ty.clone(), span: span.clone() }
+/// Something that the compiler computes, and each `const if` around it.
+struct Computed {
+    what: What,
+    guards: Vec<Guard>,
+}
+
+enum What {
+    /// What a function without parameters gives, with the values for its first variables.
+    Call(typed::Closure, Vec<(LocalId, Box<Known>)>),
+    /// A condition, and the value in both cases. Only that one is looked at.
+    Choice(Box<[Known; 3]>, Ty),
+}
+
+impl What {
+    fn each_known(&self, each: &mut dyn FnMut(&Known)) {
+        match self {
+            What::Call(_, known) => known.iter().for_each(|(_, known)| each(known)),
+            What::Choice(all, _) => all.iter().for_each(each),
+        }
+    }
+
+    fn ty(&self) -> Ty {
+        match self {
+            What::Call(closure, _) => closure.result.clone(),
+            What::Choice(_, ty) => ty.clone(),
+        }
+    }
+}
+
+/// The type of a value before its pattern takes it apart, if this is what the variable has.
+fn type_before(known: &Known, ty: &Ty) -> Ty {
+    match &known.value {
+        KnownValue::Fixed(value) => value.ty.clone(),
+        _ => ty.clone(),
+    }
+}
+
+/// Call this function right here.
+fn called_here(closure: typed::Closure, span: &Span) -> Expr {
+    let ty = closure.result.clone();
+    let function = Expr { ty: Ty::Func(Vec::new(), Box::new(ty.clone())), kind: ExprKind::Closure(Box::new(closure)), span: span.clone() };
+    Expr { kind: ExprKind::Call(Callee::Value(Box::new(function)), Vec::new()), ty, span: span.clone() }
+}
+
+/// The items and states of loops that this value needs.
+fn needed_items(known: &Known, found: &mut Items) {
+    match &known.value {
+        KnownValue::Is(_) | KnownValue::Outside(_) => {}
+        KnownValue::Item(index) => drop(found.insert((*index, None), (0, Ty::Error))),
+        KnownValue::State(index, state) => drop(found.insert((*index, Some(*state)), (0, Ty::Error))),
+        KnownValue::Variant(part) => drop(found.insert((VARIANT, Some(part.index)), (0, Ty::Error))),
+        KnownValue::Of(_, known) => known.iter().for_each(|(_, known)| needed_items(known, found)),
+        KnownValue::Fixed(value) => {
+            found.extend(value.loops.iter().map(|index| ((*index, Some(POSITION)), (0, Ty::Error))));
+            found.extend(value.variants.iter().map(|part| ((VARIANT, Some(*part)), (0, Ty::Error))));
+        }
+    }
+}
+
+/// Let a function use these variables of the one around it. Gives what they are called in there.
+fn capture_items(closure: &mut typed::Closure, needed: &Items, items: &Items, span: &Span) -> Items {
+    let mut inside = Items::new();
+    for key in needed.keys() {
+        let (item, ty) = &items[key];
+        let id = closure.body.locals.len();
+        closure.body.locals.push(Local { name: "this item".to_string(), is_param: true, is_captured: true, ..plain_local(ty.clone()) });
+        let place = Expr { kind: ExprKind::Local(*item), ty: ty.clone(), span: span.clone() };
+        closure.captures.push(typed::Capture { place, id, changes: false });
+        inside.insert(*key, (id, ty.clone()));
+    }
+    inside
+}
+
+/// Whether this certainly has a value, so that it does not matter if it is computed for nothing.
+fn never_stops(expr: &Expr) -> bool {
+    use BinaryOp::*;
+    let mut is_safe = match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::TypeName(_) | ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::Tuple(_) | ExprKind::Coerce(_) => true,
+        ExprKind::Access(op, _) => *op == ast::AccessOp::Share,
+        ExprKind::Unary(op, _) => *op == UnaryOp::Not,
+        ExprKind::Binary(_, op, _) => matches!(op, Eq | NotEq | Less | LessEq | Greater | GreaterEq | And | Or),
+        _ => false,
+    };
+    expr.children(&mut |child| is_safe &= never_stops(child));
+    is_safe
+}
+
+/// What is after a `=`, as a body.
+fn as_control(value: &AssignExpr) -> ControlExpr {
+    match value {
+        AssignExpr::Expr(value) => ControlExpr::Expr(value.clone()),
+        AssignExpr::BlockExpr(_, span) => ControlExpr::Block(ast::Block { body: vec![(Statement::Expr(Box::new(value.clone())), span.clone())] }),
+    }
+}
+
+/// Only the lines of a body that change something for the compiler, as normal ones.
+fn const_lines(body: &ControlExpr) -> Vec<Spanned<Statement>> {
+    let ControlExpr::Block(block) = body else { return Vec::new() };
+    let mut found = Vec::new();
+    for (statement, span) in &block.body {
+        let line = match statement {
+            Statement::ConstLet(let_) => Statement::Let(let_.clone()),
+            Statement::ConstAssign(name, value) => {
+                let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
+                Statement::Assign(Box::new(ast::Assign { target: (target, name.1.clone()), value: value.clone() }))
             }
+            Statement::Expr(value) => {
+                let AssignExpr::BlockExpr(block, place) = &**value else { continue };
+                let inner = |body: &ControlExpr| ControlExpr::Block(ast::Block { body: const_lines(body) });
+                let is_empty = |body: &ControlExpr| matches!(body, ControlExpr::Block(block) if block.body.is_empty());
+                let block = match &**block {
+                    BlockExpr::If(if_) if if_.is_const => {
+                        let branches: Vec<_> = if_.branches.iter().map(|(conditions, body)| (conditions.clone(), inner(body))).collect();
+                        let else_body = (*if_.else_body).as_ref().map(inner);
+                        if branches.iter().all(|(_, body)| is_empty(body)) && else_body.as_ref().map_or(true, is_empty) {
+                            continue;
+                        }
+                        BlockExpr::If(ast::IfExpr { branches, else_body: Box::new(else_body), is_const: false })
+                    }
+                    BlockExpr::For(for_) if for_.is_const => {
+                        let body = inner(&for_.body);
+                        if is_empty(&body) {
+                            continue;
+                        }
+                        BlockExpr::For(ast::ForExpr { body: Box::new(body), otherwise: None, ..for_.clone() })
+                    }
+                    _ => continue,
+                };
+                Statement::Expr(Box::new(AssignExpr::BlockExpr(Box::new(block), place.clone())))
+            }
+            Statement::Continue => Statement::Continue,
+            // Nothing comes after a `return` either.
+            Statement::Break(_) | Statement::Return(_) => Statement::Break(None),
+            _ => continue,
         };
-        let local = &mut closure.body.locals[*inner];
-        (local.is_param, local.is_captured) = (false, false);
-        let pattern = constants::rebind(&known.pattern, &|id| if id == known.id { Pattern::Bind(*inner) } else { Pattern::Any });
-        start.push(match pattern {
-            Pattern::Bind(id) => unit_expr(ExprKind::Let(id, Box::new(value)), span),
-            pattern => unit_expr(ExprKind::Destructure(pattern, Box::new(value), None), span),
-        });
+        found.push((line, span.clone()));
     }
-    if !start.is_empty() {
-        let value = std::mem::replace(&mut closure.body.value, error_expr(span));
-        let ty = value.ty.clone();
-        start.push(value);
-        closure.body.value = Expr { kind: ExprKind::Block(start), ty, span: span.clone() };
+    found
+}
+
+/// Whether the compiler could leave the loop with these lines in it.
+fn has_break(lines: &[Spanned<Statement>]) -> bool {
+    lines.iter().any(|(line, _)| match line {
+        Statement::Break(_) => true,
+        Statement::Expr(value) => match &**value {
+            AssignExpr::BlockExpr(block, _) => match &**block {
+                BlockExpr::If(if_) => if_.branches.iter().map(|(_, body)| body).chain(if_.else_body.iter()).any(|body| matches!(body, ControlExpr::Block(block) if has_break(&block.body))),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// The variables that such lines change, except for those that they make.
+fn changed_names(lines: &[Spanned<Statement>], found: &mut Vec<String>) {
+    let mut own: Vec<&str> = Vec::new();
+    let add = |name: &String, own: &[&str], found: &mut Vec<String>| {
+        if !own.contains(&&name[..]) && !found.contains(name) {
+            found.push(name.clone());
+        }
+    };
+    for (line, _) in lines {
+        match line {
+            Statement::Let(let_) => {
+                if let ast::Pattern::Name((name, _), None) = &let_.pattern {
+                    own.push(name);
+                }
+            }
+            Statement::Assign(assign) => {
+                let ast::Expr::QualifiedIdent(name) = &assign.target.0 else { continue };
+                add(&name.path[0].0, &own, found);
+            }
+            Statement::Expr(value) => {
+                let AssignExpr::BlockExpr(block, _) = &**value else { continue };
+                let bodies: Vec<&ControlExpr> = match &**block {
+                    BlockExpr::If(if_) => if_.branches.iter().map(|(_, body)| body).chain(if_.else_body.iter()).collect(),
+                    BlockExpr::For(for_) => vec![&*for_.body],
+                    _ => continue,
+                };
+                for body in bodies {
+                    let ControlExpr::Block(block) = body else { continue };
+                    let mut inner = Vec::new();
+                    changed_names(&block.body, &mut inner);
+                    inner.iter().for_each(|name| add(name, &own, found));
+                }
+            }
+            _ => {}
+        }
     }
-    closure
 }
 
 fn error_expr(span: &Span) -> Expr {
@@ -6743,11 +7701,17 @@ fn is_several(value: &Spanned<ast::Expr>) -> bool {
     matches!(value.0, ast::Expr::Spread(_) | ast::Expr::Unpack(_) | ast::Expr::Each(_))
 }
 
+/// `const if c: x` without an `else`, which is no element of a list if `c` is false.
+fn is_optional(value: &Spanned<ast::Expr>) -> bool {
+    matches!(&value.0, ast::Expr::Control(control) if matches!(&**control, BlockExpr::If(if_) if if_.is_const && if_.else_body.is_none()))
+}
+
 /// Whether there is something like that in the brackets.
 fn has_several(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Call(_, args) | ast::Expr::Object(args) => args.iter().any(|(_, value)| is_several(value)),
-        ast::Expr::Tuple(items) | ast::Expr::List(items) => items.iter().any(is_several),
+        ast::Expr::Tuple(items) => items.iter().any(is_several),
+        ast::Expr::List(items) => items.iter().any(|item| is_several(item) || is_optional(item)),
         _ => false,
     }
 }

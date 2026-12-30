@@ -1356,3 +1356,130 @@ fn threads_do_not_race() {
     assert!(count > 3, "only {} programs use threads", count);
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
+
+/// A program in which everything is known, as text for the compiler and for the program: `@` stands for a `const` or nothing.
+struct Known {
+    random: Random,
+    lines: Vec<String>,
+    count: usize,
+}
+
+impl Known {
+    fn value(&mut self, names: &[String], depth: usize) -> String {
+        match self.random.below(100) {
+            _ if depth > 2 => self.random.below(6).to_string(),
+            0..=29 => self.random.below(6).to_string(),
+            30..=69 if !names.is_empty() => self.random.pick(names),
+            // This often stops the program, and must not stop the compiler if the program does not get there.
+            70..=75 if !names.is_empty() => format!("(60 / ({} - {}))", self.random.pick(names), self.random.below(5)),
+            _ => format!("(({} {} {}) % 97)", self.value(names, depth + 1), self.random.pick(&["+", "-", "*"]), self.value(names, depth + 1)),
+        }
+    }
+
+    fn line(&mut self, depth: usize, text: String) {
+        self.lines.push(format!("{}{}", "    ".repeat(depth), text));
+    }
+
+    fn leave(&mut self, depth: usize, is_in_loop: bool, percent: usize) {
+        if is_in_loop && self.random.chance(percent) {
+            let word = self.random.pick(&["continue", "continue", "break"]);
+            self.line(depth, word.to_string());
+        }
+    }
+
+    /// `changing` are the names that can get another value.
+    fn block(&mut self, depth: usize, mut names: Vec<String>, mut changing: Vec<String>, is_in_loop: bool, more: usize) {
+        for _ in 0..1 + self.random.below(4) {
+            self.count += 1;
+            match self.random.below(100) {
+                0..=21 => {
+                    let (name, value) = (format!("v{}", self.count), self.value(&names, 0));
+                    self.line(depth, format!("@let {} = {}", name, value));
+                    names.push(name.clone());
+                    changing.push(name);
+                }
+                22..=41 if !changing.is_empty() => {
+                    let (name, value) = (self.random.pick(&changing), self.value(&names, 0));
+                    self.line(depth, format!("@{} = {}", name, value));
+                }
+                60..=79 if more > 0 => {
+                    for word in ["@if", "elif", "else"] {
+                        if word != "@if" && self.random.chance(65) {
+                            continue;
+                        }
+                        let (a, b, operator) = (self.value(&names, 2), self.value(&names, 2), self.random.pick(&["==", "<", ">", "!="]));
+                        let condition = if word == "else" { String::new() } else { format!(" {} {} {}", a, operator, b) };
+                        self.line(depth, format!("{}{}:", word, condition));
+                        self.block(depth + 1, names.clone(), changing.clone(), is_in_loop, more - 1);
+                        self.leave(depth + 1, is_in_loop, 35);
+                    }
+                }
+                80.. if more > 0 => {
+                    let own: &[String] = if self.random.chance(30) { &names } else { &[] };
+                    let items: Vec<String> = (0..2 + self.random.below(3)).map(|_| self.value(own, 2)).collect();
+                    let name = format!("x{}", self.count);
+                    // A tuple is written out, and a list is a table.
+                    let kind = self.random.pick(&["tuple", "list"]);
+                    self.line(depth, format!("@for {} in {}<{}>:", name, kind, items.join(", ")));
+                    let names = names.iter().cloned().chain([name]).collect();
+                    self.block(depth + 1, names, changing.clone(), true, more - 1);
+                }
+                _ => {
+                    let (a, b) = (self.value(&names, 0), self.value(&names, 0));
+                    self.line(depth, format!("print({}, @({}))", a, b));
+                }
+            }
+        }
+        let value = self.value(&names, 0);
+        self.line(depth, format!("print(\"end\", {})", value));
+    }
+}
+
+#[test]
+fn what_the_compiler_decides_is_what_the_program_would() {
+    let (first, count) = (setting("RANDOM_SEED", 1), setting("RANDOM_PROGRAMS", 3) * 20);
+    let next = std::sync::atomic::AtomicU64::new(first);
+    let right = std::sync::atomic::AtomicU64::new(0);
+    let directory = tempfile::tempdir().unwrap();
+    let run = |path: &Path, source: &str| {
+        fs::write(path, source).unwrap();
+        compiler().args(["run", "--interpret", "--threads=1", "--error-format=short"]).arg(path).output().unwrap()
+    };
+    let work = || {
+        let mut wrong = Vec::new();
+        loop {
+            let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if seed >= first + count {
+                return wrong;
+            }
+            let mut known = Known { random: Random(seed), lines: vec!["def main() -> () =".to_string()], count: 0 };
+            known.block(1, Vec::new(), Vec::new(), false, 3);
+            let source = known.lines.join("\n") + "\n";
+            let plain = source.replace('@', "").replace("tuple<", "[").replace("list<", "[").replace(">:", "]:");
+            // A `>` of a comparison is never in front of a `:`.
+            let lines = source.replace('@', "const ").lines().map(|line| match (line.contains(" in tuple<"), line.contains(" in list<")) {
+                (true, _) => line.replace("tuple<", "(").replace(">:", "):"),
+                (_, true) => line.replace("list<", "[").replace(">:", "]:"),
+                _ => line.to_string(),
+            } + "\n").collect::<String>();
+            let expected = run(&directory.path().join(format!("plain{}.end", seed)), &plain);
+            // It stops, so the compiler could too.
+            if !expected.status.success() {
+                assert_eq!(expected.status.code(), Some(101), "{}\n{}", plain, String::from_utf8_lossy(&expected.stderr));
+                continue;
+            }
+            let found = run(&directory.path().join(format!("const{}.end", seed)), &lines);
+            if found.stdout != expected.stdout || !found.status.success() {
+                wrong.push(format!("RANDOM_SEED={}: {}\n{}", seed, lines, String::from_utf8_lossy(&found.stderr)));
+            }
+            right.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    assert!(right.into_inner() * 2 > count, "most programs should not stop");
+}

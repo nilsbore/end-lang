@@ -1,0 +1,45 @@
+# What the compiler does not get to is not computed
+
+def fail(n: i32) -> i32 =
+    if n > 0: panic("too large")
+    n
+def main() -> () =
+    const let v = [1]
+    let v = v.share
+    v.mut.push(2)
+    print(v)
+    const let w = [1, 2]
+    let q = w.share
+    q.mut.push(w[0])
+    print(q, w, w.map(fn(x) => x + w.len()))
+    # A list that is only computed in the branch that counts, and a loop in it with a state
+    const let n = 0
+    const if n > 0:
+        const for i in range(0, fail(1)):
+            const n = n + fail(1)
+            print(i, n, const fail(2))
+    else:
+        const for i in range(1, 3):
+            const if i == 2: const fail(0)
+            else: print("one", i, const fail(0))
+            const n = n + i
+    print(n)
+    const for i in [0, 1, 2]:
+        const if i > 0: print(i, const 10 / i)
+        else: print("nothing")
+    const for t in ((1, "a"), (2, "b")):
+        const let (k, s) = t
+        const if k == 1: print(s)
+    let text = ""
+    const for x in (1, 2, 3):
+        const if x == 2: continue
+        const if x == 3: break
+        text = text + x.toString()
+    print(text)
+    const let state = 0
+    const for x in [1, 2, 3, 4]:
+        const if x == 2: continue
+        const state = state + x
+        const if x == 3: break
+        print(x, state)
+    print(state)

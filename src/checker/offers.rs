@@ -18,6 +18,7 @@ use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, PartsKind};
 use crate::diagnostics::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// All fields of a type in the order of its definition, as they are seen in this module.
@@ -106,8 +107,8 @@ pub fn is_used(expr: &Expr, id: LocalId) -> bool {
 }
 
 /// Replace `Person.fields` and `Person.name` by their values, once all types are known. `T` of what is offered stays.
-pub fn fill(infer: &Infer, value: &mut Expr) {
-    value.visit(&mut |_| {}, &mut |expr| match &expr.kind {
+pub fn fill(infer: &Infer, body: &mut Body) {
+    body.visit(&mut |_| {}, &mut |expr| match &expr.kind {
         ExprKind::Fields(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = all_fields(infer.env, ty, &parts_of(infer, ty), &expr.span),
         ExprKind::Variants(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = all_variants(infer.env, ty, &variants_of(infer, ty), &expr.span),
         ExprKind::TypeName(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = ExprKind::Literal(Literal::Str(infer.env.head_name(ty))),
@@ -350,7 +351,7 @@ pub fn escaping(value: &Expr, own: usize) -> Option<(Param, Span)> {
             // First what is inside, since that is a smaller place.
             expr.children(&mut |child| find(child, own, inside, found));
         }
-        if let ExprKind::Closure(closure) | ExprKind::Fixed(closure) = &expr.kind {
+        if let ExprKind::Closure(closure) = &expr.kind {
             find(&closure.body.value, own, inside, found);
         }
         if found.is_none() {
@@ -378,15 +379,14 @@ pub fn write_out(env: &Env, generics: &[GenericParam], whole: usize, body: &Body
     // Outside of its loop, nothing has the type of a field, except for variables that are not used any more.
     let args = args.iter().cloned().chain((0..extra).map(|_| Ty::unit())).collect();
     let scope = Scope { args, wholes: HashMap::from([(whole, Rc::new(parts))]), known: HashMap::new(), renamed: HashMap::new(), values: HashMap::new() };
-    let mut writer = Writer::new(env, &body.locals, &scope);
+    let constants = Constants { before: &body.fixed, written: RefCell::default() };
+    let mut writer = Writer::new(env, &body.locals, &constants, &scope);
     writer.expr(&mut value, &scope);
-    let mut body = Body { locals: writer.locals, value, gives: Gives::new(), spreads: body.spreads.clone(), index: None };
+    let locals = writer.locals;
+    let fixed = constants.written.into_inner().found;
+    let mut body = Body { locals, value, fixed, gives: Gives::new(), spreads: body.spreads.clone(), index: None };
     if !generics.is_empty() {
-        body.value.visit(&mut |_| {}, &mut |expr| {
-            if let ExprKind::Fixed(closure) = &mut expr.kind {
-                without_params(env, closure, generics.len());
-            }
-        });
+        body.fixed.iter_mut().for_each(|closure| without_params(env, closure, generics.len()));
     }
     body
 }
@@ -496,12 +496,25 @@ struct Writer<'a> {
     env: &'a Env,
     before: &'a [Local],
     locals: Vec<Local>,
+    constants: &'a Constants<'a>,
+}
+
+/// What the compiler computes. That is written once for each variant that it needs, with the position and name of that.
+struct Constants<'a> {
+    before: &'a [Closure],
+    written: RefCell<Written>,
+}
+
+#[derive(Default)]
+struct Written {
+    found: Vec<Closure>,
+    numbers: HashMap<(usize, Vec<(usize, String)>), usize>,
 }
 
 impl<'a> Writer<'a> {
-    fn new(env: &'a Env, before: &'a [Local], scope: &Scope) -> Self {
+    fn new(env: &'a Env, before: &'a [Local], constants: &'a Constants<'a>, scope: &Scope) -> Self {
         let locals = before.iter().map(|local| Local { ty: local.ty.subst(&scope.args), ..local.clone() }).collect();
-        Writer { env, before, locals }
+        Writer { env, before, locals, constants }
     }
 
     /// What this type is, if its parts are written out.
@@ -607,6 +620,42 @@ impl<'a> Writer<'a> {
 
     fn lent(&self, id: LocalId, span: &Span) -> Expr {
         lent(Expr { kind: ExprKind::Local(id), ty: self.locals[id].ty.clone(), span: span.clone() })
+    }
+
+    /// The new number of a constant for these variants.
+    fn constant(&self, number: usize, variants: Vec<(usize, String)>, scope: &Scope) -> usize {
+        let key = (number, variants);
+        if let Some(number) = self.constants.written.borrow().numbers.get(&key) {
+            return *number;
+        }
+        let mut closure = self.constants.before[number].clone();
+        let known = closure.captures.iter().zip(&key.1).map(|(capture, known)| (capture.id, known.clone())).collect();
+        let inner = Scope { known, renamed: HashMap::new(), values: HashMap::new(), ..scope.clone() };
+        let locals = std::mem::take(&mut closure.body.locals);
+        let mut writer = Writer::new(self.env, &locals, self.constants, &inner);
+        writer.expr(&mut closure.body.value, &inner);
+        // There is no function around it, so it makes the variables that it still needs.
+        let span = closure.body.value.span.clone();
+        let mut items = Vec::new();
+        for capture in closure.captures.drain(..).filter(|capture| is_used(&closure.body.value, capture.id)) {
+            let (position, name) = &inner.known[&capture.id];
+            let value = writer.about(capture.id, &writer.owner(capture.id, &inner), *position, name, &span);
+            let local = &mut writer.locals[capture.id];
+            (local.ty, local.is_param, local.is_captured) = (value.ty.clone(), false, false);
+            items.push(Expr { kind: ExprKind::Let(capture.id, Box::new(value)), ty: Ty::unit(), span: span.clone() });
+        }
+        closure.body.locals = writer.locals;
+        if !items.is_empty() {
+            let ty = closure.body.value.ty.clone();
+            items.push(std::mem::replace(&mut closure.body.value, nothing(&span)));
+            closure.body.value = Expr { kind: ExprKind::Block(items), ty, span };
+        }
+        closure.result = closure.result.subst(&scope.args);
+        let mut written = self.constants.written.borrow_mut();
+        written.found.push(closure);
+        let new = written.found.len() - 1;
+        written.numbers.insert(key, new);
+        new
     }
 
     /// `tuples` gets the variables that stand for all values of a variant.
@@ -811,7 +860,17 @@ impl<'a> Writer<'a> {
                 expr.ty = expr.ty.subst(&scope.args);
                 return;
             }
-            ExprKind::Closure(closure) | ExprKind::Fixed(closure) => {
+            ExprKind::Fixed(number, variants) => {
+                let variants = variants.iter().map(|variant| match &variant.kind {
+                    ExprKind::Local(id) => scope.known[id].clone(),
+                    other => unreachable!("{:?}", other),
+                });
+                *number = self.constant(*number, variants.collect(), scope);
+                expr.kind = ExprKind::Fixed(*number, Vec::new());
+                expr.ty = expr.ty.subst(&scope.args);
+                return;
+            }
+            ExprKind::Closure(closure) => {
                 let mut inner = Scope { known: HashMap::new(), renamed: HashMap::new(), values: HashMap::new(), ..scope.clone() };
                 for capture in &mut closure.captures {
                     if let ExprKind::Local(id) = &capture.place.kind {
@@ -819,7 +878,7 @@ impl<'a> Writer<'a> {
                     }
                     self.expr(&mut capture.place, scope);
                 }
-                let mut writer = Writer::new(self.env, &closure.body.locals, &inner);
+                let mut writer = Writer::new(self.env, &closure.body.locals, self.constants, &inner);
                 writer.expr(&mut closure.body.value, &inner);
                 closure.body.locals = writer.locals;
                 // What is known about a field is written into it.
