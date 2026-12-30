@@ -584,17 +584,39 @@ def (ToString & Result[T, E]).toString(self: Result[T, E]) -> String for T: ToSt
 # Tuples of every length, if all of their values can.
 
 def (ToString & T).toString(self: T) -> String for T: tuple ToString =
-    let text = "("
+    # `(1)` is only a number.
+    "(" + self.listed().or("") + (if T.fields.len() == 1: ",)" else: ")")
+
+# The values with commas, or nothing if there are none.
+def trait Listed for T: type = {
+    listed: (T) -> Option[String],
+}
+def (Listed & T).listed(self: T) -> Option[String] for T: tuple ToString =
+    if T.fields.len() == 0: return None
+    let text = ""
     for field in T.fields:
         if field.position > 0: text = text + ", "
         text = text + field.of(self).toString()
-    # `(1)` is only a number.
-    if T.fields.len() == 1: text + ",)" else: text + ")"
+    Some(text)
 
 def (Equal & T).equals(a: T, b: T) -> bool for T: tuple Equal =
     for field in T.fields:
         if field.of(a) != field.of(b): return false
     true
+
+# `def ToString & Person` shows all fields, as in `Person(name = Ada, age = 36)`, and `def ToString & Color` the variant and its values.
+
+def template (ToString & T).toString(self: T) -> String for T: fields ToString =
+    let text = T.name + "("
+    for field in T.fields:
+        if field.position > 0: text = text + ", "
+        text = text + field.name + " = " + field.of(self).toString()
+    text + ")"
+
+def template (ToString & T).toString(self: T) -> String for T: variants ToString = match self:
+    | each variant(values) => match values.listed():
+        | Some(inside) => variant.name + "(" + inside + ")"
+        | None => variant.name
 
 # `def Equal & Person` compares all fields, and `def Equal & Color` the variants and their values.
 

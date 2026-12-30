@@ -2017,6 +2017,9 @@ impl<'a> BodyChecker<'a> {
         if let Some(id) = self.part_variable(object) {
             return self.about_part(id, name, span);
         }
+        if let (Some((whole, PartsKind::Fields | PartsKind::Variants)), "name") = (self.whole_param(object), &name.0[..]) {
+            return Expr { kind: ExprKind::TypeName(whole), ty: Ty::Prim(Prim::String), span: span.clone() };
+        }
         if let ast::Expr::QualifiedIdent(of) = &object.0 {
             let param = self.infer.generics.iter().find(|param| *param.name == *of.path[0].0);
             if let (Some(param), "fields" | "values") = (param, &name.0[..]) {

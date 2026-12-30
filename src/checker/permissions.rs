@@ -412,7 +412,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
-            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::PartName(_) | ExprKind::Fields(..) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
+            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::PartName(_) | ExprKind::TypeName(_) | ExprKind::Fields(..) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
             ExprKind::Const(_) => Mode::Shared,
             ExprKind::Func(id, args) => {
                 let func = self.env.func(*id);

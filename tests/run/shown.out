@@ -1,0 +1,5 @@
+[Nothing, Circle(1.5), Rect(2.0, 3.5), Named(), Pair((1, 2)), Deep(None, Red)]
+["Nothing",{"Circle":1.5},{"Rect":[2.0,3.5]},{"Named":""},{"Pair":[1,2]},{"Deep":[null,"Red"]}]
+Point(y = b, x = a){"y":"b","x":"a"}one of Pointmine
+Empty(items = [1])
+((), (1,), (1, a))[1,"a"]

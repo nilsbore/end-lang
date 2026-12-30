@@ -207,7 +207,7 @@ def main() -> () = print(twice(1))
 - It can come later than the type, also in another module. It has to be in the module of the trait or that of the type, so that
   there cannot be two that nobody knows about
 - It holds everywhere, also for modules that do not import it
-- `def Equal & Color` without a body compares all parts, and `def MustUse & Change` is enough for traits without functions
+- `def Equal & Color` without a body compares all parts, `def ToString & Color` shows them, and `def MustUse & Change` is enough for traits without functions
 
 ## Open/Close Blocks
 
@@ -299,7 +299,8 @@ def main() -> () = print(Circle(Point(x = 1, y = 2), 3).show())
 
 - `each variant(values)` stands for an arm for every variant, whose values are a tuple. In there, `variant(others)` is a pattern for the same variant of another value
 - `T.values(x)` is a tuple with a share of every field
-- The library has templates for `Equal`, `Order` and `Hash`, and `std.json` one for `ToJson`. `Order` goes by the order of the definition, for fields and variants
+- `T.name` is the name of the type. Methods that are written for a type come first, and the template has the others
+- The library has templates for `ToString`, `Equal`, `Order` and `Hash`, and `std.json` for `ToJson`. `def ToString & Point` shows `Point(x = 1, y = 2)`. `Order` goes by the order of the definition, for fields and variants
 - There are no macros that make code. Names, types and errors are always those that somebody has written
 
 ## Ownership and Borrowing

@@ -139,6 +139,8 @@ pub enum ExprKind {
     Size(Ty),
     /// The name of the field or variant that this variable is for.
     PartName(LocalId),
+    /// `T.name`, for a type that a template goes through.
+    TypeName(Ty),
     /// What a loop over `T.fields` goes through: the tuple, and what stands for the type of a field in there. Only in functions that
     /// are written for the parts of a type. A field of that is an `Index` there, and `T.values(x)` a `.share` with another type.
     Fields(Ty, Ty),
@@ -278,6 +280,7 @@ impl Expr {
             | ExprKind::Const(_)
             | ExprKind::Size(_)
             | ExprKind::PartName(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -345,6 +348,7 @@ impl Expr {
             | ExprKind::Const(_)
             | ExprKind::Size(_)
             | ExprKind::PartName(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -421,7 +425,7 @@ impl Expr {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
-            ExprKind::Size(ty) => on_type(ty),
+            ExprKind::Size(ty) | ExprKind::TypeName(ty) => on_type(ty),
             ExprKind::Fields(tuple, part) => {
                 on_type(tuple);
                 on_type(part);

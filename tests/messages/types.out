@@ -201,7 +201,7 @@ Error: `Person` does not implement `ToString`
     │     ──┬──
     │       ╰──── `print` asks for it
     │
-    │ Help: Write `def (ToString & Person).toString(self: Person) -> String = ...`
+    │ Help: Write `def ToString & Person` to go through all fields, or `toString` yourself
 ────╯
 
 Error: `==` cannot be applied to `Person` and `Person`

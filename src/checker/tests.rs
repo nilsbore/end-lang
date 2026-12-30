@@ -1527,7 +1527,7 @@ fn template(kind: &str, bound: &str, body: &str) -> String {
 fn templates_for_types_that_ask() {
     let fields = |body: &str| accepts(&(template("fields", "Show", body) + "\ndef type P = {x: i32, y: (i32, i32)}\ndef Show & P\ndef f(p: P) -> String = p.show()"));
     fields("for field in T.fields:\n    if field.position + 1 == T.fields.len(): return field.name + field.of(self).show()\n\"\"");
-    fields("T.values(self).show()");
+    fields("T.values(self).show() + T.name");
     fields("let all: Vec[() -> String] = []\nfor field in T.fields: all.mut.push(fn() => field.name)\nall[0]()");
     let variants = |body: &str| accepts(&(template("variants", "Show", body) + "\ndef type E = | A | B(i32) | C(i32, E)\ndef Show & E\ndef f(e: E) -> String = e.show()").replace("def type E", "def type E without copy"));
     variants("match self:\n    | each variant(values) => variant.name + variant.position.toString() + values.show()");
@@ -1543,6 +1543,11 @@ fn templates_for_types_that_ask() {
     accepts_modules(&[("lib", &library), ("main", "from lib import Show\ndef type P = {x: i32, private y: i32}\ndef Show & P\ndef f(p: P) -> String = p.show()")]);
     let private = [("lib", &library[..]), ("other", "export def type P = {x: i32, private y: i32}"), ("main", "from lib import Show\nfrom other import P\ndef type Q = P & {z: i32}\ndef Show & Q")];
     rejects_modules(&private, "`y` is private to another module, so write `show`");
+    // What is written by hand comes first, and the template has the rest.
+    let two = "def trait Two for T: type = {a: (T) -> i32, b: (T) -> i32}\ndef template (Two & T).a(x: T) -> i32 for T: fields type = 1\ndef template (Two & T).b(x: T) -> i32 for T: fields type = 2\ndef type P = {x: i32}\ndef Two & P\n";
+    accepts(&format!("{}def (Two & P).b(x: P) -> i32 = x.x\ndef f(p: P) -> i32 = p.a() + p.b()", two));
+    rejects(&format!("{}def (Two & P).b(x: P) -> i32 = x.x\ndef (Two & P).a(x: P) -> i32 = x.x", two), "`a` is already defined");
+    rejects(&format!("{}def Two & P", two), "`a` is already defined");
     // Without asking, no type has it.
     rejects(&(template("fields", "Show", "\"\"") + "\ndef type P = {x: i32}\ndef f(p: P) -> String = p.show()"), "`P` has no method `show`");
     rejects(&(template("fields", "Show", "\"\"") + "\ndef type P = {x: bool}\ndef Show & P"), "`x` is `bool`, which does not implement `Show`");
@@ -1563,6 +1568,7 @@ fn mistakes_in_templates() {
     rejected("fields", "for field in T.fields: print(field.of(self))\n\"\"", "Write `for T: fields Show & ToString`");
     rejected("fields", "T.values(self).toString()", "`ToString` has it, so write `for T: fields Show & ToString`");
     rejected("fields", "self.show()", "`T` has no method `show`");
+    rejected("fields", "T.name()", "`T` has no function `name`");
     rejected("fields", "let x = T.fields\n\"\"", "`T.fields` is no value");
     rejected("fields", "let x = T.values\n\"\"", "Write `T.values(x)`");
     rejected("fields", "T.values(1).show()", "`T.values` needs a `T`, but this is an integer");
@@ -1628,7 +1634,8 @@ fn traits_without_a_body() {
     accepts(&format!("{}def Marker & Vec[T] for T: type\ndef f() -> i32 = marked([1])", common));
     accepts(&format!("{}def Marker & i32\ndef f() -> i32 = marked(1)", common));
     rejects(&format!("{}def f() -> i32 = marked(1)", common), "does not implement `Marker`");
-    rejects("def type P = {x: i32}\ndef ToString & P", "`ToString` for `P` is missing `toString`");
+    rejects("def type P = {x: i32}\ndef trait Show for T: type = {show: (T) -> String}\ndef Show & P", "`Show` for `P` is missing `show`");
+    accepts("def type P = {x: i32}\ndef ToString & P\ndef f(p: P) -> String = p.toString()");
     rejects("def type P = {x: i32}\ndef Nothing & P", "type `Nothing` is not defined");
     rejects("def ToString & i32", "either the trait or the type must be defined in this module");
 

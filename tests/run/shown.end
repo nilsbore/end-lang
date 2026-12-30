@@ -1,0 +1,27 @@
+# Records and variants that ask for `ToString` and `ToJson`
+from std.json import ToJson, Json
+def type Shape = | Nothing | Circle(f64) | Rect(f64, f64) | Named(String) | Pair((i32, i32)) | Deep(Option[i32], Color)
+def type Color = | Red | Green
+def type Point for T: type = {y: T, x: T}
+def type Empty for T: type without copy = {items: Vec[T]}
+def ToString & Shape
+def ToString & Color
+def ToString & Point[T] for T: ToString
+def ToString & Empty[T] for T: ToString
+def ToJson & Shape
+def ToJson & Color
+def ToJson & Point[T] for T: ToJson
+# One written by hand, the other from the template
+def trait Both for T: type = {one: (T) -> String, two: (T) -> String}
+def template (Both & T).one(x: T) -> String for T: fields type = "one of " + T.name
+def template (Both & T).two(x: T) -> String for T: fields type = "two of " + T.name
+def Both & Point[T] for T: type
+def (Both & Point[T]).two(x: Point[T]) -> String for T: type = "mine"
+def main() -> () =
+    let all = [Nothing, Circle(1.5), Rect(2.0, 3.5), Named(""), Pair((1, 2)), Deep(None, Red)]
+    print(all)
+    print(all.toJson())
+    let p = Point(x = "a", y = "b")
+    print(p.toString() + p.toJson().toString() + p.one() + p.two())
+    print(Empty(items = [1]))
+    print(((), (1,), (1, "a")).toString() + (1, "a").toJson().toString())

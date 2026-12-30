@@ -285,7 +285,7 @@ Error: `Plain` does not implement `ToString`
     │     ──┬──
     │       ╰──── `print` asks for it
     │
-    │ Help: Write `def (ToString & Plain).toString(self: Plain) -> String = ...`
+    │ Help: Write `def ToString & Plain` to go through all fields, or `toString` yourself
 ────╯
 
 Error: `Plain` does not implement `Order`

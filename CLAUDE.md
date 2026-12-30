@@ -313,8 +313,9 @@ def Order & Date                                   # the first field that differ
 def MustUse & Change                               # there is nothing to write
 ```
 
-- `def Trait & Type` says that a type has a trait. If that has methods, there has to be a template for them. The library has some for `Equal`, `Order` and `Hash`, and `std.json`
-  one for `ToJson`, for types with fields. All parts need the trait themselves. No type has it without being told
+- `def Trait & Type` says that a type has a trait. If that has methods, there has to be a template for them. The library has some for `ToString`, `Equal`, `Order` and `Hash`, and `std.json`
+  for `ToJson`. All parts need the trait themselves. No type has it without being told
+- `def ToString & Person` shows `Person(name = Ada, age = 36)`. For something else, write `toString` instead of that line
 
 ### Templates
 
@@ -339,6 +340,7 @@ def Show & Person                                                 # asks for it
 - Fields are there in the order of the definition, with `field.name`, `field.position` and `field.of(x)`. `T.values(x)` is a tuple with a share of each
 - `each variant` is an arm for every variant, with `variant.name` and `variant.position`. `variant(others)` is only a pattern in there, for all of an arm or of an `if let`
 - The body is checked once, without knowing the type. If a field does not fit, the error is at the line that asks. A field that is private to another module is one too
+- `T.name` is the name of the type. Methods that are written for a type come first, and the template has the others
 - Without `template`, it would be for all types with such parts, which is only possible for `tuple`
 
 ### Spreading Fields
@@ -543,7 +545,7 @@ def main() -> () =
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs `Equal` and `Hash`. For all but `ToString`, `def Equal & T` is enough. With
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs `Equal` and `Hash`. For all of them, `def Equal & T` is enough. For
   something else than all fields, a tuple helps: `(p.x, p.y).hash()`
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
@@ -578,7 +580,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   that is never an option. `environment("HOME")` reads a variable
 - `from std.json import parseJson, object, ToJson`: `parseJson(text)?.root()` is a `Part`, with `get(key)?`, `find(key)?`, `text()?`, `integer()?`,
   `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
-  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, or `def ToJson & Person` with all fields, and `pretty()` is for
+  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, or `def ToJson & Person` with all fields, and variants as `"Nothing"`, `{"Circle": 1.5}` or `{"Rect": [2, 3]}`, and `pretty()` is for
   people. A number is kept as it is written
 - `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,

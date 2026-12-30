@@ -1183,11 +1183,17 @@ it is used. A line `def ToJson & Invoice` can only fail because a part does not 
 - For the same variant of another value, there is a pattern: `variant(others)`. The first idea was a method that gives an `Option`, which would have to make a tuple also where nobody looks at it
 - `values` and `T.values(x)` have a share of each part, and do not borrow them. A tuple of borrowed values is another type than one of values, and the part of a template that uses it would have to know
   about both. It costs nothing that could be measured: comparing trees, records and enums is as fast as with the code that the compiler wrote before
-- A line `def Trait & Type` is for all methods of the trait. Writing one of them as well is an error, as it was for `Equal`
+- **Decided (2026-12-30): what is written by hand comes first.** For a trait with several methods, the template has the others. If all of them are there, or there are two such lines, that is an error,
+  since the line asks for nothing then
 - The order of the fields is that of the definition, so changing that changes what `<` does. For `Order`, that is what everybody expects, and for JSON it does not matter
 - A template cannot use the trait for the whole value, as in `self.show()`. Nobody has needed that yet
-- [ ] `ToJson` for enums. There are several ways to write them, and reading them again has to decide which one is good
-- [ ] `ToString` for records and enums. It would have to decide between something for people and something for whoever looks for a mistake
+- **Decided (2026-12-30): `ToJson` writes an enum as short as possible,** as `serde` of Rust does: `"Nothing"`, `{"Circle": 1.5}` and `{"Rect": [2, 3]}`. An enum without values becomes a text, which is
+  what most others expect. The cost is that a second value for a variant changes how it is written. An object for each, with a `kind`, would need names that every API has others for. Whoever has to
+  fit one of those writes `toJson`. All of these can be read again without guessing, since the type is known
+- **Decided (2026-12-30): `def ToString & Person` shows `Person(name = Ada, age = 36)`,** which looks like the code that makes it, and variants look like those of `Option`. It is for whoever looks for a mistake.
+  Nobody has to use it, and a type that people see writes its own
+- A template of a library trait has to be in the library, like every implementation that is not for a type of the program. So another format for many types needs a trait of its own, and one line for each type,
+  as in `def (ToString & Person).toString(self: Person) -> String = self.show()`
 
 **The steps after that**
 

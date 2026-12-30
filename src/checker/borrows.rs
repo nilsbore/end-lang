@@ -465,6 +465,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Const(_)
             | ExprKind::Size(_)
             | ExprKind::PartName(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Builtin

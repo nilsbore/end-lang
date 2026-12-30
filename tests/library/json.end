@@ -115,9 +115,22 @@ def test "parts that can be missing, and lists" =
 
 def type Person = {name: String, age: i32, home: Option[City]}
 def type City = {zip: i32, name: String}
+def type Shape = | Nothing | Circle(f64) | Rect(f64, i32) | Named(String) | Pair((i32, i32)) | Maybe(Option[Color])
+def type Color = | Red | Green
+def ToJson & Shape
+def ToJson & Color
 def ToJson & Person
 def ToJson & City
 
 def test "a type can ask to be written with all fields" =
     let ada = Person(name = "Ada", age = 36, home = Some(City(zip = 1, name = "London")))
     assertEqual(ada.toJson().toString(), "{\"name\":\"Ada\",\"age\":36,\"home\":{\"zip\":1,\"name\":\"London\"}}")
+
+def test "variants are written as short as possible" =
+    assertEqual([Red, Green].toJson().toString(), "[\"Red\",\"Green\"]")
+    let all = [Nothing, Circle(1.5), Rect(2.0, 3), Named(""), Pair((1, 2)), Maybe(Some(Red)), Maybe(None)]
+    assertEqual(
+        join(all.map(fn(shape) => shape.toJson().toString()), " "),
+        "\"Nothing\" {\"Circle\":1.5} {\"Rect\":[2.0,3]} {\"Named\":\"\"} {\"Pair\":[1,2]} {\"Maybe\":\"Red\"} {\"Maybe\":null}",
+    )
+    assertEqual(((), (1,), (1, "a", [true])).toJson().toString(), "[[],[1],[1,\"a\",[true]]]")

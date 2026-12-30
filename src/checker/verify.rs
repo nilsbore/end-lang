@@ -85,7 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
-            ExprKind::Fields(..) | ExprKind::PartName(_) => panic!("this loop has to be written out: {:?}", expr),
+            ExprKind::Fields(..) | ExprKind::PartName(_) | ExprKind::TypeName(_) => panic!("this loop has to be written out: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
                 match (literal, ty) {

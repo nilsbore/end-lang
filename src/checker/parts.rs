@@ -151,14 +151,18 @@ pub fn add_functions(env: &mut Env, lengths: &BTreeSet<usize>) -> Vec<(usize, Di
             Some(shape) if env.modules[template.module].has_values => drop(lengths.insert(shape.rounds().len())),
             _ => {}
         }
-        for (name, from) in methods {
-            let known = env.impl_(id).methods.get(&name).map(|id| env.func(*id).span.clone());
-            if let Some(again) = known.as_ref().or(asked.get(1)) {
-                errors.push((id.module, Diagnostic::new(format!("`{}` is already defined", name), again.clone())));
-            }
-            if known.is_none() {
-                add_function(env, id, from, &generics, &args, asked[0].clone());
-            }
+        // Whoever writes a method decides what it does, and the template has the others.
+        let (written, made): (Vec<_>, Vec<_>) = methods.into_iter().partition(|(name, _)| env.impl_(id).methods.contains_key(name));
+        let again = match (&written[..], made.is_empty()) {
+            // The line asks for nothing then.
+            ([(name, _), ..], true) => Some((name, env.func(env.impl_(id).methods[name]).span.clone())),
+            _ => made.first().map(|(name, _)| name).zip(asked.get(1).cloned()),
+        };
+        if let Some((name, span)) = again {
+            errors.push((id.module, Diagnostic::new(format!("`{}` is already defined", name), span)));
+        }
+        for (_, from) in made {
+            add_function(env, id, from, &generics, &args, asked[0].clone());
         }
     }
     for id in all(env) {
@@ -249,7 +253,7 @@ pub fn problems(env: &Env, module: usize, def: &ImplDef) -> Vec<String> {
     let bound = written.map(|(_, bound)| bound.subst(&made.args)).unwrap_or_default();
     let mut infer = Infer::new(env, &def.generics);
     let mut found = Vec::new();
-    let method = def.methods.keys().next().cloned().unwrap_or_default();
+    let method = def.methods.iter().find(|(_, id)| env.func(**id).made.is_some()).map(|(name, _)| name.clone()).unwrap_or_default();
     let mut check = |what: String, ty: &Ty| {
         if ty.has_error() {
             return;
@@ -358,6 +362,7 @@ pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: 
     let mut value = body.value.clone();
     let whole = written.generics.iter().position(|param| param.parts.is_some()).expect("it goes through the parts of a type");
     let shape = Shape::of(env, generics, &args[whole]).expect("it was found by its shape");
+    let name = env.head_name(&args[whole]);
     // Outside of its loop, nothing has the type of a field, except for variables that are not used any more.
     let extra = |kind: &Extra| match kind {
         Extra::Values => Ty::Tuple(shape.rounds().into_iter().map(|(_, ty)| ty).collect()),
@@ -365,7 +370,7 @@ pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: 
     };
     let args = args.iter().cloned().chain(kinds.iter().map(extra)).collect();
     let scope = Scope { args, positions: HashMap::new(), renamed: HashMap::new() };
-    let mut writer = Writer::new(&body.locals, &scope, whole, &shape);
+    let mut writer = Writer::new(&body.locals, &scope, whole, &shape, &name);
     writer.expr(&mut value, &scope);
     Body { locals: writer.locals, value, gives: Gives::new(), spreads: body.spreads.clone(), index: None }
 }
@@ -385,12 +390,14 @@ struct Writer<'a> {
     /// The type parameter for the type with these parts.
     whole: usize,
     shape: &'a Shape,
+    /// Its name, without type arguments.
+    name: &'a str,
 }
 
 impl<'a> Writer<'a> {
-    fn new(before: &'a [Local], scope: &Scope, whole: usize, shape: &'a Shape) -> Self {
+    fn new(before: &'a [Local], scope: &Scope, whole: usize, shape: &'a Shape, name: &'a str) -> Self {
         let locals = before.iter().map(|local| Local { ty: local.ty.subst(&scope.args), ..local.clone() }).collect();
-        Writer { before, locals, whole, shape }
+        Writer { before, locals, whole, shape, name }
     }
 
     fn is_whole(&self, ty: &Ty) -> bool {
@@ -494,6 +501,7 @@ impl<'a> Writer<'a> {
                 Some((position, _)) => expr.kind = literal(*position),
                 None => renamed(id),
             },
+            ExprKind::TypeName(_) => expr.kind = ExprKind::Literal(Literal::Str(self.name.to_string())),
             ExprKind::PartName(id) => expr.kind = ExprKind::Literal(Literal::Str(scope.positions[id].1.clone())),
             ExprKind::Size(ty) if self.is_whole(ty) => expr.kind = literal(self.shape.rounds().len()),
             // `T.values(x)`
@@ -528,7 +536,7 @@ impl<'a> Writer<'a> {
                     self.expr(&mut capture.place, scope);
                     true
                 });
-                let mut writer = Writer::new(&closure.body.locals, &inner, self.whole, self.shape);
+                let mut writer = Writer::new(&closure.body.locals, &inner, self.whole, self.shape, self.name);
                 writer.expr(&mut closure.body.value, &inner);
                 closure.body.locals = writer.locals;
                 closure.result = closure.result.subst(&scope.args);

@@ -303,6 +303,25 @@ def template (ToJson & T).toJson(self: T) -> Json for T: fields ToJson =
 
 def digits(text: String) -> Json = Number({text})
 
+# `def ToJson & Shape` writes `"Nothing"` for a variant without values, and otherwise `{"Circle": 1.5}` or `{"Rect": [2, 3]}`.
+def template (ToJson & T).toJson(self: T) -> Json for T: variants ToJson = match self:
+    | each variant(values) => match values.inVariant():
+        | Some(inside) => object([(variant.name, inside.give)])
+        | None => Text(variant.name)
+
+def trait InVariant for T: type = {
+    inVariant: (T) -> Option[Json],
+}
+def (InVariant & T).inVariant(self: T) -> Option[Json] for T: tuple ToJson =
+    for field in T.fields: if T.fields.len() == 1: return Some(field.of(self).toJson())
+    if T.fields.len() == 0: None else: Some(self.toJson())
+
+# A tuple is a list.
+def (ToJson & T).toJson(self: T) -> Json for T: tuple ToJson =
+    let all: Vec[Json] = []
+    for field in T.fields: all.mut.push(field.of(self).toJson())
+    List(all)
+
 def (ToJson & Json).toJson(self: Json) -> Json = self.share
 def (ToJson & bool).toJson(self: bool) -> Json = Bool(self)
 def (ToJson & i8).toJson(self: i8) -> Json = digits(self.toString())
