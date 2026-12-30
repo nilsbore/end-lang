@@ -14,6 +14,9 @@ export def evens: Vec[i32] = collect(range(0, limit)).map(fn(x) => twice(fn(y) =
 # It has a function of a module that can change, and the text of that says where it stops.
 export def adder: (i32) -> i32 = plus(highest)
 def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
+# A size in types of other modules, which depends on the body of a function
+export def slots: i32 = largest([2, limit])
+export def row() -> Array[i32, slots] = Array.filled(limit)
 export def lazy computed: i32 = args().len() + highest
 
 export def type Store for T: type without copy = {private items: Vec[T]}

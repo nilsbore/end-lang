@@ -57,6 +57,9 @@ impl Layout {
 /// The size of the tag of an `A | B`, which is also the largest alignment of a value.
 pub const UNION_TAG: u64 = 8;
 
+/// There is a size that has no value yet. Only while those are computed.
+pub const NOT_KNOWN: &str = "a size is not known yet";
+
 /// In bytes.
 const LARGEST_ARRAY: u64 = 1 << 20;
 
@@ -189,7 +192,7 @@ impl<'a> Layouts<'a> {
                     return Ok(Layout { size: 8, align: 8, kind: Kind::Handle, counted: true });
                 }
                 if let Some((element, size)) = infer.as_array(ty) {
-                    let Ty::Size(count) = size else { unreachable!("{:?} is not known", size) };
+                    let Ty::Size(count) = size else { return Err(NOT_KNOWN.to_string()) };
                     let element = element.erased();
                     let layout = self.of(&element)?;
                     // Variables are on the stack, which is not very large.
@@ -251,7 +254,8 @@ impl<'a> Layouts<'a> {
                     None => Err(format!("`{}` is declared, but not defined", self.env.show(ty))),
                 }
             }
-            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never | Ty::Error => {
+            Ty::Error => Err(NOT_KNOWN.to_string()),
+            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

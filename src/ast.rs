@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::diagnostics::{Span, Spanned};
@@ -515,4 +516,6 @@ pub enum Def {
 #[derive(Debug)]
 pub struct Program {
     pub defs: Vec<Def>,
+    /// Names in the brackets after others, some of which are sizes: `width` of `Array[i32, width]`, but also `T` of `Vec[T]` and `i` of `v[i]`.
+    pub maybe_sizes: BTreeSet<String>,
 }

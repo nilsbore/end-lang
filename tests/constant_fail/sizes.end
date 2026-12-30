@@ -1,0 +1,26 @@
+# error: 11: the size `computed` cannot be computed while compiling, since this only works in a running program
+# error: 13: the constant `outside` cannot be computed: index 5 is outside of the 2 elements
+# error: 15: a size is from 0 to 2147483647, but `negative` is -1
+# error: 17: `later` is `lazy`, so only the program knows its value
+# error: 19: a size is a whole number, and `text` is a `String`
+# error: 21: expected 3 elements, found 2
+# error: 23: this size would be less than nothing: 3 - 5
+# error: 25: found `main`
+
+def a: Array[i32, computed] = []
+def computed: i32 = args().len()
+def b: Array[i32, outside] = [1]
+def outside: i32 = [1, 2][5]
+def negative: i32 = -1
+def c: Array[i32, negative] = [1]
+def lazy later: i32 = 3
+def d: Array[i32, later] = [1]
+def text: String = "3"
+def e: Array[i32, text] = [1]
+def three: i32 = 1 + 2
+def f: Array[i32, three] = [1, 2]
+
+def g: Array[i32, three - 5] = [1]
+
+def h(x: Array[i32, main]) -> () = ()
+def main() -> () = print(1)

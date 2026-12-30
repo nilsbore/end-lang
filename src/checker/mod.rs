@@ -18,6 +18,7 @@ mod interface;
 mod names;
 mod patterns;
 pub mod permissions;
+mod sizes;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
@@ -32,6 +33,8 @@ use crate::packages::Imports;
 use crate::parallel;
 use index::Analysis;
 use names::Names;
+use sizes::Sizes;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use typed::{Checked, CheckedModule, Definitions};
 use types::*;
@@ -71,6 +74,8 @@ pub struct Hidden {
     pub bodies: Vec<Span>,
     /// The other functions. Whoever uses one compiles it.
     pub generic: Vec<Span>,
+    /// The constants that others can have in their types, as sizes, and whose value is not in the text.
+    pub sizes: Vec<(String, i128)>,
 }
 
 #[cfg(test)]
@@ -123,25 +128,49 @@ fn check_all<'a>(
     for source in sources {
         programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.has_c, source.program));
     }
+    let sizes = Arc::new(Sizes::default());
     let names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
-        let mut names = Names::collect(*module, path.clone(), imports.clone(), program);
+        let mut names = Names::collect(*module, path.clone(), imports.clone(), program, sizes.clone());
         names.is_indexing = is_indexing;
         names.has_c = *has_c;
         names
     });
     let modules: Vec<usize> = (0..names.len()).collect();
+    let definitions = Definitions(names);
+    let names = &definitions.0;
 
-    let mut errors: Vec<ModuleError> = Vec::new();
-    let mut interfaces = Vec::new();
-    let results = parallel::map(threads, &modules, |module| interface::interface(*module, &names));
-    for (module, (interface, problems)) in results.into_iter().enumerate() {
-        interfaces.push(interface);
-        errors.extend(problems.into_iter().map(|problem| (module, problem)));
+    let resolve = |is_first: bool| {
+        let mut errors: Vec<ModuleError> = Vec::new();
+        let mut interfaces = Vec::new();
+        let results = parallel::map(threads, &modules, |module| interface::interface(*module, names));
+        for (module, (interface, problems)) in results.into_iter().enumerate() {
+            interfaces.push(interface);
+            errors.extend(problems.into_iter().map(|problem| (module, problem)));
+        }
+        let (env, problems) = interface::merge(interfaces, is_first && sizes.is_missing());
+        errors.extend(problems);
+        (env, errors)
+    };
+    let (mut env, mut errors) = resolve(true);
+    // See `sizes.rs`. Most programs have none of these.
+    let computed = computed_sizes(names, &env);
+    let (mut wrong_sizes, mut others) = (Vec::new(), BTreeMap::new());
+    if !computed.is_empty() {
+        let (found, _) = crate::codegen::sizes(&env, &definitions, &computed);
+        sizes.set(found);
+        // Whatever has a value now is not missing any more.
+        sizes.take_missing();
+        (env, errors) = resolve(false);
+        (others, wrong_sizes) = crate::codegen::sizes(&env, &definitions, &computed);
     }
-    let (env, problems) = interface::merge(interfaces);
-    errors.extend(problems);
 
-    let hidden = || names.iter().zip(&env.modules).map(|(names, interface)| hidden(names, interface)).collect::<Vec<_>>();
+    let hidden = || {
+        let mut all: Vec<Hidden> = names.iter().zip(&env.modules).map(|(names, interface)| hidden(names, interface)).collect();
+        for (id, value) in sizes.known() {
+            all[id.module].sizes.push((env.const_(id).name.clone(), value));
+        }
+        all
+    };
     let known = known.filter(|_| errors.is_empty()).map(|known| known(&hidden())).unwrap_or_default();
     // Others only need those that are generic, or for C.
     let is_skipped = |id: FuncId| {
@@ -162,12 +191,12 @@ fn check_all<'a>(
         Work::Func(id) if is_skipped(*id) => (id.module, Done::Func(*id, body::nothing()), Vec::new()),
         Work::Func(id) => {
             let func = names[id.module].funcs[id.index].func;
-            let (body, problems) = body::check_func(&env, &names, *id, func);
+            let (body, problems) = body::check_func(&env, names, *id, func);
             (id.module, Done::Func(*id, body), problems)
         }
         Work::Const(id) => {
             let value = &names[id.module].consts[id.index].value;
-            let (body, problems) = body::check_const(&env, &names, *id, value);
+            let (body, problems) = body::check_const(&env, names, *id, value);
             (id.module, Done::Const(*id, body), problems)
         }
     });
@@ -182,6 +211,27 @@ fn check_all<'a>(
             Done::Const(id, body) => checked[id.module].consts.push(body),
         }
     }
+    // Those in signatures, and in bodies
+    let missing = sizes.take_missing();
+    let known = sizes.known();
+    if !missing.is_empty() {
+        errors.append(&mut wrong_sizes);
+    }
+    if errors.is_empty() {
+        // A type with the size decides which implementation computes it.
+        let changed = known.iter().filter(|(id, value)| others.get(id) != Some(value)).map(|(id, _)| *id);
+        errors.extend(changed.chain(missing).map(|id| {
+            let def = env.const_(id);
+            let message = match others.contains_key(&id) && !known.contains_key(&id) {
+                true => format!(
+                    "`{}` cannot be a size, since what computes it has a type whose size has to be computed too. Write a number there, or use the constant with that size instead of the type",
+                    def.name
+                ),
+                false => format!("the value of `{0}` depends on itself, since what computes it has a type with the size `{0}`", def.name),
+            };
+            (id.module, Diagnostic::new(message, def.span.clone()))
+        }));
+    }
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.span.end));
     errors.dedup();
     assert!(errors.is_empty() || errors[0].0 != PRELUDE, "error in the prelude: {:?}", errors[0]);
@@ -194,11 +244,22 @@ fn check_all<'a>(
         (module - 1, error)
     });
     let errors = errors.collect();
-    let analysis = if is_indexing { analysis(&names, &env, &mut checked) } else { Analysis::default() };
+    let analysis = if is_indexing { analysis(names, &env, &mut checked) } else { Analysis::default() };
     let funcs = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.funcs.len()).map(move |index| FuncId { module, index }));
     let skipped = funcs.filter(|id| is_skipped(*id)).collect();
-    let imports = interface::imports(&names);
-    (Checked { env, modules: checked, imports, skipped, sources: Definitions(names) }, errors, analysis)
+    let imports = interface::imports(names);
+    (Checked { env, modules: checked, imports, skipped, sources: definitions }, errors, analysis)
+}
+
+/// Constants that are used as sizes, or look like that, and whose value is not in the text.
+fn computed_sizes(names: &[Names], env: &Env) -> Vec<ConstId> {
+    let used = names.iter().enumerate().flat_map(|(module, names)| names.maybe_sizes.iter().map(move |name| (module, name)));
+    let constants = used.filter_map(|(module, name)| match env.lookup(module, name) {
+        Some(Symbol::Const(id)) => Some(id),
+        _ => None,
+    });
+    let found: BTreeSet<ConstId> = constants.filter(|id| sizes::needs_computing(names, *id)).collect();
+    found.into_iter().collect()
 }
 
 fn hidden(names: &Names, interface: &Interface) -> Hidden {

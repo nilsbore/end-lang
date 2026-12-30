@@ -10,12 +10,12 @@ mod constants;
 mod emit;
 mod layout;
 mod natives;
-mod numbers;
+pub mod numbers;
 mod run;
 
-pub use constants::{mistakes, Interpreter};
+pub use constants::{mistakes, sizes, Interpreter};
 
-use crate::checker::typed::Checked;
+use crate::checker::typed::{Checked, Definitions};
 use crate::checker::infer::Infer;
 use crate::checker::types::*;
 use crate::checker::ModuleError;
@@ -25,6 +25,7 @@ use crate::ir::{Callee, Constant, End, Function, Operand, Place, Statement, Step
 use crate::lower::lower;
 use crate::parallel;
 use constants::Computed;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -68,14 +69,15 @@ impl File {
 /// The graphs of one module, in the order of the definitions. Each is made when somebody needs it.
 #[derive(Debug)]
 struct ModuleGraphs {
-    funcs: Vec<OnceLock<Function>>,
-    consts: Vec<OnceLock<Function>>,
+    /// Nothing for those that `Bodies::Early` cannot check.
+    funcs: Vec<OnceLock<Option<Function>>>,
+    consts: Vec<OnceLock<Option<Function>>>,
     /// See `Program::plain`.
     plain: Vec<OnceLock<Option<Constant>>>,
 }
 
 struct Program<'a> {
-    checked: &'a Checked<'a>,
+    bodies: Bodies<'a>,
     env: &'a Env,
     modules: Vec<ModuleGraphs>,
     /// The prelude comes first, like in `env`.
@@ -94,16 +96,30 @@ struct Program<'a> {
     is_for_windows: bool,
 }
 
+/// Where the bodies of functions come from.
+enum Bodies<'a> {
+    Checked(&'a Checked<'a>),
+    /// Each is checked when somebody needs it, and some types are not known yet.
+    Early(&'a Definitions<'a>),
+}
+
 impl<'a> Program<'a> {
     fn new(checked: &'a Checked<'a>, files: Vec<File>) -> Self {
+        Program::with(&checked.env, Bodies::Checked(checked), files)
+    }
+
+    fn early(env: &'a Env, definitions: &'a Definitions<'a>) -> Self {
+        Program::with(env, Bodies::Early(definitions), Vec::new())
+    }
+
+    fn with(env: &'a Env, bodies: Bodies<'a>, files: Vec<File>) -> Self {
         let empty = |module: &Interface| ModuleGraphs {
             funcs: module.funcs.iter().map(|_| OnceLock::new()).collect(),
             consts: module.consts.iter().map(|_| OnceLock::new()).collect(),
             plain: module.consts.iter().map(|_| OnceLock::new()).collect(),
         };
-        let env = &checked.env;
         Program {
-            checked,
+            bodies,
             env,
             modules: env.modules.iter().map(empty).collect(),
             files,
@@ -117,8 +133,20 @@ impl<'a> Program<'a> {
     }
 
     fn func(&self, id: FuncId) -> &Function {
+        self.known_func(id).expect("somebody has asked before if it is known")
+    }
+
+    /// Nothing if it cannot be checked yet.
+    fn known_func(&self, id: FuncId) -> Option<&Function> {
         let def = self.env.func(id);
-        self.modules[id.module].funcs[id.index].get_or_init(|| lower(self.env, Some(def), &def.result, &self.checked.body(id)))
+        let found = self.modules[id.module].funcs[id.index].get_or_init(|| {
+            let body = match self.bodies {
+                Bodies::Checked(checked) => checked.body(id),
+                Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),
+            };
+            Some(lower(self.env, Some(def), &def.result, &body))
+        });
+        found.as_ref()
     }
 
     fn is_inlined(&self, id: ConstId) -> bool {
@@ -126,8 +154,18 @@ impl<'a> Program<'a> {
     }
 
     fn const_(&self, id: ConstId) -> &Function {
-        let body = || &self.checked.modules[id.module].consts[id.index];
-        self.modules[id.module].consts[id.index].get_or_init(|| lower(self.env, None, &self.env.const_(id).ty, body()))
+        self.known_const(id).expect("somebody has asked before if it is known")
+    }
+
+    fn known_const(&self, id: ConstId) -> Option<&Function> {
+        let ty = &self.env.const_(id).ty;
+        let found = self.modules[id.module].consts[id.index].get_or_init(|| {
+            Some(match self.bodies {
+                Bodies::Checked(checked) => lower(self.env, None, ty, &checked.modules[id.module].consts[id.index]),
+                Bodies::Early(definitions) => lower(self.env, None, ty, &definitions.early_constant(self.env, id)?),
+            })
+        });
+        found.as_ref()
     }
 }
 

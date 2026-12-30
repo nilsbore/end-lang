@@ -1,12 +1,12 @@
 //! The result of type checking: every name, method, conversion and type argument is resolved.
 
 
-use super::body::check_func;
+use super::body::{check_const, check_func};
 use super::index::Index;
 use super::names::Names;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
-use crate::diagnostics::Span;
+use crate::diagnostics::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashSet};
 use std::borrow::Cow;
 
@@ -23,12 +23,30 @@ pub struct Checked<'a> {
 }
 
 /// Where the bodies of functions come from.
-pub(super) struct Definitions<'a>(pub Vec<Names<'a>>);
+pub struct Definitions<'a>(pub(super) Vec<Names<'a>>);
 
 impl std::fmt::Debug for Definitions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{} modules", self.0.len())
     }
+}
+
+impl Definitions<'_> {
+    /// A body before all types are known. Nothing if there is a mistake in it, or a type that is not known yet.
+    pub fn early_body(&self, env: &Env, id: FuncId) -> Option<Body> {
+        let func = self.0[id.module].funcs[id.index].func;
+        whole(check_func(env, &self.0, id, func))
+    }
+
+    pub fn early_constant(&self, env: &Env, id: ConstId) -> Option<Body> {
+        whole(check_const(env, &self.0, id, &self.0[id.module].consts[id.index].value))
+    }
+}
+
+fn whole((mut body, errors): (Body, Vec<Diagnostic>)) -> Option<Body> {
+    let mut is_whole = errors.is_empty() && !body.locals.iter().any(|local| local.ty.has_error());
+    body.value.visit(&mut |ty| is_whole &= !ty.has_error(), &mut |_| {});
+    is_whole.then_some(body)
 }
 
 impl Checked<'_> {

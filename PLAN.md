@@ -992,8 +992,13 @@ How sizes work, all open to change:
   `Vec` unless an `Array` is expected.
 - Sizes are computed with `+` and `*`, and compared as sums of products (2026-12-26). There is no `-`: `Array[T, N - 1]` would need a proof that `N` is
   not 0, or an error that only shows up in the program that calls the function. `rest: Array[T, N + 1] -> Array[T, N]` says the same without that
-- A size cannot come from a constant like `def width: i32 = 3`, since that is the result of a body. The compiler can compute those now, but only after
-  all signatures are known.
+- **Decided (2026-12-30): a constant can be a size,** as in `Array[i32, width]`. The type has the number, and so the constant is only a name for it. That includes constants that need
+  functions, such as `def width: i32 = names.len()`. Signatures are resolved without these first, then the constants are computed, and signatures are resolved once more.
+- What computes a size cannot have a type whose size has to be computed too. So there is no loop, and the cost has a limit. The value of the other constant can be used, which is nearly
+  always enough. All sizes are computed again in the end, because an implementation for a type with an unknown size can hide a more general one
+- A call in a type, such as `Array[T, padded(N)]`, is still not possible. With an unknown `N`, nobody could say if two of those are the same. So the body of a function only
+  gets into a type through a constant, where everybody can see that. `+` and `*` are enough to put arrays and matrices together, as in `examples/matrix.end`
+- What it costs: nothing for programs without such constants, since the text says which names could be sizes. Otherwise, one more round for the signatures
 - An `Array` can have at most 1 MB, because variables are on the stack. Assigning and capturing one copies it.
 
 How `Map` works, all open to change:
@@ -1041,7 +1046,7 @@ force it. A `lazy` one is never computed by the compiler, and one that needs it 
 What that gives: tables such as `codes` in `std.hpack`, and regular expressions in constants, cost nothing when a program runs. A wrong pattern in one of those is an
 error of the compiler. And it is a second opinion about `emit.rs`, which the proofs do not cover.
 
-Not part of this: constants as sizes, functions whose result is part of a type, and templates for traits.
+Not part of this: functions whose result is part of a type, and templates for traits. Constants as sizes came later, see above.
 
 **What runs is the last form (`src/mir`).** There, types are known, calls of traits are resolved, and conversions, copies
 and releases are statements of their own. `run.rs` only reads it, so no rule and no proof has changed. It does not wait for `check.rs`, since everything that becomes a

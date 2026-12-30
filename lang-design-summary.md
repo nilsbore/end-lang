@@ -142,8 +142,23 @@ A name for several types is of use in a pattern too: `| Err(StoreError(e)) => ..
 
 ### Tuples and Sizes
 `(1, "a")` has the type `(i32, String)`. An `Array[T, N]` has a size that is a part of its type, and functions can have sizes as parameters.
-They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-`, since every size
+They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-` for parameters, since every size
 that a type can say has to exist.
+
+A constant can be a size too, also one that the compiler has to compute first. The type then has its value.
+What computes it can use other constants, but no types whose sizes have to be computed too:
+
+```python
+def names: Vec[String] = ["x", "y", "z"]
+def width: i32 = names.len()
+def padded(a: Array[i32, N]) -> Array[i32, N + width] for N: size = a + Array.filled(0)
+
+def main() -> () =
+    let five: Array[i32, 5] = padded([1, 2])
+    print(five.toVec())
+```
+
+Sizes of arguments decide those of results, as in `beside(a: Matrix[M, A], b: Matrix[M, B]) -> Matrix[M, A + B]`:
 
 ```python
 def dot(a: Array[f64, N], b: Array[f64, N]) -> f64 for N: size =

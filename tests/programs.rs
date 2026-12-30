@@ -965,6 +965,30 @@ fn constants_change_with_the_functions_that_they_use() {
 
 #[test]
 #[cfg(unix)]
+fn sizes_change_with_the_functions_that_they_use() {
+    let program = Watched::new(&[
+        ("main.end", "from a import made\ndef main() -> () = print(made().len())\n"),
+        ("a.end", "from b import f\ndef n: i32 = f(1)\nexport def made() -> Array[i32, n] = Array.filled(0)\n"),
+        ("b.end", "export def f(n: i32) -> i32 = n + 1\n"),
+    ]);
+    program.prints("2\n", 5 + 1, 1);
+    // The size is the same, so nobody else has to know.
+    program.write("b.end", "export def f(n: i32) -> i32 = 1 + n\n");
+    program.prints("2\n", 1, 1);
+    // Now the types in all modules are others, although only this body has changed.
+    program.write("b.end", "export def f(n: i32) -> i32 = n + 2\n");
+    let (code, output, compiled, _) = program.run(&["run"]);
+    assert!(code == Some(0) && output == "3\n" && compiled >= 3, "{} {}", output, compiled);
+    program.write("main.end", "from a import made\ndef main() -> () =\n    let x: Array[i32, 3] = made()\n    print(x.len())\n");
+    assert_eq!(program.run(&["run"]).1, "3\n");
+    // So a change in one module can be a mistake in another one.
+    program.write("b.end", "export def f(n: i32) -> i32 = n + 3\n");
+    let (code, output, ..) = program.run(&["run"]);
+    assert!(code == Some(1) && output.contains("expected `Array[i32, 3]`, found `Array[i32, 4]`"), "{}", output);
+}
+
+#[test]
+#[cfg(unix)]
 fn modules_that_are_not_used_are_not_compiled() {
     let program = Watched::new(&[
         ("main.end", "def main() -> () = print(1)\n"),

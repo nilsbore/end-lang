@@ -66,6 +66,7 @@ fn visible(file: &SourceFile, hidden: &Hidden) -> String {
         spans
     };
     let (bodies, generic) = (sorted(&hidden.bodies), sorted(&hidden.generic));
+    parts.extend(hidden.sizes.iter().map(|(name, value)| format!("{} is {}", name, value)));
     let mut is_after_body = false;
     for (token, span) in &tokens {
         // How many blocks end with a body is only known after it.

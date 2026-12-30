@@ -1,0 +1,28 @@
+# Constants as sizes, also computed ones, and sizes that are added in the type of a result
+from shapes import width, count, middle, Grid, grid, zeros, names
+def padded(a: Array[i32, N]) -> Array[i32, N + width] for N: size = a + Array.filled(9)
+def rest: Array[i32, count - 1] = [7, 8, 9]
+def table: Array[String, middle] = Array.build(fn(i) => "x" + i.toString())
+def on(a: Array[i32, 3]) -> i32 = a[2]
+def type Matrix for M: size, N: size = {rows: Array[Array[i32, N], M]}
+def beside(a: Matrix[M, A], b: Matrix[M, B]) -> Matrix[M, A + B] for M: size, A: size, B: size =
+    {rows = Array.build(fn(i) => a.rows[i] + b.rows[i])}
+def below(a: Matrix[A, N], b: Matrix[B, N]) -> Matrix[A + B, N] for A: size, B: size, N: size = {rows = a.rows + b.rows}
+def columns(m: Matrix[M, N]) -> i32 for M: size, N: size = N
+
+def main() -> () =
+    print(padded([1, 2]).toVec())
+    print(zeros().toVec().len())
+    print(on(rest))
+    print(table.toVec())
+    let local: Array[i32, count] = [1, 2, 3, 4]
+    print(local.toVec())
+    print(on(grid.rows[1]))
+    let filled = Array[bool, middle].filled(true)
+    print(filled.toVec().len())
+    print(names[width])
+    let square: Matrix[2, 2] = {rows = [[1, 2], [3, 4]]}
+    let wide = beside(square, {rows = grid.rows})
+    let all: Matrix[count, width + 2] = below(wide, wide)
+    for row in all.rows: print(row.toVec())
+    print(columns(all))

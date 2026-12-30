@@ -1778,8 +1778,8 @@ def i(size: i32) -> i32 = size
     rejects(&with("def f: tensor[i32, 2, 2] = {rows = [[1, 2], [3]]}"), "expected 2 elements, found 1");
     rejects(&with("def f: Array[i32, 1] = []"), "expected 1 element, found 0");
     rejects(&with("def f(a: Array[i32, N]) -> () for N: size =\n    let b: Array[i32, N] = [1, 2]"), "expected `N` elements, found 2");
-    rejects(&with("def f(a: Array[i32, i32]) -> () = ()"), "expected a size, such as `3` or a parameter `N: size`, found `i32`");
-    rejects(&with("def f(a: Array[i32, T]) -> () for T: type = ()"), "expected a size, such as `3` or a parameter `N: size`, found `T`");
+    rejects(&with("def f(a: Array[i32, i32]) -> () = ()"), "expected a size, such as `3`, a constant, or a parameter `N: size`, found `i32`");
+    rejects(&with("def f(a: Array[i32, T]) -> () for T: type = ()"), "expected a size, such as `3`, a constant, or a parameter `N: size`, found `T`");
     rejects(&with("def f() -> i32 = same[i32]([1], [2])"), "expected a size");
     rejects(&with("def f(a: Vec[N]) -> () for N: size = ()"), "`N` is a size, not a type");
     rejects(&with("def f(a: Array[3, 3]) -> () = ()"), "`3` is a size, not a type");
@@ -3545,4 +3545,40 @@ fn iterators_after_a_break() {
     // The `break` is for another loop.
     rejects(&with("while true:\n        for x in it.mut: print(x)\n        break"), "this loop uses up `it`, so write `it.give`");
     rejects(&with("for x in it.mut:\n        for y in v: break"), "this loop uses up `it`, so write `it.give`");
+}
+
+#[test]
+fn constants_are_sizes() {
+    let with = |code: &str| format!("def width: i32 = 3\ndef twice: i64 = 2 * 3\ndef small: i8 = -2 + 4\n{}", code);
+    accepts(&with("def f(a: Array[i32, width]) -> Array[i32, 3] = a"));
+    accepts(&with("def f() -> Array[i32, twice - width * small + 1] = [1]"));
+    accepts(&with("def f(a: Array[i32, N]) -> Array[i32, width + N] for N: size = Array.filled(0)\ndef g() -> Array[i32, 5] = f([1, 2])"));
+    accepts(&with("def f() -> () =\n    let a: Array[i32, width] = [1, 2, 3]\n    let b = Array[bool, small].filled(true)"));
+    // A parameter hides it, and an index is no size.
+    accepts(&with("def f(a: Array[i32, width]) -> i32 for width: size = width\ndef g(v: Vec[i32]) -> i32 = v[width]"));
+    // Those that need a function, also one with such a type itself
+    accepts("def n: i32 = double(m)\ndef double(x: i32) -> i32 = 2 * x\ndef m: i32 = made().len()\ndef made() -> Array[i32, 2] = [1, 2]\ndef f(a: Array[i32, n]) -> Array[i32, 4] = a");
+    // The value of another one is fine, but not a type with it.
+    accepts("def m: i32 = [1].len()\ndef n: i32 = m + [1].len()\ndef f(a: Array[i32, n], b: Array[i32, m]) -> Array[i32, 2] = a");
+    rejects("def m: i32 = [1].len()\ndef made() -> Array[i32, m] = [1]\ndef n: i32 = made().len() + 1\ndef f(a: Array[i32, n]) -> Array[i32, 2] = a", "`n` cannot be a size, since what computes it has a type whose size has to be computed too");
+    // An implementation for a size that is not known yet is not one for 3, wherever it is.
+    accepts("def type Box for N: size = {a: Array[i32, N]}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[n]).num(self: Box[n]) -> i32 = 4\ndef (Num & Box[3]).num(self: Box[3]) -> i32 = 5\ndef f() -> i32 =\n    let b: Box[3] = {a = Array.filled(0)}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n");
+    accepts("def type Box for N: size = {a: Array[i32, N]}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[3]).num(self: Box[3]) -> i32 = 5\ndef (Num & Box[n]).num(self: Box[n]) -> i32 = 4\ndef f() -> i32 =\n    let b: Box[3] = {a = Array.filled(0)}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n");
+    // Without the second one, `n` would be 3, and then it would be 4.
+    rejects("def type Box for N: size = {a: Array[i32, N]}\ndef type Named for N: size = Box[N] & {name: String}\ndef trait Num for T: type = {num: (T) -> i32}\ndef (Num & Box[N]).num(self: Box[N]) -> i32 for N: size = 3\ndef (Num & Named[n]).num(self: Named[n]) -> i32 = 4\ndef f() -> i32 =\n    let b: Named[3] = {a = Array.filled(0), name = \"\"}\n    b.num()\ndef n: i32 = f()\ndef main() -> () = print((n, f()))\n", "the value of `n` depends on itself");
+    accepts_modules(&[
+        ("", "from b import n, f\ndef g() -> Array[i32, 2] = f()\ndef h: Array[i32, n + 1] = [1, 2, 3]"),
+        ("b", "from c import one\nexport def n: i32 = one() + 1\nexport def f() -> Array[i32, n] = [1, 2]"),
+        ("c", "export def one() -> i32 = 1"),
+    ]);
+
+    rejects(&with("def f(a: Array[i32, width]) -> Array[i32, 4] = a"), "expected `Array[i32, 4]`, found `Array[i32, 3]`");
+    rejects(&with("def f(a: Array[i32, N]) -> Array[i32, N - width] for N: size = a"), "sizes cannot be subtracted");
+    rejects(&with("def f(a: Array[i32, width - twice]) -> () = ()"), "less than nothing: 3 - 6");
+    rejects(&with("def f(a: width) -> () = ()"), "width");
+    rejects("def n: i32 = one() + 1\ndef one() -> i32 = 1\ndef f() -> Array[i32, n] = [1]", "expected 2 elements, found 1");
+    // A mistake in what computes it is the only error.
+    rejects("def n: i32 = one()\ndef one() -> i32 = \"a\"\ndef f() -> Array[i32, n] = [1]", "expected `i32`, found `String`");
+    rejects("def n: i32 = n + 1\ndef f() -> Array[i32, n] = [1]", "the value of `n` depends on itself");
+    rejects("def n: i32 = 2147483647 + 1\ndef f() -> Array[i32, n] = [1]", "the constant `n` cannot be computed: integer overflow");
 }

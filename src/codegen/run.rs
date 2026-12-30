@@ -6,6 +6,7 @@
 //! A function is translated when it is called first, so that names and types are looked up only once.
 
 use super::emit::{Definition, Instance, ModuleWriter};
+use super::layout::NOT_KNOWN;
 use super::natives::{self, Native};
 use super::numbers::{self, Wrong};
 use crate::ast::BinaryOp;
@@ -1137,7 +1138,8 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
         if let Instance::Func(id, _) = instance {
             let program = self.writer.program;
-            if program.func(*id).builtin {
+            let Some(func) = program.known_func(*id) else { return Err(Failure::Follows) };
+            if func.builtin {
                 let name = &program.env.func(*id).name;
                 if program.env.modules[id.module].has_c {
                     return impossible(format!("`{}` is written in C", name));
@@ -1154,10 +1156,22 @@ impl<'w, 'a> Machine<'w, 'a> {
     }
 
     fn translated(&mut self, instance: &Instance) -> Done<Rc<Code>> {
+        let program = self.writer.program;
+        let is_known = match instance {
+            Instance::Const(id) => program.known_const(*id).is_some(),
+            Instance::Func(id, _) => program.known_func(*id).is_some(),
+            _ => true,
+        };
+        if !is_known {
+            return Err(Failure::Follows);
+        }
         let symbol = self.writer.symbol(instance);
         let signature = self.writer.signature(instance);
         // Such as a function that needs itself for ever larger types
-        let built = self.writer.form(instance, &symbol, &signature).map_err(|message| Failure::Stops(message, None))?;
+        let built = self.writer.form(instance, &symbol, &signature).map_err(|message| match message == NOT_KNOWN {
+            true => Failure::Follows,
+            false => Failure::Stops(message, None),
+        })?;
         let home = match instance {
             Instance::Func(..) | Instance::Const(_) | Instance::Closure(..) => Some(self.writer.home(instance)),
             _ => None,
