@@ -646,6 +646,7 @@ impl Parser {
             ident: format!("{:?}", name),
             ident_span,
             args: Vec::new(),
+            rest: None,
             rtn,
             generics: None,
             body,
@@ -658,7 +659,19 @@ impl Parser {
     fn function(&mut self, ty: Option<Spanned<Type>>) -> Parse<Func> {
         let (ident, ident_span) = self.member_name("a function name")?;
         self.expect(Token::LParen)?;
-        let args = self.list(Token::RParen, |parser| parser.typed_name("a parameter name"))?;
+        let mut rest = None;
+        let args = self.list(Token::RParen, |parser| {
+            if let Some((kind, _)) = &rest {
+                return parser.error(format!("`{}` takes all other arguments, so it is the last parameter", if *kind == PartsKind::Tuple { "*" } else { "**" }));
+            }
+            let start = parser.span();
+            if parser.eat(&Token::Star) {
+                let kind = if parser.eat(&Token::Star) { PartsKind::Fields } else { PartsKind::Tuple };
+                rest = Some((kind, start));
+            }
+            parser.typed_name("a parameter name")
+        })?;
+        let rest = rest.map(|(kind, _)| kind);
         self.expect(Token::Arrow)?;
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
@@ -670,6 +683,7 @@ impl Parser {
             ident,
             ident_span,
             args,
+            rest,
             rtn,
             generics,
             body,
@@ -1804,6 +1818,18 @@ mod tests {
         assert!(matches!(&parsed.defs[0], Def::Trait(def) if def.without_copy.is_some() && def.generics.args.len() == 2));
         // Only for the type that implements it
         assert!(parse_program("def trait A for C: type, T: type without copy = {at: (C) -> T}").is_err());
+    }
+
+    #[test]
+    fn any_number_of_arguments() {
+        let program = parse_test_program("def f(a: i32, *b: T) -> i32 for T: tuple type = a\ndef g(**b: T) -> i32 for T: fields type = 1\ndef h(a: i32) -> i32 = a").unwrap();
+        let rest = program.defs.iter().map(|def| match def {
+            Def::Func(def) => (def.args.len(), def.rest),
+            other => panic!("{:?}", other),
+        });
+        assert_eq!(rest.collect::<Vec<_>>(), [(2, Some(PartsKind::Tuple)), (1, Some(PartsKind::Fields)), (1, None)]);
+        assert!(error("def f(*a: T, b: i32) -> i32 for T: tuple type = b").contains("`*` takes all other arguments, so it is the last parameter"));
+        assert!(error("def f(**a: T, *b: T) -> i32 for T: tuple type = b").contains("`**` takes all other arguments"));
     }
 
     #[test]

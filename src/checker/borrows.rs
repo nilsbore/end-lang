@@ -220,6 +220,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         origins: None,
         claims: Claims::default(),
         made: None,
+        rest: None,
     }
 }
 

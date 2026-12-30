@@ -3753,7 +3753,7 @@ fn implementations_for_all_tuples() {
         ("const for (y, y) in x.zip(x): print(y.show())\n    \"\"", "`y` is already used in this pattern"),
         ("T.fields.len().toString()", "the values of a tuple have no names"),
         ("let (a, b) = x\n    a.show()", "this value is `T`, and not a tuple"),
-        ("f(*x)", "nobody knows how many values this has"),
+        ("\"a\".repeat(*x)", "nobody knows how many values this has"),
     ] {
         rejects(&body("tuple Show", code), message);
     }
@@ -3784,4 +3784,62 @@ fn values_of_tuples_as_arguments() {
     ] {
         rejects(&with(head, body), message);
     }
+}
+
+#[test]
+fn any_number_of_arguments() {
+    let common = "def all(*xs: T) -> () for T: tuple ToString = ()\ndef js(**xs: T) -> () for T: fields ToString = ()\ndef sep(s: String, *xs: T) -> () for T: tuple type = ()\ndef tag(s: String, **xs: T) -> () for T: fields type = ()\ndef own(*xs: given T) -> T for T: tuple type = xs\ndef type P = {s: String, n: i32}\ndef P.log(self: P, *xs: T) -> i32 for T: tuple ToString = self.n\n";
+    let with = |body: &str| format!("{}def f(v: given Vec[i32], p: P, t: (i32, String)) -> () =\n    {}", common, body);
+    for body in [
+        "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js(**p)", "js(a = 1, **p, b = v)", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
+        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))",
+    ] {
+        accepts(&with(body));
+    }
+    for (body, message) in [
+        ("all(1, fn() => 1)", "`() -> i32` does not implement `ToString`"),
+        ("js(a = 1, b = fn() => 1)", "for `b`, `() -> i32` does not implement `ToString`"),
+        ("all(a = 1)", "`all` has no parameter `a`"),
+        ("all(xs = 1)", "`*xs` takes the arguments one after another"),
+        ("all(**p)", "`**` is for names, and `*xs` takes the arguments by their positions"),
+        ("js(1)", "`**xs` takes arguments with names"),
+        ("js()", "there is nothing for `**xs`"),
+        ("js(a = 1, a = 2)", "`a` is given twice"),
+        ("js(s = 1, **p)", "`s` is given twice"),
+        ("sep()", "`sep` also needs `s: String`"),
+        ("tag(**p)", "`tag` also needs `s: String`"),
+        ("print(own(v).count())", "has no method `count`"),
+        ("let _ = own(v)", "`v` gets a new owner here. Write `v.give` to move it"),
+        ("let _ = own(v.give)\n    print(v.len())", "`v` is used after it was moved"),
+        ("[1].each(all)", "`all` takes any number of arguments, so it cannot be used as a value"),
+        ("all(v.mut)", "can only read them, so leave out the `.mut`"),
+        ("all(zz)", "`zz` is not defined"),
+    ] {
+        rejects(&with(body), message);
+    }
+    // Passed on as a whole, if all values have what is needed
+    let inside = |head: &str, body: &str| format!("{}def g({}) -> () for T: {}", common, head, body);
+    accepts(&inside("*ys: T", "tuple ToString = all(*ys)"));
+    accepts(&inside("**ys: T", "fields ToString = js(**ys)"));
+    rejects(&inside("*ys: T", "tuple type = all(*ys)"), "Write `for T: tuple ToString`");
+    rejects(&inside("**ys: T", "fields type = js(**ys)"), "Write `for T: fields ToString`");
+    rejects(&inside("*ys: T", "tuple ToString = all(1, *ys)"), "so it can only be passed on alone");
+    // It is never a single argument.
+    rejects(&inside("*ys: T", "tuple ToString = one(*ys)\ndef one(x: U) -> () for U: type = ()"), "nobody knows how many values this has");
+    rejects(&inside("*ys: T", "tuple ToString = sep(*ys)"), "nobody knows how many values this has");
+    rejects(&inside("**ys: T", "fields ToString = js(a = 1, **ys)"), "so it can only be passed on alone");
+    rejects(&inside("**ys: T", "fields type = print(ys.a)"), "`T` has no field `a`");
+    for (head, bound, message) in [
+        ("*xs: String", "type", "are a tuple of any length, so write `*xs: T` with `for T: tuple ToString`"),
+        ("*xs: T", "type", "are a tuple of any length"),
+        ("**xs: T", "tuple type", "are a record with any fields, so write `**xs: T` with `for T: fields ToString`"),
+        ("*xs: mut T", "tuple type", "Leave out the `mut`"),
+        ("xs: T", "tuple type", "`tuple` is only possible for"),
+        ("xs: T", "fields type", "`fields` is only possible for"),
+    ] {
+        rejects(&format!("def g({}) -> () for T: {} = ()", head, bound), message);
+    }
+    rejects("def trait S for T: type = {s: (T) -> ()}\ndef (S & T).s(*x: T) -> () for T: tuple type = ()", "a trait cannot ask for any number of arguments");
+    // What is only there for the call can be given back, but what is borrowed in it stays borrowed.
+    rejects("def r(*xs: T) -> ref T for T: tuple type = xs\ndef f() -> () =\n    let v = [1]\n    let x = r(v, 1)\n    v.mut.push(1)\n    let (a, _) = x\n    print(a.len())", "`v` cannot be changed while it is borrowed");
 }

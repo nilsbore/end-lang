@@ -667,3 +667,48 @@ def (Show & T).show(x: T) -> i32 for T: tuple Show = f(*pair, 1 * 2, *g(x).give,
         (argument
           (spread
             (identifier)))))))
+
+================================================================================
+Any number of arguments
+================================================================================
+
+def f(a: i32, *b: T) -> i32 for T: tuple type = a
+
+def g(**b: T) -> i32 for T: fields type = 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type))))
+    (identifier))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type))))
+    (integer)))

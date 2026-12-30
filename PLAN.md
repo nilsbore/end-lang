@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), steps 1 and 2 are done, except that the compiler still writes `Equal` for enums.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1, 2 and 5 are done, except that the compiler still writes `Equal` for enums.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1189,15 +1189,15 @@ def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =         # done
 
 add(*pair)                                                              # done
 
-def printAll(*values: T) -> () for T: tuple ToString =                  # later
+def printAll(*values: T) -> () for T: tuple ToString =                  # done
     const for x in values: print(x)
-def json(**values: T) -> Json for T: fields ToJson = values.toJson()    # later
+def json(**fields: T) -> Json for T: fields ToJson = ...                # done
 ```
 
 - `T: tuple Order` is a type parameter for a whole tuple, whose values all have `Order`. It reads like `T: fields Order`, and needs no new kind of type parameter
 - With `*values: T` as the last parameter, a function takes any number of arguments, which are a tuple in there. `**values: T` takes any number of arguments with names, which are a record. So `*` and `**` are for positions and
   names everywhere, for whoever calls a function and for the function itself: `printAll(*pair)` passes a tuple on, and `json(**person, active = true)` a record
-- Open: what is given to `**values` has no name as a type, so its fields have no order but that of the alphabet. A JSON would then have another order than the call
+- What is given to `**values` has no name as a type, so its fields have no order but that of the alphabet, also in a JSON. Keeping the order of the call would mean that `{a, b}` and `{b, a}` are different types
 - `*names: String` is an error, since a `Vec[String]` does that. A function with such a parameter cannot be a value
 - It cannot give a tuple with *other* types than it got, such as `all(fn() => 1, fn() => "two")`, which would be an `(i32, String)`. A type parameter for several types can do that, as in
   `def all(*tasks: () -> Rs) -> (*Rs) for *Rs: type`. But it needs a `*` in types too, and most functions do not need it. So it is only for later, if something really needs it
@@ -1268,7 +1268,7 @@ What was considered instead:
   that only use names are fine. Constants for each version of a generic function would solve this
 - The prefix `type of` in a name marks the type of a field in messages, as in "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"
 - **All tuples:** the body is checked once and stays as it is. When code generation needs it for three values, it writes the typed tree out for three type parameters, finds out again who owns what, and lowers that. Each
-  length is there once in a program, and nothing has to know before which ones there are. Everything that needs the graph of a function goes through one place (`Program::of_length`), so a `const` for each version of a generic
+  length is there once in a program, and nothing has to know before which ones there are. Everything that needs the graph of a function goes through one place (`Program::of_shape`), so a `const` for each version of a generic
   function could be made there too
 - Where types are only known later (`T: tuple X`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
 - `dacapo check` writes out everything that a line asks for, all calls with any number of arguments, and all `const` in ordinary code, since only that finds some of the mistakes
@@ -1286,7 +1286,7 @@ What was considered instead:
   - [x] `f(*pair)`
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
-- [ ] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
+- [x] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
 - [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
 
 **Open**

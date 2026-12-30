@@ -942,6 +942,7 @@ impl<'a> Resolver<'a> {
             origins,
             claims: Claims::default(),
             made: None,
+            rest: func.rest,
         }
     }
 
@@ -1241,35 +1242,54 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
 /// trait is implemented for.
 fn check_parts(resolver: &mut Resolver, types: &[TypeDef], traits: &[TraitDef], funcs: &[FuncDef], impls: &[ImplDef]) {
     let mut wrong: Vec<(PartsKind, bool, Span)> = Vec::new();
-    let mut check = |generics: &[GenericParam], owner: Option<&ImplDef>| {
+    // For `*values: T`, which type parameter that is.
+    let rest = |def: &FuncDef| match (&def.rest, def.params.last().map(|param| &param.ty)) {
+        (Some(kind), Some(Ty::Param(param))) => Some((param.index, *kind)),
+        _ => None,
+    };
+    let mut check = |generics: &[GenericParam], owner: Option<&ImplDef>, rest: Option<(usize, PartsKind)>| {
         let offered_to = owner.and_then(|def| def.offered_to);
         for (index, param) in generics.iter().enumerate() {
             let Some((kind, _)) = &param.parts else { continue };
             let is_target = owner.map_or(false, |def| matches!(&def.target, Ty::Param(param) if param.index == index));
-            let is_fine = is_target && offered_to.is_some() == (*kind == PartsKind::Fields);
+            let is_fine = is_target && offered_to.is_some() == (*kind == PartsKind::Fields) || rest.map_or(false, |(other, _)| other == index);
             if !is_fine && !wrong.iter().any(|(_, _, span)| *span == param.written.span) {
                 wrong.push((*kind, is_target, param.written.span.clone()));
             }
         }
     };
-    types.iter().for_each(|def| check(&def.generics, None));
-    traits.iter().for_each(|def| check(&def.generics, None));
-    impls.iter().for_each(|def| check(&def.generics, Some(def)));
+    types.iter().for_each(|def| check(&def.generics, None, None));
+    traits.iter().for_each(|def| check(&def.generics, None, None));
+    impls.iter().for_each(|def| check(&def.generics, Some(def), None));
     for def in funcs {
         match &def.owner {
-            Owner::Impl(id) => check(&def.generics, Some(&impls[id.index])),
+            Owner::Impl(id) => check(&def.generics, Some(&impls[id.index]), None),
             // Something else was wrong.
             Owner::Type(Ty::Error) => {}
-            _ => check(&def.generics, None),
+            _ => check(&def.generics, None, rest(def)),
         }
     }
     for (kind, is_target, span) in wrong {
         let message = match kind {
-            PartsKind::Fields => "`fields` is only possible for something that a trait offers, as in `def Show.show(self: T) -> String for T: fields Show`. A type takes it with `def Show & Person`",
+            PartsKind::Fields => "`fields` is only possible for something that a trait offers, as in `def Show.show(self: T) -> String for T: fields Show`, which a type takes with `def Show & Person`. Or for any number of named arguments, as in `**values: T`",
             PartsKind::Tuple if is_target => "a tuple has no name to ask with, so all of them have it. Write the type parameter after the trait, as in `def (Show & T).show(...) -> String for T: tuple Show`",
-            PartsKind::Tuple => "`tuple` is only possible for the type that a trait is implemented for, as in `def (Show & T).show(self: T) -> String for T: tuple Show`",
+            PartsKind::Tuple => "`tuple` is only possible for the type that a trait is implemented for, as in `def (Show & T).show(self: T) -> String for T: tuple Show`. Or for any number of arguments, as in `*values: T`",
         };
         resolver.error(message, &span);
+    }
+    for def in funcs {
+        let (Some(kind), Some(param)) = (def.rest, def.params.last()) else { continue };
+        let is_fine = rest(def).map_or(false, |(index, kind)| def.generics[index].parts.as_ref().map_or(false, |(other, _)| *other == kind));
+        let (name, stars) = (param.name.as_deref().unwrap_or_default(), if kind == PartsKind::Tuple { "*" } else { "**" });
+        let message = match def.owner {
+            _ if param.ty.has_error() => continue,
+            Owner::Impl(_) => format!("a trait cannot ask for any number of arguments, so `{}{}` is only possible for other functions", stars, name),
+            _ if is_mut(&param.permission) => format!("what `{}{}` takes is put together for the call, so nothing could see that it changes. Leave out the `mut`", stars, name),
+            _ if is_fine => continue,
+            _ if kind == PartsKind::Tuple => format!("the arguments for `*{0}` are a tuple of any length, so write `*{0}: T` with `for T: tuple ToString`, or `tuple type` for all of them. If they all have the same type, take a `Vec`", name),
+            _ => format!("the arguments for `**{0}` are a record with any fields, so write `**{0}: T` with `for T: fields ToString`, or `fields type` for all of them", name),
+        };
+        resolver.error(message, &param.span);
     }
 }
 

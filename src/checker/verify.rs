@@ -15,7 +15,7 @@ pub fn verify(checked: &Checked) {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
-            if checked.skipped.contains(&FuncId { module, index }) || env.is_offer(FuncId { module, index }) || env.any_tuple(FuncId { module, index }).is_some() {
+            if checked.skipped.contains(&FuncId { module, index }) || env.is_offer(FuncId { module, index }) || env.any_shape(FuncId { module, index }).is_some() {
                 continue;
             }
             let params = body.locals.iter().zip(&def.params);

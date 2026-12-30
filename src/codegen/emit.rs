@@ -79,6 +79,8 @@ pub enum Definition {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ClosureId {
     pub definition: Definition,
+    /// If the function around it is written once for all tuples or records.
+    pub shape: Option<PartsShape>,
     pub path: Vec<usize>,
 }
 
@@ -91,9 +93,9 @@ impl ClosureId {
     }
 
     /// The graph of the definition. `inside` finds the one of this function in there.
-    fn whole<'a>(&self, program: &'a Program, args: &[Ty]) -> Graph<'a> {
+    fn whole<'a>(&self, program: &'a Program) -> Graph<'a> {
         match self.definition {
-            Definition::Func(id) => program.graph(id, args),
+            Definition::Func(id) => program.graph(id, self.shape.as_ref()),
             Definition::Const(id) => Graph::Written(program.const_(id)),
         }
     }
@@ -288,7 +290,15 @@ impl<'a> ModuleWriter<'a> {
             }
             Instance::Closure(id, args) => {
                 let definition = match id.definition {
-                    Definition::Func(id) => Instance::Func(id, args.clone()),
+                    // With the tuple or record again, whose names belong to the symbol.
+                    Definition::Func(func) => Instance::Func(func, match (&id.shape, env.any_shape(func)) {
+                        (Some(shape), Some(whole)) => {
+                            let (before, rest) = args.split_at(whole);
+                            let (inside, after) = rest.split_at(shape.len());
+                            [before, &[shape.with(inside.to_vec())], after].concat()
+                        }
+                        _ => args.clone(),
+                    }),
                     Definition::Const(id) => Instance::Const(id),
                 };
                 let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
@@ -355,7 +365,7 @@ impl<'a> ModuleWriter<'a> {
                 signature
             }
             Instance::Closure(id, args) => {
-                let whole = id.whole(self.program, args);
+                let whole = id.whole(self.program);
                 let graph = id.inside(&whole);
                 let ty = |local: &LocalDef| local.ty.subst(args).erased();
                 let passing = |local: &LocalDef| match local.kind {
@@ -647,20 +657,20 @@ impl<'a> ModuleWriter<'a> {
     /// The last form of a function with these types, before anything has checked it. That is all that somebody needs who only wants to run it.
     pub fn form(&mut self, instance: &Instance, symbol: &str, signature: &Signature) -> Result<Built, String> {
         let program = self.program;
-        let whole = |definition: Definition| ClosureId { definition, path: Vec::new() };
+        let whole = |definition: Definition, shape: Option<PartsShape>| ClosureId { definition, shape, path: Vec::new() };
         let made;
         let own;
         let found: Graph;
         let (graph, definition, args): (&ir::Function, Option<ClosureId>, &[Ty]) = match instance {
             Instance::Func(id, args) => {
-                let of_length = program.length_of(*id, args);
-                own = of_length.map_or_else(|| args.clone(), |(_, args)| args);
-                found = program.graph(*id, &own);
-                (&found, Some(whole(Definition::Func(*id))), &own)
+                let (shape, flat) = program.shape_of(*id, args).unzip();
+                own = flat.unwrap_or_else(|| args.clone());
+                found = program.graph(*id, shape.as_ref());
+                (&found, Some(whole(Definition::Func(*id), shape)), &own)
             }
-            Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id))), &[]),
+            Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id), None)), &[]),
             Instance::Closure(id, args) => {
-                found = id.whole(program, args);
+                found = id.whole(program);
                 (id.inside(&found), Some(id.clone()), args)
             }
             Instance::Choose(id, member, ty) => {

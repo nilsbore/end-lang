@@ -126,6 +126,7 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
                     origins: None,
                     claims: Claims::default(),
                     made: Some(from),
+                    rest: None,
                 }
             }
             Made::From { offer, args } => {
@@ -146,6 +147,7 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
                     origins: written.origins.clone(),
                     claims: Claims::default(),
                     made: Some(from),
+                    rest: None,
                 }
             }
         };
@@ -294,12 +296,9 @@ pub fn escaping(value: &Expr, own: usize) -> Option<(Param, Span)> {
 }
 
 /// The body for one type, where `args` is what the type parameters of the function stand for. There are `extra` ones that were added in the body.
-pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: &Body, args: &[Ty], extra: usize) -> Body {
+/// `whole` is the one for the type with these parts.
+pub fn write_out(env: &Env, generics: &[GenericParam], whole: usize, body: &Body, args: &[Ty], extra: usize) -> Body {
     let mut value = body.value.clone();
-    let whole = match written.owner {
-        Owner::Impl(id) => env.impl_(id).offered_to.or(env.impl_(id).any_tuple()).expect("it is an offer, or for tuples"),
-        _ => unreachable!("only traits have these"),
-    };
     let ty = &args[whole];
     let fields = match ty {
         Ty::Tuple(items) => items.iter().enumerate().map(|(position, ty)| (position.to_string(), ty.clone())).collect(),
@@ -321,19 +320,20 @@ pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: 
     body
 }
 
-/// What is written once for all tuples, for those with this many values: the function, with a type parameter for each value, and its body.
-pub fn for_length(env: &Env, id: FuncId, body: &Body, length: usize) -> (FuncDef, Body) {
+/// What is written once for all tuples or records, for one of this shape: the function, with a type parameter for each value, and its body.
+pub fn for_shape(env: &Env, id: FuncId, body: &Body, shape: &PartsShape) -> (FuncDef, Body) {
     let written = env.func(id);
-    let whole = env.any_tuple(id).expect("it is for all tuples");
+    let whole = env.any_shape(id).expect("it is for all of them");
+    let length = shape.len();
     let args = (0..written.generics.len()).map(|index| match index {
-        _ if index == whole => Ty::Tuple((0..length).map(|value| Ty::Param(Param { index: whole + value, name: name_of(value) })).collect()),
+        _ if index == whole => shape.with((0..length).map(|value| Ty::Param(Param { index: whole + value, name: name_of(value) })).collect()),
         _ => Ty::Param(Param { index: if index < whole { index } else { index + length - 1 }, name: written.generics[index].name.clone() }),
     });
     let args: Vec<Ty> = args.collect();
     let mut generics = Vec::new();
     for (index, param) in written.generics.iter().enumerate() {
-        match param.tuple().filter(|_| index == whole) {
-            Some(bound) => {
+        match param.parts.as_ref().filter(|_| index == whole) {
+            Some((_, bound)) => {
                 generics.extend((0..length).map(|value| GenericParam { name: name_of(value), bound: bound.subst(&args), parts: None, ..param.clone() }))
             }
             None => generics.push(GenericParam { bound: param.bound.subst(&args), ..param.clone() }),
@@ -350,9 +350,9 @@ pub fn for_length(env: &Env, id: FuncId, body: &Body, length: usize) -> (FuncDef
             false
         });
     }, &mut |_| {});
-    let body = write_out(env, &generics, written, body, &args, last - written.generics.len());
+    let body = write_out(env, &generics, whole, body, &args, last - written.generics.len());
     let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(&args), ..param.clone() }).collect();
-    let def = FuncDef { generics, params, result: written.result.subst(&args), ..written.clone() };
+    let def = FuncDef { generics, params, result: written.result.subst(&args), rest: None, ..written.clone() };
     (def, body)
 }
 

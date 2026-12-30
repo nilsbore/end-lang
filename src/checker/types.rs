@@ -676,6 +676,41 @@ pub enum Owner {
     Impl(ImplId),
 }
 
+/// What code generation has to know about the tuple or record that a function is written for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PartsShape {
+    /// How many values the tuple has.
+    Values(usize),
+    /// The names of all fields.
+    Fields(Vec<String>),
+}
+
+impl PartsShape {
+    /// The shape of a type, and the types in it.
+    pub fn of(ty: &Ty) -> (PartsShape, Vec<Ty>) {
+        match ty.unheld() {
+            Ty::Tuple(items) => (PartsShape::Values(items.len()), items.clone()),
+            Ty::Meet(meet) => (PartsShape::Fields(meet.fields.keys().cloned().collect()), meet.fields.values().cloned().collect()),
+            ty => unreachable!("{:?} is no tuple or record", ty),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            PartsShape::Values(count) => *count,
+            PartsShape::Fields(names) => names.len(),
+        }
+    }
+
+    /// A type of this shape.
+    pub fn with(&self, types: Vec<Ty>) -> Ty {
+        match self {
+            PartsShape::Values(_) => Ty::Tuple(types),
+            PartsShape::Fields(names) => Ty::Meet(Meet { named: BTreeMap::new(), fields: names.iter().cloned().zip(types).collect() }),
+        }
+    }
+}
+
 /// For a method that a type takes from a trait.
 #[derive(Debug, Clone)]
 pub enum Made {
@@ -703,6 +738,8 @@ pub struct FuncDef {
     pub origins: Option<Vec<Place>>,
     pub claims: Claims,
     pub made: Option<Made>,
+    /// The last parameter takes any number of arguments: a tuple for `*values`, and a record for `**values`.
+    pub rest: Option<PartsKind>,
 }
 
 impl FuncDef {
@@ -960,10 +997,15 @@ impl Env {
         }
     }
 
-    /// For an implementation that is written once for all tuples, as `Order & T` with `for T: tuple Order`: the type parameter that stands for the tuple. Code generation
-    /// makes a function for each length that a program needs.
-    pub fn any_tuple(&self, id: FuncId) -> Option<usize> {
-        let Owner::Impl(owner) = self.func(id).owner else { return None };
+    /// For something that is written once for all tuples or records: the type parameter that stands for the tuple or record. That is so for an implementation such as
+    /// `Order & T` with `for T: tuple Order`, and for `*values: T`. Code generation makes a function for each `PartsShape` that a program needs.
+    pub fn any_shape(&self, id: FuncId) -> Option<usize> {
+        let def = self.func(id);
+        if def.rest.is_some() {
+            let Ty::Param(param) = &def.params.last()?.ty else { return None };
+            return Some(param.index);
+        }
+        let Owner::Impl(owner) = def.owner else { return None };
         self.impl_(owner).any_tuple()
     }
 

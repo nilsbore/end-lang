@@ -7,6 +7,7 @@
 use super::offers;
 use super::permissions::{passing, Passing};
 use super::types::*;
+use crate::ast::PartsKind;
 use crate::diagnostics::Span;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -1061,6 +1062,28 @@ impl<'a> Infer<'a> {
             }
         }
         Some(args.iter().map(|ty| self.resolve(ty)).collect())
+    }
+
+    /// The same for all parts of a tuple or record.
+    pub fn unsatisfied_parts(&mut self, ty: &Ty, kind: PartsKind, each: &Bound) -> Option<String> {
+        match (ty.unheld(), kind) {
+            (Ty::Tuple(items), PartsKind::Tuple) => items.iter().find_map(|item| self.unsatisfied(item, each)),
+            (Ty::Meet(meet), PartsKind::Fields) if meet.named.is_empty() => {
+                meet.fields.iter().find_map(|(name, ty)| Some(format!("for `{}`, {}", name, self.unsatisfied(ty, each)?)))
+            }
+            (Ty::Param(param), _) if self.generics[param.index].parts.as_ref().map_or(false, |(other, _)| *other == kind) => {
+                // Stands for one of them.
+                let param = self.generics[param.index].clone();
+                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into() });
+                let bound = param.parts.clone().map(|(_, bound)| bound).unwrap_or_default();
+                self.generics.to_mut().push(GenericParam { name: offers::part_name("each value").into(), bound, parts: None, ..param });
+                let problem = self.unsatisfied(&part, each);
+                self.generics.to_mut().pop();
+                problem
+            }
+            (ty, PartsKind::Tuple) => Some(format!("`{}` is no tuple", self.env.show(ty))),
+            (ty, PartsKind::Fields) => Some(format!("`{}` is no record without a name", self.env.show(ty))),
+        }
     }
 
     /// Why a type does not satisfy a bound, or `None` when it does.

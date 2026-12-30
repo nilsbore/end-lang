@@ -15,7 +15,8 @@ mod run;
 
 pub use constants::{mistakes, sizes, Interpreter};
 
-use crate::checker::check_length;
+use crate::ast::PartsKind;
+use crate::checker::check_shape;
 use crate::checker::typed::{Checked, Definitions};
 use crate::checker::infer::Infer;
 use crate::checker::types::*;
@@ -81,8 +82,8 @@ struct Program<'a> {
     bodies: Bodies<'a>,
     env: &'a Env,
     modules: Vec<ModuleGraphs>,
-    /// What is written once for all tuples, for the lengths that somebody needs.
-    lengths: Mutex<HashMap<(FuncId, usize), Arc<Function>>>,
+    /// What is written once for all tuples or records, for the shapes that somebody needs.
+    shapes: Mutex<HashMap<(FuncId, PartsShape), Arc<Function>>>,
     /// The prelude comes first, like in `env`.
     files: Vec<File>,
     /// Functions of the library that can stop the program because of how they are called. They are told where that is.
@@ -99,7 +100,7 @@ struct Program<'a> {
     is_for_windows: bool,
 }
 
-/// A graph that is there once, or that was made for tuples of one length.
+/// A graph that is there once, or that was made for one shape.
 enum Graph<'a> {
     Written(&'a Function),
     Made(Arc<Function>),
@@ -142,7 +143,7 @@ impl<'a> Program<'a> {
             bodies,
             env,
             modules: env.modules.iter().map(empty).collect(),
-            lengths: Mutex::default(),
+            shapes: Mutex::default(),
             files,
             placed: HashSet::new(),
             has_tests: false,
@@ -153,37 +154,37 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// For something that is written once for all tuples: how many values the one in these arguments has, and the arguments of the function for that length.
-    fn length_of(&self, id: FuncId, args: &[Ty]) -> Option<(usize, Vec<Ty>)> {
-        let whole = self.env.any_tuple(id)?;
-        let Ty::Tuple(items) = args[whole].unheld() else { unreachable!("{:?} is no tuple", args[whole]) };
-        let args = args[..whole].iter().chain(items).chain(&args[whole + 1..]).cloned().collect();
-        Some((items.len(), args))
+    /// For something that is written once for all tuples or records: the shape of the one in these arguments, and the arguments of the function for that shape.
+    fn shape_of(&self, id: FuncId, args: &[Ty]) -> Option<(PartsShape, Vec<Ty>)> {
+        let whole = self.env.any_shape(id)?;
+        let (shape, items) = PartsShape::of(&args[whole]);
+        Some((shape, args[..whole].iter().cloned().chain(items).chain(args[whole + 1..].iter().cloned()).collect()))
     }
 
-    /// The graph of a function, or of one around a function without a name. For one that is for all tuples, `args` are those for the length.
-    fn graph(&self, id: FuncId, args: &[Ty]) -> Graph<'_> {
-        match self.env.any_tuple(id) {
+    /// The graph of a function, or of one around a function without a name.
+    fn graph(&self, id: FuncId, shape: Option<&PartsShape>) -> Graph<'_> {
+        match shape {
             None => Graph::Written(self.func(id)),
-            Some(_) => Graph::Made(self.of_length(id, args.len() + 1 - self.env.func(id).generics.len()).expect("somebody has asked before if it is known")),
+            Some(shape) => Graph::Made(self.of_shape(id, shape).expect("somebody has asked before if it is known")),
         }
     }
 
-    /// Something that is written once for all tuples, for one length.
-    fn of_length(&self, id: FuncId, length: usize) -> Option<Arc<Function>> {
-        if let Some(found) = self.lengths.lock().unwrap().get(&(id, length)) {
+    /// Something that is written once for all tuples or records, for one shape.
+    fn of_shape(&self, id: FuncId, shape: &PartsShape) -> Option<Arc<Function>> {
+        let key = (id, shape.clone());
+        if let Some(found) = self.shapes.lock().unwrap().get(&key) {
             return Some(found.clone());
         }
-        let made = Arc::new(self.made_for(id, length)?);
-        Some(self.lengths.lock().unwrap().entry((id, length)).or_insert(made).clone())
+        let made = Arc::new(self.made_for(id, shape)?);
+        Some(self.shapes.lock().unwrap().entry(key).or_insert(made).clone())
     }
 
-    fn made_for(&self, id: FuncId, length: usize) -> Option<Function> {
+    fn made_for(&self, id: FuncId, shape: &PartsShape) -> Option<Function> {
         let body = match self.bodies {
             Bodies::Checked(checked) => checked.body(id),
             Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),
         };
-        let (def, body) = check_length(self.env, id, &body, length);
+        let (def, body) = check_shape(self.env, id, &body, shape);
         Some(lower(self.env, Some(&def), &def.result, &body))
     }
 
@@ -195,9 +196,13 @@ impl<'a> Program<'a> {
     fn known_func(&self, id: FuncId) -> Option<&Function> {
         let def = self.env.func(id);
         let found = self.modules[id.module].funcs[id.index].get_or_init(|| {
-            if self.env.any_tuple(id).is_some() {
-                // Tuples with one value show what it does.
-                return self.made_for(id, 1);
+            if self.env.any_shape(id).is_some() {
+                // One with a single value shows what it does.
+                let shape = match def.rest {
+                    Some(PartsKind::Fields) => PartsShape::Fields(vec!["name".to_string()]),
+                    _ => PartsShape::Values(1),
+                };
+                return self.made_for(id, &shape);
             }
             let body = match self.bodies {
                 Bodies::Checked(checked) => checked.body(id),

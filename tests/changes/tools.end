@@ -15,6 +15,13 @@ def (Show & T).show(self: T) -> String for T: tuple Show =
     const for (i, x) in self.enumerate(): text = text + i.toString() + x.show()
     text
 
+# For each number of arguments, and each set of names
+export def together(*values: T) -> String for T: tuple Show = values.show()
+export def named(**values: T) -> String for T: fields Show =
+    let text = spare(7).toString()
+    const for field in T.fields: text = text + field.name + field.of(values).show()
+    text
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

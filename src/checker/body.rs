@@ -16,7 +16,7 @@ use super::patterns;
 use super::permissions;
 use super::typed::{self, Callee, Expr, ExprKind, Holding, Known, KnownValue, Local, LocalId, Pattern};
 use super::types::*;
-use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
+use crate::ast::{self, AssignExpr, PartsKind, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
 use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
 use crate::hints;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -46,6 +46,8 @@ struct Obligation {
     span: Span,
     /// What asks for it, and where it says so.
     asked_by: (String, Written),
+    /// What all parts have to be, of a tuple or record.
+    of_parts: Option<(PartsKind, Bound)>,
 }
 
 /// The variables of one function.
@@ -237,7 +239,7 @@ pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<D
     if !errors.is_empty() {
         return (nothing(), Vec::new());
     }
-    let mut body = offers::write_out(env, &def.generics, env.func(offer), &body, args, extra);
+    let mut body = offers::write_out(env, &def.generics, offered_to(env, offer), &body, args, extra);
     if let Some((param, _)) = constants::open_type(&mut body.value) {
         let message = format!("`{}` cannot be made for this type, since it has a `const` that depends on `{}`. Write it yourself", def.name, param);
         return (nothing(), vec![Diagnostic::new(message, def.span.clone())]);
@@ -252,6 +254,13 @@ pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<D
     }
     check_ownership(env, Some(def), &mut body);
     (body, Vec::new())
+}
+
+fn offered_to(env: &Env, offer: FuncId) -> usize {
+    match env.func(offer).owner {
+        Owner::Impl(id) => env.impl_(id).offered_to.expect("it is an offer"),
+        _ => unreachable!("only traits offer something"),
+    }
 }
 
 /// `def Equal & Color`
@@ -277,12 +286,12 @@ fn check_equals(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Dia
     (body, errors.into_iter().map(|error| Diagnostic::new(error.message, def.span.clone())).collect())
 }
 
-/// The body of something that is written once for all tuples, for those with this many values. It is right, since the values can be of any type there.
-pub fn check_length(env: &Env, id: FuncId, body: &typed::Body, length: usize) -> (FuncDef, typed::Body) {
-    let (def, mut body) = offers::for_length(env, id, body, length);
+/// The body of something that is written once for all tuples or records, for this shape. It is right, since the values can be of any type there.
+pub fn check_shape(env: &Env, id: FuncId, body: &typed::Body, shape: &PartsShape) -> (FuncDef, typed::Body) {
+    let (def, mut body) = offers::for_shape(env, id, body, shape);
     // This finds out again what is moved, now that each value is a place of its own.
     let wrong = permissions::check(env, Some(&def), &body, &[]).errors;
-    assert!(wrong.is_empty(), "this was right for any length: {:?}", wrong);
+    assert!(wrong.is_empty(), "this was right for all of them: {:?}", wrong);
     check_ownership(env, Some(&def), &mut body);
     (def, body)
 }
@@ -627,14 +636,18 @@ impl<'a> BodyChecker<'a> {
         }
         let rounds = std::mem::take(&mut self.rounds);
         for (index, obligation) in std::mem::take(&mut self.obligations).into_iter().enumerate() {
-            let Obligation { ty, bound, span, asked_by: (name, written) } = obligation;
+            let Obligation { ty, bound, span, asked_by: (name, written), of_parts } = obligation;
             let ty = self.infer.resolve(&ty);
             // An `E | Timeout` with an unknown `E` is reported as that.
             let is_open = ty.members().iter().any(|ty| self.infer.open_kind(ty).is_some());
             if is_open || ty.has_error() {
                 continue;
             }
-            if let Some(problem) = self.infer.unsatisfied(&ty, &bound) {
+            let problem = match &of_parts {
+                Some((kind, each)) => self.infer.unsatisfied_parts(&ty, *kind, each),
+                None => self.infer.unsatisfied(&ty, &bound),
+            };
+            if let Some(problem) = problem {
                 self.error(problem, &span);
                 match (written.module, self.errors.last_mut()) {
                     (PRELUDE, Some(error)) => error.label = Some(format!("`{}` asks for it", name)),
@@ -1153,15 +1166,19 @@ impl<'a> BodyChecker<'a> {
                 self.deciding.push(self.obligations.len());
             }
             if bound.ty.is_some() || !bound.traits.is_empty() {
-                self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone(), asked_by: (name.to_string(), param.written.clone()) });
+                self.obligations.push(Obligation { ty: arg.clone(), bound, span: span.clone(), asked_by: (name.to_string(), param.written.clone()), of_parts: None });
             }
             if let (Some(each), Ty::Tuple(items)) = (param.tuple().map(|bound| bound.subst(args)), self.infer.shallow(arg).unheld().clone()) {
                 for item in items {
                     if each.traits.iter().any(|trait_| !trait_.args.is_empty()) {
                         self.deciding.push(self.obligations.len());
                     }
-                    self.obligations.push(Obligation { ty: item, bound: each.clone(), span: span.clone(), asked_by: (name.to_string(), param.written.clone()) });
+                    self.obligations.push(Obligation { ty: item, bound: each.clone(), span: span.clone(), asked_by: (name.to_string(), param.written.clone()), of_parts: None });
                 }
+            } else if let Some((kind, each)) = &param.parts {
+                // Only the arguments say what it is.
+                let of_parts = Some((*kind, each.subst(args)));
+                self.obligations.push(Obligation { ty: arg.clone(), bound: Bound::default(), span: span.clone(), asked_by: (name.to_string(), param.written.clone()), of_parts });
             }
             if self.infer.open_kind(arg).is_some() {
                 let what = format!("`{}` of `{}`", param.name, name);
@@ -1272,7 +1289,10 @@ impl<'a> BodyChecker<'a> {
                 error_expr(&span)
             }
             ast::Expr::Unpack(value) => {
-                self.expr(value, None);
+                let value = self.expr(value, None);
+                if self.any_parts(&value.ty).is_some() {
+                    return self.failed("nobody knows how many values this has. Go through them with `const for`, or pass all of them to a function that takes any number", &value.span);
+                }
                 error_expr(&span)
             }
             ast::Expr::Closure(closure) => self.closure(closure, &span, hint),
@@ -1371,7 +1391,7 @@ impl<'a> BodyChecker<'a> {
             if !traits.is_empty() {
                 let asked_by = (def.name.clone(), Written { module: id.module, span: def.span.clone() });
                 let bound = Bound { ty: None, traits };
-                self.obligations.push(Obligation { ty: ty.clone(), bound, span: span.clone(), asked_by });
+                self.obligations.push(Obligation { ty: ty.clone(), bound, span: span.clone(), asked_by, of_parts: None });
             }
         }
     }
@@ -1931,7 +1951,15 @@ impl<'a> BodyChecker<'a> {
                 found.push((name.clone(), arg.clone()));
                 continue;
             };
-            match self.values_after_star(value, &arg.1) {
+            // Any tuple can only be passed on as a whole.
+            let value_ = self.expr(value, None);
+            if self.any_parts(&value_.ty) == Some(PartsKind::Tuple) {
+                let inner = value.clone();
+                self.checked.insert(&*inner, value_);
+                found.push((None, (ast::Expr::Unpack(inner), arg.1.clone())));
+                continue;
+            }
+            match self.values_after_star(value_, &arg.1) {
                 Some(items) => {
                     for item in items {
                         values.push((found.len(), item));
@@ -1952,13 +1980,17 @@ impl<'a> BodyChecker<'a> {
             }
         };
         // Another value could be at the same address later.
-        found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+        for (_, arg) in &found {
+            self.checked.remove(&(arg as *const _));
+            if let ast::Expr::Unpack(inner) = &arg.0 {
+                self.checked.remove(&(&**inner as *const _));
+            }
+        }
         result
     }
 
     /// The values of a tuple after `*`.
-    fn values_after_star(&mut self, value: &Spanned<ast::Expr>, span: &Span) -> Option<Vec<Expr>> {
-        let value = self.expr(value, None);
+    fn values_after_star(&mut self, value: Expr, span: &Span) -> Option<Vec<Expr>> {
         if value.ty.has_error() {
             return None;
         }
@@ -1967,9 +1999,6 @@ impl<'a> BodyChecker<'a> {
         let message = match self.infer.shallow(&value.ty).unheld() {
             Ty::Tuple(_) => None,
             _ if self.infer.open_kind(&value.ty) == Some(Kind::Any) => Some("the type must be known before its values are. Add a type annotation".to_string()),
-            Ty::Param(param) if self.infer.generics[param.index].tuple().is_some() => {
-                Some("nobody knows how many values this has. Go through them with `const for`".to_string())
-            }
             _ if !self.infer.facts(&value.ty).fields.is_empty() => {
                 Some(format!("`*` is for the values of a tuple, and this is {}. For its fields, write `**`", self.described(&value.ty)))
             }
@@ -2765,6 +2794,10 @@ impl<'a> BodyChecker<'a> {
                 Some(Symbol::Func(id)) => {
                     self.refers_at(text, span, Symbol::Func(id));
                     let def = self.env.func(id);
+                    if def.rest.is_some() {
+                        let message = format!("`{0}` takes any number of arguments, so it cannot be used as a value. Write a function that calls it, as in `fn(x) => {0}(x)`", text);
+                        return self.failed(message, span);
+                    }
                     if def.params.iter().any(|param| param.ty.is_changing()) {
                         let message = format!(
                             "`{}` takes a function that can change something, so it cannot be used as a value yet",
@@ -2947,7 +2980,7 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
-        if has_unpacked(args) {
+        if args.iter().any(|(_, value)| matches!(&value.0, ast::Expr::Unpack(inner) if !self.checked.contains_key(&(&**inner as *const _)))) {
             return self.with_unpacked(args, span, |checker, args| checker.call(callee, args, span, hint));
         }
         match &callee.0 {
@@ -3154,6 +3187,173 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn call_func(
+        &mut self,
+        id: FuncId,
+        type_args: Vec<Ty>,
+        receiver: Option<Expr>,
+        args: &Args,
+        span: &Span,
+        hint: Option<&Ty>,
+    ) -> Expr {
+        let env = self.env;
+        let def = env.func(id);
+        let Some(kind) = def.rest else { return self.call_plain(id, type_args, receiver, args, span, hint) };
+        let Some((found, value)) = self.with_rest(def, kind, receiver.is_some(), args, span) else { return error_expr(span) };
+        let index = found.len() - 1;
+        self.checked.insert(&found[index].1, value);
+        let call = self.call_plain(id, type_args, receiver, &found, span, hint);
+        // Another value could be at the same address later.
+        found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+        call
+    }
+
+    /// Whether this type parameter stands for any tuple or record.
+    fn any_parts(&self, ty: &Ty) -> Option<PartsKind> {
+        let ty = self.infer.shallow(ty);
+        let Ty::Param(param) = ty.unheld() else { return None };
+        self.infer.generics[param.index].parts.as_ref().map(|(kind, _)| *kind)
+    }
+
+    /// For a function with `*values` or `**values`: the arguments for the other parameters, one for that, and its value.
+    #[allow(clippy::type_complexity)]
+    fn with_rest(&mut self, def: &FuncDef, kind: PartsKind, has_receiver: bool, args: &Args, span: &Span) -> Option<(Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)>, Expr)> {
+        let (last, params) = def.params.split_last().expect("there is one for these");
+        let params = &params[(has_receiver as usize).min(params.len())..];
+        let names: Vec<&str> = params.iter().map(|param| param.name.as_deref().unwrap_or_default()).collect();
+        let name = last.name.clone().unwrap_or_default();
+        let is_given = permissions::passing(last) == permissions::Passing::Own;
+        let is_spread = |value: &Spanned<ast::Expr>| matches!(value.0, ast::Expr::Spread(_));
+        let mut wrong = None;
+        // Positions come first, and names are for what is left.
+        let named = args.iter().filter(|(name, _)| name.as_ref().map_or(false, |(name, _)| names.contains(&&name[..]))).count();
+        let mut left = params.len().saturating_sub(named);
+        let (mut found, mut rest) = (Vec::new(), Vec::new());
+        for (arg_name, value) in args {
+            let is_own = match arg_name {
+                Some((other, _)) => names.contains(&&other[..]),
+                None => left > 0 && !is_spread(value),
+            };
+            left -= (is_own && arg_name.is_none()) as usize;
+            let problem = match (arg_name, kind) {
+                _ if is_own => None,
+                (Some((other, _)), PartsKind::Tuple) if *other == name => Some(format!("`*{0}` takes the arguments one after another. For the values of a tuple, write `*pair`", name)),
+                (Some((other, _)), PartsKind::Tuple) => Some(format!("`{}` has no parameter `{}`", def.name, other)),
+                (None, PartsKind::Tuple) if is_spread(value) => Some(format!("`**` is for names, and `*{}` takes the arguments by their positions", name)),
+                (None, PartsKind::Fields) if !is_spread(value) => Some(format!("`**{}` takes arguments with names, as in `name = ...`", name)),
+                _ => None,
+            };
+            wrong = wrong.or(problem.map(|problem| (problem, value.1.clone())));
+            if is_own { found.push((arg_name.clone(), value)) } else { rest.push((arg_name.clone(), value)) }
+        }
+        if let (Some((message, place)), _) = (&wrong, ()) {
+            self.infer_args(args);
+            self.error(message.clone(), place);
+            return None;
+        }
+        if left > 0 {
+            let is_missing = |param: &&ParamDef| !found.iter().any(|(other, _)| other.as_ref().map(|(name, _)| name) == param.name.as_ref());
+            let unnamed = found.iter().filter(|(name, _)| name.is_none()).count();
+            let missing: Vec<_> = params.iter().skip(unnamed).filter(is_missing).map(|param| format!("`{}: {}`", param.name.as_deref().unwrap_or_default(), self.env.show(&param.ty))).collect();
+            self.infer_args(args);
+            self.error(format!("`{}` also needs {}", def.name, missing.join(", ")), span);
+            return None;
+        }
+        let value = match kind {
+            PartsKind::Tuple => self.rest_values(&rest, is_given, span),
+            PartsKind::Fields => self.rest_fields(&rest, is_given, &name, span)?,
+        };
+        let mut moved = Vec::new();
+        let mut all: Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)> = Vec::new();
+        for (name, value) in found {
+            // It can have been checked already.
+            moved.extend(self.checked.remove(&(value as *const _)).map(|checked| (all.len(), checked)));
+            all.push((name, value.clone()));
+        }
+        // Nobody wrote this name.
+        all.push((Some((name, span.end..span.end)), (ast::Expr::Tuple(Vec::new()), span.clone())));
+        for (index, value) in moved {
+            self.checked.insert(&all[index].1, value);
+        }
+        Some((all, value))
+    }
+
+    /// The function only borrows what is in a variable, unless the parameter is `given`.
+    fn lent(&mut self, value: Expr, is_given: bool) -> Expr {
+        let value = self.stored(value);
+        if let ExprKind::Access(ast::AccessOp::Mut, _) = &value.kind {
+            return self.failed("a function with any number of arguments can only read them, so leave out the `.mut`", &value.span);
+        }
+        if is_given || permissions::Path::of(permissions::unconverted(&value)).is_none() || matches!(value.kind, ExprKind::Access(..)) || value.ty.has_error() {
+            return value;
+        }
+        let ty = Ty::held(Hold::Ref, self.infer.shallow(&value.ty).unheld().clone());
+        let span = value.span.clone();
+        Expr { kind: ExprKind::Access(ast::AccessOp::Ref, Box::new(value)), ty, span }
+    }
+
+    fn rest_values(&mut self, rest: &[(Option<Spanned<String>>, &Spanned<ast::Expr>)], is_given: bool, span: &Span) -> Expr {
+        // Passed on as a whole
+        if let [(None, (ast::Expr::Unpack(inner), _))] = rest {
+            if let Some(value) = self.checked.remove(&(&**inner as *const _)) {
+                return value;
+            }
+        }
+        let mut items = Vec::new();
+        for (_, value) in rest {
+            let value = match &value.0 {
+                ast::Expr::Unpack(inner) => {
+                    self.checked.remove(&(&**inner as *const _));
+                    self.failed("nobody knows how many values this has, so it can only be passed on alone, as in `f(*values)`", &inner.1)
+                }
+                _ => self.expr(value, None),
+            };
+            items.push(self.lent(value, is_given));
+        }
+        let ty = Ty::Tuple(items.iter().map(|item| item.ty.clone()).collect());
+        Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() }
+    }
+
+    fn rest_fields(&mut self, rest: &[(Option<Spanned<String>>, &Spanned<ast::Expr>)], is_given: bool, name: &str, span: &Span) -> Option<Expr> {
+        if rest.is_empty() {
+            self.error(format!("there is nothing for `**{}`, as in `name = ...`", name), span);
+            return None;
+        }
+        let mut fields: Vec<(String, Expr)> = Vec::new();
+        for (arg_name, value) in rest {
+            let found = match (arg_name, &value.0) {
+                (Some((name, _)), _) => {
+                    let checked = self.expr(value, None);
+                    vec![(name.clone(), self.lent(checked, is_given))]
+                }
+                (None, ast::Expr::Spread(inner)) => {
+                    let whole = self.expr(inner, None);
+                    if self.any_parts(&whole.ty) == Some(PartsKind::Fields) {
+                        if rest.len() == 1 {
+                            return Some(whole);
+                        }
+                        self.error("nobody knows which fields this has, so it can only be passed on alone, as in `f(**values)`", &inner.1);
+                        return None;
+                    }
+                    self.checked.insert(&**inner, whole);
+                    let (found, _) = self.fields_after_spread(inner, &value.1)?;
+                    found.into_iter().map(|(name, value)| (name, self.lent(value, is_given))).collect()
+                }
+                _ => unreachable!("that is an error"),
+            };
+            for (name, field) in found {
+                if fields.iter().any(|(other, _)| *other == name) {
+                    self.error(format!("`{}` is given twice", name), &value.1);
+                    return None;
+                }
+                fields.push((name, field));
+            }
+        }
+        let types = fields.iter().map(|(name, value)| (name.clone(), value.ty.clone())).collect();
+        let ty = Ty::Meet(Meet { named: Default::default(), fields: types });
+        Some(Expr { kind: ExprKind::Record(fields), ty, span: span.clone() })
+    }
+
+    fn call_plain(
         &mut self,
         id: FuncId,
         type_args: Vec<Ty>,

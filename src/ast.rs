@@ -526,6 +526,8 @@ pub struct Func {
     pub ident: String,
     pub ident_span: Span,
     pub args: Vec<Item>,
+    /// The last one is `*values` or `**values`, for any number of arguments.
+    pub rest: Option<PartsKind>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,

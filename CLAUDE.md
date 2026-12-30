@@ -155,7 +155,7 @@ def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
     0
 ```
 
-- In there, `const for` goes through the values, also with `a.mut`, but not with `a.give` yet. `tuple` is only possible for the type that a trait is implemented for
+- In there, `const for` goes through the values, also with `a.mut`, but not with `a.give` yet. `tuple` is only possible for the type that a trait is implemented for, and for any number of arguments, see below
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
@@ -391,8 +391,30 @@ def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(s
 - Nothing is overwritten: a field that is there twice is an error. To change one, change a copy
 - `**x.give` moves the fields, and `**x.share` shares them, if they are not always copied. Only those that are needed move
 - For a type parameter, only the fields of its bound are there, and private fields of other modules never are
-- For the values of a tuple, there is `*pair`. There are no functions with any number of arguments yet. The arguments of a function value and the values of a variant have
+- For the values of a tuple, there is `*pair`. The arguments of a function value and the values of a variant have
   no names, so `**` is not for them
+
+### Any Number of Arguments
+
+```python
+def printAll(*values: T) -> () for T: tuple ToString =
+    const for x in values: print(x)
+
+def json(**fields: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    const for field in T.fields: all.mut.push((field.name, field.of(fields).toJson()))
+    object(all)
+
+printAll(1, "a", *pair)
+json(name = "Ada", **address)
+```
+
+- `*` is for positions and `**` for names, for whoever calls a function and for the function itself. `values` is a tuple in there, and `fields` a record. It has to be the last parameter
+- Arguments fill the other parameters first, as in `words(", ", 1, 2)` or `words(1, 2, sep = ", ")`. `**record` only gives something to `**fields`, and never to another parameter
+- What is in a variable is only borrowed, unless the parameter is `given`, as in `*values: given T`
+- A record without a name has no order, so `T.fields` goes by the alphabet. It has no `T.name` either
+- `f(*values)` and `f(**fields)` pass all of it on, but nothing can be added to that in such a function
+- If all arguments have the same type, a `Vec` is simpler, and `*values: String` is an error. Such a function cannot be a value, or a method of a trait. The result can have the type `T`, but no tuple with other types
 
 ### Fields by Their Names
 
@@ -1146,8 +1168,9 @@ Rules that are easy to miss:
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `TypeName` and `PerField` are gone after that
-- What is written for all tuples (`Env::any_tuple`) is checked once, and stays like that in the typed tree. `Program::of_length` makes the function for a certain length when code generation needs it, with a
-  type parameter for each value (`offers::for_length`). An `Instance::Func` has the tuple as its argument, and the graph gets each value of it (`Program::length_of`), as do the functions without a name in it.
+- What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
+  names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions
+  without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together.
   A `Field` of a tuple has the position as its name in the typed tree
 - Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
