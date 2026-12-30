@@ -5,23 +5,23 @@ def slow(name: String, value: i32) -> Vec[i32] =
     [value, value + 1]
 
 # The task computes `first` while `starting` ends, which was the first to use another thread.
-def first: Vec[i32] = slow("first", 1)
-def starting: i32 = start()
+def lazy first: Vec[i32] = slow("first", 1)
+def lazy starting: i32 = start()
 def start() -> i32 =
     spawn(fn() => first.len())
     sleep(milliseconds(50))
     1
 
 # This waits for a task on another thread, which needs another constant.
-def second: Vec[i32] = slow("second", 5)
-def waiting: i32 = wait()
+def lazy second: Vec[i32] = slow("second", 5)
+def lazy waiting: i32 = wait()
 def wait() -> i32 =
     let task = spawn(fn() => second[0])
     sleep(milliseconds(50))
     task.wait() + 1
 
 # Many need the same one at the same time.
-def third: Vec[i32] = slow("third", 7)
+def lazy third: Vec[i32] = slow("third", 7)
 
 def main() -> () =
     print(starting + first[1])

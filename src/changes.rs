@@ -101,18 +101,21 @@ mod tests {
     use super::*;
     use crate::checker::types::PRELUDE;
     use crate::checker::{check_changed, Source};
-    use crate::codegen::{generate, Need};
+    use crate::codegen::{generate, Calls, Code, Constants, Need};
     use crate::{library, module_system, parallel, parser};
     use std::sync::Mutex;
 
     struct Compiled {
         keys: Vec<String>,
-        /// Of the modules that had to be compiled.
-        code: Vec<Option<String>>,
+        /// Of the modules that had to be compiled, and the calls in there.
+        code: Vec<Option<(String, Calls)>>,
+        /// What an earlier build keeps about the file of constants: the calls that it is for, the modules that it was made from, and its code.
+        constants: (Vec<String>, Vec<usize>, Option<(String, Calls)>),
     }
 
-    /// Compiles what is needed if modules with these keys are known. Gives the errors as text.
-    fn compile(files: &[SourceFile], known: &[String]) -> Result<Compiled, String> {
+    /// Compiles what is needed after an earlier build. Gives the errors as text.
+    fn compile(files: &[SourceFile], before: Option<&Compiled>, is_optimized: bool) -> Result<Compiled, String> {
+        let known: &[String] = before.map_or(&[], |before| &before.keys);
         crate::mir::tests::IS_PLANTING.set(false);
         let programs = files.iter().map(|file| parser::parse_program(&file.text)).collect::<Result<Vec<_>, _>>().map_err(|_| "syntax")?;
         let source = |(file, program)| {
@@ -129,10 +132,25 @@ mod tests {
         });
         let checked = checked.map_err(|errors| format!("{:?}", errors))?;
         let keys = keys.into_inner().unwrap();
-        let needs = keys.iter().map(|key| if known.contains(key) { Need::Known(Vec::new()) } else { Need::Compile }).collect();
+        let calls = |key| {
+            let module = known.iter().position(|other| other == key)?;
+            Some(before?.code[module].as_ref().map(|(_, calls)| calls.clone()).unwrap_or_default())
+        };
+        let needs = keys.iter().map(|key| calls(key).map_or(Need::Compile, Need::Known)).collect();
+        // Like `link::Cache::constants`.
+        let known_constants = |called: &[String]| {
+            let (for_these, read, code) = &before?.constants;
+            let is_same = keys[0] == known[0] && for_these == called && read.iter().all(|module| keys.get(*module) == known.get(*module));
+            is_same.then(|| code.as_ref().map(|(_, calls)| calls.clone()).unwrap_or_default())
+        };
         let texts: Vec<_> = files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-        let code = generate(&checked, &texts, None, needs, 1, false, false, false).map_err(|errors| format!("{:?}", errors))?;
-        Ok(Compiled { keys, code: code.into_iter().map(|code| Some(code?.llvm)).collect() })
+        let code = generate(&checked, &texts, None, needs, &known_constants, 1, false, false, false, is_optimized, false).map_err(|errors| format!("{:?}", errors))?;
+        let kept = |code: Option<Code>| code.map(|code| (code.llvm, code.calls));
+        let constants = match code.constants {
+            Constants::Known => before.expect("somebody knew it").constants.clone(),
+            Constants::New { code, called, read } => (called, read, kept(code)),
+        };
+        Ok(Compiled { keys, code: code.modules.into_iter().map(kept).collect(), constants })
     }
 
     /// Small changes of a line, which often are still a program.
@@ -150,10 +168,10 @@ mod tests {
     }
 
     /// Changes a program in many ways, and looks at what would come from the cache.
-    fn nothing_is_missed(path: &str, step: usize) {
+    fn nothing_is_missed(path: &str, step: usize, is_optimized: bool) {
         let mut files = module_system::load(std::path::Path::new(path)).unwrap();
         library::add(&mut files);
-        let before = compile(&files, &[]).unwrap_or_else(|error| panic!("{}: {}", path, error));
+        let before = compile(&files, None, is_optimized).unwrap_or_else(|error| panic!("{}: {}", path, error));
         let own = files.iter().filter(|file| !file.module.starts_with(library::PREFIX)).count();
         let mut changed = Vec::new();
         for (index, file) in files[..own].iter().enumerate() {
@@ -169,13 +187,14 @@ mod tests {
             let lines: Vec<&str> = files[*index].text.lines().enumerate().map(|(at, line)| if at == *number { new } else { line }).collect();
             files[*index].text = lines.join("\n") + "\n";
             let shown = format!("{}, line {} of `{}`, now `{}`", path, number + 1, files[*index].module, new);
-            let (all, some) = match (compile(&files, &[]), compile(&files, &before.keys)) {
+            let (all, some) = match (compile(&files, None, is_optimized), compile(&files, Some(&before), is_optimized)) {
                 (Ok(all), Ok(some)) => (all, some),
                 // Mistakes are found all the same.
                 (Err(all), Err(some)) => return assert_eq!(all, some, "{}", shown),
                 (all, some) => panic!("{}: {:?} but {:?}", shown, all.err(), some.err()),
             };
             assert_eq!(all.keys, some.keys);
+            assert!(all.constants.2 == some.constants.2, "{}: the constants are wrong", shown);
             for (module, key) in all.keys.iter().enumerate() {
                 let is_known = *key == before.keys[module];
                 let expected = if is_known { &before.code } else { &some.code };
@@ -187,22 +206,25 @@ mod tests {
         });
         let (programs, known) = count.into_inner().unwrap();
         println!("{}: {} programs of {}, {} modules known", path, programs, changed.len(), known);
+        let has_constants = before.constants.2.is_some();
+        assert!(has_constants || path != "tests/changes", "there are no constants");
         assert!(programs > 20 && known > programs, "{}: too little was tested: {} programs, {} modules", path, programs, known);
     }
 
     #[test]
     fn nothing_is_missed_in_small_modules() {
-        nothing_is_missed("tests/changes", 1);
+        nothing_is_missed("tests/changes", 1, false);
+        nothing_is_missed("tests/changes", 1, true);
     }
 
     #[test]
     fn nothing_is_missed_in_the_module_example() {
-        nothing_is_missed("examples/module_system", 5);
+        nothing_is_missed("examples/module_system", 5, false);
     }
 
     #[test]
     fn nothing_is_missed_in_the_sales_example() {
-        nothing_is_missed("examples/sales", 9);
+        nothing_is_missed("examples/sales", 9, true);
     }
 
     #[test]

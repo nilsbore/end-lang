@@ -1,0 +1,29 @@
+# error: 11: the constant `start` cannot be computed while compiling, since this only works in a running program. With `def lazy start`
+# error: 13: the constant `from_later` cannot be computed while compiling, since it needs `later`, which is `lazy`
+# error: 15: the constant `counter` cannot be computed while compiling
+# error: 16: the constant `file` cannot be computed while compiling
+# error: 17: the constant `printed` cannot be computed while compiling
+# error: 22: the constant `endless` cannot be computed while compiling, since this takes too much work
+# error: 24: the constant `deep` cannot be computed while compiling, since there are too many calls inside each other
+# error: 25: the constant `large` cannot be computed while compiling, since its value has more than 4 MB
+# error: 26: the constant `cleanup` cannot be computed while compiling
+
+def start: Instant = Instant.now()
+def lazy later: Instant = Instant.now()
+def from_later: Duration = later.elapsed()
+def follows: bool = start.elapsed() < seconds(1)
+def counter: Mutex[i32] = Mutex.new(0)
+def file: Result[String, FileError] = readFile(path("a"))
+def printed: () = print("x")
+
+def endless: i32 = forever(1)
+def forever(n: i32) -> i32 =
+    let i = n
+    while i > 0: i = i % 7 + 1
+    i
+def count(n: i32) -> i32 = 1 + count(n + 1)
+def large: String = "a".repeat(1000).repeat(5000)
+def cleanup: Cleanup = onRelease(fn() => ())
+def deep: i32 = count(0)
+
+def main() -> () = print(1)

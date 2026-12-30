@@ -492,6 +492,22 @@ impl Cache {
         write_whole(&self.builds.join(format!("{}.module", key)), &text.expect("these are only texts"));
     }
 
+    /// The file of constants for this key, if the modules that it was made from have the same keys as then. There is no object if nobody needed a constant.
+    pub fn constants(&self, key: &str, modules: &[String]) -> Option<(Option<PathBuf>, Calls)> {
+        let path = self.builds.join(format!("{}.constants", key));
+        let (name, read, calls): (Option<String>, Vec<(usize, String)>, Calls) = serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+        let object = name.map(|name| self.directory.join(name));
+        let is_same = read.iter().all(|(module, key)| modules.get(*module) == Some(key));
+        (is_same && object.as_ref().map_or(true, |object| used(object)) && used(&path)).then_some((object, calls))
+    }
+
+    pub fn keep_constants(&self, key: &str, modules: &[String], read: &[usize], object: Option<&Path>, calls: &Calls) {
+        let name = object.map(|object| object.file_name().unwrap_or_default().to_string_lossy());
+        let read: Vec<(usize, &String)> = read.iter().map(|module| (*module, &modules[*module])).collect();
+        let text = serde_json::to_string(&(name, read, calls));
+        write_whole(&self.builds.join(format!("{}.constants", key)), &text.expect("these are only texts"));
+    }
+
     /// Once a day, because there can be thousands of files.
     fn clean(&self) {
         let age = |path: &Path| fs::symlink_metadata(path).and_then(|found| found.modified()).ok()?.elapsed().ok();

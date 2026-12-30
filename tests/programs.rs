@@ -9,6 +9,8 @@
 //! gives the exit code if it is not 0, and `# stderr: text` something that must be in the errors.
 //! `tests/build_fail` must pass the type checker, but cannot be compiled.
 //!
+//! `tests/constant_fail` has constants without a value, which `check` and `run` have to find.
+//!
 //! `tests/messages` has mistakes of every kind, and next to each file what is drawn for it. After a change to messages, look
 //! at the difference that `UPDATE_MESSAGES=1 cargo test --test programs messages` makes.
 //!
@@ -99,6 +101,12 @@ fn check_fail(path: &Path) -> Result<(), String> {
 fn check_build_fail(path: &Path) -> Result<(), String> {
     check_pass(path)?;
     fails(path, &["run"])
+}
+
+fn check_constant_fail(path: &Path) -> Result<(), String> {
+    fails(path, &["check"])?;
+    fails(path, &["run"])?;
+    fails(path, &["run", "--release"])
 }
 
 /// Run a program with the arguments and the input that it asks for.
@@ -194,6 +202,42 @@ fn run(directory: &str, check: fn(&Path) -> Result<(), String>) {
 #[test]
 fn accepted_programs() {
     run("tests/pass", check_pass);
+}
+
+#[test]
+fn constants_that_cannot_be_computed() {
+    run("tests/constant_fail", check_constant_fail);
+}
+
+/// What computes constants can run whole programs, as long as they need nothing outside. It has to do what the compiled ones do.
+#[test]
+fn programs_do_the_same_without_compiling_them() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let programs = programs("tests/run");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        while let Some(path) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let mut command = compiler();
+            command.args(["run", "--interpret"]).arg(path).arg("--").current_dir(root);
+            let output = run_with_input(command, path);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            if errors.contains("this does not work without compiling it") {
+                continue;
+            }
+            let code = directives(path, "exit").pop().map_or(0, |code| code.parse().unwrap());
+            assert_eq!(output.status.code(), Some(code), "{}: {}", path.display(), errors);
+            let expected = fs::read_to_string(root.join(path.with_extension("out"))).unwrap();
+            assert!(String::from_utf8_lossy(&output.stdout) == expected, "{} prints something else", path.display());
+            for text in directives(path, "stderr") {
+                assert!(errors.contains(&text), "{}: missing `{}` in: {}", path.display(), text, errors);
+            }
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    std::thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(work))));
+    let done = done.into_inner();
+    assert!(done >= 45, "only {} programs were possible", done);
 }
 
 #[test]
@@ -864,7 +908,8 @@ fn mistakes_are_found_next_to_modules_from_the_cache() {
         ("a.end", "from b import f\nexport def x: i32 = f(1)\n"),
         ("b.end", "export def y: i32 = 5 + 1\nexport def f(n: i32) -> i32 = n\n"),
     ]);
-    program.prints("1\n", 6, 1);
+    // Three modules, the library, the constants and the runtime.
+    program.prints("1\n", 7, 1);
     // Only what these two modules do together is wrong, and one of them has not changed.
     program.write("b.end", "from a import x\nexport def y: i32 = 5 + 1\nexport def f(n: i32) -> i32 = n + x\n");
     let (code, output, ..) = program.run(&["run"]);
@@ -873,6 +918,49 @@ fn mistakes_are_found_next_to_modules_from_the_cache() {
     assert_eq!(program.run(&["run"]).0, Some(1));
     // Mistakes are not remembered as something that works.
     assert_eq!(program.run(&["run"]).0, Some(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn constants_change_with_the_functions_that_they_use() {
+    let program = Watched::new(&[
+        ("main.end", "from a import x\ndef main() -> () = print(x)\n"),
+        ("a.end", "from b import f\nexport def x: i32 = f(1)\nexport def y: i32 = 2 * 3\n"),
+        ("b.end", "from c import g\nexport def f(n: i32) -> i32 = n + g()\n"),
+        ("c.end", "export def g() -> i32 = 1\n"),
+        ("d.end", "export def h() -> i32 = 1\n"),
+    ]);
+    program.prints("2\n", 8, 1);
+    // Only that module and the constants, and not the one with the constant, or the one that uses it
+    program.write("c.end", "export def g() -> i32 = 2\n");
+    program.prints("3\n", 2, 1);
+    // The value is the same.
+    program.write("c.end", "export def g() -> i32 = 1 + 1\n");
+    program.prints("3\n", 1, 1);
+    program.write("main.end", "from a import x\ndef main() -> () = print(x + 1)\n");
+    program.prints("4\n", 1, 1);
+    // A function in a constant, also one that belongs to another module
+    program.write("c.end", "export def g() -> i32 = adders[0](5)\ndef adders: Vec[(i32) -> i32] = [adder(1)]\ndef adder(n: i32) -> (i32) -> i32 = fn(x) => x + n\n");
+    program.prints("8\n", 2, 1);
+    // Now it is computed later.
+    program.write("a.end", "from b import f\nexport def lazy x: i32 = f(1)\nexport def y: i32 = 2 * 3\n");
+    program.write("c.end", "export def g() -> i32 = args().len() + 5\n");
+    let (code, output, ..) = program.run(&["run"]);
+    assert!(code == Some(0) && output == "7\n", "{}", output);
+    // Everybody sees this one, so it needs no function.
+    program.write("main.end", "from a import y\ndef main() -> () = print(y)\n");
+    program.prints("6\n", 1, 1);
+    program.write("a.end", "from b import f\nexport def y: i32 = 2 * 3\n");
+    program.write("c.end", "export def g() -> i32 = 1\n");
+    assert_eq!(program.run(&["run"]).0, Some(0));
+    // It is wrong, although neither its module nor any that uses it has changed.
+    program.write("a.end", "from b import f\nexport def x: i32 = 10 / f(1)\nexport def y: i32 = 2 * 3\n");
+    program.prints("6\n", 0, 0);
+    program.write("c.end", "export def g() -> i32 = -1\n");
+    for _ in 0..2 {
+        let (code, output, ..) = program.run(&["run"]);
+        assert!(code == Some(1) && output.contains("the constant `x` cannot be computed: division by zero"), "{}", output);
+    }
 }
 
 #[test]

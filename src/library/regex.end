@@ -8,6 +8,10 @@
 #     | None => ()
 #     date.replaceAll(text, fn(found) => found.group(2).or(""))
 #
+# For a pattern that is always the same, make it a constant. Then the compiler reads it, and says what is wrong with it:
+#
+#     def date: Regex = regex("(?<year>\\d{4})-(\\d\\d)").orPanic()
+#
 # The time is always in proportion to the length of the text, whatever the pattern is. So patterns from others cannot stop a program. That is
 # why there are no references such as `\1`, and nothing that looks ahead, as in Rust and Go.
 #
@@ -388,10 +392,59 @@ def Maker.lead(self: mut Maker, step: i32, first: i32, second: i32, is_first: bo
     self.code[3 * step + 1] = if is_first: first else: second
     self.code[3 * step + 2] = if is_first: second else: first
 
+# Which bytes a match can start with. All of them if it can be empty. This is no C, so that the compiler can do it for a pattern that is a constant.
+def firstBytes(code: Vec[i32], classes: Vec[i32]) -> Vec[u8] =
+    let first = collect(range(0, 256)).map(fn(_) => false)
+    let seen = collect(range(0, code.len() / 3)).map(fn(_) => false)
+    let left = [0]
+    while let Some(step) = left.mut.pop():
+        if seen[step]: continue
+        seen[step] = true
+        let (kind, a, b) = (code[3 * step], code[3 * step + 1], code[3 * step + 2])
+        match kind:
+            | 1 => left.mut.push(a)
+            | 2 =>
+                left.mut.push(a)
+                left.mut.push(b)
+            | 4 => return first.map(fn(_) -> u8 => 1)
+            | _ =>
+                if kind == 0 or kind == 3: left.mut.push(step + 1)
+                else:
+                    for c in range(0, 128):
+                        if not first[c]: first[c] = canBe(kind, a, b, classes, c)
+                    # Those of the others would need a look at all characters.
+                    if kind > 6 or a >= 128 or b >= 128:
+                        for byte in range(128, 256): first[byte] = true
+    first.map(fn(can_be) -> u8 => if can_be: 1 else: 0)
+
+# Whether a step takes a character of ASCII. The same as `fits` in regex.c.
+def canBe(kind: i32, a: i32, b: i32, classes: Vec[i32], c: i32) -> bool = match kind:
+    | 5 => c == a
+    | 6 => c == a or c == b
+    | 7 => c != 10
+    | 8 => true
+    | _ =>
+        let letter = char(c)
+        let ignores_case = classes[a + 1] == 1
+        let found = isInClass(classes, a, letter) or ignores_case and (isInClass(classes, a, letter.toLower()) or isInClass(classes, a, letter.toUpper()))
+        found != (classes[a] == 1)
+
+def isInClass(classes: Vec[i32], class: i32, letter: char) -> bool =
+    let c = i32(u32(letter))
+    let (ranges, kinds) = (classes[class + 2], classes[class + 3])
+    let kinds_start = class + 4 + 2 * ranges
+    range(0, ranges).any(fn(i) => c >= classes[class + 4 + 2 * i] and c <= classes[class + 5 + 2 * i]) or
+        range(0, kinds).any(fn(i) => match char(classes[kinds_start + i]):
+            | 'd' => letter.isDigit()
+            | 'D' => not letter.isDigit()
+            | 'w' => isWord(letter)
+            | 'W' => not isWord(letter)
+            | 's' => letter.isWhitespace()
+            | _ => not letter.isWhitespace())
+
 def Regex.search(self: Regex, text: String, start: i32, is_whole: bool) -> Option[Match] =
     let slots = run(self.code, self.classes, self.first, text, start, is_whole, 2 * self.names.len())
     if slots.isEmpty(): None
     else: Some({start = slots[0], end = slots[1], whole = text, slots.give, names = self.names.share})
 
-def firstBytes(code: Vec[i32], classes: Vec[i32]) -> Vec[u8] = c
 def run(code: Vec[i32], classes: Vec[i32], first: Vec[u8], text: String, start: i32, is_whole: bool, slots: i32) -> Vec[i32] = c

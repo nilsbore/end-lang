@@ -690,6 +690,7 @@ pub fn given(permission: &Option<Permission>, ty: Ty) -> Ty {
 #[derive(Debug)]
 pub struct ConstDef {
     pub name: String,
+    pub is_lazy: bool,
     pub span: Span,
     pub ty: Ty,
     pub claims: Claims,

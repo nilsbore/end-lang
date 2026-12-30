@@ -32,8 +32,8 @@ use crate::packages::Imports;
 use crate::parallel;
 use index::Analysis;
 use names::Names;
-use std::sync::Arc;
-use typed::{Checked, CheckedModule};
+use std::sync::{Arc, OnceLock};
+use typed::{Checked, CheckedModule, Definitions};
 use types::*;
 
 /// A parsed module. Its path is empty for the main module.
@@ -74,13 +74,13 @@ pub struct Hidden {
 }
 
 #[cfg(test)]
-pub fn check(sources: &[Source], threads: usize) -> Result<Checked, Vec<ModuleError>> {
+pub fn check<'a>(sources: &[Source<'a>], threads: usize) -> Result<Checked<'a>, Vec<ModuleError>> {
     check_changed(sources, threads, &|_| Vec::new())
 }
 
 /// Without the bodies of modules that `known` says were checked before, when everything that they depend on was the same. It gets what is
 /// hidden in each module. The library is always checked, since it is only known afterwards which functions of it are told where their calls are.
-pub fn check_changed(sources: &[Source], threads: usize, known: &dyn Fn(&[Hidden]) -> Vec<bool>) -> Result<Checked, Vec<ModuleError>> {
+pub fn check_changed<'a>(sources: &[Source<'a>], threads: usize, known: &dyn Fn(&[Hidden]) -> Vec<bool>) -> Result<Checked<'a>, Vec<ModuleError>> {
     let (checked, errors, _) = check_all(sources, threads, false, Some(known));
     if errors.is_empty() {
         if cfg!(debug_assertions) {
@@ -91,9 +91,12 @@ pub fn check_changed(sources: &[Source], threads: usize, known: &dyn Fn(&[Hidden
     Err(errors)
 }
 
-/// For editors, which also want to know something about programs with mistakes.
-pub fn analyze(sources: &[Source], threads: usize) -> Analysis {
-    let (_, errors, analysis) = check_all(sources, threads, true, None);
+/// For editors, which also want to know something about programs with mistakes. `mistakes` finds those in constants, once the rest is right.
+pub fn analyze(sources: &[Source], threads: usize, mistakes: impl FnOnce(&Checked) -> Vec<ModuleError>) -> Analysis {
+    let (checked, mut errors, analysis) = check_all(sources, threads, true, None);
+    if errors.is_empty() {
+        errors = mistakes(&checked);
+    }
     Analysis { errors, ..analysis }
 }
 
@@ -103,11 +106,20 @@ pub fn describe(sources: &[Source], threads: usize) -> Result<(Env, Analysis), V
     if errors.is_empty() { Ok((checked.env, analysis)) } else { Err(errors) }
 }
 
-fn check_all(sources: &[Source], threads: usize, is_indexing: bool, known: Option<&dyn Fn(&[Hidden]) -> Vec<bool>>) -> (Checked, Vec<ModuleError>, Analysis) {
-    let prelude = crate::parser::parse_program(PRELUDE_SOURCE)
-        .expect("the prelude should parse");
-    let mut programs: Vec<(usize, String, Arc<Imports>, bool, &Program)> =
-        vec![(PRELUDE, "-prelude".to_string(), Arc::default(), false, &prelude)];
+/// The library, which is only parsed once. The language server checks programs again and again.
+fn prelude() -> &'static Program {
+    static PARSED: OnceLock<Program> = OnceLock::new();
+    PARSED.get_or_init(|| crate::parser::parse_program(PRELUDE_SOURCE).expect("the prelude should parse"))
+}
+
+fn check_all<'a>(
+    sources: &[Source<'a>],
+    threads: usize,
+    is_indexing: bool,
+    known: Option<&dyn Fn(&[Hidden]) -> Vec<bool>>,
+) -> (Checked<'a>, Vec<ModuleError>, Analysis) {
+    let mut programs: Vec<(usize, String, Arc<Imports>, bool, &'a Program)> =
+        vec![(PRELUDE, "-prelude".to_string(), Arc::default(), false, prelude())];
     for source in sources {
         programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.has_c, source.program));
     }
@@ -186,7 +198,7 @@ fn check_all(sources: &[Source], threads: usize, is_indexing: bool, known: Optio
     let funcs = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.funcs.len()).map(move |index| FuncId { module, index }));
     let skipped = funcs.filter(|id| is_skipped(*id)).collect();
     let imports = interface::imports(&names);
-    (Checked { env, modules: checked, imports, skipped }, errors, analysis)
+    (Checked { env, modules: checked, imports, skipped, sources: Definitions(names) }, errors, analysis)
 }
 
 fn hidden(names: &Names, interface: &Interface) -> Hidden {

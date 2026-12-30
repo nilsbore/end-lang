@@ -56,7 +56,7 @@ block 1
 | `unique P` | If the `Vec` or box there has other owners, it is copied |
 | `replace P x` | Put something else into a place, and release what was there |
 | `release %1` | Give up an owner |
-| `call "f" mut P , borrow read Q` | Each argument says how it is passed. A constant is a call too. The first one computes it, in a function that is called `f.value` |
+| `call "f" mut P , borrow read Q` | Each argument says how it is passed. A constant is a call too. If the compiler does not know its value, the first one computes it, in a function that is called `f.value`. All of these are in `-constants.mir` |
 | `apply lend %1 , own x` | Call a function that is a value. It is its own first argument |
 | `switch 1 3 P 0` | To block 1 if the value has case 0, else to block 3 |
 

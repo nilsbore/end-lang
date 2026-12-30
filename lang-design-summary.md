@@ -574,6 +574,20 @@ def main() -> () =
     while let Some(line) = readLine() and line != "end": print(line)
 ```
 
+## Constants
+
+```python
+def day: i32 = 60 * 60 * 24
+def primes: Vec[i32] = collect(range(2, 100)).filter(isPrime)
+def isPrime(n: i32) -> bool = range(2, n).all(fn(d) => n % d != 0)
+def lazy start: Instant = Instant.now()
+```
+
+- The compiler computes them, with whatever functions they need. So a table costs nothing when the program runs
+- If that would stop the program, such as with an overflow or a wrong pattern for `regex`, it is an error of the compiler
+- It is also an error if only a running program can compute it, because it needs a file, the time or a `Mutex`, or if it takes too much work. With `lazy`, the program does
+  that when it first uses the constant. What needs a `lazy` constant has to be `lazy` too
+
 ## Threads
 
 `spawn(fn() => ...)` runs a function on another thread, and `task.wait()` gives its result. Only functions that change nothing around them can do that, which

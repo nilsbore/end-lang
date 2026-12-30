@@ -35,7 +35,7 @@ use crate::diagnostics::{report, Diagnostic, ErrorFormat};
 use crate::doc::Subject;
 use crate::checker::foreign;
 use crate::checker::typed::Checked;
-use crate::codegen::Need;
+use crate::codegen::{Constants, Need};
 use module_system::SourceFile;
 use crate::native::{Native, Units};
 use crate::packages::Problem;
@@ -143,6 +143,8 @@ struct Options {
     error_format: ErrorFormat,
     threads: usize,
     trace: bool,
+    /// Run the program without compiling it, to test what computes constants. This is only for work on the compiler.
+    interpret: bool,
     /// With `doc`: about the library, and not a program.
     is_library: bool,
 }
@@ -167,6 +169,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         error_format: ErrorFormat::Pretty,
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
         trace: false,
+        interpret: false,
         is_library: false,
     };
     while let Some(arg) = args.next() {
@@ -181,6 +184,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
             ("--no-cache", None) => options.use_cache = false,
             ("--trace", None) if is_compiler => options.trace = true,
+            ("--interpret", None) if options.action == Action::Run => options.interpret = true,
             ("--library", None) if options.action == Action::Doc => options.is_library = true,
             ("--release", None) => options.optimize = 2,
             ("--threads", Some(value)) => {
@@ -264,16 +268,16 @@ impl From<String> for Failure {
 
 /// Makes the code of a program with one module, but no executable.
 #[cfg(test)]
-fn compile_for_tests(text: &str) -> Vec<Option<codegen::Code>> {
+fn compile_for_tests(text: &str) -> codegen::Generation {
     let program = parser::parse_program(text).expect("the program has no syntax errors");
     let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
     let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
-    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), 2, false, true, false).unwrap_or_else(|errors| panic!("{:?}", errors))
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), &|_| None, 2, false, true, false, false, false).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
 fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
-    let is_shown = options.trace || options.emit_llvm.is_some() || options.emit_mir.is_some();
+    let is_shown = options.trace || options.interpret || options.emit_llvm.is_some() || options.emit_mir.is_some();
     let is_built = matches!(options.action, Action::Build | Action::Run | Action::Test) && !options.parse_only;
     let cache = if options.use_cache && is_built { link::Cache::open() } else { None };
     // If `clang` is not there, mistakes in the program are still more important.
@@ -341,8 +345,13 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     if options.trace {
         println!("{:#?}", checked);
     }
+    let is_for_windows = native::system(options.target.as_deref()) == "windows";
     if options.action == Action::Check {
-        return Ok(ExitCode::SUCCESS);
+        let mistakes = codegen::mistakes(&checked, is_for_windows, options.threads);
+        // Freeing all of it piece by piece takes longer than looking for these mistakes, and the compiler ends now.
+        std::mem::forget((checked, sources));
+        std::mem::forget(programs);
+        return if mistakes.is_empty() { Ok(ExitCode::SUCCESS) } else { Err(mistakes.into()) };
     }
 
     let tests: Vec<FuncId> = match options.action {
@@ -359,6 +368,12 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
     let texts: Vec<_> =
         files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
+    if options.interpret {
+        return match codegen::interpret(&checked, &texts, is_for_windows)? {
+            Ok(code) => Ok(ExitCode::from(code)),
+            Err(why) => Err(format!("this does not work without compiling it: {}", why).into()),
+        };
+    }
     let is_test = options.action == Action::Test;
     let used = {
         // Tests can be in any module. The main one comes after the library.
@@ -381,11 +396,26 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     }
     let checks_promises = options.sanitize == Some(link::Sanitizer::Promises);
     let tested = is_test.then_some(&tests[..]);
-    let code = codegen::generate(&checked, &texts, tested, needs, options.threads, options.trace, options.emit_mir.is_some(), checks_promises)?;
+    // Everything that the file of constants depends on, except for the bodies of functions. It says itself which ones it has used.
+    let constants_key = |called: &[String]| {
+        let first = keys.first()?;
+        let used: Vec<String> = used.iter().map(usize::to_string).collect();
+        Some(link::hash_of(&["constants", first, &used.join(" "), &called.join("\n")]))
+    };
+    let known_constants = std::cell::RefCell::new(None);
+    let find_constants = |called: &[String]| {
+        let (cache, _) = reused.as_ref()?;
+        let (object, calls) = cache.constants(&constants_key(called)?, &keys)?;
+        *known_constants.borrow_mut() = object;
+        Some(calls)
+    };
+    let codegen::Generation { modules: code, constants } =
+        codegen::generate(&checked, &texts, tested, needs, &find_constants, options.threads, options.trace, options.emit_mir.is_some(), checks_promises, options.optimize > 0, is_for_windows)?;
     let names = files.iter().map(|file| if file.module.is_empty() { "main" } else { &file.module });
     let names: Vec<String> = std::iter::once("-prelude").chain(names).map(str::to_string).collect();
     let shown = |text: fn(&codegen::Code) -> &str| -> Vec<(String, &str)> {
-        names.iter().zip(&code).filter_map(|(name, code)| Some((name.clone(), text(code.as_ref()?)))).collect()
+        let constants = if let Constants::New { code: Some(code), .. } = &constants { Some(("-constants".to_string(), text(code))) } else { None };
+        names.iter().zip(&code).filter_map(|(name, code)| Some((name.clone(), text(code.as_ref()?)))).chain(constants).collect()
     };
     if let Some(directory) = &options.emit_mir {
         link::write_modules(directory, &shown(|code| &code.mir), "mir")?;
@@ -407,6 +437,12 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         };
         modules.push((names[index].clone(), module));
     }
+    let constants_object = known_constants.take().map(link::Module::Known).or(match &constants {
+        Constants::New { code: Some(code), .. } => Some(link::Module::New(&code.llvm)),
+        _ => None,
+    });
+    let has_constants = constants_object.is_some();
+    modules.extend(constants_object.map(|module| ("-constants".to_string(), module)));
     let settings = link::Settings {
         optimize: options.optimize,
         sanitize: options.sanitize,
@@ -429,6 +465,13 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         if let Some((cache, _)) = &reused {
             for (position, index, calls) in new {
                 cache.keep_module(&keys[index], &built.objects[position], calls);
+            }
+            if let Constants::New { code, called, read } = &constants {
+                let object = has_constants.then(|| built.objects[modules.len() - 1].as_path());
+                let calls = code.as_ref().map(|code| code.calls.clone()).unwrap_or_default();
+                if let Some(key) = constants_key(called) {
+                    cache.keep_constants(&key, &keys, read, object, &calls);
+                }
             }
             // Now everything is downloaded.
             if let Some(key) = key() {

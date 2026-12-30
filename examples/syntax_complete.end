@@ -9,6 +9,8 @@ def answer: i32 = 42
 def pi: f64 = 3.14159
 def greeting: String = "Hello, World!"
 def is_ready: bool = true
+# Only the program can compute this one, when it first uses it. The others are computed by the compiler
+def lazy started: Instant = Instant.now()
 
 # ============================================================================
 # STRUCTURAL TYPING WITH NOMINAL ANCHORING

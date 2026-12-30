@@ -1,0 +1,6 @@
+# error: 5: the constant `first` cannot be computed: index 9 is outside of the 2 elements
+from parts import part, other
+
+def main() -> () = print(first)
+def first: i32 = [part(1), 2][9]
+def second: i32 = part(-1)
