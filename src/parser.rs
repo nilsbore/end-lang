@@ -608,31 +608,7 @@ impl Parser {
     /// `def Equal & Pair[T] for T: Equal`
     fn implement(&mut self, ty: Spanned<Type>) -> Parse<Implement> {
         let generics = self.optional_generics()?;
-        let span = &ty.1;
-        let is_equal = |ty: &Type| matches!(ty, Type::Ident(name) if name.path.len() == 1 && name.path[0].0 == "Equal");
-        let target = match &ty.0 {
-            Type::Intersection(a, b) if is_equal(&a.0) => Some(&**b),
-            Type::Intersection(a, b) if is_equal(&b.0) => Some(&**a),
-            _ => None,
-        };
-        let equals = target.map(|target| {
-            let param = |name: &str| Item { name: name.to_string(), name_span: span.clone(), ty: target.clone(), private: false };
-            let nothing = Expr::Literal(Literal::Bool(true));
-            Func {
-                ty: Some(ty.clone()),
-                ident: "equals".to_string(),
-                ident_span: span.clone(),
-                args: vec![param("a"), param("b")],
-                rtn: (Type::Literal(LiteralType::Bool), span.clone()),
-                generics: generics.clone(),
-                body: Box::new(AssignExpr::Expr(Box::new((nothing, span.clone())))),
-                exported: false,
-                is_derived: true,
-                has_const: false,
-                is_test: false,
-            }
-        });
-        Ok(Implement { open: Open { ty, generics, exported: false }, equals })
+        Ok(Implement { open: Open { ty, generics, exported: false } })
     }
 
     fn constant(&mut self, is_lazy: bool) -> Parse<Const> {
@@ -674,7 +650,6 @@ impl Parser {
             generics: None,
             body,
             exported: false,
-            is_derived: false,
             has_const: self.consts > consts,
             is_test: true,
         })
@@ -699,7 +674,6 @@ impl Parser {
             generics,
             body,
             exported: false,
-            is_derived: false,
             has_const: self.consts > consts,
             is_test: false,
         })
@@ -893,6 +867,11 @@ impl Parser {
             Token::Ident(name) if name == "pass" => {
                 self.advance();
                 Type::Opaque
+            }
+            // Only a special word in front of something else.
+            Token::Ident(name) if name == "fields" && matches!(self.peek_at(1), Token::Ident(_) | Token::Type | Token::LParen | Token::LBrace) => {
+                self.advance();
+                Type::Fields(Box::new(self.simple_type()?))
             }
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::LParen => {
@@ -1821,6 +1800,19 @@ mod tests {
     }
 
     #[test]
+    fn bounds_for_fields() {
+        let program = parse_test_program("def S.s(x: T) -> i32 for T: Named & fields (S & {x: i32}) & {y: i32} = 1\nopen S for T: fields type\nclose S\ndef f(fields: fields) -> T for T: fields = fields").unwrap();
+        let bound = |generics: &Option<Generics>| generics.as_ref().unwrap().args[0].ty.0.to_string();
+        let found: Vec<_> = program.defs.iter().map(|def| match def {
+            Def::Func(def) => bound(&def.generics),
+            Def::Open(def) => bound(&def.generics),
+            _ => "?".to_string(),
+        }).collect();
+        // It is only for what comes right after it, and an ordinary name everywhere else.
+        assert_eq!(found, ["Named & fields (S & {x: i32}) & {y: i32}", "fields type", "?", "fields"]);
+    }
+
+    #[test]
     fn traits_can_be_implemented_without_a_body() {
         let program = parse_test_program(
             "def type A without copy = i32\ndef Equal & A\ndef MustUse & B[T] for T: type\ndef B & Equal\ndef without(copy: i32) -> i32 = copy\ndef (Equal & A).equals(a: A, b: A) -> bool = true",
@@ -1829,10 +1821,10 @@ mod tests {
         let found = program.defs.iter().map(|def| match def {
             Def::Type(def) => format!("type {}", def.without_copy.is_some()),
             Def::Func(def) => def.ident.clone(),
-            Def::Implement(def) => format!("{} {}", def.open.generics.is_some(), def.equals.is_some()),
+            Def::Implement(def) => format!("{}", def.open.generics.is_some()),
             _ => "?".to_string(),
         });
-        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false true", "true false", "false true", "without", "equals"]);
+        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false", "true", "false", "without", "equals"]);
         for (wrong, message) in [
             ("def type A without = i32", "expected `copy` after `without`"),
             ("def type A = i32 without copy", "expected end of line"),

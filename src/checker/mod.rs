@@ -17,6 +17,7 @@ pub mod infer;
 pub mod index;
 mod interface;
 mod names;
+mod offers;
 mod patterns;
 pub mod permissions;
 mod sizes;
@@ -177,8 +178,12 @@ fn check_all<'a>(
     let is_skipped = |id: FuncId| {
         let is_known = known.get(id.module).copied().unwrap_or(false) && !env.is_library(id.module);
         // The compiler computes what is in a `const`, so it has to be there.
-        let func = names[id.module].funcs[id.index].func;
-        is_known && !func.has_const && env.func(id).generics.is_empty() && !foreign::is_foreign(&env, id, &func.body)
+        let written = env.written(id);
+        // Nobody has written an `equals` for an enum.
+        let func = names[written.module].funcs.get(written.index).map(|found| found.func);
+        let has_const = func.map_or(false, |func| func.has_const);
+        let is_foreign = func.map_or(false, |func| env.func(id).made.is_none() && foreign::is_foreign(&env, id, &func.body));
+        is_known && !has_const && env.func(id).generics.is_empty() && !is_foreign
     };
 
     let mut work = Vec::new();
@@ -193,8 +198,7 @@ fn check_all<'a>(
         }
         Work::Func(id) if is_skipped(*id) => (id.module, Done::Func(*id, body::nothing()), Vec::new()),
         Work::Func(id) => {
-            let func = names[id.module].funcs[id.index].func;
-            let (body, problems) = body::check_func(&env, names, *id, func);
+            let (body, problems) = body::check_func(&env, names, *id);
             (id.module, Done::Func(*id, body), problems)
         }
         Work::Const(id) => {
@@ -270,6 +274,7 @@ fn computed_sizes(names: &[Names], env: &Env) -> Vec<ConstId> {
 
 fn hidden(names: &Names, interface: &Interface) -> Hidden {
     let mut hidden = Hidden::default();
+    // Those that a type takes from a trait come last, and have no text of their own.
     for (ast, def) in names.funcs.iter().zip(&interface.funcs) {
         let body = match &*ast.func.body {
             AssignExpr::Expr(body) => body.1.clone(),
@@ -277,8 +282,8 @@ fn hidden(names: &Names, interface: &Interface) -> Hidden {
         };
         if !def.generics.is_empty() {
             hidden.generic.push(ast.func.ident_span.start..body.end);
-        } else if !ast.func.is_derived && !foreign::is_body(&ast.func.body) {
-            // Nobody has written the body of a derived one, and what is written in C looks different from outside.
+        } else if !foreign::is_body(&ast.func.body) {
+            // What is written in C looks different from outside.
             hidden.bodies.push(body);
         }
     }

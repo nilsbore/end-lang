@@ -48,6 +48,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
      once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
+   - `offers.rs` gives types what they take from a trait, and writes it out for the fields of each
    - `constants.rs` makes a constant without a name from each `const` in a function, once all bodies are checked
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
@@ -301,8 +302,32 @@ def Equal & Pair[T, U] for T: Equal, U: Equal
 def MustUse & Change                               # there is nothing to write
 ```
 
-- `def Trait & Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
-  `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
+- `def Trait & Type` says that a type has a trait. If that has methods, the type takes those that the trait offers, see below. No type has a trait without being told
+- `Equal` for an enum is written by the compiler. All values in it need `Equal` themselves
+
+### What a Trait Offers
+
+```python
+def trait ToJson for T: type = {toJson: (T) -> Json}
+
+def ToJson.toJson(self: T) -> Json for T: fields ToJson =        # offered to types whose fields all have `ToJson`
+    let all: Vec[(String, Json)] = []
+    const for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
+    object(all)
+
+def ToJson & Person                                              # takes it
+```
+
+- With `&`, a type has the trait. Without it, the trait only offers something to those that ask. For several methods, there is `open ToJson for T: ...` and `close ToJson`
+- The library offers `ToString` (`Person(name = Ada, age = 36)`), `Equal`, `Order` and `Hash` to types with fields, and `std.json` offers `ToJson`. `Order` goes by the order of the definition
+- Methods that are written for the type stay, and the others are taken. An offer can be for every type, as in `def Show.twice(self: T) -> String for T: type = self.show() + self.show()`. In there, `T` has the trait itself
+- `fields X` is a bound for types with fields that all have `X`, or `fields type` for any. It belongs to what comes right after it: `Named & fields (Show & Equal)`. It is only possible in an offer, which can have all other bounds too
+- `T.fields` is a `Vec[Field[T]]`, with `field.name` and `field.position`, in the order of the definition. `T.name` is the name of the type. For a type that is known, both work in every function: `Person.fields`
+- `field.of(x)` is the value of that field in `x`. The compiler has to know which field it is, so this needs a `const for`. That can also go through a computed list, as in `const for field in visible(T.fields)`
+- Mistakes in an offer are found where it is written, and what is wrong with a type at the line that asks. If two offers fit, that is an error too. Only the module of a trait can offer something for it
+- Private fields of other modules are not in `fields`, and a type whose fields are hidden there cannot take an offer. In an offer, a `const` can use `T.fields` and `T.name`. For a type with type parameters, that only works if its
+  value does not contain a `Field`, so no computed list of fields
+- `variants` for enums come later
 
 ### Values That the Compiler Computes
 
@@ -336,7 +361,7 @@ def main() -> () =
 - `a.zip(b)` and `a.enumerate()` of tuples are only possible after the `in`, make no tuple, and need a pattern for both. In `(x, y)` after the `in`, variables are only borrowed
 - What comes from a list or `enumerate()`, or stands in the head, can be used in a `const`. What is in a tuple of the program cannot
 - What a list is made from cannot be a variable of the program. A normal `for` is for that
-- These are the first two steps of "Code that the compiler writes" in `PLAN.md`. `const let`, `const if` and going through the fields of a type come later
+- These are the first two steps of "Code that the compiler writes" in `PLAN.md`. `const let` and `const if` come later
 
 ### Spreading Fields
 
@@ -540,7 +565,7 @@ def main() -> () =
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==` (`def Equal & T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. For types with fields, `def ToString & T` is enough. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
@@ -1106,6 +1131,10 @@ Rules that are easy to miss:
   place has to expect that, such as `Gives`. In `finish`, only the first error of a place stays, and `borrows.rs` only says that a change is useless if it is that in all rounds
 - One over a list is a normal loop over a constant. What a module is compiled to can therefore not depend on what is in the list, which bodies of other modules decide. A `const` in the body that uses the item is
   a table with a value for each round (`computed` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
+- What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
+  `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
+  `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `TypeName` and `PerField` are gone after that
+- Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown
@@ -1120,8 +1149,7 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
-- The body of `def Equal & T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
-  function, which `names.rs` ignores if `Equal` is not the one of the library
+- The `equals` of an enum with `def Equal & Color` is written as End code by `derived_equals` in `body.rs`, and checked like any other (`Made::Equals`)
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can

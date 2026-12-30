@@ -109,6 +109,7 @@
   "mut"
   (private)
   (lazy)
+  (fields)
   (without_copy)
 ] @keyword.storage.modifier
 

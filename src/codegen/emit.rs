@@ -665,10 +665,15 @@ impl<'a> ModuleWriter<'a> {
 
     /// The module of the source code of a function.
     pub fn home(&self, instance: &Instance) -> usize {
+        let env = self.program.env;
+        let constant = |id: &ConstId| env.const_(*id).nameless.unwrap_or(id.module);
         match instance {
-            Instance::Func(id, _) | Instance::Borrowing(id, _) => id.module,
-            Instance::Const(id) => id.module,
-            Instance::Closure(id, _) => id.module(),
+            Instance::Func(id, _) | Instance::Borrowing(id, _) => env.written(*id).module,
+            Instance::Const(id) => constant(id),
+            Instance::Closure(id, _) => match id.definition {
+                Definition::Func(id) => env.written(id).module,
+                Definition::Const(id) => constant(&id),
+            },
             _ => self.module,
         }
     }

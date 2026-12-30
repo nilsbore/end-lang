@@ -1,5 +1,5 @@
 # Modules that depend on each other in every way that there is. `src/changes.rs` changes each line, and looks which modules it takes from the cache.
-from shapes import Shape, area, largest
+from shapes import Shape, Point, area, largest
 from store import Store, limit, start, highest, evens, adder, computed, slots, row, Full, Missing, NotStored
 from tools import twice, pick, Show, first, checked
 
@@ -20,7 +20,7 @@ def main() -> () =
     print(largest([1, 5, 3]))
     print(area(Circle(3)) + pick([10, 20, 30], 1))
     print(checked(4) + first([4, 5]))
-    print(label(Square(2, 3)))
+    print(label(Square(2, 3)) + Point(x = 1, y = 2).show())
     print(highest + evens.len() + adder(1) + computed)
     let doubled: Array[i32, slots * 2] = row() + row()
     print(doubled.toVec())

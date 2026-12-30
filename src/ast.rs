@@ -135,6 +135,8 @@ pub enum Type {
     UniverseType,
     /// The bound in `for N: size`.
     AnySize,
+    /// `fields ToJson` in a bound: a type with fields that all have this.
+    Fields(Box<Spanned<Self>>),
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
     /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
@@ -174,6 +176,10 @@ impl fmt::Display for Type {
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
+            Type::Fields(part) => match part.0 {
+                Type::Intersection(..) => write!(f, "fields ({})", part.0),
+                _ => write!(f, "fields {}", part.0),
+            },
             Type::Size(size) => write!(f, "{}", size),
             Type::Arithmetic(left, operator, right) => {
                 let part = |ty: &Type| match ty {
@@ -263,12 +269,10 @@ pub struct Open {
     pub exported: bool,
 }
 
-/// `def MustUse & Change`: the type has this trait, and there is nothing to write for it.
+/// `def MustUse & Change`: the type has this trait. If that has methods, it takes those that the trait offers.
 #[derive(Debug)]
 pub struct Implement {
     pub open: Open,
-    /// For something that is called `Equal`, the method that compares all parts.
-    pub equals: Option<Func>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -499,8 +503,6 @@ pub struct Func {
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
-    /// The compiler writes the body.
-    pub is_derived: bool,
     /// There is a `const` in its body.
     pub has_const: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.

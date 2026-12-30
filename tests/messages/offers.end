@@ -1,0 +1,16 @@
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(x: i32) -> String = "i"
+def Show.show(self: T) -> String for T: fields Show =
+    let text = T.name
+    const for field in T.fields: text = text + field.of(self).show()
+    text
+
+def type Person = {name: String, age: i32}
+def Show & Person
+def type Color = | Red | Green
+def Show & Color
+def type Point = {x: i32, y: i32}
+def draw(p: Point) -> () =
+    print(p)
+    print(p.show())
+    const for field in Person.fields: print(field.of(Person(name = "Ada", age = 36)) + 1)

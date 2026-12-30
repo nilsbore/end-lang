@@ -62,6 +62,10 @@ close ToString & f64
 # alone. A function can say that about its result: `-> String & MustUse`.
 export def trait MustUse for T: type = {}
 
+# What the compiler knows about a field of the type `T`. `T.fields` is a list with all of them, in the order of the definition. Its value in `x` is `field.of(x)`,
+# which is only possible in a `const for`, since each field has a type of its own.
+export def type Field for T: type = {name: String, position: i32, private of_compiler: ()}
+
 # `a == b` and `a != b` for types that are not built in call this. `def Equal & Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
@@ -581,6 +585,26 @@ def (ToString & Result[T, E]).toString(self: Result[T, E]) -> String for T: ToSt
     | Ok(value) => "Ok(" + value.toString() + ")"
     | Err(error) => "Err(" + error.toString() + ")"
 
+# What types with fields get from `def ToString & Person`: `Person(name = Ada, age = 36)`.
+def ToString.toString(self: T) -> String for T: fields ToString =
+    let text = T.name + "("
+    const for field in T.fields:
+        if field.position > 0: text = text + ", "
+        text = text + field.name + " = " + field.of(self).toString()
+    text + ")"
+
+def Equal.equals(a: T, b: T) -> bool for T: fields Equal =
+    const for field in T.fields:
+        if field.of(a) != field.of(b): return false
+    true
+
+# The first field that differs decides.
+def Order.compare(a: T, b: T) -> i32 for T: fields Order =
+    const for field in T.fields:
+        let order = field.of(a).compare(field.of(b))
+        if order != 0: return order
+    0
+
 def (ToString & ()).toString(self: ()) -> String = "()"
 
 def (ToString & (A,)).toString(self: (A,)) -> String for A: ToString =
@@ -958,6 +982,13 @@ def (Hash & Array[T, N]).hash(x: Array[T, N]) -> u64 for T: Hash, N: size =
 def (Hash & Option[T]).hash(x: Option[T]) -> u64 for T: Hash = match x:
     | None => 0
     | Some(value) => combinedHash(1, value.hash())
+
+def Hash.hash(x: T) -> u64 for T: fields Hash =
+    let result: u64 = 0
+    const for field in T.fields:
+        let hash = field.of(x).hash()
+        result = if field.position == 0: hash else: combinedHash(result, hash)
+    result
 
 def combinedHash(a: u64, b: u64) -> u64 = builtin
 

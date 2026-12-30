@@ -575,3 +575,18 @@ fn a_loop_that_is_written_out_is_there_once() {
         assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
     }
 }
+
+#[test]
+fn what_a_trait_offers_can_be_renamed() {
+    let source = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = x.toString()\ndef Show.show(self: T) -> String for T: fields Show =\n    let text = T.name\n    const for field in T.fields: text = text + field.name + field.of(self).show()\n    text\ndef type P = {x: i32}\ndef Show & P\ndef main() -> () = print(P(x = 1).show())\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    // The trait, both that implement it, and both calls
+    for (place, count) in [("= 1).sh|ow", 5), ("const for fi|eld", 3), ("def type |P", 3), ("def trait |Show", 5)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}", answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}

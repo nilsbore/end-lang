@@ -298,6 +298,12 @@ export def trait ToJson for T: type = {
 def digits(text: String) -> Json = Number({text})
 
 def (ToJson & Json).toJson(self: Json) -> Json = self.share
+# `def ToJson & Person` makes an object with all fields, under their names.
+def ToJson.toJson(self: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    const for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
+    object(all)
+
 def (ToJson & bool).toJson(self: bool) -> Json = Bool(self)
 def (ToJson & i8).toJson(self: i8) -> Json = digits(self.toString())
 def (ToJson & i16).toJson(self: i16) -> Json = digits(self.toString())

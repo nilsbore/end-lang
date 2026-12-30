@@ -1,0 +1,94 @@
+# What a trait offers, and the fields of a type
+from shapes import Count, Describe, Named, Sql, Into, Change, Loops
+from std.json import ToJson
+
+def type Person = {name: String, age: i32}
+def Describe & Person
+def Equal & Person
+def Order & Person
+def Hash & Person
+def ToString & Person
+def ToJson & Person
+
+# Written by hand, except for `twice`
+def type Own = {x: i32}
+def (Describe & Own).describe(self: Own) -> String = "own" + self.x.toString()
+def Describe & Own
+def Own.describe(self: Own) -> String = "the own method"
+
+def type Pair for A: type, B: type without copy = {second: B, first: A, list: Vec[A]}
+def Describe & Pair[A, B] for A: Describe, B: Describe
+def Equal & Pair[A, B] for A: Equal, B: Equal
+def ToString & Pair[A, B] for A: ToString, B: ToString
+def Loops & Pair[A, B] for A: Equal, B: Equal
+def (Named & Pair[A, B]).title(self: Pair[A, B]) -> String for A: type, B: type = "pair"
+
+def type User = {id: i32, name: String, secret: String}
+def (Named & User).title(self: User) -> String = "user"
+def Sql & User
+def type Row for T: type = {id: i32, value: T}
+def (Named & Row[T]).title(self: Row[T]) -> String for T: type = "row"
+def Sql & Row[f64]
+def Count & Row[T] for T: type
+
+def type Numbers without copy = {one: i32, many: Vec[i32]}
+def Change & Numbers
+def ToString & Numbers
+def Into[String] & Numbers
+
+def type Single = {only: i32}
+def Loops & Single
+def type Color = | Red | Mixed(i32, String)
+def Equal & Color
+
+# In ordinary code, all types are known
+def show(p: Person) -> String =
+    let text = Person.name
+    const for (i, field) in Person.fields.enumerate(): text = text + " " + i.toString() + field.name + "=" + field.of(p).toString()
+    text
+
+def older(p: mut Person) -> () =
+    const for field in Person.fields: field.of(p).mut.more()
+
+def trait More for T: type = {more: (mut T) -> ()}
+def (More & i32).more(x: mut i32) -> () = x = x + 1
+def (More & String).more(x: mut String) -> () = x = x + "!"
+def backwards(all: Vec[Field[T]]) -> Vec[Field[T]] for T: type =
+    let own = all.share
+    own.mut.reverse()
+    own
+
+def main() -> () =
+    let ada = Person(name = "Ada", age = 36)
+    print(ada.describe())
+    print(Own(x = 1).describe() + ", " + [Own(x = 1)].map(fn(own) => own.twice())[0])
+    print(ada)
+    print(ada.toJson())
+    print(ada == ada and ada != Person(name = "Ada", age = 37))
+    print(ada < Person(name = "Ada", age = 37) and Person(name = "Bob", age = 1) > ada)
+    let counts: Map[Person, i32] = Map.new()
+    counts[ada] = 3
+    print(counts[ada])
+    let pair = Pair(first = 1, second = "b", list = [2, 3])
+    print(pair.twice())
+    print(pair)
+    print(pair == pair and Mixed(1, "a") != Mixed(1, "b") and Red == Red)
+    print(User(id = 4, name = "ada", secret = "x").insert() + User(id = 4, name = "", secret = "").columns().toString())
+    print(Row(id = 5, value = 2.5).insert())
+    print(Row(id = 5, value = "a").count())
+    let numbers = Numbers(one = 1, many = [1])
+    numbers.mut.change()
+    print(numbers)
+    print(numbers.into("x"))
+    print(pair.pairs(Pair(first = 1, second = "b", list = [])).toString() + pair.other() + Single(only = 1).other())
+    for f in pair.functions(): print(f())
+    print(pair.give.kept())
+
+    # In ordinary code
+    print(show(ada))
+    older(ada.mut)
+    print(ada)
+    print(join(Person.fields.map(fn(field) => field.name), ","))
+    const for field in backwards(Person.fields): print(field.name + (const field.name.toUpper()) + field.of(ada).toString())
+    const for (field, column) in Person.fields.zip(["NAME", "YEARS"]): print(column + field.of(ada).toString())
+    const for (a, b) in Person.fields.zip(Row[String].fields): print(a.name + b.name + a.of(ada).toString() + b.of(Row(id = 1, value = "v")).toString())

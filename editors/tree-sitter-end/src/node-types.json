@@ -1110,6 +1110,53 @@
     }
   },
   {
+    "type": "fields_bound",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "fields",
+          "named": true
+        },
+        {
+          "type": "generic_type",
+          "named": true
+        },
+        {
+          "type": "primitive_type",
+          "named": true
+        },
+        {
+          "type": "record_type",
+          "named": true
+        },
+        {
+          "type": "scoped_type",
+          "named": true
+        },
+        {
+          "type": "size",
+          "named": true
+        },
+        {
+          "type": "tuple_type",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "unit_type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "for",
     "named": true,
     "fields": {
@@ -1527,6 +1574,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "fields_bound",
+          "named": true
+        },
         {
           "type": "generic_type",
           "named": true
@@ -2410,6 +2461,10 @@
           {
             "type": "_type",
             "named": true
+          },
+          {
+            "type": "fields_bound",
+            "named": true
           }
         ]
       },
@@ -2824,6 +2879,10 @@
   },
   {
     "type": "field_identifier",
+    "named": true
+  },
+  {
+    "type": "fields",
     "named": true
   },
   {

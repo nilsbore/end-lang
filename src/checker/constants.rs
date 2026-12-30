@@ -19,16 +19,18 @@ pub fn collect(env: &mut Env, checked: &mut [CheckedModule]) {
         let written = consts.len();
         for (index, body) in funcs.iter_mut().enumerate() {
             let id = FuncId { module, index };
+            let home = env.written(id).module;
+            let asked = env.func(id).made.is_some().then(|| env.func(id).span.clone());
             let mut found = Vec::new();
             take(module, written + new.len(), body, &mut found);
             let name = if found.is_empty() { String::new() } else { env.full_name(id) };
-            new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, span, closure)));
+            new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, home, asked.clone(), span, closure)));
         }
         for (index, body) in consts.iter_mut().enumerate() {
             let mut found = Vec::new();
             take(module, written + new.len(), body, &mut found);
             let name = env.modules[module].consts[index].name.clone();
-            new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, span, closure)));
+            new.extend(found.into_iter().enumerate().map(|(index, (span, closure))| named(&name, index, module, None, span, closure)));
         }
         for (def, body) in new {
             env.modules[module].consts.push(def);
@@ -37,13 +39,14 @@ pub fn collect(env: &mut Env, checked: &mut [CheckedModule]) {
     }
 }
 
-fn named(function: &str, index: usize, span: Span, closure: Closure) -> (ConstDef, Body) {
+fn named(function: &str, index: usize, home: usize, asked: Option<Span>, span: Span, closure: Closure) -> (ConstDef, Body) {
     let def = ConstDef {
         // No other name has a space.
         name: format!("{} const {}", function, index + 1),
-        is_nameless: true,
+        nameless: Some(home),
+        is_asked: asked.is_some(),
         is_lazy: false,
-        span,
+        span: asked.unwrap_or(span),
         ty: closure.result,
         claims: Claims::default(),
     };
@@ -122,8 +125,8 @@ pub fn renumber(expr: &mut Expr, to: &[LocalId]) {
     expr.children_mut(&mut |child| renumber(child, to));
     match &mut expr.kind {
         ExprKind::Local(id) | ExprKind::Let(id, _) | ExprKind::For(id, ..) => *id = to[*id],
-        ExprKind::Destructure(pattern, ..) => *pattern = rebind(pattern, &|id| Pattern::Bind(to[id])),
-        ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| *pattern = rebind(pattern, &|id| Pattern::Bind(to[id]))),
+        ExprKind::Destructure(pattern, ..) => pattern.variables(&mut |id| *id = to[*id]),
+        ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.variables(&mut |id| *id = to[*id])),
         _ => {}
     }
 }

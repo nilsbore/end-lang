@@ -389,7 +389,7 @@ fn implementations_must_match_the_trait() {
         "open Show & Person\ndef show(p: Person) -> String = \"\"\nclose Show & Person",
         "`show` is already defined",
     );
-    rejects_with_common("open Show\nclose Show", "expected a type to implement `Show` for");
+    rejects_with_common("open Show\nclose Show", "this says what `Show` offers, but not to which types");
     rejects_with_common("open Show & Pet\nclose Show & Person", "expected `close Show & Pet`, found `close Show & Person`");
     rejects_with_common("close Show & Person", "has no matching `open`");
 }
@@ -1461,7 +1461,8 @@ fn traits_without_a_body() {
     accepts(&format!("{}def Marker & Vec[T] for T: type\ndef f() -> i32 = marked([1])", common));
     accepts(&format!("{}def Marker & i32\ndef f() -> i32 = marked(1)", common));
     rejects(&format!("{}def f() -> i32 = marked(1)", common), "does not implement `Marker`");
-    rejects("def type P = {x: i32}\ndef ToString & P", "`ToString` for `P` is missing `toString`");
+    accepts("def type P = {x: i32}\ndef ToString & P");
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef type P = {x: i32}\ndef S & P", "`S` for `P` is missing `s`");
     rejects("def type P = {x: i32}\ndef Nothing & P", "type `Nothing` is not defined");
     rejects("def ToString & i32", "either the trait or the type must be defined in this module");
 
@@ -1481,11 +1482,11 @@ fn traits_without_a_body() {
     }
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
-        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which cannot be compared"),
+        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which does not implement `Equal`. Without that, write `equals` yourself"),
         ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which cannot be compared"),
-        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which cannot be compared. Write `for T: Equal`"),
+        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which does not implement `Equal`. Write `for T: Equal`"),
         ("def type X = i32\ndef Equal & X", "`X` has no fields or variants to compare, so write `equals`"),
-        ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`equals` is already defined"),
+        ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`X` already has this trait"),
         ("def type X = {n: i32}\ndef Equal & X\ndef (Equal & X).equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
         ("def type X = {n: i32}\ndef Equal & Nope", "type `Nope` is not defined"),
     ] {
@@ -1494,7 +1495,7 @@ fn traits_without_a_body() {
     let other = "export def type Secret = {private code: i32}";
     rejects_modules(
         &[("other", other), ("main", "from other import Secret\ndef type X = Secret & {m: i32}\ndef Equal & X")],
-        "`code` is private to another module, so write `equals`",
+        "`code` is private to another module, so write `equals` yourself",
     );
     let union = "def type A = {x: i32}\ndef type B = {y: i32}\ndef type E = A | B\ndef Equal & E";
     assert_eq!(run(&[("main", union)], 1).err().map(|errors| errors.len()), Some(1));
@@ -3639,4 +3640,89 @@ fn loops_that_the_compiler_writes_out() {
     // One mistake, although there are two rounds
     let errors = run(&[("", "def type P = {x: i32}\ndef f(t: (P, P)) -> () =\n    const for x in t:\n        print(x)\n        zz(x)")], 2).err().unwrap_or_default();
     assert_eq!(errors.len(), 2, "{:#?}", errors);
+}
+
+#[test]
+fn what_a_trait_offers() {
+    let common = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = \"i\"\ndef type P = {name: i32, age: i32}\ndef type C = | A | B(i32)\n";
+    let offer = "def Show.show(self: T) -> String for T: fields Show =\n    const for field in T.fields: print(field.of(self).show())\n    T.name\n";
+    let with = |rest: &str| format!("{}{}{}", common, offer, rest);
+    accepts(&with("def Show & P\ndef f(p: P) -> String = p.show()"));
+    accepts(&with("def type Q for T: type = {n: T}\ndef Show & Q[T] for T: Show\ndef f() -> String = Q(n = Q(n = 1)).show()"));
+    // One that contains itself
+    accepts(&with("def (Show & Vec[T]).show(x: Vec[T]) -> String for T: Show = \"\"\ndef type Q without copy = {all: Vec[Q]}\ndef Show & Q"));
+    for (rest, message) in [
+        ("def f(p: P) -> String = p.show()", "`P` has no method `show`. `Show` has it, so write `def Show & P`"),
+        ("def f(p: P) -> () = g(p)\ndef g(x: T) -> () for T: Show = ()", "Write `def Show & P` to go through all fields, or `show` yourself"),
+        ("def Show & C", "`C` has variants and no fields, and `Show` only offers `show` to types with fields"),
+        ("def type Q = {n: String}\ndef Show & Q", "`n` is `String`, which does not implement `Show`. Without that, write `show` yourself"),
+        ("def type Q for T: type = {n: T}\ndef Show & Q[T] for T: type", "`n` is `T`, which does not implement `Show`. Write `for T: Show`"),
+        ("def Show & P\ndef Show & P", "`P` already has this trait"),
+        ("def Show & P\ndef (Show & P).show(x: P) -> String = \"\"", "`show` is already defined for `P`, so there is nothing that this could take"),
+        ("def Show.show(self: T) -> String for T: type = \"\"\ndef Show & P", "in several ways that all fit `P`"),
+        ("def Show.show(self: T) -> String for T: type = 1", "expected `String`"),
+        ("def Show.other(self: T) -> i32 for T: type = 1", "`other` is not a member of the trait `Show`. End its block with `close Show` before"),
+        ("def Show.show(self: T) -> i32 for T: type = 1", "`show` must have the type `(T) -> String`"),
+        ("def Order.compare(a: T, b: T) -> i32 for T: type = 1", "only the module of `Order` can offer something for it"),
+    ] {
+        rejects(&with(rest), message);
+    }
+
+    // Other bounds
+    let needs = |bound: &str, body: &str| format!("{}def Show.show(self: T) -> String for T: {} = {}\ndef Show & P", common, bound, body);
+    accepts(&needs("{name: i32}", "self.name.show()"));
+    accepts(&format!("{}\ndef Order & P", needs("Order & {age: i32} & fields (Show & Equal)", "if self < self: \"\" else: self.age.show()").replace("if self < self: \"\" else: self.age.show()", "self.compare(self).show() + self.age.show()")));
+    rejects(&needs("{name: String}", "self.name"), "`Show` does not offer `show` to this type, because expected `{name: String}`, found `P`");
+    rejects(&needs("Order", "\"\""), "because `P` does not implement `Order`. Write `def Order & P`");
+    // It has the trait itself, since only types that take it get here.
+    accepts("def trait S for T: type = {one: (T) -> i32, two: (T) -> i32}\ndef S.two(x: T) -> i32 for T: type = x.one() * 2\ndef type P = {n: i32}\ndef (S & P).one(x: P) -> i32 = x.n\ndef S & P\ndef f(p: P) -> i32 = p.two()");
+    rejects("def trait S for T: type = {one: (T) -> i32, two: (T) -> i32}\ndef S.two(x: T) -> i32 for T: type = x.one() * 2\ndef S & i32", "`S` for `i32` is missing `one`");
+
+    // Checked once, where it is written
+    for (body, message) in [
+        ("self.other()", "`T` has no method `other`"),
+        ("T.fields[0].of(self).show()", "the compiler has to know which field this is"),
+        ("\n    for field in T.fields: print(field.of(self).show())\n    \"\"", "the compiler has to know which field this is"),
+        ("\n    const for field in T.fields: print(field.of(self))\n    \"\"", "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"),
+        ("\n    const for field in T.fields: return field.of(self)\n    \"\"", "expected `String`, found `type of field`"),
+        ("\n    let all = []\n    const for field in T.fields: all.mut.push(field.of(self))\n    \"\"", "this has the `type of field`, which is another one in each round"),
+        ("\n    const for field in T.fields: print(const field.of(self).show())\n    \"\"", "does not know the value of `self`"),
+        ("\n    const for field in T.fields: print(field.of(1).show())\n    \"\"", "this is a field of `T`, and not of an integer"),
+        ("\n    const for field in T.fields: print(field.of())\n    \"\"", "`field.of` needs one value of the type `T`"),
+        ("\n    const for field in T.fields: print([field.of(self).give].len())\n    \"\"", "`field.of(self)`"),
+    ] {
+        rejects(&needs("fields Show", body), message);
+        let errors = run(&[("", &needs("fields Show", body))], 2).err().unwrap_or_default();
+        assert_eq!(errors.len(), 1, "{}: {:#?}", body, errors);
+    }
+    rejects(&needs("type", "\n    const for field in T.fields: print(1)\n    \"\""), "nothing says that `T` has fields");
+    rejects("def f(x: T) -> () for T: fields ToString = ()", "`fields` is only possible for something that a trait offers");
+    rejects("def type Q for T: fields ToString = {x: T}", "`fields` is only possible for something that a trait offers");
+    rejects("def f(x: fields ToString) -> () = ()", "`fields` is only possible in a bound");
+    // What a `Cleanup` does is only known for each type.
+    accepts("def trait S for T: type = {s: (T) -> i32}\ndef S.s(x: T) -> i32 for T: fields type =\n    let n = 0\n    const for f in T.fields:\n        let y = f.of(x)\n        n = n + g(y)\n    n\ndef g(x: T) -> i32 for T: type = 1\ndef type P without copy = {c: Cleanup, n: i32}\ndef S & P");
+}
+
+#[test]
+fn fields_of_known_types() {
+    let with = |body: &str| format!("def type P = {{name: String, age: i32}}\ndef type C = | A | B(i32)\ndef type Q for T: type = {{x: T}}\ndef f(p: P, q: Q[i32]) -> () =\n    {}\ndef none(all: Vec[Field[T]]) -> Vec[Field[T]] for T: type = all.filter(fn(f) => f.name == \"\")", body);
+    accepts(&with("const for field in P.fields: print(field.of(p).toString() + const field.name.toUpper())"));
+    accepts(&with("const for (i, field) in Q[i32].fields.enumerate(): print(i + field.of(q) + 1)"));
+    accepts(&with("print(P.name + P.fields.len().toString() + P.fields[0].name)"));
+    accepts(&with("const for field in none(P.fields): print(field.of(p))"));
+    accepts(&with("const for (a, b) in P.fields.zip([1, 2]): print(a.of(p).toString() + b.toString())"));
+    for (body, message) in [
+        ("const for field in P.fields: print(field.of(p) + 1)", "`+` cannot be applied to `String` and an integer"),
+        ("const for field in none(P.fields): print(field.of(p) + 1)", "`+` cannot be applied to `String` and an integer"),
+        ("const for field in P.fields: print(field.of(q))", "this is a field of `P`, and not of `Q[i32]`"),
+        ("const for field in C.fields: print(1)", "`C` has variants and no fields"),
+        ("const for field in i32.fields: print(1)", "`i32` has no fields"),
+        ("print(P.fields[0].of(p))", "the compiler has to know which field this is"),
+        ("print(Field(name = \"a\", position = 1).name)", "`Field` has private fields"),
+        ("print(P.other)", "`P` is a type"),
+    ] {
+        rejects(&with(body), message);
+    }
+    rejects("def f(x: T) -> () for T: type = print(T.name)", "only something that a trait offers knows the name of `T`");
+    rejects("def f(x: T) -> () for T: type =\n    const for field in T.fields: print(1)", "only something that a trait offers can go through the fields of `T`");
 }

@@ -6,6 +6,7 @@ use super::foreign;
 use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
+use super::offers;
 use super::sizes::{self, Size};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
@@ -49,6 +50,9 @@ pub struct Resolver<'a> {
     origins: Option<Vec<Option<Spanned<Place>>>>,
     /// Directly in the definition of a type, the private fields so far.
     private: Option<BTreeSet<String>>,
+    /// This is a bound, and what was after the `fields` in it.
+    is_bound: bool,
+    fields: Option<Spanned<Type>>,
     pub claims: Claims,
     pub errors: Vec<Diagnostic>,
     pub index: Index,
@@ -61,6 +65,8 @@ struct Parts {
     base: Option<(Ty, Span)>,
     meet: Meet,
     traits: Vec<(TraitRef, Span)>,
+    /// What is after `fields`, in a bound.
+    fields: Option<Spanned<Type>>,
     universe: bool,
     failed: bool,
 }
@@ -76,6 +82,8 @@ impl<'a> Resolver<'a> {
             expanded: HashMap::new(),
             is_cyclic: false,
             params: Vec::new(),
+            is_bound: false,
+            fields: None,
             origins: None,
             private: None,
             claims: Claims::default(),
@@ -280,6 +288,15 @@ impl<'a> Resolver<'a> {
             Type::Size(_) | Type::Arithmetic(..) | Type::AnySize => {
                 self.error(format!("`{}` is a size, not a type", ty), span);
                 parts.failed = true;
+            }
+            Type::Fields(part) => {
+                if parts.fields.replace((**part).clone()).is_some() {
+                    self.error("there is already a `fields`. Put both into parentheses, as in `fields (A & B)`", span);
+                    parts.failed = true;
+                } else if !self.is_bound {
+                    self.error("`fields` is only possible in a bound, as in `for T: fields ToString`", span);
+                    parts.failed = true;
+                }
             }
             Type::Opaque => {
                 self.error("`pass` is only allowed as the whole definition of a type", span);
@@ -580,10 +597,13 @@ impl<'a> Resolver<'a> {
             return Bound::default();
         }
         let mut parts = Parts::default();
+        self.is_bound = true;
         self.parts(ty, &mut parts);
+        self.is_bound = false;
         if parts.failed {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
+        self.fields = parts.fields.take();
         let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
         let mut traits = Vec::new();
         for (trait_, span) in std::mem::take(&mut parts.traits) {
@@ -617,14 +637,29 @@ impl<'a> Resolver<'a> {
         }
         args.iter()
             .enumerate()
-            .map(|(index, arg)| GenericParam {
-                name: self.params[first + index].name.clone(),
-                is_size: self.params[first + index].is_size,
-                bound: self.bound(first + index, &arg.ty),
-                is_implicit: false,
-                written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
+            .map(|(index, arg)| {
+                let bound = self.bound(first + index, &arg.ty);
+                let fields = self.fields.take().map(|part| self.part_bound(&part));
+                GenericParam {
+                    name: self.params[first + index].name.clone(),
+                    is_size: self.params[first + index].is_size,
+                    fields,
+                    bound,
+                    is_implicit: false,
+                    written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
+                }
             })
             .collect()
+    }
+
+    /// What each field of a type provides. That is no claim about the type itself.
+    fn part_bound(&mut self, ty: &Spanned<Type>) -> Bound {
+        let claims = std::mem::take(&mut self.claims);
+        self.params.push(TypeParam { name: "a field".into(), is_size: false });
+        let bound = self.bound(self.params.len() - 1, ty);
+        self.params.pop();
+        self.claims = claims;
+        bound
     }
 
     fn finish(&mut self) -> Claims {
@@ -727,10 +762,23 @@ impl<'a> Resolver<'a> {
             without_copy: def.without_copy.is_some(),
             is_foreign,
             body,
+            order: self.field_order(&def.ty),
             places: places(&def.ty),
             private,
             required_traits,
             claims: self.finish(),
+        }
+    }
+
+    fn field_order(&self, (ty, _): &Spanned<Type>) -> Vec<FieldOrder> {
+        match ty {
+            Type::Struct(items) => items.iter().map(|item| FieldOrder::Field(item.name.clone())).collect(),
+            Type::Intersection(a, b) => self.field_order(a).into_iter().chain(self.field_order(b)).collect(),
+            Type::Ident(name) => match self.lookup(&name.path[0].0) {
+                Some(Symbol::Type(id)) => vec![FieldOrder::Of(id)],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 
@@ -889,11 +937,12 @@ impl<'a> Resolver<'a> {
             result_permission,
             origins,
             claims: Claims::default(),
+            made: None,
         }
     }
 
     /// The `Trait & Type` or `Type` that methods are defined for.
-    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitRef>, Ty)> {
+    fn method_owner(&mut self, ty: &Spanned<Type>) -> Option<(Option<TraitRef>, Option<Ty>)> {
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
         if parts.failed {
@@ -902,14 +951,15 @@ impl<'a> Resolver<'a> {
         let traits = std::mem::take(&mut parts.traits);
         let target = self.combine(parts);
         match (&traits[..], target) {
+            ([(trait_, _)], None) => Some((Some(trait_.clone()), None)),
             (_, None) => {
                 self.error(format!("expected a type to implement `{0}` for: `{0} & Type`", ty.0), &ty.1);
                 None
             }
-            ([], Some(target)) => Some((None, target)),
+            ([], Some(target)) => Some((None, Some(target))),
             ([(trait_, span)], Some(target)) => {
                 self.claims.trait_args.push((target.clone(), trait_.clone(), span.clone()));
-                Some((Some(trait_.clone()), target))
+                Some((Some(trait_.clone()), Some(target)))
             }
             (_, Some(_)) => {
                 self.error("implement one trait at a time", &ty.1);
@@ -1100,7 +1150,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     }
 
     let mut resolver = Resolver::new(names, module, &scope);
-    let types = own.types.iter().map(|def| resolver.type_def(def)).collect();
+    let types: Vec<TypeDef> = own.types.iter().map(|def| resolver.type_def(def)).collect();
     let traits: Vec<_> = own.traits.iter().map(|def| resolver.trait_def(def)).collect();
     let consts = own.consts.iter().map(|def| {
         if let Some(generic) = def.generics.as_ref().and_then(|generics| generics.args.first()) {
@@ -1108,7 +1158,8 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         ConstDef {
             name: def.name.0.clone(),
-            is_nameless: false,
+            nameless: None,
+            is_asked: false,
             is_lazy: def.is_lazy,
             span: def.name.1.clone(),
             ty: resolver.value(&def.ty),
@@ -1120,10 +1171,13 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let mut impls: Vec<ImplDef> = Vec::new();
     // What each `open` block is for, and its type parameters.
     let mut blocks = Vec::new();
-    for open in &own.opens {
-        let generics = resolver.generics(&open.generics);
+    for (index, open) in own.opens.iter().enumerate() {
+        let mut generics = resolver.generics(&open.generics);
         let owner = resolver.method_owner(&open.ty);
-        let owner = add_owner(&mut resolver, &mut impls, module, owner, &generics, &open.ty.1);
+        let owner = add_owner(&mut resolver, &mut impls, module, owner, &mut generics, &open.ty.1);
+        if let (Some(Owner::Impl(id)), true) = (&owner, own.asking.contains(&index)) {
+            impls[id.index].asked.push(open.ty.1.clone());
+        }
         blocks.push((owner, generics));
     }
     let mut funcs = Vec::new();
@@ -1148,7 +1202,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             }
             Some(ty) => {
                 let owner = resolver.method_owner(ty);
-                add_owner(&mut resolver, &mut impls, module, owner, &func.generics, &ty.1)
+                add_owner(&mut resolver, &mut impls, module, owner, &mut func.generics, &ty.1)
                     .unwrap_or(Owner::Type(Ty::Error))
             }
         };
@@ -1167,6 +1221,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         funcs.push(func);
     }
+    only_offers_have_fields(&mut resolver, &types, &traits, &funcs, &impls);
     errors.append(&mut resolver.errors);
     let index = std::mem::take(&mut resolver.index);
 
@@ -1176,6 +1231,33 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let interface =
         Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
     (interface, errors)
+}
+
+/// A bound such as `fields ToString` is only for the type parameter that stands for who asks for something.
+fn only_offers_have_fields(resolver: &mut Resolver, types: &[TypeDef], traits: &[TraitDef], funcs: &[FuncDef], impls: &[ImplDef]) {
+    let mut wrong: Vec<Span> = Vec::new();
+    let mut check = |generics: &[GenericParam], offered_to: Option<usize>| {
+        for (index, param) in generics.iter().enumerate() {
+            if param.fields.is_some() && offered_to != Some(index) && !wrong.contains(&param.written.span) {
+                wrong.push(param.written.span.clone());
+            }
+        }
+    };
+    types.iter().for_each(|def| check(&def.generics, None));
+    traits.iter().for_each(|def| check(&def.generics, None));
+    impls.iter().for_each(|def| check(&def.generics, def.offered_to));
+    for def in funcs {
+        match &def.owner {
+            Owner::Impl(id) => check(&def.generics, impls[id.index].offered_to),
+            // Something else was wrong.
+            Owner::Type(Ty::Error) => {}
+            _ => check(&def.generics, None),
+        }
+    }
+    for span in wrong {
+        let message = "`fields` is only possible for something that a trait offers, as in `def Show.show(self: T) -> String for T: fields Show`. A type takes it with `def Show & Person`";
+        resolver.error(message, &span);
+    }
 }
 
 /// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
@@ -1189,7 +1271,7 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
         let written = Written { module, span: param.span.clone() };
-        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true, written });
+        func.generics.push(GenericParam { name, bound, fields: None, is_size: false, is_implicit: true, written });
     }
 }
 
@@ -1199,8 +1281,8 @@ fn add_owner(
     resolver: &mut Resolver,
     impls: &mut Vec<ImplDef>,
     module: usize,
-    owner: Option<(Option<TraitRef>, Ty)>,
-    generics: &[GenericParam],
+    owner: Option<(Option<TraitRef>, Option<Ty>)>,
+    generics: &mut Vec<GenericParam>,
     span: &Span,
 ) -> Option<Owner> {
     let claims = resolver.finish();
@@ -1208,6 +1290,9 @@ fn add_owner(
     let error = |resolver: &mut Resolver, message: &str| {
         resolver.error(message, span);
         None
+    };
+    let Some(target) = target else {
+        return add_offer(resolver, impls, module, trait_?, generics, span, claims);
     };
     if let Ty::Union(_) = target {
         return error(resolver, "an `A | B` cannot have methods of its own. Use a function that takes one");
@@ -1238,10 +1323,51 @@ fn add_owner(
             methods: BTreeMap::new(),
             span: span.clone(),
             claims,
+            asked: Vec::new(),
+            offered_to: None,
         });
         impls.len() - 1
     });
     Some(Owner::Impl(ImplId { module, index }))
+}
+
+/// `def Trait.method(...) for T: ...`, which nobody has without asking for it. Each of them is for itself.
+fn add_offer(
+    resolver: &mut Resolver,
+    impls: &mut Vec<ImplDef>,
+    module: usize,
+    trait_: TraitRef,
+    generics: &mut Vec<GenericParam>,
+    span: &Span,
+    claims: Claims,
+) -> Option<Owner> {
+    let name = resolver.names[trait_.id.module].traits[trait_.id.index].name.0.clone();
+    if module != trait_.id.module {
+        resolver.error(format!("only the module of `{0}` can offer something for it. Write `def ({0} & Type).name(...)` for a type of this one", name), span);
+        return None;
+    }
+    // Others are the arguments of the trait.
+    let is_arg = |index: usize| trait_.args.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.index == index)));
+    let Some(index) = (0..generics.len()).find(|index| !generics[*index].is_size && !is_arg(*index)) else {
+        resolver.error(format!("this says what `{0}` offers, but not to which types. Write `for T: type` or `for T: fields {0}` after it, or the type, as in `{0} & Person`", name), span);
+        return None;
+    };
+    let target = Ty::Param(Param { index, name: generics[index].name.clone() });
+    // Whoever takes it has the trait.
+    if !generics[index].bound.traits.contains(&trait_) {
+        generics[index].bound.traits.push(trait_.clone());
+    }
+    impls.push(ImplDef {
+        trait_,
+        generics: generics.clone(),
+        target,
+        methods: BTreeMap::new(),
+        span: span.clone(),
+        claims,
+        asked: Vec::new(),
+        offered_to: Some(index),
+    });
+    Some(Owner::Impl(ImplId { module, index: impls.len() - 1 }))
 }
 
 /// Combine the interfaces. The errors are paired with the module they are in.
@@ -1307,6 +1433,11 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
         for index in 0..env.modules[module].impls.len() {
             let id = ImplId { module, index };
             let trait_ = env.impl_(id).trait_.id;
+            if env.impl_(id).offered_to.is_some() {
+                let methods: Vec<FuncId> = env.impl_(id).methods.values().copied().collect();
+                env.offers.entry(trait_).or_default().extend(methods);
+                continue;
+            }
             let has_error = env.impl_(id).target.has_error() || env.impl_(id).trait_.args.iter().any(Ty::has_error);
             if leaves_out_unknown && has_error {
                 continue;
@@ -1324,6 +1455,7 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
             env.impls_of.entry(trait_).or_default().push(id);
         }
     }
+    errors.extend(offers::add_functions(&mut env));
     (env, errors)
 }
 

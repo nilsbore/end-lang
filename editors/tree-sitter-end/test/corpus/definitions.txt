@@ -545,3 +545,76 @@ def f() -> () =
               (argument
                 (const
                   (identifier))))))))))
+
+================================================================================
+What a trait offers
+================================================================================
+
+def Show.show(self: T) -> i32 for T: Named & fields (Show & Equal) & {id: i32}, U: type = T.fields.len()
+
+open Show for T: fields type
+def f(fields: i32) -> i32 = fields
+close Show
+
+def Show & Person
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (type_identifier)
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (intersection_type
+          (type_identifier)
+          (fields_bound
+            (fields)
+            (tuple_type
+              (intersection_type
+                (type_identifier)
+                (type_identifier))))
+          (record_type
+            (field_declaration
+              (field_identifier)
+              (type_identifier)))))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (call
+      (member
+        (member
+          (identifier)
+          (identifier))
+        (identifier))
+      (arguments)))
+  (open
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type)))))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (identifier))
+  (close
+    (type_identifier))
+  (implementation
+    (intersection_type
+      (type_identifier)
+      (type_identifier))))

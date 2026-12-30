@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), step 1 and a part of step 2 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), step 1 and most of step 2 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1258,7 +1258,12 @@ What was considered instead:
 - **Lists** are not written out at all. All items have the same type, so it is a loop over a constant, and a `const` that uses the item is a constant with a value for each round. Nobody can see the difference, but what a module
   is compiled to never depends on a body in another one, and nothing has to be remembered for that. A list of fields can work in the same way: each round chooses what is written for the field with this position
 - Something that is slow to compute after the `in` is computed again for each `const` in the body that uses the item. Nothing needs that so far, and it could be avoided
-- Where types are only known later (`*Ts`, `T: fields X`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
+- **What a type takes from a trait** is written out in the typed tree when that type is checked. All fields are known then, also for a type with type parameters. It is as fast as the same code written by hand. A `==` of
+  a built-in type had to become a direct comparison for that, as small functions of the library cannot be inlined into programs
+- A `const` cannot depend on a type parameter yet. So a type with some, such as `Pair[A, B]`, cannot take an offer that goes through a computed list of fields, since the type of such a list contains `Pair[A, B]`. Those
+  that only use names are fine. Constants for each version of a generic function would solve this, which `*Ts` needs too
+- The prefix `type of` in a name marks the type of a field in messages, as in "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"
+- Where types are only known later (`*Ts`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
 - `dacapo check` writes out everything that a line asks for, all calls with any number of arguments, and all `const` in ordinary code, since only that finds some of the mistakes
 - Who owns what is checked for the body as it is written, for the errors, and found out again for what is written out, where each field is a place of its own
 - Only something whose type contains the length, such as a tuple made from a list, would depend on what a `const` in a head computes, and so on bodies in other modules. That is like a size (`Hidden::sizes`)
@@ -1269,7 +1274,7 @@ What was considered instead:
 - [x] 1. `const` in expressions, and `const:`. Taken over from the first version. It cannot depend on any type parameter yet. That comes with `const for`
 - [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples
   - [x] Tuples and lists, in ordinary code
-  - [ ] What a trait offers, and `T.fields`
+  - [x] What a trait offers, and `T.fields`. `Equal` for enums is still written by the compiler, until step 4
   - [ ] All tuples at once, with `*Ts` in implementations. This moves the writing out to code generation, so it shows if the plan holds
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`

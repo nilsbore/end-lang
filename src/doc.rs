@@ -81,6 +81,13 @@ struct Implementation<'a> {
     methods: Vec<&'a Func>,
 }
 
+impl Implementation<'_> {
+    /// `def Trait.method(...)`, which no type has without asking for it.
+    fn is_offer(&self) -> bool {
+        matches!(self.ty.0, Type::Ident(_))
+    }
+}
+
 /// A part of some code.
 enum Piece {
     Source(Span),
@@ -363,9 +370,10 @@ impl<'a> Docs<'a> {
                 let written = source.slice(ty.1.clone());
                 let is_same = |other: &Implementation| other.module == module && source.slice(other.ty.1.clone()) == written;
                 if let Some(other) = self.implementations.iter_mut().rev().find(|other| is_same(other)) {
-                    other.methods.extend(has_comment.then_some(func));
+                    other.methods.extend((has_comment || other.is_offer()).then_some(func));
                 } else if !is_in_block {
-                    let methods = Vec::from_iter(has_comment.then_some(func));
+                    let is_offer = matches!(ty.0, Type::Ident(_));
+                    let methods = Vec::from_iter((has_comment || is_offer).then_some(func));
                     self.implementations.push(Implementation { module, trait_, topic, ty, generics, comment: Vec::new(), methods });
                 }
             }
@@ -571,6 +579,14 @@ impl<'a> Docs<'a> {
             }
             _ => ("Traits", self.implementations.iter().filter(|def| def.topic == Some(topic) && self.is_visible(Some(Topic::Defined(def.trait_)))).collect()),
         };
+        let (offers, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|def| def.is_offer());
+        if !offers.is_empty() {
+            let _ = write!(html, "<h3>For types that ask for it, with <code>def {} &amp; Type</code></h3>\n", name);
+            for def in offers {
+                html += &self.prose(&def.comment, def.module, sheet);
+                def.methods.iter().for_each(|func| html += &self.function(def.module, func, sheet));
+            }
+        }
         if !found.is_empty() {
             let _ = write!(html, "<h3>{}</h3>\n<ul class=\"traits\">\n", what);
             found.into_iter().for_each(|def| html += &self.implementation(def, sheet));

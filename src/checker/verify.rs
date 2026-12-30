@@ -15,7 +15,7 @@ pub fn verify(checked: &Checked) {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
-            if checked.skipped.contains(&FuncId { module, index }) {
+            if checked.skipped.contains(&FuncId { module, index }) || env.is_offer(FuncId { module, index }) {
                 continue;
             }
             let params = body.locals.iter().zip(&def.params);
@@ -85,6 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
+            ExprKind::Fields(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } => panic!("this has to be written out: {:?}", expr),
             ExprKind::Fixed(_) => panic!("this has to be a constant: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
@@ -128,7 +129,7 @@ impl<'a> Verifier<'a> {
                 let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
                 let changes = closure.captures.iter().any(|capture| capture.changes);
                 self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
-                Verifier::run(env, self.infer.generics, &closure.result, &closure.body);
+                Verifier::run(env, &self.infer.generics, &closure.result, &closure.body);
             }
             ExprKind::Tuple(items) => match ty {
                 Ty::Tuple(types) => self.all(items, types),

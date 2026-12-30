@@ -219,6 +219,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         result_permission: None,
         origins: None,
         claims: Claims::default(),
+        made: None,
     }
 }
 
@@ -463,6 +464,8 @@ impl<'a> Builder<'a> {
             ExprKind::Literal(_)
             | ExprKind::Const(_)
             | ExprKind::Fixed(_)
+            | ExprKind::Fields(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Builtin
@@ -686,6 +689,7 @@ impl<'a> Builder<'a> {
                 loop_.ends.append(&mut ends);
                 Vec::new()
             }
+            ExprKind::PerField { body, .. } => self.value(body),
             ExprKind::Round(body) => {
                 self.rounds.push((self.inside.len(), Vec::new()));
                 self.value(body);

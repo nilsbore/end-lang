@@ -1275,7 +1275,7 @@
             "name": "bound",
             "content": {
               "type": "SYMBOL",
-              "name": "_type"
+              "name": "_bound"
             }
           },
           {
@@ -1292,6 +1292,88 @@
           }
         ]
       }
+    },
+    "_bound": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_type"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "fields_bound"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "bounds"
+          },
+          "named": true,
+          "value": "intersection_type"
+        }
+      ]
+    },
+    "bounds": {
+      "type": "PREC_LEFT",
+      "value": 2,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "SYMBOL",
+            "name": "fields_bound"
+          },
+          {
+            "type": "REPEAT1",
+            "content": {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "&"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_bound_part"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "_bound_part": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_simple_type"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "fields_bound"
+        }
+      ]
+    },
+    "fields_bound": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          },
+          "named": true,
+          "value": "fields"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_simple_type"
+        }
+      ]
     },
     "_function_body": {
       "type": "CHOICE",
@@ -3827,7 +3909,7 @@
                 },
                 {
                   "type": "SYMBOL",
-                  "name": "_simple_type"
+                  "name": "_bound_part"
                 }
               ]
             }

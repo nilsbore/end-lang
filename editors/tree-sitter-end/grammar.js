@@ -174,9 +174,18 @@ module.exports = grammar({
     type_parameter: $ => prec.right(seq(
       field('name', alias($.identifier, $.type_identifier)),
       ':',
-      field('bound', $._type),
+      field('bound', $._bound),
       optional($.without_copy),
     )),
+
+    _bound: $ => choice($._type, $.fields_bound, alias($.bounds, $.intersection_type)),
+
+    bounds: $ => prec.left(2, seq($.fields_bound, repeat1(seq('&', $._bound_part)))),
+
+    _bound_part: $ => choice($._simple_type, $.fields_bound),
+
+    // `fields ToString`, which is only a special word in front of something else
+    fields_bound: $ => seq(alias($.identifier, $.fields), $._simple_type),
 
     _function_body: $ => choice($._value_body, $.assignment),
 
@@ -445,7 +454,7 @@ module.exports = grammar({
       field('type', $._type),
     ),
 
-    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._simple_type)))),
+    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._bound_part)))),
 
     union_type: $ => prec.left(1, seq(
       choice($._simple_type, $.intersection_type),

@@ -2,6 +2,13 @@ export def trait Show for T: type = {
     show: (T) -> String
 }
 
+def (Show & i32).show(x: i32) -> String = x.toString()
+# What a type gets from this depends on the body of a private function in here.
+def Show.show(self: T) -> String for T: fields Show =
+    let text = const T.name + spare(9).toString()
+    const for field in T.fields: text = text + field.name + field.of(self).show()
+    text
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

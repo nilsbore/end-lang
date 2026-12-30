@@ -552,6 +552,8 @@ pub struct GenericParam {
     pub bound: Bound,
     /// `N: size`
     pub is_size: bool,
+    /// For `T: fields ToJson`, what each field provides.
+    pub fields: Option<Bound>,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
@@ -592,6 +594,13 @@ pub enum TypeBody {
     Enum(Vec<Variant>),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FieldOrder {
+    Field(String),
+    /// All of another type.
+    Of(TypeId),
+}
+
 #[derive(Debug)]
 pub struct TypeDef {
     pub name: String,
@@ -601,6 +610,8 @@ pub struct TypeDef {
     /// Something that C makes and releases.
     pub is_foreign: bool,
     pub body: TypeBody,
+    /// Its fields, and the types that it gets some from, in the order in which they are written.
+    pub order: Vec<FieldOrder>,
     /// Where its fields and variants are, for errors.
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
@@ -653,6 +664,15 @@ pub enum Owner {
     Impl(ImplId),
 }
 
+/// For a method that a type takes from a trait.
+#[derive(Debug, Clone)]
+pub enum Made {
+    /// What the trait offers, which can be in another module, and what the type parameters there stand for.
+    From { offer: FuncId, args: Vec<Ty> },
+    /// `equals` for an enum, which the compiler writes.
+    Equals,
+}
+
 #[derive(Debug)]
 pub struct FuncDef {
     pub name: String,
@@ -670,6 +690,7 @@ pub struct FuncDef {
     /// any of them.
     pub origins: Option<Vec<Place>>,
     pub claims: Claims,
+    pub made: Option<Made>,
 }
 
 impl FuncDef {
@@ -690,8 +711,10 @@ pub fn given(permission: &Option<Permission>, ty: Ty) -> Ty {
 #[derive(Debug)]
 pub struct ConstDef {
     pub name: String,
-    /// For a `const` in a function, which comes after those that have a name.
-    pub is_nameless: bool,
+    /// For a `const` in a function, which comes after those that have a name. It says where the text of that is, which is another module for what a trait offers.
+    pub nameless: Option<usize>,
+    /// It is in something that a trait offers, and `span` is where a type asks for that.
+    pub is_asked: bool,
     pub is_lazy: bool,
     pub span: Span,
     pub ty: Ty,
@@ -706,6 +729,10 @@ pub struct ImplDef {
     pub methods: BTreeMap<String, FuncId>,
     pub span: Span,
     pub claims: Claims,
+    /// Where there is only `def Trait & Type`, which asks for what the trait offers.
+    pub asked: Vec<Span>,
+    /// For `def Trait.method(...)`, which is only for types that ask: the type parameter that stands for those. It is also the target.
+    pub offered_to: Option<usize>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -753,6 +780,10 @@ pub struct Env {
     /// Module 0 is the prelude.
     pub modules: Vec<Interface>,
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// The methods that a trait offers to types that ask for it.
+    pub offers: BTreeMap<TraitId, Vec<FuncId>>,
+    /// Those that ask for something they cannot get, which is reported.
+    pub refused: BTreeSet<ImplId>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
     /// Types with a `ref` or function somewhere in their definition.
@@ -879,6 +910,39 @@ impl Env {
             }
         };
         owner + &def.name
+    }
+
+    /// The names of all fields of a type, in the order in which they are written.
+    pub fn field_order(&self, id: TypeId) -> Vec<String> {
+        fn add(env: &Env, id: TypeId, seen: &mut Vec<TypeId>, found: &mut Vec<String>) {
+            if seen.contains(&id) {
+                return;
+            }
+            seen.push(id);
+            for part in &env.type_(id).order {
+                match part {
+                    FieldOrder::Of(id) => add(env, *id, seen, found),
+                    FieldOrder::Field(name) if !found.contains(name) => found.push(name.clone()),
+                    FieldOrder::Field(_) => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        add(self, id, &mut Vec::new(), &mut found);
+        found
+    }
+
+    /// What somebody has written, for a function that a type takes from a trait.
+    pub fn written(&self, id: FuncId) -> FuncId {
+        match self.func(id).made {
+            Some(Made::From { offer, .. }) => offer,
+            _ => id,
+        }
+    }
+
+    /// Whether this is only for types that ask for it. Then it is never called itself.
+    pub fn is_offer(&self, id: FuncId) -> bool {
+        matches!(self.func(id).owner, Owner::Impl(id) if self.impl_(id).offered_to.is_some())
     }
 
     pub fn const_(&self, id: ConstId) -> &ConstDef {

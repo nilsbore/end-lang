@@ -4,9 +4,11 @@
 //! one type provides every fact of another. Inside a type argument, a tuple or a function type
 //! there is no conversion, so types must be the same there, which is what `unify` checks.
 
+use super::offers;
 use super::permissions::{passing, Passing};
 use super::types::*;
 use crate::diagnostics::Span;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// What an undetermined type may still become.
@@ -31,7 +33,7 @@ pub const IGNORED_RESULT: &str = "this can fail, but nothing is done then. Use `
 pub struct Infer<'a> {
     pub env: &'a Env,
     /// The type parameters of the definition being checked.
-    pub generics: &'a [GenericParam],
+    pub generics: Cow<'a, [GenericParam]>,
     slots: Vec<Slot>,
     /// The module that is being checked, for which types of other modules do not have their private
     /// fields. `None` sees everything.
@@ -91,7 +93,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics, slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
+        Infer { env, generics: Cow::Borrowed(generics), slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
     }
 
     /// For the code of a module, which does not see the private fields of others.
@@ -1155,13 +1157,25 @@ impl<'a> Infer<'a> {
         is_collection && self.implementation(&items, trait_).is_ok()
     }
 
+    /// How to say that a type parameter has a trait. For one that stands for the field of a type, that belongs to the type.
+    pub fn with_bound(&self, param: &Param, trait_: &str) -> String {
+        match self.generics.iter().find_map(|param| Some((&param.name, param.fields.as_ref()?))) {
+            Some((name, bound)) if offers::is_part_name(&param.name) => {
+                let known = bound.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(bound.ty.iter().map(|ty| self.env.show(ty)));
+                let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
+                if all.contains('&') { format!("{}: fields ({})", name, all) } else { format!("{}: fields {}", name, all) }
+            }
+            _ => format!("{}: {}", param.name, trait_),
+        }
+    }
+
     /// What to write for a trait without arguments.
     pub fn how_to_implement(&self, ty: &Ty, trait_: &TraitRef) -> String {
         let def = self.env.trait_(trait_.id);
         let ty = self.resolve(ty).unheld().clone();
         let name = match &ty {
             _ if !trait_.args.is_empty() => return String::new(),
-            Ty::Param(param) => return format!(". Write `for {}: {}`", param.name, def.name),
+            Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &def.name)),
             Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
             _ => return String::new(),
         };
@@ -1169,6 +1183,9 @@ impl<'a> Infer<'a> {
             [] => return format!(". Write `def {} & {}`", def.name, name),
             _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
                 return format!(". Write `def Equal & {}` to compare all parts", name);
+            }
+            [member, ..] if offers::could_take(self.env, &self.generics, trait_, &ty) => {
+                return format!(". Write `def {} & {}` to go through all fields, or `{}` yourself", def.name, name, member.name);
             }
             [member] => member,
             _ => return String::new(),
@@ -1390,7 +1407,7 @@ impl<'a> Infer<'a> {
             return message;
         }
         if let Ty::Union(types) = from.unheld() {
-            let mut infer = Infer { slots: self.slots.clone(), ..Infer::new(self.env, self.generics) };
+            let mut infer = Infer { slots: self.slots.clone(), ..Infer::new(self.env, &self.generics) };
             infer.viewer = self.viewer;
             if let Some(ty) = types.iter().find(|ty| !infer.coerce(ty, &to)) {
                 if matches!(to.unheld(), Ty::Named(..) | Ty::Prim(_)) {
@@ -1489,7 +1506,7 @@ fn find(named: &[(TypeId, Vec<Ty>, usize)], id: TypeId) -> Option<&Vec<Ty>> {
 }
 
 /// Whether `ty` has the shape of `pattern`, whose type parameters are filled in.
-fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
+pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
     let all = |patterns: &[Ty], types: &[Ty], args: &mut Vec<Option<Ty>>| {
         patterns.len() == types.len()
             && patterns.iter().zip(types).all(|(pattern, ty)| matches(pattern, ty, args))

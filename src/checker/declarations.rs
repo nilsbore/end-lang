@@ -27,8 +27,9 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     for def in &interface.impls {
         claims(&def.generics, &def.claims);
     }
-    for def in &interface.impls {
-        implementation(env, def, &mut errors);
+    for (index, def) in interface.impls.iter().enumerate() {
+        let id = ImplId { module, index };
+        implementation(env, id, def, &mut errors);
         errors.extend(can_be_copied(env, module, def));
     }
     for (index, def) in interface.types.iter().enumerate() {
@@ -92,7 +93,7 @@ fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
     }
 }
 
-fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
+fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     let mut error = |message: String, span: &Span, notes: Vec<Note>| {
         errors.push(Diagnostic { notes, ..Diagnostic::new(message, span.clone()) })
     };
@@ -144,7 +145,8 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
         .filter(is_missing)
         .map(|member| format!("`{}`", member.name))
         .collect();
-    if !missing.is_empty() {
+    // An offer has what it has, and types that take it write the others.
+    if !missing.is_empty() && def.offered_to.is_none() && !env.refused.contains(&id) {
         let missing = missing.join(", ");
         error(format!("`{}` for `{}` is missing {}", trait_.name, target, missing), &def.span, first_missing.map_or(Vec::new(), |member| place("the trait asks for it here", &member.span)));
     }
@@ -154,9 +156,11 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
         let Some(member) = trait_.members.iter().find(|member| member.name == *name) else {
             error(
                 format!(
-                    "`{0}` is not a member of the trait `{1}`. End its block with `close {1} & {2}` \
+                    "`{0}` is not a member of the trait `{1}`. End its block with `close {1}{2}` \
                      before defining other functions",
-                    name, trait_.name, target
+                    name,
+                    trait_.name,
+                    if def.offered_to.is_some() { String::new() } else { format!(" & {}", target) }
                 ),
                 &func.span,
                 place(&format!("`{}` is defined here", trait_.name), &trait_.span),
