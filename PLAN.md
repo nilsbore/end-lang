@@ -89,7 +89,8 @@ An object literal still constructs a named type when one is expected (`let p: Pe
 **D2. Do traits propagate through structure automatically? Decided: no.** Implementing `Add` for
 `i32` does not implement it for types with `i32` fields. Generic code can *use* a field's `Add`.
 Automatic implementation would conflict with explicit implementation, and `Person + Person` has no
-obvious meaning. An opt-in `derive` can come later.
+obvious meaning. Types can ask for a trait with `def Equal & T`, which will work for others too:
+see "Going through the parts of a type" (2026-12-30).
 
 **D3. Permission syntax. Decided: postfix words.** `x.mut`, `x.give`, `x.share`, and in types
 `mut Person`, `given Person`, `shared Person`, `ref[x] Person`. Dada's `x!` would make `x!=y`
@@ -502,6 +503,7 @@ Choices made on the way, all open to change:
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
+- [ ] Implementations that go through the parts of a type: tuples of every length, and `def template` for records and enums
 
 #### Threads
 
@@ -707,7 +709,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No list of the files in a directory, and no way to make a directory
 - [x] No way to measure time
 - [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
-  every program 5 ms, so there are no longer ones
+  every program 5 ms, so there are no longer ones. One implementation for all lengths is designed below
 
 #### Texts
 
@@ -1046,7 +1048,8 @@ force it. A `lazy` one is never computed by the compiler, and one that needs it 
 What that gives: tables such as `codes` in `std.hpack`, and regular expressions in constants, cost nothing when a program runs. A wrong pattern in one of those is an
 error of the compiler. And it is a second opinion about `emit.rs`, which the proofs do not cover.
 
-Not part of this: functions whose result is part of a type, and templates for traits. Constants as sizes came later, see above.
+Not part of this: functions whose result is part of a type, and templates for traits. Constants as sizes came later, see above,
+and templates are designed below.
 
 **What runs is the last form (`src/mir`).** There, types are known, calls of traits are resolved, and conversions, copies
 and releases are statements of their own. `run.rs` only reads it, so no rule and no proof has changed. It does not wait for `check.rs`, since everything that becomes a
@@ -1104,6 +1107,109 @@ needed if nobody looked at the other one before that was released. This is exact
   needs, one is the help of `std.cli`, and two are in the tests themselves. The most copies are from shuffling the same list 6,000 times, which needs them
 - The examples that can run have one more, of 3 elements, for the same reason as `median`: a borrowed parameter that a caller could have given away
 - [ ] The same for compiled programs would see the modules with large buffers, such as `std.http` and `std.compress`. Only worth it if a real program is slow
+
+#### Going through the parts of a type
+
+**Decided (2026-12-30), not started.** A trait can say once how a type gets it from its parts: from the values of a tuple, the fields of a record or the variants of an
+enum. That replaces the implementations for each length of a tuple, and extends `def Equal & T` to every trait.
+
+```python
+# Every tuple whose values have `Order`
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
+    for field in T.fields:
+        let found = field.of(a).compare(field.of(b))
+        if found != 0: return found
+    0
+
+# Records that ask for it
+def template (ToJson & T).toJson(self: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
+    object(all)
+
+# Enums that ask for it. The values of a variant are a tuple
+def template (ToJson & T).toJson(self: T) -> Json for T: variants ToJson = match self:
+    | each variant(values) => object([(variant.name, values.toJson())])
+
+def ToJson & Invoice        # asks for it, as with `Equal` today
+```
+
+**No macros that make code.** Names have to be known before anybody looks at a body, modules are checked independently, and renaming and `dacapo doc` have to see everything. Code
+from texts or syntax trees breaks all of that. Constants alone are not enough either: a loop over fields has another type in each round, and a computed value cannot say
+that. So the type checker is responsible for types, and constants for names, tables, texts and checks. Whoever needs more can write a program that writes an `.end` file.
+
+**The bound says what a body can do, and `template` when it applies**
+
+| Bound | What the body can use | `template` | Applies to |
+|---|---|---|---|
+| `T: {name: String}` | `x.name`, as today | no | every type with that field |
+| `T: tuple Order` | `T.fields` | no | every tuple whose values have `Order` |
+| `T: fields Order` | `T.fields`, `T.values` | required | records with a line `def Order & Date` |
+| `T: variants Order` | `each variant` | required | enums with such a line |
+
+- What comes after the special word is what every part must have. It is a trait, or `type` for anything. `tuple`, `fields` and `variants` are only special there, like `size`,
+  and `template` only after `def` and `open`
+- A tuple is nothing more than its values, so what applies to all of them applies to it. A record has a meaning of its own, which its author knows. So D2 stays: no trait
+  comes from fields without being told. `fields` without `template` would do that, and is an error which says so
+- `T.fields` belongs to the type and not to a value, since `Equal` and `Order` go through two values at once. `field.of(a)` borrows from `a`
+- Fields come in the order of the definition. `Facts::fields` is sorted by name, so that order has to be kept somewhere
+- A field of a tuple has a `position`, and no `name`
+- What a template may see depends on the module with the line `def ToJson & Invoice`, as for `Equal`. Otherwise, one that builds values could get around private fields
+- An implementation for `(i32, i32)` next to one for `tuple` is an error, like every other overlap. If the special one won, adding it could change what other code does
+
+**A body is checked once.** In the loop, a field has a type `F` that nobody knows, with the bound `F: Order`, like a type parameter. So a mistake in the body is found there, and never where
+it is used. A line `def ToJson & Invoice` can only fail because a part does not have the trait, or cannot be seen.
+
+**Then the loop is written out, in the typed tree.** Everything from `lower.rs` on stays as it is: no new statements in `src/mir`, no new rules, no new proofs.
+
+- It cannot be written out as text and checked again, as `derived_equals` does. `x.label()` finds a method of the type before one of a trait, so the same text could call something else
+  once the type is known
+- There is always a finite list. For `fields` and `variants`, it has the lines `def Trait & Type`. For `tuple`, it has the lengths of tuples in the program: nothing computes a length, so
+  each is written somewhere, as a value, type, pattern, variant, or the number of fields of a type that uses `T.values`
+
+**Step 1: tuples**
+
+The prelude has 32 implementations: `Equal`, `ToString`, `Order` and `Hash` for 1 to 8 values. They become 4, for every length. That covers `()` too, which has only `ToString` today.
+
+1. Parser: `tuple X` as the bound of a type parameter, next to `size` in `type_parameter`. At first, only for the type that an implementation is for. `T.fields` only in a `for`
+2. `Names::collect` notes which lengths of tuples are in the text of a module, also in types, patterns and variants
+3. `merge` adds an implementation for each length that any module has, with a type parameter for each value, as if somebody had written `Order & (A, B, C)`. So finding implementations
+   and overlaps works as before
+4. `body.rs` checks the body once, with `F` for each loop. No variable outside of the loop can have a type with `F` in it, since it is another one in the next round. `field.position`
+   and `T.fields.len()` are numbers
+5. A new file writes out the loop for each length. `break` and `continue` become a `Leave` and a `Round`, which exist already. `verify.rs` checks the result like every other typed tree
+6. `missing_in_tuple` only has to say which value does not have the trait. The limit of 8 is gone
+
+What to look out for:
+
+- **The cache.** A tuple with 9 values in a body adds an implementation, and the object files of other modules must not depend on that. Symbols are made of the trait and the type, so
+  they stay the same, but nothing may use the position of a definition. `tests/changes` needs a case for it, which `nothing_is_missed` then tests
+- `ToString` writes `(1,)` with a comma, so it has to ask for `T.fields.len() == 1`
+- `Hash` starts with the first value and not with a number, so that hashes stay what they are
+- Speed: the comparison of a tuple as a key has to be as fast as now. `benches/compare.py` shows that, and what is left of the 5 ms that the implementations cost every program
+
+It is done when the existing tests for tuples pass without the 32, and there are new ones: 9 and more values, `()`, values that move, a trait of a program, mistakes in a body, and
+the overlap.
+
+**The steps after that**
+
+2. **Records and enums.** `T.values(a)` is all fields of a record as a tuple that borrows them, so the loop is written once for each trait:
+   `def template (Equal & T).equals(a: T, b: T) -> bool for T: fields Equal = T.values(a) == T.values(b)`. Then `derived_equals` goes away, and `def Order & Date` can replace
+   `(a.year, a.month, a.day).compare((b.year, b.month, b.day))`. If a line `def Trait & Type` finds no template, it is an error as today
+3. **Building values,** for JSON, TOML and rows of a database. `examples/backup/snapshot.end` and `examples/settings` do this by hand. Nothing can be left out, since the compiler knows all fields.
+   The syntax is open. A first idea is `T(for field in T.fields: part.read(field.name)?)`
+4. **`const` in expressions,** as in `const regex("[0-9]+").orPanic()`: a constant without a name, with the same limits and errors, and in the same file. It needs nothing of the above. In a
+   template, it can also use `T.fields`, for example for the text of an SQL statement. It is computed for each line `def Table & Invoice`, which is where its mistakes
+   are shown. In other generic code it cannot depend on a type parameter, or only whoever calls that would see the mistakes
+5. **Settings for a field,** such as another name in JSON. The idea is `def ToJson & Saved with {modified = jsonName("modified_at")}`. This belongs to the implementation and not to the type, so that JSON and SQL
+   can differ, and the names of the fields are checked
+
+**Left out**
+
+- `T.fields` in ordinary functions. Implementations are enough at first, and keep the list of what is written out short
+- Functions for any number of arguments, such as `both(f, g, h)`. Their results need types that are computed from other types, which is much more than this
+- Types made from values, such as a row from the text of a query. It would have fields that nobody wrote
+- Files that are read while compiling. They would have to be part of the keys of the cache
 
 #### Functions that change what they capture
 
