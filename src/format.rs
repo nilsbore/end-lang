@@ -350,6 +350,10 @@ mod tests {
             "def f(a: T) -> i32 for T: variants (A & B) = match a:\n    const for v in T.variants:\n        | v(*a) => 1\n",
         );
         becomes(
+            "def f()->T for T:fields A=T( const  for a :F in T.fields :a=F.b( ) )\n",
+            "def f() -> T for T: fields A = T(const for a: F in T.fields: a = F.b())\n",
+        );
+        becomes(
             "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );

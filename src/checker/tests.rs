@@ -3878,7 +3878,7 @@ fn an_arm_for_each_variant() {
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => \"\"\n        | _ => \"\"", "the arms above already cover this"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                const for w in T.variants:\n                    | w(*ys) =>\n                        const for (x, y) in xs.zip(ys): print(x.s() + y.s())\n                        \"\"", "these are the values of two variants"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                | v(*ys) => \"\"", "this `match` only covers some values"),
-        ("def S.s(self: T) -> String for T: variants S =\n    const for v in T.variants:\n        if let v(*xs) = self: return \"a\"\n    \"\"", "the compiler has to know which variant this is"),
+        ("def S.s(self: T) -> String for T: variants S =\n    let v = T.variants[0]\n    if let v(*xs) = self: return \"a\"\n    \"\"", "the compiler has to know which variant this is"),
         ("def S.s(self: T) -> String for T: variants S =\n    let all = match self:\n        const for v in T.variants:\n            | v(*xs) => xs\n    \"\"", "this has the `values of v`, which is another one in each round"),
         ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => takesAny(xs.give).toString()", "`xs` is only borrowed here"),
         ("def S.s(self: T) -> String for T: type =\n    let v = T.variants\n    \"\"", "nothing says that `T` has variants"),
@@ -3892,6 +3892,50 @@ fn an_arm_for_each_variant() {
         ("def f(c: mut C) -> i32 = match c:\n    const for v in C.variants:\n        | v(*xs) =>\n            c = R\n            takesAny(*xs)", "`c` cannot be changed while it is borrowed"),
         ("def trait M for T: type = {m: (mut T, T) -> i32}\ndef M.m(self: mut T, other: T) -> i32 for T: variants type = match self:\n    const for v in T.variants:\n        | v(*xs) =>\n            self = other.share\n            takesAny(*xs)", "`self` cannot be changed while it is borrowed"),
         ("def ToString & C\ndef type D = | A(() -> i32)\ndef Order & D", "`A` has a `() -> i32`, which does not implement `Order`"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn values_from_their_parts() {
+    let common = "def trait M for T: type = {m: (i32) -> T}\ndef (M & i32).m(n: i32) -> i32 = n\ndef (M & Vec[i32]).m(n: i32) -> Vec[i32] = [n]\ndef type C without copy = | R | G(i32, i32) | V(Vec[i32])\ndef type P without copy = {a: i32, b: Vec[i32]}\ndef type H = {private x: i32}\ndef eat(v: given Vec[i32]) -> i32 = v.len()\n";
+    for code in [
+        "def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.m(n))\ndef M & P\ndef M & H",
+        "def M.m(n: i32) -> T for T: fields M =\n    const for f: F in T.fields:\n        let all: Vec[F] = [F.m(1)]\n    panic(\"\")",
+        "def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(const for x: X in v.values: X.m(n))\n    panic(\"\")\ndef M & C",
+        "def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share)",
+        "def f(p: P, c: C) -> () =\n    const for v in C.variants:\n        let q = v(const for x: X in v.values: X.m(1))",
+        "def f(p: P, c: C) -> () =\n    const for v in C.variants:\n        if let v(*xs) = c: print(v.name)",
+        "def f(p: P, c: C) -> () =\n    const for x: X in (1, \"a\"):\n        let l: Vec[X] = [x]\n        print(l)",
+        "def g(*xs: T) -> T for T: tuple M = T(const for x: X in T.values: X.m(x.position))\ndef h() -> i32 =\n    let (a, b) = g(1, 2)\n    a + b",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f in T.fields: f = 1)", "expected `type of f`, found an integer"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: F.m(n))", "a field needs its name. Write `f = ...`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: g = F.m(n))", "this has to be the variable of the loop"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(a = 1)", "its only argument is `const for field in T.fields: field = ...`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in P.fields: f = F.m(n))", "this has to go through `T.fields`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    let v = [1]\n    T(const for f: F in T.fields: f = F.m(eat(v.give)))", "`v` is used after it was moved"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.zz(n))", "`F` has no function `zz`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    const for f: T in T.fields: print(f.name)\n    panic(\"\")", "there is a type parameter `T` already"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    let all: Vec[F] = []\n    panic(\"\")", "type `F` is not defined"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    eat(const for f: F in T.fields: f = F.m(n))\n    panic(\"\")", "only a value with these parts can be made from them"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.m(n))\ndef type Q = {a: String}\ndef M & Q\n", "`a` is `String`, which does not implement `M`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    return T(const for v in T.variants: v = 1)\n    panic(\"\")", "`T` is an enum here, and only one of its variants can be made"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(1, 2)\n    panic(\"\")", "its only argument is `const for value in v.values: ...`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v: V in T.variants: print(v.name)\n    panic(\"\")", "a variant has no type of its own"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(const for x: X in v.values: x = X.m(n))\n    panic(\"\")", "these values have no names"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: const for w in T.variants: return v(const for x: X in w.values: X.m(n))\n    panic(\"\")", "this has to go through `v.values`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    let v = T.variants[0]\n    print(v.values.len())\n    panic(\"\")", "the compiler has to know which variant this is"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = 1)", "expected `Vec[i32]`, found an integer"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p))", "`p.b` is only borrowed here"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share, a = 2)", "field `a` is repeated"),
+        ("def f(p: P, c: C) -> () =\n    const for x: X in [1, 2]: print(x)", "all items have the same type here"),
+        ("def g(x: T) -> T for T: type = T(x)", "nothing is known about `T`, so nothing can make one"),
+        ("def type D without copy = C\ndef Equal & D", "`D` is a `C`, and uses what that has. Write `def Equal & C`"),
     ] {
         rejects(&format!("{}{}", common, code), message);
     }

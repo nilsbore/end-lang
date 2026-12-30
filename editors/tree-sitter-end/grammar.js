@@ -292,6 +292,7 @@ module.exports = grammar({
       optional('const'),
       'for',
       field('pattern', $._pattern),
+      optional($._type_name),
       'in',
       field('items', $._expression),
       ':',
@@ -376,8 +377,25 @@ module.exports = grammar({
       seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
       $.spread,
       $.unpack,
+      $.each_argument,
       $._value,
     ),
+
+    // `const for field: F in T.fields: field = value`
+    each_argument: $ => prec.right(seq(
+      'const',
+      'for',
+      field('variable', $.identifier),
+      optional($._type_name),
+      'in',
+      field('items', $._expression),
+      ':',
+      optional(seq(field('name', alias($.identifier, $.field_identifier)), '=')),
+      field('value', $._value),
+    )),
+
+    // In a `const for`, a name for the type of the variable
+    _type_name: $ => seq(':', field('type', alias($.identifier, $.type_identifier))),
 
     index: $ => prec(PREC.postfix, seq(field('value', $._expression), '[', commas($._type_argument_or_value), ']')),
 

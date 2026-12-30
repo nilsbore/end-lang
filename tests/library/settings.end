@@ -1,0 +1,47 @@
+# `def FromToml & T`
+from std.toml import parseToml, FromToml, Value
+from std.date import Date
+
+def type Level = | Quiet | Loud(u8)
+def FromToml & Level
+def ToString & Level
+def type Limits = {least: Option[i32], most: Option[i32]}
+def FromToml & Limits
+def ToString & Limits
+def type Server without copy = {host: String, port: u16, since: Option[Date], tags: Option[Vec[String]], level: Level, limits: Option[Limits]}
+def FromToml & Server
+def ToString & Server
+def type All without copy = {server: Vec[Server], names: Option[Map[String, i64]], rest: Option[Value]}
+def FromToml & All
+
+def read(text: String) -> Result[All, String] = All.fromToml(parseToml(text).orPanic().root()).mapErr(fn(error) => error.message)
+
+def test "all kinds of values" =
+    let text = "[names]\na = 1\n[[server]]\nhost = 'a'\nport = 80\nsince = 2024-02-03\nlevel = {Loud = 3}\nlimits = {least = 1}\n[[server]]\nhost = 'b'\nport = 1\nlevel = 'Quiet'\ntags = ['x']"
+    let Ok(all) = read(text) else: panic("this is right")
+    assertEqual(all.server[0].toString(), "Server(host = a, port = 80, since = Some(2024-02-03), tags = None, level = Loud(3), limits = Some(Limits(least = Some(1), most = None)))")
+    assertEqual(all.server[1].toString(), "Server(host = b, port = 1, since = None, tags = Some([x]), level = Quiet, limits = None)")
+    assertEqual((all.names.toString(), all.rest.isNone()), ("Some({a: 1})", true))
+
+def fails(text: String, message: String) -> () = match read(text):
+    | Ok(_) => panic("this should fail with: " + message)
+    | Err(found) => assertEqual(found, message)
+
+def test "errors say what is wrong" =
+    let server = "[[server]]\nhost = 'a'\n"
+    fails("", "server is missing")
+    fails(server + "port = 80\nlevel = 'Quiet'\nprot = 1", "server[0].prot has no meaning. There can be host, port, since, tags, level, limits")
+    fails(server + "port = 80", "server[0].level is missing")
+    fails(server + "port = 70000", "server[0].port should be from 0 to 65535, but is 70000")
+    fails(server + "port = 7\nlevel = 'Loud'", "server[0].level should be a table with the key Loud, since that has values, but is a text")
+    fails(server + "port = 7\nlevel = {Quiet = 3}", "server[0].level.Quiet has no values, so it should be only its name")
+    fails("server = 1", "server should be a list, but is an integer")
+
+# A table that is missing is not the same as an empty one.
+def type Outer = {limits: Limits}
+def FromToml & Outer
+def ToString & Outer
+def test "a missing table is not an empty one" =
+    let outer = fn(text: String) => Outer.fromToml(parseToml(text).orPanic().root()).mapErr(fn(error) => error.message)
+    assertEqual(outer("limits = {}").toString(), "Ok(Outer(limits = Limits(least = None, most = None)))")
+    assertEqual(outer("").toString(), "Err(limits is missing)")

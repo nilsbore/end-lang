@@ -358,6 +358,8 @@ pub enum Expr {
     Spread(Box<Spanned<Self>>),
     /// `*pair` in a call: all values of a tuple, in their order.
     Unpack(Box<Spanned<Self>>),
+    /// `const for field in T.fields: field = value` as an argument.
+    Each(Box<EachArg>),
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
@@ -411,6 +413,17 @@ pub struct Const {
     pub exported: bool,
 }
 
+/// An argument that is there for each field, or for each value of a variant or tuple.
+#[derive(Clone, Debug)]
+pub struct EachArg {
+    pub variable: Spanned<String>,
+    pub type_name: Option<Spanned<String>>,
+    pub items: Spanned<Expr>,
+    /// The name in front of the `=`, which has to be that of the variable. Values of variants and tuples have none.
+    pub field: Option<Spanned<String>>,
+    pub value: Spanned<Expr>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Assign {
     /// A variable or a field of one. The parser accepts nothing else.
@@ -443,6 +456,8 @@ pub struct ForExpr {
     pub otherwise: Option<ControlExpr>,
     /// `const for`: the compiler knows what this goes through.
     pub is_const: bool,
+    /// `F` in `const for field: F in T.fields`, a name for the type of the field.
+    pub type_name: Option<Spanned<String>>,
 }
 
 #[derive(Clone, Debug)]

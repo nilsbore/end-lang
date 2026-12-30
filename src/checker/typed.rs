@@ -105,7 +105,8 @@ pub struct Local {
     pub part_of: Option<String>,
     /// How the compiler gets its value.
     pub known: Option<Box<Known>>,
-    /// It is the field of a `const for` in something that a trait offers. This parameter stands for the type of that field.
+    /// It is the field of a `const for` in something that a trait offers. This parameter stands for the type of that field. For a variant, it is a tuple with
+    /// references to its values, and the next parameter is a tuple of the values themselves.
     pub part: Option<Param>,
     pub holding: Holding,
 }
@@ -164,6 +165,9 @@ pub enum ExprKind {
     /// The body of a loop over fields. In something that a trait offers, nobody knows yet which ones there are, and the parameter stands for the type of
     /// this one. Its value in `x` is an `Index`.
     PerField { field: LocalId, part: Ty, body: Box<Expr> },
+    /// A value of a type with these parts, made in a loop over all of them: `T(const for field in T.fields: field = ...)`. For a variant, that is the variable for
+    /// it. The value is a `PerField` for this field. Only in something that is written once for all such types.
+    Build { field: LocalId, variant: Option<LocalId>, value: Box<Expr> },
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
     /// A function without a name.
@@ -332,6 +336,7 @@ impl Expr {
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
             | ExprKind::PerField { body: inner, .. }
+            | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
@@ -401,6 +406,7 @@ impl Expr {
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
             | ExprKind::PerField { body: inner, .. }
+            | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)

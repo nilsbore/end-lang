@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), steps 1, 2, 5 and half of 4 are done. Building values and `const let` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1, 2, 4 and 5 are done, except for `const for` in brackets without a call. `const let` and `const if` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1175,7 +1175,7 @@ Ok(T(const for field in T.fields: field = read(part.get(field.name)?)?))    # al
 ```
 
 - If the variant is in a pattern twice, as in `match (a.ref, b.ref):` with `| (variant(*xs), variant(*ys)) => ...`, both are the same one. Only the compiler of the type knows what that covers, so a `| _` is needed
-- In front of a `=`, the variable of such a loop means that field, and in a pattern or call, that variant. `variant(*values)` also makes a value: `if variant.name == name: return Ok(variant(*values))`
+- In front of a `=`, the variable of such a loop means that field, and in a pattern or call, that variant. `variant(const for value in variant.values: ...)` makes a value, as in `if variant.name == name: return Ok(variant(...))`
 - `| variant(*others)` can also be in a `match` inside of the arm, for the same variant of another value. That needs a `| _`
 - All of `T.fields` or `T.variants` is complete. With a computed list, a `match` needs a `| _`, and a new value needs the other fields next to it. If it is still not complete, the error is at the line that asks
 
@@ -1232,7 +1232,8 @@ What the library offers:
 - `Equal`, `Order` and `Hash`. `Order` goes by the order of the definition, also for variants
 - `ToJson`: an object with all fields. A variant is `"Nothing"`, `{"Circle": 1.5}` or `{"Rect": [2, 3]}`, as in `serde` of Rust. An enum without values becomes a text, which is what most others expect.
   An object with a `kind` would need names for which every API has others
-- `FromJson` and `FromToml`. They are two traits, because the documents have different values. A key that means nothing is an error, or nobody notices a misspelled setting, unless the caller says that others are fine
+- `FromJson` and `FromToml`. They are two traits, because the documents have different values. In TOML, a key that means nothing is an error, or nobody notices a misspelled setting. In JSON it is not, since other programs add keys at any time. A type that needs it the other way
+  writes its own function, with or without `part.only(...)`. A missing key is fine for an `Option`, and defaults are not possible yet
 
 **What was tried**
 
@@ -1289,8 +1290,9 @@ What was considered instead:
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
   - [x] `const for` in a `match`, and `T.variants`. The library offers all of its traits to enums, and the compiler writes no `Equal` any more. Comparing enums became 5 % slower
-  - [ ] Building a record or variant from its parts, and then `FromJson` and `FromToml`. With `const for field: F in T.fields`, that is `F.fromJson(part)`, just like
-    `C.empty()` in the prelude
+  - [x] Building a record, variant or tuple from its parts, with `FromJson` and `FromToml`. `variant.values` and `T.values` are what is gone through, since these have no names. An argument with a `const for` can be in every call,
+    if the type is known
+  - [ ] `(const for f in fs: spawn(f))` for a tuple, and `[const for ...]`. Nothing has needed it so far
 - [x] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
 - [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
 

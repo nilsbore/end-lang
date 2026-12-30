@@ -338,7 +338,7 @@ def ToString.toString(self: T) -> String for T: variants ToString = match self:
 
 - With `&`, a type has the trait. Without it, the trait only offers something to those that ask. For several methods, there is `open ToJson for T: ...` and `close ToJson`
 - The library offers `ToString` (`Person(name = Ada, age = 36)`), `Equal`, `Order` and `Hash` to types with fields and to enums (`Circle(2)`), and `std.json` offers `ToJson`: `"Nothing"`,
-  `{"Circle": 2}` or `{"Rect": [2, 3]}` for an enum. `Order` goes by the order of the definition
+  `{"Circle": 2}` or `{"Rect": [2, 3]}` for an enum. `FromJson` and `FromToml` of `std.toml` read the same. `Order` goes by the order of the definition
 - Methods that are written for the type stay, and the others are taken. An offer can be for every type, as in `def Show.twice(self: T) -> String for T: type = self.show() + self.show()`. In there, `T` has the trait itself
 - `fields X` is a bound for types with fields that all have `X`, or `fields type` for any. It belongs to what comes right after it: `Named & fields (Show & Equal)`. It is only possible in an offer, which can have all other bounds too
 - `T.fields` is a `Vec[Field[T]]`, with `field.name` and `field.position`, in the order of the definition. `T.name` is the name of the type. For a type that is known, both work in every function: `Person.fields`
@@ -350,7 +350,25 @@ def ToString.toString(self: T) -> String for T: variants ToString = match self:
 - In a `match`, `const for variant in T.variants:` belongs to the one arm after it, whose pattern has a `variant(*values)`, or `variant(*_)`. If it is there twice, as in `(variant(*xs), variant(*ys))`, both are the same
   variant, and the `match` needs a `| _`. In the arm, `if let variant(*others) = b` is for the same one again
 - For a type that is known, this works in every function. Arms before it can be for some of the variants. `| Rect(*sides)` is a tuple of all values of one variant there, also in an `if let`
-- The values can only be read in something that a trait offers. There, a `const` cannot use `variant` yet, and nothing makes a value of an enum or record from its parts
+- The values can only be read in something that a trait offers. There, a `const` cannot use the `variant` of a `match` yet
+
+```python
+def trait FromJson for T: type = {fromJson: (Part) -> Result[T, Missing | WrongType]}
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: fields FromJson =
+    Ok(T(const for field: F in T.fields: field = F.fromJson(part.get(field.name)?)?))      # an argument for each field
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: variants FromJson =
+    const for variant in T.variants:
+        if variant.name == part.text()?: return Ok(variant(const for value: V in variant.values: V.fromJson(part)?))
+    ...
+```
+
+- `T(const for field in T.fields: field = ...)` makes a value of a type whose fields nobody knows there. The `field` before the `=` stands for its name. For a tuple, that is `T(const for value in T.values: ...)`, and for
+  a variant `variant(const for value in variant.values: ...)`, without names. It has to go through all of them
+- `field: F` gives the type of the field a name, for `F.fromJson(part)` and `Vec[F]`. That works in every `const for` over fields, values or a tuple
+- For types that are known, every call can have an argument like this, as in `P(const for field in P.fields: field = field.of(p).share)`
+- `const for` is not possible in brackets without a call yet, as in `(const for x in all: ...)`
 
 ### Values That the Compiler Computes
 
@@ -647,7 +665,8 @@ Other parts have to be imported, so that programs without them do not need to ch
   `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
   `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
   people. A number is kept as it is written
-- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
+  With `def FromJson & Person`, `Person.fromJson(json.root())?` reads all fields under their names, and `let port: u16 = part.read("port")?` only one. An `Option` can be left out, and other keys do not matter
+- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`. `FromToml` is like `FromJson`, but there, other keys are errors, since somebody could have misspelled a setting
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
   `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
 - `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
@@ -1178,7 +1197,7 @@ Rules that are easy to miss:
   a table with a value for each round (`computed` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
-  `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName` and `PerField` are gone after that
+  `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that
 - What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
   names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions
   without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together, and `needed_params` finds out how many a value like `print` has.
@@ -1198,8 +1217,10 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
-- An arm for each variant is a `Pattern::Each` in something that a trait offers, with a type parameter for the tuple of values (`Local::part` of the variable for the variant). `Writer::arms` writes it out. For a type
+- An arm for each variant is a `Pattern::Each` in something that a trait offers. The variable for the variant has two type parameters, first for a tuple with references to its values, and then for one with the values (`Local::part`). `Writer::arms` writes it out. For a type
   that is known, `match_` in `body.rs` checks the arm once for each variant (`rounds_of`)
+- `T(const for ...)` is an `ExprKind::Build` in something that a trait offers, and an argument for each field elsewhere (`with_each`). What one round gives is still there in the next one, so `borrows.rs` looks at two of them.
+  `F` is in `BodyChecker::type_names`, and only another name for the type parameter or type
 - `*values` in a pattern has a variable for each value, and a `let values = (a.ref, b.ref)` at the start of the arm (`all_values`). `Writer::arm` leaves that out where only one value after another is needed, since making
   a tuple costs something for texts
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type

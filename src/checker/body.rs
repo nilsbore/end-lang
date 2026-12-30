@@ -84,6 +84,8 @@ enum Part {
     Position,
     /// A field of this type, with the names of all.
     Field(Ty, Vec<(String, Ty)>),
+    /// A variant of this enum, with the names of all.
+    Variant(Ty, Vec<String>),
     Both(Box<Part>, Box<Part>),
 }
 
@@ -102,7 +104,7 @@ impl Part {
     fn shift(&mut self, by: usize) {
         match self {
             Part::Of(tuple) => *tuple += by,
-            Part::Position | Part::Field(..) => {}
+            Part::Position | Part::Field(..) | Part::Variant(..) => {}
             Part::Both(a, b) => {
                 a.shift(by);
                 b.shift(by);
@@ -116,6 +118,7 @@ impl Part {
             Part::Of(tuple) => checker.described(&types[*tuple][round]),
             Part::Position => "the position".to_string(),
             Part::Field(_, fields) => format!("`{}`, which is {}", fields[round].0, checker.described(&fields[round].1)),
+            Part::Variant(_, variants) => format!("`{}`", variants[round]),
             Part::Both(a, b) => format!("{} and {}", a.shown(round, types, checker), b.shown(round, types, checker)),
         }
     }
@@ -170,6 +173,8 @@ pub struct BodyChecker<'a> {
     first_variant: Option<LocalId>,
     /// How many of these loops over the variants of a known type there are around this.
     in_variants: usize,
+    /// Names for the types of fields, from `const for field: F in ...`.
+    type_names: Vec<(String, Ty)>,
     /// A constant has no function that `?` could return from.
     is_constant: bool,
     /// Where the function says what it gives.
@@ -459,6 +464,7 @@ impl<'a> BodyChecker<'a> {
             gathered: Vec::new(),
             first_variant: None,
             in_variants: 0,
+            type_names: Vec::new(),
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -874,6 +880,7 @@ impl<'a> BodyChecker<'a> {
         let env = self.env;
         let mut resolver = Resolver::new(self.names, self.module, &env.modules[self.module].scope);
         resolver.params = self.infer.generics.iter().map(TypeParam::of).collect();
+        resolver.aliases = self.type_names.clone();
         let (ty, permission) = match is_size {
             true => (resolver.arg(ty, true), None),
             false => resolver.permitted(ty),
@@ -1219,6 +1226,7 @@ impl<'a> BodyChecker<'a> {
         let meant = self.meant(expr, &types);
         let hint = meant.as_ref().or(hint);
         match expr {
+            ast::Expr::Each(_) => self.failed("a `const for` like this is only possible as an argument, as in `T(const for field in T.fields: field = ...)`", &span),
             ast::Expr::Literal(literal) => self.literal(literal, false, &span, hint),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
             ast::Expr::List(items) => self.list(items, &span, hint),
@@ -1946,6 +1954,149 @@ impl<'a> BodyChecker<'a> {
         result
     }
 
+    /// `variant(...)`, for the variable of a `const for`
+    fn make_variant(&mut self, id: LocalId, name: &str, args: &Args, span: &Span) -> Expr {
+        let ty = self.frame.locals[id].ty.clone();
+        let owner = self.variant_owner(&ty).expect("it is a variant");
+        let known = self.known_field(&Expr { kind: ExprKind::Local(id), ty, span: span.clone() });
+        if let Some(part) = self.frame.locals[id].part.clone() {
+            return self.build(&own_values(&part), owner, Some(id), name, args, span);
+        }
+        if args.iter().any(|(_, value)| matches!(value.0, ast::Expr::Each(_))) {
+            return self.with_each(args, span, |checker, args| checker.make_variant(id, name, args, span));
+        }
+        let Some((index, shown)) = known.filter(|_| !owner.has_error()) else {
+            self.infer_args(args);
+            return if owner.has_error() { error_expr(span) } else { self.failed(NOT_THIS_VARIANT, span) };
+        };
+        let types = offers::variants_of(&self.infer, &owner).swap_remove(index).1;
+        let params: Vec<_> = types.into_iter().map(|ty| (None, ty)).collect();
+        let args = self.args(&format!("`{}`", shown), &params, args, span, &Places::default());
+        let args = args.into_iter().map(|(_, arg)| arg).collect();
+        let (enum_, enum_args) = self.infer.as_enum(&owner).expect("it has variants");
+        let value = Expr { kind: ExprKind::Variant(index, args), ty: Ty::Named(enum_, enum_args), span: span.clone() };
+        if value.ty == owner { value } else { self.named_value(value, &owner) }
+    }
+
+    /// `T(const for field in T.fields: field = ...)`, where nobody knows these fields yet. `whole` is the type parameter with these parts.
+    fn build(&mut self, whole: &Ty, ty: Ty, variant: Option<LocalId>, name: &str, args: &Args, span: &Span) -> Expr {
+        let Ty::Param(param) = whole else { return error_expr(span) };
+        let parts = self.infer.generics[param.index].parts.clone().filter(|(kind, _)| variant.is_some() || *kind != PartsKind::Variants);
+        let is_record = matches!(parts, Some((PartsKind::Fields, _)));
+        let (items, one) = match (variant, is_record) {
+            (Some(_), _) => (format!("{}.values", name), "value"),
+            (None, true) => (format!("{}.fields", name), "field"),
+            (None, false) => (format!("{}.values", name), "value"),
+        };
+        let example = format!("{}(const for {} in {}: {})", name, one, items, if is_record { "field = ..." } else { "..." });
+        let Some((_, bound)) = parts else {
+            self.infer_args(args);
+            let message = match self.infer.generics[param.index].variants() {
+                Some(_) => format!("`{0}` is an enum here, and only one of its variants can be made. Write `const for variant in {0}.variants: ...`, and `variant(...)` in there", name),
+                None => format!("nothing is known about `{0}`, so nothing can make one. That needs `for {0}: fields type` in something that a trait offers", name),
+            };
+            return self.failed(message, span);
+        };
+        let [(None, (ast::Expr::Each(each), place))] = args else {
+            self.infer_args(args);
+            return self.failed(format!("nobody knows here what `{}` has, so its only argument is `{}`", name, &example[name.len() + 1..example.len() - 1]), span);
+        };
+        let found = self.expr(&each.items, None);
+        if found.ty.has_error() {
+            return error_expr(span);
+        }
+        if !matches!(&found.kind, ExprKind::Fields(ty) if ty == whole) {
+            return self.failed(format!("this has to go through `{}`, so that nothing is missing", items), &each.items.1);
+        }
+        if !self.is_named_right(each, is_record) {
+            return error_expr(span);
+        }
+        self.scoped(|checker| {
+            let field = checker.declare(each.variable.0.clone(), offers::field_type(checker.env, whole));
+            checker.declared(field, &each.variable.1);
+            if let Some((name, place)) = &each.field {
+                checker.local(name, place);
+            }
+            let part = Ty::Param(checker.add_part(field, bound, param.index));
+            let value = checker.with_type_name(&each.type_name, Some(part.clone()), |checker| checker.check(&each.value, &part));
+            let value = checker.stored(value);
+            let value = Expr { kind: ExprKind::PerField { field, part: part.clone(), body: Box::new(value) }, ty: part, span: place.clone() };
+            Expr { kind: ExprKind::Build { field, variant, value: Box::new(value) }, ty, span: span.clone() }
+        })
+    }
+
+    /// Whether there is a `field = ` where one has to be.
+    fn is_named_right(&mut self, each: &ast::EachArg, is_record: bool) -> bool {
+        let variable = &each.variable.0;
+        let message = match &each.field {
+            Some((name, _)) if is_record && name == variable => return true,
+            None if !is_record => return true,
+            Some(_) if is_record => format!("this has to be the variable of the loop, so write `{} = ...`", variable),
+            Some(_) => "these values have no names, so leave out what is before the `=`".to_string(),
+            None => format!("a field needs its name. Write `{} = ...`, which stands for the name of each", variable),
+        };
+        let place = each.field.as_ref().map_or(&each.value.1, |(_, place)| place).clone();
+        self.error(message, &place);
+        false
+    }
+
+    /// A `const for` in the arguments, for a type that is known: one argument for each field.
+    fn with_each(&mut self, args: &Args, span: &Span, then: impl FnOnce(&mut Self, &Args) -> Expr) -> Expr {
+        let mut found: Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)> = Vec::new();
+        let mut values = Vec::new();
+        for (name, arg) in args {
+            let ast::Expr::Each(each) = &arg.0 else {
+                found.push((name.clone(), arg.clone()));
+                continue;
+            };
+            let known = self.errors.len();
+            let items = self.expr(&each.items, None);
+            let ExprKind::Fields(owner) = &items.kind else {
+                if !items.ty.has_error() {
+                    let message = "an argument can only be there for each part of a type, as in `const for field in Person.fields` or `const for value in variant.values`";
+                    self.error(message, &each.items.1);
+                }
+                return error_expr(span);
+            };
+            if let Ty::Param(_) = owner {
+                return self.failed("only a value with these parts can be made from them, as in `T(const for field in T.fields: field = ...)`", &arg.1);
+            }
+            let is_record = !matches!(owner, Ty::Tuple(_));
+            if !self.is_named_right(each, is_record) {
+                return error_expr(span);
+            }
+            for (position, (field, ty)) in offers::parts_of(&self.infer, owner).into_iter().enumerate() {
+                let place = &each.variable.1;
+                let value = offers::field_value(self.env, owner, position, &field, place);
+                let note = Note::new(self.shown_part(&field, Some(&ty)), place.clone());
+                let value = self.scoped(|checker| {
+                    let id = checker.declare(each.variable.0.clone(), offers::field_type(checker.env, owner));
+                    checker.declared(id, place);
+                    if let Some((name, place)) = &each.field {
+                        checker.local(name, place);
+                    }
+                    checker.frame.locals[id].known = Some(Box::new(Known { value: KnownValue::Is(value.clone()), pattern: Pattern::Bind(id), id }));
+                    let start = vec![unit_expr(ExprKind::Let(id, Box::new(value)), place)];
+                    let found = checker.with_type_name(&each.type_name, Some(ty.clone()), |checker| checker.noted(note, |checker| checker.expr(&each.value, Some(&ty))));
+                    starting(start, found)
+                });
+                if self.errors.len() > known {
+                    return error_expr(span);
+                }
+                let name = is_record.then(|| (field, place.start..place.start));
+                values.push((found.len(), value));
+                found.push((name, (ast::Expr::Tuple(Vec::new()), each.value.1.clone())));
+            }
+        }
+        for (index, value) in values {
+            self.checked.insert(&found[index].1, value);
+        }
+        let result = then(self, &found);
+        // Another value could be at the same address later.
+        found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+        result
+    }
+
     /// The values of a tuple after `*`.
     fn values_after_star(&mut self, value: Expr, span: &Span) -> Option<Vec<Expr>> {
         if value.ty.has_error() {
@@ -2301,7 +2452,7 @@ impl<'a> BodyChecker<'a> {
             if name.0 == MARKER {
                 self.suggest_members(&ty, true);
             }
-            if let (false, "fields" | "variants" | "name") = (ty.has_error(), &name.0[..]) {
+            if let (false, "fields" | "variants" | "values" | "name") = (ty.has_error(), &name.0[..]) {
                 return self.about_type(ty, &shown, name, span);
             }
             if ty != Ty::Error {
@@ -2316,6 +2467,9 @@ impl<'a> BodyChecker<'a> {
         }
         if object.ty.has_error() {
             return error_expr(span);
+        }
+        if let (Some(owner), "values") = (self.variant_owner(&object.ty), &name.0[..]) {
+            return self.values_of(&object, &owner, span);
         }
         if let Ty::Union(types) = self.infer.shallow(&object.ty).unheld().clone() {
             return self.common_field(object, &types, name, span);
@@ -2363,10 +2517,16 @@ impl<'a> BodyChecker<'a> {
             let all = Ty::Named(vec, vec![offers::variant_type(self.env, &ty)]);
             return Expr { kind: ExprKind::Variants(ty), ty: all, span: span.clone() };
         }
+        if name.0 == "values" {
+            return match param {
+                Some(param) if param.tuple().is_some() => self.all_parts(ty, span),
+                _ => self.failed(format!("only a tuple has `values`, as in `for {0}: tuple ToString`", shown), span),
+            };
+        }
         let message = match param {
             Some(param) if param.fields().is_some() => None,
             Some(param) if param.variants().is_some() => Some(format!("`{0}` has variants and no fields. Write `const for variant in {0}.variants` in a `match`", shown)),
-            Some(param) if param.tuple().is_some() => Some(format!("the values of a tuple have no names, so `{0}` has no `fields`. Write `const for x in value` for one of the type `{0}`", shown)),
+            Some(param) if param.tuple().is_some() => Some(format!("the values of a tuple have no names, so `{0}` has no `fields`. Write `const for x in value` for one of the type `{0}`, or `{0}.values`", shown)),
             Some(_) if is_offered => Some(format!("nothing says that `{0}` has fields. Write `for {0}: fields type`, or with what all fields have, as in `for {0}: fields ToString`", shown)),
             Some(_) => Some(format!("only something that a trait offers can go through the fields of `{0}`, as in `def Show.show(self: {0}) -> String for {0}: fields Show`", shown)),
             None if self.infer.as_enum(&ty).is_some() => Some(format!("`{}` has variants and no fields", shown)),
@@ -2376,9 +2536,29 @@ impl<'a> BodyChecker<'a> {
         if let Some(message) = message {
             return self.failed(message, span);
         }
+        self.all_parts(ty, span)
+    }
+
+    fn all_parts(&self, ty: Ty, span: &Span) -> Expr {
         let Some(vec) = self.env.vec else { return error_expr(span) };
         let all = Ty::Named(vec, vec![offers::field_type(self.env, &ty)]);
         Expr { kind: ExprKind::Fields(ty), ty: all, span: span.clone() }
+    }
+
+    /// `variant.values`: what the compiler knows about its values, like the fields of a tuple with them.
+    fn values_of(&mut self, variant: &Expr, owner: &Ty, span: &Span) -> Expr {
+        if let Some((position, _)) = self.known_field(variant) {
+            let types = offers::variants_of(&self.infer, owner).swap_remove(position).1;
+            return self.all_parts(Ty::Tuple(types), span);
+        }
+        let part = match variant.kind {
+            ExprKind::Local(id) => self.frame.locals[id].part.clone(),
+            _ => None,
+        };
+        match part {
+            Some(part) => self.all_parts(own_values(&part), span),
+            None => self.failed(NOT_THIS_VARIANT, span),
+        }
     }
 
     /// The type that a `Field` belongs to.
@@ -2448,28 +2628,50 @@ impl<'a> BodyChecker<'a> {
 
     /// The rest of a loop, whose variables since `first` are there. If one of them is a field, there is a body for each.
     fn loop_rest(&mut self, for_: &ast::ForExpr, first: LocalId, span: &Span) -> Expr {
-        let found = (first..self.frame.locals.len()).find_map(|id| Some((id, self.field_owner(&self.frame.locals[id].ty)?)));
-        let (true, Some((field, owner))) = (for_.is_const, found) else { return self.round(&for_.body, span) };
+        let found = (first..self.frame.locals.len()).find_map(|id| {
+            let ty = &self.frame.locals[id].ty;
+            Some((id, self.field_owner(ty).or_else(|| self.variant_owner(ty))?))
+        });
+        let (true, Some((field, owner))) = (for_.is_const, found) else {
+            if let Some((name, place)) = &for_.type_name {
+                self.error(format!("all items have the same type here, so `{}` is not needed", name), place);
+            }
+            return self.round(&for_.body, span);
+        };
+        let is_variant = self.variant_owner(&self.frame.locals[field].ty).is_some();
         if let Ty::Param(param) = &owner {
-            let Some(bound) = self.infer.generics[param.index].fields().cloned() else { return self.round(&for_.body, span) };
-            let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
-            let part = Param { index: self.infer.generics.len(), name: name.clone() };
-            let written = self.infer.generics[param.index].written.clone();
-            self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written });
-            self.frame.locals[field].part = Some(part.clone());
-            let body = Box::new(self.round(&for_.body, span));
-            return unit_expr(ExprKind::PerField { field, part: Ty::Param(part), body }, span);
+            let Some((_, bound)) = self.infer.generics[param.index].parts.clone() else { return self.round(&for_.body, span) };
+            let part = match is_variant {
+                true => self.add_values(field, param.index),
+                false => self.add_part(field, bound, param.index),
+            };
+            let named = if is_variant { None } else { Some(Ty::Param(part.clone())) };
+            let body = self.with_type_name(&for_.type_name, named, |checker| checker.round(&for_.body, span));
+            return unit_expr(ExprKind::PerField { field, part: Ty::Param(part), body: Box::new(body) }, span);
         }
-        // The compiler has computed which fields these are, so this finds out which one it is now.
-        let fields = offers::fields_of(&self.infer, &owner);
+        // The compiler has computed which ones these are, so this finds out which one it is now.
+        let parts: Vec<(String, Option<Ty>)> = match is_variant {
+            true => offers::variants_of(&self.infer, &owner).into_iter().map(|(name, _)| (name, None)).collect(),
+            false => offers::parts_of(&self.infer, &owner).into_iter().map(|(name, ty)| (name, Some(ty))).collect(),
+        };
         let place = for_.pattern.span().clone();
         let mut bodies = Vec::new();
-        for (position, (name, ty)) in fields.iter().enumerate() {
-            let value = offers::field_value(self.env, &owner, position, name, &place);
+        for (position, (name, ty)) in parts.iter().enumerate() {
+            let value = match ty {
+                Some(_) => offers::field_value(self.env, &owner, position, name, &place),
+                None => offers::variant_value(self.env, &owner, position, name, &place),
+            };
             self.frame.locals[field].known = Some(Box::new(Known { value: KnownValue::Is(value), pattern: Pattern::Bind(field), id: field }));
-            let note = Note::new(format!("this is `{}`, which is {}", name, self.described(ty)), place.clone());
-            let body = self.scoped(|checker| checker.noted(note, |checker| checker.round(&for_.body, span)));
-            let (Some(body), true) = (Some(body), self.rounds.last().map_or(true, |(_, _, is_wrong)| !is_wrong)) else { return error_expr(span) };
+            let note = Note::new(self.shown_part(name, ty.as_ref()), place.clone());
+            let is_wrong = self.errors.len();
+            self.in_variants += is_variant as usize;
+            let body = self.scoped(|checker| {
+                checker.with_type_name(&for_.type_name, ty.clone(), |checker| checker.noted(note, |checker| checker.round(&for_.body, span)))
+            });
+            self.in_variants -= is_variant as usize;
+            if self.errors.len() > is_wrong {
+                return error_expr(span);
+            }
             bodies.push(body);
         }
         let expr = |kind, ty| Expr { kind, ty, span: place.clone() };
@@ -2488,6 +2690,53 @@ impl<'a> BodyChecker<'a> {
             });
         }
         chosen.unwrap_or_else(|| unit_expr(ExprKind::Block(Vec::new()), span))
+    }
+
+    fn shown_part(&self, name: &str, ty: Option<&Ty>) -> String {
+        match ty {
+            Some(ty) if name.starts_with(|c: char| c.is_ascii_digit()) => format!("this is value {}, which is {}", name.parse::<usize>().unwrap_or_default() + 1, self.described(ty)),
+            Some(ty) => format!("this is `{}`, which is {}", name, self.described(ty)),
+            None => format!("this is `{}`", name),
+        }
+    }
+
+    /// A type parameter for the type of a field, whose variable this is.
+    fn add_part(&mut self, field: LocalId, bound: Bound, whole: usize) -> Param {
+        let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
+        let part = Param { index: self.infer.generics.len(), name: name.clone() };
+        let written = self.infer.generics[whole].written.clone();
+        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written });
+        self.frame.locals[field].part = Some(part.clone());
+        part
+    }
+
+    /// Two type parameters for a tuple with the values of a variant, whose variable this is: first with references to them, and then the values themselves.
+    fn add_values(&mut self, variant: LocalId, whole: usize) -> Param {
+        let whole = self.infer.generics[whole].clone();
+        let name: std::sync::Arc<str> = offers::values_name(&self.frame.locals[variant].name).into();
+        let part = Param { index: self.infer.generics.len(), name: name.clone() };
+        let each = whole.variants().cloned().unwrap_or_default();
+        for _ in 0..2 {
+            let parts = Some((PartsKind::Tuple, each.clone()));
+            self.infer.generics.to_mut().push(GenericParam { name: name.clone(), bound: Bound::default(), parts, ..whole.clone() });
+        }
+        self.frame.locals[variant].part = Some(part.clone());
+        part
+    }
+
+    /// Something in which `F` stands for this type, for a `const for field: F in ...`.
+    fn with_type_name<T>(&mut self, name: &Option<Spanned<String>>, ty: Option<Ty>, check: impl FnOnce(&mut Self) -> T) -> T {
+        let Some((name, place)) = name else { return check(self) };
+        if ty.is_none() {
+            self.error(format!("a variant has no type of its own, so `{}` means nothing. Its values have types, as in `const for value: V in variant.values`", name), place);
+        }
+        if self.infer.generics.iter().any(|param| *param.name == **name) {
+            self.error(format!("there is a type parameter `{}` already", name), place);
+        }
+        self.type_names.push((name.clone(), ty.unwrap_or(Ty::Error)));
+        let result = check(self);
+        self.type_names.pop();
+        result
     }
 
     /// Say with each error in this what it is about.
@@ -2937,7 +3186,7 @@ impl<'a> BodyChecker<'a> {
         if self.local(text, span).is_some() || self.size_param(text).is_some() {
             return None;
         }
-        let is_param = self.infer.generics.iter().any(|param| *param.name == **text);
+        let is_param = self.infer.generics.iter().any(|param| *param.name == **text) || self.type_names.iter().any(|(name, _)| name == text);
         let ty = match self.env.lookup(self.module, text) {
             _ if is_param => self.annotation(&(ast::Type::Ident(name.clone()), span.clone())),
             Some(Symbol::Type(id)) => {
@@ -2963,6 +3212,22 @@ impl<'a> BodyChecker<'a> {
     ) -> Expr {
         if args.iter().any(|(_, value)| matches!(&value.0, ast::Expr::Unpack(inner) if !self.checked.contains_key(&(&**inner as *const _)))) {
             return self.with_unpacked(args, span, |checker, args| checker.call(callee, args, span, hint));
+        }
+        if let ast::Expr::QualifiedIdent(name) = &callee.0 {
+            if let ([(text, place)], true) = (&name.path[..], name.type_args.is_empty()) {
+                if self.is_variant(text) {
+                    let id = self.local(text, place).expect("it was just found");
+                    return self.make_variant(id, text, args, span);
+                }
+                let is_param = self.infer.generics.iter().any(|param| *param.name == **text && !param.is_size);
+                if is_param && self.local(text, place).is_none() {
+                    let ty = self.annotation(&(ast::Type::Ident(name.clone()), place.clone()));
+                    return self.build(&ty, ty.clone(), None, text, args, span);
+                }
+            }
+        }
+        if args.iter().any(|(_, value)| matches!(value.0, ast::Expr::Each(_))) {
+            return self.with_each(args, span, |checker, args| checker.call(callee, args, span, hint));
         }
         match &callee.0 {
             ast::Expr::Member(object, name) => {
@@ -3013,7 +3278,7 @@ impl<'a> BodyChecker<'a> {
 
     /// Check arguments whose expected types are unknown, for the errors in them.
     fn infer_args(&mut self, args: &Args) {
-        for (_, arg) in args {
+        for (_, arg) in args.iter().filter(|(_, arg)| !matches!(arg.0, ast::Expr::Each(_))) {
             self.expr(arg, None);
         }
     }
@@ -4585,7 +4850,7 @@ impl<'a> BodyChecker<'a> {
         let index = self.lists.len();
         self.lists.push(ConstList { list: list.clone(), known: known.clone(), needs, item, is_counted: false });
         // Those are written out one after another, and need no constant.
-        let is_all = matches!(list.body.value.kind, ExprKind::Fields(_));
+        let is_all = matches!(list.body.value.kind, ExprKind::Fields(_) | ExprKind::Variants(_));
         let values = if is_all { list.body.value.clone() } else { self.computed(list, known, &place) };
         self.scoped(|checker| {
             let i32_ = Ty::Prim(Prim::Int(32, true));
@@ -4668,8 +4933,18 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let value = self.expr(values, None);
+        if let ExprKind::Variants(ty) = &value.kind {
+            let variants: Vec<String> = offers::variants_of(&self.infer, ty).into_iter().map(|(name, _)| name).collect();
+            return match ty {
+                Ty::Param(_) => Source::Other(value),
+                ty => {
+                    let rounds = variants.len();
+                    Source::Tuples(Part::Variant(ty.clone(), variants), Vec::new(), rounds)
+                }
+            };
+        }
         if let ExprKind::Fields(ty) = &value.kind {
-            let fields = offers::fields_of(&self.infer, ty);
+            let fields = offers::parts_of(&self.infer, ty);
             return match ty {
                 Ty::Param(_) => Source::Other(value),
                 ty => Source::Tuples(Part::Field(ty.clone(), fields.clone()), Vec::new(), fields.len()),
@@ -4712,6 +4987,7 @@ impl<'a> BodyChecker<'a> {
             body: Box::new(ControlExpr::Expr(Box::new(push))),
             otherwise: None,
             is_const: false,
+            type_name: None,
         };
         let Some(vec) = self.env.vec else { return error_expr(span) };
         let ty = Ty::Named(vec, vec![self.infer.fresh_any()]);
@@ -4785,7 +5061,7 @@ impl<'a> BodyChecker<'a> {
             checker.frame.scopes.push(HashMap::new());
             checker.bind_any(&for_.pattern, &part, &values, field, &ty, &mut body);
             checker.mark_items(first, &advice);
-            body.push(checker.round(&for_.body, span));
+            body.push(checker.with_type_name(&for_.type_name, Some(ty.clone()), |checker| checker.round(&for_.body, span)));
             checker.frame.scopes.pop();
             let body = unit_expr(ExprKind::Block(body), span);
             let body = unit_expr(ExprKind::PerField { field, part: ty.clone(), body: Box::new(body) }, span);
@@ -4815,7 +5091,7 @@ impl<'a> BodyChecker<'a> {
                 if *is_mut { expr(ExprKind::Access(ast::AccessOp::Mut, Box::new(value)), ty) } else { value }
             }
             Part::Position => expr(ExprKind::Field(index, "position".to_string()), &Ty::Prim(Prim::Int(32, true))),
-            Part::Field(..) => unreachable!("those are of a type that is known"),
+            Part::Field(..) | Part::Variant(..) => unreachable!("those are of a type that is known"),
         };
         if let ast::Pattern::Name((name, name_span), None) = pattern {
             if name != "_" && !name.starts_with(char::is_uppercase) {
@@ -4897,7 +5173,15 @@ impl<'a> BodyChecker<'a> {
             let note = Note::new(format!("this is {} in round {}", part.shown(round, &types, self), round + 1), for_.pattern.span().clone());
             let before = self.errors.len();
             self.frame.scopes.push(scope);
-            let body = self.noted(note, |checker| checker.round(&for_.body, span));
+            let ty = match &part {
+                Part::Of(tuple) => Some(types[*tuple][round].clone()),
+                Part::Field(_, fields) => Some(fields[round].1.clone()),
+                _ => None,
+            };
+            let is_variant = matches!(part, Part::Variant(..));
+            self.in_variants += is_variant as usize;
+            let body = self.with_type_name(&for_.type_name, ty, |checker| checker.noted(note, |checker| checker.round(&for_.body, span)));
+            self.in_variants -= is_variant as usize;
             self.frame.scopes.pop();
             // Most of what is known about a field is written where it is needed.
             start.retain(|item| match &item.kind {
@@ -4932,10 +5216,11 @@ impl<'a> BodyChecker<'a> {
                 self.bind_part(first, a, round, types, tuples, patterns, start);
                 self.bind_part(second, b, round, types, tuples, patterns, start);
             }
-            Part::Position | Part::Field(..) => {
+            Part::Position | Part::Field(..) | Part::Variant(..) => {
                 let first = self.frame.locals.len();
                 let value = match part {
                     Part::Field(ty, fields) => offers::field_value(self.env, ty, round, &fields[round].0, &span),
+                    Part::Variant(ty, variants) => offers::variant_value(self.env, ty, round, &variants[round], &span),
                     _ => Expr { kind: ExprKind::Literal(Literal::Nat(round as u64)), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() },
                 };
                 let found = self.irrefutable(pattern, &value.ty);
@@ -5538,12 +5823,7 @@ impl<'a> BodyChecker<'a> {
         let id = self.declare(name.0.clone(), ty.clone());
         self.declared(id, &name.1);
         if let Round::Any(Ty::Param(whole)) = round {
-            let whole = self.infer.generics[whole.index].clone();
-            let part: std::sync::Arc<str> = offers::values_name(&name.0).into();
-            let param = Param { index: self.infer.generics.len(), name: part.clone() };
-            let each = whole.variants().cloned().unwrap_or_default();
-            self.infer.generics.to_mut().push(GenericParam { name: part, bound: Bound::default(), parts: Some((PartsKind::Tuple, each)), ..whole });
-            self.frame.locals[id].part = Some(param);
+            self.add_values(id, whole.index);
         }
         let Round::One(of, position, shown) = round else { return (id, None) };
         let value = offers::variant_value(self.env, of, *position, shown, &name.1);
@@ -5572,7 +5852,7 @@ impl<'a> BodyChecker<'a> {
             None => Some(format!("`{0}` stands for a variant here, so write `{0}(*values)`, or `{0}(*_)` if they do not matter", name.0)),
             _ if ty.has_error() || owner.has_error() => Some(String::new()),
             _ if known.is_none() && part.is_none() => {
-                Some(format!("the compiler has to know which variant this is. That is only so in a `match` with an arm for `const for {} in ...`", name.0))
+                Some(NOT_THIS_VARIANT.to_string())
             }
             _ if !self.infer.unify(ty, &owner) => Some(format!("`{}` is a variant of `{}`, but this is {}", name.0, self.show(&owner), self.described(ty))),
             _ if self.taking == Taking::Mut => Some(NO_MUT_VALUES.to_string()),
@@ -6089,6 +6369,11 @@ struct Test {
     start: Vec<Expr>,
 }
 
+/// The type parameter for a tuple with the values of a variant, next to the one with references to them.
+fn own_values(part: &Param) -> Ty {
+    Ty::Param(Param { index: part.index + 1, name: part.name.clone() })
+}
+
 /// How a pattern gets the values that it takes apart.
 #[derive(Clone, Copy, PartialEq)]
 enum Taking {
@@ -6109,6 +6394,7 @@ enum Round {
 }
 
 const NO_MUT_VALUES: &str = "all values of a variant together can only be read. Leave out the `.mut`";
+const NOT_THIS_VARIANT: &str = "the compiler has to know which variant this is. That is only so for the variable of a `const for variant in T.variants`";
 const NO_CONST_VARIANT: &str = "a `const` cannot use the variable of a `const for` in a `match` yet. Leave out the `const`";
 
 /// An arm that first sets the variables which it uses.

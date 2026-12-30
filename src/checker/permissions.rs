@@ -625,7 +625,16 @@ impl<'a> Checker<'a> {
                 self.state.unreachable = true;
                 Mode::Owned
             }
-            ExprKind::PerField { body, .. } => self.expr(body, Need::Read),
+            ExprKind::PerField { body, .. } => self.expr(body, if body.ty.is_unit() { Need::Read } else { need }),
+            ExprKind::Build { field, value, .. } => {
+                self.repeat(|checker| {
+                    let done = checker.state.clone();
+                    checker.declare(*field, Mode::Owned);
+                    checker.own(value);
+                    done
+                });
+                Mode::Owned
+            }
             ExprKind::Round(body) => {
                 self.rounds.push(State { moved: Vec::new(), unreachable: true });
                 self.expr(body, Need::Read);
@@ -1510,7 +1519,7 @@ pub fn declared(item: &Expr) -> Vec<LocalId> {
 pub fn variables(expr: &Expr, found: &mut HashSet<LocalId>) {
     found.extend(declared(expr));
     match &expr.kind {
-        ExprKind::For(id, ..) => drop(found.insert(*id)),
+        ExprKind::For(id, ..) | ExprKind::Build { field: id, .. } => drop(found.insert(*id)),
         ExprKind::Match(_, arms) => {
             let mut variables = Vec::new();
             arms.iter().for_each(|(pattern, _)| bound(pattern, &mut variables));

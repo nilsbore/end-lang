@@ -288,6 +288,87 @@ export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
             return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
     Ok(())
 
+# Reading into types
+
+# Types that can be read from JSON, as in `Person.fromJson(parseJson(text)?.root())?`. `def FromJson & Person` takes it for all fields under their names, and for an enum it
+# is what `ToJson` writes. A field without a key is an error, unless its type is an `Option`. Other keys do not matter, since many programs add some later. If they
+# should be an error, write `fromJson` with `part.only(...)`.
+export def trait FromJson for T: type = {
+    fromJson: (Part) -> Result[T, Missing | WrongType],
+}
+
+# What is in an object with this key, as the type that is expected: `let port: i32 = part.read("port")?`. If it is not there, that is an error, unless the type
+# can be `null`.
+export def Part.read(self: Part, key: String) -> Result[T, Missing | WrongType] for T: FromJson = match self.get(key):
+    | Ok(part) => T.fromJson(part)
+    | Err(Missing(missing)) => match T.fromJson({value = Null, path = missing.path}):
+        | Ok(value) => Ok(value.give)
+        | Err(_) => Err(missing)
+    | Err(wrong) => Err(wrong)
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: fields FromJson =
+    Ok(T(const for field in T.fields: field = part.read(field.name)?))
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: variants FromJson =
+    let (name, inner) = part.variant()?
+    const for variant in T.variants:
+        if variant.name == name:
+            let values = part.valuesOf(name, inner, variant.values.len())?
+            return Ok(variant(const for value: V in variant.values: V.fromJson(values[value.position])?))
+    let where = if part.path.isEmpty(): "the document" else: part.path
+    let message = where + " should be one of " + join(T.variants.map(fn(variant) => variant.name), ", ") + ", but is " + name
+    Err(WrongType(path = part.path, message = message))
+
+# The name of a variant, and what belongs to it, if there is something.
+def Part.variant(self: Part) -> Result[(String, Option[Part]), WrongType] = match self.value:
+    | Text(name) => Ok((name, None))
+    | Object(_) =>
+        let entries = self.entries()?
+        if entries.len() != 1:
+            return Err(self.wrong("the name of a variant, or an object with that as its only key"))
+        for (name, part) in entries.give: return Ok((name, Some(part.give)))
+        Err(self.wrong("the name of a variant"))
+    | _ => Err(self.wrong("the name of a variant, or an object with that as its only key"))
+
+def Part.valuesOf(self: Part, name: String, inner: Option[Part], count: i32) -> Result[Vec[Part], WrongType] = match inner:
+    | None => if count == 0: Ok([]) else: Err(self.wrong("an object with the key " + name + ", since that has values"))
+    | Some(part) =>
+        if count == 1: return Ok([part.share])
+        if count == 0:
+            if part.value.kind() == "null": return Ok([])
+            return Err(WrongType(path = part.path, message = part.path + " has no values, so it should be only its name"))
+        let values = part.list()?
+        if values.len() == count: return Ok(values)
+        Err(WrongType(path = part.path, message = part.path + " should have " + count.toString() + " values, but has " + values.len().toString()))
+
+def Part.bounded(self: Part, least: i64, most: i64) -> Result[i64, WrongType] = match self.integer():
+    | Ok(value) => if value >= least and value <= most: Ok(value) else: Err(self.wrong("from " + least.toString() + " to " + most.toString()))
+    | Err(wrong) => Err(wrong)
+
+def (FromJson & Json).fromJson(part: Part) -> Result[Json, Missing | WrongType] = Ok(part.value.share)
+def (FromJson & bool).fromJson(part: Part) -> Result[bool, Missing | WrongType] = part.boolean()
+def (FromJson & i8).fromJson(part: Part) -> Result[i8, Missing | WrongType] = Ok(i8(part.bounded(-128, 127)?))
+def (FromJson & i16).fromJson(part: Part) -> Result[i16, Missing | WrongType] = Ok(i16(part.bounded(-32768, 32767)?))
+def (FromJson & i32).fromJson(part: Part) -> Result[i32, Missing | WrongType] = Ok(i32(part.bounded(-2147483648, 2147483647)?))
+def (FromJson & i64).fromJson(part: Part) -> Result[i64, Missing | WrongType] = part.integer()
+def (FromJson & u8).fromJson(part: Part) -> Result[u8, Missing | WrongType] = Ok(u8(part.bounded(0, 255)?))
+def (FromJson & u16).fromJson(part: Part) -> Result[u16, Missing | WrongType] = Ok(u16(part.bounded(0, 65535)?))
+def (FromJson & u32).fromJson(part: Part) -> Result[u32, Missing | WrongType] = Ok(u32(part.bounded(0, 4294967295)?))
+def (FromJson & f64).fromJson(part: Part) -> Result[f64, Missing | WrongType] = part.number()
+def (FromJson & String).fromJson(part: Part) -> Result[String, Missing | WrongType] = part.text()
+def (FromJson & Option[T]).fromJson(part: Part) -> Result[Option[T], Missing | WrongType] for T: FromJson = match part.value:
+    | Null => Ok(None)
+    | _ => Ok(Some(T.fromJson(part)?))
+def (FromJson & Vec[T]).fromJson(part: Part) -> Result[Vec[T], Missing | WrongType] for T: FromJson = part.listOf(fn(item) => T.fromJson(item))
+def (FromJson & Map[String, T]).fromJson(part: Part) -> Result[Map[String, T], Missing | WrongType] for T: FromJson =
+    let found: Map[String, T] = Map.new()
+    for (key, value) in part.entries()?: found[key] = T.fromJson(value)?
+    Ok(found)
+# A list with as many values
+def (FromJson & T).fromJson(part: Part) -> Result[T, Missing | WrongType] for T: tuple FromJson =
+    let values = part.valuesOf("", Some(part.share), T.values.len())?
+    Ok(T(const for value: V in T.values: V.fromJson(values[value.position])?))
+
 # Writing
 
 # Types that can be written as JSON.
@@ -332,6 +413,10 @@ def (ToJson & Option[T]).toJson(self: Option[T]) -> Json for T: ToJson = match s
     | Some(value) => value.toJson()
     | None => Null
 def (ToJson & Vec[T]).toJson(self: Vec[T]) -> Json for T: ToJson = List(self.map(fn(item) => item.toJson()))
+def (ToJson & T).toJson(self: T) -> Json for T: tuple ToJson =
+    let all: Vec[Json] = []
+    const for x in self: all.mut.push(x.toJson())
+    List(all)
 def (ToJson & Map[String, T]).toJson(self: Map[String, T]) -> Json for T: ToJson =
     let entries: Map[String, Json] = Map.new()
     for (key, value) in self: entries[key] = value.toJson()

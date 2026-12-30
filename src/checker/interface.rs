@@ -46,6 +46,8 @@ pub struct Resolver<'a> {
     is_cyclic: bool,
     /// The type parameters that can be used at this point.
     pub params: Vec<TypeParam>,
+    /// Other names for types, from a `const for field: F in ...`.
+    pub aliases: Vec<(String, Ty)>,
     /// Inside the type of a result, the origins of each `ref`.
     origins: Option<Vec<Option<Spanned<Place>>>>,
     /// Directly in the definition of a type, the private fields so far.
@@ -82,6 +84,7 @@ impl<'a> Resolver<'a> {
             expanded: HashMap::new(),
             is_cyclic: false,
             params: Vec::new(),
+            aliases: Vec::new(),
             is_bound: false,
             of_parts: None,
             origins: None,
@@ -460,7 +463,11 @@ impl<'a> Resolver<'a> {
             return;
         }
         let text = &name.path[0].0;
-        let expected = if let Some(index) = self.params.iter().position(|param| *param.name == **text) {
+        let alias = self.aliases.iter().rev().find(|(name, _)| name == text).map(|(_, ty)| ty.clone());
+        let expected = if let Some(ty) = alias {
+            self.set_base(parts, ty, span);
+            0
+        } else if let Some(index) = self.params.iter().position(|param| *param.name == **text) {
             if self.params[index].is_size {
                 self.error(format!("`{}` is a size, not a type", text), span);
                 parts.failed = true;

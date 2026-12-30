@@ -692,6 +692,22 @@ impl<'a> Builder<'a> {
                 Vec::new()
             }
             ExprKind::PerField { body, .. } => self.value(body),
+            ExprKind::Build { field, value, .. } => {
+                let done = self.ends.clone();
+                // What one round gives is still there in the next one, so look at two of them.
+                let held: Vec<_> = (0..2).map(|_| {
+                    self.add(Event::Define(*field, Vec::new()));
+                    self.inside.push(*field);
+                    let sources = self.value(value);
+                    let held = self.hold(sources);
+                    self.inside.pop();
+                    self.end(*field, span);
+                    held
+                }).collect();
+                // Or there is nothing to go through.
+                self.ends.extend(done);
+                held.into_iter().flat_map(|held| self.release(held, span)).collect()
+            }
             ExprKind::Round(body) => {
                 self.rounds.push((self.inside.len(), Vec::new()));
                 self.value(body);

@@ -85,7 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
-            ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } => panic!("this has to be written out: {:?}", expr),
+            ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } | ExprKind::Build { .. } => panic!("this has to be written out: {:?}", expr),
             ExprKind::Fixed(_) => panic!("this has to be a constant: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(

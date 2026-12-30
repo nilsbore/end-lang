@@ -607,3 +607,17 @@ fn an_arm_for_each_variant_can_be_renamed() {
         assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
     }
 }
+
+#[test]
+fn what_makes_a_value_can_be_renamed() {
+    let source = "def trait Make for T: type = {make: (i32) -> T}\ndef (Make & i32).make(n: i32) -> i32 = n\ndef Make.make(n: i32) -> T for T: fields Make = T(const for field: F in T.fields: field = F.make(n + field.position))\ndef type P = {a: i32, b: i32}\ndef Make & P\ndef copy(p: P) -> P = P(const for which in P.fields: which = which.of(p) + which.position)\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("const for fi|eld", 3), ("const for whi|ch", 4), ("def type |P", 6)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}

@@ -127,6 +127,11 @@ pub fn renumber(expr: &mut Expr, to: &[LocalId]) {
         ExprKind::Local(id) | ExprKind::Let(id, _) | ExprKind::For(id, ..) => *id = to[*id],
         ExprKind::Destructure(pattern, ..) => pattern.variables(&mut |id| *id = to[*id]),
         ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.variables(&mut |id| *id = to[*id])),
+        ExprKind::Build { field, variant, .. } => {
+            *field = to[*field];
+            variant.iter_mut().for_each(|id| *id = to[*id]);
+        }
+        ExprKind::PerField { field, .. } => *field = to[*field],
         _ => {}
     }
 }

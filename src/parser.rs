@@ -985,10 +985,11 @@ impl Parser {
                     parser.consts += usize::from(is_const);
                     parser.advance();
                     let pattern = parser.variable()?;
+                    let type_name = if is_const { parser.type_name(&pattern)? } else { None };
                     parser.expect(Token::In)?;
                     let expr = Box::new(parser.expression()?);
                     let (body, otherwise) = parser.loop_body(start)?;
-                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise, is_const })
+                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise, is_const, type_name })
                 }
                 Token::Newline => BlockExpr::Block(parser.block()?),
                 _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
@@ -996,6 +997,33 @@ impl Parser {
             let span = parser.span_from(start);
             Ok(AssignExpr::BlockExpr(Box::new(block), span))
         })
+    }
+
+    /// `: F` after the variable of a `const for`
+    fn type_name(&mut self, pattern: &Pattern) -> Parse<Option<Spanned<String>>> {
+        if !self.eat(&Token::Colon) {
+            return Ok(None);
+        }
+        if !matches!(pattern, Pattern::Name(_, None)) {
+            return self.error("only the type of a single variable can have a name here, as in `const for field: F in T.fields`");
+        }
+        Ok(Some(self.name("a name for the type, such as `F`")?))
+    }
+
+    /// `const for field: F in T.fields: field = value` as an argument
+    fn each_argument(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        self.advance();
+        self.advance();
+        self.consts += 1;
+        let variable = self.name("a variable")?;
+        let type_name = self.type_name(&Pattern::Name(variable.clone(), None))?;
+        self.expect(Token::In)?;
+        let items = self.expression()?;
+        self.expect(Token::Colon)?;
+        let field = if *self.peek_at(1) == Token::Assign { Some(self.field_name()?) } else { None };
+        let value = self.value()?;
+        Ok((Expr::Each(Box::new(EachArg { variable, type_name, items, field, value })), self.span_from(start)))
     }
 
     /// The body of the loop that starts at `start`, and its `else`. After `if c: for x in v: ...`, that belongs to the `if`. So a loop only
@@ -1555,6 +1583,9 @@ impl Parser {
             let value = Box::new(self.value()?);
             return Ok((None, (Expr::Unpack(value), self.span_from(start))));
         }
+        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
+            return Ok((None, self.each_argument()?));
+        }
         let name = if *self.peek_at(1) == Token::Assign {
             Some(self.field_name()?)
         } else {
@@ -1898,6 +1929,18 @@ mod tests {
         assert!(arms("const for v in T.variants: 1").contains("a `const for` is for one arm, such as `| v(*values) => ...`"));
         assert!(arms("| A(a, *b) => 1").contains("`*` stands for all values of the variant"));
         assert!(arms("| (*b) => 1").contains("expected a pattern"));
+    }
+
+    #[test]
+    fn an_argument_for_each_field() {
+        let body = |text: &str| format!("{:?}", parse_program(&format!("def f() -> T = {}", text)).unwrap());
+        let shown = body("T(const for a: F in T.fields: a = F.g(1), b = 2)");
+        assert!(shown.contains("EachArg { variable: (\"a\"") && shown.contains("type_name: Some((\"F\"") && shown.contains("field: Some((\"a\""));
+        assert!(body("v(const for a in v.values:\n    g(a))").contains("type_name: None"));
+        assert!(body("\n    const for a: F in T.fields: g(a)").contains("type_name: Some((\"F\""));
+        assert!(error("def f() -> T =\n    const for (a, b): F in c: a").contains("only the type of a single variable"));
+        assert!(error("def f() -> T =\n    for a: F in c: a").contains("expected `in`"));
+        assert!(error("def f() -> T = g(for a in b: a)").contains("`for` cannot be used inside an expression"));
     }
 
     #[test]
@@ -2384,7 +2427,7 @@ def localHelper() -> i32 = 42
         // A loop, and no value
         assert!(body("\n    const for x in t: f(x)\n    1").contains("is_const: true"));
         assert!(body("const:\n        for x in t: f(x)").contains("is_const: false"));
-        assert!(error("def f() -> i32 = g(const for x in t: x)").contains("`for` cannot be used inside an expression"));
+        assert!(error("def f() -> i32 = [const for x in t: x]").contains("`for` cannot be used inside an expression"));
         assert!(error("def const(x: i32) -> i32 = x").contains("`const` is a reserved word"));
     }
 
