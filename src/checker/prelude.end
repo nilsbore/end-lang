@@ -146,9 +146,15 @@ def (Order & f64).compare(a: f64, b: f64) -> i32 =
 
 # Printing and stopping
 
-export def print(value: T) -> () for T: ToString = printLine(value.toString())
+# One line with all values, and a space between them.
+export def print(*values: T) -> () for T: tuple ToString = printLine(spaced(*values))
 
-export def printError(value: T) -> () for T: ToString = printErrorLine(value.toString())
+export def printError(*values: T) -> () for T: tuple ToString = printErrorLine(spaced(*values))
+
+def spaced(*values: T) -> String for T: tuple ToString =
+    let text = ""
+    const for (i, x) in values.enumerate(): text = if i == 0: x.toString() else: text + " " + x.toString()
+    text
 
 def printLine(line: String) -> () = builtin
 def printErrorLine(line: String) -> () = builtin

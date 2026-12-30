@@ -1067,6 +1067,9 @@ impl<'a> BodyChecker<'a> {
         if let (ast::Expr::Control(control), false) = (&expr.0, self.checked.contains_key(&(expr as *const _))) {
             return self.block_expr(control, &expr.1, Want::Type(expected.clone()));
         }
+        if let Some(count) = self.needed_params(expr, expected) {
+            return self.calling(expr, count, expected);
+        }
         let obligations = (self.obligations.len(), self.deciding.len());
         let value = self.expr(expr, Some(expected));
         if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) {
@@ -1103,21 +1106,8 @@ impl<'a> BodyChecker<'a> {
         // The type arguments of the function are found again.
         let obligations = self.obligations.split_off(before.0);
         let deciding = self.deciding.split_off(before.1);
-        let span = &expr.1;
-        // Nobody can write these names.
-        let names: Vec<_> = (0..params.len()).map(|index| (format!("{}", index), span.clone())).collect();
-        let args = names.iter().map(|name| {
-            let name = ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() };
-            (None, (ast::Expr::QualifiedIdent(name), span.clone()))
-        });
-        let body = ast::Expr::Call(Box::new(expr.clone()), args.collect());
-        let closure = ast::Closure {
-            params: names.iter().map(|name| (ast::Pattern::Name(name.clone(), None), None)).collect(),
-            result: None,
-            body: ast::AssignExpr::Expr(Box::new((body, span.clone()))),
-        };
         let (errors, index) = (self.errors.len(), self.index.take());
-        let value = self.check(&(ast::Expr::Closure(Box::new(closure)), span.clone()), expected);
+        let value = self.calling(expr, params.len(), expected);
         self.index = index;
         if self.errors.len() == errors {
             return Some(value);
@@ -1128,6 +1118,39 @@ impl<'a> BodyChecker<'a> {
         self.obligations.extend(obligations);
         self.deciding.extend(deciding);
         None
+    }
+
+    /// `fn(x) => f(x)`, with this many parameters
+    fn calling(&mut self, function: &Spanned<ast::Expr>, count: usize, expected: &Ty) -> Expr {
+        let span = &function.1;
+        // Nobody can write these names.
+        let names: Vec<_> = (0..count).map(|index| (format!("{}", index), span.clone())).collect();
+        let args = names.iter().map(|name| {
+            let name = ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() };
+            (None, (ast::Expr::QualifiedIdent(name), span.clone()))
+        });
+        let body = ast::Expr::Call(Box::new(function.clone()), args.collect());
+        let closure = ast::Closure {
+            params: names.iter().map(|name| (ast::Pattern::Name(name.clone(), None), None)).collect(),
+            result: None,
+            body: ast::AssignExpr::Expr(Box::new((body, span.clone()))),
+        };
+        self.check(&(ast::Expr::Closure(Box::new(closure)), span.clone()), expected)
+    }
+
+    /// How many parameters a function value has here, if this is one that takes any number of arguments. Then it stands for `fn(x) => print(x)`.
+    fn needed_params(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty) -> Option<usize> {
+        let ast::Expr::QualifiedIdent(name) = &expr.0 else { return None };
+        let ([(text, _)], true) = (&name.path[..], name.type_args.is_empty()) else { return None };
+        let Some(Symbol::Func(id)) = self.env.lookup(self.module, text) else { return None };
+        if self.env.func(id).rest.is_none() || self.local(text, &expr.1).is_some() {
+            return None;
+        }
+        let expected = match self.infer.shallow(expected) {
+            Ty::Held(Hold::Mut, inner) => self.infer.shallow(&inner),
+            expected => expected,
+        };
+        if let Ty::Func(params, _) = expected { Some(params.len()) } else { None }
     }
 
     /// Fresh type arguments for a definition, or the ones that were written.
@@ -2795,7 +2818,7 @@ impl<'a> BodyChecker<'a> {
                     self.refers_at(text, span, Symbol::Func(id));
                     let def = self.env.func(id);
                     if def.rest.is_some() {
-                        let message = format!("`{0}` takes any number of arguments, so it cannot be used as a value. Write a function that calls it, as in `fn(x) => {0}(x)`", text);
+                        let message = format!("`{0}` takes any number of arguments, and nothing says how many it gets here. Write a function that calls it, as in `fn(x) => {0}(x)`", text);
                         return self.failed(message, span);
                     }
                     if def.params.iter().any(|param| param.ty.is_changing()) {

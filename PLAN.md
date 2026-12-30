@@ -1198,7 +1198,8 @@ def json(**fields: T) -> Json for T: fields ToJson = ...                # done
 - With `*values: T` as the last parameter, a function takes any number of arguments, which are a tuple in there. `**values: T` takes any number of arguments with names, which are a record. So `*` and `**` are for positions and
   names everywhere, for whoever calls a function and for the function itself: `printAll(*pair)` passes a tuple on, and `json(**person, active = true)` a record
 - What is given to `**values` has no name as a type, so its fields have no order but that of the alphabet, also in a JSON. Keeping the order of the call would mean that `{a, b}` and `{b, a}` are different types
-- `*names: String` is an error, since a `Vec[String]` does that. A function with such a parameter cannot be a value
+- `*names: String` is an error, since a `Vec[String]` does that. A function with such a parameter can only be a value where something says how many arguments it gets. Then `words.each(print)` is `words.each(fn(x) => print(x))`
+- `print(a, b)` prints both, with a space between them, as in Python. For anything else, there is `join`
 - It cannot give a tuple with *other* types than it got, such as `all(fn() => 1, fn() => "two")`, which would be an `(i32, String)`. A type parameter for several types can do that, as in
   `def all(*tasks: () -> Rs) -> (*Rs) for *Rs: type`. But it needs a `*` in types too, and most functions do not need it. So it is only for later, if something really needs it
 - `(first, *others)` is possible if the types are known, but not in generic code. It would lead to recursion, and to lengths without an end
@@ -1293,7 +1294,6 @@ What was considered instead:
 
 - Changing or moving each part, as in `const for x in a.mut` and `a.give`. The first version only reads and shares
 - `def Equal & Order & Hash & Date` for several traits at once. It is an error today, so it is free
-- If `print(a, b)` should print both
 - How long it takes. Every such loop runs a small program in the compiler, and comparing tuples is common
 
 #### Functions that change what they capture

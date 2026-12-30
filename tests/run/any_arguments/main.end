@@ -75,3 +75,11 @@ def main() -> () =
     print(names(a = 1, b = 2).map(fn(f) => f()))
     print(names(c = 1, d = 2).map(fn(f) => f()))
     print(countdown(2, 1, 2, 3))
+
+    # `print` is one of them. As a value, it has as many as are needed.
+    print(1, "b", 2.5, (3, 4))
+    print()
+    print("")
+    [1, 2].each(print)
+    let show: (i32, String) -> () = print
+    show(1, "one")

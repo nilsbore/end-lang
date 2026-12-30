@@ -1131,7 +1131,8 @@ impl<'a> Infer<'a> {
                     if let Some(message) = self.borrowed_items(ty, trait_) {
                         return Some(message);
                     }
-                    let mut message = format!("`{}` does not implement `{}`", shown, name);
+                    // Nor does what is behind a `ref`.
+                    let mut message = format!("`{}` does not implement `{}`", self.env.show(self.resolve(ty).unheld()), name);
                     let args = trait_.args.iter().map(|_| self.fresh_any()).collect();
                     let any = TraitRef { id: trait_.id, args };
                     let others = self.implementations(ty, &any, 0);

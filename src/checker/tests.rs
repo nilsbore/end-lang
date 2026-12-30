@@ -3792,7 +3792,7 @@ fn any_number_of_arguments() {
     let with = |body: &str| format!("{}def f(v: given Vec[i32], p: P, t: (i32, String)) -> () =\n    {}", common, body);
     for body in [
         "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js(**p)", "js(a = 1, **p, b = v)", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
-        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))",
+        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))", "[1].each(all)", "let g: (i32, String) -> () = all\n    g(1, \"a\")",
     ] {
         accepts(&with(body));
     }
@@ -3811,7 +3811,8 @@ fn any_number_of_arguments() {
         ("print(own(v).count())", "has no method `count`"),
         ("let _ = own(v)", "`v` gets a new owner here. Write `v.give` to move it"),
         ("let _ = own(v.give)\n    print(v.len())", "`v` is used after it was moved"),
-        ("[1].each(all)", "`all` takes any number of arguments, so it cannot be used as a value"),
+        ("let g = all\n    ()", "`all` takes any number of arguments, and nothing says how many it gets here"),
+        ("[fn() => 1].each(all)", "`() -> i32` does not implement `ToString`"),
         ("all(v.mut)", "can only read them, so leave out the `.mut`"),
         ("all(zz)", "`zz` is not defined"),
     ] {

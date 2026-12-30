@@ -414,7 +414,7 @@ json(name = "Ada", **address)
 - What is in a variable is only borrowed, unless the parameter is `given`, as in `*values: given T`
 - A record without a name has no order, so `T.fields` goes by the alphabet. It has no `T.name` either
 - `f(*values)` and `f(**fields)` pass all of it on, but nothing can be added to that in such a function
-- If all arguments have the same type, a `Vec` is simpler, and `*values: String` is an error. Such a function cannot be a value, or a method of a trait. The result can have the type `T`, but no tuple with other types
+- If all arguments have the same type, a `Vec` is simpler, and `*values: String` is an error. Such a function is only a value where the number of arguments is known, as in `words.each(print)`, and never a method of a trait. The result can have the type `T`, but no tuple with other types
 
 ### Fields by Their Names
 
@@ -592,7 +592,7 @@ def main() -> () =
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(a, b)` and `printError(a, b)` take everything with `ToString`, and put a space between the values
 - `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
 - `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
   `Option`, `Result` and iterators have `shared()`
@@ -1170,7 +1170,7 @@ Rules that are easy to miss:
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `TypeName` and `PerField` are gone after that
 - What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
   names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions
-  without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together.
+  without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together, and `needed_params` finds out how many a value like `print` has.
   A `Field` of a tuple has the position as its name in the typed tree
 - Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
