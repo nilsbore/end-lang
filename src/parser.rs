@@ -32,6 +32,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         nesting: 0,
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
+        consts: 0,
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -81,6 +82,8 @@ struct Parser {
     nesting: usize,
     /// See `Program`.
     maybe_sizes: BTreeSet<String>,
+    /// How many `const` there were so far.
+    consts: usize,
 }
 
 // Token access
@@ -176,9 +179,6 @@ impl Parser {
             ("`(` or `:` after the name", _, Token::Less) => {
                 "Type parameters come last, as in `def name(x: T) -> T for T: type = ...`".to_string()
             }
-            ("`(` or `:` after the name", Some(Token::Ident(word)), Token::Ident(name)) if word == "const" => {
-                format!("Every `def {}: T = ...` is a constant", name)
-            }
             ("`->`", _, _) => "Every function says what it gives, as in `-> i32`, or `-> ()` for nothing".to_string(),
             ("`:`", Some(Token::Ident(name)), Token::Comma | Token::RParen) => {
                 format!("Every parameter has a type, as in `{}: i32`", name)
@@ -222,7 +222,7 @@ impl Parser {
                 "A variable is changed on a line of its own. To compare, write `==`".to_string()
             }
             ("end of line", _, Token::FatArrow) => "A function without a name starts with `fn`, as in `fn x => x + 1`".to_string(),
-            ("end of line", Some(Token::Ident(word)), Token::Ident(_)) if matches!(&word[..], "var" | "val" | "const") => {
+            ("end of line", Some(Token::Ident(word)), Token::Ident(_)) if matches!(&word[..], "var" | "val") => {
                 "Write `let name = ...`".to_string()
             }
             ("`,` or `)`", Some(Token::Ident(name)), Token::Colon) => format!("Write `{} = ...` to name an argument", name),
@@ -571,6 +571,9 @@ impl Parser {
                 }
             }
         }
+        if let (Token::Const, Token::Ident(name)) = (self.peek(), self.peek_at(1)) {
+            return self.error(format!("every `def {}: T = ...` is a constant. Leave out the `const`", name));
+        }
         // `def (Show & Box).show(...)`
         let parenthesized = self.at(&Token::LParen);
         if !parenthesized && !matches!(self.peek(), Token::Ident(_)) && !is_builtin_type(self.peek()) {
@@ -625,6 +628,7 @@ impl Parser {
                 body: Box::new(AssignExpr::Expr(Box::new((nothing, span.clone())))),
                 exported: false,
                 is_derived: true,
+                has_const: false,
                 is_test: false,
             }
         });
@@ -659,6 +663,7 @@ impl Parser {
             false => (Type::Tuple(Vec::new()), ident_span.clone()),
         };
         self.expect(Token::Assign)?;
+        let consts = self.consts;
         let body = Box::new(self.function_body()?);
         Ok(Func {
             ty: None,
@@ -670,6 +675,7 @@ impl Parser {
             body,
             exported: false,
             is_derived: false,
+            has_const: self.consts > consts,
             is_test: true,
         })
     }
@@ -682,6 +688,7 @@ impl Parser {
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
         self.expect(Token::Assign)?;
+        let consts = self.consts;
         let body = Box::new(self.function_body()?);
         Ok(Func {
             ty,
@@ -693,6 +700,7 @@ impl Parser {
             body,
             exported: false,
             is_derived: false,
+            has_const: self.consts > consts,
             is_test: false,
         })
     }
@@ -1099,6 +1107,10 @@ impl Parser {
     fn assignment(&mut self, expr: AssignExpr, start: usize) -> Parse<Spanned<Statement>> {
         let statement = match expr {
             AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+                if let Expr::Const(_) = &target.0 {
+                    let message = "`const` is not for a new variable. Write `let name = const ...` for a value that the compiler computes";
+                    return Err(Diagnostic::new(message, target.1));
+                }
                 if !is_place(&target.0) {
                     return Err(Diagnostic::new("only a variable or a field can be assigned to", target.1));
                 }
@@ -1610,6 +1622,15 @@ impl Parser {
                 let body = self.function_body()?;
                 Expr::Closure(Box::new(Closure { params, result, body }))
             }
+            Token::Const => {
+                self.advance();
+                self.consts += 1;
+                // It takes everything that comes after it, like a function without a name.
+                Expr::Const(Box::new(match self.at(&Token::Colon) {
+                    true => self.body()?,
+                    false => ControlExpr::Expr(Box::new(self.value()?)),
+                }))
+            }
             token if binary_operator(&token).is_some() && self.is_line_start() => {
                 return self.error(format!("a line that starts with {} must be indented more than the one before", token));
             }
@@ -1749,7 +1770,7 @@ mod tests {
             other => panic!("{:?}", other),
         });
         assert_eq!(shown.collect::<Vec<_>>(), ["a true false", "lazy true true", "lazy false false", "lazy()"]);
-        for (source, message) in [("def lazy f() -> i32 = 1", "only a constant can be `lazy`"), ("def const a: i32 = 1", "Every `def a: T = ...` is a constant")] {
+        for (source, message) in [("def lazy f() -> i32 = 1", "only a constant can be `lazy`"), ("def const a: i32 = 1", "every `def a: T = ...` is a constant. Leave out the `const`")] {
             let errors = parse_program(source).unwrap_err();
             assert!(errors[0].message.contains(message), "{}", errors[0].message);
         }
@@ -2001,7 +2022,7 @@ def localHelper() -> i32 = 42
         let valid_inputs = vec![
             "export def type A = {x: i32}",
             "export def func() -> i32 = 42",
-            "export def const: i32 = 42",
+            "export def value: i32 = 42",
             "export open Print & A",
         ];
 
@@ -2245,6 +2266,26 @@ def localHelper() -> i32 = 42
         assert!(error("def open(x: i32) -> i32 = x").contains("`open` is a reserved word"));
         assert!(error("def f(x: i32) -> i32 = open(x)").contains("expected an expression"));
         assert!(error("def f(x: i32) -> i32 = x.give2.match").contains("`match` is a reserved word"));
+    }
+
+    #[test]
+    fn constants_in_expressions() {
+        let body = |source: &str| match &parse_program(&format!("def f() -> i32 = {}", source)).unwrap().defs[0] {
+            Def::Func(func) => {
+                assert!(func.has_const);
+                format!("{:?}", func.body)
+            }
+            other => panic!("{:?}", other),
+        };
+        // It takes everything after it.
+        assert!(body("const a + b.c()").starts_with("Expr((Const(Expr((Binary("));
+        assert!(body("(const a) + b").starts_with("Expr((Binary((Const("));
+        assert!(body("a + const b + c").contains("Const(Expr((Binary("));
+        assert!(body("f(const if a: b else: c, const [1])").contains("Const(Expr((Control(If("));
+        assert!(body("\n    let a = const:\n        let b = 1\n        b\n    a").contains("Const(Block("));
+        assert!(!matches!(&parse_program("def g() -> i32 = const 1\ndef f() -> i32 = 1").unwrap().defs[1], Def::Func(func) if func.has_const));
+        assert!(error("def f() -> i32 =\n    const n = 1\n    n").contains("Write `let name = const ...`"));
+        assert!(error("def const(x: i32) -> i32 = x").contains("`const` is a reserved word"));
     }
 
     #[test]

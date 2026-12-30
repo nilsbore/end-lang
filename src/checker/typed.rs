@@ -2,6 +2,7 @@
 
 
 use super::body::{check_const, check_func};
+use super::constants;
 use super::index::Index;
 use super::names::Names;
 use super::types::*;
@@ -35,11 +36,11 @@ impl Definitions<'_> {
     /// A body before all types are known. Nothing if there is a mistake in it, or a type that is not known yet.
     pub fn early_body(&self, env: &Env, id: FuncId) -> Option<Body> {
         let func = self.0[id.module].funcs[id.index].func;
-        whole(check_func(env, &self.0, id, func))
+        whole(check_func(env, &self.0, id, func)).map(constants::called)
     }
 
     pub fn early_constant(&self, env: &Env, id: ConstId) -> Option<Body> {
-        whole(check_const(env, &self.0, id, &self.0[id.module].consts[id.index].value))
+        whole(check_const(env, &self.0, id, &self.0[id.module].consts[id.index].value)).map(constants::called)
     }
 }
 
@@ -138,6 +139,9 @@ pub enum ExprKind {
     Func(FuncId, Vec<Ty>),
     /// A function without a name.
     Closure(Box<Closure>),
+    /// `const f(x)`, like a function without parameters that is only called once, by the compiler. It captures nothing. `constants::collect` turns it into
+    /// a `Const`.
+    Fixed(Box<Closure>),
     Tuple(Vec<Expr>),
     /// Every field of the expression's type, in the order they are evaluated.
     Record(Vec<(String, Expr)>),
@@ -281,7 +285,7 @@ impl Expr {
                 items.iter().for_each(each)
             }
             // The body has variables of its own, so it is not a part of this expression.
-            ExprKind::Closure(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
+            ExprKind::Closure(closure) | ExprKind::Fixed(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::OneOf(inner)
@@ -346,7 +350,7 @@ impl Expr {
                 items.iter_mut().for_each(each)
             }
             // The body has variables of its own, so it is not a part of this expression.
-            ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
+            ExprKind::Closure(closure) | ExprKind::Fixed(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::OneOf(inner)
@@ -403,7 +407,7 @@ impl Expr {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));
             }
-            ExprKind::Closure(closure) => {
+            ExprKind::Closure(closure) | ExprKind::Fixed(closure) => {
                 closure.body.value.visit(on_type, on_expr);
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
                 on_type(&mut closure.result);

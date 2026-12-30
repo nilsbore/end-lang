@@ -1108,6 +1108,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         ConstDef {
             name: def.name.0.clone(),
+            is_nameless: false,
             is_lazy: def.is_lazy,
             span: def.name.1.clone(),
             ty: resolver.value(&def.ty),

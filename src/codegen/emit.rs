@@ -275,24 +275,9 @@ impl<'a> ModuleWriter<'a> {
         match instance {
             Instance::Const(id) => const_symbol(env, *id),
             Instance::Func(id, args) => {
-                let def = env.func(*id);
-                let owner = match &def.owner {
-                    Owner::Module => String::new(),
-                    Owner::Type(ty) => format!("{}.", self.type_symbol(ty)),
-                    Owner::Impl(id) => {
-                        let def = env.impl_(*id);
-                        let mut trait_ = env.trait_(def.trait_.id).name.clone();
-                        if !def.trait_.args.is_empty() {
-                            let args: Vec<_> = def.trait_.args.iter().map(|ty| self.type_symbol(ty)).collect();
-                            trait_ += &format!("[{}]", args.join(","));
-                        }
-                        let path = &env.modules[def.trait_.id.module].path;
-                        format!("{}.{}^{}.", path, trait_, self.type_symbol(&def.target))
-                    }
-                };
                 let args: Vec<_> = args.iter().map(|ty| self.type_symbol(ty)).collect();
                 let args = if args.is_empty() { args.concat() } else { format!("[{}]", args.join(",")) };
-                format!("{}:{}{}{}", env.modules[id.module].path, owner, def.name, args)
+                format!("{}:{}{}", env.modules[id.module].path, env.full_name(*id), args)
             }
             Instance::Borrowing(id, args) => {
                 format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))

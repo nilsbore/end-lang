@@ -1,0 +1,23 @@
+# error: 6: this `const` cannot be computed: index 3 is outside of the 2 elements
+# error: 8: this `const` cannot be computed while compiling, since this only works in a running program. Leave out the `const`, and the program does it
+# error: 10: this `const` cannot be computed: this stops
+# error: 13: the value of this `const` depends on itself
+# error: 22: this `const` cannot be computed: in a method
+def helper(x: i32) -> i32 = [1, 2][x]
+def first() -> i32 = const helper(3)
+def second() -> () = const print("x")
+# Also where it is never used
+def third(x: T) -> () for T: type = const panic("this stops")
+
+# It needs its own value.
+def fourth() -> i32 = const fifth()
+def fifth() -> i32 = fourth()
+
+# Without a value, and nothing is wrong with that.
+def nothing: () = (if false: panic("never"))
+def sixth() -> () = const (if 1 > 2: panic("never"))
+
+def type Box for T: type = {x: T}
+def (ToString & Box[T]).toString(self: Box[T]) -> String for T: type = const stop()
+def stop() -> String = panic("in a method")
+def main() -> () = ()

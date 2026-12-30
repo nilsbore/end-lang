@@ -79,6 +79,9 @@ impl Closure {
 /// Capture fields instead of whole variables, in all functions without a name.
 pub fn split(expr: &mut Expr) {
     expr.children_mut(&mut split);
+    if let ExprKind::Fixed(closure) = &mut expr.kind {
+        split(&mut closure.body.value);
+    }
     let ExprKind::Closure(closure) = &mut expr.kind else { return };
     split(&mut closure.body.value);
 

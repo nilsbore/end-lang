@@ -3582,3 +3582,26 @@ fn constants_are_sizes() {
     rejects("def n: i32 = n + 1\ndef f() -> Array[i32, n] = [1]", "the value of `n` depends on itself");
     rejects("def n: i32 = 2147483647 + 1\ndef f() -> Array[i32, n] = [1]", "the constant `n` cannot be computed: integer overflow");
 }
+
+#[test]
+fn constants_in_functions() {
+    accepts("def f(n: i32) -> i32 = n + const g(3)\ndef g(n: i32) -> i32 = const n2 + 1\ndef n2: i32 = 2");
+    accepts("def f() -> Vec[f64] =\n    let v: Vec[f64] = const [1, 2]\n    v.share");
+    accepts("def f() -> i32 = const:\n    let all: Vec[i32] = []\n    for i in range(0, 3): all.mut.push(i)\n    all.fold(0, fn(a, b) => a + b)");
+    accepts("def f(x: T) -> T for T: type =\n    let table = const [1, 2].map(fn(y) => y + 1)\n    print(table[0])\n    x.share");
+    accepts("def f() -> (i32) -> i32 = const fn(x) => x + 1");
+    accepts("def f(x: i32) -> () =\n    const (if 1 > 2: panic(\"no\"))\n    print(fn() => x + const 2)\ndef print(f: () -> i32) -> () = ()");
+    let known = "a `const` is computed by the compiler, which does not know the value of `n`";
+    rejects("def f(n: i32) -> i32 = const n + 1", known);
+    rejects("def f() -> i32 =\n    let n = 1\n    (const 1 + n)", known);
+    rejects("def f(n: i32) -> () -> i32 = fn() => const n", known);
+    rejects("def f(x: T) -> i32 for T: type =\n    let y = const None[T]\n    1", "a `const` is computed once, so it cannot depend on `T`");
+    rejects("def f(a: Array[i32, N]) -> i32 for N: size = const N + 1", "it cannot depend on `N`");
+    rejects("def f() -> Option[i32] = Some(const Some(1)?)", "`?` returns from a function, and this is a constant");
+    rejects("def f() -> i32 = const:\n    return 1", "a `return` cannot leave a `const`");
+    rejects("def f() -> () =\n    for i in range(0, 3):\n        const:\n            break", "`break`");
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef (S & Vec[T]).s(x: Vec[T]) -> i32 for T: S = const [none[T]()].len()\ndef none() -> Option[A] for A: type = None", "cannot depend on `T`");
+    // Nobody but the compiler owns it.
+    rejects("def f() -> Vec[i32] =\n    let v = const [1]\n    v.mut.push(1)\n    [1]", "constant");
+    rejects("def f() -> i32 = const \"a\"", "expected `i32`, found `String`");
+}

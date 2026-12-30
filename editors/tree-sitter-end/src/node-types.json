@@ -70,6 +70,10 @@
         "named": true
       },
       {
+        "type": "const",
+        "named": true
+      },
+      {
         "type": "float",
         "named": true
       },
@@ -809,6 +813,44 @@
         },
         {
           "type": "let_condition",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "const",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_statement",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        },
+        {
+          "type": "if",
+          "named": true
+        },
+        {
+          "type": "match",
           "named": true
         }
       ]
@@ -2739,6 +2781,10 @@
     "type": "comment",
     "named": true,
     "extra": true
+  },
+  {
+    "type": "const",
+    "named": false
   },
   {
     "type": "constructor",

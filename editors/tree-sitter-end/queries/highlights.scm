@@ -91,6 +91,7 @@
 [
   "def"
   "fn"
+  "const"
 ] @keyword.function
 
 (test) @keyword.function

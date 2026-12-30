@@ -10,6 +10,7 @@
 mod body;
 pub mod borrows;
 mod captures;
+mod constants;
 mod declarations;
 pub mod foreign;
 pub mod infer;
@@ -175,7 +176,9 @@ fn check_all<'a>(
     // Others only need those that are generic, or for C.
     let is_skipped = |id: FuncId| {
         let is_known = known.get(id.module).copied().unwrap_or(false) && !env.is_library(id.module);
-        is_known && env.func(id).generics.is_empty() && !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body)
+        // The compiler computes what is in a `const`, so it has to be there.
+        let func = names[id.module].funcs[id.index].func;
+        is_known && !func.has_const && env.func(id).generics.is_empty() && !foreign::is_foreign(&env, id, &func.body)
     };
 
     let mut work = Vec::new();
@@ -243,11 +246,14 @@ fn check_all<'a>(
         }
         (module - 1, error)
     });
-    let errors = errors.collect();
+    let errors: Vec<ModuleError> = errors.collect();
     let analysis = if is_indexing { analysis(names, &env, &mut checked) } else { Analysis::default() };
     let funcs = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.funcs.len()).map(move |index| FuncId { module, index }));
     let skipped = funcs.filter(|id| is_skipped(*id)).collect();
     let imports = interface::imports(names);
+    if errors.is_empty() {
+        constants::collect(&mut env, &mut checked);
+    }
     (Checked { env, modules: checked, imports, skipped, sources: definitions }, errors, analysis)
 }
 

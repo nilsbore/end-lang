@@ -5,6 +5,7 @@
 
 use super::borrows;
 use super::captures;
+use super::constants;
 use super::foreign;
 use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
@@ -56,6 +57,8 @@ struct Frame {
     captures: Vec<(LocalId, LocalId, Span)>,
     /// The loops around this.
     loops: Vec<Loop>,
+    /// It is a `const`, which no `return` can leave.
+    is_const: bool,
 }
 
 struct Loop {
@@ -76,7 +79,7 @@ struct Loop {
 
 impl Frame {
     fn new(result: Ty) -> Self {
-        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new(), loops: Vec::new() }
+        Frame { locals: Vec::new(), scopes: vec![HashMap::new()], result, captures: Vec::new(), loops: Vec::new(), is_const: false }
     }
 
     fn find(&self, name: &str) -> Option<LocalId> {
@@ -197,6 +200,10 @@ pub fn check_func(
     let value = checker.assigned(body, want);
     checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
     let (mut body, mut errors) = checker.finish(value);
+    if let (Some((param, span)), true) = (constants::open_type(&mut body.value), errors.is_empty()) {
+        let message = format!("a `const` is computed once, so it cannot depend on `{}`", param);
+        errors.push(Diagnostic::new(message, span));
+    }
     if errors.is_empty() {
         errors = check_ownership(env, Some(def), &mut body);
     }
@@ -328,6 +335,9 @@ fn check_closures(
     errors: &mut Vec<Diagnostic>,
 ) {
     expr.children_mut(&mut |child| check_closures(env, child, found, errors));
+    if let ExprKind::Fixed(closure) = &mut expr.kind {
+        errors.append(&mut check_ownership_with(env, None, &mut closure.body, &[]));
+    }
     let ExprKind::Closure(closure) = &mut expr.kind else { return };
     let captured = found.captured.get(&(&**closure as *const _)).cloned().unwrap_or_default();
     let func = borrows::signature(closure, &expr.span);
@@ -1115,6 +1125,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::QualifiedIdent(name) => self.name(name, &span, hint),
             ast::Expr::Try(value) => self.try_(value, &span, hint),
             ast::Expr::Control(control) => self.block_expr(control, &span, Want::Value),
+            ast::Expr::Const(value) => self.fixed(value, &span, hint),
             ast::Expr::Unary(op, operand) => self.unary(*op, operand, &span, hint),
             ast::Expr::Binary(left, op, right) => self.binary(left, *op, right, &span),
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
@@ -1622,6 +1633,31 @@ impl<'a> BodyChecker<'a> {
         self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
     }
 
+    /// `const f(x)`, which is like a function that uses nothing around it.
+    fn fixed(&mut self, value: &ControlExpr, span: &Span, hint: Option<&Ty>) -> Expr {
+        let around = std::mem::replace(&mut self.frame, Frame { is_const: true, ..Frame::new(Ty::Error) });
+        self.outer.push(around);
+        let value = match value {
+            ControlExpr::Expr(value) => self.expr(value, hint),
+            block => self.control(block, span, Want::Value),
+        };
+        let around = self.outer.pop().expect("it was just added");
+        let frame = std::mem::replace(&mut self.frame, around);
+        if let Some((outer, _, place)) = frame.captures.first() {
+            let message = format!("a `const` is computed by the compiler, which does not know the value of `{}`", self.frame.locals[*outer].name);
+            self.error(message, place);
+            return error_expr(span);
+        }
+        if value.ty.is_changing() {
+            return self.failed("a function that can change something cannot be a constant", span);
+        }
+        // One that always stops has no value, which is fine if that is what somebody wants to say.
+        let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), spreads: Vec::new(), index: None };
+        let kind = ExprKind::Fixed(Box::new(typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body }));
+        Expr { kind, ty, span: span.clone() }
+    }
+
     fn object(
         &mut self,
         fields: &Args,
@@ -1760,7 +1796,7 @@ impl<'a> BodyChecker<'a> {
             // It is only computed once.
             _ => {
                 let is_lent = matches!(value.ty, Ty::Held(..))
-                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_))
+                    || matches!(value.kind, ExprKind::Index(..) | ExprKind::Const(_) | ExprKind::Fixed(_))
                     || self.gives_ref(&value);
                 let id = self.declare(String::new(), value.ty.clone());
                 let place = Expr { kind: ExprKind::Local(id), ty: value.ty.clone(), span: value.span.clone() };
@@ -2402,7 +2438,9 @@ impl<'a> BodyChecker<'a> {
     fn known_names(&self) -> Vec<String> {
         let frames = self.outer.iter().chain([&self.frame]);
         let locals = frames.flat_map(|frame| frame.scopes.iter().flatten().map(|(name, _)| name.clone()));
-        locals.chain(index::in_scope(self.env, self.module, false).into_iter().map(|other| other.name)).collect()
+        // Something always comes after a `const`, so it is not what somebody has misspelled, but looks like `count`.
+        let others = index::in_scope(self.env, self.module, false).into_iter().filter(|other| other.name != "const");
+        locals.chain(others.map(|other| other.name)).collect()
     }
 
     fn undefined(&self, name: &ast::QualifiedType) -> String {
@@ -3473,6 +3511,9 @@ impl<'a> BodyChecker<'a> {
                 loop_.has_continue = true;
                 return Expr { kind: ExprKind::Continue, ty: Ty::Never, span: span.clone() };
             }
+            Statement::Return(_) if self.frame.is_const => {
+                return self.failed("a `return` cannot leave a `const`, which the compiler computes before the function runs", span);
+            }
             Statement::Return(value) => {
                 let result = self.frame.result.clone();
                 let before = self.errors.len();
@@ -3569,8 +3610,8 @@ impl<'a> BodyChecker<'a> {
             let message = format!("`?` is for an `Option` or a `Result`, not for `{}`", self.show(&value.ty));
             return self.failed(message, &value.span);
         };
-        if self.is_constant && self.outer.is_empty() {
-            return self.failed("`?` returns from a function, and this is a constant", span);
+        if self.is_constant && self.outer.is_empty() || self.frame.is_const {
+            return self.failed("`?` returns from a function, and this is a constant. Use `orPanic()`, which is an error of the compiler here", span);
         }
         let is_result = Some(id) == result;
         // Nothing may have said yet what a function without a name gives.

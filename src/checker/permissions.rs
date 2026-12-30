@@ -402,7 +402,7 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
             ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
-            ExprKind::Const(_) => Mode::Shared,
+            ExprKind::Const(_) | ExprKind::Fixed(_) => Mode::Shared,
             ExprKind::Func(id, args) => {
                 let func = self.env.func(*id);
                 self.owning_function(func, args, &expr.span);

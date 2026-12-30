@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), not started.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), step 1 is done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1261,7 +1261,7 @@ What was considered instead:
 
 **Steps.** After each, everything works, and there is only one way to do things
 
-- [ ] 1. `const` in expressions, and `const:`. The first version has that, and it can be taken over without the templates
+- [x] 1. `const` in expressions, and `const:`. Taken over from the first version. It cannot depend on any type parameter yet. That comes with `const for`
 - [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples.
   This also moves the writing out to code generation, so it shows early if the plan holds
 - [ ] 3. `const let` and `const if`

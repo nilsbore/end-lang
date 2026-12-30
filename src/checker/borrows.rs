@@ -462,6 +462,7 @@ impl<'a> Builder<'a> {
             ExprKind::Local(_) => unreachable!("a path"),
             ExprKind::Literal(_)
             | ExprKind::Const(_)
+            | ExprKind::Fixed(_)
             | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Builtin

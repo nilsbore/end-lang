@@ -181,10 +181,15 @@ fn with_files((module, mut error): ModuleError) -> ModuleError {
 /// The error for a constant without a value. Modules are those of `Env`, also in notes.
 fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     let def = env.const_(mistake.id);
+    let (name, what) = match def.is_nameless {
+        true => ("this `const`".to_string(), "this `const`".to_string()),
+        false => (format!("`{}`", def.name), format!("the constant `{}`", def.name)),
+    };
     let message = match mistake.problem {
-        Problem::DependsOnItself => format!("the value of `{}` depends on itself", def.name),
-        Problem::Stops(message) => format!("the constant `{}` cannot be computed: {}", def.name, message),
+        Problem::DependsOnItself => format!("the value of {} depends on itself", name),
+        Problem::Stops(message) => format!("{} cannot be computed: {}", what, message),
         Problem::Impossible(why) if is_size => format!("the size `{}` cannot be computed while compiling, since {}", def.name, why),
+        Problem::Impossible(why) if def.is_nameless => format!("{} cannot be computed while compiling, since {}. Leave out the `const`, and the program does it", what, why),
         Problem::Impossible(why) => format!(
             "the constant `{0}` cannot be computed while compiling, since {1}. With `def lazy {0}`, the program computes it when it first uses it",
             def.name, why
@@ -203,7 +208,7 @@ fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     };
     if let Some((first, others)) = calls.split_last() {
         others.iter().take(SHOWN_CALLS).for_each(|call| note("called here".to_string(), call));
-        note(format!("`{}` needs it here", def.name), first);
+        note(if def.is_nameless { "the `const` needs it here".to_string() } else { format!("`{}` needs it here", def.name) }, first);
     }
     (*module, error)
 }
@@ -329,6 +334,8 @@ impl ModuleWriter<'_> {
                 placed(&cases.iter().find(|case| case.number == *number).expect("it is one of the cases").values, parts)
             }
             (Shape::Plain(_), Value::Int(_) | Value::Float(_)) => Vec::new(),
+            // Nobody sets a `()`, as with an `if` without an `else`.
+            (Shape::Record(fields), Value::Nothing) if fields.is_empty() => Vec::new(),
             (shape, value) => unreachable!("{:?} as {:?}", value, shape),
         }
     }
