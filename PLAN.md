@@ -421,7 +421,7 @@ Choices made on the way, all open to change:
 
 - Integer overflow and division by zero stop the program with a message, the position and exit code 101.
 - Integer division rounds towards zero, and the remainder has the sign of the left operand.
-- A constant is computed when it is first used, unless the compiler can do it (2026-12-29). One that depends on itself is an error.
+- A `lazy` constant is computed when it is first used, and all others by the compiler (2026-12-30). One that depends on itself is an error.
   With threads, each has its own state (2026-12-27). There was one lock for all: a task that a constant waited for could not use another one, and
   a constant that started the first task let two threads compute the same one
 - `main` gives `i32`, the exit code, or `()`.
@@ -501,7 +501,7 @@ Choices made on the way, all open to change:
 - [x] Errors, step 4: `E | Timeout` in generic code
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
-- [x] Constants that are computed while compiling, where that is possible
+- [x] Constants that are computed while compiling, and `def lazy`
 
 #### Threads
 
@@ -1031,9 +1031,12 @@ How functions without a name work, all open to change:
 
 #### Constants while compiling
 
-**Done (2026-12-29): try it.** The compiler runs the code of each constant. If that works, the value becomes data of the program. If the code needs something
-that is not possible while compiling, the program computes it at first use, as before. So there is no new syntax, nothing has to be marked,
-and `def start: Instant = Instant.now()` stays right.
+**Done (2026-12-29):** the compiler runs the code of each constant, and the value becomes data of the program.
+
+**Decided (2026-12-30): what the compiler cannot compute is an error,** and `def lazy start: Instant = Instant.now()` leaves it to the program, when it first uses it.
+At first, that happened without a word. But nobody could see which constants are free and which cost something, one could change from the first to the second
+without anybody noticing, and a file was read wherever the program happened to be then. With this, `def x: T = ...` is a promise, so nothing else has to
+force it. A `lazy` one is never computed by the compiler, and one that needs it has to be `lazy` too.
 
 What that gives: tables such as `codes` in `std.hpack`, and regular expressions in constants, cost nothing when a program runs. A wrong pattern in one of those is an
 error of the compiler. And it is a second opinion about `emit.rs`, which the proofs do not cover.
@@ -1050,16 +1053,19 @@ program is checked anyway, and it cannot do harm: using what was released stops 
 - It has a stack of its own, so that a deep recursion cannot end the compiler
 
 **What is possible:** a `builtin` works if `natives.rs` has it. A test makes sure that somebody has decided about each. Files, the clock, threads, `onRelease` and
-`= c` are not possible. Neither is what can differ between systems: `isWindows`, `sin` and the like, and every operation that gives a NaN.
+`= c` are not possible, and so neither is a `Mutex`.
 
-- A value with a function or a handle of the runtime in it, such as a `Mutex`, is left to the program. So is one of more than 1 MB
-- The limits count statements and copies, and never measure time, or the same program would be compiled differently on a slow computer. A constant that never ends
-  takes 40 ms
+- `sin` and the like can round in another way than on the computer that runs the program. LLVM computes them while compiling too, if it sees the argument
+- A function is data too, with what it has captured. The file of constants has a copy of its code if it has no name. A constant with one is never in other modules, since that
+  code can say where it is in the file
+- The value can have at most 4 MB
+- The limits count statements and copies, and never measure time, or some programs would not compile on a slow computer. A constant that never ends
+  takes 200 ms until the error
 - **Decided (2026-12-29):** a `panic`, an overflow or a wrong index is an error of the compiler, at the place where it happens, with a note at the constant.
   That is also so if nothing uses the constant, so some programs do not compile any more. The other way was to leave such constants to the
   program, which hides a mistake that is known
 - `dacapo check` and the language server find these errors too
-- One that depends on itself is only an error if it really does, or if the program has to compute it. `if true: 1 else: b` in `a` never asks for `b`
+- One that depends on itself is only an error if it really does, or if it is `lazy`. `if true: 1 else: b` in `a` never asks for `b`
 
 **Where the value goes.** A module must not depend on bodies in other modules, and the value of a constant does: `def a: i32 = f()` changes with the body
 of `f`. If it were in the object file of its module, a build after a change would use an old value.
@@ -1084,11 +1090,6 @@ free its memory any more before it ends, which saves 15.
 - `tests/run/builtins.end` calls the functions that are written twice, with many values. That showed that Rust can know a newer Unicode than the runtime, so
   `characters.rs` reads the tables of `unicode.c`
 - `nothing_is_missed` in `src/changes.rs` also compares the file of constants
-
-What could be better:
-
-- [ ] A constant with a function in it that captures nothing could be data as well
-- [ ] `graphemes()` is not possible yet
 
 #### Functions that change what they capture
 

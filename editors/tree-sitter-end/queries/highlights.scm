@@ -107,6 +107,7 @@
   "ref"
   "mut"
   (private)
+  (lazy)
   (without_copy)
 ] @keyword.storage.modifier
 

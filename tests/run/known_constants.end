@@ -1,4 +1,4 @@
-# Constants that the compiler computes, and others that it has to leave to the program.
+# Constants that the compiler computes, and `lazy` ones that the program does.
 def type Tree without copy = {n: i32, kids: Vec[Tree]}
 def type Shape = | Empty | Circle(f64) | Named(String, i8)
 def type Meters = {value: f64}
@@ -24,9 +24,13 @@ def same: (Vec[i32], Vec[i32]) = (primes, primes)
 def total: i32 = primes.fold(0, fn(a, b) => a + b) + later
 def later: i32 = lengths["three"]
 
-# These are left to the program.
-def start: Instant = Instant.now()
-def counter: Mutex[i32] = Mutex.new(5)
+def lazy start: Instant = Instant.now()
+def lazy counter: Mutex[i32] = Mutex.new(5)
+# It would never end, but nobody asks for it.
+def lazy endless: i32 = forever(1)
+def lazy uses_start: bool = start.elapsed() < seconds(60)
+
+# Functions, with what they have captured
 def adder: (i32) -> i32 = plus(day)
 def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
 def sum: i32 = plus(1)(2)
@@ -35,8 +39,12 @@ def many: Vec[i64] = collect(range(0, 200000)).map(fn(x) => i64(x))
 def deep: i32 = count(30000)
 def count(n: i32) -> i32 = if n == 0: 0 else: 1 + count(n - 1)
 def wave: f64 = sin(0.0) + cos(0.0)
-# It would never end, but nobody asks for it.
-def endless: i32 = forever(1)
+def speakers: Vec[(String) -> String] = [loud, fn(s) => s + letter.toString(), named(primes.share, "-")]
+def loud(s: String) -> String = s.toUpper()
+def named(list: Vec[i32], between: String) -> (String) -> String = fn(s) => s + between + list.len().toString()
+def not_a_number: f64 = 0.0 / 0.0
+def flags: Vec[String] = "🇩🇪e\u{301}👩‍👧".graphemes().toVec()
+def config: Path = path("a\\b") / "c"
 def forever(n: i32) -> i32 =
     let i = n
     while i > 0: i = i % 7 + 1
@@ -83,7 +91,12 @@ def main() -> () =
         words["three"] = i
         list[list.len() - 1] + words["three"] + lengths["three"])
     print(sums.fold(0, fn(a, b) => a + b))
-    print(start.elapsed() < seconds(60))
+    print(uses_start)
     counter.change(fn(n) => n = n + 1)
     print(counter.get())
+    print(speakers.map(fn(f) => f("abc")).items().join(" "))
+    let more = speakers.share
+    more.mut.push(fn(s) => s)
+    print(more.len() - speakers.len())
+    print((not_a_number == not_a_number, not_a_number, flags.len(), config.name()))
     print((adder(1), sum, uses_adder, many.len(), many[199999], deep, wave))

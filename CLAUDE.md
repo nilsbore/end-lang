@@ -122,6 +122,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Intersection types**: `i32 & Add` creates a subtype of both i32 and Add. `A | B & C` is an `A`, or both a `B` and a `C`
 - **One of several types**: `NotFound | BadNumber`, taken apart with `match`
 - **Method syntax sugar**: `def Person.method(self: Person) -> ()` equivalent to open/close blocks
+- **Constants**: `def primes: Vec[i32] = collect(range(2, 100)).filter(isPrime)` is computed by the compiler, and `def lazy start: Instant = Instant.now()` by the program
 - **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
 - **Module system**: Export-at-definition with `export def`, Python-style imports with `from module import item`
 - **Cross-module type checking**: Full intersection type system works across module boundaries
@@ -904,7 +905,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `memory_is_released` runs the same programs under valgrind, if it is installed
 - `tests/messages` has the drawn errors for each stage. Look at them after changing a message:
   `UPDATE_MESSAGES=1 cargo test --test programs messages` writes them again
-- A `tests/constant_fail` program has mistakes in constants, which both `check` and `run` find
+- A `tests/constant_fail` program has constants that stop, or that only a running program could compute, which both `check` and `run` find
 - `programs_do_the_same_without_compiling_them` runs those of `tests/run` with `dacapo run --interpret`, which is only for work on the compiler. `tests/random.rs` does that too. It shows if
   `run.rs` and `emit.rs` do not do the same. `tests/run/builtins.end` is for the functions that are written twice
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
@@ -981,8 +982,8 @@ End-lang enforces a clear distinction between **module boundaries** and **local 
 
 #### **Module Boundaries (Required Type Annotations)**
 - **Functions**: `def func(x: T, y: U) -> V` - all parameters and return types must be explicit
-- **Constants**: `def name: T = value` - type must be explicitly declared. The compiler computes the value if it can. If that stops, such as with a wrong pattern for `regex`, it is an
-  error. What needs a file, the time, a `Mutex` or much work is computed when the program first uses it
+- **Constants**: `def name: T = value` - type must be explicitly declared. The compiler computes the value. If that stops, such as with a wrong pattern for `regex`, or is not possible, it is an
+  error. `def lazy name: T = value` is for what needs a file, the time, a `Mutex` or much work. The program computes it when it first uses it. `lazy` is an ordinary name everywhere else
 - **Type definitions**: `def type A = {fields...}` - structural definition required
 - **Trait definitions**: `def trait T = {members...}` - all member types must be explicit
 
@@ -1202,7 +1203,7 @@ Rules that are easy to miss:
 - Arithmetic that overflows, and division by zero, stop the program with a message and exit code 101
 - A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
-- Constants that the compiler cannot compute are computed when first used (`endc --trace` says which ones, and why). Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
+- Constants that are `lazy` are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

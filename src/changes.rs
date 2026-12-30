@@ -144,7 +144,7 @@ mod tests {
             is_same.then(|| code.as_ref().map(|(_, calls)| calls.clone()).unwrap_or_default())
         };
         let texts: Vec<_> = files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
-        let code = generate(&checked, &texts, None, needs, &known_constants, 1, false, false, false, is_optimized).map_err(|errors| format!("{:?}", errors))?;
+        let code = generate(&checked, &texts, None, needs, &known_constants, 1, false, false, false, is_optimized, false).map_err(|errors| format!("{:?}", errors))?;
         let kept = |code: Option<Code>| code.map(|code| (code.llvm, code.calls));
         let constants = match code.constants {
             Constants::Known => before.expect("somebody knew it").constants.clone(),

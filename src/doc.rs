@@ -755,7 +755,8 @@ fn highlighted(text: &[char], tokens: &[Spanned<Token>], span: Span, link: &dyn 
             matches!(other, Some((Token::Ident(word), _)) if word == name)
         };
         let is_keyword = match token {
-            Token::Ident(_) => is(0, "without") && is(1, "copy") || is(0, "copy") && is(-1, "without"),
+            Token::Ident(_) => is(0, "without") && is(1, "copy") || is(0, "copy") && is(-1, "without")
+                || is(0, "lazy") && index > 0 && tokens[index - 1].0 == Token::Def && matches!(tokens.get(index + 1), Some((Token::Ident(_), _))),
             // Some words are names after a dot, as in `File.open(path)`.
             Token::Open | Token::Close | Token::From | Token::Import if index > 0 && tokens[index - 1].0 == Token::Dot => false,
             Token::BoolType | Token::CharType | Token::Wildcard | Token::Bool(_) => false,

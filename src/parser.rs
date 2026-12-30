@@ -172,6 +172,9 @@ impl Parser {
             ("`(` or `:` after the name", _, Token::Less) => {
                 "Type parameters come last, as in `def name(x: T) -> T for T: type = ...`".to_string()
             }
+            ("`(` or `:` after the name", Some(Token::Ident(word)), Token::Ident(name)) if word == "const" => {
+                format!("Every `def {}: T = ...` is a constant", name)
+            }
             ("`->`", _, _) => "Every function says what it gives, as in `-> i32`, or `-> ()` for nothing".to_string(),
             ("`:`", Some(Token::Ident(name)), Token::Comma | Token::RParen) => {
                 format!("Every parameter has a type, as in `{}: i32`", name)
@@ -546,8 +549,16 @@ impl Parser {
             if let ("test", Token::Str(_)) = (&word[..], self.peek_at(1)) {
                 return Ok(Def::Func(self.test()?));
             }
+            // Only a special word in front of a name.
+            if let ("lazy", Token::Ident(name)) = (&word[..], self.peek_at(1)) {
+                if *self.peek_at(2) != Token::Colon {
+                    return self.error(format!("only a constant can be `lazy`, as in `def lazy {}: i32 = ...`", name));
+                }
+                self.advance();
+                return Ok(Def::Const(self.constant(true)?));
+            }
             match self.peek_at(1) {
-                Token::Colon => return Ok(Def::Const(self.constant()?)),
+                Token::Colon => return Ok(Def::Const(self.constant(false)?)),
                 Token::LParen => return Ok(Def::Func(self.function(None)?)),
                 Token::Dot | Token::DoubleColon | Token::Amp | Token::LBracket => {}
                 _ => {
@@ -616,7 +627,7 @@ impl Parser {
         Ok(Implement { open: Open { ty, generics, exported: false }, equals })
     }
 
-    fn constant(&mut self) -> Parse<Const> {
+    fn constant(&mut self, is_lazy: bool) -> Parse<Const> {
         let name = self.name("a constant name")?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
@@ -624,6 +635,7 @@ impl Parser {
         self.expect(Token::Assign)?;
         let value = Box::new(self.maybe_indented(Self::expression)?);
         Ok(Const {
+            is_lazy,
             name,
             ty,
             generics,
@@ -1711,6 +1723,21 @@ mod tests {
                 assert!(const_def.exported, "Const should be exported");
             }
             _ => panic!("Expected const definition"),
+        }
+    }
+
+    #[test]
+    fn lazy_is_only_a_word_in_front_of_a_constant() {
+        let program = parse_program("def lazy a: i32 = 1\nexport def lazy lazy: i32 = 2\ndef lazy: i32 = 3\ndef lazy() -> i32 = 4").unwrap();
+        let shown = program.defs.iter().map(|def| match def {
+            Def::Const(def) => format!("{} {} {}", def.name.0, def.is_lazy, def.exported),
+            Def::Func(def) => format!("{}()", def.ident),
+            other => panic!("{:?}", other),
+        });
+        assert_eq!(shown.collect::<Vec<_>>(), ["a true false", "lazy true true", "lazy false false", "lazy()"]);
+        for (source, message) in [("def lazy f() -> i32 = 1", "only a constant can be `lazy`"), ("def const a: i32 = 1", "Every `def a: T = ...` is a constant")] {
+            let errors = parse_program(source).unwrap_err();
+            assert!(errors[0].message.contains(message), "{}", errors[0].message);
         }
     }
 

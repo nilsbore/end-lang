@@ -361,6 +361,8 @@ pub struct Trait {
 
 #[derive(Debug)]
 pub struct Const {
+    /// The program computes it when it first uses it, and not the compiler.
+    pub is_lazy: bool,
     pub name: Spanned<String>,
     pub ty: Spanned<Type>,
     pub generics: Option<Generics>,

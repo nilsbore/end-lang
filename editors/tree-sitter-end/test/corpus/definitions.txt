@@ -190,6 +190,7 @@ def File.open(path: Path) -> Result[Reader, FileError] = c
 def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] = None
 def twice(f: mut () -> ()) -> () = f()
 def answer: i32 = 42
+def lazy start: Instant = now()
 def test "an empty text has no words" =
     assertEqual(words(""), [])
 
@@ -270,6 +271,13 @@ def test "an empty text has no words" =
     (identifier)
     (type_identifier)
     (integer))
+  (constant_definition
+    (lazy)
+    (identifier)
+    (type_identifier)
+    (call
+      (identifier)
+      (arguments)))
   (test_definition
     (test)
     (string

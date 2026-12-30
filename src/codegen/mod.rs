@@ -91,6 +91,7 @@ struct Program<'a> {
     /// The constants, if modules can have the values of those that are open. That lets LLVM see them. Without optimizations, it does not look, and
     /// they can be computed later, only as far as somebody needs them.
     inlined: Option<Arc<Computed>>,
+    is_for_windows: bool,
 }
 
 impl<'a> Program<'a> {
@@ -111,6 +112,7 @@ impl<'a> Program<'a> {
             shows_functions: false,
             checks_promises: false,
             inlined: None,
+            is_for_windows: cfg!(windows),
         }
     }
 
@@ -204,6 +206,7 @@ pub fn generate(
     shows_functions: bool,
     checks_promises: bool,
     is_optimized: bool,
+    is_for_windows: bool,
 ) -> Result<Generation, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
@@ -224,13 +227,14 @@ pub fn generate(
     if trace {
         println!("{:#?}", program.modules);
     }
+    program.is_for_windows = is_for_windows;
     program.placed = placed_functions(&program);
     program.has_tests = tests.is_some();
     program.shows_functions = shows_functions;
     program.checks_promises = checks_promises;
     let is_used = |module: usize| !matches!(needs.get(module), Some(Need::Unused));
     if is_optimized {
-        let computed = Computed::new(&program, &is_used, &|_| true).with_open(&program);
+        let computed = Computed::new(&program, &is_used, &|_| true);
         program.inlined = Some(Arc::new(computed));
     }
     let program = program;
@@ -273,7 +277,7 @@ pub fn generate(
             let is_wanted = |id| wanted.contains(emit::const_symbol(env, id).as_str());
             let compute = || Arc::new(Computed::new(&program, &|module| is_used[module], &is_wanted));
             let computed = program.inlined.clone().unwrap_or_else(compute);
-            let constants::Constants { generated: mut found, read } = constants::write(&program, computed, &wanted, trace);
+            let constants::Constants { generated: mut found, read } = constants::write(&program, computed, &wanted, &|module| is_used[module]);
             errors.append(&mut found.errors);
             let code = (!found.calls.is_empty()).then(|| Code {
                 llvm: std::mem::take(&mut found.text),

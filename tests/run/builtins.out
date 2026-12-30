@@ -523,6 +523,7 @@ inf|inf|inf|inf|inf|nan inf inf inf
 false|false|false|true|true|false
 -1|-1|0
  true
+ 
 1
 [a] 1 16421548764506665669
 A|a|a|a|a|aa|ä
@@ -531,6 +532,8 @@ a | a a
 true|true|false|false|true|true
 -1|0|0
 97 true
+a 1
+a
 0aaa
 11
 [Grüße aus Köln] 17 9532142239047816330
@@ -541,6 +544,21 @@ true|false|false|false|true|false
 -1|8|0
 71|114|195|188|195|159|101|32|97|117|115|32|75|195|182|108|110 true
 true rüße aus Köl
+G|r|ü|ß|e| |a|u|s| |K|ö|l|n 1|1|2|2|1|1|1|1|1|1|1|2|1|1
+n
+l
+ö
+K
+ 
+s
+u
+a
+ 
+e
+ß
+ü
+r
+G
 0GGG
 1rrr
 2üüü
@@ -564,6 +582,16 @@ true|false|false|false|true|false
 -1|4|0
 32|32|115|112|97|99|101|115|9 true
 true  spaces
+ | |s|p|a|c|e|s|	 1|1|1|1|1|1|1|1|1
+	
+s
+e
+c
+a
+p
+s
+ 
+ 
 0   
 1   
 2sss
@@ -582,6 +610,15 @@ false|false|false|false|false|false
 -1|-1|0
 206|145|206|163|32|206|145|206|163|206|145|32|206|163 true
 false �Σ ΑΣΑ �
+Α|Σ| |Α|Σ|Α| |Σ 2|2|1|2|2|2|1|2
+Σ
+ 
+Α
+Σ
+Α
+ 
+Σ
+Α
 0ΑΑΑ
 2ΣΣΣ
 4   
@@ -599,6 +636,16 @@ false|false|false|false|false|false
 -1|-1|0
 199|134|32|197|137|32|195|159|32|196|176|32|196|177 true
 false � ŉ ß İ �
+ǆ| |ŉ| |ß| |İ| |ı 2|1|2|1|2|1|2|1|2
+ı
+ 
+İ
+ 
+ß
+ 
+ŉ
+ 
+ǆ
 0ǆǆǆ
 2   
 3ŉŉŉ
@@ -617,6 +664,14 @@ false|false|false|false|false|false
 -1|-1|0
 230|151|165|230|156|172|232|170|158|32|227|131|134|227|130|185|227|131|136 true
 false ��本語 テス�
+日|本|語| |テ|ス|ト 3|3|3|1|3|3|3
+ト
+ス
+テ
+ 
+語
+本
+日
 0日日日
 3本本本
 6語語語
@@ -633,6 +688,12 @@ false|false|false|false|false|false
 -1|-1|0
 240|159|135|169|240|159|135|170|32|240|159|145|169|226|128|141|240|159|145|169|226|128|141|240|159|145|167|32|195|169 true
 false ���🇪 👩‍👩‍👧 �
+🇩🇪| |👩‍👩‍👧| |é 8|1|18|1|2
+é
+ 
+👩‍👩‍👧
+ 
+🇩🇪
 0🇩🇩🇩
 4🇪🇪🇪
 8   
@@ -652,6 +713,13 @@ true|true|false|false|true|false
 2|0|0
 97|44|98|44|44|99 true
 true ,b,,
+a|,|b|,|,|c 1|1|1|1|1|1
+c
+,
+,
+b
+,
+a
 0aaa
 1,,,
 2bbb
@@ -666,6 +734,9 @@ true ,b,,
 false|false|false|false|true|false
 -1|-1|0
 49|50 true
+1|2 1|1
+2
+1
 0111
 1222
 111
@@ -676,6 +747,9 @@ false|false|false|false|true|false
 false|false|false|false|true|false
 -1|-1|0
 45|55 true
+-|7 1|1
+7
+-
 0---
 1777
 111
@@ -686,6 +760,9 @@ false|false|false|false|true|false
 false|false|false|false|true|false
 -1|-1|0
 43|51 true
++|3 1|1
+3
++
 0+++
 1333
 111
@@ -697,6 +774,10 @@ false|false|false|false|true|false
 -1|-1|0
 49|101|53 true
 true e
+1|e|5 1|1|1
+5
+e
+1
 0111
 1eee
 2555
@@ -709,6 +790,10 @@ false|false|false|false|true|false
 -1|-1|0
 45|46|53 true
 true .
+-|.|5 1|1|1
+5
+.
+-
 0---
 1...
 2555
@@ -720,6 +805,9 @@ true .
 false|false|false|false|true|false
 -1|-1|0
 49|46 true
+1|. 1|1
+.
+1
 0111
 1...
 111
@@ -731,6 +819,11 @@ false|false|false|false|true|false
 -1|-1|0
 48|120|49|48 true
 true x1
+0|x|1|0 1|1|1|1
+0
+1
+x
+0
 0000
 1xxx
 2111
@@ -744,6 +837,26 @@ false|false|false|false|true|false
 -1|-1|0
 57|50|50|51|51|55|50|48|51|54|56|53|52|55|55|53|56|48|55 true
 true 22337203685477580
+9|2|2|3|3|7|2|0|3|6|8|5|4|7|7|5|8|0|7 1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1
+7
+0
+8
+5
+7
+7
+4
+5
+8
+6
+3
+0
+2
+7
+3
+3
+2
+2
+9
 0999
 1222
 2222
@@ -772,6 +885,26 @@ false|false|false|false|true|false
 -1|-1|0
 57|50|50|51|51|55|50|48|51|54|56|53|52|55|55|53|56|48|56 true
 true 22337203685477580
+9|2|2|3|3|7|2|0|3|6|8|5|4|7|7|5|8|0|8 1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1
+8
+0
+8
+5
+7
+7
+4
+5
+8
+6
+3
+0
+2
+7
+3
+3
+2
+2
+9
 0999
 1222
 2222
@@ -800,6 +933,27 @@ false|false|false|false|true|false
 -1|-1|0
 45|57|50|50|51|51|55|50|48|51|54|56|53|52|55|55|53|56|48|56 true
 true 922337203685477580
+-|9|2|2|3|3|7|2|0|3|6|8|5|4|7|7|5|8|0|8 1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1
+8
+0
+8
+5
+7
+7
+4
+5
+8
+6
+3
+0
+2
+7
+3
+3
+2
+2
+9
+-
 0---
 1999
 2222
@@ -829,6 +983,12 @@ false|false|false|false|true|false
 -1|-1|0
 49|101|57|57|57 true
 true e99
+1|e|9|9|9 1|1|1|1|1
+9
+9
+9
+e
+1
 0111
 1eee
 2999
@@ -843,6 +1003,10 @@ true|false|false|false|false|false
 -1|1|0
 110|97|110 true
 true a
+n|a|n 1|1|1
+n
+a
+n
 0nnn
 1aaa
 2nnn
@@ -854,6 +1018,8 @@ e e e e
 false|false|false|false|false|false
 -1|-1|0
 101 true
+e 1
+e
 0eee
 11
 [ x ] 6 10916522509885226496
@@ -864,6 +1030,10 @@ false|false|false|false|false|false
 -1|-1|0
 194|160|120|226|128|131 true
 false �x�
+ |x|  2|1|3
+ 
+x
+ 
 0   
 2xxx
 3   
@@ -876,6 +1046,10 @@ false|false|false|false|false|false
 -1|-1|0
 120|0|121 true
 true  
+x| |y 1|1|1
+y
+ 
+x
 0xxx
 1   
 2yyy
@@ -888,6 +1062,18 @@ false|false|true|false|false|false
 -1|-1|0
 101|110|100|115|32|119|105|116|104|32|195|159 true
 false nds with �
+e|n|d|s| |w|i|t|h| |ß 1|1|1|1|1|1|1|1|1|1|2
+ß
+ 
+h
+t
+i
+w
+ 
+s
+d
+n
+e
 0eee
 1nnn
 2ddd
@@ -908,6 +1094,56 @@ true|true|false|false|true|false
 38|27|0
 97|32|108|111|110|103|101|114|32|116|101|120|116|44|32|119|105|116|104|32|109|111|114|101|32|116|104|97|110|32|115|105|120|116|101|101|110|32|98|121|116|101|115|32|105|110|32|105|116 true
 true  longer text, with more than sixteen bytes in i
+a| |l|o|n|g|e|r| |t|e|x|t|,| |w|i|t|h| |m|o|r|e| |t|h|a|n| |s|i|x|t|e|e|n| |b|y|t|e|s| |i|n| |i|t 1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1
+t
+i
+ 
+n
+i
+ 
+s
+e
+t
+y
+b
+ 
+n
+e
+e
+t
+x
+i
+s
+ 
+n
+a
+h
+t
+ 
+e
+r
+o
+m
+ 
+h
+t
+i
+w
+ 
+,
+t
+x
+e
+t
+ 
+r
+e
+g
+n
+o
+l
+ 
+a
 0aaa
 1   
 2lll

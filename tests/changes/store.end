@@ -11,9 +11,10 @@ export def start: i32 = limit * 2
 export def highest: i32 = largest([checked(8), start])
 # Only on what everybody sees
 export def evens: Vec[i32] = collect(range(0, limit)).map(fn(x) => twice(fn(y) => y + x, 0))
-# The program has to compute it.
+# It has a function of a module that can change, and the text of that says where it stops.
 export def adder: (i32) -> i32 = plus(highest)
 def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
+export def lazy computed: i32 = args().len() + highest
 
 export def type Store for T: type without copy = {private items: Vec[T]}
 

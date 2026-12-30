@@ -9,7 +9,7 @@
 //! gives the exit code if it is not 0, and `# stderr: text` something that must be in the errors.
 //! `tests/build_fail` must pass the type checker, but cannot be compiled.
 //!
-//! `tests/constant_fail` has mistakes in constants, which both have to find.
+//! `tests/constant_fail` has constants without a value, which `check` and `run` have to find.
 //!
 //! `tests/messages` has mistakes of every kind, and next to each file what is drawn for it. After a change to messages, look
 //! at the difference that `UPDATE_MESSAGES=1 cargo test --test programs messages` makes.
@@ -939,9 +939,14 @@ fn constants_change_with_the_functions_that_they_use() {
     program.prints("3\n", 1, 1);
     program.write("main.end", "from a import x\ndef main() -> () = print(x + 1)\n");
     program.prints("4\n", 1, 1);
-    // Now the program has to compute it.
+    // A function in a constant, also one that belongs to another module
+    program.write("c.end", "export def g() -> i32 = adders[0](5)\ndef adders: Vec[(i32) -> i32] = [adder(1)]\ndef adder(n: i32) -> (i32) -> i32 = fn(x) => x + n\n");
+    program.prints("8\n", 2, 1);
+    // Now it is computed later.
+    program.write("a.end", "from b import f\nexport def lazy x: i32 = f(1)\nexport def y: i32 = 2 * 3\n");
     program.write("c.end", "export def g() -> i32 = args().len() + 5\n");
-    program.prints("7\n", 2, 1);
+    let (code, output, ..) = program.run(&["run"]);
+    assert!(code == Some(0) && output == "7\n", "{}", output);
     // Everybody sees this one, so it needs no function.
     program.write("main.end", "from a import y\ndef main() -> () = print(y)\n");
     program.prints("6\n", 1, 1);

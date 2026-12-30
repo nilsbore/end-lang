@@ -115,3 +115,92 @@ fn ends_word(before: &str, after: &str) -> bool {
     let is_ignored = |c: &char| row(*c, "case_ignorable").is_some();
     is_letter(before.chars().rev().find(|c| !is_ignored(c))) && !is_letter(after.chars().find(|c| !is_ignored(c)))
 }
+
+// Characters as people see them, by the same rules as `end_graphemeEnd` in the runtime
+
+/// The class of a character, by its name in `unicode.c`.
+fn class_of(c: char) -> &'static str {
+    static READ: OnceLock<Vec<(u32, u32, &str)>> = OnceLock::new();
+    let c = c as u32;
+    match c {
+        0x20..=0x7e => return "OTHER_CLASS",
+        // Syllables of a first letter and a vowel, and 27 for each with a last letter
+        0xac00..=0xd7a3 => return if (c - 0xac00) % 28 > 0 { "HANGUL_LVT" } else { "HANGUL_LV" },
+        _ => {}
+    }
+    let rows = READ.get_or_init(|| {
+        let (_, rest) = TABLES.split_once("grapheme_classes[] = {").expect("the table is there");
+        let words = rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|word| !word.is_empty());
+        let words: Vec<&str> = words.collect();
+        words.chunks(3).map(|row| (number(row[0]) as u32, number(row[1]) as u32, row[2])).collect()
+    });
+    let found = rows.partition_point(|row| row.0 <= c).checked_sub(1).map(|at| rows[at]);
+    found.filter(|row| c <= row.1).map_or("OTHER_CLASS", |row| row.2)
+}
+
+fn is_extending(class: &str) -> bool {
+    matches!(class, "EXTEND" | "LINKER" | "NON_JOINER" | "JOINER")
+}
+
+/// What came before in the same grapheme. See `Cluster` in the runtime.
+#[derive(Default)]
+struct Cluster {
+    last: &'static str,
+    half_flag: bool,
+    pictograph: bool,
+    joined: bool,
+    consonant: bool,
+    linked: bool,
+}
+
+impl Cluster {
+    fn continues(&self, next: &str) -> bool {
+        match (self.last, next) {
+            ("CR", next) => next == "LF",
+            ("LF" | "CONTROL", _) | (_, "CR" | "LF" | "CONTROL") => false,
+            (_, next) if is_extending(next) || next == "SPACING" => true,
+            ("PREPEND", _) => true,
+            (last, "HANGUL_L" | "HANGUL_LV" | "HANGUL_LVT") => last == "HANGUL_L",
+            (last, "HANGUL_V") => matches!(last, "HANGUL_L" | "HANGUL_LV" | "HANGUL_V"),
+            (last, "HANGUL_T") => matches!(last, "HANGUL_LV" | "HANGUL_V" | "HANGUL_LVT" | "HANGUL_T"),
+            (_, "CONSONANT") => self.linked,
+            (_, "PICTOGRAPH") => self.joined,
+            (_, "REGIONAL") => self.half_flag,
+            _ => false,
+        }
+    }
+
+    fn add(&mut self, next: &'static str) {
+        self.half_flag = next == "REGIONAL" && !self.half_flag;
+        self.joined = next == "JOINER" && self.pictograph;
+        self.pictograph = next == "PICTOGRAPH" || self.pictograph && is_extending(next) && next != "JOINER";
+        self.consonant = next == "CONSONANT" || self.consonant && is_extending(next) && next != "NON_JOINER";
+        self.linked = self.consonant && next != "CONSONANT" && (self.linked || next == "LINKER");
+        self.last = next;
+    }
+}
+
+/// The length of the first grapheme of a text.
+pub fn grapheme_end(text: &str) -> usize {
+    let mut cluster = Cluster::default();
+    for (at, c) in text.char_indices() {
+        let class = class_of(c);
+        if at > 0 && !cluster.continues(class) {
+            return at;
+        }
+        cluster.add(class);
+    }
+    text.len()
+}
+
+/// Where the last grapheme of a text starts. The runtime does not start at the front, but finds the same.
+pub fn last_grapheme(text: &str) -> usize {
+    let mut start = 0;
+    loop {
+        let next = start + grapheme_end(&text[start..]);
+        if next >= text.len() {
+            return start;
+        }
+        start = next;
+    }
+}

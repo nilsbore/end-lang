@@ -39,9 +39,9 @@ const UNCHECKED: [&str; 2] = ["panic", "exit"];
 
 /// A function value points at an object with, after the header, the code, the function that releases
 /// what it captured, and those values as a tuple. The code gets the object as its last argument.
-const CLOSURE_CODE: u64 = BOX_HEADER;
+pub const CLOSURE_CODE: u64 = BOX_HEADER;
 const CLOSURE_RELEASE: u64 = BOX_HEADER + 8;
-const CLOSURE_CAPTURES: u64 = BOX_HEADER + 16;
+pub const CLOSURE_CAPTURES: u64 = BOX_HEADER + 16;
 
 /// An odd number with bits everywhere.
 const HASH_FACTOR: i64 = 0x9e3779b97f4a7c15u64 as i64;
@@ -457,7 +457,9 @@ impl<'a> ModuleWriter<'a> {
             }
         }
         // Every module has its own copy of these, and the linker keeps one.
-        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..));
+        // Functions without a name are only known in their own module. A constant that has one has a copy of it, which `read` knows of.
+        let is_kept = self.module == CONSTANTS && matches!(instance, Instance::Closure(..));
+        let is_copied = is_kept || !types.is_empty() || matches!(instance, Instance::Borrowing(..));
         if is_copied || home == self.module {
             self.request(instance);
         } else {

@@ -127,13 +127,7 @@ fn find_shown(name: &str) -> Option<Call> {
             Ok(nothing())
         },
         "exit" => |_, args, _| Err(Failure::Exits(int(&args[0]) as i32)),
-        "sin" => |machine, args, _| machine.number(float(&args[0]).sin()),
-        "cos" => |machine, args, _| machine.number(float(&args[0]).cos()),
-        "exp" => |machine, args, _| machine.number(float(&args[0]).exp()),
-        "log" => |machine, args, _| machine.number(float(&args[0]).ln()),
-        "pow" => |machine, args, _| machine.number(float(&args[0]).powf(float(&args[1]))),
         "startTask" => |_, args, _| Ok(args[0].clone()),
-        "isWindows" => |_, _, _| boolean(cfg!(windows)),
         _ => return None,
     })
 }
@@ -157,10 +151,26 @@ fn find_call(name: &str) -> Option<Call> {
         },
         // Calls of it are a statement of their own, so this is for the function as a value.
         "panic" => |machine, args, _| stops(machine.text(&args[0])),
-        "sqrt" => |machine, args, _| machine.number(float(&args[0]).sqrt()),
-        "floor" => |machine, args, _| machine.number(float(&args[0]).floor()),
-        "ceil" => |machine, args, _| machine.number(float(&args[0]).ceil()),
-        "mathRound" => |machine, args, _| machine.number(float(&args[0]).round()),
+        "isWindows" => |machine, _, _| boolean(machine.writer.program.is_for_windows),
+        // These can round in another way than on the computer that runs the program. LLVM does the same if it sees the argument.
+        "sin" => |_, args, _| Ok(Value::Float(float(&args[0]).sin())),
+        "cos" => |_, args, _| Ok(Value::Float(float(&args[0]).cos())),
+        "exp" => |_, args, _| Ok(Value::Float(float(&args[0]).exp())),
+        "log" => |_, args, _| Ok(Value::Float(float(&args[0]).ln())),
+        "pow" => |_, args, _| Ok(Value::Float(float(&args[0]).powf(float(&args[1])))),
+        "mathTan" => |_, args, _| Ok(Value::Float(float(&args[0]).tan())),
+        "mathAsin" => |_, args, _| Ok(Value::Float(float(&args[0]).asin())),
+        "mathAcos" => |_, args, _| Ok(Value::Float(float(&args[0]).acos())),
+        "mathAtan" => |_, args, _| Ok(Value::Float(float(&args[0]).atan())),
+        "mathAtan2" => |_, args, _| Ok(Value::Float(float(&args[0]).atan2(float(&args[1])))),
+        "mathHypot" => |_, args, _| Ok(Value::Float(float(&args[0]).hypot(float(&args[1])))),
+        "mathLog2" => |_, args, _| Ok(Value::Float(float(&args[0]).log2())),
+        "mathLog10" => |_, args, _| Ok(Value::Float(float(&args[0]).log10())),
+        "mathCbrt" => |_, args, _| Ok(Value::Float(float(&args[0]).cbrt())),
+        "sqrt" => |_, args, _| Ok(Value::Float(float(&args[0]).sqrt())),
+        "floor" => |_, args, _| Ok(Value::Float(float(&args[0]).floor())),
+        "ceil" => |_, args, _| Ok(Value::Float(float(&args[0]).ceil())),
+        "mathRound" => |_, args, _| Ok(Value::Float(float(&args[0]).round())),
 
         "len" => |machine, args, _| Ok(Value::Int(machine.list(&args[0]).len() as i64)),
         "push" => |machine, args, _| {
@@ -327,6 +337,18 @@ fn find_call(name: &str) -> Option<Call> {
             Ok(pair(Value::Int(found.is_some() as i64), Value::Float(found.unwrap_or(0.0))))
         },
 
+        "graphemeEnd" => |machine, args, _| {
+            let (start, end) = (int(&args[1]) as usize, int(&args[2]) as usize);
+            let found = start + characters::grapheme_end(&machine.text(&args[0])[start..end]);
+            machine.work((found - start) / 16)?;
+            Ok(Value::Int(found as i64))
+        },
+        "graphemeStart" => |machine, args, _| {
+            let (start, end) = (int(&args[1]) as usize, int(&args[2]) as usize);
+            machine.work(end - start)?;
+            Ok(Value::Int((start + characters::last_grapheme(&machine.text(&args[0])[start..end])) as i64))
+        },
+
         "isAlphabetic" => |_, args, _| boolean(characters::is_alphabetic(character(&args[0]))),
         "isNumeric" => |_, args, _| boolean(characters::is_numeric(character(&args[0]))),
         "isWhitespace" => |_, args, _| boolean(characters::is_whitespace(character(&args[0]))),
@@ -365,7 +387,7 @@ mod tests {
     use super::*;
 
     /// With the reason, for each kind.
-    const NOT_POSSIBLE: [&[&str]; 6] = [
+    const NOT_POSSIBLE: [&[&str]; 4] = [
         // They reach something outside of the program, or have another result each time.
         &[
             "printLine", "printErrorLine", "exit", "shouldStop", "tryReadLine", "args", "programPath", "pathKind", "tryReadFile", "tryReadBytes", "tryWriteBytes",
@@ -379,12 +401,8 @@ mod tests {
         ],
         // It would have to run when the program releases the value.
         &["cleanupWith"],
-        // The system that the program is for can be another one.
-        &["isWindows", "threadCount"],
-        // These round in another way on some systems.
-        &["sin", "cos", "exp", "log", "pow", "mathTan", "mathAsin", "mathAcos", "mathAtan", "mathAtan2", "mathHypot", "mathLog2", "mathLog10", "mathCbrt"],
-        // Possible, but nobody has needed them yet.
-        &["graphemeEnd", "graphemeStart"],
+        // Only the computer that runs the program knows.
+        &["threadCount"],
     ];
 
     #[test]

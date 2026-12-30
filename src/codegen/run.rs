@@ -1,6 +1,6 @@
 //! Runs functions while compiling, in the last form before LLVM (`mir`), to find out what constants are.
 //!
-//! It does the same as a compiled program, or says that it cannot. Values are trees. What is on the heap of a program is an object in a table here,
+//! It does the same as a compiled program, or says why it cannot. Values are trees. What is on the heap of a program is an object in a table here,
 //! which counts its owners in the same way, so `Unique` copies what a program would copy, and only that.
 //!
 //! A function is translated when it is called first, so that names and types are looked up only once.
@@ -15,11 +15,11 @@ use crate::mir::{self, Index, Kind, Shape, TypeId};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-/// How much a constant may do before the program has to compute it itself. Each statement counts, and so does each part of a value that is
-/// copied. So this also limits the memory. It is no time, or a slow computer would make other programs.
-const WORK: i64 = 2_000_000;
+/// How much a constant may do, unless it is `lazy`. Each statement counts, and so does each part of a value that is
+/// copied. So this also limits the memory. It is no time, or some programs would not compile on a slow computer.
+const WORK: i64 = 10_000_000;
 /// Calls inside each other.
-const DEPTH: usize = 20_000;
+const DEPTH: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -76,10 +76,12 @@ struct Object {
 /// Why there is no value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
-    /// The compiler cannot do this, but the program can.
+    /// The compiler cannot do this, but the program can. This is what comes after "since".
     Impossible(String),
     /// The program would stop with this message, here or where the statement is.
     Stops(String, Option<Span>),
+    /// There is an error about another constant already.
+    Follows,
     /// Only for whole programs.
     Exits(i32),
 }
@@ -223,17 +225,22 @@ pub enum State {
     Running,
     /// With whether it depends on something hidden.
     Known(Value, bool),
-    /// The program has to compute it, for this reason.
-    Impossible(String),
-    /// There was an error.
+    /// There is no value, and an error that says why.
     Wrong,
 }
 
-/// A mistake in a constant that would stop the program.
+pub enum Problem {
+    DependsOnItself,
+    /// The program would stop with this message.
+    Stops(String),
+    /// Only the program can compute it, since ...
+    Impossible(String),
+}
+
+/// A constant without a value.
 pub struct Mistake {
     pub id: ConstId,
-    /// Nothing if it depends on itself.
-    pub message: Option<String>,
+    pub problem: Problem,
     /// The calls that led there with their modules, the last one first. The first is where it stops.
     pub places: Vec<(usize, Span)>,
 }
@@ -244,9 +251,22 @@ pub struct Shown {
     pub text: Vec<u8>,
 }
 
+/// What was found out.
+pub struct Finished {
+    pub constants: HashMap<ConstId, State>,
+    pub objects: Vec<Data>,
+    /// What `Data::Function` means, and the types of what each captures.
+    pub functions: Vec<(Instance, Vec<Ty>)>,
+    pub mistakes: Vec<Mistake>,
+    /// The modules whose functions were used.
+    pub read: BTreeSet<usize>,
+}
+
 pub struct Machine<'w, 'a> {
     pub writer: &'w mut ModuleWriter<'a>,
     entries: Vec<Entry>,
+    /// The same functions, and the types of what they capture if somebody has made them.
+    functions: Vec<(Instance, Vec<Ty>)>,
     by_symbol: HashMap<String, usize>,
     objects: Vec<Object>,
     free: Vec<ObjectId>,
@@ -273,6 +293,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         Machine {
             writer,
             entries: Vec::new(),
+            functions: Vec::new(),
             by_symbol: HashMap::new(),
             objects: Vec::new(),
             free: Vec::new(),
@@ -342,7 +363,7 @@ impl<'w, 'a> Machine<'w, 'a> {
 
     pub fn work(&mut self, amount: usize) -> Done<()> {
         self.work -= amount as i64;
-        if self.work < 0 { impossible("computing it takes too long") } else { Ok(()) }
+        if self.work < 0 { impossible("this takes too much work") } else { Ok(()) }
     }
 
     /// Another owner for everything in a value.
@@ -605,11 +626,6 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
     }
 
-    /// The bits of a NaN are not the same everywhere, and neither is what is made of them.
-    pub fn number(&self, value: f64) -> Done<Value> {
-        if value.is_nan() && self.shown.is_none() { impossible("it needs a number that is not one") } else { Ok(Value::Float(value)) }
-    }
-
     fn right(&self, result: Result<i64, Wrong>) -> Done<Value> {
         match result {
             Ok(value) => Ok(Value::Int(value)),
@@ -630,7 +646,7 @@ impl<'w, 'a> Machine<'w, 'a> {
                 Ok(self.new_object(Data::Box(value)))
             }
             Expr::Not(input) => Ok(Value::Int(1 - self.int(base, input)?)),
-            Expr::Negate(Prim::Float(_), input) => self.number(-self.float(base, input)?),
+            Expr::Negate(Prim::Float(_), input) => Ok(Value::Float(-self.float(base, input)?)),
             Expr::Negate(prim, input) => self.right(numbers::negate(*prim, self.int(base, input)?)),
             Expr::Binary(Prim::String, left, op, right) => {
                 let (left, right) = (self.input(base, left)?, self.input(base, right)?);
@@ -648,7 +664,7 @@ impl<'w, 'a> Machine<'w, 'a> {
                 let (left, right) = (self.float(base, left)?, self.float(base, right)?);
                 match numbers::compares(*op, left.partial_cmp(&right)) {
                     Some(found) => Ok(Value::Int(found as i64)),
-                    None => self.number(numbers::float(*bits, left, *op, right)),
+                    None => Ok(Value::Float(numbers::float(*bits, left, *op, right))),
                 }
             }
             Expr::Binary(prim, left, op, right) => {
@@ -759,18 +775,21 @@ impl<'w, 'a> Machine<'w, 'a> {
                 self.frames.last_mut().expect("somebody has called it").statement += 1;
                 return Ok(());
             }
-            Some(State::Impossible(why)) => return impossible(why.clone()),
-            Some(State::Wrong) => return impossible("there is a mistake in it"),
+            Some(State::Wrong) => return Err(Failure::Follows),
             Some(State::Running) => {
                 let tasks = self.frames.iter().filter_map(|frame| frame.constant.as_ref());
                 let in_circle: Vec<ConstId> = tasks.map(|task| task.id).skip_while(|other| *other != id).collect();
                 for id in in_circle {
-                    self.mistakes.push(Mistake { id, message: None, places: Vec::new() });
+                    self.mistakes.push(Mistake { id, problem: Problem::DependsOnItself, places: Vec::new() });
                     self.constants.insert(id, State::Wrong);
                 }
-                return impossible("it depends on itself");
+                return Err(Failure::Follows);
             }
             None => {}
+        }
+        let def = self.writer.program.env.const_(id);
+        if def.is_lazy && self.shown.is_none() {
+            return impossible(format!("it needs `{}`, which is `lazy`", def.name));
         }
         let code = self.translated(&Instance::Const(id))?;
         self.constants.insert(id, State::Running);
@@ -822,7 +841,12 @@ impl<'w, 'a> Machine<'w, 'a> {
                     match &object.data {
                         Data::List(items) => waiting.extend(items.iter().cloned()),
                         Data::Box(value) => waiting.push(value.clone()),
-                        Data::Function(..) if !is_whole_program => return impossible("there is a function in it"),
+                        // Its code says where something is, and nobody sees when that changes.
+                        Data::Function(entry, captured) if !is_whole_program => {
+                            self.has_hidden = true;
+                            self.read.insert(self.writer.home(&self.functions[*entry].0));
+                            waiting.extend(captured.iter().map(|(value, _)| value.clone()));
+                        }
                         _ => {}
                     }
                 }
@@ -938,38 +962,26 @@ impl<'w, 'a> Machine<'w, 'a> {
         let frames = std::mem::take(&mut self.frames);
         let start = frames.iter().rposition(|frame| frame.constant.is_some()).unwrap_or(0);
         let failed = frames.get(start).and_then(|frame| frame.constant.as_ref()).map_or(first, |task| task.id);
-        let state = match failure {
-            Failure::Impossible(why) => State::Impossible(why),
-            Failure::Exits(_) => State::Impossible("it ends the program".to_string()),
-            Failure::Stops(message, place) => {
-                let env = self.writer.program.env;
-                let mut place = place;
-                let mut places = Vec::new();
-                for frame in frames[start..].iter().rev() {
-                    // Only for the innermost one.
-                    let place = place.take();
-                    let Some(home) = frame.code.home.filter(|home| !env.is_library(*home)) else { continue };
-                    let statements = &frame.code.blocks[frame.block].0;
-                    let span = place.or_else(|| statements.get(frame.statement).map(|(_, span)| span.clone()));
-                    places.extend(span.filter(|span| !span.is_empty()).map(|span| (home, span)));
-                }
-                self.mistakes.push(Mistake { id: failed, message: Some(message), places });
-                State::Wrong
-            }
+        let (problem, mut place) = match failure {
+            Failure::Impossible(why) => (Some(Problem::Impossible(why)), None),
+            Failure::Stops(message, place) => (Some(Problem::Stops(message)), place),
+            Failure::Follows | Failure::Exits(_) => (None, None),
         };
-        let env = self.writer.program.env;
-        let why = match &state {
-            State::Impossible(why) => format!("it needs `{}`, and {}", env.const_(failed).name, why),
-            _ => format!("it needs `{}`, which has a mistake", env.const_(failed).name),
-        };
-        for task in frames.iter().filter_map(|frame| frame.constant.as_ref()).filter(|task| task.id != failed) {
-            // It can be part of a circle.
-            if let Some(State::Running) = self.constants.get(&task.id) {
-                self.constants.insert(task.id, State::Impossible(why.clone()));
+        if let Some(problem) = problem {
+            let env = self.writer.program.env;
+            let mut places = Vec::new();
+            for frame in frames[start..].iter().rev() {
+                // Only for the innermost one.
+                let place = place.take();
+                let Some(home) = frame.code.home.filter(|home| !env.is_library(*home)) else { continue };
+                let statements = &frame.code.blocks[frame.block].0;
+                let span = place.or_else(|| statements.get(frame.statement).map(|(_, span)| span.clone()));
+                places.extend(span.filter(|span| !span.is_empty()).map(|span| (home, span)));
             }
+            self.mistakes.push(Mistake { id: failed, problem, places });
         }
-        if !matches!(self.constants.get(&failed), Some(State::Wrong)) {
-            self.constants.insert(failed, state);
+        for id in frames.iter().filter_map(|frame| frame.constant.as_ref()).map(|task| task.id).chain([failed]) {
+            self.constants.insert(id, State::Wrong);
         }
         self.stack.clear();
     }
@@ -995,10 +1007,9 @@ impl<'w, 'a> Machine<'w, 'a> {
         Some((frame.code.home?, span.or_else(|| Some(frame.code.blocks[frame.block].0.get(frame.statement)?.1.clone()))?))
     }
 
-    /// What was found out: the constants, all objects, the mistakes, and the modules whose functions were used.
-    pub fn finish(self) -> (HashMap<ConstId, State>, Vec<Data>, Vec<Mistake>, BTreeSet<usize>) {
+    pub fn finish(self) -> Finished {
         let objects = self.objects.into_iter().map(|object| object.data).collect();
-        (self.constants, objects, self.mistakes, self.read)
+        Finished { constants: self.constants, objects, functions: self.functions, mistakes: self.mistakes, read: self.read }
     }
 
     // Loading
@@ -1008,6 +1019,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         for (symbol, instance) in self.writer.instances.iter_mut().flat_map(std::mem::take) {
             if !self.by_symbol.contains_key(&symbol) {
                 self.by_symbol.insert(symbol, self.entries.len());
+                self.functions.push((instance.clone(), Vec::new()));
                 self.entries.push(Entry::Known(instance));
             }
         }
@@ -1030,7 +1042,7 @@ impl<'w, 'a> Machine<'w, 'a> {
                 }
                 let signature = self.writer.signature(instance);
                 let native = natives::find(name, &signature.params, &signature.result, self.shown.is_some());
-                return native.map(Entry::Native).ok_or_else(|| Failure::Impossible(format!("`{}` only works in a running program", name)));
+                return native.map(Entry::Native).ok_or_else(|| Failure::Impossible("this only works in a running program".to_string()));
             }
         }
         Ok(Entry::Code(self.translated(instance)?))
@@ -1039,8 +1051,8 @@ impl<'w, 'a> Machine<'w, 'a> {
     fn translated(&mut self, instance: &Instance) -> Done<Rc<Code>> {
         let symbol = self.writer.symbol(instance);
         let signature = self.writer.signature(instance);
-        // Whatever is wrong with it is an error when the program is compiled.
-        let built = self.writer.form(instance, &symbol, &signature).map_err(Failure::Impossible)?;
+        // Such as a function that needs itself for ever larger types
+        let built = self.writer.form(instance, &symbol, &signature).map_err(|message| Failure::Stops(message, None))?;
         let home = match instance {
             Instance::Func(..) | Instance::Const(_) | Instance::Closure(..) => Some(self.writer.home(instance)),
             _ => None,
@@ -1213,8 +1225,9 @@ impl<'w, 'a> Machine<'w, 'a> {
                 if let Shape::Array(..) = self.shape(ty) { Expr::Parts(items, false) } else { Expr::List(items) }
             }
             mir::Value::Func(symbol) => Expr::Closure(self.entry(symbol), Box::default()),
-            mir::Value::Closure(symbol, _, args) => {
+            mir::Value::Closure(symbol, params, args) => {
                 let entry = self.entry(symbol);
+                self.functions[entry].1 = params.iter().map(|param| self.writer.interned.types.get(param.ty).ty.clone()).collect();
                 let captured = args.iter().map(|arg| (self.new_arg(function, arg), matches!(arg, mir::Arg::Own(_))));
                 Expr::Closure(entry, captured.collect())
             }

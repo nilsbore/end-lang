@@ -54,6 +54,9 @@ def all() -> () =
         if bytes.len() > 2:
             let part = bytes.slice(1, bytes.len() - 1)
             print(fromUtf8(part).isOk().toString() + " " + fromUtf8Lossy(part))
+        print(shown(text.graphemes().toVec()) + " " + shown(collect(text.graphemes().map(fn(part) => part.len()))))
+        let backwards = text.graphemes()
+        while let Some(part) = backwards.mut.nextBack(): print(part)
         for (at, c) in text.charIndices(): print(at.toString() + c.toString() + fromChars([c, c]))
         print(range(0, text.len() + 1).map(fn(at) => if text.get(0, at).isSome(): "1" else: "0").join(""))
 

@@ -149,6 +149,7 @@ module.exports = grammar({
     constant_definition: $ => seq(
       optional('export'),
       'def',
+      optional(alias('lazy', $.lazy)),
       field('name', $.identifier),
       ':',
       field('type', $._type),
