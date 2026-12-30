@@ -1087,6 +1087,7 @@ free its memory any more before it ends, which saves 15.
 
 - `dacapo run --interpret` runs a whole program in this way. All programs of `tests/run` that need nothing outside have to print the same as when they are compiled, and so do
   those of `tests/random.rs`
+- `dacapo test --interpret` does the same with tests (2026-12-30): around 160 of the library and the examples, among them those of JSON, TOML, CSV, texts and maps
 - `tests/run/builtins.end` calls the functions that are written twice, with many values. That showed that Rust can know a newer Unicode than the runtime, so
   `characters.rs` reads the tables of `unicode.c`
 - `nothing_is_missed` in `src/changes.rs` also compares the file of constants

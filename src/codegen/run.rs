@@ -249,6 +249,9 @@ pub struct Mistake {
 #[derive(Default)]
 pub struct Shown {
     pub text: Vec<u8>,
+    pub errors: Vec<u8>,
+    /// From `shouldStop`: what the message has to have in it when the program stops.
+    pub wanted: Option<String>,
 }
 
 /// What was found out.
@@ -274,7 +277,7 @@ pub struct Machine<'w, 'a> {
     /// Space for the arguments of a `Native`, which is used again and again.
     args: Vec<Value>,
     frames: Vec<Frame>,
-    work: i64,
+    pub work: i64,
     /// Frames below this one belong to something else that waits for a constant.
     depth: usize,
     /// Whether the constant that is being computed has used something hidden.
@@ -739,8 +742,11 @@ impl<'w, 'a> Machine<'w, 'a> {
             Entry::Known(_) => unreachable!("it was loaded"),
         };
         debug_assert_eq!(self.stack.len() - new, code.params);
-        if self.shown.is_none() && self.frames.len() - self.depth > DEPTH {
-            return impossible("there are too many calls inside each other");
+        if self.frames.len() - self.depth > DEPTH {
+            return match self.shown {
+                None => impossible("there are too many calls inside each other"),
+                Some(_) => stops("too many calls inside each other, such as a recursion without an end"),
+            };
         }
         self.work(code.locals / 8)?;
         self.has_hidden |= code.is_hidden;
@@ -987,7 +993,6 @@ impl<'w, 'a> Machine<'w, 'a> {
 
     /// Run a function of the program with these arguments, for a whole program.
     pub fn call(&mut self, instance: Instance, args: Vec<Value>) -> Done<Value> {
-        self.work = i64::MAX;
         self.stack = vec![Value::Nothing];
         self.stack.extend(args);
         let code = self.translated(&instance)?;

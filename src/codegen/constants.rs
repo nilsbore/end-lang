@@ -6,7 +6,7 @@
 
 use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
 use super::run::{Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, State, Value};
-use super::{const_ids, main_function, numbers, Ending, File, Generated, ModuleGraphs, Program};
+use super::{const_ids, main_function, numbers, test_ending, Ending, File, Generated, ModuleGraphs, Program};
 use crate::checker::typed::Checked;
 use crate::checker::types::*;
 use crate::checker::ModuleError;
@@ -16,13 +16,14 @@ use crate::mir::{Field, Shape, TypeId};
 use crate::parallel;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Write;
 use std::sync::Arc;
 
 /// In bytes, with everything that belongs to it.
 const LARGEST_VALUE: usize = 4 << 20;
 /// Each module that uses such a value has its own copy, if they can have one.
 const LARGEST_COPY: usize = 1 << 12;
+/// How much a test may do before it is skipped, which takes some seconds. Some go through all days that there are, and others never end.
+const TEST_WORK: i64 = 50_000_000;
 /// Calls that lead to a mistake, and are shown.
 const SHOWN_CALLS: usize = 4;
 
@@ -459,35 +460,79 @@ impl Program<'_> {
     }
 }
 
-/// Run a whole program without compiling it, as a test of `run`. Gives its exit code, or says what is not possible.
-pub fn interpret(checked: &Checked, sources: &[(String, &str)], is_for_windows: bool) -> Result<Result<u8, String>, Vec<ModuleError>> {
-    let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
-    files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
-    let program = Program { is_for_windows, ..Program::new(checked, files) };
-    let (main, ending) = main_function(&checked.env).map_err(|error| vec![(0, error)])?;
-    let mut writer = ModuleWriter::new(&program, PRELUDE + 1);
-    let mut machine = Machine::new(&mut writer);
-    machine.shown = Some(Shown::default());
-    let result = machine.call(Instance::Func(main, Vec::new()), Vec::new()).and_then(|value| {
-        let code = match ending {
-            Ending::Report(report, error) => machine.call(Instance::Func(report, vec![error]), vec![value])?,
-            Ending::Code | Ending::Success => value,
+/// What a program did that was not compiled.
+pub struct Interpreted {
+    pub code: i32,
+    pub printed: Vec<u8>,
+    pub errors: Vec<u8>,
+}
+
+/// Runs whole programs without compiling them, as a test of `run`.
+pub struct Interpreter<'a> {
+    program: Program<'a>,
+}
+
+impl<'a> Interpreter<'a> {
+    pub fn new(checked: &'a Checked<'a>, sources: &[(String, &str)], is_for_windows: bool) -> Self {
+        let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
+        files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
+        Interpreter { program: Program { is_for_windows, ..Program::new(checked, files) } }
+    }
+
+    /// Run the program, or say what is not possible.
+    pub fn main(&self) -> Result<Result<Interpreted, String>, Vec<ModuleError>> {
+        let (main, ending) = main_function(self.program.env).map_err(|error| vec![(0, error)])?;
+        Ok(self.run(main, ending, i64::MAX))
+    }
+
+    /// Run one test. Each starts anew, as if it had a process of its own.
+    pub fn test(&self, id: FuncId) -> Result<Result<Interpreted, String>, Vec<ModuleError>> {
+        let ending = test_ending(self.program.env, id).map_err(|(module, error)| vec![(module - 1, error)])?;
+        Ok(self.run(id, ending, TEST_WORK))
+    }
+
+    fn run(&self, id: FuncId, ending: Ending, work: i64) -> Result<Interpreted, String> {
+        let mut writer = ModuleWriter::new(&self.program, id.module);
+        let mut machine = Machine::new(&mut writer);
+        machine.shown = Some(Shown::default());
+        machine.work = work;
+        let result = machine.call(Instance::Func(id, Vec::new()), Vec::new()).and_then(|value| {
+            let code = match ending {
+                Ending::Report(report, error) => machine.call(Instance::Func(report, vec![error]), vec![value])?,
+                Ending::Code | Ending::Success => value,
+            };
+            Ok(if let Value::Int(code) = code { code as i32 } else { 0 })
+        });
+        let position = result.as_ref().err().and_then(|failure| machine.position(failure));
+        let Shown { text: printed, mut errors, wanted } = machine.shown.take().unwrap_or_default();
+        let mut say = |line: String| errors.extend(line.bytes().chain([b'\n']));
+        // The same as in the runtime.
+        let code = match (result, wanted) {
+            (Ok(0), Some(wanted)) => {
+                say(format!("this should have stopped the program with: {}", wanted));
+                1
+            }
+            (Ok(code) | Err(Failure::Exits(code)), _) => code,
+            (Err(Failure::Impossible(why)), _) => return Err(why),
+            (Err(Failure::Follows), _) => return Err("there is a mistake in a constant".to_string()),
+            (Err(Failure::Stops(message, _)), wanted) => {
+                let message = match position {
+                    Some((module, span)) => format!("{}: {}", self.program.files[module].position(span.start), message),
+                    None => message,
+                };
+                if wanted.as_ref().map_or(false, |wanted| message.contains(wanted)) {
+                    0
+                } else {
+                    say(message);
+                    if let Some(wanted) = wanted {
+                        say(format!("the message should have this in it: {}", wanted));
+                    }
+                    101
+                }
+            }
         };
-        Ok(if let Value::Int(code) = code { code as i32 } else { 0 })
-    });
-    let position = result.as_ref().err().and_then(|failure| machine.position(failure));
-    let shown = machine.shown.take().unwrap_or_default();
-    let _ = std::io::stdout().write_all(&shown.text);
-    Ok(match result {
-        Ok(code) | Err(Failure::Exits(code)) => Ok(code as u8),
-        Err(Failure::Impossible(why)) => Err(why),
-        Err(Failure::Follows) => Err("there is a mistake in a constant".to_string()),
-        Err(Failure::Stops(message, _)) => {
-            let place = position.map_or("?".to_string(), |(module, span)| program.files[module].position(span.start));
-            eprintln!("{}: {}", place, message);
-            Ok(101)
-        }
-    })
+        Ok(Interpreted { code, printed, errors })
+    }
 }
 
 #[cfg(test)]

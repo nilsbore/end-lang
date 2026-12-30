@@ -123,7 +123,14 @@ fn find_shown(name: &str) -> Option<Call> {
             Ok(nothing())
         },
         "printErrorLine" => |machine, args, _| {
-            eprintln!("{}", machine.text(&args[0]));
+            let line = machine.text(&args[0]).to_string();
+            let shown = machine.shown.as_mut().expect("only whole programs print");
+            shown.errors.extend(line.bytes().chain([b'\n']));
+            Ok(nothing())
+        },
+        "shouldStop" => |machine, args, _| {
+            let wanted = machine.text(&args[0]).to_string();
+            machine.shown.as_mut().expect("only whole programs do that").wanted = Some(wanted);
             Ok(nothing())
         },
         "exit" => |_, args, _| Err(Failure::Exits(int(&args[0]) as i32)),
