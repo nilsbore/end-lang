@@ -5,7 +5,7 @@
 //! bodies of functions in any module. A constant that is only made of numbers is different: everybody sees that (`Program::plain`).
 
 use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
-use super::run::{Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, State, Value};
+use super::run::{Copies, CopiesAt, Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, Spot, State, Value};
 use super::{const_ids, main_function, numbers, test_ending, Ending, File, Generated, ModuleGraphs, Program};
 use crate::checker::typed::Checked;
 use crate::checker::types::*;
@@ -14,9 +14,11 @@ use crate::diagnostics::{Diagnostic, Note};
 use crate::ir;
 use crate::mir::{Field, Shape, TypeId};
 use crate::parallel;
+use std::cmp::Reverse;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// In bytes, with everything that belongs to it.
 const LARGEST_VALUE: usize = 4 << 20;
@@ -470,19 +472,55 @@ pub struct Interpreted {
 /// Runs whole programs without compiling them, as a test of `run`.
 pub struct Interpreter<'a> {
     program: Program<'a>,
+    /// By place, if somebody wants to know.
+    copies: Option<Mutex<BTreeMap<Spot, CopiesAt>>>,
 }
 
 impl<'a> Interpreter<'a> {
-    pub fn new(checked: &'a Checked<'a>, sources: &[(String, &str)], is_for_windows: bool) -> Self {
+    pub fn new(checked: &'a Checked<'a>, sources: &[(String, &str)], is_for_windows: bool, finds_copies: bool) -> Self {
         let mut files = vec![File::new("library", crate::checker::PRELUDE_SOURCE)];
         files.extend(sources.iter().map(|(path, text)| File::new(path, text)));
-        Interpreter { program: Program { is_for_windows, ..Program::new(checked, files) } }
+        Interpreter { program: Program { is_for_windows, ..Program::new(checked, files) }, copies: finds_copies.then(Mutex::default) }
     }
 
     /// Run the program, or say what is not possible.
     pub fn main(&self) -> Result<Result<Interpreted, String>, Vec<ModuleError>> {
         let (main, ending) = main_function(self.program.env).map_err(|error| vec![(0, error)])?;
         Ok(self.run(main, ending, i64::MAX))
+    }
+
+    /// Where something was copied because it had other owners, those first that nobody needed. Nothing if nobody has asked for it.
+    pub fn copies(&self) -> Option<String> {
+        let mut all: Vec<CopiesAt> = self.copies.as_ref()?.lock().expect("all are done").values().cloned().collect();
+        all.sort_by_key(|copies| Reverse((copies.unused_elements, copies.elements)));
+        let place = |(module, start): Spot| self.program.files[module].position(start);
+        let whole = |(spot, caller): (Spot, Option<Spot>)| match caller {
+            Some(caller) => format!("{}, for {}", place(spot), place(caller)),
+            None => place(spot),
+        };
+        let mut text = String::new();
+        let titles = [(false, "copies that nobody needed, since no other owner used the value after that"), (true, "other copies")];
+        let counted = |times: u64, elements: u64| {
+            format!("{} time{}, {} element{}", times, if times == 1 { "" } else { "s" }, elements, if elements == 1 { "" } else { "s" })
+        };
+        for (is_needed, title) in titles {
+            let some: Vec<&CopiesAt> = all.iter().filter(|copies| (copies.unused == 0) == is_needed).collect();
+            let _ = writeln!(text, "\n{}:{}", title, if some.is_empty() { " none" } else { "" });
+            for copies in some {
+                let _ = write!(text, "  {}: {}", whole((copies.spot, copies.caller)), counted(copies.times, copies.elements));
+                if copies.unused > 0 && copies.unused < copies.times {
+                    let _ = write!(text, ", and without need {}", counted(copies.unused, copies.unused_elements));
+                }
+                if copies.of_constants > 0 {
+                    let _ = write!(text, ", {} of a constant", copies.of_constants);
+                }
+                text.push('\n');
+                if let Some(released) = copies.released {
+                    let _ = writeln!(text, "      the other one was released in {}", whole(released));
+                }
+            }
+        }
+        Some(text)
     }
 
     /// Run one test. Each starts anew, as if it had a process of its own.
@@ -496,6 +534,7 @@ impl<'a> Interpreter<'a> {
         let mut machine = Machine::new(&mut writer);
         machine.shown = Some(Shown::default());
         machine.work = work;
+        machine.copies = self.copies.as_ref().map(|_| Copies::default());
         let result = machine.call(Instance::Func(id, Vec::new()), Vec::new()).and_then(|value| {
             let code = match ending {
                 Ending::Report(report, error) => machine.call(Instance::Func(report, vec![error]), vec![value])?,
@@ -505,6 +544,15 @@ impl<'a> Interpreter<'a> {
         });
         let position = result.as_ref().err().and_then(|failure| machine.position(failure));
         let Shown { text: printed, mut errors, wanted } = machine.shown.take().unwrap_or_default();
+        if let (Some(all), Some(found)) = (&self.copies, machine.copies.take()) {
+            let mut all = all.lock().expect("nobody stops while adding to it");
+            for copies in found.all {
+                match all.entry(copies.spot) {
+                    Entry::Vacant(place) => drop(place.insert(copies)),
+                    Entry::Occupied(mut place) => place.get_mut().add(copies),
+                }
+            }
+        }
         let mut say = |line: String| errors.extend(line.bytes().chain([b'\n']));
         // The same as in the runtime.
         let code = match (result, wanted) {

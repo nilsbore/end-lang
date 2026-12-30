@@ -146,6 +146,8 @@ struct Options {
     trace: bool,
     /// Run the program or its tests without compiling them, to test what computes constants. This is only for work on the compiler.
     interpret: bool,
+    /// With that: say where something was copied because it had other owners.
+    finds_copies: bool,
     /// With `doc`: about the library, and not a program.
     is_library: bool,
 }
@@ -171,6 +173,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
         trace: false,
         interpret: false,
+        finds_copies: false,
         is_library: false,
     };
     while let Some(arg) = args.next() {
@@ -186,6 +189,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--no-cache", None) => options.use_cache = false,
             ("--trace", None) if is_compiler => options.trace = true,
             ("--interpret", None) if matches!(options.action, Action::Run | Action::Test) => options.interpret = true,
+            ("--copies", None) if options.interpret => options.finds_copies = true,
             ("--library", None) if options.action == Action::Doc => options.is_library = true,
             ("--release", None) => options.optimize = 2,
             ("--threads", Some(value)) => {
@@ -374,7 +378,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         if !mistakes.is_empty() {
             return Err(mistakes.into());
         }
-        let interpreter = codegen::Interpreter::new(&checked, &texts, is_for_windows);
+        let interpreter = codegen::Interpreter::new(&checked, &texts, is_for_windows, options.finds_copies);
         if options.action == Action::Test {
             let named = wanted_tests(test_names(&tests, files, &checked.env), options);
             let is_fine = testing::run(&named, files, options.threads, |test| match interpreter.test(tests[test.number]) {
@@ -385,11 +389,13 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
                 Ok(Err(why)) => Ok(Attempt::Skipped(why)),
                 Err(errors) => Err(errors.into_iter().map(|(_, error)| error.message).collect::<Vec<_>>().join("\n")),
             })?;
+            print!("{}", interpreter.copies().unwrap_or_default());
             return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         let found = interpreter.main()?.map_err(|why| format!("this does not work without compiling it: {}", why))?;
         let _ = std::io::stdout().write_all(&found.printed);
         let _ = std::io::stderr().write_all(&found.errors);
+        eprint!("{}", interpreter.copies().unwrap_or_default());
         return Ok(ExitCode::from(found.code as u8));
     }
     let is_test = options.action == Action::Test;

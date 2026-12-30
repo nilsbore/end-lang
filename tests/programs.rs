@@ -1235,6 +1235,43 @@ def test "is an error" -> Result[(), {message: String}] =
     assert!(printed.contains("skipped main: never ends: this takes too much work"), "{}", printed);
 }
 
+#[test]
+fn copies_are_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("some.end");
+    let source = r#"def grown(v: Vec[i32]) -> Vec[i32] =
+    let own = v.share
+    own.mut.push(1)
+    own
+def fixed: Vec[i32] = [1, 2, 3]
+def main() -> () =
+    let list = [1, 2, 3, 4]
+    for _ in range(0, 5): list = grown(list)
+    let before = [1, 2]
+    let after = before.share
+    after.mut.push(3)
+    let mine = fixed.share
+    mine.mut.push(4)
+    let one = [7]
+    one.mut.push(8)
+    print(list.len() + before.len() + after.len() + mine.len() + one.len())
+"#;
+    fs::write(&path, source).unwrap();
+    let output = compiler().args(["run", "--interpret", "--copies"]).arg(&path).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n");
+    let expected = "
+copies that nobody needed, since no other owner used the value after that:
+  FILE:3:5: 5 times, 30 elements
+      the other one was released in FILE:8:34
+
+other copies:
+  FILE:13:5: 1 time, 3 elements, 1 of a constant
+  FILE:11:5: 1 time, 2 elements
+";
+    let shown = path.display().to_string().replace('\\', "/");
+    assert_eq!(String::from_utf8_lossy(&output.stderr).replace(&shown, "FILE"), expected);
+}
+
 /// The tests of a new example would never run otherwise.
 #[test]
 fn all_packages_are_tested() {
