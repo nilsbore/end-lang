@@ -505,7 +505,8 @@ Choices made on the way, all open to change:
 - [x] Constants that are computed while compiling, and `def lazy`
 - [x] Implementations for tuples of every length, `for T: tuple Order`
 - [x] The same for the fields of records and the variants of enums, with `def template`
-- [ ] Building a value from its parts, `const` in expressions, and settings for fields
+- [x] `const` in expressions
+- [ ] Building a value from its parts, and settings for fields
 
 #### Threads
 
@@ -1195,14 +1196,22 @@ it is used. A line `def ToJson & Invoice` can only fail because a part does not 
 - A template of a library trait has to be in the library, like every implementation that is not for a type of the program. So another format for many types needs a trait of its own, and one line for each type,
   as in `def (ToString & Person).toString(self: Person) -> String = self.show()`
 
+**`const` in expressions. Done (2026-12-30).** `(const regex("[0-9]+").orPanic()).isIn(text)` is a constant without a name, with the same limits and errors, and in the same file.
+
+- It takes everything after it, like `fn`. The other way was to take only the next call. But then `const 60 * 60` would compute `60`, without a word, and what is missing in a `const` is always an error, since it
+  cannot use variables
+- `const` is a reserved word now. Nothing else would tell `const (a)` from a call of a function with this name
+- It cannot depend on type parameters, or only whoever calls the function would see its mistakes. In a template, it is computed for each type that asks, so there is always a line for the error
+- It is computed even if nobody gets there. So `const (if ...: panic(...))` in a template is a way to refuse types
+- For the code generator, it is an ordinary constant. All of them are added when the bodies are checked, before anything else happens
+- [ ] The result could be code, for the body of a function. A regular expression could become a function, or a query one that reads its rows. Templates are better for everything that only goes through the parts of a type,
+  since they are checked once. So this waits until something needs it
+
 **The steps after that**
 
 3. **Building values,** for JSON, TOML and rows of a database. `examples/backup/snapshot.end` and `examples/settings` do this by hand. Nothing can be left out, since the compiler knows all fields.
    The syntax is open. A first idea is `T(for field in T.fields: part.read(field.name)?)`
-4. **`const` in expressions,** as in `const regex("[0-9]+").orPanic()`: a constant without a name, with the same limits and errors, and in the same file. It needs nothing of the above. In a
-   template, it can also use `T.fields`, for example for the text of an SQL statement. It is computed for each line `def Table & Invoice`, which is where its mistakes
-   are shown. In other generic code it cannot depend on a type parameter, or only whoever calls that would see the mistakes
-5. **Settings for a field,** such as another name in JSON. The idea is `def ToJson & Saved with {modified = jsonName("modified_at")}`. This belongs to the implementation and not to the type, so that JSON and SQL
+4. **Settings for a field,** such as another name in JSON. The idea is `def ToJson & Saved with {modified = jsonName("modified_at")}`. This belongs to the implementation and not to the type, so that JSON and SQL
    can differ, and the names of the fields are checked
 
 **Left out**

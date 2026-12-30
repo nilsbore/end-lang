@@ -49,6 +49,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
      once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
    - `parts.rs` writes out what goes through the parts of a type: once for each length that a tuple has anywhere in the program, and templates for each type that asks for one
+   - `constants.rs` makes a constant without a name from each `const` in a function, once all bodies are checked
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
@@ -342,6 +343,30 @@ def Show & Person                                                 # asks for it
 - The body is checked once, without knowing the type. If a field does not fit, the error is at the line that asks. A field that is private to another module is one too
 - `T.name` is the name of the type. Methods that are written for a type come first, and the template has the others
 - Without `template`, it would be for all types with such parts, which is only possible for `tuple`
+
+### Values That the Compiler Computes
+
+```python
+def hasNumber(text: String) -> bool = (const regex("[0-9]+").orPanic()).isIn(text)
+
+def first(at: i32) -> i32 =
+    let table = const:
+        let all: Vec[i32] = []
+        for i in range(0, 100): all.mut.push(i * i)
+        all
+    table[at]
+
+def template (Sql & T).insert(self: T) -> String for T: fields type = const:
+    let names: Vec[String] = []
+    for field in T.fields: names.mut.push(field.name)
+    "insert into " + T.name + " (" + join(names, ", ") + ")"
+```
+
+- `const` takes everything that comes after it, like `fn`, so it often needs parentheses. With a `:`, a block can follow
+- It is like a constant with a name: it can call everything that needs no running program, its value can be shared and not changed, and if it stops, that is an error of the compiler
+- It cannot use variables or type parameters. In a template, it can use `T.name`, `T.fields`, and `field.name` and `field.position` of a loop around it. There, it is computed for each type that asks,
+  and mistakes are errors at that line. So `const (if T.fields.len() > 8: panic("too many"))` refuses some types
+- It is always computed, also if the function never gets there. `return` and `?` cannot leave it
 
 ### Spreading Fields
 
@@ -1113,6 +1138,9 @@ Rules that are easy to miss:
   A part of a tuple is a `Field` with its position as a name there, and `values` a variable with a new tuple that has a share of each value
 - Variants of types that ask for a template also count as lengths, and all fields if it uses `T.values`. Which lengths there are depends on bodies in any module, so nothing that is compiled may depend on that. `()` is always there, since functions without type parameters are compiled in their
   own module
+- `const f(x)` is an `ExprKind::Fixed` while a body is checked, like a function without parameters that is called once. `constants::collect` puts all of them behind the other constants of their module,
+  as `f const 1`, and there are only `ExprKind::Const` after that. `Names::consts` does not have them. `ConstDef::nameless` says which file its text is in, which is another one for a template.
+  A function with a `const` is always checked (`Func::has_const`), also if nothing in its module has changed, since the file `-constants` needs all of them
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown

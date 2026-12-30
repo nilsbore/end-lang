@@ -303,6 +303,7 @@ module.exports = grammar({
       $.parenthesized,
       $.unit,
       $.closure,
+      $.const,
       $.call,
       $.index,
       $.member,
@@ -344,6 +345,9 @@ module.exports = grammar({
       '=>',
       field('body', $._function_body),
     )),
+
+    // `const f(x)`, or `const:` and a block
+    const: $ => prec.right(PREC.closure, seq('const', choice($._value, seq(':', field('body', $._control_body))))),
 
     closure_parameters: $ => seq('(', commas($.closure_parameter), ')'),
 

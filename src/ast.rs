@@ -356,6 +356,8 @@ pub enum Expr {
     Closure(Box<Closure>),
     /// An `if` or `match` inside of brackets.
     Control(Box<BlockExpr>),
+    /// `const f(x)`, or `const:` and a block: computed by the compiler.
+    Const(Box<ControlExpr>),
 }
 
 /// `fn(x, y: i32) => x + y`
@@ -526,6 +528,8 @@ pub struct Func {
     pub exported: bool,
     /// `def template (Show & T).show(...)`: only for types that ask for it.
     pub is_template: bool,
+    /// There is a `const` in its body.
+    pub has_const: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
     pub is_test: bool,
 }

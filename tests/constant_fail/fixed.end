@@ -1,0 +1,24 @@
+# error: 10: this `const` cannot be computed: index 3 is outside of the 2 elements
+# error: 12: this `const` cannot be computed while compiling, since this only works in a running program. Leave out the `const`, and the program does it
+# error: 14: this `const` cannot be computed: this stops
+# error: 17: the value of this `const` depends on itself
+# error: 23: a `const` of the template cannot be computed: `Long` has too many fields
+def trait Sql for T: type = {size: (T) -> i32}
+def template (Sql & T).size(x: T) -> i32 for T: fields type =
+    const (if T.fields.len() > 1: panic("`" + T.name + "` has too many fields"))
+    1
+def helper(x: i32) -> i32 = [1, 2][x]
+def first() -> i32 = const helper(3)
+def second() -> () = const print("x")
+# Also where it is never used
+def third(x: T) -> () for T: type = const panic("this stops")
+
+# It needs its own value.
+def fourth() -> i32 = const fifth()
+def fifth() -> i32 = fourth()
+
+def type Short = {x: i32}
+def type Long = {x: i32, y: i32}
+def Sql & Short
+def Sql & Long
+def main() -> () = ()

@@ -338,7 +338,7 @@ pub fn escaping(value: &Expr, own: usize, kinds: &[Extra]) -> Option<(Param, Spa
         if !matches!(expr.kind, ExprKind::Match(..)) {
             expr.children(&mut |child| find(child, own, inside, found));
         }
-        if let ExprKind::Closure(closure) = &expr.kind {
+        if let ExprKind::Closure(closure) | ExprKind::Fixed(closure) = &expr.kind {
             find(&closure.body.value, own, inside, found);
         }
         if found.is_none() {
@@ -524,7 +524,7 @@ impl<'a> Writer<'a> {
                 expr.ty = expr.ty.subst(&scope.args);
                 return;
             }
-            ExprKind::Closure(closure) => {
+            ExprKind::Closure(closure) | ExprKind::Fixed(closure) => {
                 let mut inner = Scope { args: scope.args.clone(), positions: HashMap::new(), renamed: HashMap::new() };
                 closure.captures.retain_mut(|capture| {
                     if let ExprKind::Local(id) = &capture.place.kind {

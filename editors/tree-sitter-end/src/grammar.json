@@ -2181,6 +2181,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "const"
+        },
+        {
+          "type": "SYMBOL",
           "name": "call"
         },
         {
@@ -2614,6 +2618,45 @@
               "type": "SYMBOL",
               "name": "_function_body"
             }
+          }
+        ]
+      }
+    },
+    "const": {
+      "type": "PREC_RIGHT",
+      "value": -1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "const"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_value"
+              },
+              {
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": ":"
+                  },
+                  {
+                    "type": "FIELD",
+                    "name": "body",
+                    "content": {
+                      "type": "SYMBOL",
+                      "name": "_control_body"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       }

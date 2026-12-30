@@ -10,6 +10,7 @@
 mod body;
 pub mod borrows;
 mod captures;
+mod constants;
 mod declarations;
 pub mod foreign;
 pub mod infer;
@@ -176,9 +177,11 @@ fn check_all<'a>(
     };
     let known = known.filter(|_| errors.is_empty()).map(|known| known(&hidden())).unwrap_or_default();
     // Others only need those that are generic, or for C.
+    let has_const = |id: FuncId| names[env.written(id).module].funcs[env.written(id).index].func.has_const;
     let is_skipped = |id: FuncId| {
         let is_known = known.get(id.module).copied().unwrap_or(false) && !env.is_library(id.module);
-        is_known && env.func(id).generics.is_empty() && (env.func(id).made.is_some() || !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body))
+        // The compiler computes what is in a `const`, so it has to be there.
+        is_known && !has_const(id) && env.func(id).generics.is_empty() && (env.func(id).made.is_some() || !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body))
     };
 
     let mut work = Vec::new();
@@ -245,11 +248,14 @@ fn check_all<'a>(
         }
         (module - 1, error)
     });
-    let errors = errors.collect();
+    let errors: Vec<ModuleError> = errors.collect();
     let analysis = if is_indexing { analysis(names, &env, &mut checked) } else { Analysis::default() };
     let funcs = env.modules.iter().enumerate().flat_map(|(module, interface)| (0..interface.funcs.len()).map(move |index| FuncId { module, index }));
     let skipped = funcs.filter(|id| is_skipped(*id)).collect();
     let imports = interface::imports(names);
+    if errors.is_empty() {
+        constants::collect(&mut env, &mut checked);
+    }
     (Checked { env, modules: checked, imports, skipped, sources: definitions }, errors, analysis)
 }
 

@@ -15,7 +15,9 @@ def (Show & T).show(self: T) -> String for T: tuple Show =
 def template (Show & T).show(self: T) -> String for T: fields Show =
     let text = "fields"
     for field in T.fields: text = text + " " + field.name + field.of(self).show()
-    text + T.values(self).show()
+    text + T.values(self).show() + const T.name + digits(checked(6))
+
+def digits(n: i32) -> String = n.toString()
 
 def between(position: i32) -> String = if position == 0: " " else: ", "
 
@@ -30,5 +32,6 @@ export def pick(all: Vec[i32], at: i32) -> i32 =
 export def first(all: Vec[T]) -> ref T for T: type = all[0]
 
 export def checked(n: i32) -> i32 =
-    let half = n / 2
+    # Nobody else sees that this has a constant.
+    let half = n / const spare(3)
     spare(half) + 1

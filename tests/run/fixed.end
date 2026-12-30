@@ -1,0 +1,40 @@
+# Values in functions that the compiler computes
+def fib(n: i32) -> i32 = if n < 2: n else: fib(n - 1) + fib(n - 2)
+def trait Sql for T: type = {insert: (T) -> String, size: (T) -> i32}
+def template (Sql & T).insert(x: T) -> String for T: fields type =
+    let statement = const:
+        let names: Vec[String] = []
+        for field in T.fields: names.mut.push(field.name)
+        "insert into " + T.name.toLower() + " (" + join(names, ", ") + ")"
+    let n = 0
+    for field in T.fields: n = n + const (field.name.len() * 2)
+    statement + n.toString()
+def template (Sql & T).size(x: T) -> i32 for T: fields type =
+    const (if T.fields.len() > 3: panic("`" + T.name + "` has too many fields"))
+    T.fields.len()
+def type Person = {name: String, age: i32}
+def Sql & Person
+def type P2 for A: type = {x: A}
+def Sql & P2[A] for A: type
+def generic(x: T) -> T for T: type =
+    let table = const [1, 2, 3].map(fn(x) => x * fib(5))
+    print(table[1])
+    x.share
+def table: Vec[i32] = const collect(range(0, 5))
+def main() -> () =
+    print(const fib(20) + 1)
+    let f = fn(x: i32) => x + const fib(10)
+    print(f(1))
+    print(Person(name = "a", age = 1).insert())
+    print(P2(x = 1).insert() + P2(x = 1).size().toString())
+    print(generic("x"))
+    let all = (const ["b", "a"]).share
+    all.mut.sort()
+    print(all.toString() + table.toString())
+    let v: Vec[f64] = const []
+    print(v.len())
+    match const Some(3):
+        | Some(n) => print(n)
+        | None => ()
+    let g = const fn(x: i32) => x * 3
+    print(g(4) + const const 2)

@@ -716,6 +716,10 @@ pub fn given(permission: &Option<Permission>, ty: Ty) -> Ty {
 #[derive(Debug)]
 pub struct ConstDef {
     pub name: String,
+    /// For a `const` in a function, which comes after those that have a name. It says where the text of that is, which is another module for a template.
+    pub nameless: Option<usize>,
+    /// It is in a template, and `span` is where a type asks for that.
+    pub is_asked: bool,
     pub is_lazy: bool,
     pub span: Span,
     pub ty: Ty,
@@ -924,6 +928,25 @@ impl Env {
     /// What somebody has written, for a function that was made from that.
     pub fn written(&self, id: FuncId) -> FuncId {
         self.func(id).made.as_ref().map_or(id, |made| made.from)
+    }
+
+    /// The name of a function without its module, which no other function there has. Contains the types that it is for.
+    pub fn full_name(&self, id: FuncId) -> String {
+        let def = self.func(id);
+        let owner = match &def.owner {
+            Owner::Module => String::new(),
+            Owner::Type(ty) => format!("{}.", self.symbol(ty)),
+            Owner::Impl(id) => {
+                let def = self.impl_(*id);
+                let mut trait_ = self.trait_(def.trait_.id).name.clone();
+                if !def.trait_.args.is_empty() {
+                    let args: Vec<_> = def.trait_.args.iter().map(|ty| self.symbol(ty)).collect();
+                    trait_ += &format!("[{}]", args.join(","));
+                }
+                format!("{}.{}^{}.", self.modules[def.trait_.id.module].path, trait_, self.symbol(&def.target))
+            }
+        };
+        owner + &def.name
     }
 
     pub fn const_(&self, id: ConstId) -> &ConstDef {

@@ -540,3 +540,51 @@ def template(template: i32) -> i32 = template
         (type_identifier)))
     (type_identifier)
     (identifier)))
+
+================================================================================
+Values that the compiler computes
+================================================================================
+
+def f() -> i32 =
+    let a = const:
+        let b = 1
+        b
+    a + (const g(1, const [2])) + const 3 + 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (const
+          (block
+            (let_statement
+              (identifier)
+              (integer))
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (parenthesized
+              (const
+                (call
+                  (identifier)
+                  (arguments
+                    (argument
+                      (integer))
+                    (argument
+                      (const
+                        (list
+                          (integer)))))))))
+          (const
+            (binary_expression
+              (integer)
+              (integer))))))))

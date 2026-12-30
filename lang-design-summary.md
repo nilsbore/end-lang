@@ -652,6 +652,8 @@ def lazy start: Instant = Instant.now()
 
 - The compiler computes them, with whatever functions they need. So a table costs nothing when the program runs
 - If that would stop the program, such as with an overflow or a wrong pattern for `regex`, it is an error of the compiler
+- `const` does the same for a part of a function: `(const regex("[0-9]+").orPanic()).isIn(text)`. It takes everything after it, and cannot use variables or type parameters. In a template, it can use
+  the names of fields, and is computed for each type
 - It is also an error if only a running program can compute it, because it needs a file, the time or a `Mutex`, or if it takes too much work. With `lazy`, the program does
   that when it first uses the constant. What needs a `lazy` constant has to be `lazy` too
 

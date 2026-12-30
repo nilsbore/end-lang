@@ -527,7 +527,7 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Literal(_) => unreachable!("literals are constants"),
-            ExprKind::Builtin | ExprKind::PartName(_) | ExprKind::TypeName(_) | ExprKind::Fields(..) | ExprKind::Error => unreachable!("{:?}", expr),
+            ExprKind::Builtin | ExprKind::Fixed(_) | ExprKind::PartName(_) | ExprKind::TypeName(_) | ExprKind::Fields(..) | ExprKind::Error => unreachable!("{:?}", expr),
             ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let place = self.place(expr);
                 self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
