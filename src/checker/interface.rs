@@ -1252,7 +1252,7 @@ fn check_parts(resolver: &mut Resolver, types: &[TypeDef], traits: &[TraitDef], 
         for (index, param) in generics.iter().enumerate() {
             let Some((kind, _)) = &param.parts else { continue };
             let is_target = owner.map_or(false, |def| matches!(&def.target, Ty::Param(param) if param.index == index));
-            let is_fine = is_target && offered_to.is_some() == (*kind == PartsKind::Fields) || rest.map_or(false, |(other, _)| other == index);
+            let is_fine = is_target && offered_to.is_some() == (*kind != PartsKind::Tuple) || rest.map_or(false, |(other, _)| other == index);
             if !is_fine && !wrong.iter().any(|(_, _, span)| *span == param.written.span) {
                 wrong.push((*kind, is_target, param.written.span.clone()));
             }
@@ -1272,6 +1272,7 @@ fn check_parts(resolver: &mut Resolver, types: &[TypeDef], traits: &[TraitDef], 
     for (kind, is_target, span) in wrong {
         let message = match kind {
             PartsKind::Fields => "`fields` is only possible for something that a trait offers, as in `def Show.show(self: T) -> String for T: fields Show`, which a type takes with `def Show & Person`. Or for any number of named arguments, as in `**values: T`",
+            PartsKind::Variants => "`variants` is only possible for something that a trait offers, as in `def Show.show(self: T) -> String for T: variants Show`, which an enum takes with `def Show & Color`",
             PartsKind::Tuple if is_target => "a tuple has no name to ask with, so all of them have it. Write the type parameter after the trait, as in `def (Show & T).show(...) -> String for T: tuple Show`",
             PartsKind::Tuple => "`tuple` is only possible for the type that a trait is implemented for, as in `def (Show & T).show(self: T) -> String for T: tuple Show`. Or for any number of arguments, as in `*values: T`",
         };

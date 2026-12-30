@@ -566,6 +566,11 @@ impl GenericParam {
         self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Fields).map(|(_, bound)| bound)
     }
 
+    /// What all values of each variant provide, for `T: variants ToJson`.
+    pub fn variants(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Variants).map(|(_, bound)| bound)
+    }
+
     /// What each value provides, for `T: tuple Order`.
     pub fn tuple(&self) -> Option<&Bound> {
         self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Tuple).map(|(_, bound)| bound)
@@ -713,11 +718,11 @@ impl PartsShape {
 
 /// For a method that a type takes from a trait.
 #[derive(Debug, Clone)]
-pub enum Made {
-    /// What the trait offers, which can be in another module, and what the type parameters there stand for.
-    From { offer: FuncId, args: Vec<Ty> },
-    /// `equals` for an enum, which the compiler writes.
-    Equals,
+pub struct Made {
+    /// What the trait offers, which can be in another module.
+    pub offer: FuncId,
+    /// What the type parameters there stand for.
+    pub args: Vec<Ty>,
 }
 
 #[derive(Clone, Debug)]
@@ -992,7 +997,7 @@ impl Env {
     /// What somebody has written, for a function that a type takes from a trait.
     pub fn written(&self, id: FuncId) -> FuncId {
         match self.func(id).made {
-            Some(Made::From { offer, .. }) => offer,
+            Some(Made { offer, .. }) => offer,
             _ => id,
         }
     }

@@ -163,6 +163,13 @@ pub struct BodyChecker<'a> {
     left_out: Vec<(Ty, String, &'static str, Span)>,
     /// The variables of the current pattern that are for an `A | B`.
     unions: Vec<(LocalId, Vec<Ty>)>,
+    /// How the pattern that is being checked gets its values, and what an arm has to start with for `*values` in it: `let values = (a.ref, b.ref)`.
+    taking: Taking,
+    gathered: Vec<Expr>,
+    /// The variable of a `const for` around an arm, until the pattern has it.
+    first_variant: Option<LocalId>,
+    /// How many of these loops over the variants of a known type there are around this.
+    in_variants: usize,
     /// A constant has no function that `?` could return from.
     is_constant: bool,
     /// Where the function says what it gives.
@@ -231,8 +238,7 @@ pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<D
             let value = unit_expr(ExprKind::Block(Vec::new()), &(0..0));
             return (typed::Body { locals, value, index: body.index, ..nothing() }, errors);
         }
-        Some(Made::Equals) => return check_equals(env, names, id),
-        Some(Made::From { offer, args }) => (*offer, args),
+        Some(Made { offer, args }) => (*offer, args),
     };
     let (body, errors, extra) = check_written(env, names, offer);
     // These are reported once, where they are written.
@@ -261,29 +267,6 @@ fn offered_to(env: &Env, offer: FuncId) -> usize {
         Owner::Impl(id) => env.impl_(id).offered_to.expect("it is an offer"),
         _ => unreachable!("only traits offer something"),
     }
-}
-
-/// `def Equal & Color`
-fn check_equals(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Diagnostic>) {
-    let def = env.func(id);
-    let written = match derived_equals(env, def) {
-        Ok(body) => body,
-        Err(message) => return (nothing(), vec![Diagnostic::new(message, def.span.clone())]),
-    };
-    let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
-    // Nothing in it was written.
-    checker.index = None;
-    for param in &def.params {
-        let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
-        checker.frame.locals[id].is_param = true;
-    }
-    let value = checker.assigned(&written, Want::Type(def.given()));
-    let (mut body, mut errors) = checker.finish(value);
-    if errors.is_empty() {
-        errors = check_ownership(env, Some(def), &mut body);
-    }
-    // The places in the code that was made mean nothing to anyone.
-    (body, errors.into_iter().map(|error| Diagnostic::new(error.message, def.span.clone())).collect())
 }
 
 /// The body of something that is written once for all tuples or records, for this shape. It is right, since the values can be of any type there.
@@ -349,62 +332,6 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
         errors = check_ownership(env, Some(def), &mut body);
     }
     (body, errors, extra)
-}
-
-/// The body of `def Equal & Color`: whether it is the same variant with equal values. For types with fields, the library offers it.
-fn derived_equals(env: &Env, def: &FuncDef) -> Result<Box<AssignExpr>, String> {
-    let ty = &def.params[0].ty;
-    // Traits for an `A | B` are reported elsewhere.
-    if ty.has_error() || matches!(ty, Ty::Union(..)) {
-        return Ok(Box::new(AssignExpr::Expr(Box::new((ast::Expr::Literal(Literal::Bool(true)), 0..0)))));
-    }
-    let mut infer = Infer::new(env, &def.generics);
-    let equal = TraitRef { id: env.prelude_trait("Equal").expect("the prelude has it"), args: Vec::new() };
-    let mut check = |name: &str, part: &Ty| match infer.implementation(part, &equal) {
-        Ok(_) => Ok(()),
-        Err(_) if part.has_error() => Ok(()),
-        Err(_) => {
-            let hint = match part {
-                Ty::Param(param) => format!(". Write `for {}: Equal`", param.name),
-                _ => String::new(),
-            };
-            Err(format!("`{}` is `{}`, which cannot be compared{}", name, env.show(part), hint))
-        }
-    };
-    let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" and ") };
-    let shape = Infer::new(env, &def.generics);
-    let code = if let Some((id, args)) = shape.as_enum(ty) {
-        let variants = env.variants(id).unwrap_or_default();
-        let mut code = "match (a.ref, b.ref):\n".to_string();
-        for variant in variants {
-            for value in &variant.values {
-                check(&variant.name, &value.subst(&args)).map_err(|error| error.replacen(" is `", " has a `", 1))?;
-            }
-            let count = variant.values.len();
-            let pattern = |prefix: &str| {
-                let names: Vec<_> = (0..count).map(|index| format!("{}{}", prefix, index)).collect();
-                if names.is_empty() { variant.name.clone() } else { format!("{}({})", variant.name, names.join(", ")) }
-            };
-            let same = all((0..count).map(|index| format!("x{0} == y{0}", index)).collect());
-            code += &format!("| ({}, {}) => {}\n", pattern("x"), pattern("y"), same);
-        }
-        code + if variants.len() > 1 { "| _ => false\n" } else { "" }
-    } else if let Ty::Tuple(items) = ty {
-        for (index, item) in items.iter().enumerate() {
-            check(&format!("value {}", index + 1), item)?;
-        }
-        let names = |prefix: &str| (0..items.len()).map(|index| format!("{}{}, ", prefix, index)).collect::<String>();
-        let same = all((0..items.len()).map(|index| format!("x{0} == y{0}", index)).collect());
-        format!("match (a.ref, b.ref):\n| (({}), ({})) => {}\n", names("x"), names("y"), same)
-    } else {
-        return Err(format!("`{}` has no fields or variants to compare, so write `equals`", env.show(ty)));
-    };
-    let source = format!("def f() -> bool = {}", code);
-    let program = crate::parser::parse_program(&source).map_err(|errors| format!("this is a bug in the compiler: {}", errors[0].message))?;
-    match program.defs.into_iter().next() {
-        Some(ast::Def::Func(func)) => Ok(func.body),
-        _ => unreachable!("it is a function"),
-    }
 }
 
 fn check_ownership(env: &Env, func: Option<&FuncDef>, body: &mut typed::Body) -> Vec<Diagnostic> {
@@ -528,6 +455,10 @@ impl<'a> BodyChecker<'a> {
             result_span: None,
             has_hidden_error: false,
             unions: Vec::new(),
+            taking: Taking::Ref,
+            gathered: Vec::new(),
+            first_variant: None,
+            in_variants: 0,
             outer: Vec::new(),
             obligations: Vec::new(),
             integers: Vec::new(),
@@ -1843,6 +1774,9 @@ impl<'a> BodyChecker<'a> {
         let mut known = Vec::new();
         for (outer, inner, place) in frame.captures {
             let local = &self.frame.locals[outer];
+            if let (None, Some(_)) = (&local.known, &local.part) {
+                return self.failed(NO_CONST_VARIANT, &place);
+            }
             let Some(value) = &local.known else {
                 let message = format!("a `const` is computed by the compiler, which does not know the value of `{}`", local.name);
                 self.error(message, &place);
@@ -2367,7 +2301,7 @@ impl<'a> BodyChecker<'a> {
             if name.0 == MARKER {
                 self.suggest_members(&ty, true);
             }
-            if let (false, "fields" | "name") = (ty.has_error(), &name.0[..]) {
+            if let (false, "fields" | "variants" | "name") = (ty.has_error(), &name.0[..]) {
                 return self.about_type(ty, &shown, name, span);
             }
             if ty != Ty::Error {
@@ -2389,7 +2323,7 @@ impl<'a> BodyChecker<'a> {
         match self.infer.facts(&object.ty).fields.remove(&name.0) {
             Some(ty) => {
                 self.refers_to_field(&object.ty, name, &ty);
-                if let (Some((position, shown)), Some(_)) = (self.known_field(&object), self.field_owner(&object.ty)) {
+                if let (Some((position, shown)), true) = (self.known_field(&object), self.field_owner(&object.ty).or_else(|| self.variant_owner(&object.ty)).is_some()) {
                     if let Some(kind) = offers::about_field(&name.0, position, &shown) {
                         return Expr { kind, ty, span: span.clone() };
                     }
@@ -2414,8 +2348,24 @@ impl<'a> BodyChecker<'a> {
             }
             return Expr { kind: ExprKind::TypeName(ty), ty: Ty::Prim(Prim::String), span: span.clone() };
         }
+        if name.0 == "variants" {
+            let message = match param {
+                Some(param) if param.variants().is_some() => None,
+                Some(_) if is_offered => Some(format!("nothing says that `{0}` has variants. Write `for {0}: variants type`, or with what all values in them have, as in `for {0}: variants ToString`", shown)),
+                Some(_) => Some(format!("only something that a trait offers can go through the variants of `{0}`, as in `def Show.show(self: {0}) -> String for {0}: variants Show`", shown)),
+                None if self.infer.as_enum(&ty).is_some() => None,
+                None => Some(format!("`{}` has no variants", shown)),
+            };
+            if let Some(message) = message {
+                return self.failed(message, span);
+            }
+            let Some(vec) = self.env.vec else { return error_expr(span) };
+            let all = Ty::Named(vec, vec![offers::variant_type(self.env, &ty)]);
+            return Expr { kind: ExprKind::Variants(ty), ty: all, span: span.clone() };
+        }
         let message = match param {
             Some(param) if param.fields().is_some() => None,
+            Some(param) if param.variants().is_some() => Some(format!("`{0}` has variants and no fields. Write `const for variant in {0}.variants` in a `match`", shown)),
             Some(param) if param.tuple().is_some() => Some(format!("the values of a tuple have no names, so `{0}` has no `fields`. Write `const for x in value` for one of the type `{0}`", shown)),
             Some(_) if is_offered => Some(format!("nothing says that `{0}` has fields. Write `for {0}: fields type`, or with what all fields have, as in `for {0}: fields ToString`", shown)),
             Some(_) => Some(format!("only something that a trait offers can go through the fields of `{0}`, as in `def Show.show(self: {0}) -> String for {0}: fields Show`", shown)),
@@ -2433,8 +2383,16 @@ impl<'a> BodyChecker<'a> {
 
     /// The type that a `Field` belongs to.
     fn field_owner(&self, ty: &Ty) -> Option<Ty> {
+        self.owner(ty, "Field")
+    }
+
+    fn variant_owner(&self, ty: &Ty) -> Option<Ty> {
+        self.owner(ty, "Variant")
+    }
+
+    fn owner(&self, ty: &Ty, name: &str) -> Option<Ty> {
         match self.infer.shallow(ty).unheld() {
-            Ty::Named(id, args) if self.env.prelude_type("Field") == Some(*id) => Some(self.infer.shallow(&args[0])),
+            Ty::Named(id, args) if self.env.prelude_type(name) == Some(*id) => Some(self.infer.shallow(&args[0])),
             _ => None,
         }
     }
@@ -3284,6 +3242,7 @@ impl<'a> BodyChecker<'a> {
         let value = match kind {
             PartsKind::Tuple => self.rest_values(&rest, is_given, span),
             PartsKind::Fields => self.rest_fields(&rest, is_given, &name, span)?,
+            PartsKind::Variants => unreachable!("there are no stars for that"),
         };
         let mut moved = Vec::new();
         let mut all: Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)> = Vec::new();
@@ -3309,9 +3268,8 @@ impl<'a> BodyChecker<'a> {
         if is_given || permissions::Path::of(permissions::unconverted(&value)).is_none() || matches!(value.kind, ExprKind::Access(..)) || value.ty.has_error() {
             return value;
         }
-        let ty = Ty::held(Hold::Ref, self.infer.shallow(&value.ty).unheld().clone());
-        let span = value.span.clone();
-        Expr { kind: ExprKind::Access(ast::AccessOp::Ref, Box::new(value)), ty, span }
+        let ty = self.infer.shallow(&value.ty);
+        offers::lent(Expr { ty, ..value })
     }
 
     fn rest_values(&mut self, rest: &[(Option<Spanned<String>>, &Spanned<ast::Expr>)], is_given: bool, span: &Span) -> Expr {
@@ -4180,6 +4138,7 @@ impl<'a> BodyChecker<'a> {
         // The variables of the pattern may hide others, but not each other.
         self.frame.scopes.push(HashMap::new());
         let pattern = self.pattern(pattern, &value.ty);
+        self.nothing_gathered();
         let names = self.frame.scopes.pop().expect("it was just added");
         self.frame.scopes.last_mut().expect("there is always a scope").extend(names);
         let missing = patterns::missing(self.env, std::slice::from_ref(&pattern));
@@ -4418,11 +4377,11 @@ impl<'a> BodyChecker<'a> {
 
     /// What has to be true, and what the patterns have to fit. Their variables are added to the scope. Without an `else`, nothing is
     /// done with a value that does not fit, and `instead` says how to do something.
-    fn tests(&mut self, conditions: &[ast::Condition], instead: Option<&'static str>) -> Vec<(Option<Pattern>, Expr)> {
+    fn tests(&mut self, conditions: &[ast::Condition], instead: Option<&'static str>) -> Vec<Test> {
         let mut tests = Vec::new();
         for ast::Condition { pattern, value } in conditions {
             let Some(pattern) = pattern else {
-                tests.push((None, self.check(value, &Ty::Prim(Prim::Bool))));
+                tests.push(Test { pattern: None, value: self.check(value, &Ty::Prim(Prim::Bool)), start: Vec::new() });
                 continue;
             };
             let known = self.errors.len();
@@ -4443,7 +4402,7 @@ impl<'a> BodyChecker<'a> {
                     self.left_out.push((value.ty.clone(), name, instead, pattern.span().start..value.span.end));
                 }
             }
-            tests.push((Some(found), value));
+            tests.push(Test { pattern: Some(found), value, start: std::mem::take(&mut self.gathered) });
         }
         tests
     }
@@ -4470,10 +4429,10 @@ impl<'a> BodyChecker<'a> {
         let ty = if has_else { branches.ty() } else { Ty::unit() };
         let mut rest = otherwise;
         for (mut tests, body) in checked.into_iter().rev() {
-            let span = tests[0].1.span.start..span.end;
+            let span = tests[0].value.span.start..span.end;
             let expr = |kind| Expr { kind, ty: ty.clone(), span: span.clone() };
-            rest = Some(if let [(None, _)] = tests[..] {
-                expr(ExprKind::If(Box::new(tests.remove(0).1), Box::new(body), rest.map(Box::new)))
+            rest = Some(if let [Test { pattern: None, .. }] = tests[..] {
+                expr(ExprKind::If(Box::new(tests.remove(0).value), Box::new(body), rest.map(Box::new)))
             } else {
                 let rest = rest.unwrap_or_else(|| unit_expr(ExprKind::Block(Vec::new()), &span));
                 match tests.len() {
@@ -4604,6 +4563,9 @@ impl<'a> BodyChecker<'a> {
         let mut known = Vec::new();
         for (outer, inner, place) in frame.captures {
             let local = &self.frame.locals[outer];
+            if let (None, Some(_)) = (&local.known, &local.part) {
+                return self.failed(NO_CONST_VARIANT, &place);
+            }
             let Some(value) = &local.known else {
                 let message = format!(
                     "a `const for` goes through a tuple, or something that the compiler knows, but only the program knows `{}`. Leave out the `const`",
@@ -4774,6 +4736,11 @@ impl<'a> BodyChecker<'a> {
         let start = tuples[0].span.clone();
         let Ty::Param(whole) = self.infer.shallow(&tuples[0].ty).unheld().clone() else { unreachable!("it is any tuple") };
         let param = self.infer.generics[whole.index].clone();
+        let is_whole = |ty: &Ty| matches!(self.infer.shallow(ty).unheld(), Ty::Param(other) if other.index == whole.index);
+        if let Some(other) = tuples.iter().find(|value| !is_whole(&value.ty)) {
+            let place = other.span.clone();
+            return self.failed("these are the values of two variants, which can be different ones", &place);
+        }
         let advice = match &tuples[..] {
             [value] if permissions::Path::of(value).is_some() => format!(". To change what is in `{0}`, loop over `{0}.mut`", self.shown_place(value)),
             _ => String::new(),
@@ -4878,6 +4845,10 @@ impl<'a> BodyChecker<'a> {
 
     /// A `const for` over tuples, with the body for each value.
     fn const_rounds(&mut self, for_: &ast::ForExpr, part: Part, mut tuples: Vec<Expr>, rounds: usize, span: &Span) -> Expr {
+        if rounds == 0 && self.in_variants > 0 {
+            // That is so for some of the variants.
+            return unit_expr(ExprKind::Block(Vec::new()), span);
+        }
         if rounds == 0 {
             return self.failed("there is nothing in this tuple, so nothing would happen", &for_.expr.1);
         }
@@ -5014,6 +4985,7 @@ impl<'a> BodyChecker<'a> {
     fn irrefutable(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
         let before = self.errors.len();
         let found = self.pattern(pattern, ty);
+        self.nothing_gathered();
         if self.errors.len() == before && !patterns::missing(self.env, std::slice::from_ref(&found)).is_empty() {
             self.error("this only fits some values. Use a `match` in the loop", pattern.span());
         }
@@ -5440,7 +5412,15 @@ impl<'a> BodyChecker<'a> {
         let item = place.as_ref().map_or(String::new(), |(place, _)| format!(". To change what is in `{0}`, take `{0}.mut` apart", place));
         let outside = std::mem::take(&mut self.unions);
         let first = self.frame.locals.len();
+        self.taking = match &permissions::unconverted(value).kind {
+            ExprKind::Access(ast::AccessOp::Mut, _) => Taking::Mut,
+            ExprKind::Access(ast::AccessOp::Give, _) => Taking::Own,
+            // It can be converted to the enum that it is based on.
+            _ if self.is_new(permissions::unconverted(value)) => Taking::Own,
+            _ => Taking::Ref,
+        };
         let mut pattern = self.pattern(pattern, &value.ty);
+        self.taking = Taking::Ref;
         self.mark_items(first, &item);
         self.frame.locals[first..].iter_mut().for_each(|local| local.part_of = part_of.clone());
         for (id, types) in std::mem::replace(&mut self.unions, outside) {
@@ -5456,23 +5436,59 @@ impl<'a> BodyChecker<'a> {
         let mut arms = Vec::new();
         let before = self.errors.len();
         for branch in &match_.branches {
-            let known = self.errors.len();
-            let mut is_valid = true;
-            let arm = self.scoped(|checker| {
-                let pattern = checker.arm_pattern(&branch.pattern, &value, &place, &covered);
-                is_valid = checker.errors.len() == known && !value.ty.has_error();
-                let body = branches
-                    .check(checker, |checker, want| checker.control(&branch.body, span, want));
-                (pattern, body)
-            });
-            // A pattern with a mistake covers nothing, so that it does not lead to others.
-            if is_valid {
-                if !patterns::reachable(self.env, &covered, &arm.0) {
-                    self.error("the arms above already cover this", branch.pattern.span());
+            let mut is_needed = false;
+            let mut mistakes = false;
+            let rounds = self.rounds_of(branch);
+            let is_for_one = matches!(rounds[..], [Round::Plain]);
+            for round in rounds {
+                let known = self.errors.len();
+                let mut is_valid = true;
+                let mut pattern = Pattern::Any;
+                let is_known = matches!(round, Round::One(..));
+                let mut check = |checker: &mut Self| {
+                    checker.scoped(|checker| {
+                        let variant = branch.each.as_ref().map(|(name, _)| checker.this_variant(name, &round));
+                        checker.first_variant = variant.as_ref().map(|(id, _)| *id);
+                        pattern = checker.arm_pattern(&branch.pattern, &value, &place, &covered);
+                        is_valid = checker.errors.len() == known && !value.ty.has_error();
+                        let mut start = std::mem::take(&mut checker.gathered);
+                        start.extend(variant.and_then(|(_, start)| start));
+                        checker.in_variants += is_known as usize;
+                        let body = branches
+                            .check(checker, |checker, want| checker.control(&branch.body, span, want));
+                        checker.in_variants -= is_known as usize;
+                        starting(start, body)
+                    })
+                };
+                let body = match &round {
+                    Round::One(_, _, name) => {
+                        let ((_, place), _) = branch.each.as_ref().expect("it has a loop");
+                        let note = Note::new(format!("this is `{}`", name), place.clone());
+                        self.noted(note, check)
+                    }
+                    _ => check(self),
+                };
+                // A pattern with a mistake covers nothing, so that it does not lead to others.
+                if is_valid {
+                    is_needed |= patterns::reachable(self.env, &covered, &pattern);
+                    covered.extend(match round {
+                        // All of them together fit every value, but not if there is another part that has to be the same variant.
+                        Round::Any(_) if patterns::of_any_variant(&pattern) > 1 => None,
+                        Round::Any(_) => Some(patterns::of_all_variants(&pattern)),
+                        _ => Some(pattern.clone()),
+                    });
                 }
-                covered.push(arm.0.clone());
+                mistakes |= self.errors.len() > known;
+                arms.push((pattern, body));
+                // The other rounds have the same mistake.
+                if mistakes {
+                    break;
+                }
             }
-            arms.push(arm);
+            if !is_needed && !mistakes && !value.ty.has_error() {
+                let message = if is_for_one { "the arms above already cover this" } else { "the arms above already cover all variants" };
+                self.error(message, branch.pattern.span());
+            }
         }
         let missing = patterns::missing(self.env, &covered);
         if !missing.is_empty() && !value.ty.has_error() && self.errors.len() == before {
@@ -5489,6 +5505,140 @@ impl<'a> BodyChecker<'a> {
         }
         let ty = branches.ty();
         Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
+    }
+
+    /// What an arm is written for: once, or for each variant with `const for variant in T.variants` before it.
+    fn rounds_of(&mut self, branch: &ast::MatchBranch) -> Vec<Round> {
+        let Some((name, variants)) = &branch.each else { return vec![Round::Plain] };
+        let found = self.expr(variants, None);
+        if found.ty.has_error() {
+            return vec![Round::Wrong];
+        }
+        let ExprKind::Variants(ty) = found.kind else {
+            self.error("in a `match`, a `const for` goes through all variants of a type, as in `const for variant in T.variants`", &variants.1);
+            return vec![Round::Wrong];
+        };
+        if !mentions(&branch.pattern, &name.0) {
+            self.error(format!("this arm is there for each variant, so it needs a `{}(*values)`", name.0), branch.pattern.span());
+            return vec![Round::Wrong];
+        }
+        if let Ty::Param(_) = ty {
+            return vec![Round::Any(ty)];
+        }
+        let all = offers::variants_of(&self.infer, &ty);
+        all.into_iter().enumerate().map(|(position, (name, _))| Round::One(ty.clone(), position, name)).collect()
+    }
+
+    /// The variable of such a `const for`, and what sets it if the program needs it.
+    fn this_variant(&mut self, name: &Spanned<String>, round: &Round) -> (LocalId, Option<Expr>) {
+        let ty = match round {
+            Round::Any(ty) | Round::One(ty, ..) => offers::variant_type(self.env, ty),
+            _ => offers::variant_type(self.env, &Ty::Error),
+        };
+        let id = self.declare(name.0.clone(), ty.clone());
+        self.declared(id, &name.1);
+        if let Round::Any(Ty::Param(whole)) = round {
+            let whole = self.infer.generics[whole.index].clone();
+            let part: std::sync::Arc<str> = offers::values_name(&name.0).into();
+            let param = Param { index: self.infer.generics.len(), name: part.clone() };
+            let each = whole.variants().cloned().unwrap_or_default();
+            self.infer.generics.to_mut().push(GenericParam { name: part, bound: Bound::default(), parts: Some((PartsKind::Tuple, each)), ..whole });
+            self.frame.locals[id].part = Some(param);
+        }
+        let Round::One(of, position, shown) = round else { return (id, None) };
+        let value = offers::variant_value(self.env, of, *position, shown, &name.1);
+        self.frame.locals[id].known = Some(Box::new(Known { value: KnownValue::Is(value.clone()), pattern: Pattern::Bind(id), id }));
+        (id, Some(unit_expr(ExprKind::Let(id, Box::new(value)), &name.1)))
+    }
+
+    /// Whether a name in a pattern is the variable of such a `const for`, and no new one. This does not capture it.
+    fn is_variant(&self, name: &str) -> bool {
+        let frames = std::iter::once(&self.frame).chain(self.outer.iter().rev());
+        let found = frames.filter_map(|frame| frame.find(name).map(|id| &frame.locals[id])).next();
+        found.map_or(false, |local| self.variant_owner(&local.ty).is_some())
+    }
+
+    /// `variant(*values)` in a pattern
+    fn variant_pattern(&mut self, name: &Spanned<String>, members: Option<&[ast::Pattern]>, ty: &Ty) -> Pattern {
+        let Some(id) = self.local(&name.0, &name.1) else { return Pattern::Any };
+        let owner = self.variant_owner(&self.frame.locals[id].ty).expect("it is a variant");
+        let values = match members {
+            Some([ast::Pattern::Rest(values)]) => Some(values),
+            _ => None,
+        };
+        let known = self.known_field(&Expr { kind: ExprKind::Local(id), ty: Ty::Error, span: name.1.clone() });
+        let part = self.frame.locals[id].part.clone();
+        let message = match values {
+            None => Some(format!("`{0}` stands for a variant here, so write `{0}(*values)`, or `{0}(*_)` if they do not matter", name.0)),
+            _ if ty.has_error() || owner.has_error() => Some(String::new()),
+            _ if known.is_none() && part.is_none() => {
+                Some(format!("the compiler has to know which variant this is. That is only so in a `match` with an arm for `const for {} in ...`", name.0))
+            }
+            _ if !self.infer.unify(ty, &owner) => Some(format!("`{}` is a variant of `{}`, but this is {}", name.0, self.show(&owner), self.described(ty))),
+            _ if self.taking == Taking::Mut => Some(NO_MUT_VALUES.to_string()),
+            _ => None,
+        };
+        let is_first = self.first_variant.take().map_or(false, |first| first == id);
+        if let Some(message) = message {
+            if !message.is_empty() {
+                self.error(message, &name.1);
+            }
+            members.unwrap_or_default().iter().for_each(|member| drop(self.pattern(member, &Ty::Error)));
+            return Pattern::Any;
+        }
+        let values = values.expect("there is a message otherwise");
+        if let Some((index, _)) = known {
+            let (enum_, _) = self.infer.as_enum(&owner).expect("it has variants");
+            let types = offers::variants_of(&self.infer, &owner).swap_remove(index).1;
+            return Pattern::Variant { of: Cases::Enum(enum_), index, values: self.all_values(values, &types) };
+        }
+        let part = Ty::Param(part.expect("one of them is there"));
+        let values = (values.0 != "_").then(|| self.new_name(values, part.clone()));
+        Pattern::Each { variant: id, part, is_first, values }
+    }
+
+    /// A variable in a pattern
+    fn new_name(&mut self, (name, span): &Spanned<String>, ty: Ty) -> LocalId {
+        if self.frame.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
+            self.error(format!("`{}` is already used in this pattern", name), span);
+        }
+        let id = self.declare(name.clone(), ty);
+        self.declared(id, span);
+        id
+    }
+
+    /// `*values` for these values. They become a tuple at the start of the arm.
+    fn all_values(&mut self, name: &Spanned<String>, types: &[Ty]) -> Vec<Pattern> {
+        if name.0 == "_" {
+            return types.iter().map(|_| Pattern::Any).collect();
+        }
+        if self.taking == Taking::Mut {
+            self.error(NO_MUT_VALUES, &name.1);
+        }
+        let mut values = Vec::new();
+        let mut items = Vec::new();
+        for (position, ty) in types.iter().enumerate() {
+            let id = self.frame.locals.len();
+            self.frame.locals.push(Local { name: format!("{}.{}", name.0, position), ..plain_local(ty.clone()) });
+            values.push(Pattern::Bind(id));
+            let value = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: name.1.clone() };
+            items.push(match self.taking {
+                Taking::Own => Expr { kind: ExprKind::Access(ast::AccessOp::Give, Box::new(value)), ty: ty.clone(), span: name.1.clone() },
+                _ => offers::lent(value),
+            });
+        }
+        let ty = Ty::Tuple(items.iter().map(|item| item.ty.clone()).collect());
+        let id = self.new_name(name, ty.clone());
+        let tuple = Expr { kind: ExprKind::Tuple(items), ty, span: name.1.clone() };
+        self.gathered.push(unit_expr(ExprKind::Let(id, Box::new(tuple)), &name.1));
+        values
+    }
+
+    /// Only an arm can start with something else.
+    fn nothing_gathered(&mut self) {
+        if let Some(first) = std::mem::take(&mut self.gathered).first() {
+            self.error("`*` for the values of a variant is only possible in a `match` or an `if let`", &first.span);
+        }
     }
 
     /// After an arm for `NotFound`, the variable in `| Err(rest)` can only be one of the other types.
@@ -5706,7 +5856,10 @@ impl<'a> BodyChecker<'a> {
     fn pattern(&mut self, pattern: &ast::Pattern, ty: &Ty) -> Pattern {
         // Anything but a variable looks behind a `ref`.
         if let Ty::Held(hold, inner) = self.infer.shallow(ty) {
-            return match self.pattern(pattern, &inner) {
+            let outside = std::mem::replace(&mut self.taking, if hold == Hold::Ref { Taking::Ref } else { Taking::Mut });
+            let found = self.pattern(pattern, &inner);
+            self.taking = outside;
+            return match found {
                 Pattern::Any => Pattern::Any,
                 Pattern::Bind(id) => {
                     self.frame.locals[id].ty = ty.clone();
@@ -5722,9 +5875,21 @@ impl<'a> BodyChecker<'a> {
             ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
             ast::Pattern::Fields(fields, span) => return self.fields_pattern(fields, ty, span),
             ast::Pattern::Literal { value, negative, span } => return self.literal_pattern(value, *negative, ty, span),
+            ast::Pattern::Rest(name) => {
+                if !ty.has_error() {
+                    self.error("`*` is only for all values of a variant", &name.1);
+                }
+                if name.0 != "_" {
+                    self.new_name(name, Ty::Error);
+                }
+                return Pattern::Any;
+            }
         };
         if name == "_" {
             return Pattern::Any;
+        }
+        if self.is_variant(name) {
+            return self.variant_pattern(&(name.clone(), span.clone()), members, ty);
         }
         if let Ty::Union(types) = self.infer.shallow(ty) {
             if types.iter().any(|ty| matches!(ty, Ty::Meta(_))) {
@@ -5745,12 +5910,7 @@ impl<'a> BodyChecker<'a> {
             // A capital letter marks a variant, so that a misspelled one is not taken for a
             // variable that matches everything.
             if members.is_none() && !name.starts_with(char::is_uppercase) {
-                if self.frame.scopes.last().map_or(false, |scope| scope.contains_key(name)) {
-                    self.error(format!("`{}` is already used in this pattern", name), span);
-                }
-                let id = self.declare(name.clone(), ty.clone());
-                self.declared(id, span);
-                return Pattern::Bind(id);
+                return Pattern::Bind(self.new_name(&(name.clone(), span.clone()), ty.clone()));
             }
             if !ty.has_error() {
                 let message = match self.infer.open_kind(ty) {
@@ -5773,6 +5933,10 @@ impl<'a> BodyChecker<'a> {
         self.refers(span, Target::Variant(enum_, index), None, false);
         let values = &variants[index].values;
         let members = members.unwrap_or_default();
+        if let [ast::Pattern::Rest(name)] = members {
+            let types: Vec<Ty> = values.iter().map(|value| value.subst(&args)).collect();
+            return Pattern::Variant { of: Cases::Enum(enum_), index, values: self.all_values(name, &types) };
+        }
         if members.len() != values.len() {
             let message = format!("`{}` has {}, but {} given", name, count(values.len(), "value"), was(members.len()));
             self.error(message, span);
@@ -5803,7 +5967,7 @@ fn called(value: &Expr) -> Option<FuncId> {
 fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) -> Pattern) {
     match pattern {
         Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
-        Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => {}
+        Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) | Pattern::Each { .. } => {}
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => replace_bind(inner, id, by),
         Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
             values.iter_mut().for_each(|value| replace_bind(value, id, by))
@@ -5906,15 +6070,66 @@ pub fn last(value: &Expr) -> &Expr {
 }
 
 /// `then` if all tests are met, and `otherwise` for each that is not.
-fn tested(tests: Vec<(Option<Pattern>, Expr)>, then: Expr, otherwise: &Expr, ty: &Ty) -> Expr {
-    tests.into_iter().rev().fold(then, |then, (pattern, value)| {
+fn tested(tests: Vec<Test>, then: Expr, otherwise: &Expr, ty: &Ty) -> Expr {
+    tests.into_iter().rev().fold(then, |then, Test { pattern, value, start }| {
         let span = value.span.start..otherwise.span.end;
+        let then = starting(start, then);
         let kind = match pattern {
             Some(pattern) => ExprKind::Match(Box::new(value), vec![(pattern, then), (Pattern::Any, otherwise.clone())]),
             None => ExprKind::If(Box::new(value), Box::new(then), Some(Box::new(otherwise.clone()))),
         };
         Expr { kind, ty: ty.clone(), span }
     })
+}
+
+/// One of the conditions of an `if` or `while`. `start` is what comes after it if the pattern fits.
+struct Test {
+    pattern: Option<Pattern>,
+    value: Expr,
+    start: Vec<Expr>,
+}
+
+/// How a pattern gets the values that it takes apart.
+#[derive(Clone, Copy, PartialEq)]
+enum Taking {
+    Own,
+    Ref,
+    Mut,
+}
+
+/// What an arm of a `match` is written for.
+enum Round {
+    Plain,
+    /// Every variant of a type parameter.
+    Any(Ty),
+    /// One variant of this type.
+    One(Ty, usize, String),
+    /// There was a mistake in the `const for`.
+    Wrong,
+}
+
+const NO_MUT_VALUES: &str = "all values of a variant together can only be read. Leave out the `.mut`";
+const NO_CONST_VARIANT: &str = "a `const` cannot use the variable of a `const for` in a `match` yet. Leave out the `const`";
+
+/// An arm that first sets the variables which it uses.
+fn starting(mut start: Vec<Expr>, body: Expr) -> Expr {
+    start.retain(|item| !matches!(&item.kind, ExprKind::Let(id, _) if !offers::is_used(&body, *id)));
+    if start.is_empty() {
+        return body;
+    }
+    let (ty, span) = (body.ty.clone(), body.span.clone());
+    start.push(body);
+    Expr { kind: ExprKind::Block(start), ty, span }
+}
+
+/// Whether the pattern has a `variant(...)` in it.
+fn mentions(pattern: &ast::Pattern, variant: &str) -> bool {
+    match pattern {
+        ast::Pattern::Name((name, _), members) => name == variant || members.iter().flatten().any(|member| mentions(member, variant)),
+        ast::Pattern::Tuple(items, _) => items.iter().any(|item| mentions(item, variant)),
+        ast::Pattern::Fields(fields, _) => fields.iter().any(|(_, value)| mentions(value, variant)),
+        ast::Pattern::Literal { .. } | ast::Pattern::Rest(_) => false,
+    }
 }
 
 /// The variable that counts the rounds of a `const for`. No other name has a space.

@@ -185,7 +185,7 @@ module.exports = grammar({
 
     _bound_part: $ => choice($._simple_type, $.fields_bound),
 
-    // `fields ToString` or `tuple ToString`, which are only special words in front of something else
+    // `fields ToString`, `variants ToString` or `tuple ToString`, which are only special words in front of something else
     fields_bound: $ => seq(alias($.identifier, $.fields), $._simple_type),
 
     _function_body: $ => choice($._value_body, $.assignment),
@@ -264,7 +264,18 @@ module.exports = grammar({
     )),
 
     // Arms that are indented more than the `match`
-    arms: $ => seq($._indent, optional(seq(repeat1($.arm), optional($._newline))), $._dedent),
+    arms: $ => seq($._indent, optional(seq(repeat1(choice($.arm, seq(optional($._newline), $.repeated_arm))), optional($._newline))), $._dedent),
+
+    // `const for variant in T.variants: | variant(*values) => ...`
+    repeated_arm: $ => prec.right(seq(
+      'const',
+      'for',
+      field('variable', $.identifier),
+      'in',
+      field('variants', $._expression),
+      ':',
+      choice($.arm, seq($._indent, $.arm, optional($._newline), $._dedent)),
+    )),
 
     arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
 
@@ -513,9 +524,12 @@ module.exports = grammar({
     variant_pattern: $ => seq(
       field('name', choice(alias($.identifier, $.constructor), alias($._primitive_type, $.primitive_type))),
       '(',
-      commas($._pattern),
+      choice(commas($._pattern), $.rest_pattern),
       ')',
     ),
+
+    // `variant(*values)`
+    rest_pattern: $ => seq('*', choice($.identifier, $.wildcard)),
 
     // Literals
 

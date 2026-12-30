@@ -173,6 +173,8 @@ fn write_list<T>(
 pub enum PartsKind {
     /// A type with fields.
     Fields,
+    /// An enum.
+    Variants,
     /// Any tuple.
     Tuple,
 }
@@ -182,6 +184,7 @@ impl PartsKind {
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
             "fields" => Some(PartsKind::Fields),
+            "variants" => Some(PartsKind::Variants),
             "tuple" => Some(PartsKind::Tuple),
             _ => None,
         }
@@ -190,7 +193,11 @@ impl PartsKind {
 
 impl fmt::Display for PartsKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(if *self == PartsKind::Fields { "fields" } else { "tuple" })
+        f.write_str(match self {
+            PartsKind::Fields => "fields",
+            PartsKind::Variants => "variants",
+            PartsKind::Tuple => "tuple",
+        })
     }
 }
 
@@ -455,18 +462,22 @@ pub enum Pattern {
     Tuple(Vec<Self>, Span),
     /// `{name, age = 3}`. Of `name`, there is also a pattern for a variable, with the same place.
     Fields(Vec<(Spanned<String>, Self)>, Span),
+    /// `*values` for all values of a variant.
+    Rest(Spanned<String>),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
+            Pattern::Name((_, span), _) | Pattern::Rest((_, span)) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct MatchBranch {
+    /// `const for variant in T.variants:` before it, so it is there for each of them.
+    pub each: Option<(Spanned<String>, Spanned<Expr>)>,
     pub pattern: Pattern,
     pub body: Box<ControlExpr>,
 }

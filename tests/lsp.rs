@@ -590,3 +590,20 @@ fn what_a_trait_offers_can_be_renamed() {
         assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
     }
 }
+
+#[test]
+fn an_arm_for_each_variant_can_be_renamed() {
+    let source = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = x.toString()\ndef Show.show(self: T) -> String for T: variants Show = match self:\n    const for variant in T.variants:\n        | variant(*values) =>\n            let text = variant.name\n            const for x in values: text = text + x.show()\n            if let variant(*others) = self: text else: \"\"\ndef type C = | A | B(i32)\ndef Show & C\ndef f(c: C) -> String = match c:\n    const for which in C.variants:\n        | which(*parts) =>\n            const for x in parts: print(x)\n            which.name\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("const for vari|ant", 4), ("*valu|es", 2), ("const for whi|ch", 3), ("*par|ts", 2), ("def type |C", 4)] {
+        let (before, after) = place.split_once('|').unwrap();
+        // The arms also have a `|`, which is no mark.
+        let start = source.find(&format!("{}{}", before, after)).unwrap() + before.len();
+        let marked = source[..start].replace('|', "-") + "|";
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}

@@ -1218,11 +1218,18 @@ impl Parser {
             _ => 0,
         };
         let mut branches = Vec::new();
-        while !self.is_outside(column) && self.eat_continuation(&Token::Pipe) {
-            let pattern = self.pattern()?;
-            self.expect(Token::FatArrow)?;
-            let body = Box::new(self.control_body()?);
-            branches.push(MatchBranch { pattern, body });
+        while !self.is_outside(column) {
+            // On the level of the `match`, this would be the next statement.
+            let line = self.pos + self.at(&Token::Newline) as usize;
+            if indented && self.tokens[line].0 == Token::Const && self.tokens[line + 1].0 == Token::For {
+                self.pos = line;
+                branches.push(self.repeated_arm()?);
+                continue;
+            }
+            if !self.eat_continuation(&Token::Pipe) {
+                break;
+            }
+            branches.push(self.arm(None)?);
         }
         if branches.is_empty() {
             return self.error("expected a match arm, such as `| None => 0`");
@@ -1234,6 +1241,38 @@ impl Parser {
             }
         }
         Ok(MatchExpr { expr, branches })
+    }
+
+    /// What comes after the `|`
+    fn arm(&mut self, each: Option<(Spanned<String>, Spanned<Expr>)>) -> Parse<MatchBranch> {
+        let pattern = self.pattern()?;
+        self.expect(Token::FatArrow)?;
+        Ok(MatchBranch { each, pattern, body: Box::new(self.control_body()?) })
+    }
+
+    /// `const for variant in T.variants: | variant(*values) => ...`
+    fn repeated_arm(&mut self) -> Parse<MatchBranch> {
+        self.advance();
+        self.advance();
+        let name = self.name("a variable for the variant")?;
+        self.expect(Token::In)?;
+        let variants = self.expression()?;
+        self.expect(Token::Colon)?;
+        let has_block = self.eat_block_start();
+        if !self.eat(&Token::Pipe) {
+            return self.error(format!("in a `match`, a `const for` is for one arm, such as `| {}(*values) => ...`", name.0));
+        }
+        let arm = self.arm(Some((name, variants)))?;
+        if has_block {
+            self.end_of_line()?;
+            if self.at(&Token::Pipe) {
+                return self.error("a `const for` is only for one arm. Write the others next to it");
+            }
+            if !self.eat(&Token::Dedent) {
+                return self.unexpected("the end of the block");
+            }
+        }
+        Ok(arm)
     }
 
     fn pattern(&mut self) -> Parse<Pattern> {
@@ -1290,7 +1329,20 @@ impl Parser {
                 _ => parser.name("a pattern")?,
             };
             let members = if parser.eat(&Token::LParen) {
-                Some(parser.list(Token::RParen, Self::pattern)?)
+                let mut members = parser.list(Token::RParen, |parser| match parser.eat(&Token::Star) {
+                    true if parser.at(&Token::Wildcard) => {
+                        let span = parser.span();
+                        parser.advance();
+                        Ok(Pattern::Rest(("_".to_string(), span)))
+                    }
+                    true => Ok(Pattern::Rest(parser.name("a name for all values")?)),
+                    false => parser.pattern(),
+                })?;
+                if let (true, Some(rest)) = (members.len() > 1, members.iter().position(|member| matches!(member, Pattern::Rest(_)))) {
+                    let span = members.swap_remove(rest).span().clone();
+                    return Err(Diagnostic::new("`*` stands for all values of the variant, so there cannot be others next to it", span));
+                }
+                Some(members)
             } else {
                 None
             };
@@ -1830,6 +1882,22 @@ mod tests {
         assert_eq!(rest.collect::<Vec<_>>(), [(2, Some(PartsKind::Tuple)), (1, Some(PartsKind::Fields)), (1, None)]);
         assert!(error("def f(*a: T, b: i32) -> i32 for T: tuple type = b").contains("`*` takes all other arguments, so it is the last parameter"));
         assert!(error("def f(**a: T, *b: T) -> i32 for T: tuple type = b").contains("`**` takes all other arguments"));
+    }
+
+    #[test]
+    fn an_arm_for_each_variant() {
+        let program = parse_program("def f(x: T) -> i32 = match x:\n    | A => 1\n    const for v in T.variants:\n        | v(*a) =>\n            let b = 1\n            b\n    const for w in T.variants: | (w(*_), B(*c)) => 2\n    | _ => 3").unwrap();
+        let Def::Func(def) = &program.defs[0] else { panic!("{:?}", program) };
+        assert_eq!(format!("{:?}", def.body).matches("each: Some(").count(), 2);
+        assert_eq!(format!("{:?}", def.body).matches("each: None").count(), 2);
+        assert_eq!(format!("{:?}", def.body).matches("Rest(").count(), 3);
+        // At the column of the `match`, it is the next statement.
+        assert!(parse_program("def f(x: T) -> () =\n    match x:\n    | A => 1\n    const for v in T.variants: g(v)").is_ok());
+        let arms = |text: &str| error(&format!("def f(x: T) -> i32 = match x:\n    {}", text));
+        assert!(arms("const for v in T.variants:\n        | v(*a) => 1\n        | v(*b) => 2").contains("a `const for` is only for one arm"));
+        assert!(arms("const for v in T.variants: 1").contains("a `const for` is for one arm, such as `| v(*values) => ...`"));
+        assert!(arms("| A(a, *b) => 1").contains("`*` stands for all values of the variant"));
+        assert!(arms("| (*b) => 1").contains("expected a pattern"));
     }
 
     #[test]

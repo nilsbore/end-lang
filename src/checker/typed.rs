@@ -157,6 +157,8 @@ pub enum ExprKind {
     Size(Ty),
     /// `T.fields`, a `Vec` of all fields. Gone once all types are known, except in what a trait offers.
     Fields(Ty),
+    /// `T.variants`, the same for an enum.
+    Variants(Ty),
     /// `T.name`, which is gone at the same time.
     TypeName(Ty),
     /// The body of a loop over fields. In something that a trait offers, nobody knows yet which ones there are, and the parameter stands for the type of
@@ -271,6 +273,9 @@ pub enum Pattern {
     /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
     /// have the others.
     Part(Ty, Box<Pattern>),
+    /// `variant(*values)` in something that a trait offers to every enum. The type parameter `part` stands for a tuple with references to these values. If it
+    /// `is_first`, the arm is there for each variant, and this sets the variable for it. Otherwise it is the same one again.
+    Each { variant: LocalId, part: Ty, is_first: bool, values: Option<LocalId> },
 }
 
 impl Expr {
@@ -299,6 +304,7 @@ impl Expr {
             | ExprKind::Const(_)
             | ExprKind::Size(_)
             | ExprKind::Fields(_)
+            | ExprKind::Variants(_)
             | ExprKind::TypeName(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -367,6 +373,7 @@ impl Expr {
             | ExprKind::Const(_)
             | ExprKind::Size(_)
             | ExprKind::Fields(_)
+            | ExprKind::Variants(_)
             | ExprKind::TypeName(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -444,7 +451,7 @@ impl Expr {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
-            ExprKind::Size(ty) | ExprKind::Fields(ty) | ExprKind::TypeName(ty) => on_type(ty),
+            ExprKind::Size(ty) | ExprKind::Fields(ty) | ExprKind::Variants(ty) | ExprKind::TypeName(ty) => on_type(ty),
             ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));
@@ -467,14 +474,19 @@ impl Pattern {
         match self {
             Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) => each(id),
+            Pattern::Each { variant, values, .. } => {
+                each(variant);
+                values.iter_mut().for_each(each);
+            }
             Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => inner.variables(each),
             Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter_mut().for_each(|value| value.variables(each)),
             Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| value.variables(each)),
         }
     }
 
-    fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+    pub fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match self {
+            Pattern::Each { part, .. } => on_type(part),
             Pattern::Any | Pattern::Bind(_) => {}
             Pattern::Is(value) => value.visit(on_type, &mut |_| {}),
             Pattern::Held(_, inner) => inner.types(on_type),

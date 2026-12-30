@@ -346,6 +346,10 @@ mod tests {
             "def f(a: i32, *b: T) -> i32 for T: tuple type = g(*b, a * 2, **c)\ndef g(**b: T) -> i32 for T: fields (A & B) = 1\n",
         );
         becomes(
+            "def f(a: T) -> i32 for T: variants( A&B) = match a:\n  const   for v in T.variants:\n    | v( * a )=>1\n",
+            "def f(a: T) -> i32 for T: variants (A & B) = match a:\n    const for v in T.variants:\n        | v(*a) => 1\n",
+        );
+        becomes(
             "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",
             "def type P = {x: i32, private y: {z: i32}}\ndef type E = | A | B(i32, (i32, i32))\n",
         );

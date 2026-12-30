@@ -9,6 +9,14 @@ def Show.show(self: T) -> String for T: fields Show =
     const for field in T.fields: text = text + field.name + field.of(self).show()
     text
 
+# The same for enums
+def Show.show(self: T) -> String for T: variants Show = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let text = variant.name + spare(6).toString()
+            const for x in values: text = text + x.show()
+            text
+
 # For each length that a module needs
 def (Show & T).show(self: T) -> String for T: tuple Show =
     let text = spare(4).toString()

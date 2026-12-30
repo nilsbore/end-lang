@@ -1082,6 +1082,7 @@ impl<'a> Infer<'a> {
                 problem
             }
             (ty, PartsKind::Tuple) => Some(format!("`{}` is no tuple", self.env.show(ty))),
+            (_, PartsKind::Variants) => unreachable!("no parameter takes these"),
             (ty, PartsKind::Fields) => Some(format!("`{}` is no record without a name", self.env.show(ty))),
         }
     }
@@ -1235,7 +1236,7 @@ impl<'a> Infer<'a> {
     /// How to say that a type parameter has a trait. For one that stands for the field of a type, that belongs to the type.
     pub fn with_bound(&self, param: &Param, trait_: &str) -> String {
         match self.generics.iter().find_map(|param| Some((&param.name, param.parts.as_ref()?))) {
-            Some((name, (kind, bound))) if offers::is_part_name(&param.name) => {
+            Some((name, (kind, bound))) if offers::is_part_name(&param.name) || offers::is_values_name(&param.name) => {
                 let known = bound.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(bound.ty.iter().map(|ty| self.env.show(ty)));
                 let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
                 if all.contains('&') { format!("{}: {} ({})", name, kind, all) } else { format!("{}: {} {}", name, kind, all) }
@@ -1260,7 +1261,8 @@ impl<'a> Infer<'a> {
                 return format!(". Write `def Equal & {}` to compare all parts", name);
             }
             [member, ..] if offers::could_take(self.env, &self.generics, trait_, &ty) => {
-                return format!(". Write `def {} & {}` to go through all fields, or `{}` yourself", def.name, name, member.name);
+                let parts = if self.as_enum(&ty).is_some() { "variants" } else { "fields" };
+                return format!(". Write `def {} & {}` to go through all {}, or `{}` yourself", def.name, name, parts, member.name);
             }
             [member] => member,
             _ => return String::new(),

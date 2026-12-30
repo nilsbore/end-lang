@@ -712,3 +712,73 @@ def g(**b: T) -> i32 for T: fields type = 1
           (fields)
           (primitive_type))))
     (integer)))
+
+================================================================================
+An arm for each variant
+================================================================================
+
+def f(x: T) -> i32 for T: variants A = match x:
+    | A => 1
+    const for v in T.variants:
+        | v(*a) =>
+            let b = 1
+            b
+    const for w in T.variants: | w(*_) => 2
+    | _ => 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (type_identifier))))
+    (match
+      (identifier)
+      (arms
+        (arm
+          (identifier)
+          (expression_statement
+            (integer)))
+        (repeated_arm
+          (identifier)
+          (member
+            (identifier)
+            (identifier))
+          (arm
+            (variant_pattern
+              (constructor)
+              (rest_pattern
+                (identifier)))
+            (block
+              (let_statement
+                (identifier)
+                (integer))
+              (expression_statement
+                (identifier)))))
+        (repeated_arm
+          (identifier)
+          (member
+            (identifier)
+            (identifier))
+          (arm
+            (variant_pattern
+              (constructor)
+              (rest_pattern
+                (wildcard)))
+            (expression_statement
+              (integer))))
+        (arm
+          (wildcard)
+          (expression_statement
+            (integer)))))))

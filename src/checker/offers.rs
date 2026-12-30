@@ -15,9 +15,10 @@ use super::infer::{matches, Infer};
 use super::permissions::variables;
 use super::typed::*;
 use super::types::*;
-use crate::ast::{BinaryOp, Literal};
+use crate::ast::{AccessOp, BinaryOp, Literal, PartsKind};
 use crate::diagnostics::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// All fields of a type in the order of its definition, as they are seen in this module.
 pub fn fields_of(infer: &Infer, ty: &Ty) -> Vec<(String, Ty)> {
@@ -29,18 +30,50 @@ pub fn fields_of(infer: &Infer, ty: &Ty) -> Vec<(String, Ty)> {
     fields
 }
 
+/// All variants of an enum, with the types of their values.
+pub fn variants_of(infer: &Infer, ty: &Ty) -> Vec<(String, Vec<Ty>)> {
+    let Some((id, args)) = infer.as_enum(ty) else { return Vec::new() };
+    let variants = infer.env.variants(id).unwrap_or_default().iter();
+    variants.map(|variant| (variant.name.clone(), variant.values.iter().map(|value| value.subst(&args)).collect())).collect()
+}
+
+/// A reference to this variable.
+pub fn lent(value: Expr) -> Expr {
+    if let Ty::Held(..) = value.ty {
+        return value;
+    }
+    let (ty, span) = (Ty::held(Hold::Ref, value.ty.clone()), value.span.clone());
+    Expr { kind: ExprKind::Access(AccessOp::Ref, Box::new(value)), ty, span }
+}
+
 /// A `Field[ty]`, which only the compiler makes.
 pub fn field_value(env: &Env, ty: &Ty, position: usize, name: &str, span: &Span) -> Expr {
+    about(field_type(env, ty), position, name, span)
+}
+
+pub fn variant_value(env: &Env, ty: &Ty, position: usize, name: &str, span: &Span) -> Expr {
+    about(variant_type(env, ty), position, name, span)
+}
+
+fn about(ty: Ty, position: usize, name: &str, span: &Span) -> Expr {
     let string = Expr { kind: ExprKind::Literal(Literal::Str(name.to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
     let number = Expr { kind: ExprKind::Literal(Literal::Nat(position as u64)), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
     let nothing = Expr { kind: ExprKind::Block(Vec::new()), ty: Ty::unit(), span: span.clone() };
     let parts = [("name", string), ("position", number), ("of_compiler", nothing)];
     let record = ExprKind::Record(parts.into_iter().map(|(name, value)| (name.to_string(), value)).collect());
-    Expr { kind: record, ty: field_type(env, ty), span: span.clone() }
+    Expr { kind: record, ty, span: span.clone() }
 }
 
 pub fn field_type(env: &Env, ty: &Ty) -> Ty {
     env.prelude_type("Field").map_or(Ty::Error, |id| Ty::Named(id, vec![ty.clone()]))
+}
+
+pub fn variant_type(env: &Env, ty: &Ty) -> Ty {
+    env.prelude_type("Variant").map_or(Ty::Error, |id| Ty::Named(id, vec![ty.clone()]))
+}
+
+fn all_variants(env: &Env, ty: &Ty, variants: &[(String, Vec<Ty>)], span: &Span) -> ExprKind {
+    ExprKind::List(variants.iter().enumerate().map(|(position, (name, _))| variant_value(env, ty, position, name, span)).collect())
 }
 
 /// The value of `T.fields`.
@@ -68,6 +101,7 @@ pub fn is_used(expr: &Expr, id: LocalId) -> bool {
 pub fn fill(infer: &Infer, value: &mut Expr) {
     value.visit(&mut |_| {}, &mut |expr| match &expr.kind {
         ExprKind::Fields(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = all_fields(infer.env, ty, &fields_of(infer, ty), &expr.span),
+        ExprKind::Variants(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = all_variants(infer.env, ty, &variants_of(infer, ty), &expr.span),
         ExprKind::TypeName(ty) if !matches!(ty, Ty::Param(_)) => expr.kind = ExprKind::Literal(Literal::Str(infer.env.head_name(ty))),
         _ => {}
     });
@@ -109,47 +143,25 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
     env.refused.extend(refused);
     for (id, name, from, span) in made {
         let def = env.impl_(id);
-        let new = match &from {
-            Made::Equals => {
-                let param = |name: &str| ParamDef { name: Some(name.to_string()), ty: def.target.clone(), permission: None, span: span.clone() };
-                FuncDef {
-                    name: name.clone(),
-                    span: span.clone(),
-                    exported: false,
-                    is_test: false,
-                    must_use: false,
-                    owner: Owner::Impl(id),
-                    generics: def.generics.clone(),
-                    params: vec![param("a"), param("b")],
-                    result: Ty::Prim(Prim::Bool),
-                    result_permission: None,
-                    origins: None,
-                    claims: Claims::default(),
-                    made: Some(from),
-                    rest: None,
-                }
-            }
-            Made::From { offer, args } => {
-                let written = env.func(*offer);
-                // For whoever calls this, it comes from the line that asks for it.
-                let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(args), span: span.clone(), ..param.clone() }).collect();
-                FuncDef {
-                    name: name.clone(),
-                    span: span.clone(),
-                    exported: written.exported,
-                    is_test: false,
-                    must_use: written.must_use,
-                    owner: Owner::Impl(id),
-                    generics: def.generics.clone(),
-                    params,
-                    result: written.result.subst(args),
-                    result_permission: written.result_permission.clone(),
-                    origins: written.origins.clone(),
-                    claims: Claims::default(),
-                    made: Some(from),
-                    rest: None,
-                }
-            }
+        let Made { offer, args } = &from;
+        let written = env.func(*offer);
+        // For whoever calls this, it comes from the line that asks for it.
+        let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(args), span: span.clone(), ..param.clone() }).collect();
+        let new = FuncDef {
+            name: name.clone(),
+            span: span.clone(),
+            exported: written.exported,
+            is_test: false,
+            must_use: written.must_use,
+            owner: Owner::Impl(id),
+            generics: def.generics.clone(),
+            params,
+            result: written.result.subst(args),
+            result_permission: written.result_permission.clone(),
+            origins: written.origins.clone(),
+            claims: Claims::default(),
+            made: Some(from),
+            rest: None,
         };
         let interface = &mut env.modules[id.module];
         interface.impls[id.index].methods.insert(name, FuncId { module: id.module, index: interface.funcs.len() });
@@ -161,15 +173,11 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
 /// What a type gets for a method. Nothing if the trait does not offer it to anybody.
 fn choose(env: &Env, id: ImplId, def: &ImplDef, name: &str) -> Option<Result<Made, String>> {
     let offers: Vec<FuncId> = env.offers.get(&def.trait_.id).into_iter().flatten().copied().filter(|id| env.func(*id).name == name).collect();
-    let is_equal = env.prelude_trait("Equal") == Some(def.trait_.id);
-    if is_equal && fields_of(&Infer::new(env, &def.generics), &def.target).is_empty() {
-        return Some(Ok(Made::Equals));
-    }
     let mut problems = Vec::new();
     let mut fitting = Vec::new();
     for offer in offers {
         match fits(env, id.module, def, offer) {
-            Ok(args) => fitting.push(Made::From { offer, args }),
+            Ok(args) => fitting.push(Made { offer, args }),
             Err(problem) => problems.push(problem),
         }
     }
@@ -207,36 +215,61 @@ fn fits(env: &Env, module: usize, def: &ImplDef, offer: FuncId) -> Result<Vec<Ty
             return Err((1, format!("`{}` does not offer `{}` to this type, because {}", trait_, name, problem)));
         }
     }
-    let Some(bound) = of.generics[whole].fields() else { return Ok(args) };
+    let Some((kind, bound)) = &of.generics[whole].parts else { return Ok(args) };
     let bound = bound.subst(&args);
-    let fields = fields_of(&infer, &def.target);
-    if fields.is_empty() {
-        let has = if infer.as_enum(&def.target).is_some() { "variants and no fields" } else { "no fields" };
-        return Err((0, format!("`{}` has {}, and `{}` only offers `{}` to types with fields. Write it yourself", target, has, trait_, name)));
+    let (fields, variants) = (fields_of(&infer, &def.target), variants_of(&infer, &def.target));
+    let has = match (fields.is_empty(), variants.is_empty()) {
+        (true, true) => return Err((0, format!("`{}` has no fields or variants, so `{}` offers no `{}` for it. Write it yourself", target, trait_, name))),
+        (true, false) => "variants and no fields",
+        (false, true) => "fields and no variants",
+        (false, false) => "both fields and variants",
+    };
+    if fields.is_empty() || !variants.is_empty() {
+        if *kind == PartsKind::Fields {
+            return Err((0, format!("`{}` has {}, and `{}` only offers `{}` to types with fields. Write it yourself", target, has, trait_, name)));
+        }
+    }
+    if *kind == PartsKind::Variants {
+        if !fields.is_empty() || variants.is_empty() {
+            return Err((0, format!("`{}` has {}, and `{}` only offers `{}` to types with variants. Write it yourself", target, has, trait_, name)));
+        }
+        for (variant, values) in &variants {
+            for ty in values {
+                part_fits(&mut infer, &format!("`{}` has a", variant), ty, &bound, name)?;
+            }
+        }
+        return Ok(args);
     }
     let seen = Infer::seen_from(env, &def.generics, module).facts(&def.target).fields;
     for (field, ty) in &fields {
         if !seen.contains_key(field) {
             return Err((2, format!("`{}` is private to another module, so write `{}` yourself", field, name)));
         }
-        if ty.has_error() {
-            continue;
-        }
-        for trait_ in &bound.traits {
-            if infer.implementation(ty, trait_).is_err() {
-                let needed = env.show_trait(trait_);
-                let hint = match ty {
-                    Ty::Param(param) => format!("Write `for {}: {}`", param.name, needed),
-                    _ => format!("Without that, write `{}` yourself", name),
-                };
-                return Err((2, format!("`{}` is `{}`, which does not implement `{}`. {}", field, env.show(ty), needed, hint)));
-            }
-        }
-        if let Some(problem) = infer.unsatisfied(ty, &bound) {
-            return Err((2, format!("`{}` is `{}`: {}", field, env.show(ty), problem)));
-        }
+        part_fits(&mut infer, &format!("`{}` is", field), ty, &bound, name)?;
     }
     Ok(args)
+}
+
+/// Whether a field, or a value of a variant, has what is needed. `what` is how a message starts.
+fn part_fits(infer: &mut Infer, what: &str, ty: &Ty, bound: &Bound, method: &str) -> Result<(), (usize, String)> {
+    let env = infer.env;
+    if ty.has_error() {
+        return Ok(());
+    }
+    for trait_ in &bound.traits {
+        if infer.implementation(ty, trait_).is_err() {
+            let needed = env.show_trait(trait_);
+            let hint = match ty {
+                Ty::Param(param) => format!("Write `for {}: {}`", param.name, needed),
+                _ => format!("Without that, write `{}` yourself", method),
+            };
+            return Err((2, format!("{} `{}`, which does not implement `{}`. {}", what, env.show(ty), needed, hint)));
+        }
+    }
+    match infer.unsatisfied(ty, bound) {
+        Some(problem) => Err((2, format!("{} `{}`: {}", what, env.show(ty), problem))),
+        None => Ok(()),
+    }
 }
 
 /// Whether a type could take everything that this trait needs. How it can be implemented is said in errors.
@@ -245,8 +278,13 @@ pub fn could_take(env: &Env, generics: &[GenericParam], trait_: &TraitRef, ty: &
         let func = env.func(*id);
         let Owner::Impl(of) = func.owner else { return false };
         let of = env.impl_(of);
-        let needs_fields = of.offered_to.map_or(false, |whole| of.generics[whole].fields().is_some());
-        func.name == member.name && (!needs_fields || !fields_of(&Infer::new(env, generics), ty).is_empty())
+        let infer = Infer::new(env, generics);
+        let kind = of.offered_to.and_then(|whole| of.generics[whole].parts.as_ref()).map(|(kind, _)| *kind);
+        func.name == member.name && match kind {
+            Some(PartsKind::Fields) => !fields_of(&infer, ty).is_empty(),
+            Some(PartsKind::Variants) => infer.as_enum(ty).is_some(),
+            _ => true,
+        }
     });
     let members = &env.trait_(trait_.id).members;
     !members.is_empty() && members.iter().all(has_offer)
@@ -255,6 +293,15 @@ pub fn could_take(env: &Env, generics: &[GenericParam], trait_: &TraitRef, ty: &
 /// What the type of the field in a loop is called in messages.
 pub fn part_name(variable: &str) -> String {
     format!("type of {}", variable)
+}
+
+/// The same for all values of a variant.
+pub fn values_name(variable: &str) -> String {
+    format!("values of {}", variable)
+}
+
+pub fn is_values_name(name: &str) -> bool {
+    name.starts_with("values of ")
 }
 
 /// Nobody can write such a name.
@@ -275,8 +322,20 @@ pub fn escaping(value: &Expr, own: usize) -> Option<(Param, Span)> {
             inside.pop();
             return;
         }
-        // First what is inside, since that is a smaller place.
-        expr.children(&mut |child| find(child, own, inside, found));
+        if let ExprKind::Match(value, arms) = &expr.kind {
+            find(value, own, inside, found);
+            for (pattern, body) in arms {
+                let part = first_variant(pattern).map(|(_, part)| part);
+                inside.extend(part);
+                find(body, own, inside, found);
+                if part.is_some() {
+                    inside.pop();
+                }
+            }
+        } else {
+            // First what is inside, since that is a smaller place.
+            expr.children(&mut |child| find(child, own, inside, found));
+        }
         if let ExprKind::Closure(closure) | ExprKind::Fixed(closure) = &expr.kind {
             find(&closure.body.value, own, inside, found);
         }
@@ -300,14 +359,12 @@ pub fn escaping(value: &Expr, own: usize) -> Option<(Param, Span)> {
 pub fn write_out(env: &Env, generics: &[GenericParam], whole: usize, body: &Body, args: &[Ty], extra: usize) -> Body {
     let mut value = body.value.clone();
     let ty = &args[whole];
-    let fields = match ty {
-        Ty::Tuple(items) => items.iter().enumerate().map(|(position, ty)| (position.to_string(), ty.clone())).collect(),
-        _ => fields_of(&Infer::new(env, generics), ty),
-    };
+    let infer = Infer::new(env, generics);
+    let parts = Whole::of(&infer, ty);
     // Outside of its loop, nothing has the type of a field, except for variables that are not used any more.
     let args = args.iter().cloned().chain((0..extra).map(|_| Ty::unit())).collect();
-    let scope = Scope { args, positions: HashMap::new(), renamed: HashMap::new() };
-    let mut writer = Writer::new(env, &body.locals, &scope, whole, ty, &fields);
+    let scope = Scope { args, wholes: HashMap::from([(whole, Rc::new(parts))]), known: HashMap::new(), renamed: HashMap::new(), values: HashMap::new() };
+    let mut writer = Writer::new(env, &body.locals, &scope);
     writer.expr(&mut value, &scope);
     let mut body = Body { locals: writer.locals, value, gives: Gives::new(), spreads: body.spreads.clone(), index: None };
     if !generics.is_empty() {
@@ -382,44 +439,198 @@ fn without_params(env: &Env, closure: &mut Closure, params: usize) {
     }
 }
 
+/// A type whose parts are written out.
+struct Whole {
+    ty: Ty,
+    /// For a tuple, the names are the positions.
+    fields: Vec<(String, Ty)>,
+    variants: Vec<(String, Vec<Ty>)>,
+    enum_: Option<TypeId>,
+}
+
+impl Whole {
+    fn of(infer: &Infer, ty: &Ty) -> Self {
+        let fields = match ty {
+            Ty::Tuple(items) => items.iter().enumerate().map(|(position, ty)| (position.to_string(), ty.clone())).collect(),
+            _ => fields_of(infer, ty),
+        };
+        Whole { ty: ty.clone(), fields, variants: variants_of(infer, ty), enum_: infer.as_enum(ty).map(|(id, _)| id) }
+    }
+}
+
 #[derive(Clone)]
 struct Scope {
     args: Vec<Ty>,
-    /// The variables for fields, with the position of the current one.
-    positions: HashMap<LocalId, usize>,
+    /// What the type parameters for types with parts stand for: the type that asks, and the tuple of values of each variant around this.
+    wholes: HashMap<usize, Rc<Whole>>,
+    /// The variables for fields and variants, with the position and name of the current one.
+    known: HashMap<LocalId, (usize, String)>,
     /// Each time that the body of a loop is written, its variables are others.
     renamed: HashMap<LocalId, LocalId>,
+    /// The variables that `*values` stands for.
+    values: HashMap<LocalId, Vec<LocalId>>,
+}
+
+/// The variable for the variant if this arm is there for each of them, and the type parameter for the values.
+fn first_variant(pattern: &Pattern) -> Option<(LocalId, usize)> {
+    match pattern {
+        Pattern::Each { variant, part: Ty::Param(part), is_first: true, .. } => Some((*variant, part.index)),
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => first_variant(inner),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter().find_map(first_variant),
+        Pattern::Fields { fields, .. } => fields.iter().find_map(|(_, value)| first_variant(value)),
+        _ => None,
+    }
 }
 
 struct Writer<'a> {
     env: &'a Env,
     before: &'a [Local],
     locals: Vec<Local>,
-    /// The type parameter for the type that asks, and what that is.
-    whole: usize,
-    ty: &'a Ty,
-    fields: &'a [(String, Ty)],
 }
 
 impl<'a> Writer<'a> {
-    fn new(env: &'a Env, before: &'a [Local], scope: &Scope, whole: usize, ty: &'a Ty, fields: &'a [(String, Ty)]) -> Self {
+    fn new(env: &'a Env, before: &'a [Local], scope: &Scope) -> Self {
         let locals = before.iter().map(|local| Local { ty: local.ty.subst(&scope.args), ..local.clone() }).collect();
-        Writer { env, before, locals, whole, ty, fields }
+        Writer { env, before, locals }
     }
 
-    fn is_whole(&self, ty: &Ty) -> bool {
-        matches!(ty.unheld(), Ty::Param(param) if param.index == self.whole)
+    /// What this type is, if its parts are written out.
+    fn whole(&self, ty: &Ty, scope: &Scope) -> Option<Rc<Whole>> {
+        match ty.unheld() {
+            Ty::Param(param) => scope.wholes.get(&param.index).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The type that this variable for a field or variant belongs to.
+    fn owner(&self, id: LocalId, scope: &Scope) -> Rc<Whole> {
+        let Ty::Named(_, args) = self.before[id].ty.unheld() else { unreachable!("{:?}", self.before[id]) };
+        self.whole(&args[0], scope).expect("its parts are written out")
+    }
+
+    /// The arm for each variant, or only one.
+    fn arms(&mut self, pattern: Pattern, body: Expr, scope: &Scope) -> Vec<(Pattern, Expr)> {
+        let Some((variant, part)) = first_variant(&pattern) else { return vec![self.arm(pattern, body, scope, None)] };
+        let owner = self.owner(variant, scope);
+        let mut inside = HashSet::new();
+        variables(&body, &mut inside);
+        let mut bound = Vec::new();
+        super::borrows::bound(&pattern, &mut bound);
+        inside.extend(bound);
+        let mut inside: Vec<LocalId> = inside.into_iter().collect();
+        inside.sort();
+        let rounds = owner.variants.iter().enumerate().map(|(position, (name, values))| {
+            let mut scope = scope.clone();
+            let ty = Ty::Tuple(values.iter().map(|ty| if let Ty::Held(..) = ty { ty.clone() } else { Ty::held(Hold::Ref, ty.clone()) }).collect());
+            scope.args[part] = ty.clone();
+            let infer = Infer::new(self.env, &[]);
+            scope.wholes.insert(part, Rc::new(Whole::of(&infer, &ty)));
+            scope.known.insert(variant, (position, name.clone()));
+            for id in &inside {
+                scope.renamed.insert(*id, self.locals.len());
+                self.locals.push(Local { ty: self.before[*id].ty.subst(&scope.args), ..self.before[*id].clone() });
+            }
+            self.arm(pattern.clone(), body.clone(), &scope, Some(variant))
+        });
+        rounds.collect()
+    }
+
+    fn arm(&mut self, mut pattern: Pattern, mut body: Expr, scope: &Scope, variant: Option<LocalId>) -> (Pattern, Expr) {
+        let mut scope = scope.clone();
+        let span = body.span.clone();
+        let mut tuples = Vec::new();
+        self.pattern(&mut pattern, &mut scope, &mut tuples);
+        self.expr(&mut body, &scope);
+        let mut start = Vec::new();
+        if let Some(variant) = variant {
+            let owner = self.owner(variant, &scope);
+            let (position, name) = &scope.known[&variant];
+            start.push((scope.renamed[&variant], variant_value(self.env, &owner.ty, *position, name, &span)));
+        }
+        // What only looks at one value after another needs no tuple.
+        for id in tuples {
+            let own = scope.renamed.get(&id).copied().unwrap_or(id);
+            let items: Vec<Expr> = scope.values[&id].iter().map(|value| self.lent(*value, &span)).collect();
+            let ty = Ty::Tuple(items.iter().map(|item| item.ty.clone()).collect());
+            start.push((own, Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() }));
+        }
+        let mut items: Vec<Expr> = Vec::new();
+        for (id, value) in start.into_iter().filter(|(id, _)| is_used(&body, *id)) {
+            self.locals[id].ty = value.ty.clone();
+            items.push(Expr { kind: ExprKind::Let(id, Box::new(value)), ty: Ty::unit(), span: span.clone() });
+        }
+        if !items.is_empty() {
+            let ty = body.ty.clone();
+            items.push(body);
+            body = Expr { kind: ExprKind::Block(items), ty, span };
+        }
+        (pattern, body)
+    }
+
+    fn lent(&self, id: LocalId, span: &Span) -> Expr {
+        lent(Expr { kind: ExprKind::Local(id), ty: self.locals[id].ty.clone(), span: span.clone() })
+    }
+
+    /// `tuples` gets the variables that stand for all values of a variant.
+    fn pattern(&mut self, pattern: &mut Pattern, scope: &mut Scope, tuples: &mut Vec<LocalId>) {
+        match pattern {
+            Pattern::Each { variant, values, .. } => {
+                let owner = self.owner(*variant, scope);
+                let index = scope.known[variant].0;
+                let patterns = owner.variants[index].1.iter().enumerate().map(|(position, ty)| {
+                    let Some(all) = values else { return Pattern::Any };
+                    let name = format!("{}.{}", self.before[*all].name, position);
+                    let all = scope.values.entry(*all).or_default();
+                    if position == 0 {
+                        all.clear();
+                    }
+                    all.push(self.locals.len());
+                    let id = self.locals.len();
+                    self.locals.push(Local { name, ty: ty.clone(), ..self.before[values.expect("it was just looked at")].clone() });
+                    Pattern::Bind(id)
+                });
+                let patterns = patterns.collect();
+                if let Some(all) = values {
+                    scope.values.entry(*all).or_default();
+                    tuples.push(*all);
+                }
+                *pattern = Pattern::Variant { of: Cases::Enum(owner.enum_.expect("it has variants")), index, values: patterns };
+            }
+            Pattern::Bind(id) => *id = scope.renamed.get(id).copied().unwrap_or(*id),
+            Pattern::Held(_, inner) => self.pattern(inner, scope, tuples),
+            Pattern::Part(ty, inner) => {
+                *ty = ty.subst(&scope.args);
+                self.pattern(inner, scope, tuples);
+            }
+            Pattern::Several { of, part, inner } => {
+                of.iter_mut().for_each(|ty| *ty = ty.subst(&scope.args));
+                *part = part.subst(&scope.args);
+                self.pattern(inner, scope, tuples);
+            }
+            Pattern::Tuple(values) => values.iter_mut().for_each(|value| self.pattern(value, scope, tuples)),
+            Pattern::Fields { of, fields, .. } => {
+                *of = of.subst(&scope.args);
+                fields.iter_mut().for_each(|(_, value)| self.pattern(value, scope, tuples));
+            }
+            Pattern::Variant { of, values, .. } => {
+                if let Cases::Union(types) = of {
+                    types.iter_mut().for_each(|ty| *ty = ty.subst(&scope.args));
+                }
+                values.iter_mut().for_each(|value| self.pattern(value, scope, tuples));
+            }
+            Pattern::Any | Pattern::Is(_) => {}
+        }
     }
 
     /// The body of a loop once more, with variables of its own.
-    fn round(&mut self, body: &Expr, scope: &Scope, field: LocalId, position: usize, others: &[LocalId]) -> (Expr, Scope) {
+    fn round(&mut self, body: &Expr, scope: &Scope, field: LocalId, position: usize, name: &str, others: &[LocalId]) -> (Expr, Scope) {
         let mut inside = HashSet::new();
         variables(body, &mut inside);
         inside.extend(others);
         let mut inside: Vec<LocalId> = inside.into_iter().collect();
         inside.sort();
         let mut scope = scope.clone();
-        scope.positions.insert(field, position);
+        scope.known.insert(field, (position, name.to_string()));
         for id in inside {
             scope.renamed.insert(id, self.locals.len());
             // The types are those of this round once they are known.
@@ -437,12 +648,13 @@ impl<'a> Writer<'a> {
         let block = |items: Vec<Expr>, span: &Span| Expr { kind: ExprKind::Block(items), ty: Ty::unit(), span: span.clone() };
         match &mut expr.kind {
             // `const for field in T.fields`
-            ExprKind::For(id, values, body) if self.before[*id].part.is_some() && matches!(&values.kind, ExprKind::Fields(ty) if self.is_whole(ty)) => {
-                let rounds = (0..self.fields.len()).map(|position| {
-                    let (round, scope) = self.round(body, scope, *id, position, &[*id]);
+            ExprKind::For(id, values, body) if self.before[*id].part.is_some() && matches!(&values.kind, ExprKind::Fields(ty) if self.whole(ty, scope).is_some()) => {
+                let whole = self.owner(*id, scope);
+                let rounds = whole.fields.iter().enumerate().map(|(position, (name, _))| {
+                    let (round, scope) = self.round(body, scope, *id, position, name, &[*id]);
                     let own = scope.renamed[id];
-                    self.locals[own].ty = field_type(self.env, self.ty);
-                    let value = field_value(self.env, self.ty, position, &self.fields[position].0, &values.span);
+                    self.locals[own].ty = field_type(self.env, &whole.ty);
+                    let value = field_value(self.env, &whole.ty, position, name, &values.span);
                     let start = Expr { kind: ExprKind::Let(own, Box::new(value)), ty: Ty::unit(), span: values.span.clone() };
                     // Its variables end here.
                     let items = if is_used(&round, own) { vec![start, round] } else { vec![round] };
@@ -453,9 +665,10 @@ impl<'a> Writer<'a> {
             }
             ExprKind::PerField { field, part, body } => {
                 let Ty::Param(part) = &*part else { unreachable!("it stands for the type of a field") };
-                if let Some(position) = scope.positions.get(field) {
+                let whole = self.owner(*field, scope);
+                if let Some((position, _)) = scope.known.get(field) {
                     let mut scope = scope.clone();
-                    scope.args[part.index] = self.fields[*position].1.clone();
+                    scope.args[part.index] = whole.fields[*position].1.clone();
                     // Variables in here have been renamed for this round.
                     let mut inside = HashSet::new();
                     variables(body, &mut inside);
@@ -471,14 +684,14 @@ impl<'a> Writer<'a> {
                 let (i32_, bool_) = (Ty::Prim(Prim::Int(32, true)), Ty::Prim(Prim::Bool));
                 let own = scope.renamed.get(field).copied().unwrap_or(*field);
                 let mut chosen: Option<Expr> = None;
-                for position in (0..self.fields.len()).rev() {
+                for (position, (name, _)) in whole.fields.iter().enumerate().rev() {
                     let again = Expr { kind: ExprKind::PerField { field: *field, part: Ty::Param(part.clone()), body: body.clone() }, ty: Ty::unit(), span: expr.span.clone() };
-                    let (round, _) = self.round(&again, scope, *field, position, &[]);
+                    let (round, _) = self.round(&again, scope, *field, position, name, &[]);
                     chosen = Some(match chosen {
                         None => block(vec![round], &expr.span),
                         Some(others) => {
                             let span = expr.span.clone();
-                            let field = Expr { kind: ExprKind::Local(own), ty: field_type(self.env, self.ty), span: span.clone() };
+                            let field = Expr { kind: ExprKind::Local(own), ty: field_type(self.env, &whole.ty), span: span.clone() };
                             let found = Expr { kind: ExprKind::Field(Box::new(field), "position".to_string()), ty: i32_.clone(), span: span.clone() };
                             let number = Expr { kind: ExprKind::Literal(Literal::Nat(position as u64)), ty: i32_.clone(), span: span.clone() };
                             let is_this = Expr { kind: ExprKind::Binary(Box::new(found), BinaryOp::Eq, Box::new(number)), ty: bool_.clone(), span };
@@ -490,55 +703,68 @@ impl<'a> Writer<'a> {
                 *expr = chosen.unwrap_or_else(|| block(Vec::new(), &expr.span));
                 return;
             }
-            ExprKind::Fields(ty) if self.is_whole(ty) => {
-                expr.kind = all_fields(self.env, self.ty, self.fields, &expr.span);
+            ExprKind::Match(value, arms) => {
+                self.expr(value, scope);
+                *arms = std::mem::take(arms).into_iter().flat_map(|(pattern, body)| self.arms(pattern, body, scope)).collect();
                 expr.ty = expr.ty.subst(&scope.args);
                 return;
             }
-            ExprKind::TypeName(ty) if self.is_whole(ty) => {
-                expr.kind = ExprKind::Literal(Literal::Str(self.env.head_name(self.ty)));
-                return;
+            ExprKind::Fields(ty) | ExprKind::Variants(ty) | ExprKind::TypeName(ty) => {
+                if let Some(whole) = self.whole(ty, scope) {
+                    expr.kind = match expr.kind {
+                        ExprKind::Fields(_) => all_fields(self.env, &whole.ty, &whole.fields, &expr.span),
+                        ExprKind::Variants(_) => all_variants(self.env, &whole.ty, &whole.variants, &expr.span),
+                        _ => ExprKind::Literal(Literal::Str(self.env.head_name(&whole.ty))),
+                    };
+                    expr.ty = expr.ty.subst(&scope.args);
+                    return;
+                }
             }
-            ExprKind::Field(object, what) if matches!(&object.kind, ExprKind::Local(id) if scope.positions.contains_key(id)) => {
+            ExprKind::Field(object, what) if matches!(&object.kind, ExprKind::Local(id) if scope.known.contains_key(id)) => {
                 let ExprKind::Local(id) = &object.kind else { unreachable!("it was just looked at") };
-                let position = scope.positions[id];
-                match about_field(what, position, &self.fields[position].0) {
+                let (position, name) = &scope.known[id];
+                match about_field(what, *position, name) {
                     Some(kind) => expr.kind = kind,
                     None => self.expr(object, scope),
                 }
                 return;
             }
             // `field.of(x)`
-            ExprKind::Index(object, index) if self.is_whole(&object.ty) => {
-                self.expr(object, scope);
+            ExprKind::Index(object, index) if self.whole(&object.ty, scope).is_some() => {
                 let ExprKind::Local(id) = &index.kind else { unreachable!("{:?}", index) };
-                let name = self.fields[scope.positions[id]].0.clone();
+                let (position, name) = scope.known[id].clone();
+                if let ExprKind::Local(values) = &object.kind {
+                    if let Some(values) = scope.values.get(values) {
+                        *expr = self.lent(values[position], &expr.span);
+                        return;
+                    }
+                }
+                self.expr(object, scope);
                 let object = std::mem::replace(object, Box::new(nothing(&expr.span)));
                 expr.kind = ExprKind::Field(object, name);
                 expr.ty = expr.ty.subst(&scope.args);
                 return;
             }
             ExprKind::Closure(closure) | ExprKind::Fixed(closure) => {
-                let mut inner = Scope { args: scope.args.clone(), positions: HashMap::new(), renamed: HashMap::new() };
+                let mut inner = Scope { known: HashMap::new(), renamed: HashMap::new(), values: HashMap::new(), ..scope.clone() };
                 for capture in &mut closure.captures {
                     if let ExprKind::Local(id) = &capture.place.kind {
-                        inner.positions.extend(scope.positions.get(id).map(|position| (capture.id, *position)));
+                        inner.known.extend(scope.known.get(id).map(|known| (capture.id, known.clone())));
                     }
                     self.expr(&mut capture.place, scope);
                 }
-                let mut writer = Writer::new(self.env, &closure.body.locals, &inner, self.whole, self.ty, self.fields);
+                let mut writer = Writer::new(self.env, &closure.body.locals, &inner);
                 writer.expr(&mut closure.body.value, &inner);
                 closure.body.locals = writer.locals;
                 // What is known about a field is written into it.
                 let Closure { captures, body, .. } = &mut **closure;
-                captures.retain(|capture| !inner.positions.contains_key(&capture.id) || is_used(&body.value, capture.id));
+                captures.retain(|capture| !inner.known.contains_key(&capture.id) || is_used(&body.value, capture.id));
                 closure.result = closure.result.subst(&scope.args);
                 expr.ty = expr.ty.subst(&scope.args);
                 return;
             }
             ExprKind::Local(id) | ExprKind::Let(id, _) | ExprKind::For(id, ..) => renamed(id),
             ExprKind::Destructure(pattern, ..) => pattern.variables(&mut |id| renamed(id)),
-            ExprKind::Match(_, arms) => arms.iter_mut().for_each(|(pattern, _)| pattern.variables(&mut |id| renamed(id))),
             _ => {}
         }
         expr.own_types(&mut |ty| *ty = ty.subst(&scope.args));

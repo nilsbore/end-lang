@@ -466,6 +466,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Const(_)
             | ExprKind::Fixed(_)
             | ExprKind::Fields(_)
+            | ExprKind::Variants(_)
             | ExprKind::TypeName(_)
             | ExprKind::Size(_)
             | ExprKind::Func(..)
@@ -1239,6 +1240,10 @@ pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
     match pattern {
         Pattern::Any | Pattern::Is(_) => {}
         Pattern::Bind(id) => found.push(*id),
+        Pattern::Each { variant, is_first, values, .. } => {
+            found.extend(Some(*variant).filter(|_| *is_first));
+            found.extend(values);
+        }
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => bound(inner, found),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().for_each(|value| bound(value, found))

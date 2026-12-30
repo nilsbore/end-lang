@@ -608,6 +608,8 @@ def lazy start: Instant = Instant.now()
   which are a record
 - A trait can offer something to types that ask for it. After `def ToJson.toJson(self: T) -> Json for T: fields ToJson = ...`, a type with fields only needs `def ToJson & Person`. In there, `const for field in T.fields` goes
   through all fields, with `field.name` and `field.of(self)`. The library offers `ToString`, `Equal`, `Order` and `Hash` like that
+- `for T: variants ToJson` is the same for enums. In a `match`, `const for variant in T.variants:` makes the arm after it one for each variant, and in `| variant(*values) => ...`, all values are a tuple. For an enum that is known, that
+  works everywhere, and so does `| Rect(*sides)`
 - It is also an error if only a running program can compute it, because it needs a file, the time or a `Mutex`, or if it takes too much work. With `lazy`, the program does
   that when it first uses the constant. What needs a `lazy` constant has to be `lazy` too
 

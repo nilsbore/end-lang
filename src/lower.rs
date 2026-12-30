@@ -528,7 +528,7 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Literal(_) => unreachable!("literals are constants"),
-            ExprKind::Builtin | ExprKind::Fixed(_) | ExprKind::Fields(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } | ExprKind::Error => unreachable!("{:?}", expr),
+            ExprKind::Builtin | ExprKind::Fixed(_) | ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } | ExprKind::Error => unreachable!("{:?}", expr),
             ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let place = self.place(expr);
                 self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
@@ -872,6 +872,7 @@ impl<'a> Lowering<'a> {
     /// `exact` if the value is a variable that can be borrowed from.
     fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
+            Pattern::Each { .. } => unreachable!("{:?}", pattern),
             Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
                 self.locals[*id].kind = LocalKind::Pointer;

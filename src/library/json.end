@@ -304,6 +304,17 @@ def ToJson.toJson(self: T) -> Json for T: fields ToJson =
     const for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
     object(all)
 
+# An enum becomes `"Nothing"`, `{"Circle": 2}` or `{"Rect": [2, 3]}`.
+def ToJson.toJson(self: T) -> Json for T: variants ToJson = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let all: Vec[Json] = []
+            const for x in values: all.mut.push(x.toJson())
+            match all.len():
+                | 0 => Text(variant.name)
+                | 1 => object([(variant.name, all[0].share)])
+                | _ => object([(variant.name, List(all.give))])
+
 def (ToJson & bool).toJson(self: bool) -> Json = Bool(self)
 def (ToJson & i8).toJson(self: i8) -> Json = digits(self.toString())
 def (ToJson & i16).toJson(self: i16) -> Json = digits(self.toString())

@@ -85,7 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
-            ExprKind::Fields(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } => panic!("this has to be written out: {:?}", expr),
+            ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } => panic!("this has to be written out: {:?}", expr),
             ExprKind::Fixed(_) => panic!("this has to be a constant: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
@@ -389,6 +389,7 @@ impl<'a> Verifier<'a> {
     fn pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Any => {}
+            Pattern::Each { .. } => panic!("this has to be written out: {:?}", pattern),
             Pattern::Bind(id) => self.equal(&self.locals[*id].ty, ty),
             Pattern::Held(hold, inner) => match ty {
                 Ty::Held(other, ty) if hold == other => self.pattern(inner, ty),

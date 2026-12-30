@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), steps 1, 2 and 5 are done, except that the compiler still writes `Equal` for enums.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1, 2, 5 and half of 4 are done. Building values and `const let` are missing.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1174,6 +1174,7 @@ Ok(T(const for field in T.fields: field = read(part.get(field.name)?)?))    # al
 (const for f in fs: spawn(f))                                               # a tuple with as many values
 ```
 
+- If the variant is in a pattern twice, as in `match (a.ref, b.ref):` with `| (variant(*xs), variant(*ys)) => ...`, both are the same one. Only the compiler of the type knows what that covers, so a `| _` is needed
 - In front of a `=`, the variable of such a loop means that field, and in a pattern or call, that variant. `variant(*values)` also makes a value: `if variant.name == name: return Ok(variant(*values))`
 - `| variant(*others)` can also be in a `match` inside of the arm, for the same variant of another value. That needs a `| _`
 - All of `T.fields` or `T.variants` is complete. With a computed list, a `match` needs a `| _`, and a new value needs the other fields next to it. If it is still not complete, the error is at the line that asks
@@ -1282,11 +1283,14 @@ What was considered instead:
 - [x] 1. `const` in expressions, and `const:`. Taken over from the first version. It cannot depend on any type parameter yet. That comes with `const for`
 - [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples
   - [x] Tuples and lists, in ordinary code
-  - [x] What a trait offers, and `T.fields`. `Equal` for enums is still written by the compiler, until step 4
+  - [x] What a trait offers, and `T.fields`
   - [x] All tuples at once, with `for T: tuple Order` in implementations. This makes the function for each length in code generation, and the plan holds
   - [x] `f(*pair)`
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
+  - [x] `const for` in a `match`, and `T.variants`. The library offers all of its traits to enums, and the compiler writes no `Equal` any more. Comparing enums became 5 % slower
+  - [ ] Building a record or variant from its parts, and then `FromJson` and `FromToml`. With `const for field: F in T.fields`, that is `F.fromJson(part)`, just like
+    `C.empty()` in the prelude
 - [x] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
 - [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
 

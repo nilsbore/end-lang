@@ -1482,9 +1482,9 @@ fn traits_without_a_body() {
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
         ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which does not implement `Equal`. Without that, write `equals` yourself"),
-        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which cannot be compared"),
+        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which does not implement `Equal`"),
         ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which does not implement `Equal`. Write `for T: Equal`"),
-        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants to compare, so write `equals`"),
+        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants, so `Equal` offers no `equals` for it"),
         ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`X` already has this trait"),
         ("def type X = {n: i32}\ndef Equal & X\ndef (Equal & X).equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
         ("def type X = {n: i32}\ndef Equal & Nope", "type `Nope` is not defined"),
@@ -3843,4 +3843,56 @@ fn any_number_of_arguments() {
     rejects("def trait S for T: type = {s: (T) -> ()}\ndef (S & T).s(*x: T) -> () for T: tuple type = ()", "a trait cannot ask for any number of arguments");
     // What is only there for the call can be given back, but what is borrowed in it stays borrowed.
     rejects("def r(*xs: T) -> ref T for T: tuple type = xs\ndef f() -> () =\n    let v = [1]\n    let x = r(v, 1)\n    v.mut.push(1)\n    let (a, _) = x\n    print(a.len())", "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn an_arm_for_each_variant() {
+    let common = "def trait S for T: type = {s: (T) -> String}\ndef (S & i32).s(self: i32) -> String = \"a\"\ndef type C without copy = | R | G(i32, i32) | V(Vec[i32])\ndef type P = {a: i32}\ndef takes(*xs: T) -> i32 for T: tuple S = 1\ndef takesAny(*xs: T) -> i32 for T: tuple type = 1\n";
+    for code in [
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name + takes(*xs).toString()",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*_) => v.name\ndef type E = | X(i32)\ndef S & E\ndef f(e: E) -> String = e.s()",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => if let v(*ys) = self: \"\" else: \"a\"",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) =>\n                const for (x, y) in xs.zip(xs): print(x.s() + y.s())\n                \"\"",
+        "def S.s(self: T) -> String for T: variants S =\n    match (self.ref, self.ref):\n        const for v in T.variants:\n            | (v(*xs), v(*ys)) => \"\"\n        | _ => \"\"",
+        "def S.s(self: T) -> String for T: variants S =\n    const for v in T.variants: print(v.name, v.position)\n    \"\"",
+        "def f(c: C) -> i32 = match c:\n    | R => 1\n    | G(*g) => takes(*g)\n    | V(*b) => takesAny(*b)",
+        "def f(c: C) -> i32 = match c:\n    | R => 1\n    const for v in C.variants: | v(*xs) => takesAny(*xs) + const v.name.len()",
+        "def f(c: Option[i32]) -> i32 = match c:\n    const for v in Option[i32].variants:\n        | v(*g) => takes(*g)",
+        "def f(c: given C) -> Vec[i32] = match c.give:\n    | V(*xs) =>\n        let (all,) = xs.give\n        all\n    | _ => []",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name\ndef S & C", "`V` has a `Vec[i32]`, which does not implement `S`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name\ndef S & P", "`P` has fields and no variants, and `S` only offers `s` to types with variants"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v => v.name", "`v` stands for a variant here, so write `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(a, b) => v.name", "`v` stands for a variant here, so write `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | _ => v.name", "so it needs a `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.fields:\n            | v(*xs) => v.name", "`T` has variants and no fields"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in [1]:\n            | v(*xs) => v.name", "goes through all variants of a type"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in C.variants:\n            | v(*xs) => v.name", "`v` is a variant of `C`, but this is `T`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => xs.toString()", "write `for T: variants (S & ToString)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) =>\n                const for x in xs: print(x)\n                \"\"", "Write `for T: variants (S & ToString)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => const v.name", "a `const` cannot use the variable of a `const for` in a `match` yet"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match (self.ref, self.ref):\n        const for v in T.variants:\n            | (v(*xs), v(*ys)) => \"\"", "this `match` only covers some values"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => \"\"\n        | _ => \"\"", "the arms above already cover this"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                const for w in T.variants:\n                    | w(*ys) =>\n                        const for (x, y) in xs.zip(ys): print(x.s() + y.s())\n                        \"\"", "these are the values of two variants"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                | v(*ys) => \"\"", "this `match` only covers some values"),
+        ("def S.s(self: T) -> String for T: variants S =\n    const for v in T.variants:\n        if let v(*xs) = self: return \"a\"\n    \"\"", "the compiler has to know which variant this is"),
+        ("def S.s(self: T) -> String for T: variants S =\n    let all = match self:\n        const for v in T.variants:\n            | v(*xs) => xs\n    \"\"", "this has the `values of v`, which is another one in each round"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => takesAny(xs.give).toString()", "`xs` is only borrowed here"),
+        ("def S.s(self: T) -> String for T: type =\n    let v = T.variants\n    \"\"", "nothing says that `T` has variants"),
+        ("def f(c: T) -> i32 for T: type =\n    let x = T.variants\n    1", "only something that a trait offers can go through the variants of `T`"),
+        ("def f(c: T) -> i32 for T: variants S = 1", "`variants` is only possible for something that a trait offers"),
+        ("def f(c: C) -> i32 = match c:\n    const for v in C.variants: | v(*xs) => takes(*xs)", "`Vec[i32]` does not implement `S`"),
+        ("def f(c: C) -> i32 = match c:\n    const for v in C.variants: | v(*xs) => 2\n    const for v in C.variants: | v(*xs) => 2", "the arms above already cover all variants"),
+        ("def f(c: P) -> i32 = match c:\n    const for v in P.variants: | v(*xs) => 2", "`P` has no variants"),
+        ("def f(c: mut C) -> () = match c.mut:\n    | G(*g) => ()\n    | _ => ()", "all values of a variant together can only be read"),
+        ("def f(c: C) -> i32 =\n    let G(*x) = c else: return 1\n    2", "only possible in a `match` or an `if let`"),
+        ("def f(c: mut C) -> i32 = match c:\n    const for v in C.variants:\n        | v(*xs) =>\n            c = R\n            takesAny(*xs)", "`c` cannot be changed while it is borrowed"),
+        ("def trait M for T: type = {m: (mut T, T) -> i32}\ndef M.m(self: mut T, other: T) -> i32 for T: variants type = match self:\n    const for v in T.variants:\n        | v(*xs) =>\n            self = other.share\n            takesAny(*xs)", "`self` cannot be changed while it is borrowed"),
+        ("def ToString & C\ndef type D = | A(() -> i32)\ndef Order & D", "`A` has a `() -> i32`, which does not implement `Order`"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
 }

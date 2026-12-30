@@ -137,7 +137,7 @@ pub fn rebind(pattern: &Pattern, to: &dyn Fn(LocalId) -> Pattern) -> Pattern {
     let one = |inner: &Pattern| Box::new(rebind(inner, to));
     match pattern {
         Pattern::Bind(id) => to(*id),
-        Pattern::Any | Pattern::Is(_) => pattern.clone(),
+        Pattern::Any | Pattern::Is(_) | Pattern::Each { .. } => pattern.clone(),
         Pattern::Tuple(values) => Pattern::Tuple(all(values)),
         Pattern::Fields { of, fields, span } => {
             let fields = fields.iter().map(|(name, value)| (name.clone(), rebind(value, to))).collect();
