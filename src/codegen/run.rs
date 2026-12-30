@@ -12,6 +12,7 @@ use crate::ast::BinaryOp;
 use crate::checker::types::*;
 use crate::diagnostics::Span;
 use crate::mir::{self, Index, Kind, Shape, TypeId};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -68,6 +69,8 @@ pub enum Data {
 
 #[derive(Debug)]
 struct Object {
+    /// If something has copied this to change the copy, and nobody has looked at this since then: the place in `Copies`, counted from one.
+    copied: Cell<u32>,
     /// The number of owners. Zero is for constants, which are never changed or released.
     count: u32,
     data: Data,
@@ -249,6 +252,48 @@ pub struct Mistake {
 #[derive(Default)]
 pub struct Shown {
     pub text: Vec<u8>,
+    pub errors: Vec<u8>,
+    /// From `shouldStop`: what the message has to have in it when the program stops.
+    pub wanted: Option<String>,
+}
+
+/// A place in the source code: the module, and the position in its text.
+pub type Spot = (usize, usize);
+
+/// Copies of a `Vec` or box that had other owners when it was changed.
+#[derive(Default)]
+pub struct Copies {
+    by_spot: HashMap<Spot, u32>,
+    pub all: Vec<CopiesAt>,
+}
+
+/// All of them in one place.
+#[derive(Clone, Debug, Default)]
+pub struct CopiesAt {
+    pub spot: Spot,
+    /// In the program, if that is in the library. Only of the first one.
+    pub caller: Option<Spot>,
+    pub times: u64,
+    /// A box counts as one.
+    pub elements: u64,
+    pub of_constants: u64,
+    /// How many of them nobody needed, since nobody looked at the other one until it was released. The value could have moved.
+    pub unused: u64,
+    pub unused_elements: u64,
+    /// Where the first of these was released.
+    pub released: Option<(Spot, Option<Spot>)>,
+}
+
+impl CopiesAt {
+    /// Those of another run in the same place.
+    pub fn add(&mut self, other: CopiesAt) {
+        self.times += other.times;
+        self.elements += other.elements;
+        self.of_constants += other.of_constants;
+        self.unused += other.unused;
+        self.unused_elements += other.unused_elements;
+        self.released = self.released.or(other.released);
+    }
 }
 
 /// What was found out.
@@ -274,7 +319,7 @@ pub struct Machine<'w, 'a> {
     /// Space for the arguments of a `Native`, which is used again and again.
     args: Vec<Value>,
     frames: Vec<Frame>,
-    work: i64,
+    pub work: i64,
     /// Frames below this one belong to something else that waits for a constant.
     depth: usize,
     /// Whether the constant that is being computed has used something hidden.
@@ -285,6 +330,8 @@ pub struct Machine<'w, 'a> {
     pub read: BTreeSet<usize>,
     /// If this runs a whole program, which can print something, and has no limits.
     pub shown: Option<Shown>,
+    /// If somebody wants to know.
+    pub copies: Option<Copies>,
 }
 
 impl<'w, 'a> Machine<'w, 'a> {
@@ -307,13 +354,14 @@ impl<'w, 'a> Machine<'w, 'a> {
             mistakes: Vec::new(),
             read: BTreeSet::new(),
             shown: None,
+            copies: None,
         }
     }
 
     // Objects
 
     pub fn new_object(&mut self, data: Data) -> Value {
-        let object = Object { count: 1, data };
+        let object = Object { copied: Cell::new(0), count: 1, data };
         Value::Object(match self.free.pop() {
             Some(id) => {
                 self.objects[id as usize] = object;
@@ -328,7 +376,9 @@ impl<'w, 'a> Machine<'w, 'a> {
 
     pub fn data(&self, value: &Value) -> &Data {
         let Value::Object(id) = value else { unreachable!("{:?} is no object", value) };
-        &self.objects[*id as usize].data
+        let object = &self.objects[*id as usize];
+        object.copied.set(0);
+        &object.data
     }
 
     pub fn new_text(&mut self, text: impl Into<Box<str>>) -> Done<Value> {
@@ -390,6 +440,11 @@ impl<'w, 'a> Machine<'w, 'a> {
                     if object.count > 0 {
                         object.count -= 1;
                         if object.count == 0 {
+                            let copied = object.copied.get();
+                            if copied > 0 {
+                                self.note_unused(copied, id);
+                            }
+                            let object = &mut self.objects[id as usize];
                             match std::mem::replace(&mut object.data, Data::Free) {
                                 Data::List(items) => waiting.extend(items),
                                 Data::Box(value) => waiting.push(value),
@@ -422,6 +477,7 @@ impl<'w, 'a> Machine<'w, 'a> {
     fn unique(&mut self, address: &Address) -> Done<ObjectId> {
         let Value::Object(id) = *self.at(address) else { unreachable!("there is no object at {:?}", address) };
         if self.objects[id as usize].count == 1 {
+            self.objects[id as usize].copied.set(0);
             return Ok(id);
         }
         let data = match &self.objects[id as usize].data {
@@ -438,11 +494,59 @@ impl<'w, 'a> Machine<'w, 'a> {
             Data::Box(value) => self.retain(value),
             _ => {}
         }
+        let copied = self.note_copy(id);
         let new = self.new_object(data);
         let old = std::mem::replace(self.at_mut(address), new.clone());
+        self.objects[id as usize].copied.set(copied);
         self.release(old);
         let Value::Object(id) = new else { unreachable!("it was made here") };
         Ok(id)
+    }
+
+    /// Where this runs in the source code, and the closest place in the program itself if that is in the library.
+    fn here(&self) -> (Spot, Option<Spot>) {
+        let env = self.writer.program.env;
+        let mut spots = self.frames.iter().rev().filter_map(|frame| {
+            let span = &frame.code.blocks[frame.block].0.get(frame.statement)?.1;
+            Some((frame.code.home?, span.start)).filter(|_| !span.is_empty())
+        });
+        let Some(first) = spots.next() else { return ((PRELUDE, 0), None) };
+        let caller = if env.is_library(first.0) { spots.find(|spot| !env.is_library(spot.0)) } else { None };
+        (first, caller)
+    }
+
+    fn length(&self, id: ObjectId) -> u64 {
+        if let Data::List(items) = &self.objects[id as usize].data { items.len() as u64 } else { 1 }
+    }
+
+    /// This is copied right now, because it has other owners.
+    fn note_copy(&mut self, id: ObjectId) -> u32 {
+        let (length, is_constant) = (self.length(id), self.objects[id as usize].count == 0);
+        if self.copies.is_none() || length == 0 {
+            return 0;
+        }
+        let (spot, caller) = self.here();
+        let copies = self.copies.as_mut().expect("that was asked");
+        let count = copies.by_spot.len() as u32;
+        let index = *copies.by_spot.entry(spot).or_insert(count);
+        if index == count {
+            copies.all.push(CopiesAt { spot, caller, ..CopiesAt::default() });
+        }
+        let found = &mut copies.all[index as usize];
+        found.times += 1;
+        found.elements += length;
+        found.of_constants += is_constant as u64;
+        index + 1
+    }
+
+    /// Its last owner is gone, and nobody has looked at it since it was copied.
+    fn note_unused(&mut self, copied: u32, id: ObjectId) {
+        let (length, here) = (self.length(id), self.here());
+        let Some(copies) = &mut self.copies else { return };
+        let found = &mut copies.all[copied as usize - 1];
+        found.unused += 1;
+        found.unused_elements += length;
+        found.released.get_or_insert(here);
     }
 
     // Places
@@ -450,7 +554,7 @@ impl<'w, 'a> Machine<'w, 'a> {
     fn root(&self, root: Root) -> &Value {
         match root {
             Root::Variable(at) => &self.stack[at],
-            Root::Object(id) => match &self.objects[id as usize].data {
+            Root::Object(id) => match self.data(&Value::Object(id)) {
                 Data::Box(value) => value,
                 other => unreachable!("{:?} is no box", other),
             },
@@ -739,8 +843,11 @@ impl<'w, 'a> Machine<'w, 'a> {
             Entry::Known(_) => unreachable!("it was loaded"),
         };
         debug_assert_eq!(self.stack.len() - new, code.params);
-        if self.shown.is_none() && self.frames.len() - self.depth > DEPTH {
-            return impossible("there are too many calls inside each other");
+        if self.frames.len() - self.depth > DEPTH {
+            return match self.shown {
+                None => impossible("there are too many calls inside each other"),
+                Some(_) => stops("too many calls inside each other, such as a recursion without an end"),
+            };
         }
         self.work(code.locals / 8)?;
         self.has_hidden |= code.is_hidden;
@@ -987,7 +1094,6 @@ impl<'w, 'a> Machine<'w, 'a> {
 
     /// Run a function of the program with these arguments, for a whole program.
     pub fn call(&mut self, instance: Instance, args: Vec<Value>) -> Done<Value> {
-        self.work = i64::MAX;
         self.stack = vec![Value::Nothing];
         self.stack.extend(args);
         let code = self.translated(&instance)?;

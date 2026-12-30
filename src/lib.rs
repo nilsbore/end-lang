@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -39,7 +40,7 @@ use crate::codegen::{Constants, Need};
 use module_system::SourceFile;
 use crate::native::{Native, Units};
 use crate::packages::Problem;
-use crate::testing::Test;
+use crate::testing::{Attempt, Test};
 
 /// `dacapo 0.1.0`
 fn print_version(program: &str) -> ExitCode {
@@ -143,8 +144,10 @@ struct Options {
     error_format: ErrorFormat,
     threads: usize,
     trace: bool,
-    /// Run the program without compiling it, to test what computes constants. This is only for work on the compiler.
+    /// Run the program or its tests without compiling them, to test what computes constants. This is only for work on the compiler.
     interpret: bool,
+    /// With that: say where something was copied because it had other owners.
+    finds_copies: bool,
     /// With `doc`: about the library, and not a program.
     is_library: bool,
 }
@@ -170,6 +173,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         threads: thread::available_parallelism().map_or(1, NonZeroUsize::get),
         trace: false,
         interpret: false,
+        finds_copies: false,
         is_library: false,
     };
     while let Some(arg) = args.next() {
@@ -184,7 +188,8 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
             ("--no-cache", None) => options.use_cache = false,
             ("--trace", None) if is_compiler => options.trace = true,
-            ("--interpret", None) if options.action == Action::Run => options.interpret = true,
+            ("--interpret", None) if matches!(options.action, Action::Run | Action::Test) => options.interpret = true,
+            ("--copies", None) if options.interpret => options.finds_copies = true,
             ("--library", None) if options.action == Action::Doc => options.is_library = true,
             ("--release", None) => options.optimize = 2,
             ("--threads", Some(value)) => {
@@ -369,10 +374,29 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
     let texts: Vec<_> =
         files.iter().map(|file| (file.shown.clone(), file.text.as_str())).collect();
     if options.interpret {
-        return match codegen::interpret(&checked, &texts, is_for_windows)? {
-            Ok(code) => Ok(ExitCode::from(code)),
-            Err(why) => Err(format!("this does not work without compiling it: {}", why).into()),
-        };
+        let mistakes = codegen::mistakes(&checked, is_for_windows, options.threads);
+        if !mistakes.is_empty() {
+            return Err(mistakes.into());
+        }
+        let interpreter = codegen::Interpreter::new(&checked, &texts, is_for_windows, options.finds_copies);
+        if options.action == Action::Test {
+            let named = wanted_tests(test_names(&tests, files, &checked.env), options);
+            let is_fine = testing::run(&named, files, options.threads, |test| match interpreter.test(tests[test.number]) {
+                Ok(Ok(found)) => {
+                    let code = Some(found.code);
+                    Ok(Attempt::Done { code, status: String::new(), printed: found.printed, errors: found.errors })
+                }
+                Ok(Err(why)) => Ok(Attempt::Skipped(why)),
+                Err(errors) => Err(errors.into_iter().map(|(_, error)| error.message).collect::<Vec<_>>().join("\n")),
+            })?;
+            print!("{}", interpreter.copies().unwrap_or_default());
+            return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
+        let found = interpreter.main()?.map_err(|why| format!("this does not work without compiling it: {}", why))?;
+        let _ = std::io::stdout().write_all(&found.printed);
+        let _ = std::io::stderr().write_all(&found.errors);
+        eprint!("{}", interpreter.copies().unwrap_or_default());
+        return Ok(ExitCode::from(found.code as u8));
     }
     let is_test = options.action == Action::Test;
     let used = {
@@ -452,14 +476,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         toolchain: toolchain.as_deref(),
     };
     let units = units(files, native, &checked, options.target.as_deref())?;
-    let tests: Vec<String> = tests.iter().map(|id| {
-        let name = checked.env.func(*id).name.trim_matches('"');
-        let module = match &files[id.module - 1].module[..] {
-            "" => "main",
-            module => module.strip_prefix("tests.").unwrap_or(module),
-        };
-        format!("{}: {}", module, name)
-    }).collect();
+    let tests = test_names(&tests, files, &checked.env);
     finish(files, package, options, |output| {
         let built = link::build(&modules, &units, output, settings)?;
         if let Some((cache, _)) = &reused {
@@ -505,12 +522,11 @@ fn finish(files: &[SourceFile], package: Option<&str>, options: &Options, make: 
         if options.output.is_some() {
             return Ok(ExitCode::SUCCESS);
         }
-        let is_wanted = |test: &Test| options.arguments.is_empty() || options.arguments.iter().any(|word| test.name.contains(word));
-        let named: Vec<Test> = tests.into_iter().enumerate().map(|(number, name)| Test { name, number }).filter(is_wanted).collect();
+        let named = wanted_tests(tests, options);
         // Where files that they read are.
         let directory = if options.path.is_dir() { &options.path } else { options.path.parent().unwrap_or(&options.path) };
         let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
-        let is_fine = testing::run(&program, &named, files, directory, options.threads)?;
+        let is_fine = testing::run(&named, files, options.threads, |test| testing::attempt(&program, test, directory))?;
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     make(&program)?;
@@ -584,6 +600,24 @@ fn all_tests(env: &Env) -> Vec<FuncId> {
         interface.funcs.iter().enumerate().map(move |(index, func)| (FuncId { module, index }, func))
     });
     functions.filter(|(_, func)| func.is_test).map(|(id, _)| id).collect()
+}
+
+/// Such as `math: adds numbers`.
+fn test_names(tests: &[FuncId], files: &[SourceFile], env: &Env) -> Vec<String> {
+    let name = |id: &FuncId| {
+        let module = match &files[id.module - 1].module[..] {
+            "" => "main",
+            module => module.strip_prefix("tests.").unwrap_or(module),
+        };
+        format!("{}: {}", module, env.func(*id).name.trim_matches('"'))
+    };
+    tests.iter().map(name).collect()
+}
+
+/// Those that somebody has asked for, with their numbers among all.
+fn wanted_tests(names: Vec<String>, options: &Options) -> Vec<Test> {
+    let is_wanted = |test: &Test| options.arguments.is_empty() || options.arguments.iter().any(|word| test.name.contains(word));
+    names.into_iter().enumerate().map(|(number, name)| Test { name, number }).filter(is_wanted).collect()
 }
 
 /// Programs for Windows need one.

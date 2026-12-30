@@ -906,8 +906,10 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `tests/messages` has the drawn errors for each stage. Look at them after changing a message:
   `UPDATE_MESSAGES=1 cargo test --test programs messages` writes them again
 - A `tests/constant_fail` program has constants that stop, or that only a running program could compute, which both `check` and `run` find
-- `programs_do_the_same_without_compiling_them` runs those of `tests/run` with `dacapo run --interpret`, which is only for work on the compiler. `tests/random.rs` does that too. It shows if
+- `programs_do_the_same_without_compiling_them` runs those of `tests/run` with `dacapo run --interpret`, which is only for work on the compiler. `tests/random.rs` does that too, and
+  `packages_pass_their_tests_without_compiling_them` runs tests written in End with `dacapo test --interpret`, which skips those that need files, threads, C or too much work. It shows if
   `run.rs` and `emit.rs` do not do the same. `tests/run/builtins.end` is for the functions that are written twice
+- `dacapo test --interpret --copies` also says where a `Vec` or box was copied, because it had other owners when it was changed, and which of these copies nobody needed. `run` can do that too
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
 - `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.

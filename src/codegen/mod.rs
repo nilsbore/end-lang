@@ -13,7 +13,7 @@ mod natives;
 mod numbers;
 mod run;
 
-pub use constants::{interpret, mistakes};
+pub use constants::{mistakes, Interpreter};
 
 use crate::checker::typed::Checked;
 use crate::checker::infer::Infer;

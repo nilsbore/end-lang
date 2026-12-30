@@ -1087,9 +1087,18 @@ free its memory any more before it ends, which saves 15.
 
 - `dacapo run --interpret` runs a whole program in this way. All programs of `tests/run` that need nothing outside have to print the same as when they are compiled, and so do
   those of `tests/random.rs`
+- `dacapo test --interpret` does the same with tests (2026-12-30): around 160 of the library and the examples, among them those of JSON, TOML, CSV, texts and maps
 - `tests/run/builtins.end` calls the functions that are written twice, with many values. That showed that Rust can know a newer Unicode than the runtime, so
   `characters.rs` reads the tables of `unicode.c`
 - `nothing_is_missed` in `src/changes.rs` also compares the file of constants
+
+**Copies (2026-12-30).** Changing a `Vec` or box with other owners copies it, without a word. `--interpret --copies` lists these places, with how often and how many elements. A copy was not
+needed if nobody looked at the other one before that was released. This is exact, but only for what ran: small inputs, and nothing with files, threads or C.
+
+- In `tests/library`, there was nothing worth a change: 5 places with needless copies, 31 elements in all. Two are `median`, which copies a list that nobody else
+  needs, one is the help of `std.cli`, and two are in the tests themselves. The most copies are from shuffling the same list 6,000 times, which needs them
+- The examples that can run have one more, of 3 elements, for the same reason as `median`: a borrowed parameter that a caller could have given away
+- [ ] The same for compiled programs would see the modules with large buffers, such as `std.http` and `std.compress`. Only worth it if a real program is slow
 
 #### Functions that change what they capture
 

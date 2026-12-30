@@ -1167,6 +1167,111 @@ fn packages_pass_their_tests() {
     });
 }
 
+/// The same tests in the compiler, with what computes constants. Those that need files, threads or C are skipped.
+#[test]
+fn packages_pass_their_tests_without_compiling_them() {
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for package in PACKAGES {
+            let count = &count;
+            scope.spawn(move || {
+                let mut command = compiler();
+                let output = command.args(["test", "--interpret", package]).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+                let printed = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success(), "{}: {}{}", package, printed, String::from_utf8_lossy(&output.stderr));
+                count.fetch_add(printed.matches("\nok ").count(), std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
+    let count = count.into_inner();
+    assert!(count >= 150, "only {} tests were possible", count);
+}
+
+#[test]
+fn tests_say_the_same_without_compiling_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("some.end");
+    let source = r#"
+def third(v: Vec[i32]) -> i32 = v[2]
+def deep(n: i32) -> i32 = 1 + deep(n + 1)
+def test "fine" = assertEqual(third([1, 2, 3]), 3)
+def test "wrong" = assertEqual(third([1, 2, 3]), 4)
+def test "stops" =
+    print("before")
+    assertEqual(third([1]), 4)
+def test "has to stop" =
+    shouldStop("index 2 is outside")
+    third([1])
+def test "stops for another reason" =
+    shouldStop("overflow")
+    third([1])
+def test "does not stop" =
+    shouldStop("overflow")
+    third([1, 2, 3])
+def test "too deep" =
+    shouldStop("too many calls inside each other")
+    print(deep(0))
+def test "ends" = exit(3)
+def test "is an error" -> Result[(), {message: String}] =
+    printError("careful")
+    Err({message = "no"})
+"#;
+    fs::write(&path, source).unwrap();
+    let run = |arguments: &[&str]| {
+        let output = compiler().arg("test").args(arguments).arg(&path).output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        // The last line has the time.
+        let (results, _) = printed.trim_end().rsplit_once('\n').expect("it has several lines");
+        (output.status.code(), results.to_string())
+    };
+    let compiled = run(&[]);
+    assert_eq!(compiled, run(&["--interpret"]));
+    assert!(compiled.0 == Some(1) && compiled.1.matches("FAILED").count() == 6, "{}", compiled.1);
+
+    // What is not possible is no failure.
+    fs::write(&path, "def test \"waits\" = sleep(milliseconds(1))\ndef test \"never ends\" =\n    while true: ()\n").unwrap();
+    let (code, printed) = run(&["--interpret"]);
+    assert!(code == Some(0) && printed.contains("skipped main: waits: this only works in a running program"), "{}", printed);
+    assert!(printed.contains("skipped main: never ends: this takes too much work"), "{}", printed);
+}
+
+#[test]
+fn copies_are_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("some.end");
+    let source = r#"def grown(v: Vec[i32]) -> Vec[i32] =
+    let own = v.share
+    own.mut.push(1)
+    own
+def fixed: Vec[i32] = [1, 2, 3]
+def main() -> () =
+    let list = [1, 2, 3, 4]
+    for _ in range(0, 5): list = grown(list)
+    let before = [1, 2]
+    let after = before.share
+    after.mut.push(3)
+    let mine = fixed.share
+    mine.mut.push(4)
+    let one = [7]
+    one.mut.push(8)
+    print(list.len() + before.len() + after.len() + mine.len() + one.len())
+"#;
+    fs::write(&path, source).unwrap();
+    let output = compiler().args(["run", "--interpret", "--copies"]).arg(&path).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n");
+    let expected = "
+copies that nobody needed, since no other owner used the value after that:
+  FILE:3:5: 5 times, 30 elements
+      the other one was released in FILE:8:34
+
+other copies:
+  FILE:13:5: 1 time, 3 elements, 1 of a constant
+  FILE:11:5: 1 time, 2 elements
+";
+    let shown = path.display().to_string().replace('\\', "/");
+    assert_eq!(String::from_utf8_lossy(&output.stderr).replace(&shown, "FILE"), expected);
+}
+
 /// The tests of a new example would never run otherwise.
 #[test]
 fn all_packages_are_tested() {
