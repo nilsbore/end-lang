@@ -420,7 +420,14 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
-            ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
+            ExprKind::Field(object, name) => {
+                let step = match object.ty.unheld() {
+                    // Only in what is written once for all tuples.
+                    Ty::Tuple(_) => Step::Item(name.parse().expect("the values of a tuple are named by position")),
+                    _ => Step::Field(name.clone()),
+                };
+                self.place(object).then(step)
+            }
             ExprKind::Index(object, index) => {
                 let object = self.place(object);
                 // The variables in it may change before the place is used.

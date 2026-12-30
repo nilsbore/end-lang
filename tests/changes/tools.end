@@ -9,6 +9,12 @@ def Show.show(self: T) -> String for T: fields Show =
     const for field in T.fields: text = text + field.name + field.of(self).show()
     text
 
+# For each length that a module needs
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = spare(4).toString()
+    const for (i, x) in self.enumerate(): text = text + i.toString() + x.show()
+    text
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

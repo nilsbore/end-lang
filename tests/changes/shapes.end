@@ -13,6 +13,8 @@ export def area(shape: Shape) -> i32 = match shape:
     | Circle(r) => 3 * r * r
     | Square(a, b) => a * b
 
+export def shown(a: i32) -> String = (a, a).show()
+
 export def largest(all: Vec[i32]) -> i32 =
     let best = pick(all, 0)
     for x in all:

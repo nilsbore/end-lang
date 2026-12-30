@@ -15,6 +15,7 @@ mod run;
 
 pub use constants::{mistakes, sizes, Interpreter};
 
+use crate::checker::check_length;
 use crate::checker::typed::{Checked, Definitions};
 use crate::checker::infer::Infer;
 use crate::checker::types::*;
@@ -27,7 +28,7 @@ use crate::parallel;
 use constants::Computed;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// What the C files of the library can include as `system.h`.
 pub const SYSTEM: &str = include_str!("system.h");
@@ -80,6 +81,8 @@ struct Program<'a> {
     bodies: Bodies<'a>,
     env: &'a Env,
     modules: Vec<ModuleGraphs>,
+    /// What is written once for all tuples, for the lengths that somebody needs.
+    lengths: Mutex<HashMap<(FuncId, usize), Arc<Function>>>,
     /// The prelude comes first, like in `env`.
     files: Vec<File>,
     /// Functions of the library that can stop the program because of how they are called. They are told where that is.
@@ -94,6 +97,23 @@ struct Program<'a> {
     /// they can be computed later, only as far as somebody needs them.
     inlined: Option<Arc<Computed>>,
     is_for_windows: bool,
+}
+
+/// A graph that is there once, or that was made for tuples of one length.
+enum Graph<'a> {
+    Written(&'a Function),
+    Made(Arc<Function>),
+}
+
+impl std::ops::Deref for Graph<'_> {
+    type Target = Function;
+
+    fn deref(&self) -> &Function {
+        match self {
+            Graph::Written(graph) => graph,
+            Graph::Made(graph) => graph,
+        }
+    }
 }
 
 /// Where the bodies of functions come from.
@@ -122,6 +142,7 @@ impl<'a> Program<'a> {
             bodies,
             env,
             modules: env.modules.iter().map(empty).collect(),
+            lengths: Mutex::default(),
             files,
             placed: HashSet::new(),
             has_tests: false,
@@ -132,6 +153,40 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// For something that is written once for all tuples: how many values the one in these arguments has, and the arguments of the function for that length.
+    fn length_of(&self, id: FuncId, args: &[Ty]) -> Option<(usize, Vec<Ty>)> {
+        let whole = self.env.any_tuple(id)?;
+        let Ty::Tuple(items) = args[whole].unheld() else { unreachable!("{:?} is no tuple", args[whole]) };
+        let args = args[..whole].iter().chain(items).chain(&args[whole + 1..]).cloned().collect();
+        Some((items.len(), args))
+    }
+
+    /// The graph of a function, or of one around a function without a name. For one that is for all tuples, `args` are those for the length.
+    fn graph(&self, id: FuncId, args: &[Ty]) -> Graph<'_> {
+        match self.env.any_tuple(id) {
+            None => Graph::Written(self.func(id)),
+            Some(_) => Graph::Made(self.of_length(id, args.len() + 1 - self.env.func(id).generics.len()).expect("somebody has asked before if it is known")),
+        }
+    }
+
+    /// Something that is written once for all tuples, for one length.
+    fn of_length(&self, id: FuncId, length: usize) -> Option<Arc<Function>> {
+        if let Some(found) = self.lengths.lock().unwrap().get(&(id, length)) {
+            return Some(found.clone());
+        }
+        let made = Arc::new(self.made_for(id, length)?);
+        Some(self.lengths.lock().unwrap().entry((id, length)).or_insert(made).clone())
+    }
+
+    fn made_for(&self, id: FuncId, length: usize) -> Option<Function> {
+        let body = match self.bodies {
+            Bodies::Checked(checked) => checked.body(id),
+            Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),
+        };
+        let (def, body) = check_length(self.env, id, &body, length);
+        Some(lower(self.env, Some(&def), &def.result, &body))
+    }
+
     fn func(&self, id: FuncId) -> &Function {
         self.known_func(id).expect("somebody has asked before if it is known")
     }
@@ -140,6 +195,10 @@ impl<'a> Program<'a> {
     fn known_func(&self, id: FuncId) -> Option<&Function> {
         let def = self.env.func(id);
         let found = self.modules[id.module].funcs[id.index].get_or_init(|| {
+            if self.env.any_tuple(id).is_some() {
+                // Tuples with one value show what it does.
+                return self.made_for(id, 1);
+            }
             let body = match self.bodies {
                 Bodies::Checked(checked) => checked.body(id),
                 Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),

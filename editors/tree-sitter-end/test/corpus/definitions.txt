@@ -618,3 +618,52 @@ def Show & Person
     (intersection_type
       (type_identifier)
       (type_identifier))))
+
+================================================================================
+All values of a tuple
+================================================================================
+
+def (Show & T).show(x: T) -> i32 for T: tuple Show = f(*pair, 1 * 2, *g(x).give, **order)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (intersection_type
+      (type_identifier)
+      (type_identifier))
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (type_identifier))))
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (unpack
+            (identifier)))
+        (argument
+          (binary_expression
+            (integer)
+            (integer)))
+        (argument
+          (unpack
+            (access
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier))))
+              (permission))))
+        (argument
+          (spread
+            (identifier)))))))

@@ -135,8 +135,8 @@ pub enum Type {
     UniverseType,
     /// The bound in `for N: size`.
     AnySize,
-    /// `fields ToJson` in a bound: a type with fields that all have this.
-    Fields(Box<Spanned<Self>>),
+    /// `fields ToJson` or `tuple Order` in a bound: what kind of type it is, and what all of its parts have.
+    Parts(PartsKind, Box<Spanned<Self>>),
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
     /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
@@ -169,6 +169,31 @@ fn write_list<T>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartsKind {
+    /// A type with fields.
+    Fields,
+    /// Any tuple.
+    Tuple,
+}
+
+impl PartsKind {
+    /// They are only special in front of another type.
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "fields" => Some(PartsKind::Fields),
+            "tuple" => Some(PartsKind::Tuple),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for PartsKind {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(if *self == PartsKind::Fields { "fields" } else { "tuple" })
+    }
+}
+
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -176,9 +201,9 @@ impl fmt::Display for Type {
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
-            Type::Fields(part) => match part.0 {
-                Type::Intersection(..) => write!(f, "fields ({})", part.0),
-                _ => write!(f, "fields {}", part.0),
+            Type::Parts(kind, part) => match part.0 {
+                Type::Intersection(..) => write!(f, "{} ({})", kind, part.0),
+                _ => write!(f, "{} {}", kind, part.0),
             },
             Type::Size(size) => write!(f, "{}", size),
             Type::Arithmetic(left, operator, right) => {
@@ -324,6 +349,8 @@ pub enum Expr {
     ),
     /// `**value` in a call or an `Object`: all fields that are needed there, by their names.
     Spread(Box<Spanned<Self>>),
+    /// `*pair` in a call: all values of a tuple, in their order.
+    Unpack(Box<Spanned<Self>>),
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),

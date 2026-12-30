@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{Permission, PermissionKind, Place};
+use crate::ast::{PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -552,17 +552,29 @@ pub struct GenericParam {
     pub bound: Bound,
     /// `N: size`
     pub is_size: bool,
-    /// For `T: fields ToJson`, what each field provides.
-    pub fields: Option<Bound>,
+    /// For `T: fields ToJson` or `T: tuple Order`, what each field or value provides.
+    pub parts: Option<(PartsKind, Bound)>,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
     pub written: Written,
 }
 
+impl GenericParam {
+    /// What each field provides, for `T: fields ToJson`.
+    pub fn fields(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Fields).map(|(_, bound)| bound)
+    }
+
+    /// What each value provides, for `T: tuple Order`.
+    pub fn tuple(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Tuple).map(|(_, bound)| bound)
+    }
+}
+
 /// Claims made by the types written in a signature. They need the implementations of all
 /// modules, so they are collected here and checked after the merge.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Claims {
     /// Type arguments must satisfy their bounds, and intersections must not conflict.
     pub types: Vec<(Ty, Span)>,
@@ -673,7 +685,7 @@ pub enum Made {
     Equals,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FuncDef {
     pub name: String,
     pub span: Span,
@@ -733,6 +745,14 @@ pub struct ImplDef {
     pub asked: Vec<Span>,
     /// For `def Trait.method(...)`, which is only for types that ask: the type parameter that stands for those. It is also the target.
     pub offered_to: Option<usize>,
+}
+
+impl ImplDef {
+    /// The type parameter that stands for any tuple, if it is for that.
+    pub fn any_tuple(&self) -> Option<usize> {
+        let Ty::Param(param) = &self.target else { return None };
+        self.generics.get(param.index)?.tuple().map(|_| param.index)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -938,6 +958,13 @@ impl Env {
             Some(Made::From { offer, .. }) => offer,
             _ => id,
         }
+    }
+
+    /// For an implementation that is written once for all tuples, as `Order & T` with `for T: tuple Order`: the type parameter that stands for the tuple. Code generation
+    /// makes a function for each length that a program needs.
+    pub fn any_tuple(&self, id: FuncId) -> Option<usize> {
+        let Owner::Impl(owner) = self.func(id).owner else { return None };
+        self.impl_(owner).any_tuple()
     }
 
     /// Whether this is only for types that ask for it. Then it is never called itself.

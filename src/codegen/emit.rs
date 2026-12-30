@@ -7,7 +7,7 @@
 use super::build::{self, Built, Interned};
 use super::constants::Writing;
 use super::layout::{Kind as LayoutKind, Layout, Layouts};
-use super::{Ending, Generated, Program, Start};
+use super::{Ending, Generated, Graph, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::foreign::{self, Cross, Gives};
 use crate::checker::permissions::{is_mut, passing, Passing};
@@ -90,12 +90,16 @@ impl ClosureId {
         }
     }
 
-    fn graph<'a>(&self, program: &'a Program) -> &'a ir::Function {
-        let graph = match self.definition {
-            Definition::Func(id) => program.func(id),
-            Definition::Const(id) => program.const_(id),
-        };
-        self.path.iter().fold(graph, |graph, index| &graph.closures[*index])
+    /// The graph of the definition. `inside` finds the one of this function in there.
+    fn whole<'a>(&self, program: &'a Program, args: &[Ty]) -> Graph<'a> {
+        match self.definition {
+            Definition::Func(id) => program.graph(id, args),
+            Definition::Const(id) => Graph::Written(program.const_(id)),
+        }
+    }
+
+    fn inside<'a>(&self, whole: &'a ir::Function) -> &'a ir::Function {
+        self.path.iter().fold(whole, |graph, index| &graph.closures[*index])
     }
 }
 
@@ -351,7 +355,8 @@ impl<'a> ModuleWriter<'a> {
                 signature
             }
             Instance::Closure(id, args) => {
-                let graph = id.graph(self.program);
+                let whole = id.whole(self.program, args);
+                let graph = id.inside(&whole);
                 let ty = |local: &LocalDef| local.ty.subst(args).erased();
                 let passing = |local: &LocalDef| match local.kind {
                     LocalKind::Pointer => Passing::Mut,
@@ -644,10 +649,20 @@ impl<'a> ModuleWriter<'a> {
         let program = self.program;
         let whole = |definition: Definition| ClosureId { definition, path: Vec::new() };
         let made;
+        let own;
+        let found: Graph;
         let (graph, definition, args): (&ir::Function, Option<ClosureId>, &[Ty]) = match instance {
-            Instance::Func(id, args) => (program.func(*id), Some(whole(Definition::Func(*id))), args),
+            Instance::Func(id, args) => {
+                let of_length = program.length_of(*id, args);
+                own = of_length.map_or_else(|| args.clone(), |(_, args)| args);
+                found = program.graph(*id, &own);
+                (&found, Some(whole(Definition::Func(*id))), &own)
+            }
             Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id))), &[]),
-            Instance::Closure(id, args) => (id.graph(program), Some(id.clone()), args),
+            Instance::Closure(id, args) => {
+                found = id.whole(program, args);
+                (id.inside(&found), Some(id.clone()), args)
+            }
             Instance::Choose(id, member, ty) => {
                 made = build::choosing(signature, *id, *member, ty);
                 (&made, None, &[])

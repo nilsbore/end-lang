@@ -367,6 +367,10 @@
         {
           "type": "spread",
           "named": true
+        },
+        {
+          "type": "unpack",
+          "named": true
         }
       ]
     }
@@ -2587,6 +2591,21 @@
     "type": "unit_type",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "unpack",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "variant",

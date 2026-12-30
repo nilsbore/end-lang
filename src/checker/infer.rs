@@ -776,6 +776,9 @@ impl<'a> Infer<'a> {
                     found.push(Implementation::Bound(args));
                 }
             }
+            if found.is_empty() {
+                found = self.for_tuples(&ty, param.index, trait_, depth);
+            }
             if !found.is_empty() {
                 return found;
             }
@@ -806,6 +809,9 @@ impl<'a> Infer<'a> {
             for (_, level_type) in levels.iter().filter(|(other, _)| *other == distance) {
                 for id in &candidates {
                     let count = self.env.impl_(*id).generics.len();
+                    if self.env.impl_(*id).any_tuple().is_some() && !matches!(level_type, Ty::Tuple(_)) {
+                        continue;
+                    }
                     if !matches(&self.implemented(*id).1, level_type, &mut vec![None; count]) {
                         continue;
                     }
@@ -842,6 +848,38 @@ impl<'a> Infer<'a> {
                 }
             }
         }
+        found
+    }
+
+    /// For a type parameter that stands for any tuple, implementations that are for all tuples with such values.
+    fn for_tuples(&mut self, ty: &Ty, index: usize, trait_: &TraitRef, depth: usize) -> Vec<Implementation> {
+        let Some(param) = self.generics.get(index).cloned() else { return Vec::new() };
+        let Some(bound) = param.tuple().cloned() else { return Vec::new() };
+        let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
+        // Stands for a value of the tuple.
+        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone() });
+        self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
+        let mut found = Vec::new();
+        for id in candidates {
+            let Some(whole) = self.env.impl_(id).any_tuple() else { continue };
+            let mut trait_args = None;
+            self.attempt(|infer| {
+                let def = infer.env.impl_(id);
+                let args: Vec<Ty> = (0..def.generics.len()).map(|index| if index == whole { ty.clone() } else { infer.fresh_any() }).collect();
+                let own = def.trait_.subst(&args).args;
+                let needed = def.generics[whole].tuple().map(|bound| bound.subst(&args)).unwrap_or_default();
+                let fits = infer.unify_all(&own, &trait_.args)
+                    && needed.traits.iter().all(|trait_| infer.implementation_at(&part, trait_, depth + 1).is_ok())
+                    && needed.ty.iter().all(|bound| infer.satisfies(&part, bound));
+                let own: Vec<Ty> = own.iter().map(|ty| infer.resolve(ty)).collect();
+                if fits && !own.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Meta(_)))) {
+                    trait_args = Some(own);
+                }
+                fits
+            });
+            found.extend(trait_args.map(Implementation::Bound));
+        }
+        self.generics.to_mut().pop();
         found
     }
 
@@ -1009,6 +1047,19 @@ impl<'a> Infer<'a> {
                 break;
             }
         }
+        if let Some(bound) = def.any_tuple().and_then(|whole| def.generics[whole].tuple()) {
+            let bound = if self.erased { bound.erased() } else { bound.clone() }.subst(&args);
+            let Ty::Tuple(items) = ty else { return None };
+            // Those that are not known yet are checked once they are.
+            for item in items.iter().filter(|item| self.open_kind(item).is_none()).cloned().collect::<Vec<_>>() {
+                for trait_ in &bound.traits {
+                    self.implementation_at(&item, trait_, depth + 1).ok()?;
+                }
+                if !bound.ty.iter().all(|bound| self.satisfies(&item, bound)) {
+                    return None;
+                }
+            }
+        }
         Some(args.iter().map(|ty| self.resolve(ty)).collect())
     }
 
@@ -1159,11 +1210,11 @@ impl<'a> Infer<'a> {
 
     /// How to say that a type parameter has a trait. For one that stands for the field of a type, that belongs to the type.
     pub fn with_bound(&self, param: &Param, trait_: &str) -> String {
-        match self.generics.iter().find_map(|param| Some((&param.name, param.fields.as_ref()?))) {
-            Some((name, bound)) if offers::is_part_name(&param.name) => {
+        match self.generics.iter().find_map(|param| Some((&param.name, param.parts.as_ref()?))) {
+            Some((name, (kind, bound))) if offers::is_part_name(&param.name) => {
                 let known = bound.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(bound.ty.iter().map(|ty| self.env.show(ty)));
                 let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
-                if all.contains('&') { format!("{}: fields ({})", name, all) } else { format!("{}: fields {}", name, all) }
+                if all.contains('&') { format!("{}: {} ({})", name, kind, all) } else { format!("{}: {} {}", name, kind, all) }
             }
             _ => format!("{}: {}", param.name, trait_),
         }
@@ -1201,26 +1252,18 @@ impl<'a> Infer<'a> {
         format!(". Write `def ({} & {}).{}({}) -> {} = ...`", def.name, name, member.name, params.join(", "), result)
     }
 
-    /// Why a tuple does not implement a trait that others do: because of one of its values, or because it is too long.
+    /// Why a tuple does not implement a trait that others do: because of one of its values.
     pub fn missing_in_tuple(&mut self, ty: &Ty, trait_: &TraitRef) -> String {
         let Ty::Tuple(items) = self.resolve(ty).unheld().clone() else { return String::new() };
-        let impls = self.env.modules.iter().flat_map(|module| &module.impls).filter(|def| def.trait_.id == trait_.id);
-        let lengths = impls.filter_map(|def| match &def.target {
-            Ty::Tuple(items) => Some(items.len()),
-            _ => None,
-        });
-        match lengths.max() {
-            None => String::new(),
-            Some(longest) if items.len() > longest => {
-                format!(". Only tuples with up to {} values can. Use a type with names for them", longest)
-            }
-            Some(_) => {
-                let index = items.iter().position(|item| self.implementation(item, trait_).is_err());
-                index.map_or(String::new(), |index| {
-                    format!(", because value {} is `{}`", index + 1, self.env.show(&self.resolve(&items[index])))
-                })
-            }
+        let impls = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
+        let is_for = |def: &ImplDef| def.any_tuple().is_some() || matches!(&def.target, Ty::Tuple(other) if other.len() == items.len());
+        if !impls.iter().any(|id| is_for(self.env.impl_(*id))) {
+            return String::new();
         }
+        let index = items.iter().position(|item| self.implementation(item, trait_).is_err());
+        index.map_or(String::new(), |index| {
+            format!(", because value {} is `{}`", index + 1, self.env.show(&self.resolve(&items[index])))
+        })
     }
 
     pub fn resolve_trait(&self, trait_: &TraitRef) -> TraitRef {

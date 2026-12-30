@@ -603,6 +603,7 @@ def lazy start: Instant = Instant.now()
 - `const` does the same for a part of a function: `(const regex("[0-9]+").orPanic()).isIn(text)`. It takes everything after it, and cannot use variables or type parameters
 - `const for x in (1, "a"): print(x)` goes through a tuple, whose values can have different types. The body is there once for each of them. It also goes through lists that the compiler can compute, and then a
   `const` in the body can use the item. Two tuples go together as in `const for (x, y) in a.zip(b): ...`
+- `def (Show & T).show(self: T) -> String for T: tuple Show` is for all tuples, and goes through their values with `const for x in self`. `f(*pair)` gives each value of a tuple to a parameter
 - A trait can offer something to types that ask for it. After `def ToJson.toJson(self: T) -> Json for T: fields ToJson = ...`, a type with fields only needs `def ToJson & Person`. In there, `const for field in T.fields` goes
   through all fields, with `field.name` and `field.of(self)`. The library offers `ToString`, `Equal`, `Order` and `Hash` like that
 - It is also an error if only a running program can compute it, because it needs a file, the time or a `Mutex`, or if it takes too much work. With `lazy`, the program does

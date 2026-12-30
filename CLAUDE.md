@@ -142,8 +142,20 @@ def main() -> () =
 
 - `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
-- Tuples with up to 8 values can be printed, compared, sorted and used as keys, if all of their values can. Longer ones need a type
-  with names. The library lists every length, since a trait cannot be implemented for all of them at once
+- Tuples can be printed, compared, sorted and used as keys, if all of their values can. If it is not clear what each value is, a type with names is better
+- `f(*pair)` gives each value of a tuple to a parameter, as `**order` does with fields. It works for functions, methods and variants, with other arguments before and after it. `*pair.give` moves the values,
+  and `*pair.share` shares them. In `(*pair, 1)`, it is not possible
+- An implementation can be for all tuples, whose values all have something. `for T: tuple type` is for any tuple:
+
+```python
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
+    const for (x, y) in a.zip(b):
+        let order = x.compare(y)
+        if order != 0: return order
+    0
+```
+
+- In there, `const for` goes through the values, also with `a.mut`, but not with `a.give` yet. `tuple` is only possible for the type that a trait is implemented for
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
@@ -379,7 +391,7 @@ def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(s
 - Nothing is overwritten: a field that is there twice is an error. To change one, change a copy
 - `**x.give` moves the fields, and `**x.share` shares them, if they are not always copied. Only those that are needed move
 - For a type parameter, only the fields of its bound are there, and private fields of other modules never are
-- There is no `*` for tuples, and there are no functions with any number of arguments. The arguments of a function value and the values of a variant have
+- For the values of a tuple, there is `*pair`. There are no functions with any number of arguments yet. The arguments of a function value and the values of a variant have
   no names, so `**` is not for them
 
 ### Fields by Their Names
@@ -1134,6 +1146,9 @@ Rules that are easy to miss:
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `TypeName` and `PerField` are gone after that
+- What is written for all tuples (`Env::any_tuple`) is checked once, and stays like that in the typed tree. `Program::of_length` makes the function for a certain length when code generation needs it, with a
+  type parameter for each value (`offers::for_length`). An `Instance::Func` has the tuple as its argument, and the graph gets each value of it (`Program::length_of`), as do the functions without a name in it.
+  A `Field` of a tuple has the position as its name in the typed tree
 - Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter

@@ -15,7 +15,7 @@ pub fn verify(checked: &Checked) {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
-            if checked.skipped.contains(&FuncId { module, index }) || env.is_offer(FuncId { module, index }) {
+            if checked.skipped.contains(&FuncId { module, index }) || env.is_offer(FuncId { module, index }) || env.any_tuple(FuncId { module, index }).is_some() {
                 continue;
             }
             let params = body.locals.iter().zip(&def.params);
@@ -163,8 +163,11 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::Field(object, name) => {
                 self.expr(object);
-                let fields = self.infer.facts(&object.ty).fields;
-                self.equal(&fields[name], ty);
+                match object.ty.unheld() {
+                    // Only in what is written once for all tuples.
+                    Ty::Tuple(items) => self.equal(&items[name.parse::<usize>().expect("a position")], ty),
+                    _ => self.equal(&self.infer.facts(&object.ty).fields[name].clone(), ty),
+                }
             }
             ExprKind::Index(object, index) => {
                 self.expr(object);

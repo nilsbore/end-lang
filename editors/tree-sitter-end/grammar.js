@@ -184,7 +184,7 @@ module.exports = grammar({
 
     _bound_part: $ => choice($._simple_type, $.fields_bound),
 
-    // `fields ToString`, which is only a special word in front of something else
+    // `fields ToString` or `tuple ToString`, which are only special words in front of something else
     fields_bound: $ => seq(alias($.identifier, $.fields), $._simple_type),
 
     _function_body: $ => choice($._value_body, $.assignment),
@@ -332,6 +332,9 @@ module.exports = grammar({
 
     spread: $ => seq('**', $._expression),
 
+    // `*pair`, only in calls
+    unpack: $ => seq('*', $._expression),
+
     unit: _ => seq('(', ')'),
 
     parenthesized: $ => seq('(', $._value, ')'),
@@ -360,6 +363,7 @@ module.exports = grammar({
     argument: $ => choice(
       seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
       $.spread,
+      $.unpack,
       $._value,
     ),
 

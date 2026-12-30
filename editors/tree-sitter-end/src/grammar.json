@@ -2462,6 +2462,19 @@
         }
       ]
     },
+    "unpack": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "*"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_expression"
+        }
+      ]
+    },
     "unit": {
       "type": "SEQ",
       "members": [
@@ -2894,6 +2907,10 @@
         {
           "type": "SYMBOL",
           "name": "spread"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "unpack"
         },
         {
           "type": "SYMBOL",

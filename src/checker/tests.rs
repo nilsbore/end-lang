@@ -1441,10 +1441,9 @@ fn one_mistake_gives_one_error() {
 fn what_tuples_can_do() {
     accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
     accepts("def f(a: (T, T, T, T, T, T, T, T), b: (T,)) -> u64 for T: Hash = a.hash() + b.hash()");
-    let nine = "(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+    // There is no limit.
+    accepts("def f() -> bool = (1, 2, 3, 4, 5, 6, 7, 8, 9) == (1, 2, 3, 4, 5, 6, 7, 8, 9)");
     for (code, message) in [
-        (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
-        (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
         ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
         ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
@@ -3725,4 +3724,64 @@ fn fields_of_known_types() {
     }
     rejects("def f(x: T) -> () for T: type = print(T.name)", "only something that a trait offers knows the name of `T`");
     rejects("def f(x: T) -> () for T: type =\n    const for field in T.fields: print(1)", "only something that a trait offers can go through the fields of `T`");
+}
+
+#[test]
+fn implementations_for_all_tuples() {
+    let common = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = \"i\"\ndef gen(x: T) -> () for T: Show = ()\n";
+    let with = |rest: &str| format!("{}def (Show & T).show(x: T) -> String for T: tuple Show =\n    const for y in x: print(y.show())\n    \"\"\n{}", common, rest);
+    accepts(&with("def f() -> String = (1, 2, (3, 4), ()).show()"));
+    accepts(&with("def f(x: T, y: U) -> String for T: Show, U: Show = (x.share, y.share, 1).show()"));
+    accepts(&with("def type P = (i32, i32)\ndef f(p: P) -> () = gen(p)"));
+    rejects(&with("def f() -> String = (1, \"a\").show()"), "`(i32, String)` has no method `show`");
+    rejects(&with("def f() -> () = gen((1, \"a\"))"), "`(i32, String)` does not implement `Show`, because value 2 is `String`");
+    rejects(&with("def f() -> () = gen(1.5)"), "`f64` does not implement `Show`");
+    rejects(&with("def (Show & (i32, i32)).show(x: (i32, i32)) -> String = \"\""), "`Show` is already implemented for all tuples");
+
+    // Checked once, for any tuple
+    let body = |bound: &str, body: &str| format!("{}def (Show & T).show(x: T) -> String for T: {} =\n    {}", common, bound, body);
+    accepts(&body("tuple (Show & ToString)", "x.toString()"));
+    accepts(&body("tuple Show", "const for (i, (y, _)) in x.zip(x).enumerate(): return y.show() + i.toString()\n    x.show()"));
+    for (code, message) in [
+        ("const for y in x: print(y)\n    \"\"", "`type of y` does not implement `ToString`. Write `for T: tuple (Show & ToString)`"),
+        ("const for (y, z) in x.zip((1, 2)): print(y.show())\n    \"\"", "but one of them can be any tuple"),
+        ("const for y in x.give: print(y.show())\n    \"\"", "cannot be moved out one after another yet"),
+        ("const for y in x: print([y.give].len())\n    \"\"", "`y` is only borrowed here"),
+        ("const for y in x: return y\n    \"\"", "expected `String`, found `type of y`"),
+        ("let all = []\n    const for y in x: all.mut.push(y)\n    \"\"", "another one in each round of the loop"),
+        ("const for (i, _) in x.enumerate(): print(const i + 1)\n    \"\"", "does not know the value of `i`"),
+        ("const for (y, y) in x.zip(x): print(y.show())\n    \"\"", "`y` is already used in this pattern"),
+        ("T.fields.len().toString()", "the values of a tuple have no names"),
+        ("let (a, b) = x\n    a.show()", "this value is `T`, and not a tuple"),
+        ("f(*x)", "nobody knows how many values this has"),
+    ] {
+        rejects(&body("tuple Show", code), message);
+    }
+    rejects("def f(x: T) -> () for T: tuple ToString = ()", "`tuple` is only possible for the type that a trait is implemented for");
+    rejects(&format!("{}def Show.show(x: T) -> String for T: tuple Show = \"\"", common), "a tuple has no name to ask with");
+    rejects(&body("tuple Show & fields Show", "\"\""), "no type has fields and is a tuple too");
+}
+
+#[test]
+fn values_of_tuples_as_arguments() {
+    let with = |head: &str, body: &str| format!("def add(a: i32, b: i32) -> i32 = a + b\ndef eat(v: given Vec[i32], n: i32) -> i32 = n\ndef type P = {{x: i32, y: i32}}\ndef type E = | A(i32, i32)\ndef P.plus(self: P, a: i32, b: i32) -> i32 = a\ndef f({}) -> () =\n    let _ = {}", head, body);
+    for (head, body) in [
+        ("p: (i32, i32)", "add(*p)"), ("p: (i32,)", "add(*p, 1) + add(1, *p) + add(*p, b = 2)"), ("p: (i32, i32)", "A(*p)"), ("p: (i32, i32), s: P", "s.plus(*p)"),
+        ("p: (i32, i32), g: (i32, i32) -> i32", "g(*p)"), ("p: given (Vec[i32], i32)", "eat(*p.share) + eat(*p.give)"), ("p: (i32,), s: {b: i32}", "add(*p, **s)"),
+        ("p: i32", "add(*(p, 1)) + eat(*([1], 2))"), ("p: Vec[(i32, i32)]", "p.map(fn(x) => add(*x))"), ("p: ()", "add(*p, 1, *p, 2)"),
+    ] {
+        accepts(&with(head, body));
+    }
+    for (head, body, message) in [
+        ("p: (i32, i32, i32)", "add(*p)", "`add` takes 2 arguments, but 3 were given"),
+        ("p: (i32, String)", "add(*p)", "expected `i32`, found `String`"),
+        ("p: P", "add(*p)", "and this is `P`. For its fields, write `**`"),
+        ("p: Vec[i32]", "add(*p)", "`*` is for the values of a tuple, and this is `Vec[i32]`"),
+        ("p: given (Vec[i32], i32)", "eat(*p) + p.count()", "has no method"),
+        ("p: given (Vec[i32], i32)", "eat(*p)", "value 1 gets a new owner here. Write `*p.give` to move the values, or `*p.share` to keep them too"),
+        ("p: given (Vec[i32], i32)", "eat(*p.give) + eat(*p.give)", "`p` is used after it was moved"),
+        ("p: mut (i32, i32)", "add(*p.mut)", "`*` cannot be used with `.mut`"),
+    ] {
+        rejects(&with(head, body), message);
+    }
 }

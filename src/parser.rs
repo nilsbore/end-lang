@@ -204,7 +204,7 @@ impl Parser {
             }
             ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `+`".to_string(),
             ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
-                "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
+                "`*` is only for arguments, as in `f(*pair)`. Otherwise, a tuple is taken apart first, as in `let (a, b) = pair`".to_string()
             }
             ("an expression", _, Token::Let) => {
                 "In a condition, it is directly after `if`, `elif`, `while` or an `and` between conditions, and never next to `or`".to_string()
@@ -869,9 +869,10 @@ impl Parser {
                 Type::Opaque
             }
             // Only a special word in front of something else.
-            Token::Ident(name) if name == "fields" && matches!(self.peek_at(1), Token::Ident(_) | Token::Type | Token::LParen | Token::LBrace) => {
+            Token::Ident(name) if PartsKind::from_word(name).is_some() && matches!(self.peek_at(1), Token::Ident(_) | Token::Type | Token::LParen | Token::LBrace) => {
+                let kind = PartsKind::from_word(name).expect("it was just looked at");
                 self.advance();
-                Type::Fields(Box::new(self.simple_type()?))
+                Type::Parts(kind, Box::new(self.simple_type()?))
             }
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::LParen => {
@@ -1482,6 +1483,12 @@ impl Parser {
         if self.at_spread() {
             return self.spread();
         }
+        if self.at(&Token::Star) {
+            let start = self.span().start;
+            self.advance();
+            let value = Box::new(self.value()?);
+            return Ok((None, (Expr::Unpack(value), self.span_from(start))));
+        }
         let name = if *self.peek_at(1) == Token::Assign {
             Some(self.field_name()?)
         } else {
@@ -1801,7 +1808,7 @@ mod tests {
 
     #[test]
     fn bounds_for_fields() {
-        let program = parse_test_program("def S.s(x: T) -> i32 for T: Named & fields (S & {x: i32}) & {y: i32} = 1\nopen S for T: fields type\nclose S\ndef f(fields: fields) -> T for T: fields = fields").unwrap();
+        let program = parse_test_program("def S.s(x: T) -> i32 for T: Named & fields (S & {x: i32}) & {y: i32} = 1\nopen S & T for T: tuple type\nclose S & T\ndef f(fields: fields, tuple: tuple) -> T for T: fields = fields").unwrap();
         let bound = |generics: &Option<Generics>| generics.as_ref().unwrap().args[0].ty.0.to_string();
         let found: Vec<_> = program.defs.iter().map(|def| match def {
             Def::Func(def) => bound(&def.generics),
@@ -1809,7 +1816,7 @@ mod tests {
             _ => "?".to_string(),
         }).collect();
         // It is only for what comes right after it, and an ordinary name everywhere else.
-        assert_eq!(found, ["Named & fields (S & {x: i32}) & {y: i32}", "fields type", "?", "fields"]);
+        assert_eq!(found, ["Named & fields (S & {x: i32}) & {y: i32}", "tuple type", "?", "fields"]);
     }
 
     #[test]
@@ -2309,11 +2316,11 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn spreads() {
-        for source in ["f(**a)", "f(1, **a.give, x = 2, **g(y))", "{**a, x = 1}", "{**a}", "f(\n        **a,\n        x = 1,\n    )"] {
+        for source in ["f(*a)", "f(1, *a.give, 2, *g(y), x = 1, **z)", "a.f(* b)", "f(**a)", "f(1, **a.give, x = 2, **g(y))", "{**a, x = 1}", "{**a}", "f(\n        **a,\n        x = 1,\n    )"] {
             assert!(parse_program(&format!("def f() -> A = {}", source)).is_ok(), "{}", source);
         }
         assert!(error("def a: A = f(**b, 1)").contains("come before `**`"));
-        assert!(error("def a: A = f(*b)").contains("A tuple is taken apart first"));
+        assert!(error("def a: A = (*b, 1)").contains("`*` is only for arguments, as in `f(*pair)`"));
         assert!(error("def a: A = 2 ** 3").contains("`power(a, b)`"));
         assert!(error("def a: A = [**b]").contains("put together with `+`"));
     }

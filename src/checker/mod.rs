@@ -8,6 +8,7 @@
 //! No step waits for the bodies of another module, so modules can import each other.
 
 mod body;
+pub use body::check_length;
 pub mod borrows;
 mod captures;
 mod constants;

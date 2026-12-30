@@ -708,7 +708,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
 - [x] No list of the files in a directory, and no way to make a directory
 - [x] No way to measure time
-- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
+- [x] Tuples with one and with up to 8 values (any number since 2026-12-30) can be printed, compared, sorted and hashed. The library had each length, which cost
   every program 5 ms, so there are no longer ones
 
 #### Texts
@@ -1110,7 +1110,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Code that the compiler writes
 
-**Designed (2026-12-30), step 1 and most of step 2 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+**Designed (2026-12-30), steps 1 and 2 are done, except that the compiler still writes `Equal` for enums.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
 is written out for each of them.
 
 ```python
@@ -1145,7 +1145,7 @@ For a `Person` with a `name` and an `age`, that is the same as writing `all.mut.
 - The compiler goes through the text once, from top to bottom. So a `const let` cannot change under a normal `if`, `match` or loop, or in a function without a name. `if x > 0: const n = n + 1` would always count, which nobody expects
 - Both branches of a `const if` are checked, so a mistake in one does not wait for the first type that needs it. A `const` in the other branch is not computed
 - `return`, `?`, `break` and `continue` in a `const for` work like in every loop. If all items have the same type, it does the same as a normal `for`
-- What a `const` computes can depend on the type parameters whose parts it goes through (`T: fields X`, `*Ts`), as the code is written once for each of these. It cannot depend on others
+- What a `const` computes can depend on the type parameters whose parts it goes through (`T: fields X`), as the code is written once for each of these. It cannot depend on others
 - A `panic` in a `const` is an error of the compiler, at the line that asks or the call. So `const if T.fields.len() > 8: const panic(...)` refuses some types
 
 **What can be gone through**
@@ -1178,25 +1178,29 @@ Ok(T(const for field in T.fields: field = read(part.get(field.name)?)?))    # al
 - `| variant(*others)` can also be in a `match` inside of the arm, for the same variant of another value. That needs a `| _`
 - All of `T.fields` or `T.variants` is complete. With a computed list, a `match` needs a `| _`, and a new value needs the other fields next to it. If it is still not complete, the error is at the line that asks
 
-**Any number of types**
+**Any number of values**
 
 ```python
-def (Order & (*Ts)).compare(a: (*Ts), b: (*Ts)) -> i32 for *Ts: Order =
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =         # done
     const for (x, y) in a.zip(b):
         let order = x.compare(y)
         if order != 0: return order
     0
 
-def all(*fs: () -> Rs) -> (*Rs) for *Rs: type =
-    let tasks = (const for f in fs: spawn(f))
-    (const for task in tasks: task.wait())
+add(*pair)                                                              # done
 
-let (n, text) = all(fn() => 1, fn() => "two")
+def printAll(*values: T) -> () for T: tuple ToString =                  # later
+    const for x in values: print(x)
+def json(**values: T) -> Json for T: fields ToJson = values.toJson()    # later
 ```
 
-- `*Ts: Order` stands for any number of types that all have `Order`. In a type, `*X` is `X` once for each of them, so `(*Option[Ts])` is a tuple of options
-- `*fs` as the last parameter takes any number of arguments, and is a tuple in the function. `all(*functions)` passes a tuple. `(*x)` is a tuple with all fields of `x`
+- `T: tuple Order` is a type parameter for a whole tuple, whose values all have `Order`. It reads like `T: fields Order`, and needs no new kind of type parameter
+- With `*values: T` as the last parameter, a function takes any number of arguments, which are a tuple in there. `**values: T` takes any number of arguments with names, which are a record. So `*` and `**` are for positions and
+  names everywhere, for whoever calls a function and for the function itself: `printAll(*pair)` passes a tuple on, and `json(**person, active = true)` a record
+- Open: what is given to `**values` has no name as a type, so its fields have no order but that of the alphabet. A JSON would then have another order than the call
 - `*names: String` is an error, since a `Vec[String]` does that. A function with such a parameter cannot be a value
+- It cannot give a tuple with *other* types than it got, such as `all(fn() => 1, fn() => "two")`, which would be an `(i32, String)`. A type parameter for several types can do that, as in
+  `def all(*tasks: () -> Rs) -> (*Rs) for *Rs: type`. But it needs a `*` in types too, and most functions do not need it. So it is only for later, if something really needs it
 - `(first, *others)` is possible if the types are known, but not in generic code. It would lead to recursion, and to lengths without an end
 
 **What a trait offers**
@@ -1206,7 +1210,7 @@ let (n, text) = all(fn() => 1, fn() => "two")
 | | |
 |---|---|
 | `def (ToJson & Person).toJson(...)` | `Person` has it |
-| `def (Order & (*Ts)).compare(...)` | all tuples have it. They are nothing more than their values, and have no name to ask with |
+| `def (Order & T).compare(...) for T: tuple Order` | all tuples have it. They are nothing more than their values, and have no name to ask with |
 | `def ToJson.toJson(...) for T: fields ToJson` | the trait offers it to types with fields. For several methods: `open ToJson for T: fields ToJson` |
 | `def ToJson & Person` | `Person` takes what is offered |
 
@@ -1261,9 +1265,12 @@ What was considered instead:
 - **What a type takes from a trait** is written out in the typed tree when that type is checked. All fields are known then, also for a type with type parameters. It is as fast as the same code written by hand. A `==` of
   a built-in type had to become a direct comparison for that, as small functions of the library cannot be inlined into programs
 - A `const` cannot depend on a type parameter yet. So a type with some, such as `Pair[A, B]`, cannot take an offer that goes through a computed list of fields, since the type of such a list contains `Pair[A, B]`. Those
-  that only use names are fine. Constants for each version of a generic function would solve this, which `*Ts` needs too
+  that only use names are fine. Constants for each version of a generic function would solve this
 - The prefix `type of` in a name marks the type of a field in messages, as in "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"
-- Where types are only known later (`*Ts`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
+- **All tuples:** the body is checked once and stays as it is. When code generation needs it for three values, it writes the typed tree out for three type parameters, finds out again who owns what, and lowers that. Each
+  length is there once in a program, and nothing has to know before which ones there are. Everything that needs the graph of a function goes through one place (`Program::of_length`), so a `const` for each version of a generic
+  function could be made there too
+- Where types are only known later (`T: tuple X`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
 - `dacapo check` writes out everything that a line asks for, all calls with any number of arguments, and all `const` in ordinary code, since only that finds some of the mistakes
 - Who owns what is checked for the body as it is written, for the errors, and found out again for what is written out, where each field is a place of its own
 - Only something whose type contains the length, such as a tuple made from a list, would depend on what a `const` in a head computes, and so on bodies in other modules. That is like a size (`Hidden::sizes`)
@@ -1275,11 +1282,12 @@ What was considered instead:
 - [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples
   - [x] Tuples and lists, in ordinary code
   - [x] What a trait offers, and `T.fields`. `Equal` for enums is still written by the compiler, until step 4
-  - [ ] All tuples at once, with `*Ts` in implementations. This moves the writing out to code generation, so it shows if the plan holds
+  - [x] All tuples at once, with `for T: tuple Order` in implementations. This makes the function for each length in code generation, and the plan holds
+  - [x] `f(*pair)`
 - [ ] 3. `const let` and `const if`
 - [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
-- [ ] 5. `*Ts` in functions, and any number of arguments. Test: `all`
-- [ ] 6. Arguments with names, `def json(**fields: Fs) for **Fs: ToJson`, as in `json(name = "Ada", age = 36)`
+- [ ] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
+- [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
 
 **Open**
 

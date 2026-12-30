@@ -205,7 +205,7 @@ fn fits(env: &Env, module: usize, def: &ImplDef, offer: FuncId) -> Result<Vec<Ty
             return Err((1, format!("`{}` does not offer `{}` to this type, because {}", trait_, name, problem)));
         }
     }
-    let Some(bound) = &of.generics[whole].fields else { return Ok(args) };
+    let Some(bound) = of.generics[whole].fields() else { return Ok(args) };
     let bound = bound.subst(&args);
     let fields = fields_of(&infer, &def.target);
     if fields.is_empty() {
@@ -243,7 +243,7 @@ pub fn could_take(env: &Env, generics: &[GenericParam], trait_: &TraitRef, ty: &
         let func = env.func(*id);
         let Owner::Impl(of) = func.owner else { return false };
         let of = env.impl_(of);
-        let needs_fields = of.offered_to.map_or(false, |whole| of.generics[whole].fields.is_some());
+        let needs_fields = of.offered_to.map_or(false, |whole| of.generics[whole].fields().is_some());
         func.name == member.name && (!needs_fields || !fields_of(&Infer::new(env, generics), ty).is_empty())
     });
     let members = &env.trait_(trait_.id).members;
@@ -297,11 +297,14 @@ pub fn escaping(value: &Expr, own: usize) -> Option<(Param, Span)> {
 pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: &Body, args: &[Ty], extra: usize) -> Body {
     let mut value = body.value.clone();
     let whole = match written.owner {
-        Owner::Impl(id) => env.impl_(id).offered_to.expect("it is an offer"),
-        _ => unreachable!("only traits offer something"),
+        Owner::Impl(id) => env.impl_(id).offered_to.or(env.impl_(id).any_tuple()).expect("it is an offer, or for tuples"),
+        _ => unreachable!("only traits have these"),
     };
     let ty = &args[whole];
-    let fields = fields_of(&Infer::new(env, generics), ty);
+    let fields = match ty {
+        Ty::Tuple(items) => items.iter().enumerate().map(|(position, ty)| (position.to_string(), ty.clone())).collect(),
+        _ => fields_of(&Infer::new(env, generics), ty),
+    };
     // Outside of its loop, nothing has the type of a field, except for variables that are not used any more.
     let args = args.iter().cloned().chain((0..extra).map(|_| Ty::unit())).collect();
     let scope = Scope { args, positions: HashMap::new(), renamed: HashMap::new() };
@@ -316,6 +319,46 @@ pub fn write_out(env: &Env, generics: &[GenericParam], written: &FuncDef, body: 
         });
     }
     body
+}
+
+/// What is written once for all tuples, for those with this many values: the function, with a type parameter for each value, and its body.
+pub fn for_length(env: &Env, id: FuncId, body: &Body, length: usize) -> (FuncDef, Body) {
+    let written = env.func(id);
+    let whole = env.any_tuple(id).expect("it is for all tuples");
+    let args = (0..written.generics.len()).map(|index| match index {
+        _ if index == whole => Ty::Tuple((0..length).map(|value| Ty::Param(Param { index: whole + value, name: name_of(value) })).collect()),
+        _ => Ty::Param(Param { index: if index < whole { index } else { index + length - 1 }, name: written.generics[index].name.clone() }),
+    });
+    let args: Vec<Ty> = args.collect();
+    let mut generics = Vec::new();
+    for (index, param) in written.generics.iter().enumerate() {
+        match param.tuple().filter(|_| index == whole) {
+            Some(bound) => {
+                generics.extend((0..length).map(|value| GenericParam { name: name_of(value), bound: bound.subst(&args), parts: None, ..param.clone() }))
+            }
+            None => generics.push(GenericParam { bound: param.bound.subst(&args), ..param.clone() }),
+        }
+    }
+    // The type parameters that were added for the values in loops.
+    let mut last = written.generics.len();
+    let mut value = body.value.clone();
+    value.visit(&mut |ty| {
+        ty.any(&mut |ty| {
+            if let Ty::Param(param) = ty {
+                last = last.max(param.index + 1);
+            }
+            false
+        });
+    }, &mut |_| {});
+    let body = write_out(env, &generics, written, body, &args, last - written.generics.len());
+    let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(&args), ..param.clone() }).collect();
+    let def = FuncDef { generics, params, result: written.result.subst(&args), ..written.clone() };
+    (def, body)
+}
+
+fn name_of(value: usize) -> std::sync::Arc<str> {
+    let letter = (b'A' + (value % 26) as u8) as char;
+    if value < 26 { letter.to_string().into() } else { format!("{}{}", letter, value / 26).into() }
 }
 
 /// A `const` for `Pair[A, B]` only computes something with the names of fields, and is the same for all types that `A` stands for. So it can use `()` for that.
