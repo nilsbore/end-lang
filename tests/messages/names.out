@@ -220,5 +220,7 @@ Error: `beak` is not defined
  30 │     while true: beak
     │                 ──┬─
     │                   ╰─── here
+    │
+    │ Help: Did you mean `break`?
 ────╯
 

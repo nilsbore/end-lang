@@ -2451,8 +2451,8 @@ impl<'a> BodyChecker<'a> {
     fn known_names(&self) -> Vec<String> {
         let frames = self.outer.iter().chain([&self.frame]);
         let locals = frames.flat_map(|frame| frame.scopes.iter().flatten().map(|(name, _)| name.clone()));
-        // Words such as `const` are never what somebody has misspelled as a name.
-        let others = index::in_scope(self.env, self.module, false).into_iter().filter(|other| other.kind != Suggested::Keyword || matches!(&other.name[..], "true" | "false"));
+        // Something always comes after a `const`, so it is not what somebody has misspelled, but looks like `count`.
+        let others = index::in_scope(self.env, self.module, false).into_iter().filter(|other| other.name != "const");
         locals.chain(others.map(|other| other.name)).collect()
     }
 
