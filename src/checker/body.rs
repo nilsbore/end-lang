@@ -12,6 +12,7 @@ use super::interface::{count, was, Resolver, TypeParam};
 use super::names::Names;
 use super::patterns;
 use super::permissions;
+use super::tuples;
 use super::typed::{self, Callee, Expr, ExprKind, Holding, Local, LocalId, Pattern};
 use super::types::*;
 use crate::ast::{self, AssignExpr, Permission, BinaryOp, BlockExpr, ControlExpr, Literal, Statement, UnaryOp};
@@ -151,9 +152,38 @@ pub fn check_func(
     env: &Env,
     names: &[Names],
     id: FuncId,
-    func: &ast::Func,
 ) -> (typed::Body, Vec<Diagnostic>) {
     let def = env.func(id);
+    let Some(made) = &def.made else {
+        let (body, errors, _) = check_written(env, names, id);
+        if !def.is_for_tuples() {
+            return (body, errors);
+        }
+        // Nobody calls it like this.
+        let locals = body.locals.into_iter().take(def.params.len()).collect();
+        return (typed::Body { locals, index: body.index, ..empty() }, errors);
+    };
+    let (body, errors, loops) = check_written(env, names, env.written(id));
+    // These are reported once, where they are written.
+    if !errors.is_empty() {
+        return (nothing(), Vec::new());
+    }
+    let mut body = tuples::write_out(&body, &made.args, loops);
+    // This finds out again what is moved, now that each field is a place of its own. What is an error in a loop cannot be one without it, except that a
+    // change can be useless if there is no next round.
+    debug_assert_eq!(permissions::check(env, Some(def), &body, &[]).errors, Vec::new());
+    check_ownership(env, Some(def), &mut body);
+    (body, Vec::new())
+}
+
+fn empty() -> typed::Body {
+    typed::Body { value: unit_expr(ExprKind::Block(Vec::new()), &(0..0)), ..nothing() }
+}
+
+/// Also gives the number of loops over the fields of a tuple.
+fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Diagnostic>, usize) {
+    let def = env.func(id);
+    let func = names[id.module].funcs[id.index].func;
     let is_foreign = foreign::is_foreign(env, id, &func.body);
     if is_foreign || env.is_library(id.module) && is_builtin(&func.body) {
         let locals = def.params.iter().map(|param| Local {
@@ -167,17 +197,18 @@ pub fn check_func(
             item: None,
             copy_of: None,
             part_of: None,
+            part: None,
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() });
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
     }
     let derived = func.is_derived.then(|| derived_equals(env, def, id.module));
     let body = match &derived {
         None => &func.body,
         Some(Ok(body)) => body,
         Some(Err(message)) => {
-            return (nothing(), vec![Diagnostic::new(message, func.ident_span.clone())]);
+            return (nothing(), vec![Diagnostic::new(message, func.ident_span.clone())], 0);
         }
     };
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
@@ -196,7 +227,12 @@ pub fn check_func(
     checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
     checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
+    let loops = checker.infer.generics.len() - def.generics.len();
     let (mut body, mut errors) = checker.finish(value);
+    if let (Some((part, span)), true) = (tuples::escaping(&body.value, def.generics.len()), errors.is_empty()) {
+        let message = format!("this has the `{}`, which is another one in each round of the loop. So it cannot be used outside of that", part.name);
+        errors.push(Diagnostic::new(message, span));
+    }
     if errors.is_empty() {
         errors = check_ownership(env, Some(def), &mut body);
     }
@@ -204,7 +240,7 @@ pub fn check_func(
         // The places in the code that was made mean nothing to anyone.
         errors = errors.into_iter().map(|error| Diagnostic::new(error.message, func.ident_span.clone())).collect();
     }
-    (body, errors)
+    (body, errors, loops)
 }
 
 /// The body of `def Equal & T`: whether all fields are equal, or it is the same variant with equal values.
@@ -595,6 +631,7 @@ impl<'a> BodyChecker<'a> {
             item: None,
             copy_of: None,
             part_of: None,
+            part: None,
         });
         self.frame.scopes.last_mut().expect("there is always a scope").insert(name, id);
         id
@@ -2043,6 +2080,22 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn field(&mut self, object: &Spanned<ast::Expr>, name: &Spanned<String>, span: &Span) -> Expr {
+        if let Some((id, _)) = self.field_variable(object) {
+            if name.0 == "position" {
+                return Expr { kind: ExprKind::Local(id), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
+            }
+            return self.part_of_tuple((id, Param { index: 0, name: "".into() }), name, &[], span);
+        }
+        if let ast::Expr::QualifiedIdent(of) = &object.0 {
+            let param = self.infer.generics.iter().find(|param| *param.name == *of.path[0].0);
+            if let (Some(param), "fields") = (param, &name.0[..]) {
+                let message = match param.parts {
+                    Some(_) => format!("`{0}.fields` is no value. It is only for `for field in {0}.fields` and `{0}.fields.len()`", param.name),
+                    None => format!("nothing says that `{0}` has fields to go through. That is only possible in an implementation for all tuples, with `for {0}: tuple type`", param.name),
+                };
+                return self.failed(message, span);
+            }
+        }
         if let Some((ty, shown)) = self.type_receiver(object) {
             if name.0 == MARKER {
                 self.suggest_members(&ty, true);
@@ -2227,6 +2280,16 @@ impl<'a> BodyChecker<'a> {
             };
             return message;
         }
+        // A trait for tuples, which one of the values does not have.
+        if let Ty::Tuple(_) = self.infer.resolve(ty).unheld() {
+            let found: Vec<TraitId> = env.for_tuples.keys().filter(|id| is_method(id)).copied().collect();
+            for id in found.into_iter().filter(|id| env.trait_(*id).generics.len() == 1) {
+                let why = self.infer.missing_in_tuple(ty, &TraitRef { id, args: Vec::new() });
+                if let Some(why) = why.strip_prefix(", because ") {
+                    return format!("{}. `{}` has it, but {}, which does not implement that", message, env.trait_(id).name, why);
+                }
+            }
+        }
         let mut members = self.members(ty, false);
         members.retain(|member| member.kind != Suggested::Keyword);
         let others = || members.iter().map(|member| &member.name[..]);
@@ -2242,7 +2305,7 @@ impl<'a> BodyChecker<'a> {
             return message + advice;
         } else if let Some(trait_) = self.trait_with(name) {
             message += &match self.infer.shallow(ty).unheld() {
-                Ty::Param(param) => format!(". `{}` has it, so write `for {}: {0}`", trait_, param.name),
+                Ty::Param(param) => format!(". `{}` has it, so write `for {}`", trait_, self.infer.with_bound(param, &trait_)),
                 _ if trait_ == "HasShared" => ". That is only for iterators whose items are borrowed".to_string(),
                 _ => format!(". `{}` has it, which `{}` does not implement", trait_, self.show(ty)),
             };
@@ -2319,6 +2382,10 @@ impl<'a> BodyChecker<'a> {
         let text = &name.path[0].0;
         if name.path.len() == 1 {
             if let Some(id) = self.local(text, span) {
+                if self.frame.locals[id].part.is_some() {
+                    let message = format!("{} Its value in `x` is `{}.of(x)`", tuples::NO_VALUE.replace("{}", text), text);
+                    return self.failed(message, span);
+                }
                 let ty = self.frame.locals[id].ty.clone();
                 return self.indexed(Expr { kind: ExprKind::Local(id), ty, span: span.clone() }, name);
             }
@@ -2518,6 +2585,15 @@ impl<'a> BodyChecker<'a> {
     ) -> Expr {
         match &callee.0 {
             ast::Expr::Member(object, name) => {
+                if let Some(found) = self.field_variable(object) {
+                    return self.part_of_tuple(found, name, args, span);
+                }
+                if let (Some((tuple, ..)), "len") = (self.tuple_param(object), &name.0[..]) {
+                    if !args.is_empty() {
+                        return self.failed("`len` has no arguments", span);
+                    }
+                    return Expr { kind: ExprKind::Size(tuple), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
+                }
                 if let Some((ty, shown)) = self.type_receiver(object) {
                     return self.associated_call(&ty, &shown, name, args, span, hint);
                 }
@@ -3080,7 +3156,7 @@ impl<'a> BodyChecker<'a> {
         let target = match &method {
             Method::Own(id, _) => Some(Target::Symbol(Symbol::Func(*id))),
             Method::Trait(_, Implementation::Impl { id, .. }) if env.impl_(*id).methods.contains_key(&name.0) => {
-                Some(Target::Symbol(Symbol::Func(env.impl_(*id).methods[&name.0])))
+                Some(Target::Symbol(Symbol::Func(env.written(env.impl_(*id).methods[&name.0]))))
             }
             Method::Trait(trait_, _) => {
                 let members = &env.trait_(trait_.id).members;
@@ -3721,7 +3797,12 @@ impl<'a> BodyChecker<'a> {
         }
         if let ast::Expr::QualifiedIdent(name) = root {
             let text = &name.path[0].0;
-            if self.local(text, &assign.target.1).is_none() {
+            let local = self.local(text, &assign.target.1);
+            if local.map_or(false, |id| self.frame.locals[id].part.is_some()) && matches!(&assign.target.0, ast::Expr::Member(..)) {
+                self.assigned(&assign.value, Want::Value);
+                return self.failed(format!("`{}` is a field of a type, so nothing about it can be changed", text), &assign.target.1);
+            }
+            if local.is_none() {
                 let message = match self.env.lookup(self.module, text) {
                     _ if self.size_param(text).is_some() => format!("`{}` is a size, so it cannot be changed", text),
                     Some(_) => format!("`{}` is not a variable, so it cannot be changed", text),
@@ -3832,7 +3913,88 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    /// The `T` of `T.fields`, and the bound of what is in it.
+    fn tuple_param(&mut self, expr: &Spanned<ast::Expr>) -> Option<(Ty, Bound, Written)> {
+        let ast::Expr::Member(object, name) = &expr.0 else { return None };
+        let ast::Expr::QualifiedIdent(object) = &object.0 else { return None };
+        let [(text, span)] = &object.path[..] else { return None };
+        if name.0 != "fields" || !object.type_args.is_empty() || self.local(text, span).is_some() {
+            return None;
+        }
+        let index = self.infer.generics.iter().position(|param| param.parts.is_some() && *param.name == **text)?;
+        let param = &self.infer.generics[index];
+        Some((Ty::Param(Param { index, name: param.name.clone() }), param.parts.clone()?, param.written.clone()))
+    }
+
+    /// `for field in T.fields`. The variable is the position of the field.
+    fn for_fields(&mut self, for_: &ast::ForExpr, (tuple, bound, written): (Ty, Bound, Written), span: &Span) -> Expr {
+        let ast::Pattern::Name((name, name_span), None) = &for_.pattern else {
+            return self.failed("a field is no value that could be taken apart. Use a name, as in `for field in T.fields`", for_.pattern.span());
+        };
+        let part = Param { index: self.infer.generics.len(), name: tuples::part_name(name).into() };
+        let generic = GenericParam { name: part.name.clone(), bound, parts: None, is_size: false, is_implicit: false, written };
+        self.infer.generics.to_mut().push(generic);
+        let position = Ty::Prim(Prim::Int(32, true));
+        let kind = ExprKind::Fields(tuple, Ty::Param(part.clone()));
+        let fields = Expr { kind, ty: position.clone(), span: for_.expr.1.clone() };
+        self.scoped(|checker| {
+            let id = checker.declare(name.clone(), position);
+            checker.frame.locals[id].part = Some(part);
+            checker.declared(id, name_span);
+            let body = checker.round(&for_.body, span);
+            unit_expr(ExprKind::For(id, Box::new(fields), Box::new(body)), span)
+        })
+    }
+
+    /// The variable of a loop over fields, and the type of the field.
+    fn field_variable(&mut self, expr: &Spanned<ast::Expr>) -> Option<(LocalId, Param)> {
+        let ast::Expr::QualifiedIdent(name) = &expr.0 else { return None };
+        let ([(text, _)], []) = (&name.path[..], &name.type_args[..]) else { return None };
+        // Only if it is one, since looking at a variable around a function without a name captures it.
+        let frames = std::iter::once(&self.frame).chain(self.outer.iter().rev());
+        let part = frames.into_iter().find_map(|frame| frame.find(text).map(|id| frame.locals[id].part.clone()))??;
+        Some((self.local(text, &expr.1)?, part))
+    }
+
+    /// `field.of(x)`
+    fn part_of_tuple(&mut self, (id, part): (LocalId, Param), name: &Spanned<String>, args: &Args, span: &Span) -> Expr {
+        let shown = self.frame.locals[id].name.clone();
+        let ([(None, value)], "of") = (args, &name.0[..]) else {
+            if name.0 == MARKER {
+                self.suggest_part();
+            }
+            self.infer_args(args);
+            return self.failed(format!("{} Its value in `x` is `{}.of(x)`", tuples::NO_VALUE.replace("{}", &shown), shown), &name.1);
+        };
+        let whole = self.expr(value, None);
+        if whole.ty.has_error() {
+            return whole;
+        }
+        let index = self.infer.generics.iter().position(|param| param.parts.is_some()).expect("there is a loop over its fields");
+        let tuple = Ty::Param(Param { index, name: self.infer.generics[index].name.clone() });
+        if *self.infer.resolve(&whole.ty).unheld() != tuple {
+            let message = format!("`{}.of` needs a `{}`, but this is {}", shown, self.show(&tuple), self.described(&whole.ty));
+            return self.failed(message, &value.1);
+        }
+        if let ExprKind::Access(op @ (ast::AccessOp::Mut | ast::AccessOp::Give), _) = &whole.kind {
+            let word = if *op == ast::AccessOp::Mut { "mut" } else { "give" };
+            return self.failed(format!("write `.{}` after the field, as in `{}.of(x).{0}`", word, shown), &value.1);
+        }
+        let position = Expr { kind: ExprKind::Local(id), ty: Ty::Prim(Prim::Int(32, true)), span: span.clone() };
+        Expr { kind: ExprKind::Index(Box::new(whole), Box::new(position)), ty: Ty::Param(part), span: span.clone() }
+    }
+
+    fn suggest_part(&mut self) {
+        if let Some(index) = &mut self.index {
+            let suggestion = |name: &str, kind, detail: &str| Suggestion { name: name.to_string(), kind, detail: detail.to_string() };
+            index.suggestions = vec![suggestion("of", Suggested::Method, "(x: T)"), suggestion("position", Suggested::Field, "i32")];
+        }
+    }
+
     fn for_(&mut self, for_: &ast::ForExpr, span: &Span) -> Expr {
+        if let Some(found) = self.tuple_param(&for_.expr) {
+            return self.for_fields(for_, found, span);
+        }
         let values = self.expr(&for_.expr, None);
         self.item = self.how_to_change(&values);
         if let ExprKind::Access(ast::AccessOp::Give, _) = values.kind {

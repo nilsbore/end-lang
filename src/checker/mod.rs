@@ -19,6 +19,7 @@ mod names;
 mod patterns;
 pub mod permissions;
 mod sizes;
+mod tuples;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
@@ -129,12 +130,15 @@ fn check_all<'a>(
         programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.has_c, source.program));
     }
     let sizes = Arc::new(Sizes::default());
-    let names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
+    let mut names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
         let mut names = Names::collect(*module, path.clone(), imports.clone(), program, sizes.clone());
         names.is_indexing = is_indexing;
         names.has_c = *has_c;
         names
     });
+    // So that a tuple of a function with few of them always finds the same implementations, `()` is always there.
+    let lengths: BTreeSet<usize> = names.iter().flat_map(|names| names.lengths).copied().chain([0]).collect();
+    names.iter_mut().for_each(|names| names.add_lengths(&lengths));
     let modules: Vec<usize> = (0..names.len()).collect();
     let definitions = Definitions(names);
     let names = &definitions.0;
@@ -190,8 +194,7 @@ fn check_all<'a>(
         }
         Work::Func(id) if is_skipped(*id) => (id.module, Done::Func(*id, body::nothing()), Vec::new()),
         Work::Func(id) => {
-            let func = names[id.module].funcs[id.index].func;
-            let (body, problems) = body::check_func(&env, names, *id, func);
+            let (body, problems) = body::check_func(&env, names, *id);
             (id.module, Done::Func(*id, body), problems)
         }
         Work::Const(id) => {
@@ -264,7 +267,7 @@ fn computed_sizes(names: &[Names], env: &Env) -> Vec<ConstId> {
 
 fn hidden(names: &Names, interface: &Interface) -> Hidden {
     let mut hidden = Hidden::default();
-    for (ast, def) in names.funcs.iter().zip(&interface.funcs) {
+    for (ast, def) in names.funcs.iter().zip(&interface.funcs).filter(|(ast, _)| ast.made.is_none()) {
         let body = match &*ast.func.body {
             AssignExpr::Expr(body) => body.1.clone(),
             AssignExpr::BlockExpr(_, span) => span.clone(),

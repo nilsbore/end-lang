@@ -60,6 +60,7 @@
     "type": {
       "patterns": [
         { "name": "support.type.end", "match": "\\b(?:bool|char|String|[iu](?:8|16|32|64)|f(?:32|64)|type|size)\\b" },
+        { "name": "support.type.end", "match": "(?<=:\\s)tuple(?=\\s+[A-Za-z{])" },
         { "name": "entity.name.type.end", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*\\b" }
       ]
     },

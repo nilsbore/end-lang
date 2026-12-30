@@ -34,8 +34,7 @@ impl std::fmt::Debug for Definitions<'_> {
 impl Definitions<'_> {
     /// A body before all types are known. Nothing if there is a mistake in it, or a type that is not known yet.
     pub fn early_body(&self, env: &Env, id: FuncId) -> Option<Body> {
-        let func = self.0[id.module].funcs[id.index].func;
-        whole(check_func(env, &self.0, id, func))
+        whole(check_func(env, &self.0, id))
     }
 
     pub fn early_constant(&self, env: &Env, id: ConstId) -> Option<Body> {
@@ -55,8 +54,7 @@ impl Checked<'_> {
         if !self.skipped.contains(&id) {
             return Cow::Borrowed(&self.modules[id.module].funcs[id.index]);
         }
-        let func = self.sources.0[id.module].funcs[id.index].func;
-        let (body, errors) = check_func(&self.env, &self.sources.0, id, func);
+        let (body, errors) = check_func(&self.env, &self.sources.0, id);
         assert!(errors.is_empty(), "this was right before: {:?}", errors);
         Cow::Owned(body)
     }
@@ -69,8 +67,8 @@ pub struct CheckedModule {
     pub consts: Vec<Body>,
 }
 
-/// The variables that an expression gives away, or a part of them, by where it is.
-pub type Gives = BTreeMap<(usize, usize), Vec<LocalId>>;
+/// The variables that an expression gives away, or a part of them, by where it is, and the variable that it starts from.
+pub type Gives = BTreeMap<(usize, usize, LocalId), Vec<LocalId>>;
 
 #[derive(Debug, Clone)]
 pub struct Body {
@@ -104,6 +102,8 @@ pub struct Local {
     /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
     pub part_of: Option<String>,
     pub holding: Holding,
+    /// It is the `field` of `for field in T.fields`, and this parameter stands for the type of that field. The variable has the position.
+    pub part: Option<Param>,
 }
 
 /// What a variable is at run time.
@@ -133,7 +133,11 @@ pub enum ExprKind {
     Local(LocalId),
     Const(ConstId),
     /// The number that a type parameter like `N: size` stands for.
+    /// Also how many values a `T: tuple Order` has.
     Size(Ty),
+    /// What a loop over `T.fields` goes through: the tuple, and what stands for the type of a field in there. Only in functions that are
+    /// written for all tuples. A part of such a tuple is an `Index` there.
+    Fields(Ty, Ty),
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
     /// A function without a name.
@@ -267,6 +271,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
@@ -332,6 +337,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
@@ -394,17 +400,29 @@ impl Expr {
     /// the bodies of functions without a name.
     pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
         self.children_mut(&mut |child| child.visit(on_type, on_expr));
+        if let ExprKind::Closure(closure) = &mut self.kind {
+            closure.body.value.visit(on_type, on_expr);
+        }
+        self.own_types(on_type);
+        on_expr(self);
+    }
+
+    /// All types that are part of this expression, but not of those inside it.
+    pub fn own_types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match &mut self.kind {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
             ExprKind::Size(ty) => on_type(ty),
+            ExprKind::Fields(tuple, part) => {
+                on_type(tuple);
+                on_type(part);
+            }
             ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));
             }
             ExprKind::Closure(closure) => {
-                closure.body.value.visit(on_type, on_expr);
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
                 on_type(&mut closure.result);
             }
@@ -413,11 +431,21 @@ impl Expr {
             _ => {}
         }
         on_type(&mut self.ty);
-        on_expr(self);
     }
 }
 
 impl Pattern {
+    /// Change which variables it sets.
+    pub fn variables(&mut self, each: &mut dyn FnMut(&mut LocalId)) {
+        match self {
+            Pattern::Any | Pattern::Is(_) => {}
+            Pattern::Bind(id) => each(id),
+            Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => inner.variables(each),
+            Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter_mut().for_each(|value| value.variables(each)),
+            Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| value.variables(each)),
+        }
+    }
+
     fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match self {
             Pattern::Any | Pattern::Bind(_) => {}

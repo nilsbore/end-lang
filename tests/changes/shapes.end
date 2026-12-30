@@ -6,6 +6,9 @@ open Show & Shape
 def show(shape: Shape) -> String = "a shape of " + area(shape).toString()
 close Show & Shape
 
+# Nobody else has tuples like this one, so there are implementations only because of it.
+def spare(shape: Shape) -> String = (shape, 1, 2, 3, 4).show()
+
 export def area(shape: Shape) -> i32 = match shape:
     | Circle(r) => 3 * r * r
     | Square(a, b) => a * b

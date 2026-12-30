@@ -7,6 +7,7 @@ use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
 use super::sizes::{self, Size};
+use super::tuples;
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
@@ -279,6 +280,10 @@ impl<'a> Resolver<'a> {
             Type::UniverseType => parts.universe = true,
             Type::Size(_) | Type::Arithmetic(..) | Type::AnySize => {
                 self.error(format!("`{}` is a size, not a type", ty), span);
+                parts.failed = true;
+            }
+            Type::AnyTuple(_) => {
+                self.error("`tuple` is only possible as the bound of a type parameter", span);
                 parts.failed = true;
             }
             Type::Opaque => {
@@ -617,14 +622,32 @@ impl<'a> Resolver<'a> {
         }
         args.iter()
             .enumerate()
-            .map(|(index, arg)| GenericParam {
-                name: self.params[first + index].name.clone(),
-                is_size: self.params[first + index].is_size,
-                bound: self.bound(first + index, &arg.ty),
-                is_implicit: false,
-                written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
+            .map(|(index, arg)| {
+                let (bound, parts) = match &arg.ty.0 {
+                    Type::AnyTuple(part) => (Bound::default(), Some(self.part_bound(part))),
+                    _ => (self.bound(first + index, &arg.ty), None),
+                };
+                GenericParam {
+                    name: self.params[first + index].name.clone(),
+                    is_size: self.params[first + index].is_size,
+                    parts,
+                    bound,
+                    is_implicit: false,
+                    written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
+                }
             })
             .collect()
+    }
+
+    /// What each value of a tuple provides. That is no claim about the tuple itself.
+    fn part_bound(&mut self, ty: &Spanned<Type>) -> Bound {
+        let claims = std::mem::take(&mut self.claims);
+        // Whatever the bound says about itself is about a value, which has no name.
+        self.params.push(TypeParam { name: "a value of the tuple".into(), is_size: false });
+        let bound = self.bound(self.params.len() - 1, ty);
+        self.params.pop();
+        self.claims = claims;
+        bound
     }
 
     fn finish(&mut self) -> Claims {
@@ -889,6 +912,7 @@ impl<'a> Resolver<'a> {
             result_permission,
             origins,
             claims: Claims::default(),
+            made: None,
         }
     }
 
@@ -1126,7 +1150,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         blocks.push((owner, generics));
     }
     let mut funcs = Vec::new();
-    for (index, item) in own.funcs.iter().enumerate() {
+    for (index, item) in own.funcs.iter().enumerate().filter(|(_, item)| item.made.is_none()) {
         let id = FuncId { module, index };
         let (block_owner, generics, exported) = match item.open {
             Some(open) => {
@@ -1166,6 +1190,15 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         funcs.push(func);
     }
+    // For each length that a tuple has somewhere, as if somebody had written that.
+    for item in &own.funcs {
+        let Some((from, length)) = item.made else { continue };
+        let id = FuncId { module, index: funcs.len() };
+        let func = tuples::func(&funcs[from], &mut impls, from, id, length);
+        funcs.push(func);
+    }
+    let misplaced = types_with_tuples(&own.types, &own.traits, &funcs, &impls);
+    misplaced.into_iter().for_each(|span| resolver.error(tuples::ONLY_IMPLEMENTATIONS, &span));
     errors.append(&mut resolver.errors);
     let index = std::mem::take(&mut resolver.index);
 
@@ -1175,6 +1208,29 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let interface =
         Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
     (interface, errors)
+}
+
+/// Where `T: tuple Order` is written, but not for what a trait is implemented for.
+fn types_with_tuples(types: &[&ast::DefType], traits: &[&ast::Trait], funcs: &[FuncDef], impls: &[ImplDef]) -> Vec<Span> {
+    let written = types.iter().flat_map(|def| &def.generics).chain(traits.iter().map(|def| &def.generics)).flat_map(|generics| &generics.args);
+    let mut found: Vec<Span> = written.filter(|item| matches!(item.ty.0, Type::AnyTuple(_))).map(|item| item.ty.1.clone()).collect();
+    let mut wrong = |generics: &[GenericParam], target: Option<&Ty>| {
+        for (index, param) in generics.iter().enumerate().filter(|(_, param)| param.parts.is_some()) {
+            if !matches!(target, Some(Ty::Param(found)) if found.index == index) && !found.contains(&param.written.span) {
+                found.push(param.written.span.clone());
+            }
+        }
+    };
+    for def in funcs {
+        match def.owner {
+            Owner::Impl(id) => wrong(&def.generics, Some(&impls[id.index].target)),
+            // Something else was wrong.
+            Owner::Type(Ty::Error) => {}
+            _ => wrong(&def.generics, None),
+        }
+    }
+    impls.iter().for_each(|def| wrong(&def.generics, Some(&def.target)));
+    found
 }
 
 /// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
@@ -1188,7 +1244,7 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
         let written = Written { module, span: param.span.clone() };
-        func.generics.push(GenericParam { name, bound, is_size: false, is_implicit: true, written });
+        func.generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written });
     }
 }
 
@@ -1237,6 +1293,7 @@ fn add_owner(
             methods: BTreeMap::new(),
             span: span.clone(),
             claims,
+            made: None,
         });
         impls.len() - 1
     });
@@ -1310,14 +1367,23 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
             if leaves_out_unknown && has_error {
                 continue;
             }
+            // Those for each length are used instead.
+            if env.impl_(id).is_for_tuples() {
+                env.for_tuples.entry(trait_).or_default().push(id);
+                continue;
+            }
             let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
             if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
-                let message = format!(
-                    "`{}` is already implemented for `{}`",
-                    env.show_trait(&env.impl_(*other).trait_),
-                    env.show(&env.impl_(*other).target)
-                );
-                errors.push((module, Diagnostic::new(message, env.impl_(id).span.clone())));
+                let target = match env.impl_(*other).made {
+                    Some(_) => "every tuple with such values".to_string(),
+                    None => format!("`{}`", env.show(&env.impl_(*other).target)),
+                };
+                let message = format!("`{}` is already implemented for {}", env.show_trait(&env.impl_(*other).trait_), target);
+                let error = (module, Diagnostic::new(message, env.impl_(id).span.clone()));
+                // It can overlap for several lengths.
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
                 continue;
             }
             env.impls_of.entry(trait_).or_default().push(id);

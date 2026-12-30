@@ -27,6 +27,8 @@ pub struct Names<'a> {
     pub is_indexing: bool,
     /// The names of constants that could be sizes here, among others.
     pub maybe_sizes: &'a BTreeSet<String>,
+    /// How many values the tuples in the text have.
+    pub lengths: &'a BTreeSet<usize>,
     /// The same for all modules.
     pub sizes: Arc<Sizes>,
 }
@@ -35,6 +37,8 @@ pub struct FuncAst<'a> {
     pub func: &'a Func,
     /// The `open` block it is in, as an index into `opens`.
     pub open: Option<usize>,
+    /// This is for tuples with so many values, and made from the function at this position.
+    pub made: Option<(usize, usize)>,
 }
 
 pub struct Import<'a> {
@@ -70,6 +74,7 @@ impl<'a> Names<'a> {
             has_c: false,
             is_indexing: false,
             maybe_sizes: &program.maybe_sizes,
+            lengths: &program.lengths,
             sizes,
         };
         // The `open` blocks around the current definition. One that is never closed
@@ -98,14 +103,14 @@ impl<'a> Names<'a> {
                         let symbol = Symbol::Func(FuncId { module, index: names.funcs.len() });
                         names.define(&func.ident, &func.ident_span, symbol, func.exported);
                     }
-                    names.funcs.push(FuncAst { func, open });
+                    names.funcs.push(FuncAst { func, open, made: None });
                 }
                 Def::Open(open) => {
                     open_blocks.push(names.opens.len());
                     names.opens.push(open);
                 }
                 Def::Implement(def) => match &def.equals {
-                    Some(func) if module == PRELUDE || !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None }),
+                    Some(func) if module == PRELUDE || !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None, made: None }),
                     // Without methods, it is all there is.
                     _ => names.opens.push(&def.open),
                 },
@@ -140,6 +145,18 @@ impl<'a> Names<'a> {
             }
         }
         names
+    }
+
+    /// Methods for all tuples are written once. Add one for each of these lengths, after all others, so that no position changes.
+    pub fn add_lengths(&mut self, lengths: &BTreeSet<usize>) {
+        let is_for_tuples = |item: &FuncAst| {
+            let block = item.open.and_then(|open| self.opens[open].generics.as_ref());
+            block.iter().copied().chain(&item.func.generics).flat_map(|generics| &generics.args).any(|param| matches!(param.ty.0, Type::AnyTuple(_)))
+        };
+        let written: Vec<_> = self.funcs.iter().enumerate().filter(|(_, item)| is_for_tuples(item)).map(|(index, item)| (index, item.func, item.open)).collect();
+        for (index, func, open) in written {
+            self.funcs.extend(lengths.iter().map(|length| FuncAst { func, open, made: Some((index, *length)) }));
+        }
     }
 
     fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {

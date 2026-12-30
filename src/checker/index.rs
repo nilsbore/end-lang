@@ -131,7 +131,7 @@ pub fn collect(names: &[Names], env: &Env, analysis: &mut Analysis) {
             let symbol = Symbol::Const(ConstId { module, index });
             add(Target::Symbol(symbol), &def.name.0, Kind::Constant, &def.name.1, def.ty.1.end, None);
         }
-        for (index, def) in names.funcs.iter().enumerate() {
+        for (index, def) in names.funcs.iter().enumerate().filter(|(_, def)| def.made.is_none()) {
             let owner = def.func.ty.as_ref().or(def.open.map(|open| &names.opens[open].ty));
             let kind = match owner {
                 Some(_) => Kind::Method,

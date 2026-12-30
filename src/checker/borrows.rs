@@ -219,6 +219,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         result_permission: None,
         origins: None,
         claims: Claims::default(),
+        made: None,
     }
 }
 
@@ -463,6 +464,7 @@ impl<'a> Builder<'a> {
             ExprKind::Literal(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Builtin
             | ExprKind::Error => Vec::new(),

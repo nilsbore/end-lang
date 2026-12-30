@@ -2,6 +2,17 @@ export def trait Show for T: type = {
     show: (T) -> String
 }
 
+def (Show & i32).show(self: i32) -> String = "a number"
+
+# Written once, and made for each length that any module has.
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = "all of"
+    for field in T.fields:
+        text = text + between(field.position) + field.of(self).show()
+    text
+
+def between(position: i32) -> String = if position == 0: " " else: ", "
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

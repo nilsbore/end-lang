@@ -135,6 +135,8 @@ pub enum Type {
     UniverseType,
     /// The bound in `for N: size`.
     AnySize,
+    /// The bound in `for T: tuple Order`: a tuple, and what each of its values has to be.
+    AnyTuple(Box<Spanned<Self>>),
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
     /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
@@ -174,6 +176,7 @@ impl fmt::Display for Type {
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
+            Type::AnyTuple(part) => write!(f, "tuple {}", part.0),
             Type::Size(size) => write!(f, "{}", size),
             Type::Arithmetic(left, operator, right) => {
                 let part = |ty: &Type| match ty {
@@ -518,4 +521,6 @@ pub struct Program {
     pub defs: Vec<Def>,
     /// Names in the brackets after others, some of which are sizes: `width` of `Array[i32, width]`, but also `T` of `Vec[T]` and `i` of `v[i]`.
     pub maybe_sizes: BTreeSet<String>,
+    /// How many values the tuples in it have. Nothing computes a length, so there are no others.
+    pub lengths: BTreeSet<usize>,
 }

@@ -174,9 +174,12 @@ module.exports = grammar({
     type_parameter: $ => prec.right(seq(
       field('name', alias($.identifier, $.type_identifier)),
       ':',
-      field('bound', $._type),
+      field('bound', choice($._type, $.tuple_bound)),
       optional($.without_copy),
     )),
+
+    // `for T: tuple Order`, where `tuple` is an ordinary name everywhere else
+    tuple_bound: $ => seq(alias($.identifier, $.primitive_type), $._type),
 
     _function_body: $ => choice($._value_body, $.assignment),
 

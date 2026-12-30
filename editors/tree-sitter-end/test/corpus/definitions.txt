@@ -452,3 +452,32 @@ def f(a: bool, b: bool, n: i32) -> bool =
             (identifier)
             (identifier))
           (identifier))))))
+
+================================================================================
+An implementation for all tuples
+================================================================================
+
+def (Show & T).show(self: T) -> String for T: tuple Show = "a"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (intersection_type
+      (type_identifier)
+      (type_identifier))
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (tuple_bound
+          (primitive_type)
+          (type_identifier))))
+    (string
+      (string_content))))

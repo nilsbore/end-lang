@@ -1,0 +1,102 @@
+# Implementations that are written once for all tuples
+def type Tree without copy = | Leaf | Node(Tree, Tree)
+def Equal & Tree
+def size(t: Tree) -> i32 = match t:
+    | Leaf => 1
+    | Node(a, b) => size(a) + size(b)
+
+def trait Describe for T: type = {describe: (T) -> String, twice: (T) -> String}
+def (Describe & i32).describe(self: i32) -> String = "i" + self.toString()
+def (Describe & i32).twice(self: i32) -> String = self.describe() + self.describe()
+def (Describe & String).describe(self: String) -> String = "s" + self
+def (Describe & String).twice(self: String) -> String = self.describe() + self.describe()
+# Generic code calls that of the trait, and not this one.
+def type Own = {x: i32}
+def Own.describe(self: Own) -> String = "the own method"
+def (Describe & Own).describe(self: Own) -> String = "that of the trait"
+def (Describe & Own).twice(self: Own) -> String = "both"
+
+open Describe & T for T: tuple Describe
+def describe(self: T) -> String =
+    let words: Vec[String] = []
+    for field in T.fields:
+        let part = field.of(self)
+        let show = fn(times: i32) => part.describe() + "@" + field.position.toString() + "x" + times.toString()
+        words.mut.push(show(T.fields.len()))
+    "<" + join(words, " ") + ">"
+def twice(self: T) -> String = self.describe() + " " + self.describe()
+close Describe & T
+
+def trait Change for T: type = {change: (mut T) -> ()}
+def (Change & i32).change(self: mut i32) -> () = self = self * 2
+def (Change & Vec[i32]).change(self: mut Vec[i32]) -> () = self.mut.push(9)
+def (Change & T).change(self: mut T) -> () for T: tuple Change =
+    for field in T.fields: field.of(self).mut.change()
+
+# Leaving loops, and values that move
+def trait Loops for T: type = {pairs: (T, T) -> i32, second: (T) -> String, kept: (given T) -> i32, last: (T) -> i32, functions: (T) -> Vec[() -> bool]}
+open Loops & T for T: tuple Equal
+def pairs(a: T, b: T) -> i32 =
+    let same = 0
+    for x in T.fields:
+        for y in T.fields:
+            if x.position < y.position and x.of(a) == x.of(b) and y.of(a) == y.of(b): same = same + 1
+    same
+def second(self: T) -> String =
+    for field in T.fields:
+        if field.position == 1: break "there is a second one"
+    else: "there is none"
+def kept(self: given T) -> i32 =
+    let own = self.give
+    let n = 0
+    for field in T.fields:
+        if field.position == 1: continue
+        let part = field.of(own).share
+        let list = [part.give]
+        for item in list.give:
+            if item == field.of(own): n = n + 1
+    n
+def last(self: T) -> i32 =
+    for field in T.fields:
+        if field.position + 1 == T.fields.len(): return field.position
+    0 - 1
+def functions(self: T) -> Vec[() -> bool] =
+    let all: Vec[() -> bool] = []
+    for field in T.fields:
+        let part = field.of(self).share
+        all.mut.push(fn() => part == part and field.position < 2)
+    all
+close Loops & T
+
+# The arguments of a trait, and another type parameter
+def trait Into for T: type, U: type = {into: (T, U) -> Vec[U]}
+def (Into[U] & T).into(self: T, x: U) -> Vec[U] for T: tuple type, U: type =
+    let all: Vec[U] = []
+    for field in T.fields: all.mut.push(x.share)
+    all
+
+def main() -> () =
+    print((1, "b", (2, 3)).describe())
+    print((1, "b").twice())
+    print(Own(x = 1).describe() + ", " + (Own(x = 1), 2).describe())
+    print(().describe() + (5,).describe())
+    let t = (1, [1], (2, 3))
+    t.mut.change()
+    print(t)
+    let trees = (Node(Leaf, Node(Leaf, Leaf)), 1, "x", Leaf)
+    print(trees.pairs((Node(Leaf, Node(Leaf, Leaf)), 1, "y", Leaf)))
+    print(trees.second() + ", " + (1,).second())
+    print(trees.last() * 100 + ().last())
+    for f in trees.functions(): print(f())
+    let (first, _, _, _) = trees
+    print(size(first))
+    print(trees.give.kept())
+    print((1, 2, 3).into("x"))
+    # Of the library, for any length
+    let long = (1, 2, 3, 4, 5, 6, 7, 8, 9, "ten")
+    print(long)
+    print(long == long and long < (1, 2, 3, 4, 5, 6, 7, 8, 9, "to") and () == ())
+    print(long.hash() == (1, 2, 3, 4, 5, 6, 7, 8, 9, "ten").hash())
+    let counts: Map[(i32, String), i32] = Map.new()
+    counts[(1, "a")] = 5
+    print(counts[(1, "a")])

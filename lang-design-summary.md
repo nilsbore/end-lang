@@ -238,6 +238,7 @@ def main() -> () = print((Money.new(3).euros(), Money.new(1) < Money.new(2)))
 
 - `for T: type` is any type, `for T: Order` one with this trait, and `for T: {name: String}` one with this field
 - `for N: size` is a number that is known when the program is compiled
+- `for T: tuple Order` is a tuple whose values all have this trait. That is only for implementations, see below
 - A generic function is checked once, with what its bounds say. The compiler then makes a version for each type that it is used with
 
 ```python
@@ -250,6 +251,26 @@ def largest(items: Vec[T]) -> Option[ref T] for T: Order =
 def rename(x: mut T, name: String) -> () for T: {name: String} =
     x.name = name
 ```
+
+### For All Tuples
+
+A trait can be implemented once for tuples of every length. `T.fields` goes through the fields of the type, so it can look at several values at the same time:
+
+```python
+def trait Distance for T: type = {distance: (T, T) -> f64}
+def (Distance & f64).distance(a: f64, b: f64) -> f64 = if a > b: a - b else: b - a
+def (Distance & T).distance(a: T, b: T) -> f64 for T: tuple Distance =
+    let sum = 0.0
+    for field in T.fields: sum = sum + field.of(a).distance(field.of(b))
+    sum
+
+def main() -> () = print((1.0, (2.0, 5.0)).distance((2.0, (4.0, 5.0))))
+```
+
+- In the loop, nothing is known about the type of a field but its bound. So the body is checked once, and not again for each tuple
+- `field.position` counts from 0, and `T.fields.len()` is the number of values
+- That is how the library compares, prints and hashes tuples. A tuple is nothing more than its values, so this needs no word for each of them. Types with a name
+  never get a trait like that
 
 ## Ownership and Borrowing
 

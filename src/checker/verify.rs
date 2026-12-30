@@ -15,7 +15,7 @@ pub fn verify(checked: &Checked) {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
-            if checked.skipped.contains(&FuncId { module, index }) {
+            if checked.skipped.contains(&FuncId { module, index }) || def.is_for_tuples() {
                 continue;
             }
             let params = body.locals.iter().zip(&def.params);
@@ -85,6 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
+            ExprKind::Fields(..) => panic!("this loop has to be written out: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
                 match (literal, ty) {
@@ -127,7 +128,7 @@ impl<'a> Verifier<'a> {
                 let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
                 let changes = closure.captures.iter().any(|capture| capture.changes);
                 self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
-                Verifier::run(env, self.infer.generics, &closure.result, &closure.body);
+                Verifier::run(env, &self.infer.generics, &closure.result, &closure.body);
             }
             ExprKind::Tuple(items) => match ty {
                 Ty::Tuple(types) => self.all(items, types),
@@ -161,8 +162,11 @@ impl<'a> Verifier<'a> {
             }
             ExprKind::Field(object, name) => {
                 self.expr(object);
-                let fields = self.infer.facts(&object.ty).fields;
-                self.equal(&fields[name], ty);
+                match object.ty.unheld() {
+                    // Only in what is written once for all tuples.
+                    Ty::Tuple(items) => self.equal(&items[name.parse::<usize>().expect("a position")], ty),
+                    _ => self.equal(&self.infer.facts(&object.ty).fields[name].clone(), ty),
+                }
             }
             ExprKind::Index(object, index) => {
                 self.expr(object);

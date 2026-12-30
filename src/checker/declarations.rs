@@ -27,7 +27,7 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     for def in &interface.impls {
         claims(&def.generics, &def.claims);
     }
-    for def in &interface.impls {
+    for def in interface.impls.iter().filter(|def| def.made.is_none()) {
         implementation(env, def, &mut errors);
         errors.extend(can_be_copied(env, module, def));
     }

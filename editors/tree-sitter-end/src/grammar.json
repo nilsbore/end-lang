@@ -1274,8 +1274,17 @@
             "type": "FIELD",
             "name": "bound",
             "content": {
-              "type": "SYMBOL",
-              "name": "_type"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_type"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "tuple_bound"
+                }
+              ]
             }
           },
           {
@@ -1292,6 +1301,24 @@
           }
         ]
       }
+    },
+    "tuple_bound": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          },
+          "named": true,
+          "value": "primitive_type"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_type"
+        }
+      ]
     },
     "_function_body": {
       "type": "CHOICE",

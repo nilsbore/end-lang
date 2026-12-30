@@ -21,6 +21,7 @@ def main() -> () =
     print(area(Circle(3)) + pick([10, 20, 30], 1))
     print(checked(4) + first([4, 5]))
     print(label(Square(2, 3)))
+    print((Circle(4), 5).show())
     print(highest + evens.len() + adder(1) + computed)
     let doubled: Array[i32, slots * 2] = row() + row()
     print(doubled.toVec())

@@ -48,6 +48,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
      once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
+   - `tuples.rs` writes out what is implemented for all tuples, once for each length that is anywhere in the program
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
@@ -140,8 +141,19 @@ def main() -> () =
 
 - `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
-- Tuples with up to 8 values can be printed, compared, sorted and used as keys, if all of their values can. Longer ones need a type
-  with names. The library lists every length, since a trait cannot be implemented for all of them at once
+- Tuples can be printed, compared, sorted and used as keys, if all of their values can. If it is not clear what each value is, a type with names is better
+- A trait can be implemented once for tuples of every length:
+
+```python
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = ""
+    for field in T.fields: text = text + field.of(self).show()
+    text
+```
+
+- `T: tuple Show` is a tuple whose values all have `Show`, and `T: tuple type` any tuple. That is only possible for what a trait is implemented for
+- `field.of(x)` is the value in `x`, `field.position` its position, and `T.fields.len()` how many there are. `field` is no value itself. Each field has a type of its own, so
+  nothing of that type can leave the loop
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
@@ -1064,6 +1076,13 @@ Rules that are easy to miss:
 - A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
   fields that are always copied
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
+- `for T: tuple Order` is `GenericParam::parts`. Such an implementation is in `Env::for_tuples`, and never used itself. `Names::add_lengths` adds functions for each length after all
+  others, with `FuncDef::made`, which `tuples::func` makes the signatures of. So they look like `Order & (A, B)` to everything else. `Names::funcs` has the same text several times then
+- The body of one is checked with `T` as an ordinary type parameter, and another one for the type of the field in each loop, called `type of field`. `field` is a variable
+  with the position (`Local::part`), and `field.of(x)` an `Index`, so that all fields count as the same place. `write_out` makes a block with the body for each field from the loop,
+  before it is known who owns what, which is found out again for the result. A part of a tuple is a `Field` with its position as a name there
+- Which lengths there are depends on bodies in any module, so nothing that is compiled may depend on that. `()` is always there, since functions without type parameters are compiled in their
+  own module
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown

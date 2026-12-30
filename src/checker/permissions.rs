@@ -9,6 +9,7 @@
 
 use super::borrows::{bound, takes};
 use super::infer::Infer;
+use super::tuples::{is_part_name, part_name};
 use super::typed::*;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Permission, PermissionKind};
@@ -181,10 +182,16 @@ pub struct Path {
 
 /// Stands for the elements of a `Vec` in a path.
 const ELEMENT: &str = "[]";
+/// The same for the fields of a tuple, in what is written once for all tuples. The name of the variable for the field comes after it.
+const PART: &str = "()";
 
 impl Path {
     fn is_element(&self) -> bool {
-        self.fields.iter().any(|field| field == ELEMENT)
+        self.fields.iter().any(|field| field == ELEMENT) || self.is_part()
+    }
+
+    fn is_part(&self) -> bool {
+        self.fields.iter().any(|field| field.starts_with(PART))
     }
 
     /// As it would be written, except for indices.
@@ -196,6 +203,7 @@ impl Path {
                 "allValues" if self.fields.get(index + 1).map_or(false, |next| next == ELEMENT) => {}
                 "kept" if self.fields.get(index + 1).map_or(false, |next| next == "allValues") => {}
                 ELEMENT => text.push_str("[...]"),
+                field if field.starts_with(PART) => text = format!("{}.of({})", &field[PART.len()..], text),
                 field => {
                     text.push('.');
                     text.push_str(field);
@@ -216,7 +224,10 @@ impl Path {
             // Which element it is may not be known, so all of them count as the same.
             ExprKind::Index(object, _) => {
                 let mut path = Path::of(object)?;
-                path.fields.push(ELEMENT.to_string());
+                path.fields.push(match &expr.ty {
+                    Ty::Param(param) if is_part_name(&param.name) => format!("{}{}", PART, &param.name[part_name("").len()..]),
+                    _ => ELEMENT.to_string(),
+                });
                 Some(path)
             }
             _ => None,
@@ -225,7 +236,7 @@ impl Path {
 
     /// Whether one is part of the other.
     pub fn overlaps(&self, other: &Path) -> bool {
-        self.root == other.root && self.fields.iter().zip(&other.fields).all(|(a, b)| a == b)
+        self.root == other.root && self.fields.iter().zip(&other.fields).all(|(a, b)| a == b || a.starts_with(PART) && b.starts_with(PART))
     }
 
     pub fn contains(&self, other: &Path) -> bool {
@@ -401,7 +412,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
-            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
+            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Fields(..) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
             ExprKind::Const(_) => Mode::Shared,
             ExprKind::Func(id, args) => {
                 let func = self.env.func(*id);
@@ -1009,15 +1020,18 @@ impl<'a> Checker<'a> {
 
     fn give(&mut self, path: &Path, expr: &Expr, span: &Span) {
         if path.is_element() {
-            let message = format!(
-                "`{}` cannot be moved out, because the other elements stay. Use `.share` for another owner, or take it out \
-                 with `pop`, `remove` or `replace`",
-                self.show(path)
-            );
+            let message = match path.is_part() {
+                true => format!("`{}` cannot be moved out, because the others stay. Use `.share` for another owner", self.show(path)),
+                false => format!(
+                    "`{}` cannot be moved out, because the other elements stay. Use `.share` for another owner, or take it out \
+                     with `pop`, `remove` or `replace`",
+                    self.show(path)
+                ),
+            };
             return self.fail(message, span);
         }
         self.moves.insert(expr);
-        let place = (expr.span.start, expr.span.end);
+        let place = (expr.span.start, expr.span.end, path.root);
         self.given_away.entry(place).or_default().push(path.root);
         self.moved(path, span, false);
         // Moving a part that a pattern found also moves it out of the whole.
@@ -1483,7 +1497,7 @@ pub fn declared(item: &Expr) -> Vec<LocalId> {
 }
 
 /// All variables that are declared in an expression.
-fn variables(expr: &Expr, found: &mut HashSet<LocalId>) {
+pub fn variables(expr: &Expr, found: &mut HashSet<LocalId>) {
     found.extend(declared(expr));
     match &expr.kind {
         ExprKind::For(id, ..) => drop(found.insert(*id)),

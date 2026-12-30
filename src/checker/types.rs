@@ -552,6 +552,8 @@ pub struct GenericParam {
     pub bound: Bound,
     /// `N: size`
     pub is_size: bool,
+    /// For `T: tuple Order`, what each value of the tuple provides. See `tuples.rs`.
+    pub parts: Option<Bound>,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
@@ -653,6 +655,15 @@ pub enum Owner {
     Impl(ImplId),
 }
 
+/// For an implementation that was written once for all tuples, and this is that for one length.
+#[derive(Debug, Clone)]
+pub struct Made {
+    /// The position of what was written, in the same module.
+    pub from: usize,
+    /// What the type parameters there stand for: the tuple is `(A, B)`, and others stay what they are.
+    pub args: Vec<Ty>,
+}
+
 #[derive(Debug)]
 pub struct FuncDef {
     pub name: String,
@@ -670,9 +681,15 @@ pub struct FuncDef {
     /// any of them.
     pub origins: Option<Vec<Place>>,
     pub claims: Claims,
+    pub made: Option<Made>,
 }
 
 impl FuncDef {
+    /// Whether it is written for all tuples. Then it is never called itself, but those that are made from it.
+    pub fn is_for_tuples(&self) -> bool {
+        self.generics.iter().any(|param| param.parts.is_some())
+    }
+
     /// The type of the result, with the `ref` that is written in front of it.
     pub fn given(&self) -> Ty {
         given(&self.result_permission, self.result.clone())
@@ -704,6 +721,13 @@ pub struct ImplDef {
     pub methods: BTreeMap<String, FuncId>,
     pub span: Span,
     pub claims: Claims,
+    pub made: Option<Made>,
+}
+
+impl ImplDef {
+    pub fn is_for_tuples(&self) -> bool {
+        self.generics.iter().any(|param| param.parts.is_some())
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -751,6 +775,8 @@ pub struct Env {
     /// Module 0 is the prelude.
     pub modules: Vec<Interface>,
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// Those that are written for all tuples. `impls_of` has what was made from them.
+    pub for_tuples: BTreeMap<TraitId, Vec<ImplId>>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
     /// Types with a `ref` or function somewhere in their definition.
@@ -858,6 +884,11 @@ impl Env {
 
     pub fn func(&self, id: FuncId) -> &FuncDef {
         &self.modules[id.module].funcs[id.index]
+    }
+
+    /// What somebody has written, for a function that was made from that.
+    pub fn written(&self, id: FuncId) -> FuncId {
+        self.func(id).made.as_ref().map_or(id, |made| FuncId { index: made.from, ..id })
     }
 
     pub fn const_(&self, id: ConstId) -> &ConstDef {

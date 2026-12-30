@@ -503,7 +503,8 @@ Choices made on the way, all open to change:
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
-- [ ] Implementations that go through the parts of a type: tuples of every length, and `def template` for records and enums
+- [x] Implementations for tuples of every length, `for T: tuple Order`
+- [ ] The same for the fields of records and the variants of enums, with `def template`
 
 #### Threads
 
@@ -708,8 +709,8 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
 - [x] No list of the files in a directory, and no way to make a directory
 - [x] No way to measure time
-- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
-  every program 5 ms, so there are no longer ones. One implementation for all lengths is designed below
+- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library had each length, which cost
+  every program 5 ms. Now there is one implementation for all lengths, see below
 
 #### Texts
 
@@ -1110,7 +1111,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Going through the parts of a type
 
-**Decided (2026-12-30), not started.** A trait can say once how a type gets it from its parts: from the values of a tuple, the fields of a record or the variants of an
+**Decided (2026-12-30). Tuples are done, records and enums are not.** A trait can say once how a type gets it from its parts: from the values of a tuple, the fields of a record or the variants of an
 enum. That replaces the implementations for each length of a tuple, and extends `def Equal & T` to every trait.
 
 ```python
@@ -1167,29 +1168,14 @@ it is used. A line `def ToJson & Invoice` can only fail because a part does not 
 - There is always a finite list. For `fields` and `variants`, it has the lines `def Trait & Type`. For `tuple`, it has the lengths of tuples in the program: nothing computes a length, so
   each is written somewhere, as a value, type, pattern, variant, or the number of fields of a type that uses `T.values`
 
-**Step 1: tuples**
+**Step 1: tuples. Done (2026-12-30).** The prelude had 32 implementations, of `Equal`, `ToString`, `Order` and `Hash` for 1 to 8 values. Now it has 4, for every length, and also for
+`()`. How it works is in `src/checker/tuples.rs`, and in `CLAUDE.md`.
 
-The prelude has 32 implementations: `Equal`, `ToString`, `Order` and `Hash` for 1 to 8 values. They become 4, for every length. That covers `()` too, which has only `ToString` today.
-
-1. Parser: `tuple X` as the bound of a type parameter, next to `size` in `type_parameter`. At first, only for the type that an implementation is for. `T.fields` only in a `for`
-2. `Names::collect` notes which lengths of tuples are in the text of a module, also in types, patterns and variants
-3. `merge` adds an implementation for each length that any module has, with a type parameter for each value, as if somebody had written `Order & (A, B, C)`. So finding implementations
-   and overlaps works as before
-4. `body.rs` checks the body once, with `F` for each loop. No variable outside of the loop can have a type with `F` in it, since it is another one in the next round. `field.position`
-   and `T.fields.len()` are numbers
-5. A new file writes out the loop for each length. `break` and `continue` become a `Leave` and a `Round`, which exist already. `verify.rs` checks the result like every other typed tree
-6. `missing_in_tuple` only has to say which value does not have the trait. The limit of 8 is gone
-
-What to look out for:
-
-- **The cache.** A tuple with 9 values in a body adds an implementation, and the object files of other modules must not depend on that. Symbols are made of the trait and the type, so
-  they stay the same, but nothing may use the position of a definition. `tests/changes` needs a case for it, which `nothing_is_missed` then tests
-- `ToString` writes `(1,)` with a comma, so it has to ask for `T.fields.len() == 1`
-- `Hash` starts with the first value and not with a number, so that hashes stay what they are
-- Speed: the comparison of a tuple as a key has to be as fast as now. `benches/compare.py` shows that, and what is left of the 5 ms that the implementations cost every program
-
-It is done when the existing tests for tuples pass without the 32, and there are new ones: 9 and more values, `()`, values that move, a trait of a program, mistakes in a body, and
-the overlap.
+- There is an implementation for each length that is somewhere in the program, as if somebody had written `Order & (A, B, C)`. So finding implementations and overlaps works as before
+- The body is checked again for each length, before it is written out. That is simpler than keeping it, and these bodies are short
+- Who owns what is found out for the text of the body, for the errors, and again for the result, where each field is a place of its own
+- `dacapo check` takes 2.5 ms less for every program, 15.8 instead of 18.3 for the smallest. Maps with tuples as keys, sorting and printing are as fast as before
+- Only an implementation can have such a bound, and `T` has to be all that it is for. `Vec[T]` with `T: tuple Order` is an error
 
 **The steps after that**
 

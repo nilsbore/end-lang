@@ -1437,14 +1437,90 @@ fn one_mistake_gives_one_error() {
     }
 }
 
+/// A trait, and an implementation for all tuples with this body.
+fn for_tuples(bound: &str, body: &str) -> String {
+    let show = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(self: i32) -> String = \"i\"";
+    let body = body.replace('\n', "\n    ");
+    format!("{}\ndef (Show & T).show(self: T) -> String for T: tuple {} =\n    {}\n    \"\"\ndef eat(x: given T) -> () for T: type = ()", show, bound, body)
+}
+
+#[test]
+fn an_implementation_for_all_tuples() {
+    let accepted = |bound: &str, body: &str| accepts(&(for_tuples(bound, body) + "\ndef f() -> String = (1, (2,), ()).show()"));
+    accepted("Show", "for field in T.fields: print(field.of(self).show())");
+    accepted("Show", "for a in T.fields:\n    for b in T.fields: print(a.of(self).show() + b.of(self).show())");
+    accepted("Show", "let n = T.fields.len()\nfor field in T.fields: if field.position + 1 == n: print(\"last\")");
+    accepted("Show", "let all: Vec[() -> String] = []\nfor field in T.fields:\n    let part = field.of(self).share\n    all.mut.push(fn() => part.show() + field.position.toString())");
+    accepted("Show", "for field in T.fields: eat(field.of(self).share)");
+    accepted("Show", "for field in T.fields: eat([field.of(self).share])");
+    accepted("type", "let n = 0\nfor field in T.fields:\n    if field.position == 1: continue\n    n = n + 1");
+    accepted("type", "let n = for field in T.fields:\n    if field.position == 1: break 5\nelse: 6");
+    // The implementations for the whole tuple can be used as well.
+    accepted("Show", "if false: return self.show()");
+    accepts(&(for_tuples("type", "") + "\ndef trait Twice for T: type = {twice: (T) -> String}\ndef (Twice & T).twice(x: T) -> String for T: tuple Show = x.show() + x.show()\ndef f() -> String = (1, 2).twice()"));
+    // A tuple has it if its values do.
+    rejects(&(for_tuples("Show", "") + "\ndef f() -> String = (1, true).show()"), "`(i32, bool)` has no method `show`. `Show` has it, but value 2 is `bool`, which does not implement that");
+    rejects(&(for_tuples("Show", "") + "\ndef g(x: T) -> () for T: Show = ()\ndef f() -> () = g((1, true))"), "because value 2 is `bool`");
+    // `size` and `tuple` are ordinary names everywhere else.
+    accepts("def type tuple = {x: i32}\ndef f(tuple: tuple) -> i32 = tuple.x\ndef g(x: T) -> i32 for T: tuple = x.x");
+}
+
+#[test]
+fn mistakes_in_an_implementation_for_all_tuples() {
+    let rejected = |bound: &str, body: &str, message: &str| {
+        let errors = run(&[("", &for_tuples(bound, body))], 1).err().unwrap_or_default();
+        assert!(matches!(&errors[..], [error] if error.contains(message)), "expected: {}\nfound: {:#?}", message, errors);
+    };
+    // Once, and also if there are no tuples that it could be used for.
+    rejected("Show", "for field in T.fields: print(field.of(self))", "Write `for T: tuple Show & ToString`");
+    rejected("type", "for field in T.fields: field.of(self).show()", "`Show` has it, so write `for T: tuple Show`");
+    rejected("Show", "print(self)", "Write `for T: tuple Show & ToString`");
+    // Another type in each round
+    let outside = "this has the `type of field`, which is another one in each round of the loop";
+    rejected("type", "let all = []\nfor field in T.fields: all.mut.push(field.of(self).share)", outside);
+    rejected("type", "let last = None\nfor field in T.fields: last = Some(field.of(self).share)", outside);
+    rejected("type", "let x = for field in T.fields: break field.of(self).share\nelse: return \"\"", outside);
+    rejected("Equal", "for a in T.fields:\n    for b in T.fields: print(a.of(self) == b.of(self))", "type of b");
+    // `field` is nothing that a program has.
+    rejected("type", "for field in T.fields: print(field)", "`field` is a field of a type, and has only `of` and `position`");
+    rejected("type", "for field in T.fields: print(field.name)", "Its value in `x` is `field.of(x)`");
+    rejected("type", "for field in T.fields: field.position = 1", "nothing about it can be changed");
+    rejected("type", "for (a, b) in T.fields: print(1)", "Use a name, as in `for field in T.fields`");
+    rejected("type", "for field in T.fields: eat(field.of(1))", "`field.of` needs a `T`, but this is an integer");
+    rejected("type", "let x = T.fields", "`T.fields` is no value");
+    // Ownership
+    rejected("type", "for field in T.fields: eat(field.of(self))", ".share");
+    rejected("type", "for field in T.fields: eat(field.of(self).give)", "`field.of(self)` is only borrowed here, so it cannot be moved. Use `field.of(self).share`");
+    rejected("type", "let own = self.share\nfor field in T.fields: eat(field.of(own).give)", "`field.of(own)` cannot be moved out, because the others stay. Use `.share`");
+    rejected("type", "for field in T.fields: eat(field.of(self.give))", "write `.give` after the field, as in `field.of(x).give`");
+    rejected("type", "let own = self.share\nfor field in T.fields: eat(own.give)", "`own` is used after it was moved");
+}
+
+#[test]
+fn where_an_implementation_can_be_for_all_tuples() {
+    let show = "def trait Show for T: type = {show: (T) -> String}\n";
+    let only = "`tuple` is only possible for the type that a trait is implemented for";
+    rejects("def f(x: T) -> () for T: tuple type = ()", only);
+    rejects("def type P for T: tuple type = {x: T}", only);
+    rejects("def trait P for T: tuple type = {x: (T) -> ()}", only);
+    rejects(&format!("{}def (Show & Vec[T]).show(self: Vec[T]) -> String for T: tuple type = \"\"", show), only);
+    rejects("def f(x: T) -> () for T: type =\n    for field in T.fields: print(1)", "nothing says that `T` has fields to go through");
+    rejects("def (ToString & T).toString(self: T) -> String for T: tuple type = \"\"", "either the trait or the type must be defined in this module");
+    // Two for the same types
+    let all = format!("{}def (Show & T).show(self: T) -> String for T: tuple type = \"\"\n", show);
+    let two = "def (Show & (A, B)).show(self: (A, B)) -> String for A: type, B: type = \"\"\n";
+    let errors = run(&[("", &(all.clone() + two))], 1).err();
+    assert_eq!(errors, Some(vec![":2: `Show` is already implemented for `(A, B)`".to_string()]));
+    let other = "from a import Show\ndef type X = {x: i32}\ndef trait Other for T: type, X: type = {other: (T) -> X}\ndef (Other[i32] & T).other(self: T) -> i32 for T: tuple Equal = 1\ndef (Other[X] & T).other(self: T) -> X for T: tuple Hash, X: Hash = self.other()";
+    rejects_modules(&[("a", &all.replace("def trait", "export def trait")), ("b", other)], "`Other[i32]` is already implemented for every tuple with such values");
+}
+
 #[test]
 fn what_tuples_can_do() {
     accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
     accepts("def f(a: (T, T, T, T, T, T, T, T), b: (T,)) -> u64 for T: Hash = a.hash() + b.hash()");
-    let nine = "(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+    accepts("def f() -> bool = (1, 2, 3, 4, 5, 6, 7, 8, 9, \"a\") == (1, 2, 3, 4, 5, 6, 7, 8, 9, \"b\") and () == ()");
     for (code, message) in [
-        (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
-        (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
         ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
         ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),

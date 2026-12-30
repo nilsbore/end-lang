@@ -23,7 +23,7 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
 pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
     let tokens = match lex(source) {
         Ok(tokens) => tokens,
-        Err(errors) => return (Program { defs: Vec::new(), maybe_sizes: BTreeSet::new() }, errors),
+        Err(errors) => return (Program { defs: Vec::new(), maybe_sizes: BTreeSet::new(), lengths: BTreeSet::new() }, errors),
     };
     let mut parser = Parser {
         columns: columns(source, &tokens),
@@ -32,6 +32,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         nesting: 0,
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
+        lengths: BTreeSet::new(),
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -44,7 +45,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
             }
         }
     }
-    (Program { defs, maybe_sizes: parser.maybe_sizes }, errors)
+    (Program { defs, maybe_sizes: parser.maybe_sizes, lengths: parser.lengths }, errors)
 }
 
 /// How much the line of each token is indented, and whether it is the first one there.
@@ -81,6 +82,7 @@ struct Parser {
     nesting: usize,
     /// See `Program`.
     maybe_sizes: BTreeSet<String>,
+    lengths: BTreeSet<usize>,
 }
 
 // Token access
@@ -710,8 +712,22 @@ impl Parser {
     }
 
     fn type_parameter(&mut self) -> Parse<Item> {
+        // Both words are only special here, because they are good names for variables.
+        let is_part = |token: &Token| match token {
+            // `T: tuple without copy` is about a type with this name.
+            Token::Ident(word) => word != "without",
+            Token::Type | Token::LBrace => true,
+            token => is_builtin_type(token),
+        };
+        if matches!((self.peek_at(1), self.peek_at(2)), (Token::Colon, Token::Ident(word)) if word == "tuple") && is_part(self.peek_at(3)) {
+            let (name, name_span) = self.name("a type parameter")?;
+            self.advance();
+            let start = self.span().start;
+            self.advance();
+            let part = Box::new(self.type_()?);
+            return Ok(Item { name, name_span, ty: (Type::AnyTuple(part), self.span_from(start)), private: false });
+        }
         let mut item = self.typed_name("a type parameter")?;
-        // Only a special word here, because it is a good name for a variable.
         if matches!(&item.ty.0, Type::Ident(name) if name.to_string() == "size") {
             item.ty.0 = Type::AnySize;
         }
@@ -893,6 +909,7 @@ impl Parser {
                 if items.len() == 1 && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
+                    self.lengths.insert(items.len());
                     Type::Tuple(items)
                 }
             }
@@ -1239,6 +1256,7 @@ impl Parser {
                 if items.len() == 1 && !parser.has_trailing_comma() {
                     return Ok(items.remove(0));
                 }
+                parser.lengths.insert(items.len());
                 return Ok(Pattern::Tuple(items, parser.span_from(span.start)));
             }
             if parser.eat(&Token::LBrace) {
@@ -1581,6 +1599,7 @@ impl Parser {
                 if items.len() == 1 && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
+                    self.lengths.insert(items.len());
                     Expr::Tuple(items)
                 }
             }
