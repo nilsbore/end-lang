@@ -295,6 +295,12 @@ export def trait ToJson for T: type = {
     toJson: (T) -> Json,
 }
 
+# `def ToJson & Person` makes an object with all fields, under their names.
+def template (ToJson & T).toJson(self: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    for field in T.fields: all.mut.push((field.name, field.of(self).toJson()))
+    object(all)
+
 def digits(text: String) -> Json = Number({text})
 
 def (ToJson & Json).toJson(self: Json) -> Json = self.share

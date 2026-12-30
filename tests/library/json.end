@@ -112,3 +112,12 @@ def test "parts that can be missing, and lists" =
                 | Ok(tags) => n.toString() + " " + tags.toString()
     assertEqual((read("{}"), read("{\"n\":1,\"tags\":[\"a\",\"b\"]}"), read("{\"n\":null,\"tags\":[]}")), ("None None", "Some(1) Some([a, b])", "None Some([])"))
     assertEqual((read("{\"n\":\"1\"}"), read("{\"tags\":[\"a\",2]}")), ("n should be an integer, but is a text", "tags[1] should be a text, but is 2"))
+
+def type Person = {name: String, age: i32, home: Option[City]}
+def type City = {zip: i32, name: String}
+def ToJson & Person
+def ToJson & City
+
+def test "a type can ask to be written with all fields" =
+    let ada = Person(name = "Ada", age = 36, home = Some(City(zip = 1, name = "London")))
+    assertEqual(ada.toJson().toString(), "{\"name\":\"Ada\",\"age\":36,\"home\":{\"zip\":1,\"name\":\"London\"}}")

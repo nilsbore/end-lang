@@ -108,6 +108,8 @@
   "mut"
   (private)
   (lazy)
+  (template)
+  (each)
   (without_copy)
 ] @keyword.storage.modifier
 

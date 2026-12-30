@@ -19,7 +19,7 @@ mod names;
 mod patterns;
 pub mod permissions;
 mod sizes;
-mod tuples;
+mod parts;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
@@ -130,7 +130,7 @@ fn check_all<'a>(
         programs.push((programs.len(), source.path.clone(), source.imports.clone(), source.has_c, source.program));
     }
     let sizes = Arc::new(Sizes::default());
-    let mut names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
+    let names = parallel::map(threads, &programs, |(module, path, imports, has_c, program)| {
         let mut names = Names::collect(*module, path.clone(), imports.clone(), program, sizes.clone());
         names.is_indexing = is_indexing;
         names.has_c = *has_c;
@@ -138,7 +138,6 @@ fn check_all<'a>(
     });
     // So that a tuple of a function with few of them always finds the same implementations, `()` is always there.
     let lengths: BTreeSet<usize> = names.iter().flat_map(|names| names.lengths).copied().chain([0]).collect();
-    names.iter_mut().for_each(|names| names.add_lengths(&lengths));
     let modules: Vec<usize> = (0..names.len()).collect();
     let definitions = Definitions(names);
     let names = &definitions.0;
@@ -151,7 +150,7 @@ fn check_all<'a>(
             interfaces.push(interface);
             errors.extend(problems.into_iter().map(|problem| (module, problem)));
         }
-        let (env, problems) = interface::merge(interfaces, is_first && sizes.is_missing());
+        let (env, problems) = interface::merge(interfaces, &lengths, is_first && sizes.is_missing());
         errors.extend(problems);
         (env, errors)
     };
@@ -179,7 +178,7 @@ fn check_all<'a>(
     // Others only need those that are generic, or for C.
     let is_skipped = |id: FuncId| {
         let is_known = known.get(id.module).copied().unwrap_or(false) && !env.is_library(id.module);
-        is_known && env.func(id).generics.is_empty() && !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body)
+        is_known && env.func(id).generics.is_empty() && (env.func(id).made.is_some() || !foreign::is_foreign(&env, id, &names[id.module].funcs[id.index].func.body))
     };
 
     let mut work = Vec::new();
@@ -267,15 +266,16 @@ fn computed_sizes(names: &[Names], env: &Env) -> Vec<ConstId> {
 
 fn hidden(names: &Names, interface: &Interface) -> Hidden {
     let mut hidden = Hidden::default();
-    for (ast, def) in names.funcs.iter().zip(&interface.funcs).filter(|(ast, _)| ast.made.is_none()) {
+    // Those that were made come last, and have no text of their own.
+    for (ast, def) in names.funcs.iter().zip(&interface.funcs) {
         let body = match &*ast.func.body {
             AssignExpr::Expr(body) => body.1.clone(),
             AssignExpr::BlockExpr(_, span) => span.clone(),
         };
         if !def.generics.is_empty() {
             hidden.generic.push(ast.func.ident_span.start..body.end);
-        } else if !ast.func.is_derived && !foreign::is_body(&ast.func.body) {
-            // Nobody has written the body of a derived one, and what is written in C looks different from outside.
+        } else if !foreign::is_body(&ast.func.body) {
+            // What is written in C looks different from outside.
             hidden.bodies.push(body);
         }
     }

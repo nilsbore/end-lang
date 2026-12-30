@@ -15,7 +15,7 @@ pub fn verify(checked: &Checked) {
         assert_eq!(bodies.funcs.len(), env.modules[module].funcs.len());
         assert_eq!(bodies.consts.len(), env.modules[module].consts.len());
         for (index, (def, body)) in env.modules[module].funcs.iter().zip(&bodies.funcs).enumerate() {
-            if checked.skipped.contains(&FuncId { module, index }) || def.is_for_tuples() {
+            if checked.skipped.contains(&FuncId { module, index }) || def.is_for_parts() {
                 continue;
             }
             let params = body.locals.iter().zip(&def.params);
@@ -85,7 +85,7 @@ impl<'a> Verifier<'a> {
         self.known(ty);
         match &expr.kind {
             ExprKind::Builtin => {}
-            ExprKind::Fields(..) => panic!("this loop has to be written out: {:?}", expr),
+            ExprKind::Fields(..) | ExprKind::PartName(_) => panic!("this loop has to be written out: {:?}", expr),
             ExprKind::Error => panic!("an error was not reported: {:?}", expr),
             ExprKind::Literal(literal) => assert!(
                 match (literal, ty) {
@@ -388,6 +388,7 @@ impl<'a> Verifier<'a> {
     fn pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Any => {}
+            Pattern::Each { .. } => panic!("this has to be written out: {:?}", pattern),
             Pattern::Bind(id) => self.equal(&self.locals[*id].ty, ty),
             Pattern::Held(hold, inner) => match ty {
                 Ty::Held(other, ty) if hold == other => self.pattern(inner, ty),

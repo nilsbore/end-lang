@@ -96,8 +96,8 @@ export def Date.plusMonths(self: Date, months: i32) -> Date =
 export def Date.daysUntil(self: Date, other: Date) -> i32 = other.days - self.days
 
 def Equal & Date
-def (Order & Date).compare(a: Date, b: Date) -> i32 = a.days.compare(b.days)
-def (Hash & Date).hash(date: Date) -> u64 = date.days.hash()
+def Order & Date
+def Hash & Date
 
 def padded(n: i32, width: i32) -> String =
     let text = n.toString()
@@ -134,8 +134,8 @@ export def DateTime.minute(self: DateTime) -> i32 = self.second_of_day / 60 % 60
 export def DateTime.second(self: DateTime) -> i32 = self.second_of_day % 60
 
 def Equal & DateTime
-def (Order & DateTime).compare(a: DateTime, b: DateTime) -> i32 = (a.date, a.second_of_day).compare((b.date, b.second_of_day))
-def (Hash & DateTime).hash(time: DateTime) -> u64 = (time.date, time.second_of_day).hash()
+def Order & DateTime
+def Hash & DateTime
 
 # Such as `2024-03-31T12:00:00`.
 def (ToString & DateTime).toString(self: DateTime) -> String =
@@ -192,8 +192,8 @@ export def Moment.subtract(self: Moment, earlier: Moment) -> Duration =
     seconds(f64(self.seconds - earlier.seconds) + f64(self.nanoseconds - earlier.nanoseconds) / 1000000000.0)
 
 def Equal & Moment
-def (Order & Moment).compare(a: Moment, b: Moment) -> i32 = (a.seconds, a.nanoseconds).compare((b.seconds, b.nanoseconds))
-def (Hash & Moment).hash(moment: Moment) -> u64 = (moment.seconds, moment.nanoseconds).hash()
+def Order & Moment
+def Hash & Moment
 
 # The seconds that a zone is ahead of UTC at some time.
 def Zone.ahead(self: Zone, seconds: i64) -> i32 = match self:

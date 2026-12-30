@@ -4,6 +4,7 @@
 use super::body::{check_const, check_func};
 use super::index::Index;
 use super::names::Names;
+use super::parts::Extra;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::{Diagnostic, Span};
@@ -102,8 +103,9 @@ pub struct Local {
     /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
     pub part_of: Option<String>,
     pub holding: Holding,
-    /// It is the `field` of `for field in T.fields`, and this parameter stands for the type of that field. The variable has the position.
-    pub part: Option<Param>,
+    /// It is the `field` of `for field in T.fields`, or the `variant` of `each variant(values)`. This parameter stands for the type of that field, or for a tuple of
+    /// the values. The variable has the position.
+    pub part: Option<(Extra, Param)>,
 }
 
 /// What a variable is at run time.
@@ -133,10 +135,12 @@ pub enum ExprKind {
     Local(LocalId),
     Const(ConstId),
     /// The number that a type parameter like `N: size` stands for.
-    /// Also how many values a `T: tuple Order` has.
+    /// Also how many fields a `T: tuple Order` has.
     Size(Ty),
-    /// What a loop over `T.fields` goes through: the tuple, and what stands for the type of a field in there. Only in functions that are
-    /// written for all tuples. A part of such a tuple is an `Index` there.
+    /// The name of the field or variant that this variable is for.
+    PartName(LocalId),
+    /// What a loop over `T.fields` goes through: the tuple, and what stands for the type of a field in there. Only in functions that
+    /// are written for the parts of a type. A field of that is an `Index` there, and `T.values(x)` a `.share` with another type.
     Fields(Ty, Ty),
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
@@ -241,6 +245,8 @@ pub enum Pattern {
     Variant { of: Cases, index: usize, values: Vec<Pattern> },
     /// For an `A | B | C`, any of the types that a name stands for, such as `B | C`. What is in it is for all of them.
     Several { of: Vec<Ty>, part: Ty, inner: Box<Pattern> },
+    /// `each variant(values)`, for all variants of an enum, with the type of its values as a tuple. Or `variant(values)`, for the same one as before.
+    Each { variant: LocalId, part: Ty, is_same: bool, values: Option<LocalId> },
     /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
     /// have the others.
     Part(Ty, Box<Pattern>),
@@ -271,6 +277,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::PartName(_)
             | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -337,6 +344,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::PartName(_)
             | ExprKind::Fields(..)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
@@ -440,16 +448,21 @@ impl Pattern {
         match self {
             Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) => each(id),
+            Pattern::Each { variant, values, .. } => {
+                each(variant);
+                values.iter_mut().for_each(each);
+            }
             Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => inner.variables(each),
             Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter_mut().for_each(|value| value.variables(each)),
             Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| value.variables(each)),
         }
     }
 
-    fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+    pub fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match self {
             Pattern::Any | Pattern::Bind(_) => {}
             Pattern::Is(value) => value.visit(on_type, &mut |_| {}),
+            Pattern::Each { part, .. } => on_type(part),
             Pattern::Held(_, inner) => inner.types(on_type),
             Pattern::Part(ty, inner) => {
                 on_type(ty);

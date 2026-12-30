@@ -36,6 +36,8 @@ module.exports = grammar({
   supertypes: $ => [$._definition, $._statement, $._expression, $._type, $._pattern],
 
   conflicts: $ => [
+    // `def template(x: i32)` is a function with this name.
+    [$._member_name, $._template],
   ],
 
   rules: {
@@ -121,7 +123,10 @@ module.exports = grammar({
     function_definition: $ => seq(
       optional('export'),
       'def',
-      optional(seq(field('owner', $._owner), '.')),
+      optional(choice(
+        seq(field('owner', $._owner), '.'),
+        seq($._template, '(', field('owner', $.intersection_type), ')', '.'),
+      )),
       field('name', $.function_name),
       $.parameters,
       '->',
@@ -130,6 +135,9 @@ module.exports = grammar({
       '=',
       field('body', $._function_body),
     ),
+
+    // `def template (Show & T).show(...)`, where it is an ordinary name everywhere else
+    _template: $ => alias($.identifier, $.template),
 
     // `def (Show & Box).show(...)`
     _owner: $ => choice($._simple_type, prec(3, seq('(', $.intersection_type, ')'))),
@@ -161,7 +169,7 @@ module.exports = grammar({
     // `def Equal & Pair[T, U] for T: Equal, U: Equal`
     implementation: $ => seq('def', field('type', $.intersection_type), optional($.type_parameters)),
 
-    open: $ => seq(optional('export'), 'open', field('type', choice($._simple_type, $.intersection_type)), optional($.type_parameters)),
+    open: $ => seq(optional('export'), 'open', optional($._template), field('type', choice($._simple_type, $.intersection_type)), optional($.type_parameters)),
 
     close: $ => seq('close', field('type', choice($._simple_type, $.intersection_type))),
 
@@ -174,12 +182,12 @@ module.exports = grammar({
     type_parameter: $ => prec.right(seq(
       field('name', alias($.identifier, $.type_identifier)),
       ':',
-      field('bound', choice($._type, $.tuple_bound)),
+      field('bound', choice($._type, $.parts_bound)),
       optional($.without_copy),
     )),
 
-    // `for T: tuple Order`, where `tuple` is an ordinary name everywhere else
-    tuple_bound: $ => seq(alias($.identifier, $.primitive_type), $._type),
+    // `for T: tuple Order`, also with `fields` and `variants`, which are ordinary names everywhere else
+    parts_bound: $ => seq(alias($.identifier, $.primitive_type), $._type),
 
     _function_body: $ => choice($._value_body, $.assignment),
 
@@ -477,6 +485,7 @@ module.exports = grammar({
       $.tuple_pattern,
       $.field_pattern,
       $.variant_pattern,
+      $.each_pattern,
     ),
 
     wildcard: _ => '_',
@@ -499,6 +508,9 @@ module.exports = grammar({
       commas($._pattern),
       ')',
     ),
+
+    // `each variant(values)`
+    each_pattern: $ => seq(alias($.identifier, $.each), field('name', $.identifier), optional(seq('(', commas($._pattern), ')'))),
 
     // Literals
 

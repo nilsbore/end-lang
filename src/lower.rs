@@ -527,7 +527,7 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Literal(_) => unreachable!("literals are constants"),
-            ExprKind::Builtin | ExprKind::Fields(..) | ExprKind::Error => unreachable!("{:?}", expr),
+            ExprKind::Builtin | ExprKind::PartName(_) | ExprKind::Fields(..) | ExprKind::Error => unreachable!("{:?}", expr),
             ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let place = self.place(expr);
                 self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
@@ -872,6 +872,7 @@ impl<'a> Lowering<'a> {
     fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
             Pattern::Any | Pattern::Is(_) => {}
+            Pattern::Each { .. } => unreachable!("{:?}", pattern),
             Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
                 self.locals[*id].kind = LocalKind::Pointer;
                 self.locals[*id].needs = vec![value.local];

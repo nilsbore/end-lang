@@ -596,12 +596,41 @@ def (Equal & T).equals(a: T, b: T) -> bool for T: tuple Equal =
         if field.of(a) != field.of(b): return false
     true
 
+# `def Equal & Person` compares all fields, and `def Equal & Color` the variants and their values.
+
+def template (Equal & T).equals(a: T, b: T) -> bool for T: fields Equal =
+    for field in T.fields:
+        if field.of(a) != field.of(b): return false
+    true
+
+def template (Equal & T).equals(a: T, b: T) -> bool for T: variants Equal = match a:
+    | each variant(values) => match b:
+        | variant(others) => values == others
+        | _ => false
+
 # The first values that differ decide.
 def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
     for field in T.fields:
         let order = field.of(a).compare(field.of(b))
         if order != 0: return order
     0
+
+# The same for types that ask for it, with `def Order & Date`. Fields count in the order of the definition, and so do variants.
+
+def template (Order & T).compare(a: T, b: T) -> i32 for T: fields Order =
+    for field in T.fields:
+        let order = field.of(a).compare(field.of(b))
+        if order != 0: return order
+    0
+
+def template (Order & T).compare(a: T, b: T) -> i32 for T: variants Order =
+    let first = match a:
+        | each variant(values) => match b:
+            | variant(others) => return values.compare(others)
+            | _ => variant.position
+    let second = match b:
+        | each variant => variant.position
+    first - second
 
 # Change a variable, and get what was in it before.
 export def replace(place: mut T, value: given T) -> T for T: type =
@@ -922,6 +951,16 @@ def (Hash & T).hash(x: T) -> u64 for T: tuple Hash =
         let hash = field.of(x).hash()
         result = if field.position == 0: hash else: combinedHash(result, hash)
     result
+
+def template (Hash & T).hash(x: T) -> u64 for T: fields Hash =
+    let result: u64 = 0
+    for field in T.fields:
+        let hash = field.of(x).hash()
+        result = if field.position == 0: hash else: combinedHash(result, hash)
+    result
+
+def template (Hash & T).hash(x: T) -> u64 for T: variants Hash = match x:
+    | each variant(values) => combinedHash(variant.position.hash(), values.hash())
 
 def (Hash & Vec[T]).hash(x: Vec[T]) -> u64 for T: Hash =
     let result = x.len().hash()

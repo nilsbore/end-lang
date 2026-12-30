@@ -1,0 +1,15 @@
+true
+[Red#0(), Green#1(), Mixed#2(1, "z"), Mixed#2(2, "a"), Mixed#2(2, "b")]
+[0, 0, 4, 4, 4]
+true
+true
+Node#1(Node#1(Leaf#0(), 1, Leaf#0()), 2, Leaf#0())
+true
+{0year = 2024, 1month = 2, 2day = 3, 3what = Mixed#2(3, "c")}(2024, 2, 3, Mixed#2(3, "c"))
+true
+true
+Red#0(){0x = 1, 1y = "c"}(1, "c")
+1
+[fields 2, Many, xy, One, z!, z!, w, xy, One, z!, z!, w, ab]
+1
+6

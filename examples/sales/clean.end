@@ -29,7 +29,7 @@ def (ToString & Invalid).toString(self: Invalid) -> String = self.column + " is 
 def (ToString & UnknownProduct).toString(self: UnknownProduct) -> String = "unknown product " + self.code
 
 def (ToString & Date).toString(self: Date) -> String = join([self.year.toString(), two(self.month), two(self.day)], "-")
-def (Order & Date).compare(a: Date, b: Date) -> i32 = (a.year, a.month, a.day).compare((b.year, b.month, b.day))
+def Order & Date
 
 export def two(n: i32) -> String = if n < 10: "0" + n.toString()
 else: n.toString()

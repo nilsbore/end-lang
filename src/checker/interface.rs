@@ -7,9 +7,9 @@ use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
 use super::sizes::{self, Size};
-use super::tuples;
+use super::parts;
 use super::types::*;
-use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
+use crate::ast::{self, PartsKind, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
 use crate::library;
 use crate::diagnostics::{Diagnostic, Note, Span, Spanned};
@@ -282,8 +282,8 @@ impl<'a> Resolver<'a> {
                 self.error(format!("`{}` is a size, not a type", ty), span);
                 parts.failed = true;
             }
-            Type::AnyTuple(_) => {
-                self.error("`tuple` is only possible as the bound of a type parameter", span);
+            Type::Parts(kind, _) => {
+                self.error(format!("`{}` is only possible as the bound of a type parameter", kind), span);
                 parts.failed = true;
             }
             Type::Opaque => {
@@ -624,7 +624,7 @@ impl<'a> Resolver<'a> {
             .enumerate()
             .map(|(index, arg)| {
                 let (bound, parts) = match &arg.ty.0 {
-                    Type::AnyTuple(part) => (Bound::default(), Some(self.part_bound(part))),
+                    Type::Parts(kind, part) => (Bound::default(), Some((*kind, self.part_bound(part)))),
                     _ => (self.bound(first + index, &arg.ty), None),
                 };
                 GenericParam {
@@ -639,11 +639,11 @@ impl<'a> Resolver<'a> {
             .collect()
     }
 
-    /// What each value of a tuple provides. That is no claim about the tuple itself.
+    /// What each part of a type provides. That is no claim about the type itself.
     fn part_bound(&mut self, ty: &Spanned<Type>) -> Bound {
         let claims = std::mem::take(&mut self.claims);
         // Whatever the bound says about itself is about a value, which has no name.
-        self.params.push(TypeParam { name: "a value of the tuple".into(), is_size: false });
+        self.params.push(TypeParam { name: "a part".into(), is_size: false });
         let bound = self.bound(self.params.len() - 1, ty);
         self.params.pop();
         self.claims = claims;
@@ -750,10 +750,23 @@ impl<'a> Resolver<'a> {
             without_copy: def.without_copy.is_some(),
             is_foreign,
             body,
+            order: self.field_order(&def.ty),
             places: places(&def.ty),
             private,
             required_traits,
             claims: self.finish(),
+        }
+    }
+
+    fn field_order(&self, (ty, _): &Spanned<Type>) -> Vec<FieldOrder> {
+        match ty {
+            Type::Struct(items) => items.iter().map(|item| FieldOrder::Field(item.name.clone())).collect(),
+            Type::Intersection(a, b) => self.field_order(a).into_iter().chain(self.field_order(b)).collect(),
+            Type::Ident(name) => match self.lookup(&name.path[0].0) {
+                Some(Symbol::Type(id)) => vec![FieldOrder::Of(id)],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 
@@ -1143,14 +1156,17 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let mut impls: Vec<ImplDef> = Vec::new();
     // What each `open` block is for, and its type parameters.
     let mut blocks = Vec::new();
-    for open in &own.opens {
+    for (index, open) in own.opens.iter().enumerate() {
         let generics = resolver.generics(&open.generics);
         let owner = resolver.method_owner(&open.ty);
         let owner = add_owner(&mut resolver, &mut impls, module, owner, &generics, &open.ty.1);
+        if let (Some(Owner::Impl(id)), true) = (&owner, own.asking.contains(&index)) {
+            impls[id.index].asked.push(open.ty.1.clone());
+        }
         blocks.push((owner, generics));
     }
     let mut funcs = Vec::new();
-    for (index, item) in own.funcs.iter().enumerate().filter(|(_, item)| item.made.is_none()) {
+    for (index, item) in own.funcs.iter().enumerate() {
         let id = FuncId { module, index };
         let (block_owner, generics, exported) = match item.open {
             Some(open) => {
@@ -1190,15 +1206,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         funcs.push(func);
     }
-    // For each length that a tuple has somewhere, as if somebody had written that.
-    for item in &own.funcs {
-        let Some((from, length)) = item.made else { continue };
-        let id = FuncId { module, index: funcs.len() };
-        let func = tuples::func(&funcs[from], &mut impls, from, id, length);
-        funcs.push(func);
-    }
-    let misplaced = types_with_tuples(&own.types, &own.traits, &funcs, &impls);
-    misplaced.into_iter().for_each(|span| resolver.error(tuples::ONLY_IMPLEMENTATIONS, &span));
+    check_parts(&mut resolver, own, &funcs, &impls);
     errors.append(&mut resolver.errors);
     let index = std::mem::take(&mut resolver.index);
 
@@ -1206,31 +1214,70 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let exported = exported.map(|(name, _)| name.to_string()).collect();
     let path = own.path.clone();
     let interface =
-        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
+        Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_values: own.has_values, has_c: own.has_c, index };
     (interface, errors)
 }
 
-/// Where `T: tuple Order` is written, but not for what a trait is implemented for.
-fn types_with_tuples(types: &[&ast::DefType], traits: &[&ast::Trait], funcs: &[FuncDef], impls: &[ImplDef]) -> Vec<Span> {
-    let written = types.iter().flat_map(|def| &def.generics).chain(traits.iter().map(|def| &def.generics)).flat_map(|generics| &generics.args);
-    let mut found: Vec<Span> = written.filter(|item| matches!(item.ty.0, Type::AnyTuple(_))).map(|item| item.ty.1.clone()).collect();
+fn kind_of(generics: &[GenericParam]) -> Option<PartsKind> {
+    generics.iter().find_map(|param| param.parts.as_ref()).map(|(kind, _)| *kind)
+}
+
+/// Bounds such as `tuple Order` are only for what a trait is implemented for, and some of them need a `template`.
+fn check_parts(resolver: &mut Resolver, own: &Names, funcs: &[FuncDef], impls: &[ImplDef]) {
+    let written = own.types.iter().flat_map(|def| &def.generics).chain(own.traits.iter().map(|def| &def.generics)).flat_map(|generics| &generics.args);
+    let mut found: Vec<(PartsKind, Span)> = Vec::new();
+    for item in written {
+        if let Type::Parts(kind, _) = item.ty.0 {
+            found.push((kind, item.ty.1.clone()));
+        }
+    }
     let mut wrong = |generics: &[GenericParam], target: Option<&Ty>| {
-        for (index, param) in generics.iter().enumerate().filter(|(_, param)| param.parts.is_some()) {
-            if !matches!(target, Some(Ty::Param(found)) if found.index == index) && !found.contains(&param.written.span) {
-                found.push(param.written.span.clone());
+        for (index, param) in generics.iter().enumerate() {
+            let Some((kind, _)) = param.parts else { continue };
+            let place = (kind, param.written.span.clone());
+            if !matches!(target, Some(Ty::Param(found)) if found.index == index) && !found.contains(&place) {
+                found.push(place);
             }
         }
     };
-    for def in funcs {
+    let mut templates: Vec<(Option<PartsKind>, bool, String, Span)> = Vec::new();
+    for (def, item) in funcs.iter().zip(&own.funcs) {
         match def.owner {
             Owner::Impl(id) => wrong(&def.generics, Some(&impls[id.index].target)),
             // Something else was wrong.
-            Owner::Type(Ty::Error) => {}
+            Owner::Type(Ty::Error) => continue,
             _ => wrong(&def.generics, None),
+        }
+        if item.open.is_none() {
+            let trait_ = item.func.ty.as_ref().map_or(String::new(), |ty| ty.0.to_string());
+            templates.push((kind_of(&def.generics), item.func.is_template, trait_, def.span.clone()));
         }
     }
     impls.iter().for_each(|def| wrong(&def.generics, Some(&def.target)));
-    found
+    for open in &own.opens {
+        let kind = open.generics.iter().flat_map(|generics| &generics.args).find_map(|item| match item.ty.0 {
+            Type::Parts(kind, _) => Some(kind),
+            _ => None,
+        });
+        templates.push((kind, open.is_template, open.ty.0.to_string(), open.ty.1.clone()));
+    }
+    if !found.is_empty() {
+        found.into_iter().for_each(|(kind, span)| resolver.error(parts::only_implementations(kind), &span));
+        return;
+    }
+    for (kind, is_template, trait_, span) in templates {
+        let trait_ = trait_.split(" & ").next().unwrap_or_default();
+        let message = match (kind, is_template) {
+            (Some(PartsKind::Tuple), true) => "all tuples have this without asking for it. Leave out the word `template`".to_string(),
+            (Some(kind @ (PartsKind::Fields | PartsKind::Variants)), false) => format!(
+                "this would give `{0}` to every type with such {1}. Write `template` in front of it, and `def {0} & X` for each type that has it",
+                trait_, kind
+            ),
+            (None, true) => "a template goes through the parts of a type, as with `for T: fields type` or `for T: variants type`".to_string(),
+            _ => continue,
+        };
+        resolver.error(message, &span);
+    }
 }
 
 /// Turns `x: mut {name: String}` into `x: mut T` with `for T: {name: String}`.
@@ -1284,7 +1331,7 @@ fn add_owner(
     if target.any(&mut |ty| matches!(ty, Ty::Sum(..))) {
         return error(resolver, "a trait is implemented for one size, or for all as `N`, since nothing else tells which one to use");
     }
-    let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target);
+    let existing = impls.iter().position(|other| other.trait_ == trait_ && other.target == target && kind_of(&other.generics) == kind_of(generics));
     let index = existing.unwrap_or_else(|| {
         impls.push(ImplDef {
             trait_,
@@ -1293,7 +1340,8 @@ fn add_owner(
             methods: BTreeMap::new(),
             span: span.clone(),
             claims,
-            made: None,
+            is_made: false,
+            asked: Vec::new(),
         });
         impls.len() - 1
     });
@@ -1301,7 +1349,7 @@ fn add_owner(
 }
 
 /// Combine the interfaces. The errors are paired with the module they are in.
-pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(usize, Diagnostic)>) {
+pub fn merge(modules: Vec<Interface>, lengths: &BTreeSet<usize>, leaves_out_unknown: bool) -> (Env, Vec<(usize, Diagnostic)>) {
     let mut env = Env { modules, ..Env::default() };
     let mut errors = Vec::new();
     break_cycles(&mut env, &mut errors);
@@ -1352,6 +1400,7 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
     }
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
+    errors.extend(parts::add_functions(&mut env, lengths));
 
     for module in 0..env.modules.len() {
         for index in 0..env.modules[module].traits.len() {
@@ -1367,16 +1416,15 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
             if leaves_out_unknown && has_error {
                 continue;
             }
-            // Those for each length are used instead.
-            if env.impl_(id).is_for_tuples() {
-                env.for_tuples.entry(trait_).or_default().push(id);
+            // What is made from these is used instead.
+            if env.impl_(id).parts().is_some() {
                 continue;
             }
             let others = env.impls_of.get(&trait_).cloned().unwrap_or_default();
             if let Some(other) = others.iter().find(|other| overlap(&env, id, **other)) {
-                let target = match env.impl_(*other).made {
-                    Some(_) => "every tuple with such values".to_string(),
-                    None => format!("`{}`", env.show(&env.impl_(*other).target)),
+                let target = match env.impl_(*other).is_made {
+                    true => "every tuple with such values".to_string(),
+                    false => format!("`{}`", env.show(&env.impl_(*other).target)),
                 };
                 let message = format!("`{}` is already implemented for {}", env.show_trait(&env.impl_(*other).trait_), target);
                 let error = (module, Diagnostic::new(message, env.impl_(id).span.clone()));
@@ -1463,7 +1511,7 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
 }
 
 /// Whether some type matches both implementations.
-fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
+pub fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
     let mut infer = Infer::new(env, &[]);
     let mut types = |id: ImplId| {
         let def = env.impl_(id);

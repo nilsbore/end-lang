@@ -461,7 +461,7 @@ fn constants_that_are_sizes_can_be_renamed() {
 #[test]
 fn everything_in_the_examples_can_be_renamed() {
     std::thread::scope(|scope| {
-        for name in ["settings", "todo", "sales"] {
+        for name in ["settings", "todo", "sales", "../tests/run/templates"] {
             scope.spawn(move || {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
                 let mut editor = Editor::new(&root);

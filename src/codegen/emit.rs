@@ -681,9 +681,12 @@ impl<'a> ModuleWriter<'a> {
     /// The module of the source code of a function.
     pub fn home(&self, instance: &Instance) -> usize {
         match instance {
-            Instance::Func(id, _) | Instance::Borrowing(id, _) => id.module,
+            Instance::Func(id, _) | Instance::Borrowing(id, _) => self.program.env.written(*id).module,
             Instance::Const(id) => id.module,
-            Instance::Closure(id, _) => id.module(),
+            Instance::Closure(id, _) => match id.definition {
+                Definition::Func(id) => self.program.env.written(id).module,
+                Definition::Const(id) => id.module,
+            },
             _ => self.module,
         }
     }

@@ -43,7 +43,7 @@ def (ToJson & Folder).toJson(self: Folder) -> Json = object([
     ("permissions", self.permissions.toString().toJson()),
 ])
 
-def (ToJson & Link).toJson(self: Link) -> Json = object([("path", self.path.toJson()), ("target", self.target.toJson())])
+def ToJson & Link
 
 def (ToJson & Snapshot).toJson(self: Snapshot) -> Json = object([
     ("version", 2.toJson()),

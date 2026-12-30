@@ -9,7 +9,7 @@
 
 use super::borrows::{bound, takes};
 use super::infer::Infer;
-use super::tuples::{is_part_name, part_name};
+use super::parts::{is_part_name, part_name};
 use super::typed::*;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Permission, PermissionKind};
@@ -412,7 +412,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             ExprKind::Local(_) => unreachable!("a path"),
-            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::Fields(..) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
+            ExprKind::Literal(_) | ExprKind::Size(_) | ExprKind::PartName(_) | ExprKind::Fields(..) | ExprKind::Builtin | ExprKind::Error => Mode::Owned,
             ExprKind::Const(_) => Mode::Shared,
             ExprKind::Func(id, args) => {
                 let func = self.env.func(*id);
@@ -1388,6 +1388,7 @@ impl<'a> Checker<'a> {
                     self.aliases.insert(*id, source.clone());
                 }
             }
+            Pattern::Each { values, .. } => values.iter().for_each(|id| self.bind(&Pattern::Bind(*id), mode, source)),
             Pattern::Held(_, inner) => self.bind(inner, Mode::Borrowed, &None),
             Pattern::Part(_, inner) | Pattern::Several { inner, .. } => self.bind(inner, mode, source),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
@@ -1429,7 +1430,7 @@ impl<'a> Checker<'a> {
     /// What a pattern does not mention is released once the value is taken apart. For a `Cleanup`, that has to be written.
     fn check_left_out(&mut self, pattern: &Pattern) {
         match pattern {
-            Pattern::Any | Pattern::Is(_) | Pattern::Bind(_) | Pattern::Held(..) => {}
+            Pattern::Any | Pattern::Is(_) | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Held(..) => {}
             Pattern::Part(_, inner) | Pattern::Several { inner, .. } => self.check_left_out(inner),
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().for_each(|value| self.check_left_out(value)),
             Pattern::Fields { of, fields, span } => {
@@ -1564,6 +1565,7 @@ pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
         Pattern::Any | Pattern::Is(_) => false,
         Pattern::Bind(other) => *other == id,
+        Pattern::Each { values, .. } => *values == Some(id),
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => binds(inner, id),
         Pattern::Variant { values, .. } | Pattern::Tuple(values) => {
             values.iter().any(|value| binds(value, id))

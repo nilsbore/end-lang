@@ -11,6 +11,12 @@ def (Show & T).show(self: T) -> String for T: tuple Show =
         text = text + between(field.position) + field.of(self).show()
     text
 
+# For types in other modules, which ask for it
+def template (Show & T).show(self: T) -> String for T: fields Show =
+    let text = "fields"
+    for field in T.fields: text = text + " " + field.name + field.of(self).show()
+    text + T.values(self).show()
+
 def between(position: i32) -> String = if position == 0: " " else: ", "
 
 def spare(n: i32) -> i32 = n - 1

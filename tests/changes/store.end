@@ -1,8 +1,12 @@
 from shapes import largest
-from tools import checked, twice
+from tools import checked, twice, Show
 
 export def type Full = {message: String}
 export def type Missing = {message: String, at: i32}
+# What this makes depends on the text of the template.
+export def type Place = {row: i32, column: i32}
+def Show & Place
+def Equal & Place
 export def type NotStored = Full | Missing
 
 export def limit: i32 = 5

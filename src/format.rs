@@ -299,6 +299,11 @@ impl Formatter {
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
             (Token::Ref | Token::Mut | Token::Given, Token::LBracket) => false,
+            // `def template (Show & T).show(...)`, but not a function with this name
+            (Token::Ident(word), Token::LParen) if word == "template" && left > 0 && self.tokens[left - 1].0 == Token::Def => {
+                let after = self.tokens.get(right + 2).map(|(token, _)| token);
+                matches!(after, Some(Token::Amp | Token::LBracket | Token::DoubleColon))
+            }
             (_, Token::LParen | Token::LBracket) => !self.is_value(left),
             _ => true,
         }
@@ -341,6 +346,7 @@ mod tests {
             "def f(g:mut (i32)->(),h:(mut T)->())->() for T:type=h (x . mut )",
             "def f(g: mut (i32) -> (), h: (mut T) -> ()) -> () for T: type = h(x.mut)\n",
         );
+        becomes("def template(S&T) . s(x:T)->i32 for T:fields  S=1\ndef template (x:i32)->i32=x\n", "def template (S & T).s(x: T) -> i32 for T: fields S = 1\ndef template(x: i32) -> i32 = x\n");
         becomes("def a: i32 = f(fn ( x )=>x , fn y=>y , [ [1],[] ])", "def a: i32 = f(fn(x) => x, fn y => y, [[1], []])\n");
         becomes("def f() -> P = g( * * a,x = b*c , ** d . give)", "def f() -> P = g(**a, x = b * c, **d.give)\n");
         becomes("def f() -> P = { a ,b . give,c={ d } }", "def f() -> P = {a, b.give, c = {d}}\n");

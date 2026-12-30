@@ -148,6 +148,10 @@
         "named": true
       },
       {
+        "type": "each_pattern",
+        "named": true
+      },
+      {
         "type": "field_pattern",
         "named": true
       },
@@ -874,6 +878,36 @@
     "fields": {}
   },
   {
+    "type": "each_pattern",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_pattern",
+          "named": true
+        },
+        {
+          "type": "each",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "elif",
     "named": true,
     "fields": {
@@ -1232,6 +1266,10 @@
       "types": [
         {
           "type": "parameters",
+          "named": true
+        },
+        {
+          "type": "template",
           "named": true
         },
         {
@@ -1793,9 +1831,13 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "template",
+          "named": true
+        },
         {
           "type": "type_parameters",
           "named": true
@@ -1862,6 +1904,21 @@
         },
         {
           "type": "match",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "parts_bound",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_type",
           "named": true
         }
       ]
@@ -2259,21 +2316,6 @@
     }
   },
   {
-    "type": "tuple_bound",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "_type",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
     "type": "tuple_pattern",
     "named": true,
     "fields": {},
@@ -2385,7 +2427,7 @@
             "named": true
           },
           {
-            "type": "tuple_bound",
+            "type": "parts_bound",
             "named": true
           }
         ]
@@ -2776,6 +2818,10 @@
     "named": false
   },
   {
+    "type": "each",
+    "named": true
+  },
+  {
     "type": "elif",
     "named": false
   },
@@ -2913,6 +2959,10 @@
   },
   {
     "type": "string_content",
+    "named": true
+  },
+  {
+    "type": "template",
     "named": true
   },
   {

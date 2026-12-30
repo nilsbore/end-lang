@@ -454,10 +454,15 @@ def f(a: bool, b: bool, n: i32) -> bool =
           (identifier))))))
 
 ================================================================================
-An implementation for all tuples
+Implementations for the parts of a type
 ================================================================================
 
 def (Show & T).show(self: T) -> String for T: tuple Show = "a"
+def template (Show & T).show(self: T) -> String for T: variants Show = match self:
+    | each variant(values) => values
+    | each other => other
+open template Show & T for T: fields type
+def template(template: i32) -> i32 = template
 
 --------------------------------------------------------------------------------
 
@@ -476,8 +481,62 @@ def (Show & T).show(self: T) -> String for T: tuple Show = "a"
     (type_parameters
       (type_parameter
         (type_identifier)
-        (tuple_bound
+        (parts_bound
           (primitive_type)
           (type_identifier))))
     (string
-      (string_content))))
+      (string_content)))
+  (function_definition
+    (template)
+    (intersection_type
+      (type_identifier)
+      (type_identifier))
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (parts_bound
+          (primitive_type)
+          (type_identifier))))
+    (match
+      (identifier)
+      (arms
+        (arm
+          (each_pattern
+            (each)
+            (identifier)
+            (identifier))
+          (expression_statement
+            (identifier)))
+        (arm
+          (each_pattern
+            (each)
+            (identifier))
+          (expression_statement
+            (identifier))))))
+  (open
+    (template)
+    (intersection_type
+      (type_identifier)
+      (type_identifier))
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (parts_bound
+          (primitive_type)
+          (primitive_type)))))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (identifier)))

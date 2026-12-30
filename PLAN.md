@@ -504,7 +504,8 @@ Choices made on the way, all open to change:
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
 - [x] Implementations for tuples of every length, `for T: tuple Order`
-- [ ] The same for the fields of records and the variants of enums, with `def template`
+- [x] The same for the fields of records and the variants of enums, with `def template`
+- [ ] Building a value from its parts, `const` in expressions, and settings for fields
 
 #### Threads
 
@@ -1111,7 +1112,7 @@ needed if nobody looked at the other one before that was released. This is exact
 
 #### Going through the parts of a type
 
-**Decided (2026-12-30). Tuples are done, records and enums are not.** A trait can say once how a type gets it from its parts: from the values of a tuple, the fields of a record or the variants of an
+**Decided and done (2026-12-30), for reading values. Building them is not.** A trait can say once how a type gets it from its parts: from the values of a tuple, the fields of a record or the variants of an
 enum. That replaces the implementations for each length of a tuple, and extends `def Equal & T` to every trait.
 
 ```python
@@ -1177,11 +1178,19 @@ it is used. A line `def ToJson & Invoice` can only fail because a part does not 
 - `dacapo check` takes 2.5 ms less for every program, 15.8 instead of 18.3 for the smallest. Maps with tuples as keys, sorting and printing are as fast as before
 - Only an implementation can have such a bound, and `T` has to be all that it is for. `Vec[T]` with `T: tuple Order` is an error
 
+**Step 2: records and enums. Done (2026-12-30).** `Equal`, `Order` and `Hash` have templates in the prelude, and `ToJson` in `std.json`, so `derived_equals` is gone from the compiler.
+
+- For the same variant of another value, there is a pattern: `variant(others)`. The first idea was a method that gives an `Option`, which would have to make a tuple also where nobody looks at it
+- `values` and `T.values(x)` have a share of each part, and do not borrow them. A tuple of borrowed values is another type than one of values, and the part of a template that uses it would have to know
+  about both. It costs nothing that could be measured: comparing trees, records and enums is as fast as with the code that the compiler wrote before
+- A line `def Trait & Type` is for all methods of the trait. Writing one of them as well is an error, as it was for `Equal`
+- The order of the fields is that of the definition, so changing that changes what `<` does. For `Order`, that is what everybody expects, and for JSON it does not matter
+- A template cannot use the trait for the whole value, as in `self.show()`. Nobody has needed that yet
+- [ ] `ToJson` for enums. There are several ways to write them, and reading them again has to decide which one is good
+- [ ] `ToString` for records and enums. It would have to decide between something for people and something for whoever looks for a mistake
+
 **The steps after that**
 
-2. **Records and enums.** `T.values(a)` is all fields of a record as a tuple that borrows them, so the loop is written once for each trait:
-   `def template (Equal & T).equals(a: T, b: T) -> bool for T: fields Equal = T.values(a) == T.values(b)`. Then `derived_equals` goes away, and `def Order & Date` can replace
-   `(a.year, a.month, a.day).compare((b.year, b.month, b.day))`. If a line `def Trait & Type` finds no template, it is an error as today
 3. **Building values,** for JSON, TOML and rows of a database. `examples/backup/snapshot.end` and `examples/settings` do this by hand. Nothing can be left out, since the compiler knows all fields.
    The syntax is open. A first idea is `T(for field in T.fields: part.read(field.name)?)`
 4. **`const` in expressions,** as in `const regex("[0-9]+").orPanic()`: a constant without a name, with the same limits and errors, and in the same file. It needs nothing of the above. In a

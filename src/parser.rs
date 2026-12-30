@@ -23,7 +23,7 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
 pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
     let tokens = match lex(source) {
         Ok(tokens) => tokens,
-        Err(errors) => return (Program { defs: Vec::new(), maybe_sizes: BTreeSet::new(), lengths: BTreeSet::new() }, errors),
+        Err(errors) => return (Program { defs: Vec::new(), maybe_sizes: BTreeSet::new(), lengths: BTreeSet::new(), has_values: false }, errors),
     };
     let mut parser = Parser {
         columns: columns(source, &tokens),
@@ -33,6 +33,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
         lengths: BTreeSet::new(),
+        has_values: false,
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -45,7 +46,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
             }
         }
     }
-    (Program { defs, maybe_sizes: parser.maybe_sizes, lengths: parser.lengths }, errors)
+    (Program { defs, maybe_sizes: parser.maybe_sizes, lengths: parser.lengths, has_values: parser.has_values }, errors)
 }
 
 /// How much the line of each token is indented, and whether it is the first one there.
@@ -83,6 +84,7 @@ struct Parser {
     /// See `Program`.
     maybe_sizes: BTreeSet<String>,
     lengths: BTreeSet<usize>,
+    has_values: bool,
 }
 
 // Token access
@@ -356,10 +358,16 @@ impl Parser {
             },
             Token::Open => {
                 self.advance();
+                // Only a special word in front of a trait.
+                let is_template = matches!((self.peek(), self.peek_at(1)), (Token::Ident(word), Token::Ident(_)) if word == "template");
+                if is_template {
+                    self.advance();
+                }
                 Def::Open(Open {
                     ty: self.intersection_type()?,
                     generics: self.optional_generics()?,
                     exported: false,
+                    is_template,
                 })
             }
             Token::Close if !exported => {
@@ -563,6 +571,16 @@ impl Parser {
                 self.advance();
                 return Ok(Def::Const(self.constant(true)?));
             }
+            // The parameters of a function called `template` have a `:` after their names.
+            if let ("template", Token::LParen, Token::Ident(_), Token::Amp | Token::LBracket | Token::DoubleColon) =
+                (&word[..], self.peek_at(1), self.peek_at(2), self.peek_at(3))
+            {
+                let start = self.span().start;
+                return match self.function_or_constant()? {
+                    Def::Func(func) => Ok(Def::Func(Func { is_template: true, ..func })),
+                    _ => Err(Diagnostic::new("a template is a method, as in `def template (Show & T).show(...)`", self.span_from(start))),
+                };
+            }
             match self.peek_at(1) {
                 Token::Colon => return Ok(Def::Const(self.constant(false)?)),
                 Token::LParen => return Ok(Def::Func(self.function(None)?)),
@@ -607,30 +625,7 @@ impl Parser {
     /// `def Equal & Pair[T] for T: Equal`
     fn implement(&mut self, ty: Spanned<Type>) -> Parse<Implement> {
         let generics = self.optional_generics()?;
-        let span = &ty.1;
-        let is_equal = |ty: &Type| matches!(ty, Type::Ident(name) if name.path.len() == 1 && name.path[0].0 == "Equal");
-        let target = match &ty.0 {
-            Type::Intersection(a, b) if is_equal(&a.0) => Some(&**b),
-            Type::Intersection(a, b) if is_equal(&b.0) => Some(&**a),
-            _ => None,
-        };
-        let equals = target.map(|target| {
-            let param = |name: &str| Item { name: name.to_string(), name_span: span.clone(), ty: target.clone(), private: false };
-            let nothing = Expr::Literal(Literal::Bool(true));
-            Func {
-                ty: Some(ty.clone()),
-                ident: "equals".to_string(),
-                ident_span: span.clone(),
-                args: vec![param("a"), param("b")],
-                rtn: (Type::Literal(LiteralType::Bool), span.clone()),
-                generics: generics.clone(),
-                body: Box::new(AssignExpr::Expr(Box::new((nothing, span.clone())))),
-                exported: false,
-                is_derived: true,
-                is_test: false,
-            }
-        });
-        Ok(Implement { open: Open { ty, generics, exported: false }, equals })
+        Ok(Implement { open: Open { ty, generics, exported: false, is_template: false } })
     }
 
     fn constant(&mut self, is_lazy: bool) -> Parse<Const> {
@@ -671,7 +666,7 @@ impl Parser {
             generics: None,
             body,
             exported: false,
-            is_derived: false,
+            is_template: false,
             is_test: true,
         })
     }
@@ -694,7 +689,7 @@ impl Parser {
             generics,
             body,
             exported: false,
-            is_derived: false,
+            is_template: false,
             is_test: false,
         })
     }
@@ -712,20 +707,24 @@ impl Parser {
     }
 
     fn type_parameter(&mut self) -> Parse<Item> {
-        // Both words are only special here, because they are good names for variables.
+        // All these words are only special here, because they are good names for variables.
         let is_part = |token: &Token| match token {
             // `T: tuple without copy` is about a type with this name.
             Token::Ident(word) => word != "without",
             Token::Type | Token::LBrace => true,
             token => is_builtin_type(token),
         };
-        if matches!((self.peek_at(1), self.peek_at(2)), (Token::Colon, Token::Ident(word)) if word == "tuple") && is_part(self.peek_at(3)) {
+        let kind = match (self.peek_at(1), self.peek_at(2)) {
+            (Token::Colon, Token::Ident(word)) if is_part(self.peek_at(3)) => PartsKind::from_word(word),
+            _ => None,
+        };
+        if let Some(kind) = kind {
             let (name, name_span) = self.name("a type parameter")?;
             self.advance();
             let start = self.span().start;
             self.advance();
             let part = Box::new(self.type_()?);
-            return Ok(Item { name, name_span, ty: (Type::AnyTuple(part), self.span_from(start)), private: false });
+            return Ok(Item { name, name_span, ty: (Type::Parts(kind, part), self.span_from(start)), private: false });
         }
         let mut item = self.typed_name("a type parameter")?;
         if matches!(&item.ty.0, Type::Ident(name) if name.to_string() == "size") {
@@ -1289,6 +1288,16 @@ impl Parser {
                 parser.advance();
                 return Ok(Pattern::Literal { value, negative, span: parser.span_from(span.start) });
             }
+            // Only a special word in front of a name.
+            if matches!((parser.peek(), parser.peek_at(1)), (Token::Ident(word), Token::Ident(_)) if word == "each") {
+                parser.advance();
+                let name = parser.name("a name for the variant")?;
+                let members = match parser.eat(&Token::LParen) {
+                    true => Some(parser.list(Token::RParen, Self::pattern)?),
+                    false => None,
+                };
+                return Ok(Pattern::Each(name, members));
+            }
             // The other built-in types are not words of their own.
             let ident = match parser.peek() {
                 Token::BoolType | Token::CharType => {
@@ -1488,7 +1497,12 @@ impl Parser {
                             self.advance();
                             Expr::Access(inner, op)
                         }
-                        None => Expr::Member(inner, self.member_name("a field or method name")?),
+                        None => {
+                            let name = self.member_name("a field or method name")?;
+                            let is_type = matches!(&inner.0, Expr::QualifiedIdent(name) if name.path.len() == 1 && name.path[0].0.starts_with(char::is_uppercase));
+                            self.has_values |= is_type && name.0 == "values";
+                            Expr::Member(inner, name)
+                        }
                     }
                 }
                 Token::Question => {
@@ -1824,10 +1838,10 @@ mod tests {
         let found = program.defs.iter().map(|def| match def {
             Def::Type(def) => format!("type {}", def.without_copy.is_some()),
             Def::Func(def) => def.ident.clone(),
-            Def::Implement(def) => format!("{} {}", def.open.generics.is_some(), def.equals.is_some()),
+            Def::Implement(def) => def.open.generics.is_some().to_string(),
             _ => "?".to_string(),
         });
-        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false true", "true false", "false true", "without", "equals"]);
+        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false", "true", "false", "without", "equals"]);
         for (wrong, message) in [
             ("def type A without = i32", "expected `copy` after `without`"),
             ("def type A = i32 without copy", "expected end of line"),
@@ -2264,6 +2278,34 @@ def localHelper() -> i32 = 42
         assert!(error("def open(x: i32) -> i32 = x").contains("`open` is a reserved word"));
         assert!(error("def f(x: i32) -> i32 = open(x)").contains("expected an expression"));
         assert!(error("def f(x: i32) -> i32 = x.give2.match").contains("`match` is a reserved word"));
+    }
+
+    #[test]
+    fn implementations_for_the_parts_of_a_type() {
+        let source = "def (S & T).s(x: T) -> i32 for T: tuple S & {x: i32}, U: type = 1\ndef template (S & T).s(x: T) -> i32 for T: fields S = 1\n\
+                      open template S & T for T: variants type\nopen template & T\ndef template(x: (i32, i32, i32)) -> i32 = 1\ndef (template & T).f(x: T) -> i32 = T.values(x)";
+        let program = parse_program(source).unwrap();
+        let kind = |generics: &Option<Generics>| match &generics.as_ref().unwrap().args[0].ty.0 {
+            Type::Parts(kind, part) => format!("{} of {}", kind, part.0),
+            other => panic!("{:?}", other),
+        };
+        let found = program.defs.iter().map(|def| match def {
+            Def::Func(def) if def.generics.is_some() => (def.is_template, kind(&def.generics)),
+            Def::Func(def) => (def.is_template, def.ident.clone()),
+            Def::Open(def) if def.generics.is_some() => (def.is_template, kind(&def.generics)),
+            Def::Open(def) => (def.is_template, def.ty.0.to_string()),
+            other => panic!("{:?}", other),
+        });
+        let found: Vec<_> = found.collect();
+        let found: Vec<_> = found.iter().map(|(is_template, shown)| (*is_template, &shown[..])).collect();
+        let expected = [(false, "tuple of S & {x: i32}"), (true, "fields of S"), (true, "variants of type"), (false, "template & T"), (false, "template"), (false, "f")];
+        assert_eq!(found, expected);
+        assert_eq!(program.lengths, BTreeSet::from([3]));
+        assert!(program.has_values && !parse_program("def f() -> i32 = map.values()").unwrap().has_values);
+        // They are ordinary names everywhere else.
+        assert!(parse_program("def f(each: tuple, fields: variants) -> T for T: tuple, U: fields = match each:\n    | each => fields\n    | each(x) => x").is_ok());
+        assert!(parse_program("def f(x: T) -> T = match x:\n    | each variant(values) => variant\n    | each other => other").is_ok());
+        assert!(error("def template (S & T) for T: fields S").contains("a template is a method, as in `def template (Show & T).show(...)`"));
     }
 
     #[test]

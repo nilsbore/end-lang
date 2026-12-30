@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{Permission, PermissionKind, Place};
+use crate::ast::{PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -552,8 +552,8 @@ pub struct GenericParam {
     pub bound: Bound,
     /// `N: size`
     pub is_size: bool,
-    /// For `T: tuple Order`, what each value of the tuple provides. See `tuples.rs`.
-    pub parts: Option<Bound>,
+    /// For `T: tuple Order`, what kind of type it is, and what each part provides. See `parts.rs`.
+    pub parts: Option<(PartsKind, Bound)>,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
@@ -594,6 +594,13 @@ pub enum TypeBody {
     Enum(Vec<Variant>),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FieldOrder {
+    Field(String),
+    /// All of another type.
+    Of(TypeId),
+}
+
 #[derive(Debug)]
 pub struct TypeDef {
     pub name: String,
@@ -603,6 +610,8 @@ pub struct TypeDef {
     /// Something that C makes and releases.
     pub is_foreign: bool,
     pub body: TypeBody,
+    /// Its fields, and the types that it gets some from, in the order in which they are written.
+    pub order: Vec<FieldOrder>,
     /// Where its fields and variants are, for errors.
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
@@ -655,12 +664,12 @@ pub enum Owner {
     Impl(ImplId),
 }
 
-/// For an implementation that was written once for all tuples, and this is that for one length.
+/// For a function that nobody has written like this, but once for all types of a kind.
 #[derive(Debug, Clone)]
 pub struct Made {
-    /// The position of what was written, in the same module.
-    pub from: usize,
-    /// What the type parameters there stand for: the tuple is `(A, B)`, and others stay what they are.
+    /// What was written. That can be in another module.
+    pub from: FuncId,
+    /// What the type parameters there stand for: `(A, B)` for all tuples with two values, or the type that asks for this.
     pub args: Vec<Ty>,
 }
 
@@ -685,8 +694,8 @@ pub struct FuncDef {
 }
 
 impl FuncDef {
-    /// Whether it is written for all tuples. Then it is never called itself, but those that are made from it.
-    pub fn is_for_tuples(&self) -> bool {
+    /// Whether it is written for the parts of a type. Then it is never called itself, but those that are made from it.
+    pub fn is_for_parts(&self) -> bool {
         self.generics.iter().any(|param| param.parts.is_some())
     }
 
@@ -721,12 +730,16 @@ pub struct ImplDef {
     pub methods: BTreeMap<String, FuncId>,
     pub span: Span,
     pub claims: Claims,
-    pub made: Option<Made>,
+    /// It is that of a tuple with a certain length.
+    pub is_made: bool,
+    /// Where there is only `def Trait & Type`, which asks for a template if the trait has methods.
+    pub asked: Vec<Span>,
 }
 
 impl ImplDef {
-    pub fn is_for_tuples(&self) -> bool {
-        self.generics.iter().any(|param| param.parts.is_some())
+    /// Of what it goes through the parts, if it does.
+    pub fn parts(&self) -> Option<PartsKind> {
+        self.generics.iter().find_map(|param| param.parts.as_ref()).map(|(kind, _)| *kind)
     }
 }
 
@@ -763,6 +776,8 @@ pub struct Interface {
     pub scope: BTreeMap<String, Symbol>,
     /// Enum variants that can be used without naming their type.
     pub variants: BTreeMap<String, Vec<(TypeId, usize)>>,
+    /// There could be a `T.values(x)` in it.
+    pub has_values: bool,
     /// It has a C file, for what is `= c`.
     pub has_c: bool,
     /// What the names in signatures refer to, if somebody wants to know.
@@ -775,8 +790,8 @@ pub struct Env {
     /// Module 0 is the prelude.
     pub modules: Vec<Interface>,
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
-    /// Those that are written for all tuples. `impls_of` has what was made from them.
-    pub for_tuples: BTreeMap<TraitId, Vec<ImplId>>,
+    /// Those that are written for the parts of a type. `impls_of` has what was made from them.
+    pub for_parts: BTreeMap<TraitId, Vec<ImplId>>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
     /// Types with a `ref` or function somewhere in their definition.
@@ -886,9 +901,29 @@ impl Env {
         &self.modules[id.module].funcs[id.index]
     }
 
+    /// The names of all fields of a type, in the order in which they are written.
+    pub fn field_order(&self, id: TypeId) -> Vec<String> {
+        fn add(env: &Env, id: TypeId, seen: &mut Vec<TypeId>, found: &mut Vec<String>) {
+            if seen.contains(&id) {
+                return;
+            }
+            seen.push(id);
+            for part in &env.type_(id).order {
+                match part {
+                    FieldOrder::Of(id) => add(env, *id, seen, found),
+                    FieldOrder::Field(name) if !found.contains(name) => found.push(name.clone()),
+                    FieldOrder::Field(_) => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        add(self, id, &mut Vec::new(), &mut found);
+        found
+    }
+
     /// What somebody has written, for a function that was made from that.
     pub fn written(&self, id: FuncId) -> FuncId {
-        self.func(id).made.as_ref().map_or(id, |made| FuncId { index: made.from, ..id })
+        self.func(id).made.as_ref().map_or(id, |made| made.from)
     }
 
     pub fn const_(&self, id: ConstId) -> &ConstDef {

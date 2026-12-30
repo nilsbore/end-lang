@@ -48,7 +48,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
      once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
-   - `tuples.rs` writes out what is implemented for all tuples, once for each length that is anywhere in the program
+   - `parts.rs` writes out what goes through the parts of a type: once for each length that a tuple has anywhere in the program, and templates for each type that asks for one
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
@@ -309,11 +309,37 @@ export def String.replace(self: String, part: String, other: String) -> String &
 def type Color = | Red | Green | Mixed(i32, String)
 def Equal & Color                                  # compares all parts
 def Equal & Pair[T, U] for T: Equal, U: Equal
+def Order & Date                                   # the first field that differs decides
 def MustUse & Change                               # there is nothing to write
 ```
 
-- `def Trait & Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
-  `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
+- `def Trait & Type` says that a type has a trait. If that has methods, there has to be a template for them. The library has some for `Equal`, `Order` and `Hash`, and `std.json`
+  one for `ToJson`, for types with fields. All parts need the trait themselves. No type has it without being told
+
+### Templates
+
+```python
+def template (Show & T).show(self: T) -> String for T: fields Show =
+    let all: Vec[String] = []
+    for field in T.fields: all.mut.push(field.name + " = " + field.of(self).show())
+    "{" + join(all, ", ") + "}"
+
+def template (Show & T).show(self: T) -> String for T: variants Show = match self:
+    | each variant(values) => variant.name + values.show()        # a tuple
+
+def template (Equal & T).equals(a: T, b: T) -> bool for T: variants Equal = match a:
+    | each variant(values) => match b:
+        | variant(others) => values == others                     # the same variant
+        | _ => false
+
+def Show & Person                                                 # asks for it
+```
+
+- `T: fields Show` is a type with fields that all have `Show`, and `T: variants Show` an enum whose values do. Only types that ask for it use a template, also in other modules
+- Fields are there in the order of the definition, with `field.name`, `field.position` and `field.of(x)`. `T.values(x)` is a tuple with a share of each
+- `each variant` is an arm for every variant, with `variant.name` and `variant.position`. `variant(others)` is only a pattern in there, for all of an arm or of an `if let`
+- The body is checked once, without knowing the type. If a field does not fit, the error is at the line that asks. A field that is private to another module is one too
+- Without `template`, it would be for all types with such parts, which is only possible for `tuple`
 
 ### Spreading Fields
 
@@ -517,8 +543,8 @@ def main() -> () =
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==` (`def Equal & T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
-  `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. A key of a `Map` needs `Equal` and `Hash`. For all but `ToString`, `def Equal & T` is enough. With
+  something else than all fields, a tuple helps: `(p.x, p.y).hash()`
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
   `Vec` passes them on, as in `self.things.itemAt(place)`. `tests/run/collections.end` has some
@@ -552,7 +578,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   that is never an option. `environment("HOME")` reads a variable
 - `from std.json import parseJson, object, ToJson`: `parseJson(text)?.root()` is a `Part`, with `get(key)?`, `find(key)?`, `text()?`, `integer()?`,
   `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
-  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
+  `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, or `def ToJson & Person` with all fields, and `pretty()` is for
   people. A number is kept as it is written
 - `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
@@ -1076,12 +1102,14 @@ Rules that are easy to miss:
 - A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
   fields that are always copied
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
-- `for T: tuple Order` is `GenericParam::parts`. Such an implementation is in `Env::for_tuples`, and never used itself. `Names::add_lengths` adds functions for each length after all
-  others, with `FuncDef::made`, which `tuples::func` makes the signatures of. So they look like `Order & (A, B)` to everything else. `Names::funcs` has the same text several times then
-- The body of one is checked with `T` as an ordinary type parameter, and another one for the type of the field in each loop, called `type of field`. `field` is a variable
-  with the position (`Local::part`), and `field.of(x)` an `Index`, so that all fields count as the same place. `write_out` makes a block with the body for each field from the loop,
-  before it is known who owns what, which is found out again for the result. A part of a tuple is a `Field` with its position as a name there
-- Which lengths there are depends on bodies in any module, so nothing that is compiled may depend on that. `()` is always there, since functions without type parameters are compiled in their
+- `for T: tuple Order` is `GenericParam::parts`, also with `fields` and `variants`. Such an implementation is in `Env::for_parts`, and never used itself. `parts::add_functions` adds others to the
+  interfaces, after everything that is written: `Order & (A, B)` for each length, in the module of the trait, and the methods for a line `def Order & Date`, in the module of that line. Their
+  `FuncDef::made` says what they come from. `Names::funcs` does not have them, so use `Env::written` before looking for the text of a function, or for the file of a place in it
+- The body is checked with `T` as an ordinary type parameter, and another one for the type of the field in each loop (`Extra`), called `type of field`. `field` is a variable
+  with the position (`Local::part`), and `field.of(x)` an `Index`, so that all fields count as the same place. `each variant(values)` is a `Pattern::Each`, with a type parameter for a tuple of the values
+- `write_out` makes a block from a loop, with the body for each field, and an arm for each variant. That happens before it is known who owns what, which is found out again for the result.
+  A part of a tuple is a `Field` with its position as a name there, and `values` a variable with a new tuple that has a share of each value
+- Variants of types that ask for a template also count as lengths, and all fields if it uses `T.values`. Which lengths there are depends on bodies in any module, so nothing that is compiled may depend on that. `()` is always there, since functions without type parameters are compiled in their
   own module
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
@@ -1097,8 +1125,6 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
-- The body of `def Equal & T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
-  function, which `names.rs` ignores if `Equal` is not the one of the library
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can

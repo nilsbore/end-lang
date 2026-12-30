@@ -1,0 +1,66 @@
+# exit: 101
+# Templates, also of another module
+from lib import Show, Keep, Reset, Pick
+
+def type Date = {year: i32, month: i32, day: i32}
+def Equal & Date
+def Order & Date
+def Hash & Date
+def type Color = | Red | Green | Mixed(i32, String)
+def Equal & Color
+def Order & Color
+def Hash & Color
+def type Tree without copy = | Leaf | Node(Tree, i32, Tree)
+def Equal & Tree
+def type Pair for A: type, B: type = {x: A, y: B}
+def Equal & Pair[A, B] for A: Equal, B: Equal
+def Order & Pair[A, B] for A: Order, B: Order
+def type Dated = Date & {what: Color}
+def Equal & Dated
+def Order & Dated
+
+def Show & Date
+def Show & Color
+def Show & Dated
+def Show & Tree
+def Show & Pair[A, B] for A: Show, B: Show
+
+def type Word without copy = | Empty | One(String) | Many(String, Word, String)
+def Keep & Word
+def type Named without copy = {b: Word, a: String}
+def Keep & Named
+def type State without copy = {n: i32, all: Vec[i32], m: i32}
+def Reset & State
+def type Both = {a: i32, b: i32}
+def Pick & Both
+
+def main() -> () =
+    let a = Date(year = 2024, month = 2, day = 3)
+    let b = Date(year = 2023, month = 12, day = 30)
+    print(a == a and a != b and a > b)
+    let v = [Mixed(2, "b"), Green, Mixed(1, "z"), Red, Mixed(2, "a")]
+    v.mut.sort()
+    print(v.map(fn(c) => c.show()))
+    print(v.map(fn(c) => c.size()))
+    print(Mixed(1, "a") == Mixed(1, "a") and Mixed(1, "a") != Mixed(1, "b") and Red != Green and Red == Red)
+    print(Red.hash() != Green.hash() and a.hash() == (2024, 2, 3).hash())
+    let t = Node(Node(Leaf, 1, Leaf), 2, Leaf)
+    print(t.show())
+    print(t == t and t != Leaf)
+    let d: Dated = {**a, what = Mixed(3, "c")}
+    print(d.show())
+    print(d == d and not (d < d))
+    print(Pair(x = 1, y = "a") < Pair(x = 1, y = "b"))
+    print(Pair(x = 1, y = [Red]).y[0].show() + Pair(x = 1, y = "c").show())
+    let seen: Map[Date, i32] = Map.new()
+    seen[a] = 1
+    print(seen[a])
+    let words: Vec[String] = []
+    Named(b = Many("x" + "y", One("z" + "!"), "w"), a = "a" + "b").keep(words.mut)
+    print(words)
+    let state = State(n = 1, all = [1, 2], m = 3)
+    let before = state.share
+    state.mut.reset()
+    print(state.n + state.m + i32(state.all.len()) + before.n)
+    print(Both(a = 5, b = 6).pick(1))
+    print(Both(a = 5, b = 6).pick(2))

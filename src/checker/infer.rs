@@ -5,8 +5,9 @@
 //! there is no conversion, so types must be the same there, which is what `unify` checks.
 
 use super::permissions::{passing, Passing};
-use super::tuples;
+use super::parts;
 use super::types::*;
+use crate::ast::PartsKind;
 use crate::diagnostics::Span;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -850,11 +851,13 @@ impl<'a> Infer<'a> {
 
     /// For a type parameter that stands for any tuple, implementations that are for all tuples with such values.
     fn for_tuples(&mut self, ty: &Ty, index: usize, trait_: &TraitRef, depth: usize) -> Vec<Implementation> {
-        let Some(param) = self.generics.get(index).filter(|param| param.parts.is_some()).cloned() else { return Vec::new() };
-        let candidates = self.env.for_tuples.get(&trait_.id).cloned().unwrap_or_default();
+        let Some(param) = self.generics.get(index).cloned() else { return Vec::new() };
+        let Some((PartsKind::Tuple, bound)) = param.parts.clone() else { return Vec::new() };
+        let candidates = self.env.for_parts.get(&trait_.id).cloned().unwrap_or_default();
+        let candidates: Vec<ImplId> = candidates.into_iter().filter(|id| self.env.impl_(*id).parts() == Some(PartsKind::Tuple)).collect();
         // Stands for a value of the tuple.
         let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone() });
-        self.generics.to_mut().push(GenericParam { bound: param.parts.clone().unwrap_or_default(), parts: None, ..param });
+        self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
         let mut found = Vec::new();
         for id in candidates {
             let mut trait_args = None;
@@ -862,7 +865,7 @@ impl<'a> Infer<'a> {
                 let def = infer.env.impl_(id);
                 let args: Vec<Ty> = def.generics.iter().map(|param| if param.parts.is_some() { ty.clone() } else { infer.fresh_any() }).collect();
                 let own = def.trait_.subst(&args).args;
-                let needed = def.generics.iter().find_map(|param| param.parts.as_ref()).map(|bound| bound.subst(&args)).unwrap_or_default();
+                let needed = def.generics.iter().find_map(|param| param.parts.as_ref()).map(|(_, bound)| bound.subst(&args)).unwrap_or_default();
                 let fits = infer.unify_all(&own, &trait_.args)
                     && needed.traits.iter().all(|trait_| infer.implementation_at(&part, trait_, depth + 1).is_ok())
                     && needed.ty.iter().all(|bound| infer.satisfies(&part, bound));
@@ -1190,17 +1193,19 @@ impl<'a> Infer<'a> {
         is_collection && self.implementation(&items, trait_).is_ok()
     }
 
-    /// How to say that a type parameter has a trait. For one that stands for the field of a tuple, that belongs to the tuple.
-    pub fn with_bound(&self, param: &Param, trait_: &str) -> String {
-        let tuple = self.generics.iter().find(|param| param.parts.is_some());
-        let is_one = |tuple: &&GenericParam| tuple.name == param.name || tuples::is_part_name(&param.name);
-        match tuple.filter(is_one) {
-            Some(GenericParam { name, parts: Some(parts), .. }) => {
-                let known = parts.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(parts.ty.iter().map(|ty| self.env.show(ty)));
-                format!("{}: tuple {}", name, known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & "))
-            }
-            _ => format!("{}: {}", param.name, trait_),
+    /// How to say that a type parameter has a trait, if that is possible. For one that stands for the field of a type, that belongs to the type.
+    pub fn with_bound(&self, param: &Param, trait_: &str) -> Option<String> {
+        let whole = self.generics.iter().find(|param| param.parts.is_some());
+        let Some(GenericParam { name, parts: Some((kind, bound)), .. }) = whole else { return Some(format!("{}: {}", param.name, trait_)) };
+        if *name == param.name && *kind != PartsKind::Tuple {
+            return None;
         }
+        let known = bound.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(bound.ty.iter().map(|ty| self.env.show(ty)));
+        let of_parts = *name == param.name || parts::is_part_name(&param.name) || param.name.starts_with("values of ");
+        Some(match of_parts {
+            true => format!("{}: {} {}", name, kind, known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ")),
+            false => format!("{}: {}", param.name, trait_),
+        })
     }
 
     /// What to write for a trait without arguments.
@@ -1209,15 +1214,20 @@ impl<'a> Infer<'a> {
         let ty = self.resolve(ty).unheld().clone();
         let name = match &ty {
             _ if !trait_.args.is_empty() => return String::new(),
-            Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &def.name)),
+            Ty::Param(param) => return self.with_bound(param, &def.name).map_or(String::new(), |bound| format!(". Write `for {}`", bound)),
             Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
             _ => return String::new(),
         };
-        let member = match &def.members[..] {
+        match &def.members[..] {
             [] => return format!(". Write `def {} & {}`", def.name, name),
             _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
                 return format!(". Write `def Equal & {}` to compare all parts", name);
             }
+            [member, ..] => if let Some(kind) = parts::has_template(self.env, &self.generics, trait_.id, &ty) {
+                return format!(". Write `def {} & {}` to go through all {}, or `{}` yourself", def.name, name, kind, member.name);
+            },
+        }
+        let member = match &def.members[..] {
             [member] => member,
             _ => return String::new(),
         };
@@ -1532,7 +1542,7 @@ fn find(named: &[(TypeId, Vec<Ty>, usize)], id: TypeId) -> Option<&Vec<Ty>> {
 }
 
 /// Whether `ty` has the shape of `pattern`, whose type parameters are filled in.
-fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
+pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
     let all = |patterns: &[Ty], types: &[Ty], args: &mut Vec<Option<Ty>>| {
         patterns.len() == types.len()
             && patterns.iter().zip(types).all(|(pattern, ty)| matches(pattern, ty, args))

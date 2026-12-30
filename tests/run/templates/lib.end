@@ -1,0 +1,70 @@
+# Templates for types that other modules have
+export def trait Show for T: type = {show: (T) -> String, size: (T) -> i32}
+def (Show & i32).show(x: i32) -> String = x.toString()
+def (Show & i32).size(x: i32) -> i32 = 1
+def (Show & String).show(x: String) -> String = "\"" + x + "\""
+def (Show & String).size(x: String) -> i32 = i32(x.len())
+def (Show & Vec[T]).show(x: Vec[T]) -> String for T: Show = join(x.map(fn(y) => y.show()), "+")
+def (Show & Vec[T]).size(x: Vec[T]) -> i32 for T: Show = 1
+def (Show & T).show(x: T) -> String for T: tuple Show =
+    let all: Vec[String] = []
+    for field in T.fields: all.mut.push(field.of(x).show())
+    "(" + join(all, ", ") + ")"
+def (Show & T).size(x: T) -> i32 for T: tuple Show = T.fields.len()
+def template (Show & T).show(x: T) -> String for T: fields Show =
+    let all: Vec[() -> String] = []
+    for field in T.fields:
+        let part = field.of(x).share
+        all.mut.push(fn() => field.position.toString() + field.name + " = " + part.show())
+    "{" + join(all.map(fn(f) => f()), ", ") + "}" + T.values(x).show()
+def template (Show & T).size(x: T) -> i32 for T: fields Show = T.fields.len()
+def template (Show & T).show(x: T) -> String for T: variants Show = match x:
+    | each variant(values) => variant.name + "#" + variant.position.toString() + values.show()
+def template (Show & T).size(x: T) -> i32 for T: variants Show =
+    # Written several times, with `continue` and variables of their own
+    let n = 0
+    for i in range(0, 2):
+        match x:
+            | each variant(values) =>
+                if variant.position == 0: continue
+                n = n + values.size()
+    n
+
+# Without `.share`, nothing can be moved out of a value. `kept` owns its own, and what it does not use is released.
+export def trait Keep for T: type = {
+    keep: (given T, mut Vec[String]) -> (),
+}
+def (Keep & String).keep(x: given String, all: mut Vec[String]) -> () = all.mut.push(x.give)
+def (Keep & T).keep(x: given T, all: mut Vec[String]) -> () for T: tuple Keep =
+    for field in T.fields: field.of(x).share.keep(all.mut)
+def template (Keep & T).keep(x: given T, all: mut Vec[String]) -> () for T: variants Keep =
+    let own = x.give
+    match own:
+        | each variant(values) =>
+            all.mut.push(variant.name)
+            let twice = values.share
+            twice.give.keep(all.mut)
+            values.share.keep(all.mut)
+def template (Keep & T).keep(x: given T, all: mut Vec[String]) -> () for T: fields Keep =
+    let values = T.values(x)
+    all.mut.push(join(["fields", T.fields.len().toString()], " "))
+    values.give.keep(all.mut)
+
+# Changing a value in place
+export def trait Reset for T: type = {
+    reset: (mut T) -> (),
+}
+def (Reset & i32).reset(x: mut i32) -> () = x = 0
+def (Reset & Vec[T]).reset(x: mut Vec[T]) -> () for T: type = x = []
+def template (Reset & T).reset(x: mut T) -> () for T: fields Reset =
+    for field in T.fields: field.of(x).mut.reset()
+
+# Where it stops is a line of this module.
+export def trait Pick for T: type = {
+    pick: (T, i32) -> i32,
+}
+def (Pick & i32).pick(x: i32, at: i32) -> i32 = x
+def template (Pick & T).pick(x: T, at: i32) -> i32 for T: fields Pick =
+    let all: Vec[i32] = []
+    for field in T.fields: all.mut.push(field.of(x).pick(0))
+    all[at]

@@ -1,6 +1,6 @@
 # Modules that depend on each other in every way that there is. `src/changes.rs` changes each line, and looks which modules it takes from the cache.
 from shapes import Shape, area, largest
-from store import Store, limit, start, highest, evens, adder, computed, slots, row, Full, Missing, NotStored
+from store import Store, limit, start, highest, evens, adder, computed, slots, row, Full, Missing, NotStored, Place
 from tools import twice, pick, Show, first, checked
 
 def label(shape: Shape) -> String = shape.show()
@@ -22,6 +22,8 @@ def main() -> () =
     print(checked(4) + first([4, 5]))
     print(label(Square(2, 3)))
     print((Circle(4), 5).show())
+    let place = Place(row = 3, column = limit)
+    print(place.show() + (place == place).toString())
     print(highest + evens.len() + adder(1) + computed)
     let doubled: Array[i32, slots * 2] = row() + row()
     print(doubled.toVec())

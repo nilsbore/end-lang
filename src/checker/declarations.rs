@@ -2,7 +2,9 @@
 
 use super::infer::{needed_by, Infer};
 use super::permissions::{copyable, is_mut, passing, Passing};
+use super::parts;
 use super::types::*;
+use crate::ast::PartsKind;
 use crate::diagnostics::{Diagnostic, Note, Span};
 
 pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
@@ -24,11 +26,12 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     for def in &interface.funcs {
         claims(&def.generics, &def.claims);
     }
-    for def in &interface.impls {
+    for def in interface.impls.iter().filter(|def| !is_template(def)) {
         claims(&def.generics, &def.claims);
     }
-    for def in interface.impls.iter().filter(|def| def.made.is_none()) {
+    for def in interface.impls.iter().filter(|def| !def.is_made) {
         implementation(env, def, &mut errors);
+        errors.extend(parts::problems(env, module, def).into_iter().map(|problem| Diagnostic::new(problem, def.asked[0].clone())));
         errors.extend(can_be_copied(env, module, def));
     }
     for (index, def) in interface.types.iter().enumerate() {
@@ -92,6 +95,10 @@ fn moves_silently(env: &Env, id: TypeId) -> Option<String> {
     }
 }
 
+fn is_template(def: &ImplDef) -> bool {
+    def.parts().map_or(false, |kind| kind != PartsKind::Tuple)
+}
+
 fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     let mut error = |message: String, span: &Span, notes: Vec<Note>| {
         errors.push(Diagnostic { notes, ..Diagnostic::new(message, span.clone()) })
@@ -103,7 +110,8 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
     let self_type = def.trait_.with(&def.target);
 
     if let Some(param) = trait_.generics.first() {
-        if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)) {
+        // Of a template, only the types that ask for it have to.
+        if let Some(problem) = infer.unsatisfied(&def.target, &param.bound.subst(&self_type)).filter(|_| !is_template(def)) {
             error(needed_by(&problem, &trait_.name), &def.span, Vec::new());
         }
     }
@@ -146,6 +154,11 @@ fn implementation(env: &Env, def: &ImplDef, errors: &mut Vec<Diagnostic>) {
         .collect();
     if !missing.is_empty() {
         let missing = missing.join(", ");
+        let why = first_missing.and_then(|member| parts::no_template(env, def, &member.name));
+        if let Some(why) = why {
+            error(why, &def.asked[0], Vec::new());
+            return;
+        }
         error(format!("`{}` for `{}` is missing {}", trait_.name, target, missing), &def.span, first_missing.map_or(Vec::new(), |member| place("the trait asks for it here", &member.span)));
     }
 

@@ -1515,6 +1515,97 @@ fn where_an_implementation_can_be_for_all_tuples() {
     rejects_modules(&[("a", &all.replace("def trait", "export def trait")), ("b", other)], "`Other[i32]` is already implemented for every tuple with such values");
 }
 
+/// A template with this body, for a type with fields or variants.
+fn template(kind: &str, bound: &str, body: &str) -> String {
+    let show = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(self: i32) -> String = \"i\"";
+    let tuple = "def (Show & T).show(self: T) -> String for T: tuple Show = \"()\"";
+    let body = body.replace('\n', "\n    ");
+    format!("{}\n{}\ndef template (Show & T).show(self: T) -> String for T: {} {} =\n    {}\ndef eat(x: given T) -> () for T: type = ()", show, tuple, kind, bound, body)
+}
+
+#[test]
+fn templates_for_types_that_ask() {
+    let fields = |body: &str| accepts(&(template("fields", "Show", body) + "\ndef type P = {x: i32, y: (i32, i32)}\ndef Show & P\ndef f(p: P) -> String = p.show()"));
+    fields("for field in T.fields:\n    if field.position + 1 == T.fields.len(): return field.name + field.of(self).show()\n\"\"");
+    fields("T.values(self).show()");
+    fields("let all: Vec[() -> String] = []\nfor field in T.fields: all.mut.push(fn() => field.name)\nall[0]()");
+    let variants = |body: &str| accepts(&(template("variants", "Show", body) + "\ndef type E = | A | B(i32) | C(i32, E)\ndef Show & E\ndef f(e: E) -> String = e.show()").replace("def type E", "def type E without copy"));
+    variants("match self:\n    | each variant(values) => variant.name + variant.position.toString() + values.show()");
+    variants("let n = match self:\n    | each variant => variant.position\nn.toString()");
+    variants("match self:\n    | each variant(values) =>\n        if let variant(others) = self: values.show() + others.show()\n        else: \"\"");
+    variants("match self:\n    | each a(values) => match self:\n        | each b(others) => match self:\n            | a(again) => again.show() + values.show()\n            | b(more) => more.show()\n            | _ => others.show()");
+    // With type parameters, arguments of the trait, and several modules
+    let generic = "def type P for A: type = {x: A}\ndef Show & P[A] for A: Show\ndef f(p: P[i32]) -> String = p.show()";
+    accepts(&(template("fields", "Show", "\"\"") + "\n" + generic));
+    let into = "def trait Into for T: type, U: type = {into: (T, U) -> U}\ndef template (Into[U] & T).into(x: T, y: U) -> U for T: fields type, U: type = y.share\ndef type P = {x: i32}\ndef Into[String] & P\ndef Into[bool] & P\ndef f(p: P) -> bool = p.into(true) and p.into(\"a\") == \"a\"";
+    accepts(into);
+    let library = (template("fields", "Show", "helper(T.values(self).show())") + "\ndef helper(x: String) -> String = x").replace("def trait", "export def trait");
+    accepts_modules(&[("lib", &library), ("main", "from lib import Show\ndef type P = {x: i32, private y: i32}\ndef Show & P\ndef f(p: P) -> String = p.show()")]);
+    let private = [("lib", &library[..]), ("other", "export def type P = {x: i32, private y: i32}"), ("main", "from lib import Show\nfrom other import P\ndef type Q = P & {z: i32}\ndef Show & Q")];
+    rejects_modules(&private, "`y` is private to another module, so write `show`");
+    // Without asking, no type has it.
+    rejects(&(template("fields", "Show", "\"\"") + "\ndef type P = {x: i32}\ndef f(p: P) -> String = p.show()"), "`P` has no method `show`");
+    rejects(&(template("fields", "Show", "\"\"") + "\ndef type P = {x: bool}\ndef Show & P"), "`x` is `bool`, which does not implement `Show`");
+    rejects(&(template("fields", "Show", "\"\"") + "\ndef type E = | A\ndef Show & E"), "`Show` can only be made for types with fields, and not for `E`. So write `show`");
+    rejects(&(template("fields", "Show", "\"\"") + "\ndef type P = {x: i32}\ndef Show & P\ndef (Show & P).show(self: P) -> String = \"\""), "`show` is already defined");
+    rejects("def type P = {x: f64}\ndef Equal & P\ndef Hash & P", "`x` is `f64`, which does not implement `Hash`");
+    rejects("def type P = {x: i32}\ndef Hash & P", "`P` does not implement `Equal`");
+    accepts("def type P = {x: i32, y: String}\ndef Equal & P\ndef Hash & P\ndef Order & P\ndef f(p: P, m: Map[P, i32]) -> bool = m[p] == 1 or p < p");
+    accepts("def type E = | A | B(i32, String)\ndef Equal & E\ndef Hash & E\ndef Order & E\ndef f(p: E, m: Map[E, i32]) -> bool = m[p] == 1 or p < p");
+}
+
+#[test]
+fn mistakes_in_templates() {
+    let rejected = |kind: &str, body: &str, message: &str| {
+        let errors = run(&[("", &template(kind, "Show", body))], 1).err().unwrap_or_default();
+        assert!(matches!(&errors[..], [error] if error.contains(message)), "expected: {}\nfound: {:#?}", message, errors);
+    };
+    rejected("fields", "for field in T.fields: print(field.of(self))\n\"\"", "Write `for T: fields Show & ToString`");
+    rejected("fields", "T.values(self).toString()", "`ToString` has it, so write `for T: fields Show & ToString`");
+    rejected("fields", "self.show()", "`T` has no method `show`");
+    rejected("fields", "let x = T.fields\n\"\"", "`T.fields` is no value");
+    rejected("fields", "let x = T.values\n\"\"", "Write `T.values(x)`");
+    rejected("fields", "T.values(1).show()", "`T.values` needs a `T`, but this is an integer");
+    rejected("fields", "T.values(self.share).show()", "put it into a variable first");
+    rejected("fields", "for field in T.fields: print(field.nam)\n\"\"", "has only `of`, `name` and `position`");
+    rejected("fields", "for field in T.fields: print(field.name())\n\"\"", "Write it without `()`");
+    rejected("fields", "match self:\n    | each variant => \"\"", "`each` is for all variants of a `T`, which needs `for T: variants type`");
+    rejected("variants", "for field in T.fields: print(1)\n\"\"", "has variants and no fields");
+    rejected("variants", "match self:\n    | each variant(values) => variant", "`variant` is a variant of a type, and has only `name` and `position`");
+    rejected("variants", "match self:\n    | each variant(a, b) => \"\"", "Use one name for them, as in `variant(values)`");
+    rejected("variants", "match 1:\n    | each variant => \"\"", "`variant` is a variant of `T`, but this is an integer");
+    rejected("variants", "match (self, 1):\n    | (each variant, _) => \"\"", "this pattern can only be all of an arm");
+    rejected("variants", "if let each variant = self: \"\"\nelse: \"\"", "`each` stands for several arms, so it is only for a `match`");
+    rejected("variants", "match self:\n    | each variant => match self:\n        | variant(x) => \"\"", "this `match` only covers some values");
+    rejected("variants", "match self:\n    | each variant => \"\"\n    | _ => \"\"", "the arms above already cover this");
+    rejected("variants", "let all = []\nmatch self:\n    | each variant(values) => all.mut.push(values.share)\n\"\"", "another one in each arm");
+    rejected("variants", "let own = self.share\nmatch own.mut:\n    | each variant(values) => \"\"", "can only be read. Leave out the `.mut`");
+    rejected("variants", "match self:\n    | each variant(values) =>\n        eat(values.give)\n        \"\"", "cannot be moved");
+    rejected("fields", "for field in T.fields: eat(field.of(self))\n\"\"", ".share");
+    // What a template is
+    let show = "def trait Show for T: type = {show: (T) -> String}\ndef ";
+    for (code, message) in [
+        ("(Show & T).show(self: T) -> String for T: fields Show = \"\"", "this would give `Show` to every type with such fields. Write `template` in front of it"),
+        ("template (Show & T).show(self: T) -> String for T: tuple Show = \"\"", "Leave out the word `template`"),
+        ("template (Show & T).show(self: T) -> String for T: type = \"\"", "a template goes through the parts of a type"),
+        ("f(x: T) -> () for T: variants type = ()", "`variants` is only possible for the type that a trait is implemented for"),
+        ("template (Show & T).show(self: T) -> String for T: fields Show = \"\"\ndef template (Show & U).show(self: U) -> String for U: fields type = \"\"", "`show` is already defined"),
+    ] {
+        rejects(&format!("{}{}", show, code), message);
+    }
+    let into = "def trait Into for T: type, U: type = {into: (T) -> U}\ndef template (Into[i32] & T).into(x: T) -> i32 for T: fields type = 1\ndef template (Into[U] & T).into(x: T) -> U for T: fields type, U: type = panic(\"\")";
+    rejects(into, "already has a template for types with fields");
+}
+
+#[test]
+fn fields_are_in_the_order_of_the_definition() {
+    let source = "def type B = {z: i32, a: i32}\ndef type A = {y: i32, z: i32} & {b: i32}\ndef type C = B & A & {q: i32, c: i32}\ndef Order & C";
+    let program = parse_program(source).unwrap();
+    let checked = check(&[Source { path: String::new(), imports: Default::default(), has_c: false, program: &program }], 1);
+    let env = checked.expect("it is right").env;
+    assert_eq!(env.field_order(super::types::TypeId { module: 1, index: 2 }), ["z", "a", "y", "b", "q", "c"]);
+}
+
 #[test]
 fn what_tuples_can_do() {
     accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
@@ -1557,10 +1648,10 @@ fn traits_without_a_body() {
     }
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
-        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which cannot be compared"),
-        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which cannot be compared"),
-        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which cannot be compared. Write `for T: Equal`"),
-        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants to compare, so write `equals`"),
+        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which does not implement `Equal`"),
+        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which does not implement `Equal`. Without that, write `equals` yourself"),
+        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which does not implement `Equal`. Write `for T: Equal`"),
+        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants, so write `equals`"),
         ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`equals` is already defined"),
         ("def type X = {n: i32}\ndef Equal & X\ndef (Equal & X).equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
         ("def type X = {n: i32}\ndef Equal & Nope", "type `Nope` is not defined"),

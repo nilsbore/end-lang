@@ -19,6 +19,8 @@ pub struct Names<'a> {
     pub consts: Vec<&'a Const>,
     pub funcs: Vec<FuncAst<'a>>,
     pub opens: Vec<&'a Open>,
+    /// Those of them that are only `def Trait & Type`, without any methods.
+    pub asking: BTreeSet<usize>,
     pub imports: Vec<Import<'a>>,
     pub defined: HashMap<&'a str, Definition>,
     pub errors: Vec<Diagnostic>,
@@ -29,6 +31,7 @@ pub struct Names<'a> {
     pub maybe_sizes: &'a BTreeSet<String>,
     /// How many values the tuples in the text have.
     pub lengths: &'a BTreeSet<usize>,
+    pub has_values: bool,
     /// The same for all modules.
     pub sizes: Arc<Sizes>,
 }
@@ -37,8 +40,6 @@ pub struct FuncAst<'a> {
     pub func: &'a Func,
     /// The `open` block it is in, as an index into `opens`.
     pub open: Option<usize>,
-    /// This is for tuples with so many values, and made from the function at this position.
-    pub made: Option<(usize, usize)>,
 }
 
 pub struct Import<'a> {
@@ -68,6 +69,7 @@ impl<'a> Names<'a> {
             consts: Vec::new(),
             funcs: Vec::new(),
             opens: Vec::new(),
+            asking: BTreeSet::new(),
             imports: Vec::new(),
             defined: HashMap::new(),
             errors: Vec::new(),
@@ -75,6 +77,7 @@ impl<'a> Names<'a> {
             is_indexing: false,
             maybe_sizes: &program.maybe_sizes,
             lengths: &program.lengths,
+            has_values: program.has_values,
             sizes,
         };
         // The `open` blocks around the current definition. One that is never closed
@@ -103,17 +106,16 @@ impl<'a> Names<'a> {
                         let symbol = Symbol::Func(FuncId { module, index: names.funcs.len() });
                         names.define(&func.ident, &func.ident_span, symbol, func.exported);
                     }
-                    names.funcs.push(FuncAst { func, open, made: None });
+                    names.funcs.push(FuncAst { func, open });
                 }
                 Def::Open(open) => {
                     open_blocks.push(names.opens.len());
                     names.opens.push(open);
                 }
-                Def::Implement(def) => match &def.equals {
-                    Some(func) if module == PRELUDE || !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None, made: None }),
-                    // Without methods, it is all there is.
-                    _ => names.opens.push(&def.open),
-                },
+                Def::Implement(def) => {
+                    names.asking.insert(names.opens.len());
+                    names.opens.push(&def.open);
+                }
                 Def::Close(close) => {
                     let closing = close.ty.0.to_string();
                     let message = match open_blocks.pop() {
@@ -147,18 +149,6 @@ impl<'a> Names<'a> {
         names
     }
 
-    /// Methods for all tuples are written once. Add one for each of these lengths, after all others, so that no position changes.
-    pub fn add_lengths(&mut self, lengths: &BTreeSet<usize>) {
-        let is_for_tuples = |item: &FuncAst| {
-            let block = item.open.and_then(|open| self.opens[open].generics.as_ref());
-            block.iter().copied().chain(&item.func.generics).flat_map(|generics| &generics.args).any(|param| matches!(param.ty.0, Type::AnyTuple(_)))
-        };
-        let written: Vec<_> = self.funcs.iter().enumerate().filter(|(_, item)| is_for_tuples(item)).map(|(index, item)| (index, item.func, item.open)).collect();
-        for (index, func, open) in written {
-            self.funcs.extend(lengths.iter().map(|length| FuncAst { func, open, made: Some((index, *length)) }));
-        }
-    }
-
     fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {
         if let Some(first) = self.defined.get(name) {
             let message = format!("`{}` is already defined", name);
@@ -187,16 +177,6 @@ impl<'a> Names<'a> {
     pub fn type_params(&self, id: TypeId) -> Vec<bool> {
         self.types[id.index].generics.iter().flat_map(|generics| &generics.args).map(is_size).collect()
     }
-}
-
-/// Whether `Equal` is not the one of the library.
-fn has_own_equal(program: &Program) -> bool {
-    program.defs.iter().any(|def| match def {
-        Def::Trait(def) => def.name.0 == "Equal",
-        Def::Import(ImportStatement::From(import)) => import.items.iter().any(|item| item == "Equal"),
-        Def::Import(ImportStatement::Direct(import)) => import.item == "Equal",
-        _ => false,
-    })
 }
 
 fn is_size(param: &Item) -> bool {

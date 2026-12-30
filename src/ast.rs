@@ -135,8 +135,8 @@ pub enum Type {
     UniverseType,
     /// The bound in `for N: size`.
     AnySize,
-    /// The bound in `for T: tuple Order`: a tuple, and what each of its values has to be.
-    AnyTuple(Box<Spanned<Self>>),
+    /// The bound in `for T: tuple Order`: what kind of type it is, and what each of its parts has to be.
+    Parts(PartsKind, Box<Spanned<Self>>),
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
     /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
@@ -169,6 +169,30 @@ fn write_list<T>(
     Ok(())
 }
 
+/// What the parts of a type are that an implementation goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartsKind {
+    Tuple,
+    Fields,
+    Variants,
+}
+
+impl PartsKind {
+    pub fn from_word(word: &str) -> Option<Self> {
+        [PartsKind::Tuple, PartsKind::Fields, PartsKind::Variants].into_iter().find(|kind| kind.to_string() == word)
+    }
+}
+
+impl fmt::Display for PartsKind {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            PartsKind::Tuple => "tuple",
+            PartsKind::Fields => "fields",
+            PartsKind::Variants => "variants",
+        })
+    }
+}
+
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -176,7 +200,7 @@ impl fmt::Display for Type {
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
-            Type::AnyTuple(part) => write!(f, "tuple {}", part.0),
+            Type::Parts(kind, part) => write!(f, "{} {}", kind, part.0),
             Type::Size(size) => write!(f, "{}", size),
             Type::Arithmetic(left, operator, right) => {
                 let part = |ty: &Type| match ty {
@@ -264,14 +288,14 @@ pub struct Open {
     pub ty: Spanned<Type>,
     pub generics: Option<Generics>,
     pub exported: bool,
+    /// `open template`
+    pub is_template: bool,
 }
 
-/// `def MustUse & Change`: the type has this trait, and there is nothing to write for it.
+/// `def Equal & Color`: the type has this trait. If that has methods, there is a template for them.
 #[derive(Debug)]
 pub struct Implement {
     pub open: Open,
-    /// For something that is called `Equal`, the method that compares all parts.
-    pub equals: Option<Func>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,12 +447,14 @@ pub enum Pattern {
     Tuple(Vec<Self>, Span),
     /// `{name, age = 3}`. Of `name`, there is also a pattern for a variable, with the same place.
     Fields(Vec<(Spanned<String>, Self)>, Span),
+    /// `each variant(values)`, which stands for all variants. With a name for the variant, and a pattern for its values.
+    Each(Spanned<String>, Option<Vec<Self>>),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
+            Pattern::Name((_, span), _) | Pattern::Each((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }
@@ -498,8 +524,8 @@ pub struct Func {
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
-    /// The compiler writes the body.
-    pub is_derived: bool,
+    /// `def template (Show & T).show(...)`: only for types that ask for it.
+    pub is_template: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
     pub is_test: bool,
 }
@@ -523,4 +549,6 @@ pub struct Program {
     pub maybe_sizes: BTreeSet<String>,
     /// How many values the tuples in it have. Nothing computes a length, so there are no others.
     pub lengths: BTreeSet<usize>,
+    /// There could be a `T.values(x)`, which is a tuple with all fields of a type.
+    pub has_values: bool,
 }

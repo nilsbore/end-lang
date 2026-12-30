@@ -269,8 +269,38 @@ def main() -> () = print((1.0, (2.0, 5.0)).distance((2.0, (4.0, 5.0))))
 
 - In the loop, nothing is known about the type of a field but its bound. So the body is checked once, and not again for each tuple
 - `field.position` counts from 0, and `T.fields.len()` is the number of values
-- That is how the library compares, prints and hashes tuples. A tuple is nothing more than its values, so this needs no word for each of them. Types with a name
-  never get a trait like that
+- That is how the library compares, prints and hashes tuples. A tuple is nothing more than its values, so this needs no word for each of them
+
+### Templates
+
+A type with a name has a meaning of its own, so it only gets a trait from its parts if it asks for that, with `def Equal & Color`. What it gets then is a template:
+
+```python
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(self: i32) -> String = self.toString()
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = ""
+    for field in T.fields: text = text + " " + field.of(self).show()
+    text
+def template (Show & T).show(self: T) -> String for T: fields Show =
+    let text = ""
+    for field in T.fields: text = text + field.name + " is " + field.of(self).show() + ". "
+    text
+def template (Show & T).show(self: T) -> String for T: variants Show = match self:
+    | each variant(values) => variant.name + values.show()
+
+def type Point = {x: i32, y: i32}
+def type Shape = | Nothing | Circle(Point, i32)
+def Show & Point
+def Show & Shape
+
+def main() -> () = print(Circle(Point(x = 1, y = 2), 3).show())
+```
+
+- `each variant(values)` stands for an arm for every variant, whose values are a tuple. In there, `variant(others)` is a pattern for the same variant of another value
+- `T.values(x)` is a tuple with a share of every field
+- The library has templates for `Equal`, `Order` and `Hash`, and `std.json` one for `ToJson`. `Order` goes by the order of the definition, for fields and variants
+- There are no macros that make code. Names, types and errors are always those that somebody has written
 
 ## Ownership and Borrowing
 

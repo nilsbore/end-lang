@@ -15,16 +15,21 @@ fn plain(pattern: &Pattern) -> &Pattern {
     }
 }
 
+/// In what is written for all enums, `each variant` fits every value, and `variant` some that nobody can name.
+fn is_some_variant(pattern: &Pattern) -> bool {
+    matches!(plain(pattern), Pattern::Each { is_same: true, .. })
+}
+
 /// Descriptions of values that no pattern matches. Empty when all are covered.
 pub fn missing(env: &Env, patterns: &[Pattern]) -> Vec<String> {
-    let rows = patterns.iter().map(|pattern| vec![pattern]).collect();
+    let rows = patterns.iter().filter(|pattern| !is_some_variant(pattern)).map(|pattern| vec![pattern]).collect();
     let mut found = uncovered(env, rows, 1);
     found.iter_mut().map(|row| row.remove(0)).collect()
 }
 
 /// Whether a pattern matches anything that the ones before it do not.
 pub fn reachable(env: &Env, before: &[Pattern], pattern: &Pattern) -> bool {
-    let rows = before.iter().map(|pattern| vec![pattern]).collect();
+    let rows = before.iter().filter(|pattern| !is_some_variant(pattern)).map(|pattern| vec![pattern]).collect();
     useful(env, rows, vec![pattern])
 }
 
@@ -36,7 +41,7 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], kind: &Kind, variant: usize, values: us
         let mut selected: Vec<&'p Pattern> = match plain(row[0]) {
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
             Pattern::Several { of, part, inner } => {
                 let ty = of.get(variant).filter(|ty| part.members().contains(ty))?;
                 match plain(inner) {
@@ -77,7 +82,7 @@ fn fits_all(pattern: &Pattern) -> bool {
     match plain(pattern) {
         Pattern::Fields { fields, .. } => fields.iter().all(|(_, value)| fits_all(value)),
         Pattern::Tuple(values) => values.iter().all(fits_all),
-        Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) => true,
+        Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) => true,
         _ => false,
     }
 }
@@ -133,7 +138,7 @@ impl Kind {
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
             Pattern::Fields { fields, .. } => Some(Kind::Fields(fields.iter().map(|(name, _)| name.clone()).collect())),
             Pattern::Is(_) => Some(Kind::Literals),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) => None,
         }
     }
 
