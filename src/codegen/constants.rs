@@ -7,7 +7,7 @@
 use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
 use super::run::{Copies, CopiesAt, Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, Spot, State, Value};
 use super::{const_ids, main_function, numbers, test_ending, Ending, File, Generated, ModuleGraphs, Program};
-use crate::checker::typed::Checked;
+use crate::checker::typed::{Checked, Definitions};
 use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::{Diagnostic, Note};
@@ -96,7 +96,7 @@ impl Computed {
                 open.insert(*id);
             }
         }
-        let mistakes = mistakes.into_iter().map(|mistake| explained(env, mistake)).collect();
+        let mistakes = mistakes.into_iter().map(|mistake| with_files(explained(env, false, mistake))).collect();
         let Computed { objects, functions, .. } = Arc::into_inner(std::mem::take(&mut writer.constants).computed).expect("nobody else has it");
         Computed { constants, objects, functions, mistakes, read, open }
     }
@@ -156,12 +156,35 @@ pub fn mistakes(checked: &Checked, is_for_windows: bool, threads: usize) -> Vec<
     errors.into_iter().map(|(module, error)| (module - 1, error)).collect()
 }
 
-/// The error for a constant without a value. Its module is that of `Env`, and files in notes are those of the program.
-fn explained(env: &Env, mistake: Mistake) -> ModuleError {
+/// The values of constants that are used as sizes, as far as they can be computed without some of the types, and what is wrong with the others.
+pub fn sizes(env: &Env, definitions: &Definitions, ids: &[ConstId]) -> (BTreeMap<ConstId, i128>, Vec<ModuleError>) {
+    let program = Program::early(env, definitions);
+    let mut writer = ModuleWriter::new(&program, CONSTANTS);
+    let mut machine = Machine::new(&mut writer);
+    ids.iter().for_each(|id| machine.compute(*id));
+    let finished = machine.finish();
+    let values = ids.iter().filter_map(|id| {
+        let (Some(State::Known(Value::Int(value), _)), Ty::Prim(prim)) = (finished.constants.get(id), &env.const_(*id).ty) else { return None };
+        Some((*id, numbers::wide(*prim, *value)))
+    });
+    let is_size = |id: &ConstId| ids.contains(id);
+    let wrong = finished.mistakes.into_iter().map(|mistake| explained(env, is_size(&mistake.id), mistake));
+    (values.collect(), wrong.collect())
+}
+
+/// With the files of the program in notes, instead of modules.
+fn with_files((module, mut error): ModuleError) -> ModuleError {
+    error.notes.iter_mut().for_each(|note| note.file = note.file.map(|module| module - 1));
+    (module, error)
+}
+
+/// The error for a constant without a value. Modules are those of `Env`, also in notes.
+fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     let def = env.const_(mistake.id);
     let message = match mistake.problem {
         Problem::DependsOnItself => format!("the value of `{}` depends on itself", def.name),
         Problem::Stops(message) => format!("the constant `{}` cannot be computed: {}", def.name, message),
+        Problem::Impossible(why) if is_size => format!("the size `{}` cannot be computed while compiling, since {}", def.name, why),
         Problem::Impossible(why) => format!(
             "the constant `{0}` cannot be computed while compiling, since {1}. With `def lazy {0}`, the program computes it when it first uses it",
             def.name, why
@@ -173,7 +196,7 @@ fn explained(env: &Env, mistake: Mistake) -> ModuleError {
     let mut error = Diagnostic::new(message, span.clone());
     let mut note = |text: String, place: &(usize, crate::diagnostics::Span)| {
         let mut note = Note::new(text, place.1.clone());
-        note.file = (place.0 != *module).then_some(place.0 - 1);
+        note.file = (place.0 != *module).then_some(place.0);
         if !error.notes.contains(&note) {
             error.notes.push(note);
         }
@@ -414,7 +437,7 @@ impl Program<'_> {
         if self.env.const_(id).is_lazy {
             return None;
         }
-        let graph = self.const_(id);
+        let graph = self.known_const(id)?;
         let [ir::Block { statements, end: ir::End::Return }] = &graph.blocks[..] else { return None };
         let mut values: Vec<Option<ir::Constant>> = vec![None; graph.locals.len()];
         for statement in statements {

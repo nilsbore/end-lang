@@ -2,7 +2,7 @@
 //!
 //! What is not in here only works in a program that runs, and `NOT_POSSIBLE` in the tests says why. So a new one is refused until somebody adds it.
 
-use super::{characters, numbers};
+use super::{characters, numbers, Bodies};
 use super::run::{impossible, stops, Data, Done, Failure, Machine, Value};
 use crate::checker::permissions::Passing;
 use crate::checker::types::*;
@@ -158,7 +158,10 @@ fn find_call(name: &str) -> Option<Call> {
         },
         // Calls of it are a statement of their own, so this is for the function as a value.
         "panic" => |machine, args, _| stops(machine.text(&args[0])),
-        "isWindows" => |machine, _, _| boolean(machine.writer.program.is_for_windows),
+        "isWindows" => |machine, _, _| match machine.writer.program.bodies {
+            Bodies::Checked(_) => boolean(machine.writer.program.is_for_windows),
+            Bodies::Early(_) => impossible("types cannot depend on the system"),
+        },
         // These can round in another way than on the computer that runs the program. LLVM does the same if it sees the argument.
         "sin" => |_, args, _| Ok(Value::Float(float(&args[0]).sin())),
         "cos" => |_, args, _| Ok(Value::Float(float(&args[0]).cos())),

@@ -1,0 +1,11 @@
+# error: 6: the value of `n` depends on itself, since what computes it has a type with the size `n`
+# error: 10: the value of `m` depends on itself
+def f() -> i32 =
+    let a: Array[i32, n] = Array.filled(1)
+    a.len()
+def n: i32 = f()
+
+def type Box for N: size = {a: Array[i32, N]}
+def made() -> Box[m] = {a = Array.filled(0)}
+def m: i32 = made().a.len()
+def main() -> () = print(n)

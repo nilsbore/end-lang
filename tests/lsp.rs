@@ -444,6 +444,21 @@ fn renaming_keeps_the_meaning() {
 
 /// Every reference has to be known for that. The server checks the changed program itself.
 #[test]
+fn constants_that_are_sizes_can_be_renamed() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    let text = "def twice(n: i32) -> i32 = 2 * n\ndef width: i32 = twice(1)\ndef row() -> Array[i32, width + 1] = Array.filled(0)\n\
+        def main() -> () =\n    let a: Array[i32, width] = [1, 2]\n    print(a.len() + width)\n";
+    editor.open("app/main.end", text);
+    for place in ["i32, wid|th + 1", "i32, wid|th] =", "def wid|th"] {
+        let marked = text.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "app/main.end", &marked, json!({"newName": "size_of_row"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().map(|edits| edits.as_array().unwrap().len()).sum::<usize>(), 4, "{}", place);
+    }
+}
+
+#[test]
 fn everything_in_the_examples_can_be_renamed() {
     std::thread::scope(|scope| {
         for name in ["settings", "todo", "sales"] {

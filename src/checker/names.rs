@@ -1,11 +1,12 @@
 //! Step 1: list what each module defines, looking at nothing but that module.
 
+use super::sizes::Sizes;
 use super::types::*;
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::library;
 use crate::packages::Imports;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The definitions of one module, in the order that their ids follow.
@@ -24,6 +25,10 @@ pub struct Names<'a> {
     pub has_c: bool,
     /// Note what names refer to.
     pub is_indexing: bool,
+    /// The names of constants that could be sizes here, among others.
+    pub maybe_sizes: &'a BTreeSet<String>,
+    /// The same for all modules.
+    pub sizes: Arc<Sizes>,
 }
 
 pub struct FuncAst<'a> {
@@ -50,7 +55,7 @@ pub struct Definition {
 }
 
 impl<'a> Names<'a> {
-    pub fn collect(module: usize, path: String, visible: Arc<Imports>, program: &'a Program) -> Self {
+    pub fn collect(module: usize, path: String, visible: Arc<Imports>, program: &'a Program, sizes: Arc<Sizes>) -> Self {
         let mut names = Names {
             path,
             visible,
@@ -64,6 +69,8 @@ impl<'a> Names<'a> {
             errors: Vec::new(),
             has_c: false,
             is_indexing: false,
+            maybe_sizes: &program.maybe_sizes,
+            sizes,
         };
         // The `open` blocks around the current definition. One that is never closed
         // lasts until the end of the file.

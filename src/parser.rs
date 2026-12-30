@@ -3,6 +3,7 @@
 //! An error abandons the definition it is in. Parsing resumes at the next top-level
 //! definition, so one run can report several errors.
 
+use std::collections::BTreeSet;
 use crate::ast::*;
 use crate::hints;
 use crate::diagnostics::{Diagnostic, Span, Spanned};
@@ -22,7 +23,7 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
 pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
     let tokens = match lex(source) {
         Ok(tokens) => tokens,
-        Err(errors) => return (Program { defs: Vec::new() }, errors),
+        Err(errors) => return (Program { defs: Vec::new(), maybe_sizes: BTreeSet::new() }, errors),
     };
     let mut parser = Parser {
         columns: columns(source, &tokens),
@@ -30,6 +31,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         pos: 0,
         nesting: 0,
         loops: Vec::new(),
+        maybe_sizes: BTreeSet::new(),
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -42,7 +44,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
             }
         }
     }
-    (Program { defs }, errors)
+    (Program { defs, maybe_sizes: parser.maybe_sizes }, errors)
 }
 
 /// How much the line of each token is indented, and whether it is the first one there.
@@ -77,6 +79,8 @@ struct Parser {
     loops: Vec<usize>,
     pos: usize,
     nesting: usize,
+    /// See `Program`.
+    maybe_sizes: BTreeSet<String>,
 }
 
 // Token access
@@ -923,7 +927,17 @@ impl Parser {
 
     /// A type, or a size such as `N * M + 1`.
     fn type_argument(&mut self) -> Parse<Spanned<Type>> {
-        self.arithmetic(&[(Token::Plus, '+'), (Token::Minus, '-')], |parser| parser.arithmetic(&[(Token::Star, '*')], Self::type_))
+        self.arithmetic(&[(Token::Plus, '+'), (Token::Minus, '-')], |parser| parser.arithmetic(&[(Token::Star, '*')], Self::type_or_size))
+    }
+
+    fn type_or_size(&mut self) -> Parse<Spanned<Type>> {
+        let ty = self.type_()?;
+        if let Type::Ident(name) = &ty.0 {
+            if name.path.len() == 1 && name.type_args.is_empty() {
+                self.maybe_sizes.insert(name.path[0].0.clone());
+            }
+        }
+        Ok(ty)
     }
 
     fn arithmetic(

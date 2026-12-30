@@ -6,6 +6,7 @@ use super::foreign;
 use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
+use super::sizes::{self, Size};
 use super::types::*;
 use crate::ast::{self, Generics, Item, LiteralType, Permission, PermissionKind, Place, QualifiedType, Type};
 use crate::hints;
@@ -349,15 +350,25 @@ impl<'a> Resolver<'a> {
     /// A type argument, which is a size if the parameter is one.
     pub fn arg(&mut self, ty: &Spanned<Type>, is_size: bool) -> Ty {
         if let (Type::Arithmetic(left, operator, right), true) = (&ty.0, is_size) {
-            if *operator == '-' {
+            let written = (left, right);
+            let (left, right) = (self.arg(left, true), self.arg(right, true));
+            if let ('-', Ty::Size(left), Ty::Size(right)) = (*operator, &left, &right) {
+                return left.checked_sub(*right).map_or_else(|| {
+                    self.error(format!("this size would be less than nothing: {} - {}", left, right), &ty.1);
+                    Ty::Error
+                }, Ty::Size);
+            }
+            if *operator == '-' && !left.has_error() && !right.has_error() {
                 let message = format!(
                     "sizes cannot be subtracted, since there could be less than nothing. Call the smaller one `{0}`, and write `{0} + {1}` where the larger one is",
-                    left.0, right.0
+                    written.0.0, written.1.0
                 );
                 self.error(message, &ty.1);
                 return Ty::Error;
             }
-            let (left, right) = (self.arg(left, true), self.arg(right, true));
+            if *operator == '-' {
+                return Ty::Error;
+            }
             let (Some(left), Some(right)) = (Polynomial::of(&left), Polynomial::of(&right)) else { return Ty::Error };
             let sum = if *operator == '+' { left.plus(&right, 1) } else { left.times(&right) };
             return match sum.size() {
@@ -373,6 +384,10 @@ impl<'a> Resolver<'a> {
             Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => {
                 let is_param = |param: &TypeParam| param.is_size && *param.name == *name.path[0].0;
                 let index = self.params.iter().position(is_param);
+                let found = self.lookup(&name.path[0].0);
+                if let (None, true, Some(Symbol::Const(id))) = (index, is_size, found) {
+                    return self.constant_size(id, name, &ty.1);
+                }
                 index.map(|index| Ty::Param(Param { index, name: self.params[index].name.clone() }))
             }
             _ => None,
@@ -384,12 +399,29 @@ impl<'a> Resolver<'a> {
             }
             Some(size) if is_size => size,
             None if is_size => {
-                let message = format!("expected a size, such as `3` or a parameter `N: size`, found `{}`", ty.0);
+                let message = format!("expected a size, such as `3`, a constant, or a parameter `N: size`, found `{}`", ty.0);
                 self.error(message, &ty.1);
                 Ty::Error
             }
             _ => self.value(ty),
         }
+    }
+
+    /// The value of a constant that is used as a size.
+    fn constant_size(&mut self, id: ConstId, name: &QualifiedType, span: &Span) -> Ty {
+        if self.prelude.is_indexing {
+            self.note(name, Some(Symbol::Const(id)));
+        }
+        let message = match sizes::size_of(self.names, id) {
+            Size::Missing => return Ty::Error,
+            Size::Number(value) => match u64::try_from(value) {
+                Ok(size) if size <= LARGEST_SIZE => return Ty::Size(size),
+                _ => format!("a size is from 0 to {}, but `{}` is {}", LARGEST_SIZE, name, value),
+            },
+            Size::Wrong(message) => message,
+        };
+        self.error(message, span);
+        Ty::Error
     }
 
     fn name(&mut self, name: &QualifiedType, span: &Span, parts: &mut Parts) {

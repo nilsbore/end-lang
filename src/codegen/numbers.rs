@@ -20,6 +20,10 @@ pub fn wide(prim: Prim, value: i64) -> i128 {
     }
 }
 
+pub fn fits(prim: Prim, value: i128) -> bool {
+    narrow(prim, value).is_some()
+}
+
 fn narrow(prim: Prim, value: i128) -> Option<i64> {
     let is_inside = match prim {
         Prim::Char => u32::try_from(value).ok().and_then(char::from_u32).is_some(),
@@ -50,6 +54,11 @@ pub fn binary(prim: Prim, a: i64, op: BinaryOp, b: i64) -> Result<i64, Wrong> {
     if let Some(found) = compares(op, Some(a.cmp(&b))) {
         return Ok(found as i64);
     }
+    arithmetic(prim, a, op, b).map(|value| value as i64)
+}
+
+/// No comparison.
+pub fn arithmetic(prim: Prim, a: i128, op: BinaryOp, b: i128) -> Result<i128, Wrong> {
     let result = match op {
         BinaryOp::Add => Some(a + b),
         BinaryOp::Sub => Some(a - b),
@@ -62,9 +71,9 @@ pub fn binary(prim: Prim, a: i64, op: BinaryOp, b: i64) -> Result<i64, Wrong> {
             let quotient = narrow(prim, a / b).map(i128::from);
             if op == BinaryOp::Div { quotient.map(|_| a / b) } else { quotient.map(|_| a % b) }
         }
-        _ => unreachable!("lowered to branches"),
+        _ => return Err(Wrong::Stops("this is no arithmetic")),
     };
-    result.and_then(|value| narrow(prim, value)).ok_or(OVERFLOW)
+    result.filter(|value| fits(prim, *value)).ok_or(OVERFLOW)
 }
 
 pub fn negate(prim: Prim, value: i64) -> Result<i64, Wrong> {

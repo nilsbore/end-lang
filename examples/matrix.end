@@ -16,6 +16,19 @@ def Matrix[M, N].times(self: Matrix[M, N], other: Matrix[N, L]) -> Matrix[M, L] 
 def Matrix[M, N].transposed(self: Matrix[M, N]) -> Matrix[N, M] for M: size, N: size =
     Matrix.build(fn(i, j) => self.rows[j][i])
 
+# Next to each other, which needs as many rows in both. The result has the columns of the first and of the second
+def beside(a: Matrix[M, A], b: Matrix[M, B]) -> Matrix[M, A + B] for M: size, A: size, B: size =
+    {rows = Array.build(fn(i) => a.rows[i] + b.rows[i])}
+
+# The second one under the first
+def below(a: Matrix[A, N], b: Matrix[B, N]) -> Matrix[A + B, N] for A: size, B: size, N: size = {rows = a.rows + b.rows}
+
+# Constants can be sizes too
+def labels: Vec[String] = ["x", "y", "z"]
+def width: i32 = labels.len()
+def scale: Matrix[width, width] = Matrix.build(fn(i, j) => if i == j: 2.0
+    else: 0.0)
+
 # How large it is comes from where it is used
 def identity() -> Matrix[N, N] for N: size = Matrix.build(fn(i, j) => if i == j: 1.0
     else: 0.0)
@@ -25,4 +38,9 @@ def main() -> () =
     let square = a.times(a.transposed())
     for row in square.rows: print(row)
     print(a.times(identity()).rows == a.rows)
+    for row in a.times(scale).rows: print(row)
+    # 2 by 3 and 2 by 2 make 2 by 5
+    let wide: Matrix[2, width + 2] = beside(a, square)
+    for row in below(wide, wide).rows: print(row)
+    # beside(a, scale) is an error: expected `Matrix[2, _]`, found `Matrix[3, 3]`
     # a.times(a) is an error: expected `Matrix[3, _]`, found `Matrix[2, 3]`
