@@ -841,10 +841,9 @@ impl<'w, 'a> Machine<'w, 'a> {
                     match &object.data {
                         Data::List(items) => waiting.extend(items.iter().cloned()),
                         Data::Box(value) => waiting.push(value.clone()),
-                        // Its code says where something is, and nobody sees when that changes.
-                        Data::Function(entry, captured) if !is_whole_program => {
+                        // Its code says where something is, and nobody sees when that changes. Its module is in `read`, since code from there has made it.
+                        Data::Function(_, captured) if !is_whole_program => {
                             self.has_hidden = true;
-                            self.read.insert(self.writer.home(&self.functions[*entry].0));
                             waiting.extend(captured.iter().map(|(value, _)| value.clone()));
                         }
                         _ => {}

@@ -371,8 +371,6 @@ impl ModuleWriter<'_> {
             }
             (Data::Function(entry, captured), _) => {
                 let (instance, types) = &computed.functions[*entry];
-                // Its code can say where something is, also if nothing has called it yet.
-                self.constants.later.insert(self.home(instance));
                 let code = self.reference(instance.clone()).expect("it was made before");
                 let ty = self.captured(types);
                 let start = CLOSURE_CAPTURES as usize;
