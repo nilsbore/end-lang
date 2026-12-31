@@ -108,9 +108,11 @@ static Outcome failure(int error, bool is_target) {
     return (Outcome){problem, strerror(error), is_target};
 }
 
-enum { SIZE = 1 << 16 };
+enum { SIZE = 1 << 16, TOO_LARGE = 5 };
 
-static Outcome stream_file(FILE *from, FILE *to, z_stream *stream, bool expands) {
+// Writes at most `most` bytes.
+static Outcome stream_file(FILE *from, FILE *to, z_stream *stream, bool expands, int64_t most) {
+    int64_t written = 0;
     uint8_t *in = resized(NULL, 2 * SIZE), *out = in + SIZE;
     Outcome outcome = {0, "", false};
     bool is_end = false;
@@ -137,6 +139,8 @@ static Outcome stream_file(FILE *from, FILE *to, z_stream *stream, bool expands)
             if (state == Z_STREAM_END) is_open = false;
             else if (state != Z_OK && state != Z_BUF_ERROR) outcome = (Outcome){3, damaged, false};
             size_t made = SIZE - stream->avail_out;
+            if (!outcome.problem && (int64_t)made > most - written) outcome = (Outcome){TOO_LARGE, "", false};
+            written += (int64_t)made;
             if (!outcome.problem && fwrite(out, 1, made, to) != made) outcome = failure(errno, true);
         } while (!outcome.problem && (!stream->avail_out || stream->avail_in));
     }
@@ -145,7 +149,7 @@ static Outcome stream_file(FILE *from, FILE *to, z_stream *stream, bool expands)
     return outcome;
 }
 
-static Outcome convert(const char *source, const char *target, bool expands) {
+static Outcome convert(const char *source, const char *target, bool expands, int64_t most) {
     FILE *from = end_sys_open(source, "rb");
     if (!from) return failure(errno, false);
     if (end_sys_is_directory(from)) {
@@ -162,7 +166,7 @@ static Outcome convert(const char *source, const char *target, bool expands) {
         z_stream stream = {0};
         int state = expands ? inflateInit2(&stream, GZIP) : deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, GZIP, 8, Z_DEFAULT_STRATEGY);
         if (state != Z_OK) end_stop_with("out of memory");
-        outcome = stream_file(from, to, &stream, expands);
+        outcome = stream_file(from, to, &stream, expands, most);
         if (expands) inflateEnd(&stream);
         else deflateEnd(&stream);
         if (!outcome.problem && !end_sys_copy_mode(from, to)) outcome = failure(errno, true);
@@ -181,11 +185,11 @@ static Outcome convert(const char *source, const char *target, bool expands) {
     result->is_target = outcome.is_target
 
 void compress_compressFile(const end_text *source, const end_text *target, compress_compressFile_result *result) {
-    Outcome outcome = convert(end_c_text(source), end_c_text(target), false);
+    Outcome outcome = convert(end_c_text(source), end_c_text(target), false, INT64_MAX);
     GIVE(outcome);
 }
 
-void compress_expandFile(const end_text *source, const end_text *target, compress_expandFile_result *result) {
-    Outcome outcome = convert(end_c_text(source), end_c_text(target), true);
+void compress_expandFile(const end_text *source, const end_text *target, int64_t most, compress_expandFile_result *result) {
+    Outcome outcome = convert(end_c_text(source), end_c_text(target), true, most);
     GIVE(outcome);
 }
