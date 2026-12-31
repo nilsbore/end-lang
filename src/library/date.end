@@ -99,14 +99,10 @@ def Equal & Date
 def Order & Date
 def Hash & Date
 
-def padded(n: i32, width: i32) -> String =
-    let text = n.toString()
-    "0".repeat(width - text.len()) + text
-
 # Such as `2024-03-31`.
 def (ToString & Date).toString(self: Date) -> String =
     let (year, month, day) = self.parts()
-    padded(year, 4) + "-" + padded(month, 2) + "-" + padded(day, 2)
+    year.toDigits(4) + "-" + month.toDigits(2) + "-" + day.toDigits(2)
 
 # Only digits, and exactly as many as there should be.
 def digits(text: String, start: i32, end: i32) -> Option[i32] =
@@ -139,7 +135,7 @@ def Hash & DateTime
 
 # Such as `2024-03-31T12:00:00`.
 def (ToString & DateTime).toString(self: DateTime) -> String =
-    self.date.toString() + "T" + padded(self.hour(), 2) + ":" + padded(self.minute(), 2) + ":" + padded(self.second(), 2)
+    self.date.toString() + "T" + self.hour().toDigits(2) + ":" + self.minute().toDigits(2) + ":" + self.second().toDigits(2)
 
 def readDateTime(text: String) -> Option[DateTime] =
     let is_like_one = text.len() == 19 and ["T", "t", " "].contains(text.get(10, 11)?) and text.get(13, 14)? == ":" and text.get(16, 17)? == ":"
@@ -228,8 +224,8 @@ export def Moment.text(self: Moment, zone: Zone) -> String =
     let ahead = zone.ahead(self.seconds) / 60
     let size = max(ahead, -ahead)
     let offset = if ahead == 0: "Z"
-    else: (if ahead < 0: "-" else: "+") + padded(size / 60, 2) + ":" + padded(size % 60, 2)
-    let fraction = padded(self.nanoseconds, 9)
+    else: (if ahead < 0: "-" else: "+") + (size / 60).toDigits(2) + ":" + (size % 60).toDigits(2)
+    let fraction = self.nanoseconds.toDigits(9)
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
     self.dateTime(zone).toString() + (if fraction.isEmpty(): "" else: "." + fraction) + offset
 

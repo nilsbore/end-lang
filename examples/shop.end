@@ -31,9 +31,7 @@ def label(to: {name: String, street: String, city: String}) -> String = to.name 
 def raise(x: mut {price: i64}, percent: i64) -> () =
     x.price = x.price * (100 + percent) / 100
 
-def euros(cents: i64) -> String =
-    let rest = (cents % 100).toString()
-    (cents / 100).toString() + "." + (if rest.len() == 1: "0" + rest else: rest)
+def euros(cents: i64) -> String = (cents / 100).toString() + "." + (cents % 100).toDigits(2)
 
 # The way of an order
 

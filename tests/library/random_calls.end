@@ -20,7 +20,7 @@ def boundary(random: mut Random, text: String) -> i32 =
 
 def callText(random: mut Random, a: String, b: String) -> String =
     let (x, y) = (boundary(random.mut, a), boundary(random.mut, a))
-    match random.mut.within(range(0, 26)):
+    match random.mut.within(range(0, 29)):
         | 0 => a + b
         | 1 => a.slice(min(x, y), max(x, y))
         | 2 => a.toUpper()
@@ -46,6 +46,9 @@ def callText(random: mut Random, a: String, b: String) -> String =
         | 22 => (a, b).toString()
         | 23 => (path(a) / b).toString()
         | 24 => join([a, b, a], b)
+        | 25 => a.padStart(random.mut.within(range(-1, 9)))
+        | 26 => a.padEnd(random.mut.within(range(-1, 9)), 'ß')
+        | 27 => a.toFloat().map(fn(n) => n.toFixed(x)).or(b)
         | _ => a.get(x, y).or(b)
 
 def callList(random: mut Random, list: mut Vec[String], other: Vec[String], text: String) -> () = match random.mut.within(range(0, 14)):

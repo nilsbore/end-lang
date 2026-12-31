@@ -594,8 +594,7 @@ def hexText(number: i32) -> String =
 export def httpDate(moment: Moment) -> String =
     let time = moment.dateTime(Utc)
     let (year, month, day) = time.date.parts()
-    let two = fn(n: i32) => if n < 10: "0" + n.toString() else: n.toString()
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     let weekday = time.date.weekday().toString().slice(0, 3)
-    let clock = [two(time.hour()), two(time.minute()), two(time.second())].items().join(":")
-    weekday + ", " + two(day) + " " + months[month - 1] + " " + year.toString() + " " + clock + " GMT"
+    let clock = [time.hour(), time.minute(), time.second()].map(fn(n) => n.toDigits(2)).items().join(":")
+    weekday + ", " + day.toDigits(2) + " " + months[month - 1] + " " + year.toString() + " " + clock + " GMT"

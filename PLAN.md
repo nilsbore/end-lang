@@ -1356,7 +1356,7 @@ What was considered for type parameters:
 
 #### Values in texts
 
-**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest, and nothing of it is built yet.
+**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest. Only the methods for the formats are built.
 
 ```python
 print(f"{all.len()} links, {bad} lead nowhere")
@@ -1364,8 +1364,8 @@ print(f"{name:<20}{count:>9} sales{cents:>16} EUR")          # columns
 print(f"{price:.2} EUR on {year:04}-{month:02}-{day:02}")
 ```
 
-It is needed all the time: around 250 lines in the library and the examples have a `" + x + "`. `padded` was written three times. Those of `std.date` and `std.toml` would give `0-5` for -5, which never
-happens there, but would in a copy of them. The one of `examples/sales` is for columns.
+It is needed all the time: around 250 lines in the library and the examples have a `" + x + "`. `padded` was written three times, before there
+were methods for that.
 
 **What is in the braces**
 
@@ -1406,8 +1406,7 @@ Each is short for a method, which can also be used without an `f`:
 - The parser makes one expression with all pieces. `body.rs` checks each value against `ToString`, and writes the calls into the typed tree. It calls the methods of the library directly, so a program with a `toFixed` of its own changes nothing.
   Nothing after that knows about it: not the borrow checker, `lower.rs`, the last form or the proofs
 - The pieces go through `joined`, which allocates the result once. `a + b + c` copies the `a` for each `+`. But it needs a `Vec`, which may cost more for two or three pieces, so measure both, and take `+` for few pieces if that is faster
-- `toFixed` is a new `builtin`. So it is written twice, in `runtime.c` and `natives.rs`, and both have to round the same, also on Windows and macOS. `snprintf` can use a comma if a C library has called `setlocale`, which GTK may do.
-  `float_to_string` would have the same problem today, so look at that first. The other methods can be written in End
+- `toFixed` has a `builtin`, `fixedText`. It is written twice, in `runtime.c` and `numbers.rs`, and both round the same. The other methods are written in End
 - `format.rs` must not touch the pieces of text, but gives the code in the braces its usual spaces. The two grammars in `editors` need rules for it, and `doc.rs` colors
 - `hints.rs` and `Parser::advice` can know what others write: `$"..."`, `s"..."`, `${x}`, and `{x:.2f}` or `{x:>8s}` with a letter at the end
 
@@ -1429,7 +1428,8 @@ Each is short for a method, which can also be used without an `f`:
 
 **Steps**
 
-- [ ] 1. `padStart`, `padEnd`, `toDigits` and `toFixed`. `std.date`, `std.toml` and `examples/sales` use them instead of `padded`. Test: random numbers, compared with what Rust gives, compiled and with `--interpret`
+- [x] 1. `padStart`, `padEnd`, `toDigits` and `toFixed` (2026-12-31). The library and the examples use them instead of functions of their own. `toFixed` takes 0 to 100 digits, and anything else stops the program.
+  It showed a mistake: after a C library had called `setlocale`, as GTK does, `1.5` was printed as `1,5` in many countries, and `"1.5".toFloat()` was `None`
 - [ ] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and a random program that has them
 - [ ] 3. Formats
 - [ ] 4. The library and the examples use it wherever it is easier to read, and `CLAUDE.md` and `lang-design-summary.md` describe it

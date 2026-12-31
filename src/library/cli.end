@@ -75,7 +75,7 @@ def Cli.help(self: Cli, about: String) -> String =
     let width = shown.fold(0, fn(width, (name, _)) => max(width, name.graphemes().count()))
     lines.mut.push("")
     for (name, about) in shown:
-        lines.mut.push("  " + name + " ".repeat(width - name.graphemes().count() + 2) + about)
+        lines.mut.push("  " + name.padEnd(width + 2) + about)
     join(lines.map(fn(line) => line.trimEnd()), "\n")
 
 def is_option(word: String) -> bool =

@@ -84,5 +84,5 @@ def show_history(runs: Vec[Run]) -> () =
         rows.mut.push([s.job, s.runs.toString(), (s.fine * 100 / s.runs).toString() + "%", s.typical.toString(), day])
     let widths = collect(range(0, 5).map(fn(column) => rows.items().map(fn(row) => row[column].graphemes().count()).max().or(0)))
     for row in rows:
-        let cells = row.items().zip(widths.items()).map(fn((cell, width)) => cell + " ".repeat(width - cell.graphemes().count()))
+        let cells = row.items().zip(widths.items()).map(fn((cell, width)) => cell.padEnd(width))
         print(cells.give.join("  ").trimEnd())

@@ -28,11 +28,8 @@ def (ToString & Missing).toString(self: Missing) -> String = self.column + " is 
 def (ToString & Invalid).toString(self: Invalid) -> String = self.column + " is invalid: " + self.text
 def (ToString & UnknownProduct).toString(self: UnknownProduct) -> String = "unknown product " + self.code
 
-def (ToString & Date).toString(self: Date) -> String = join([self.year.toString(), two(self.month), two(self.day)], "-")
+def (ToString & Date).toString(self: Date) -> String = join([self.year.toString(), self.month.toDigits(2), self.day.toDigits(2)], "-")
 def (Order & Date).compare(a: Date, b: Date) -> i32 = (a.year, a.month, a.day).compare((b.year, b.month, b.day))
-
-export def two(n: i32) -> String = if n < 10: "0" + n.toString()
-else: n.toString()
 
 # `order,date,product,customer,quantity,price`
 export def sale(line: String, shop: Shop, catalog: Map[String, Product]) -> Result[Sale, Problem] =

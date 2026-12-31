@@ -142,6 +142,18 @@ pub fn float_text(value: f64, is_single: bool) -> String {
     format!("{}e{}{:02}", digits, if exponent < 0 { '-' } else { '+' }, exponent.abs())
 }
 
+/// With this many digits after the point, as `end_fixedText` of the runtime writes it.
+pub fn fixed_text(value: f64, digits: usize) -> String {
+    if !value.is_finite() {
+        return float_text(value, false);
+    }
+    let text = format!("{:.*}", digits, value);
+    match text.strip_prefix('-') {
+        Some(zero) if zero.bytes().all(|byte| b"0.".contains(&byte)) => zero.to_string(),
+        _ => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

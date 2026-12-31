@@ -656,7 +656,7 @@ def main() -> () =
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, `for x in set`, and `toSet(items)`
 - `String`: `split`, `splitOnce`, `lines`, `trim`, `contains`, `startsWith`, `stripPrefix`, `replace`, `repeat`, `toUpper`,
-  `toLower`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
+  `toLower`, `padStart`, `padEnd`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
@@ -677,6 +677,7 @@ def main() -> () =
   `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
+- `price.toFixed(2)` has exactly two digits after the point, `month.toDigits(2)` at least two, as in `07`, and `name.padEnd(20)` and `count.toString().padStart(9)` make columns
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. For types with fields, `def ToString & T` is enough. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -1417,6 +1418,8 @@ Rules that are easy to miss:
 - A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants that are `lazy` are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
+- A C library can call `setlocale`, and then `snprintf` and `strtod` use a comma in many countries. `use_point` and `end_tryToFloat` in `runtime.c` make up for that, so everything else that
+  writes or reads numbers with a point in C has to use them. `tests/run/decimal_point` only tests something where such a country is installed
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

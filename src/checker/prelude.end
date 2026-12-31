@@ -189,6 +189,27 @@ export def pass: () = ()
 
 # Numbers
 
+# With exactly this many digits after the point, such as `3.14`. Rounds the number that is really there: `2.675` is a little less than that, and becomes
+# `2.67`. If two are equally near, the last digit is even.
+export def f64.toFixed(self: f64, digits: i32) -> String & MustUse =
+    if digits < 0 or digits > 100: panic("a number can have 0 to 100 digits after the point, not " + digits.toString())
+    fixedText(self, digits)
+export def f32.toFixed(self: f32, digits: i32) -> String & MustUse = f64(self).toFixed(digits)
+def fixedText(value: f64, digits: i32) -> String = builtin
+
+# With zeros in front until there are this many digits, such as `07`. A `-` is no digit, so it comes in addition.
+export def i8.toDigits(self: i8, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def i16.toDigits(self: i16, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def i32.toDigits(self: i32, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def i64.toDigits(self: i64, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def u8.toDigits(self: u8, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def u16.toDigits(self: u16, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def u32.toDigits(self: u32, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+export def u64.toDigits(self: u64, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
+def withZeros(text: String, digits: i32) -> String = match text.stripPrefix("-"):
+    | Some(size) => "-" + size.padStart(digits, '0')
+    | None => text.padStart(digits, '0')
+
 export def sqrt(x: f64) -> f64 = builtin
 export def floor(x: f64) -> f64 = builtin
 export def ceil(x: f64) -> f64 = builtin
@@ -1442,6 +1463,14 @@ export def String.replace(self: String, part: String, other: String) -> String &
     joined(splitAt(self, part), other)
 
 export def String.repeat(self: String, times: i32) -> String & MustUse = joined(collect(range(0, times)).map(fn(_) => self), "")
+
+# With `fill` in front, until the text has as many characters as `width`, as people see them. For columns whose right side is straight, such as
+# those of numbers. Nothing is cut off if the text is wider.
+export def String.padStart(self: String, width: i32, fill: char = ' ') -> String & MustUse = padding(self, width, fill) + self
+
+# With `fill` after it, for columns whose left side is straight.
+export def String.padEnd(self: String, width: i32, fill: char = ' ') -> String & MustUse = self + padding(self, width, fill)
+def padding(text: String, width: i32, fill: char) -> String = fill.toString().repeat(width - text.graphemes().count())
 
 # In all scripts that have them. The text can get longer, as with `ß`, which becomes `SS`.
 export def String.toUpper(self: String) -> String & MustUse = upperText(self)

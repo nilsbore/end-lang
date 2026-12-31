@@ -238,20 +238,16 @@ export def table(entries: Vec[(String, Value)]) -> Value =
         found[key] = value.share
     Table(found)
 
-def padded(n: i32, width: i32) -> String =
-    let text = n.toString()
-    "0".repeat(width - text.len()) + text
-
 def (ToString & Time).toString(self: Time) -> String =
-    let whole = padded(self.hour, 2) + ":" + padded(self.minute, 2) + ":" + padded(self.second, 2)
-    let fraction = padded(self.nanosecond, 9)
+    let whole = self.hour.toDigits(2) + ":" + self.minute.toDigits(2) + ":" + self.second.toDigits(2)
+    let fraction = self.nanosecond.toDigits(9)
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
     if fraction.isEmpty(): whole else: whole + "." + fraction
 
 def offsetText(minutes: i32) -> String =
     if minutes == 0: return "Z"
     let size = if minutes < 0: -minutes else: minutes
-    (if minutes < 0: "-" else: "+") + padded(size / 60, 2) + ":" + padded(size % 60, 2)
+    (if minutes < 0: "-" else: "+") + (size / 60).toDigits(2) + ":" + (size % 60).toDigits(2)
 
 # Reading
 
