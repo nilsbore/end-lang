@@ -134,30 +134,50 @@ Error: this `{` is never closed
     │ Help: A value in a text ends in its line. For a brace in the text, write `{{`
 ────╯
 
-Error: a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`
+Error: after this `:`, there is no format such as `<8`, `>8`, `.2`, `>8.2` or `02`
     ╭─[ tests/messages/text.end:33:31 ]
     │
  33 │     print(f"{n} file{if n == 1: "" else: "s"}")
     │                               ┬
     │                               ╰── here
     │
-    │ Help: For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`
+    │ Help: An `if` or `match` needs parentheses, as in `{(if a: b else: c)}`, and a brace in the text is written `{{`
 ────╯
 
-Error: a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`
-    ╭─[ tests/messages/text.end:36:25 ]
+Error: a column needs a side
+    ╭─[ tests/messages/text.end:36:16 ]
     │
- 36 │     print(f"body { color: red }")
+ 36 │     print(f"{n:8}")
+    │                ┬
+    │                ╰── here
+    │
+    │ Help: Write `<8` for the left one, as for names, or `>8` for the right one, as for numbers
+────╯
+
+Error: a format has no letter at its end
+    ╭─[ tests/messages/text.end:37:16 ]
+    │
+ 37 │     print(f"{n:.2f}")
+    │                ─┬─
+    │                 ╰─── here
+    │
+    │ Help: Write `.2`
+────╯
+
+Error: after this `:`, there is no format such as `<8`, `>8`, `.2`, `>8.2` or `02`
+    ╭─[ tests/messages/text.end:40:25 ]
+    │
+ 40 │     print(f"body { color: red }")
     │                         ┬
     │                         ╰── here
     │
-    │ Help: For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`
+    │ Help: An `if` or `match` needs parentheses, as in `{(if a: b else: c)}`, and a brace in the text is written `{{`
 ────╯
 
 Error: this `}` belongs to no `{`
-    ╭─[ tests/messages/text.end:37:15 ]
+    ╭─[ tests/messages/text.end:41:15 ]
     │
- 37 │     print(f"a } b")
+ 41 │     print(f"a } b")
     │               ┬
     │               ╰── here
     │
@@ -165,9 +185,9 @@ Error: this `}` belongs to no `{`
 ────╯
 
 Error: this line is indented less than the `"""` at the end of the text, by which all lines are moved to the left
-    ╭─[ tests/messages/text.end:42:1 ]
+    ╭─[ tests/messages/text.end:46:1 ]
     │
- 42 │       b
+ 46 │       b
     │ ───┬──
     │    ╰──── here
     │
@@ -175,9 +195,9 @@ Error: this line is indented less than the `"""` at the end of the text, by whic
 ────╯
 
 Error: this text has no `"""` at its end
-    ╭─[ tests/messages/text.end:44:11 ]
+    ╭─[ tests/messages/text.end:48:11 ]
     │
- 44 │     print("""a
+ 48 │     print("""a
     │           ──┬─
     │             ╰─── here
     │
@@ -185,12 +205,12 @@ Error: this text has no `"""` at its end
 ────╯
 
 Error: the `"""` after a text with several lines needs a line of its own
-    ╭─[ tests/messages/text.end:47:10 ]
+    ╭─[ tests/messages/text.end:51:10 ]
     │
- 46 │     let c = """
+ 50 │     let c = """
     │             ─┬─
     │              ╰─── the text starts here
- 47 │         a"""
+ 51 │         a"""
     │          ─┬─
     │           ╰─── here
     │
@@ -198,9 +218,9 @@ Error: the `"""` after a text with several lines needs a line of its own
 ────╯
 
 Error: this text is never closed
-    ╭─[ tests/messages/text.end:53:11 ]
+    ╭─[ tests/messages/text.end:57:11 ]
     │
- 53 │     print("""
+ 57 │     print("""
     │           ─┬─
     │            ╰─── here
     │

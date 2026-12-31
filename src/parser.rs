@@ -264,7 +264,7 @@ impl Parser {
             return Ok((name, span));
         }
         let is_word = self.peek().to_string().trim_matches('`').starts_with(char::is_alphabetic);
-        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Char(_)) {
+        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Format(_) | Token::Char(_)) {
             let advice = match (what, self.peek()) {
                 ("a variable name", Token::Mut) => ". Every variable can get another value, so leave it out",
                 _ => ". Choose another name",
@@ -1907,13 +1907,22 @@ impl Parser {
                         let part = self.literal(Literal::Str(text.clone()));
                         // Such as the start of a first line
                         if !text.is_empty() {
-                            parts.push((part, span));
+                            parts.push(((part, span), None));
                         }
                         continue;
                     }
                     self.expect(Token::Hole)?;
-                    parts.push(self.value()?);
+                    let value = self.value()?;
+                    let span = self.span();
+                    let format = match self.peek().clone() {
+                        Token::Format(format) => {
+                            self.advance();
+                            Some((format, span))
+                        }
+                        _ => None,
+                    };
                     self.expect(Token::HoleEnd)?;
+                    parts.push((value, format));
                 }
                 Expr::Text(parts)
             }
@@ -2461,7 +2470,7 @@ def localHelper() -> i32 = 42
             Expr::Literal(literal) => format!("{:?}", literal),
             Expr::QualifiedIdent(name) => name.to_string(),
             Expr::Tuple(items) => format!("({},)", list(items)),
-            Expr::Text(parts) => format!("f({})", list(parts)),
+            Expr::Text(parts) => format!("f({})", parts.iter().map(|(part, format)| show(&part.0) + &format.as_ref().map_or(String::new(), |(format, _)| format!(" {:?}", format))).collect::<Vec<_>>().join(", ")),
             Expr::List(items) => format!("[{}]", list(items)),
             Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),

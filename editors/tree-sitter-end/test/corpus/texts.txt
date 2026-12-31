@@ -126,3 +126,39 @@ def a: String = r"\d\" + rf"\w{b}" + r"""a"b\""" + rf"""
         (interpolation
           (identifier))
         (string_content)))))
+
+================================================================================
+Formats
+================================================================================
+
+def a: String = f"{b:<8} {c.d + 1:>8.2}{(if e: 1 else: 2):02}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (text_with_values
+      (interpolation
+        (identifier)
+        (format))
+      (string_content)
+      (interpolation
+        (binary_expression
+          (member
+            (identifier)
+            (identifier))
+          (integer))
+        (format))
+      (interpolation
+        (parenthesized
+          (if
+            (conditions
+              (identifier))
+            (expression_statement
+              (integer))
+            (else
+              (expression_statement
+                (integer)))))
+        (format)))))

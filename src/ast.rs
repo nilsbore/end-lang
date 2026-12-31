@@ -376,7 +376,7 @@ pub enum ImportStatement {
 pub enum Expr {
     Literal(Literal),
     /// `f"{count} files"`. The text between the values is there as literals.
-    Text(Vec<Spanned<Self>>),
+    Text(Vec<(Spanned<Self>, Option<Spanned<Format>>)>),
     Tuple(Vec<Spanned<Self>>),
     /// `[a, b]`: a `Vec`.
     List(Vec<Spanned<Self>>),
@@ -406,6 +406,29 @@ pub enum Expr {
     Control(Box<BlockExpr>),
     /// `const f(x)`, or `const:` and a block: computed by the compiler.
     Const(Box<ControlExpr>),
+}
+
+/// How a value in a text is shown, as in `f"{price:>8.2}"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Format {
+    pub digits: Digits,
+    /// `<8` or `>8`: the side where the value is, and how wide the column is.
+    pub column: Option<(Side, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Digits {
+    AsTheyAre,
+    /// `.2`: so many after the point
+    After(u32),
+    /// `02`: at least so many, with zeros in front
+    Whole(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
 }
 
 /// `fn(x, y: i32) => x + y`

@@ -32,6 +32,10 @@ def values() -> () =
     print(f"{a + b")
     print(f"{n} file{if n == 1: "" else: "s"}")
 
+def formats() -> () =
+    print(f"{n:8}")
+    print(f"{n:.2f}")
+
 def braces() -> () =
     print(f"body { color: red }")
     print(f"a } b")

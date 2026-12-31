@@ -248,3 +248,13 @@ Error: `Unshown` does not implement `ToString`
     │ Help: Write `def ToString & Unshown` to go through all fields, or `toString` yourself
 ────╯
 
+Error: `.2` is for numbers with a decimal point, and this is a whole one
+    ╭─[ tests/messages/types.end:46:45 ]
+    │
+ 46 │ def inEuros(cents: i32) -> String = f"{cents:.2}"
+    │                                             ─┬─
+    │                                              ╰─── here
+    │
+    │ Help: Write `f64(...)` around it, and for an amount in cents, divide that by 100.0
+────╯
+

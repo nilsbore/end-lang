@@ -1,6 +1,7 @@
 //! Texts: `"..."`, or `"""` for several lines. With an `r` in front, they have no escapes, and with an `f`, values in braces.
 
 use super::{Lexer, Token};
+use crate::ast::{Digits, Format, Side};
 use crate::diagnostics::{Diagnostic, Span};
 
 const MAX_TEXTS: usize = 50;
@@ -272,11 +273,10 @@ impl Lexer {
                     self.push(Token::HoleEnd, self.pos - 1..self.pos);
                     return true;
                 }
-                // For the formats that come later, see `PLAN.md`.
                 Some(':') if is_outside => {
-                    let message = "a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`. For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`";
-                    self.error(message, self.pos..self.pos + 1);
-                    return false;
+                    if !self.format() {
+                        return false;
+                    }
                 }
                 Some(c) => {
                     let is_short_text = c == '"' && !self.is_long_quote(self.pos);
@@ -290,6 +290,32 @@ impl Lexer {
                         return false;
                     }
                 }
+            }
+        }
+    }
+
+    /// Everything between the `:` and the `}`. `false` after a mistake.
+    fn format(&mut self) -> bool {
+        let start = self.pos;
+        let written: String = self.chars[start + 1..].iter().take_while(|c| !matches!(c, '}' | '"' | '\n')).collect();
+        let end = start + 1 + written.chars().count();
+        match read_format(&written) {
+            // Without a `}` after it, that is what is missing.
+            Ok(format) => {
+                self.pos = end;
+                self.push(Token::Format(format), start..end);
+                true
+            }
+            Err(Some(message)) => {
+                self.error(message, start + 1..end);
+                false
+            }
+            // Probably it was not meant to be one.
+            Err(None) => {
+                let message = "after this `:`, there is no format such as `<8`, `>8`, `.2`, `>8.2` or `02`. \
+                    An `if` or `match` needs parentheses, as in `{(if a: b else: c)}`, and a brace in the text is written `{{`";
+                self.error(message, start..start + 1);
+                false
             }
         }
     }
@@ -339,5 +365,49 @@ impl Lexer {
             self.error(message, start..self.pos);
         }
         value
+    }
+}
+
+/// `<8`, `>8`, `.2`, `>8.2` or `02`. If there is a mistake that people from other languages make, the error says so.
+fn read_format(written: &str) -> Result<Format, Option<String>> {
+    let number = |text: &str| if text.starts_with('0') && text.len() > 1 { None } else { text.parse::<u32>().ok().filter(|n| *n <= i32::MAX as u32) };
+    let side = match written.chars().next() {
+        Some('<') => Some(Side::Left),
+        Some('>') => Some(Side::Right),
+        _ => None,
+    };
+    let rest = if side.is_some() { &written[1..] } else { written };
+    let (width, after) = match rest.split_once('.') {
+        Some((width, after)) => (width, Some(after)),
+        None => (rest, None),
+    };
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    // `.2f` and `8d`
+    let plain = written.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    if plain.len() + 1 == written.len() && read_format(plain).is_ok() {
+        return Err(Some(format!("a format has no letter at its end. Write `{}`", plain)));
+    }
+    let digits = match after {
+        Some(after) if !is_number(after) => return Err(None),
+        Some(after) => match number(after) {
+            Some(count @ 0..=100) => Digits::After(count),
+            _ => return Err(Some("a number can have 0 to 100 digits after the point".to_string())),
+        },
+        None => Digits::AsTheyAre,
+    };
+    match side {
+        None if width.is_empty() && after.is_some() => Ok(Format { digits, column: None }),
+        _ if !is_number(width) => Err(None),
+        None => match (width.strip_prefix('0').and_then(number), after) {
+            (Some(count @ 1..), None) => Ok(Format { digits: Digits::Whole(count), column: None }),
+            // In Python, the side depends on the type.
+            _ if !width.starts_with('0') => Err(Some(format!("a column needs a side. Write `<{0}` for the left one, as for names, or `>{0}` for the right one, as for numbers", written))),
+            _ => Err(None),
+        },
+        Some(side) => match number(width) {
+            Some(width @ 1..) => Ok(Format { digits, column: Some((side, width)) }),
+            _ if width.starts_with('0') => Err(Some("a column has no zeros. For whole numbers with zeros in front, write `02`".to_string())),
+            _ => Err(None),
+        },
     }
 }

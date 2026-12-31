@@ -1443,7 +1443,7 @@ impl Known {
                 _ => {
                     let (a, b) = (self.value(&names, 0), self.value(&names, 0));
                     match self.random.chance(30) {
-                        true => self.line(depth, format!("print(f\"{{{}}} a\", @f\"{{{}}}{{{}}}\")", a, b, b)),
+                        true => self.line(depth, format!("print(f\"{{{}:>5}} a\", @f\"{{{}}}{{{}:03}}|{{{}:<4}}|\")", a, b, b, a)),
                         false => self.line(depth, format!("print({}, @({}))", a, b)),
                     }
                 }

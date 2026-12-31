@@ -779,7 +779,7 @@ fn highlighted(text: &[char], tokens: &[Spanned<Token>], span: Span, link: &dyn 
         let shown = escaped(&word);
         result += &match (token, link(place.start)) {
             (_, Some(address)) => format!("<a href=\"{}\">{}</a>", escaped(&address), shown),
-            (Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Char(_) | Token::Int(_) | Token::Float(_) | Token::Bool(_), _) => format!("<var>{}</var>", shown),
+            (Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Format(_) | Token::Char(_) | Token::Int(_) | Token::Float(_) | Token::Bool(_), _) => format!("<var>{}</var>", shown),
             _ if is_keyword => format!("<b>{}</b>", shown),
             _ => shown,
         };

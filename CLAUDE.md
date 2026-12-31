@@ -839,7 +839,9 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 
 - A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
 - `f"{count} files, {price.toFixed(2)} EUR"` has values in it: any expression whose type has `ToString`, also with texts in it, as in `f"{ages["Ada"]}"`. `{{` and `}}` are braces. An `if` needs
-  parentheses, as in `f"{n} file{(if n == 1: "" else: "s")}"`, since a `:` is kept for formats. Without the `f`, braces mean nothing. It cannot be a pattern, or the name of a test
+  parentheses, as in `f"{n} file{(if n == 1: "" else: "s")}"`, since the first `:` outside of brackets starts a format. Without the `f`, braces mean nothing. It cannot be a pattern, or the name of a test
+- `f"{name:<20}{count:>9}"` makes columns, with the value on the left or right. `{price:.2}` has two digits after the point, for an `f64` or `f32`, and `{month:02}` at least two digits, for a whole number. `{price:>8.2}` is both. These are all formats,
+  and short for `padEnd`, `padStart`, `toFixed` and `toDigits`, which are for a width that is computed: `f"{cell.padEnd(width)}"`. A `-` is no digit, so `{-7:02}` is `-07`
 - With an `r` in front, a text has no escapes, as in `regex(r"\d+\.\d+")`. `rf"\d{{{n}}}"` has values too. There is no `fr`
 - `"""` is for several lines. The text starts in the next line, and how far the last `"""` is indented is left out of all lines, as in Swift. So there is no line break at the end, unless there is an empty line. In a
   single line, `r"""a"b"""` can have a `"`. `r`, `f` and `rf` work the same, but each value in braces ends in its line
@@ -1246,7 +1248,7 @@ Rules that are easy to miss:
   that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
-- `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. After `body.rs`, nothing knows about such texts
+- `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

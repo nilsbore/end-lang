@@ -50,7 +50,7 @@
       "end": "\\}|$",
       "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.end" } },
       "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.end" } },
-      "patterns": [{ "include": "#braces" }, { "include": "$self" }]
+      "patterns": [{ "name": "constant.other.placeholder.end", "match": ":[<>]?\\d*(?:\\.\\d+)?(?=\\})" }, { "include": "#braces" }, { "include": "$self" }]
     },
     "braces": {
       "begin": "\\{",

@@ -1446,20 +1446,29 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// `f"{count} files"` is `joined([shownText(count), " files"], "")`. Each value becomes a text before the next one is looked at, so it is only borrowed for that long.
-    fn text(&mut self, parts: &[Spanned<ast::Expr>], span: &Span) -> Expr {
+    fn text(&mut self, parts: &[(Spanned<ast::Expr>, Option<Spanned<ast::Format>>)], span: &Span) -> Expr {
         let text = Ty::Prim(Prim::String);
         let literal = |text: &str| Expr { kind: ExprKind::Literal(Literal::Str(text.to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
         let (Some(Symbol::Func(shown_text)), Some(Symbol::Func(joined)), Some(vec)) = (self.env.lookup(PRELUDE, "shownText"), self.env.lookup(PRELUDE, "joined"), self.env.vec) else {
             return error_expr(span);
         };
         let mut found = Vec::new();
-        for part in parts {
-            found.push(match &part.0 {
-                ast::Expr::Literal(Literal::Str(_)) => self.expr(part, None),
+        for (part, format) in parts {
+            let digits = format.as_ref().map_or(ast::Digits::AsTheyAre, |(format, _)| format.digits);
+            let value = match (&part.0, format) {
+                (ast::Expr::Literal(Literal::Str(_)), None) => self.expr(part, None),
+                (_, Some((_, place))) if digits != ast::Digits::AsTheyAre => self.with_digits(part, digits, place),
                 _ => {
                     let type_args = self.type_args("shownText", &self.env.func(shown_text).generics, &[], &part.1);
                     self.call_func(shown_text, type_args, None, &[(None, part.clone())], &part.1, None)
                 }
+            };
+            found.push(match format {
+                Some((ast::Format { column: Some((side, width)), .. }, place)) => {
+                    let name = if *side == ast::Side::Left { "padEnd" } else { "padStart" };
+                    self.formatted(value, &text, name, *width, place)
+                }
+                _ => value,
             });
         }
         match found.len() {
@@ -1473,6 +1482,52 @@ impl<'a> BodyChecker<'a> {
                 let list = Expr { kind: ExprKind::List(found), ty: Ty::Named(vec, vec![text.clone()]), span: span.clone() };
                 Expr { kind: ExprKind::Call(Callee::Func(joined, Vec::new()), vec![(0, list), (1, literal(""))]), ty: text, span: span.clone() }
             }
+        }
+    }
+
+    /// `{x:.2}` is `x.toFixed(2)`, and `{x:02}` is `x.toDigits(2)`.
+    fn with_digits(&mut self, value: &Spanned<ast::Expr>, digits: ast::Digits, place: &Span) -> Expr {
+        let value = self.expr(value, None);
+        if value.ty.has_error() {
+            return error_expr(place);
+        }
+        let ty = self.operand_type(&value.ty);
+        let kind = ty.as_ref().and_then(|ty| self.infer.open_kind(ty));
+        let is_whole = kind == Some(Kind::Int) || matches!(ty, Some(Ty::Prim(Prim::Int(..))));
+        let is_float = kind == Some(Kind::Float) || matches!(ty, Some(Ty::Prim(Prim::Float(_))));
+        let (name, count, is_right) = match digits {
+            ast::Digits::After(count) => ("toFixed", count, is_float),
+            ast::Digits::Whole(count) => ("toDigits", count, is_whole),
+            ast::Digits::AsTheyAre => return value,
+        };
+        // If nothing is known, it is the error that a type is missing.
+        let is_open = self.infer.open_kind(&value.ty) == Some(Kind::Any);
+        if !is_right && !is_open {
+            let shown = self.show(&value.ty);
+            let message = match digits {
+                // It could be an amount in cents, which would be wrong by a factor of 100.
+                ast::Digits::After(count) if is_whole => format!("`.{}` is for numbers with a decimal point, and this is a whole one. Write `f64(...)` around it, and for an amount in cents, divide that by 100.0", count),
+                ast::Digits::After(count) => format!("`.{}` is for an `f64` or `f32`, and not for a `{}`", count, shown),
+                _ if is_float => format!("`0{}` is for whole numbers. For digits after the point, write `.{0}`", count),
+                _ => format!("`0{}` is for whole numbers, and not for a `{}`", count, shown),
+            };
+            return self.failed(message, place);
+        }
+        self.formatted(value, &ty.unwrap_or(Ty::Error), name, count, place)
+    }
+
+    /// `value.name(count)`, with the method of the library for this built-in type.
+    fn formatted(&mut self, value: Expr, ty: &Ty, name: &str, count: u32, place: &Span) -> Expr {
+        let args = [(None, (ast::Expr::Literal(Literal::Nat(count as u64)), place.clone()))];
+        let span = value.span.start..place.end;
+        let method = match ty {
+            Ty::Prim(prim) => self.env.methods.get(&(Head::Prim(*prim), name.to_string())).copied(),
+            _ => None,
+        };
+        match method {
+            Some(method) => self.call_func(method, Vec::new(), Some(value), &args, &span, None),
+            // A number whose type is not known yet
+            None => self.method_call(value, &(name.to_string(), place.clone()), &args, &span, None),
         }
     }
 

@@ -84,6 +84,8 @@
 
 (interpolation) @none
 
+(format) @constant.numeric
+
 (interpolation "{" @punctuation.special "}" @punctuation.special)
 
 (escape_sequence) @constant.character.escape

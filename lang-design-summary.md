@@ -605,11 +605,16 @@ def main() -> () =
 ```python
 def summary(files: Vec[String], size: f64) -> String =
     let count = files.len()
-    f"{count} file{(if count == 1: "" else: "s")} with {size.toFixed(1)} MB: {files.items().join(", ")}"
+    f"{count} file{(if count == 1: "" else: "s")} with {size:.1} MB: {files.items().join(", ")}"
+
+def row(name: String, count: i32, price: f64) -> String = f"{name:<20}{count:>6}{price:>10.2}"
 ```
 
 With an `f` in front, there can be any expression between `{` and `}`. It is code like everywhere else, needs `ToString`, and becomes a text before the next one is
 looked at. `{{` and `}}` are braces. Without the `f`, braces mean nothing.
+
+After a `:`, there can be a format: `<20` and `>6` are for columns, `.2` for digits after the point, and `02` for zeros in front of a whole number. There are no others, since a
+method such as `moment.text(Local)` says more.
 
 ```python
 def page(title: String) -> String = f"""

@@ -1,0 +1,25 @@
+# Columns and digits of values in texts
+def type Metres = f64
+# Only the methods of the library count.
+def Metres.toFixed(self: Metres, digits: i32) -> String = "hidden"
+def type P = {name: String, n: i32}
+def ToString & P
+
+def column(x: T) -> String for T: ToString = f"[{x:<6}|{x:>6}]"
+def line(name: String, count: i32, cents: i64) -> String = f"{name:<10}{count:>5} sales{f64(cents) / 100.0:>12.2} EUR"
+
+def main() -> () =
+    let (n, x, wide, long) = (7, 3.14159, 1.0e9, i64(-12))
+    print(f"{x:.2} {x:.0} {x:>8.2}| {x:<8.3}| {wide:>4.1}| {2.675:.2} {-0.001:.2} {f32(0.1):.10}")
+    print(f"{n:02} {-n:03} {long:04} {u8(200):02} {12:05} {2024:04}-{3:02}-{9:02}")
+    print(f"{n:>4}|{n:<4}|{"Grüße":<8}|{"🇩🇪":>3}|{"too long":>3}|{P(name = "a", n = 1):>18}|{true:<6}|")
+    print(column("ab"), column(1.5), column([1, 2]), column(Some('c')))
+    print(line("Ada", 12, 123456), line("Grüße", 3, 5))
+    let distance: Metres = 2.5
+    print(f"{distance:.2} {1.0 / 0.0:>5.1} {(if n > 1: x else: 0.0):.1} { {a = 1.25}.a:.1}")
+    let list = [1, 2]
+    print(f"{list.len():02}{list.mut.pop().or(0):>3}{list.len():02}", const f"{1.5:>6.2}")
+    print(f"""
+        {n:>3}
+        {x:>5.1}
+        """)

@@ -4132,6 +4132,20 @@ fn texts_have_values_in_them() {
     // Each value is a text before the next one changes something.
     accepts("def f(a: String) -> String = rf\"\\d{a}\" + f\"\"\"\n    {a.trim()}\n    \"\"\".trim()\ndef g(a: String) -> i32 = match a:\n    | r\"\\\" => 1\n    | _ => 2");
     accepts("def f(v: mut Vec[i32]) -> String = f\"{v} {v.mut.pop()} {v}\"");
+    accepts("def type M = f64\ndef f(a: T, n: u8, x: f32, m: M) -> String for T: ToString = f\"{a:<8}{n:02}{x:.2}{m:>8.1}{1:03}{1.5:.0}\"");
+    // The digits do not decide what number it is.
+    accepts("def g(n: i64) -> i64 = n\ndef f() -> i64 =\n    let n: i64 = 1\n    let text = f\"{n:02}\"\n    g(n) + i64(text.len())");
+    for (value, format, message) in [
+        ("n", ".2", "`.2` is for numbers with a decimal point, and this is a whole one. Write `f64(...)` around it"),
+        ("1", ".2", "this is a whole one"),
+        ("x", "02", "`02` is for whole numbers. For digits after the point, write `.2`"),
+        ("s", ">8.2", "`.2` is for an `f64` or `f32`, and not for a `String`"),
+        ("a", "02", "`02` is for whole numbers, and not for a `T`"),
+        ("P(n = 1)", ">8", "`P` does not implement `ToString`"),
+        ("b", ".2", "`b` is not defined"),
+    ] {
+        rejects(&format!("def type P = {{n: i32}}\ndef f(a: T, n: i32, x: f64, s: String) -> String for T: ToString = f\"{{{}:{}}}\"", value, format), message);
+    }
     // It keeps nothing of them.
     accepts("def f(v: given Vec[i32]) -> (String, Vec[i32]) =\n    let text = f\"{v}\"\n    (text, v.give)");
     rejects("def type P = {n: i32}\ndef f(p: P) -> String = f\"{p}\"", "`P` does not implement `ToString`");

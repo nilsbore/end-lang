@@ -1356,7 +1356,7 @@ What was considered for type parameters:
 
 #### Values in texts
 
-**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest. The texts are built, and the methods for the formats, but not the formats themselves.
+**Decided (2026-12-31): a text with an `f` in front has values in it.** All of it is built, except that the library and the examples do not use it yet.
 
 ```python
 print(f"{all.len()} links, {bad} lead nowhere")
@@ -1442,8 +1442,8 @@ With `f`, it made the lexer longer by more than a third, which is why everything
 - [x] 1. `padStart`, `padEnd`, `toDigits` and `toFixed` (2026-12-31). The library and the examples use them instead of functions of their own. `toFixed` takes 0 to 100 digits, and anything else stops the program.
   It showed a mistake: after a C library had called `setlocale`, as GTK does, `1.5` was printed as `1,5` in many countries, and `"1.5".toFloat()` was `None`
 - [x] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and random programs that have them.
-  Up to three parts are put together with `+`, which took 0.4 to 0.7 of the time of a list (2026-12-31). With five, both are the same. Until there are formats, a `:` is an error
-- [ ] 3. Formats
+  Up to three parts are put together with `+`, which took 0.4 to 0.7 of the time of a list (2026-12-31). With five, both are the same
+- [x] 3. Formats. The lexer reads them, so what comes after a `:` and is none can say that an `if` needs parentheses
 - [x] `"""` and `r`, in the same places as step 2
 - [ ] 4. The library and the examples use it wherever it is easier to read, and `CLAUDE.md` and `lang-design-summary.md` describe it
 

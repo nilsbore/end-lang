@@ -5449,10 +5449,29 @@
           "name": "_expression"
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "format"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "STRING",
           "value": "}"
         }
       ]
+    },
+    "format": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": ":[<>]?[0-9]*(\\.[0-9]+)?"
+      }
     },
     "escape_sequence": {
       "type": "IMMEDIATE_TOKEN",

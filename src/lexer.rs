@@ -5,6 +5,7 @@
 //! produced inside brackets, or after a token that cannot end a line, such as `+`. The exception
 //! is a function without a name inside brackets, whose body can be a block.
 
+use crate::ast::Format;
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
 
@@ -21,6 +22,8 @@ pub enum Token {
     TextPart(String),
     TextEnd,
     Hole,
+    /// `:>8.2` behind a value
+    Format(Format),
     HoleEnd,
     Char(char),
     Bool(bool),
@@ -170,6 +173,7 @@ impl fmt::Display for Token {
             Token::Ident(name) => return write!(f, "`{}`", name),
             Token::Str(_) | Token::TextStart | Token::TextPart(_) => return write!(f, "string"),
             Token::TextEnd => return write!(f, "the end of the text"),
+            Token::Format(_) => return write!(f, "a format"),
             Token::Hole => "{",
             Token::HoleEnd => "}",
             Token::Char(_) => return write!(f, "character"),
@@ -831,6 +835,18 @@ mod tests {
         assert_eq!(tokens("f\"{ {} }\"")[..6], [TextStart, Hole, LBrace, RBrace, HoleEnd, TextEnd]);
         assert_eq!(tokens("f\"{\"}\"}\"")[..5], [TextStart, Hole, Str("}".to_string()), HoleEnd, TextEnd]);
         assert_eq!(tokens("f\"{f\"{a}\"}\"")[..8], [TextStart, Hole, TextStart, Hole, id("a"), HoleEnd, TextEnd, HoleEnd]);
+        let format = |written: &str| match &tokens(&format!("f\"{{a:{}}}\"", written))[3] {
+            Token::Format(format) => format.clone(),
+            other => panic!("{:?}", other),
+        };
+        use crate::ast::{Digits, Side};
+        let of = |digits, column| Format { digits, column };
+        assert_eq!(format("<8"), of(Digits::AsTheyAre, Some((Side::Left, 8))));
+        assert_eq!(format(">12.0"), of(Digits::After(0), Some((Side::Right, 12))));
+        assert_eq!(format(".2"), of(Digits::After(2), None));
+        assert_eq!(format("012"), of(Digits::Whole(12), None));
+        // In brackets, a `:` belongs to the code.
+        assert_eq!(tokens("f\"{(if a: b else: c):02}\"").iter().filter(|token| **token == Token::Colon).count(), 2);
         // Only an `f` alone
         assert_eq!(tokens("if\"{\"")[..2], [Token::If, Str("{".to_string())]);
         assert_eq!(lex("f\"é{b}\"").unwrap()[3], (id("b"), 4..5));
@@ -847,7 +863,14 @@ mod tests {
             ("f\"a}\"", "this `}` belongs to no `{`", 3..4),
             ("f\"\\{a}\"", "For a brace in a text with an `f`, write `{{`", 2..4),
             ("f\"{ }\"", "there is no value in these braces", 2..5),
-            ("f\"{a:.2}\"", "a `:` in a text needs parentheses", 4..5),
+            ("f\"{a: b}\"", "after this `:`, there is no format", 4..5),
+            ("f\"{if a: 1 else: 2}\"", "An `if` or `match` needs parentheses", 7..8),
+            ("f\"{a:}\"", "after this `:`, there is no format", 4..5),
+            ("f\"{a:8}\"", "Write `<8` for the left one, as for names, or `>8`", 5..6),
+            ("f\"{a:>8.2f}\"", "a format has no letter at its end. Write `>8.2`", 5..10),
+            ("f\"{a:>08}\"", "For whole numbers with zeros in front, write `02`", 5..8),
+            ("f\"{a:.101}\"", "a number can have 0 to 100 digits after the point", 5..9),
+            ("f\"{a:>8\"", "this `{` is never closed", 2..3),
             ("f\"{(a}\"", "expected `)`, found `}`", 5..6),
             ("f\"{a)}\"", "expected `}`, found `)`", 4..5),
             ("f\"{a # b}\"", "there cannot be a comment in a text", 5..6),
@@ -907,7 +930,7 @@ mod tests {
             ("\"\"\"\n  b\"\"\"\nc = \"\"\"\n  \"\"\"", "needs a line of its own", 7..10),
             ("\"\"\"\n    a\n  b\n c\n    \"\"\"", "this line is indented less than the `\"\"\"` at the end of the text", 10..12),
             ("f\"\"\"\n  {a\n  }\n  \"\"\" + 1b", "this `{` is never closed", 7..8),
-            ("f\"\"\"\n  {a b: c}\n  d}'\n  \"\"\"\ne", "a `:` in a text needs parentheses", 11..12),
+            ("f\"\"\"\n  {a b: c}\n  d}'\n  \"\"\"\ne", "after this `:`, there is no format", 11..12),
             ("f\"{\"\"\"\n  a\n  \"\"\"}\"", "a text with several lines cannot be in the braces of another one", 3..6),
         ] {
             let errors = lex(source).unwrap_err();

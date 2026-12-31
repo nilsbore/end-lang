@@ -361,7 +361,7 @@ impl Formatter {
             // `{{` would be a brace in the text.
             (Token::Hole, Token::LBrace) => true,
             (Token::TextStart | Token::TextPart(_) | Token::Hole | Token::HoleEnd, _) => false,
-            (_, Token::HoleEnd) => false,
+            (_, Token::HoleEnd | Token::Format(_)) => false,
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
             (Token::Dot | Token::DoubleColon, _) | (_, Token::Dot | Token::DoubleColon) => false,
@@ -448,6 +448,7 @@ mod tests {
         becomes("def a: (f64, String) = (1_000.50,\"a  b\\u{e9}\")", "def a: (f64, String) = (1_000.50, \"a  b\\u{e9}\")\n");
         becomes("def a: String = f\"a  {b+ c}{d ( 1,2 )}  {{ { {e=1} . e }\\n{-f}\" +g", "def a: String = f\"a  {b + c}{d(1, 2)}  {{ { {e = 1}.e}\\n{-f}\" + g\n");
         becomes("def a: i32 = f\"{ f\"{ a }\" }\" .len( )", "def a: i32 = f\"{f\"{a}\"}\".len()\n");
+        becomes("def a: String = f\"{ b+c :>8.2}{ (if d :1 else :2) :02}\"", "def a: String = f\"{b + c:>8.2}{(if d: 1 else: 2):02}\"\n");
         // The lines of a text move with the one where it starts.
         becomes(
             "def f() -> () =\n  g( \"\"\"\n     a  # b\n\n    \t\n      c\n     \"\"\" ,1 )# d\n  h()  # e\n",

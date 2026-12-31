@@ -162,7 +162,7 @@ const DRAW: &str = "from shapes import Box\n\
 const MAIN: &str = "from shapes import area, Box\n\
     from draw import Color, Show, paint\n\
     def main() -> () =\n    let b = Box.new(3)\n    let text = \"é𝒳\" + b.width.toString()\n    \
-    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    print(f\"é{list.len()}{b.width}\")\n    \
+    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    print(f\"é{list.len()}{b.width:02}\")\n    \
     for item in list: print(item)\n";
 
 fn app() -> TempDir {
@@ -344,6 +344,7 @@ fn what_fits_is_suggested_in_unfinished_code() {
         ("print(f\"{1} (a {b.wi|}", "width", "secret text"),
         ("print(f\"a{f\"{b.wi|", "width", "secret text"),
         ("print(\"a) f\", b.wi|", "width", "secret text"),
+        ("print(f\"{b.wi|:>8}\")", "width", "secret text"),
         ("print(r\"\\\", rf\"\\{b.wi|", "width", "secret text"),
         ("print(f\"\"\"a \" {b.wi|", "width", "secret text"),
         ("print(f\"\"\"\n        (a {b.wi|\n        \"\"\")", "width", "secret text"),

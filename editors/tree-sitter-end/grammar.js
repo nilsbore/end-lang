@@ -597,7 +597,10 @@ module.exports = grammar({
       seq('rf"""', repeat(choice(content($, /[^"{}]+|"/), brace($), $.interpolation)), token.immediate(prec(2, '"""'))),
     ),
 
-    interpolation: $ => seq(token.immediate(prec(1, '{')), $._expression, '}'),
+    interpolation: $ => seq(token.immediate(prec(1, '{')), $._expression, optional($.format), '}'),
+
+    // `:<8`, `:>8.2`, `:.2` or `:02`
+    format: _ => token(/:[<>]?[0-9]*(\.[0-9]+)?/),
 
     escape_sequence: _ => token.immediate(choice(
       /\\[ntr0\\"']/,
