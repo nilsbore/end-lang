@@ -611,6 +611,18 @@ def summary(files: Vec[String], size: f64) -> String =
 With an `f` in front, there can be any expression between `{` and `}`. It is code like everywhere else, needs `ToString`, and becomes a text before the next one is
 looked at. `{{` and `}}` are braces. Without the `f`, braces mean nothing.
 
+```python
+def page(title: String) -> String = f"""
+    <h1>{title}</h1>
+      <p>This is indented by two spaces.</p>
+    """
+
+def number: String = r"\d+(\.\d+)?"
+```
+
+`"""` is for several lines. How far the last one is indented is left out of all of them, so a text can be indented like the code around it. With an `r`, a text has no
+escapes, and `rf` is for both.
+
 ## Constants
 
 ```python

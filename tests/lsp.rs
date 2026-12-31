@@ -344,6 +344,9 @@ fn what_fits_is_suggested_in_unfinished_code() {
         ("print(f\"{1} (a {b.wi|}", "width", "secret text"),
         ("print(f\"a{f\"{b.wi|", "width", "secret text"),
         ("print(\"a) f\", b.wi|", "width", "secret text"),
+        ("print(r\"\\\", rf\"\\{b.wi|", "width", "secret text"),
+        ("print(f\"\"\"a \" {b.wi|", "width", "secret text"),
+        ("print(f\"\"\"\n        (a {b.wi|\n        \"\"\")", "width", "secret text"),
     ];
     for (code, fitting, others) in cases {
         let marked = format!("{}    {}\n\ndef after() -> () = ()\n", MAIN, code);

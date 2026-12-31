@@ -5,7 +5,7 @@ Error: this text has no `"` at its end
    │           ────┬───
    │               ╰───── here
    │
-   │ Help: For one with several lines, write `\n`
+   │ Help: For one with several lines, use `"""`
 ───╯
 
 Error: `;` has no meaning here
@@ -65,7 +65,7 @@ Error: there is no such escape sequence
     │              ─┬
     │               ╰── here
     │
-    │ Help: Those are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\x41` and `\u{e9}`. For a `\`, write two
+    │ Help: Those are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\x41` and `\u{e9}`. For a `\`, write two, or an `r` in front of the text
 ────╯
 
 Error: this number is too large
@@ -131,7 +131,7 @@ Error: this `{` is never closed
     │             ┬
     │             ╰── here
     │
-    │ Help: A text ends in its line, and so does a value in it. For a brace in the text, write `{{`
+    │ Help: A value in a text ends in its line. For a brace in the text, write `{{`
 ────╯
 
 Error: a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`
@@ -162,5 +162,48 @@ Error: this `}` belongs to no `{`
     │               ╰── here
     │
     │ Help: For a brace in a text with an `f`, write `}}`
+────╯
+
+Error: this line is indented less than the `"""` at the end of the text, by which all lines are moved to the left
+    ╭─[ tests/messages/text.end:42:1 ]
+    │
+ 42 │       b
+    │ ───┬──
+    │    ╰──── here
+    │
+    │ Help: It needs at least 8 spaces
+────╯
+
+Error: this text has no `"""` at its end
+    ╭─[ tests/messages/text.end:44:11 ]
+    │
+ 44 │     print("""a
+    │           ──┬─
+    │             ╰─── here
+    │
+    │ Help: One with several lines starts in the line after the `"""`
+────╯
+
+Error: the `"""` after a text with several lines needs a line of its own
+    ╭─[ tests/messages/text.end:47:10 ]
+    │
+ 46 │     let c = """
+    │             ─┬─
+    │              ╰─── the text starts here
+ 47 │         a"""
+    │          ─┬─
+    │           ╰─── here
+    │
+    │ Help: How far it is indented is left out of all lines
+────╯
+
+Error: this text is never closed
+    ╭─[ tests/messages/text.end:53:11 ]
+    │
+ 53 │     print("""
+    │           ─┬─
+    │            ╰─── here
+    │
+    │ Help: It ends with a line that starts with `"""`
 ────╯
 

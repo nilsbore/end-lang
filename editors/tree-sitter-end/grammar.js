@@ -24,6 +24,10 @@ const PREC = {
 const sep1 = (rule, separator) => seq(rule, repeat(seq(separator, rule)));
 const commas = (rule) => optional(seq(sep1(rule, ','), optional(',')));
 
+// Parts of a text, and `{{` in one with values
+const content = ($, characters) => alias(token.immediate(prec(1, characters)), $.string_content);
+const brace = ($) => alias(token.immediate(prec(2, choice('{{', '}}'))), $.escape_sequence);
+
 module.exports = grammar({
   name: 'end',
 
@@ -577,22 +581,20 @@ module.exports = grammar({
 
     boolean: _ => choice('true', 'false'),
 
-    string: $ => seq(
-      '"',
-      repeat(choice(alias(token.immediate(prec(1, /[^"\\\n]+/)), $.string_content), $.escape_sequence)),
-      token.immediate('"'),
+    // `r` is for texts without escapes, and `"""` for several lines.
+    string: $ => choice(
+      seq('"', repeat(choice(content($, /[^"\\\n]+/), $.escape_sequence)), token.immediate('"')),
+      seq('r"', repeat(content($, /[^"\n]+/)), token.immediate('"')),
+      seq('"""', repeat(choice(content($, /[^"\\]+|"/), $.escape_sequence)), token.immediate(prec(2, '"""'))),
+      seq('r"""', repeat(content($, /[^"]+|"/)), token.immediate(prec(2, '"""'))),
     ),
 
     // `f"{count} files"`
-    text_with_values: $ => seq(
-      'f"',
-      repeat(choice(
-        alias(token.immediate(prec(1, /[^"\\\n{}]+/)), $.string_content),
-        $.escape_sequence,
-        alias(token.immediate(prec(2, choice('{{', '}}'))), $.escape_sequence),
-        $.interpolation,
-      )),
-      token.immediate('"'),
+    text_with_values: $ => choice(
+      seq('f"', repeat(choice(content($, /[^"\\\n{}]+/), $.escape_sequence, brace($), $.interpolation)), token.immediate('"')),
+      seq('rf"', repeat(choice(content($, /[^"\n{}]+/), brace($), $.interpolation)), token.immediate('"')),
+      seq('f"""', repeat(choice(content($, /[^"\\{}]+|"/), $.escape_sequence, brace($), $.interpolation)), token.immediate(prec(2, '"""'))),
+      seq('rf"""', repeat(choice(content($, /[^"{}]+|"/), brace($), $.interpolation)), token.immediate(prec(2, '"""'))),
     ),
 
     interpolation: $ => seq(token.immediate(prec(1, '{')), $._expression, '}'),

@@ -51,3 +51,78 @@ def a: String = f"" + f"a{f"b{ {c = 1}.c }"} }}"
                 (identifier)))))
         (string_content)
         (escape_sequence)))))
+
+================================================================================
+Several lines
+================================================================================
+
+def a: String = f"""
+    <p class="{b}">
+      \t{{ ""
+    """ + """
+      {x}"a"
+    """.trim()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (text_with_values
+        (string_content)
+        (string_content)
+        (interpolation
+          (identifier))
+        (string_content)
+        (string_content)
+        (escape_sequence)
+        (escape_sequence)
+        (string_content)
+        (string_content)
+        (string_content)
+        (string_content))
+      (call
+        (member
+          (string
+            (string_content)
+            (string_content)
+            (string_content)
+            (string_content)
+            (string_content))
+          (identifier))
+        (arguments)))))
+
+================================================================================
+Texts without escapes
+================================================================================
+
+def a: String = r"\d\" + rf"\w{b}" + r"""a"b\""" + rf"""
+    \{c}
+    """
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (binary_expression
+        (binary_expression
+          (string
+            (string_content))
+          (text_with_values
+            (string_content)
+            (interpolation
+              (identifier))))
+        (string
+          (string_content)
+          (string_content)
+          (string_content)))
+      (text_with_values
+        (string_content)
+        (interpolation
+          (identifier))
+        (string_content)))))

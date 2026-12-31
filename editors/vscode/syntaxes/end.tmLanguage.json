@@ -16,22 +16,41 @@
   "repository": {
     "comment": { "name": "comment.line.number-sign.end", "match": "#.*$" },
     "values": {
-      "name": "string.interpolated.end",
-      "begin": "\\bf\"",
-      "end": "\"|$",
       "patterns": [
-        { "include": "#escape" },
-        { "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" },
         {
-          "name": "meta.interpolation.end",
-          "contentName": "source.end",
-          "begin": "\\{",
-          "end": "\\}|$",
-          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.end" } },
-          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.end" } },
-          "patterns": [{ "include": "#braces" }, { "include": "$self" }]
+          "name": "string.interpolated.end",
+          "begin": "\\brf\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [{ "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" }, { "include": "#interpolation" }]
+        },
+        {
+          "name": "string.interpolated.end",
+          "begin": "\\bf\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [{ "include": "#escape" }, { "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" }, { "include": "#interpolation" }]
+        },
+        {
+          "name": "string.interpolated.end",
+          "begin": "\\brf\"",
+          "end": "\"|$",
+          "patterns": [{ "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" }, { "include": "#interpolation" }]
+        },
+        {
+          "name": "string.interpolated.end",
+          "begin": "\\bf\"",
+          "end": "\"|$",
+          "patterns": [{ "include": "#escape" }, { "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" }, { "include": "#interpolation" }]
         }
       ]
+    },
+    "interpolation": {
+      "name": "meta.interpolation.end",
+      "contentName": "source.end",
+      "begin": "\\{",
+      "end": "\\}|$",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.end" } },
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.end" } },
+      "patterns": [{ "include": "#braces" }, { "include": "$self" }]
     },
     "braces": {
       "begin": "\\{",
@@ -39,10 +58,32 @@
       "patterns": [{ "include": "#braces" }, { "include": "$self" }]
     },
     "text": {
-      "name": "string.quoted.double.end",
-      "begin": "\"",
-      "end": "\"",
-      "patterns": [{ "include": "#escape" }]
+      "patterns": [
+        {
+          "name": "string.quoted.triple.end",
+          "begin": "\\br\"\"\"",
+          "end": "\"\"\"",
+          "patterns": []
+        },
+        {
+          "name": "string.quoted.triple.end",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [{ "include": "#escape" }]
+        },
+        {
+          "name": "string.quoted.double.end",
+          "begin": "\\br\"",
+          "end": "\"|$",
+          "patterns": []
+        },
+        {
+          "name": "string.quoted.double.end",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "include": "#escape" }]
+        }
+      ]
     },
     "character": {
       "name": "constant.character.end",

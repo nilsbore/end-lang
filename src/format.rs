@@ -84,13 +84,64 @@ struct Formatter {
 }
 
 impl Formatter {
+    /// Without those in a text.
+    fn line_ends(&self) -> Vec<usize> {
+        let mut next = 0;
+        let is_end = |at: &usize| {
+            while self.tokens.get(next).map_or(false, |(_, span)| span.end <= *at) {
+                next += 1;
+            }
+            *at == self.chars.len() || self.chars[*at] == '\n' && self.tokens.get(next).map_or(true, |(_, span)| *at < span.start || is_layout(&self.tokens[next].0))
+        };
+        (0..=self.chars.len()).filter(is_end).collect()
+    }
+
+    /// A token as it is written. The lines of a text move as far as the line where it starts, so that nothing changes in it.
+    fn written(&self, at: usize, before: usize, after: usize) -> String {
+        let (token, span) = &self.tokens[at];
+        let text: String = self.chars[span.clone()].iter().collect();
+        if !text.contains('\n') {
+            return text;
+        }
+        let quote = match token {
+            Token::Str(_) => span.end - 3,
+            // Other texts can be in the values of this one.
+            _ => {
+                let mut depth = 0;
+                let is_end = |(token, _): &&Spanned<Token>| {
+                    depth += (*token == Token::TextStart) as usize;
+                    let is_end = *token == Token::TextEnd && depth == 0;
+                    depth -= (*token == Token::TextEnd && depth > 0) as usize;
+                    is_end
+                };
+                self.tokens[at..].iter().find(is_end).map_or(span.end, |(_, span)| span.start)
+            }
+        };
+        let old = self.chars[..quote].iter().rev().take_while(|c| **c == ' ').count();
+        let new = (old + after).saturating_sub(before);
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or_default();
+        // What is directly after the first `"""` is not a part of it.
+        let is_start = matches!(token, Token::Str(_)) || self.tokens[at - 1].0 == Token::TextStart;
+        let mut result = if is_start { first.trim_end() } else { first }.to_string();
+        for line in lines {
+            let spaces = line.chars().take(old).take_while(|c| *c == ' ').count();
+            result.push('\n');
+            if spaces == old || line.len() > spaces {
+                result.extend(std::iter::repeat(' ').take(new));
+            }
+            result += &line[spaces..];
+        }
+        result
+    }
+
     fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
         let mut next = 0;
         let mut start = 0;
         let mut is_apart = false;
-        for text in self.chars.split(|c| *c == '\n') {
-            let end = start + text.len();
+        for end in self.line_ends() {
+            let text = &self.chars[start..end];
             let first = next;
             // Those that only say something about layout are at the start of the next one.
             let mut code_end = start;
@@ -113,7 +164,8 @@ impl Formatter {
                     is_apart: std::mem::take(&mut is_apart),
                     tokens: first..next,
                     comment: comment.map(|at| self.chars[at..end].iter().collect::<String>().trim_end().to_string()),
-                    column: comment.unwrap_or(0) - if comment.is_some() { start } else { 0 },
+                    // In the last line, if there is a text with several.
+                    column: comment.map_or(0, |at| self.chars[start..at].iter().rev().take_while(|c| **c != '\n').count()),
                 });
             }
             // Nothing is lost if an empty line had something about layout.
@@ -197,9 +249,8 @@ impl Formatter {
                         text.push(' ');
                     }
                 }
-                let (token, span) = &self.tokens[*at];
-                text.extend(&self.chars[span.clone()]);
-                match token {
+                text += &self.written(*at, line.indent, indent);
+                match &self.tokens[*at].0 {
                     Token::LParen | Token::LBracket | Token::LBrace => around.push(Around::Brackets(current, Vec::new())),
                     Token::RParen | Token::RBracket | Token::RBrace => drop(around.pop()),
                     _ => {}
@@ -230,7 +281,10 @@ impl Formatter {
 
     fn print(&self, lines: &[Line], code: &[(usize, String)]) -> String {
         let mut result = String::new();
-        let width = |index: usize| code[index].0 + code[index].1.chars().count();
+        let width = |index: usize| match code[index].1.rsplit_once('\n') {
+            Some((_, last)) => last.chars().count(),
+            None => code[index].0 + code[index].1.chars().count(),
+        };
         let has_both = |index: usize| lines[index].comment.is_some() && !code[index].1.is_empty();
         let mut column = 0;
         for (index, line) in lines.iter().enumerate() {
@@ -394,6 +448,15 @@ mod tests {
         becomes("def a: (f64, String) = (1_000.50,\"a  b\\u{e9}\")", "def a: (f64, String) = (1_000.50, \"a  b\\u{e9}\")\n");
         becomes("def a: String = f\"a  {b+ c}{d ( 1,2 )}  {{ { {e=1} . e }\\n{-f}\" +g", "def a: String = f\"a  {b + c}{d(1, 2)}  {{ { {e = 1}.e}\\n{-f}\" + g\n");
         becomes("def a: i32 = f\"{ f\"{ a }\" }\" .len( )", "def a: i32 = f\"{f\"{a}\"}\".len()\n");
+        // The lines of a text move with the one where it starts.
+        becomes(
+            "def f() -> () =\n  g( \"\"\"\n     a  # b\n\n    \t\n      c\n     \"\"\" ,1 )# d\n  h()  # e\n",
+            "def f() -> () =\n    g(\"\"\"\n       a  # b\n\n       \t\n        c\n       \"\"\", 1)  # d\n    h()  # e\n",
+        );
+        becomes(
+            "def a: String =\n        f\"\"\"   \n  { b+c }  \n    {f\"{ d}\"}\n  \"\"\"\n",
+            "def a: String =\n    f\"\"\"\n{b + c}  \n  {f\"{d}\"}\n\"\"\"\n",
+        );
         becomes("export  from  a . b   import C ,d", "export from a.b import C, d\n");
     }
 
@@ -468,6 +531,10 @@ mod tests {
             count += 1;
             let expected = format(text).unwrap_or_else(|errors| panic!("{}: {:?}", name, errors));
             assert_eq!(format(&expected).unwrap(), expected, "{}", name);
+            // Spaces mean something in the lines of a text.
+            if text.contains("\"\"\"") {
+                continue;
+            }
             for step in [1, 2, 3, 7] {
                 let mut other = String::new();
                 for line in expected.lines() {

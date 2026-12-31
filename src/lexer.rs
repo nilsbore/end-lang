@@ -8,13 +8,15 @@
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
 
+mod text;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     // Literals and names
     Int(u64),
     Float(f64),
     Str(String),
-    /// `f"` starts a text with values in it. Then come its parts, with `Hole` and `HoleEnd` around each value, and `TextEnd`.
+    /// `f"`, `rf"`, `f"""` or `rf"""` starts a text with values in it. Then come its parts, with `Hole` and `HoleEnd` around each value, and `TextEnd`.
     TextStart,
     TextPart(String),
     TextEnd,
@@ -334,8 +336,6 @@ struct Lexer {
     texts: usize,
 }
 
-const MAX_TEXTS: usize = 50;
-
 impl Lexer {
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
@@ -538,14 +538,12 @@ impl Lexer {
     }
 
     fn token(&mut self, c: char) {
-        if c == 'f' && self.peek_at(1) == Some('"') {
-            self.text_with_values();
+        if self.is_text() {
+            self.text();
         } else if c.is_alphabetic() || c == '_' {
             self.word();
         } else if c.is_ascii_digit() {
             self.number();
-        } else if c == '"' {
-            self.string();
         } else if c == '\'' {
             self.character();
         } else {
@@ -605,189 +603,6 @@ impl Lexer {
             match text.parse() {
                 Ok(value) => self.push(Token::Int(value), span),
                 Err(_) => self.error("this number is too large. The largest is that of an `u64`, 18446744073709551615", span),
-            }
-        }
-    }
-
-    /// One character of a string or character literal. `None` after reporting an error.
-    fn escaped(&mut self) -> Option<char> {
-        let start = self.pos;
-        let c = self.peek()?;
-        self.pos += 1;
-        if c != '\\' {
-            return Some(c);
-        }
-        let escape = self.peek();
-        if escape.map_or(false, |c| c != '\n') {
-            self.pos += 1;
-        }
-        let value = match escape {
-            Some('n') => Some('\n'),
-            Some('t') => Some('\t'),
-            Some('r') => Some('\r'),
-            Some('0') => Some('\0'),
-            Some(c @ ('\\' | '"' | '\'')) => Some(c),
-            // Up to 7f, since a text has characters and not bytes.
-            Some('x') => {
-                let digits: String = self.chars[self.pos..].iter().take(2).filter(|c| c.is_ascii_hexdigit()).collect();
-                self.pos += digits.len();
-                u8::from_str_radix(&digits, 16).ok().filter(|code| digits.len() == 2 && *code < 128).map(char::from)
-            }
-            Some('u') if self.peek() == Some('{') => {
-                self.pos += 1;
-                let digits = self.take_while(|c| c.is_ascii_hexdigit());
-                let closed = self.peek() == Some('}');
-                self.pos += closed as usize;
-                u32::from_str_radix(&digits, 16)
-                    .ok()
-                    .filter(|_| closed)
-                    .and_then(char::from_u32)
-            }
-            _ => None,
-        };
-        if value.is_none() {
-            let message = match escape {
-                Some('u') => "expected the number of a character, as in `\\u{e9}`",
-                Some('x') => "expected two digits up to 7f, as in `\\x41`. For others, use `\\u{...}`",
-                _ => "there is no such escape sequence. Those are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\x41` and `\\u{e9}`. For a `\\`, write two",
-            };
-            self.error(message, start..self.pos);
-        }
-        value
-    }
-
-    fn string(&mut self) {
-        let start = self.pos;
-        self.pos += 1;
-        let mut text = String::new();
-        loop {
-            match self.peek() {
-                Some('"') => {
-                    self.pos += 1;
-                    self.push(Token::Str(text), start..self.pos);
-                    return;
-                }
-                None | Some('\n') => {
-                    self.error("this text has no `\"` at its end. For one with several lines, write `\\n`", start..self.pos);
-                    return;
-                }
-                Some(_) => text.extend(self.escaped()),
-            }
-        }
-    }
-
-    /// `f"{count} files"`
-    fn text_with_values(&mut self) {
-        let start = self.pos;
-        let brackets = self.brackets.len();
-        self.pos += 2;
-        self.push(Token::TextStart, start..self.pos);
-        self.texts += 1;
-        let is_complete = match self.texts > MAX_TEXTS {
-            true => {
-                self.error("too many texts are in each other", start..self.pos);
-                false
-            }
-            false => self.text_parts(start),
-        };
-        self.texts -= 1;
-        // Nobody knows what belongs to the text after a mistake in it.
-        if !is_complete {
-            self.brackets.truncate(brackets);
-            self.skip_comment();
-        }
-    }
-
-    /// Everything up to the `"`. `false` after a mistake that leaves open where the text ends.
-    fn text_parts(&mut self, start: usize) -> bool {
-        loop {
-            let part = self.pos;
-            let mut text = String::new();
-            loop {
-                match (self.peek(), self.peek_at(1)) {
-                    (Some(brace @ '{'), Some('{')) | (Some(brace @ '}'), Some('}')) => {
-                        self.pos += 2;
-                        text.push(brace);
-                    }
-                    (Some('"' | '{'), _) => break,
-                    (Some('}'), _) => {
-                        self.error("this `}` belongs to no `{`. For a brace in a text with an `f`, write `}}`", self.pos..self.pos + 1);
-                        return false;
-                    }
-                    (Some('\\'), Some(brace @ ('{' | '}'))) => {
-                        self.error(format!("there is no such escape sequence. For a brace in a text with an `f`, write `{0}{0}`", brace), self.pos..self.pos + 2);
-                        return false;
-                    }
-                    (None | Some('\n'), _) => {
-                        self.error("this text has no `\"` at its end. For one with several lines, write `\\n`", start..self.pos);
-                        return false;
-                    }
-                    _ => text.extend(self.escaped()),
-                }
-            }
-            if self.pos > part {
-                self.push(Token::TextPart(text), part..self.pos);
-            }
-            if self.peek() == Some('"') {
-                self.pos += 1;
-                self.push(Token::TextEnd, self.pos - 1..self.pos);
-                return true;
-            }
-            if !self.hole() {
-                return false;
-            }
-        }
-    }
-
-    /// A value in a text, with its braces. `false` after a mistake.
-    fn hole(&mut self) -> bool {
-        let open = self.pos..self.pos + 1;
-        self.pos += 1;
-        self.push(Token::Hole, open.clone());
-        // Lines and blocks are off, as in all brackets.
-        self.brackets.push(('{', open.clone()));
-        let depth = self.brackets.len();
-        let known = self.errors.len();
-        let never_closed = "this `{` is never closed. A text ends in its line, and so does a value in it. For a brace in the text, write `{{`";
-        loop {
-            let is_outside = self.brackets.len() == depth;
-            match self.peek() {
-                None | Some('\n') => {
-                    self.error(never_closed, open);
-                    return false;
-                }
-                Some(' ' | '\t' | '\r') => self.pos += 1,
-                Some('#') => {
-                    self.error("there cannot be a comment in a text. For a brace in front of it, write `{{`", self.pos..self.pos + 1);
-                    return false;
-                }
-                Some('}') if is_outside => {
-                    if matches!(self.tokens.last(), Some((Token::Hole, _))) {
-                        self.error("there is no value in these braces. For braces in the text, write `{{}}`", open.start..self.pos + 1);
-                        return false;
-                    }
-                    self.brackets.pop();
-                    self.pos += 1;
-                    self.push(Token::HoleEnd, self.pos - 1..self.pos);
-                    return true;
-                }
-                // For the formats that come later, see `PLAN.md`.
-                Some(':') if is_outside => {
-                    let message = "a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`. For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`";
-                    self.error(message, self.pos..self.pos + 1);
-                    return false;
-                }
-                Some(c) => {
-                    self.token(c);
-                    if self.errors.len() > known {
-                        // This `"` was meant to be the end of the text.
-                        if c == '"' && matches!(self.peek(), None | Some('\n')) {
-                            self.errors.truncate(known);
-                            self.error(never_closed, open);
-                        }
-                        return false;
-                    }
-                }
             }
         }
     }
@@ -939,7 +754,7 @@ mod tests {
         assert_eq!(tokens(r#""a\n\"b\u{e9}""#)[0], Str("a\n\"b\u{e9}".into()));
         assert_eq!(tokens(r"'x' '\''")[..2], [Token::Char('x'), Token::Char('\'')]);
         assert_eq!(tokens(r##""# not a comment""##)[0], Str("# not a comment".into()));
-        assert_eq!(error("\"abc\ndef").0, "this text has no `\"` at its end. For one with several lines, write `\\n`");
+        assert_eq!(error("\"abc\ndef").0, "this text has no `\"` at its end. For one with several lines, use `\"\"\"`");
         let (message, span) = error(r#""a\qb""#);
         assert!(message.starts_with("there is no such escape sequence"));
         assert_eq!(span, 2..4);
@@ -1026,7 +841,7 @@ mod tests {
     #[test]
     fn mistakes_in_texts_with_values() {
         for (source, message, span) in [
-            ("a(f\"{b\")", "this `{` is never closed. A text ends in its line", 4..5),
+            ("a(f\"{b\")", "this `{` is never closed. A value in a text ends in its line", 4..5),
             ("a(f\"{b", "this `{` is never closed", 4..5),
             ("a(f\"b\n)", "this text has no `\"` at its end", 2..5),
             ("f\"a}\"", "this `}` belongs to no `{`", 3..4),
@@ -1045,5 +860,60 @@ mod tests {
         // Whatever comes after that line is fine, also in deep ones.
         assert_eq!(lex("def a: String = g(f\"{b\")\ndef c: i32 = 1b").unwrap_err().len(), 2);
         assert_eq!(lex(&"f\"{".repeat(100000)).unwrap_err().len(), 1);
+    }
+
+    #[test]
+    fn texts_with_several_lines() {
+        let text = |source: &str| match &tokens(source)[..] {
+            [Str(text), Newline, Eof] => text.clone(),
+            other => panic!("{:?}", other),
+        };
+        // The indentation of the last line is left out, and so is its line break.
+        assert_eq!(text("\"\"\"\n    a\n      \"b\" \n    \"\"\""), "a\n  \"b\" ");
+        assert_eq!(text("\"\"\"\n    a\n\"\"\""), "    a");
+        assert_eq!(text("\"\"\"  \n\n  a\n \n\n  \"\"\""), "\na\n\n");
+        assert_eq!(text("\"\"\"\n  \"\"\""), "");
+        assert_eq!(text("\"\"\"\r\n  a\\n\r\n\r\n  b\r\n  \"\"\""), "a\n\n\nb");
+        // In one line, only a `"` is different.
+        assert_eq!(text("\"\"\"a \"b\" # c\"\"\""), "a \"b\" # c");
+        assert_eq!(text(r#""""\"""""#), "\"");
+        assert_eq!(text("\"\"\"\"\"\""), "");
+        // What comes after it belongs to the line where it starts.
+        assert_eq!(tokens("a\n    \"\"\"\n  x\n  \"\"\"\nb")[..], [id("a"), Newline, Indent, Str("x".to_string()), Newline, Dedent, id("b"), Newline, Eof]);
+        let part = |text: &str| Token::TextPart(text.to_string());
+        use Token::{Hole, HoleEnd, TextEnd, TextStart};
+        assert_eq!(
+            tokens("f\"\"\"\n  {a}\n   {{\"\n  {b}\n  \"\"\"")[..],
+            [TextStart, part(""), Hole, id("a"), HoleEnd, part("\n {\"\n"), Hole, id("b"), HoleEnd, part(""), TextEnd, Newline, Eof]
+        );
+    }
+
+    #[test]
+    fn texts_without_escapes() {
+        assert_eq!(tokens(r#"r"\d\" + 1"#)[..3], [Str(r"\d\".to_string()), Plus, Int(1)]);
+        assert_eq!(tokens("r\"\"\"\\\"a\"\"\"")[0], Str("\\\"a".to_string()));
+        assert_eq!(tokens("r\"\"\"\n    \\n\n    \"\"\"")[0], Str("\\n".to_string()));
+        use Token::{Hole, HoleEnd, TextEnd, TextStart};
+        assert_eq!(tokens(r#"rf"\{a}""#)[..6], [TextStart, Token::TextPart("\\".to_string()), Hole, id("a"), HoleEnd, TextEnd]);
+        assert_eq!(tokens("r + rf")[..3], [id("r"), Plus, id("rf")]);
+    }
+
+    #[test]
+    fn mistakes_in_texts_with_several_lines() {
+        for (source, message, span) in [
+            ("a = \"\"\"\n  b\ndef c", "this text is never closed. It ends with a line that starts with `\"\"\"`", 4..7),
+            ("a = \"\"\"\n  b\"\"\"\ndef c", "this text is never closed", 4..7),
+            ("a = \"\"\"b\n  \"\"\"\nc", "One with several lines starts in the line after the `\"\"\"`", 4..8),
+            ("\"\"\"\n  b\"\"\"\nc = \"\"\"\n  \"\"\"", "needs a line of its own", 7..10),
+            ("\"\"\"\n    a\n  b\n c\n    \"\"\"", "this line is indented less than the `\"\"\"` at the end of the text", 10..12),
+            ("f\"\"\"\n  {a\n  }\n  \"\"\" + 1b", "this `{` is never closed", 7..8),
+            ("f\"\"\"\n  {a b: c}\n  d}'\n  \"\"\"\ne", "a `:` in a text needs parentheses", 11..12),
+            ("f\"{\"\"\"\n  a\n  \"\"\"}\"", "a text with several lines cannot be in the braces of another one", 3..6),
+        ] {
+            let errors = lex(source).unwrap_err();
+            assert!(errors[0].message.contains(message), "{}: {:?}", source, errors);
+            assert_eq!(errors[0].span, span, "{}", source);
+            assert!(errors.len() == 1 || source.contains("= \"\"\"\n  \"") || source.starts_with("a = \"\"\"b") || source.starts_with("f\"{"), "{}: {:?}", source, errors);
+        }
     }
 }

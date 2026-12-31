@@ -4130,6 +4130,7 @@ fn texts_have_values_in_them() {
     // A name of the program does not get in the way.
     accepts("def shownText(a: i32) -> i32 = a\ndef joined(a: i32) -> i32 = a\ndef f() -> String = f\"{1} a {2} b {3}\"");
     // Each value is a text before the next one changes something.
+    accepts("def f(a: String) -> String = rf\"\\d{a}\" + f\"\"\"\n    {a.trim()}\n    \"\"\".trim()\ndef g(a: String) -> i32 = match a:\n    | r\"\\\" => 1\n    | _ => 2");
     accepts("def f(v: mut Vec[i32]) -> String = f\"{v} {v.mut.pop()} {v}\"");
     // It keeps nothing of them.
     accepts("def f(v: given Vec[i32]) -> (String, Vec[i32]) =\n    let text = f\"{v}\"\n    (text, v.give)");
@@ -4142,6 +4143,7 @@ fn texts_have_values_in_them() {
         ("def test f\"{1}\" = assert(true)", "the name of a test cannot have values in it"),
         ("def f(a: i32) -> String = f\"{a=}\"", "Write `a = {a}` to show the name too"),
         ("def f(a: i32) -> String = f\"{a b}\"", "expected `}`, found `b`"),
+        ("def f(a: i32) -> () = print(fr\"{a}\")", "A text without escapes is written `r\"...\"`, and with values in it `rf\"...\"`"),
         ("def f(a: i32) -> () = print(s\"{a}\")", "A text with values in it is written `f\"{a} and {b}\"`"),
     ] {
         let errors = parse_program(source).expect_err(source);

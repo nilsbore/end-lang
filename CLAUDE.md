@@ -33,6 +33,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - A line that starts with an operator, `.` or the `for` of a signature continues the one before, if it is indented more
    - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
+   - `src/lexer/text.rs` has everything about texts. For one with several lines, `find_lines` first finds its end and checks how far each line is indented. So a token can have several lines, which `columns` in `parser.rs` and `written` in `format.rs`
+     have to know. The formatter moves such lines together with the one where the text starts
    - `f"a{b}"` is a `TextStart`, a `TextPart`, a `Hole`, the tokens of `b`, a `HoleEnd` and a `TextEnd`. So names in there have their places, like all others. `closing` in `lsp.rs` and
      the two grammars in `editors` have to know such texts too
 
@@ -838,6 +840,17 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 - A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
 - `f"{count} files, {price.toFixed(2)} EUR"` has values in it: any expression whose type has `ToString`, also with texts in it, as in `f"{ages["Ada"]}"`. `{{` and `}}` are braces. An `if` needs
   parentheses, as in `f"{n} file{(if n == 1: "" else: "s")}"`, since a `:` is kept for formats. Without the `f`, braces mean nothing. It cannot be a pattern, or the name of a test
+- With an `r` in front, a text has no escapes, as in `regex(r"\d+\.\d+")`. `rf"\d{{{n}}}"` has values too. There is no `fr`
+- `"""` is for several lines. The text starts in the next line, and how far the last `"""` is indented is left out of all lines, as in Swift. So there is no line break at the end, unless there is an empty line. In a
+  single line, `r"""a"b"""` can have a `"`. `r`, `f` and `rf` work the same, but each value in braces ends in its line
+
+```python
+def page(title: String) -> String = f"""
+    <h1>{title}</h1>
+      <p>This is indented by two spaces.</p>
+    """
+```
+
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
 - `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
   since a function that got a copy would not move yours forward. `chars.share` looks ahead

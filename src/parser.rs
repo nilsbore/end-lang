@@ -61,9 +61,12 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
 fn columns(source: &str, tokens: &[Spanned<Token>]) -> Vec<(usize, bool)> {
     let mut chars = source.chars().enumerate().peekable();
     let (mut line, mut indentation, mut is_first) = (0, 0, true);
+    let mut before = 0;
     let columns = tokens.iter().map(|(token, span)| {
+        let end = std::mem::replace(&mut before, span.end);
         while let Some((at, c)) = chars.next_if(|(at, _)| *at < span.start) {
-            if c == '\n' {
+            // The lines of a text belong to the one where it starts.
+            if c == '\n' && at >= end {
                 (line, is_first) = (at + 1, true);
             }
         }
@@ -231,6 +234,9 @@ impl Parser {
             }
             (_, Some(Token::Ident(word)), Token::Str(_)) if matches!(&word[..], "s" | "F" | "format") => {
                 "A text with values in it is written `f\"{a} and {b}\"`".to_string()
+            }
+            (_, Some(Token::Ident(word)), Token::Str(_) | Token::TextStart) if matches!(&word[..], "R" | "f" | "fr") => {
+                "A text without escapes is written `r\"...\"`, and with values in it `rf\"...\"`".to_string()
             }
             ("`}`", Some(Token::Ident(name)), Token::Assign) => format!("Write `{0} = {{{0}}}` to show the name too", name),
             ("end of line", Some(Token::Question), _) => "Write `if a: b else: c` to choose a value".to_string(),
@@ -1898,7 +1904,11 @@ impl Parser {
                 while !self.eat(&Token::TextEnd) {
                     let span = self.span();
                     if let Token::TextPart(text) = self.peek().clone() {
-                        parts.push((self.literal(Literal::Str(text)), span));
+                        let part = self.literal(Literal::Str(text.clone()));
+                        // Such as the start of a first line
+                        if !text.is_empty() {
+                            parts.push((part, span));
+                        }
                         continue;
                     }
                     self.expect(Token::Hole)?;
@@ -2586,6 +2596,17 @@ def localHelper() -> i32 = 42
         assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
         assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
         assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn lines_of_a_text_have_no_columns() {
+        // The `|` belongs to the outer `match`, as its line starts there.
+        let of = |text: &str| format!("def f() -> R = g(match a:\n    | 1 => match b:\n        | 1 => {} + c\n        | _ => 3\n    | _ => 4)", text);
+        let plain = |source: &str| {
+            let shown = format!("{:?}", parse_program(source).unwrap());
+            shown.chars().filter(|c| !c.is_ascii_digit()).collect::<String>()
+        };
+        assert_eq!(plain(&of("\"\"\"\n    x\n    \"\"\"")), plain(&of("\"x\"")));
     }
 
     #[test]

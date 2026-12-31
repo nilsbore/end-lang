@@ -35,3 +35,20 @@ def values() -> () =
 def braces() -> () =
     print(f"body { color: red }")
     print(f"a } b")
+
+def lines() -> () =
+    print("""
+        a
+      b
+        """)
+    print("""a
+        """)
+    let c = """
+        a"""
+    let d = """
+        b
+        """
+
+def last() -> () =
+    print("""
+        a
