@@ -1,0 +1,16 @@
+[vowel, vowel, digit, letter, other]
+free free free work
+[0, 0, 2, 4, 1, 4]
+number number empty abc
+1 10 0 1 2
+0() []
+1(2() 0()) [1(2())]
+-3(4()) [3(4())]
+7(8()) [8()]
+8(9()) 3() 1(2())
+[4(4()), -, 50(6() 9()), 100(10())] 4
+1 2 many 2 2
+42 2 3 -1
+long none
+many
+high

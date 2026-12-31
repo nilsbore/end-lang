@@ -537,12 +537,14 @@ pub enum Pattern {
     Fields(Vec<(Spanned<String>, Self)>, Span),
     /// `*values` for all values of a variant.
     Rest(Spanned<String>),
+    /// `1 | 2`: any of them, which have no variables.
+    Or(Vec<Self>, Span),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Rest((_, span)) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
+            Pattern::Name((_, span), _) | Pattern::Rest((_, span)) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Or(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }
@@ -552,6 +554,8 @@ pub struct MatchBranch {
     /// `const for variant in T.variants:` before it, so it is there for each of them.
     pub each: Option<(Spanned<String>, Spanned<Expr>)>,
     pub pattern: Pattern,
+    /// What is after an `if`. Without it, there is none.
+    pub conditions: Vec<Condition>,
     pub body: Box<ControlExpr>,
 }
 

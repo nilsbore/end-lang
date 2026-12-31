@@ -449,6 +449,7 @@ mod tests {
         becomes("def a: String = f\"a  {b+ c}{d ( 1,2 )}  {{ { {e=1} . e }\\n{-f}\" +g", "def a: String = f\"a  {b + c}{d(1, 2)}  {{ { {e = 1}.e}\\n{-f}\" + g\n");
         becomes("def a: i32 = f\"{ f\"{ a }\" }\" .len( )", "def a: i32 = f\"{f\"{a}\"}\".len()\n");
         becomes("def a: String = f\"{ b+c :>8.2}{ (if d :1 else :2) :02}\"", "def a: String = f\"{b + c:>8.2}{(if d: 1 else: 2):02}\"\n");
+        becomes("def f() -> i32 = match a:\n    |1|A( 2|3 )if b>1=>1\n    |_=>2", "def f() -> i32 = match a:\n    | 1 | A(2 | 3) if b > 1 => 1\n    | _ => 2\n");
         // The lines of a text move with the one where it starts.
         becomes(
             "def f() -> () =\n  g( \"\"\"\n     a  # b\n\n    \t\n      c\n     \"\"\" ,1 )# d\n  h()  # e\n",

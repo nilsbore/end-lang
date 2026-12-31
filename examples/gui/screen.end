@@ -183,8 +183,7 @@ def Screen.usable(self: Screen, number: i32) -> Option[ref[self] Node] =
 
 def Screen.list_usable(self: Screen, id: i32, found: mut Vec[i32]) -> () =
     match self.nodes[id].look:
-    | Label(_) => ()
-    | Group(_) => ()
+    | Label(_) | Group(_) => ()
     | _ => found.mut.push(id)
     for child in self.nodes[id].children: self.list_usable(child, found.mut)
 
@@ -195,8 +194,7 @@ def (ToString & Screen).toString(self: Screen) -> String =
 def Screen.lines(self: Screen, id: i32, number: mut i32) -> Vec[String] =
     let node = self.nodes[id]
     match node.look:
-    | Label(_) => ()
-    | Group(_) => ()
+    | Label(_) | Group(_) => ()
     | _ => number = number + 1
     let tag = f"[{number}] "
     match node.look:

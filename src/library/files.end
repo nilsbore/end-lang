@@ -148,8 +148,7 @@ export def temporaryDirectory() -> Result[TemporaryDirectory, AccessError] =
     let path = path(found.path)
     simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
     let cleanup = onRelease(fn() => match removeTree(path):
-        | Ok(_) => ()
-        | Err(NotFound) => ()
+        | Ok(_) | Err(NotFound) => ()
         | Err(e) => printError("a temporary directory is still there: " + e.message))
     Ok({path, cleanup.give})
 

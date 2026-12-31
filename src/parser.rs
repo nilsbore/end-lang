@@ -176,6 +176,10 @@ impl Parser {
         let text = |token: &Token| token.to_string().trim_matches('`').to_string();
         let found = self.peek();
         Some(match (expected, before(1), found) {
+            // After a pattern
+            ("`=>`", _, Token::Comma | Token::Or | Token::OrOr) if self.is_in_arm() => "For several patterns, write `| a | b => ...`".to_string(),
+            ("`=>`", _, Token::Ident(word)) if word == "when" => "A condition starts with `if`".to_string(),
+            ("`=>`", _, Token::Colon) if self.is_in_arm() => "What an arm does comes after a `=>`".to_string(),
             (_, _, Token::AndAnd | Token::Amp) => "Write `and`".to_string(),
             (_, _, Token::OrOr) => "Write `or`".to_string(),
             (_, _, Token::Bang) => "Write `not`".to_string(),
@@ -250,6 +254,12 @@ impl Parser {
             ("`,` or `)`", Some(Token::Ident(name)), Token::Colon) => format!("Write `{} = ...` to name an argument", name),
             _ => return None,
         })
+    }
+
+    /// Whether the last line that starts with a `|` is still in front of its `=>`.
+    fn is_in_arm(&self) -> bool {
+        let before = self.tokens[..self.pos].iter().rev().map(|(token, _)| token);
+        before.take_while(|token| !matches!(token, Token::FatArrow | Token::Indent | Token::Def)).any(|token| *token == Token::Pipe)
     }
 
     fn error<T>(&self, message: impl Into<String>) -> Parse<T> {
@@ -1512,9 +1522,15 @@ impl Parser {
 
     /// What comes after the `|`
     fn arm(&mut self, each: Option<(Spanned<String>, Spanned<Expr>)>) -> Parse<MatchBranch> {
-        let pattern = self.pattern()?;
+        let mut pattern = self.pattern()?;
+        // Each can have a line of its own.
+        while self.at(&Token::Newline) && *self.peek_at(1) == Token::Pipe {
+            self.pos += 2;
+            pattern = either(pattern, self.pattern()?);
+        }
+        let conditions = if self.eat(&Token::If) { self.conditions()? } else { Vec::new() };
         self.expect(Token::FatArrow)?;
-        Ok(MatchBranch { each, pattern, body: Box::new(self.control_body()?) })
+        Ok(MatchBranch { each, pattern, conditions, body: Box::new(self.control_body()?) })
     }
 
     /// `const for variant in T.variants: | variant(*values) => ...`
@@ -1542,7 +1558,16 @@ impl Parser {
         Ok(arm)
     }
 
+    /// Also `1 | 2`
     fn pattern(&mut self) -> Parse<Pattern> {
+        let mut pattern = self.single_pattern()?;
+        while self.eat(&Token::Pipe) {
+            pattern = either(pattern, self.single_pattern()?);
+        }
+        Ok(pattern)
+    }
+
+    fn single_pattern(&mut self) -> Parse<Pattern> {
         self.nested(|parser| {
             let span = parser.span();
             if parser.eat(&Token::Wildcard) {
@@ -2004,6 +2029,19 @@ impl Parser {
         self.advance();
         Expr::Literal(literal)
     }
+}
+
+/// `a | b`, where `a` can be several already.
+fn either(a: Pattern, b: Pattern) -> Pattern {
+    let span = a.span().start..b.span().end;
+    let mut all = Vec::new();
+    for pattern in [a, b] {
+        match pattern {
+            Pattern::Or(patterns, _) => all.extend(patterns),
+            pattern => all.push(pattern),
+        }
+    }
+    Pattern::Or(all, span)
 }
 
 #[cfg(test)]
@@ -2605,6 +2643,27 @@ def localHelper() -> i32 = 42
         assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
         assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
         assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn arms_with_several_patterns() {
+        let of = |arm: &str| format!("def f() -> R = match a:\n    {}\n    | _ => 2", arm);
+        for arm in ["| 1 | 2 => 1", "| A(1 | (2, 3 | 4)) | {b = 1 | 2} => 1", "| 1\n    | 2 if a and let B = c => 1", "| a if b => match c:\n        | 1 | 2 => 3\n        | _ => 4"] {
+            assert!(parse_program(&of(arm)).is_ok(), "{}", arm);
+        }
+        // In brackets, there are no lines.
+        assert!(parse_program("def f() -> R = g(match a:\n    | 1\n    | 2 if b => 1\n    | _ => 2, 3)").is_ok());
+        for (arm, message) in [
+            ("| 1, 2 => 1", "For several patterns, write `| a | b => ...`"),
+            ("| 1 or 2 => 1", "For several patterns, write"),
+            ("| 1 || 2 => 1", "For several patterns, write"),
+            ("| a when a > 1 => 1", "A condition starts with `if`"),
+            ("| a if a > 1: 1", "What an arm does comes after a `=>`"),
+            ("| a if => 1", "expected an expression"),
+            ("| 1 |", "expected a pattern"),
+        ] {
+            assert!(error(&of(arm)).contains(message), "{}: {}", arm, error(&of(arm)));
+        }
     }
 
     #[test]

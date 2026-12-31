@@ -1256,7 +1256,7 @@ impl<'a> Builder<'a> {
 
 pub fn bound(pattern: &Pattern, found: &mut Vec<LocalId>) {
     match pattern {
-        Pattern::Any | Pattern::Is(_) => {}
+        Pattern::Any | Pattern::Is(_) | Pattern::Or(_) => {}
         Pattern::Bind(id) => found.push(*id),
         Pattern::Each { variant, is_first, values, .. } => {
             found.extend(Some(*variant).filter(|_| *is_first));

@@ -59,10 +59,7 @@ def Parser.unexpected(self: Parser, wanted: String) -> JsonError =
 def Parser.skip(self: mut Parser) -> () =
     while true:
         match self.chars.peek():
-        | Some(' ') => self.chars.mut.next()
-        | Some('\n') => self.chars.mut.next()
-        | Some('\r') => self.chars.mut.next()
-        | Some('\t') => self.chars.mut.next()
+        | Some(' ' | '\n' | '\r' | '\t') => self.chars.mut.next()
         | _ => return
 
 # If it comes next.

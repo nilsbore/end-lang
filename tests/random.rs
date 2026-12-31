@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(74) {
+        Some(match self.random.below(77) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -790,6 +790,40 @@ impl Maker {
                     changed.grow();
                     let second = changed.sum();
                     world.print(cap(first * 3 + second))
+                })
+            }
+            // Conditions of arms
+            74 => {
+                let (option, name, rest) = (self.place(&[O])?, self.name("e"), self.random.below(3) as i64);
+                let lines = vec![
+                    format!("match {}.mut:", option.text),
+                    format!("| Some({}) if sumT({0}) % 3 == {} => growT({0}.mut)", name, rest),
+                    "| Some(_) | None => ()".to_string(),
+                ];
+                What::Plain(lines, Box::new(move |world| {
+                    let fits = world.get(&option).parts.first().map_or(false, |tree| tree.sum() % 3 == rest);
+                    if fits {
+                        world.change(&option).grow()
+                    }
+                }))
+            }
+            75 | 76 => {
+                let (option, name, rest) = (self.place(&[O])?, self.name("x"), self.random.below(3) as i64);
+                self.names.values.push((name.clone(), T));
+                plain(format!("let {} = picked({}.share, {})", name, option.text, rest), move |world| {
+                    let found = match world.get(&option).parts.into_iter().next() {
+                        None => Value::leaf(rest),
+                        Some(tree) if tree.sum() % 3 == rest => tree,
+                        Some(tree) => match tree.parts[1].parts.first() {
+                            Some(kid) if kid.sum() % 2 == 0 => kid.clone(),
+                            _ => {
+                                let mut tree = tree;
+                                tree.grow();
+                                tree
+                            }
+                        },
+                    };
+                    world.set(&name, found)
                 })
             }
             // Each value in a text is finished before the next one changes something.

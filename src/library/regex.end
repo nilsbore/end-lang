@@ -193,9 +193,7 @@ def PatternReader.sequence(self: mut PatternReader) -> Result[Node, BadRegex] =
     let all: Vec[Node] = []
     while true:
         match self.chars.peek():
-        | None => return Ok(All(all))
-        | Some('|') => return Ok(All(all))
-        | Some(')') => return Ok(All(all))
+        | None | Some('|' | ')') => return Ok(All(all))
         | _ => all.mut.push(self.mut.repeated()?)
 
 def PatternReader.repeated(self: mut PatternReader) -> Result[Node, BadRegex] =

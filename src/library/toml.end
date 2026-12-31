@@ -390,8 +390,7 @@ def Parser.error_at(self: Parser, at: i32, message: String) -> TomlError =
 # What comes next, for messages.
 def Parser.next_shown(self: Parser) -> String = match self.chars.peek():
     | None => "the end of the file"
-    | Some('\n') => "the end of the line"
-    | Some('\r') => "the end of the line"
+    | Some('\n' | '\r') => "the end of the line"
     | Some(c) => f"`{c}`"
 
 def Parser.eat(self: mut Parser, expected: char) -> bool = match self.chars.peek():
@@ -425,8 +424,7 @@ def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
     if not self.mut.eat('#'): return Ok(())
     while true:
         match self.chars.peek():
-        | None => return Ok(())
-        | Some('\n') => return Ok(())
+        | None | Some('\n') => return Ok(())
         | Some('\r') =>
             let ahead = self.share
             if ahead.mut.line_break(): return Ok(())
@@ -672,12 +670,9 @@ def scalar(word: String) -> Result[Value, String] =
     match word:
     | "true" => return Ok(Boolean(true))
     | "false" => return Ok(Boolean(false))
-    | "inf" => return Ok(Float(infinity))
-    | "+inf" => return Ok(Float(infinity))
+    | "inf" | "+inf" => return Ok(Float(infinity))
     | "-inf" => return Ok(Float(-infinity))
-    | "nan" => return Ok(Float(infinity - infinity))
-    | "+nan" => return Ok(Float(infinity - infinity))
-    | "-nan" => return Ok(Float(infinity - infinity))
+    | "nan" | "+nan" | "-nan" => return Ok(Float(infinity - infinity))
     | _ => pass
     if word.get(4, 5) == Some("-") and all_digits(word.slice(0, 4)): return date_time(word)
     if word.get(2, 3) == Some(":"): return Ok(LocalTime(time(word)?))

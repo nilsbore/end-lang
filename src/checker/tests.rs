@@ -4164,3 +4164,60 @@ fn texts_have_values_in_them() {
         assert!(errors[0].message.contains(message), "{}", errors[0].message);
     }
 }
+
+#[test]
+fn arms_have_several_patterns() {
+    accepts("def f(n: i32) -> i32 = match n:\n    | 1 | 2 => 1\n    | -3\n    | 4 => 2\n    | _ => 3");
+    accepts("def f(a: bool, n: Option[i32]) -> i32 = match (a, n):\n    | (true | false, Some(1 | 2)) => 1\n    | (_, Some(_) | None) => 2");
+    accepts("def type A = {n: i32}\ndef type B = {n: i32}\ndef type C = {s: String}\ndef f(x: A | B | C) -> i32 = match x:\n    | C({s = \"\" | \" \"}) => 1\n    | C => 2\n    | rest => rest.n");
+    accepts("def f(n: i32) -> i32 = if let 1 | 2 = n: 1 else: 2");
+    for (arms, message) in [
+        ("| Some(1) | None => 1", "does not cover `Some(_)`"),
+        ("| Some(1 | 2) | None => 1\n    | Some(2 | 1) => 2\n    | _ => 3", "the arms above already cover this"),
+        ("| None | Some(1) | None => 1\n    | _ => 3", "this is covered already"),
+        ("| Some(x) | None => 1", "patterns with a `|` between them cannot have variables such as `x`. Write `_`, or an arm for each"),
+        ("| Some(\"a\" | 1) => 1\n    | _ => 2", "this is a pattern for `String`, but the value is `i32`"),
+    ] {
+        rejects(&format!("def f(n: Option[i32]) -> i32 = match n:\n    {}", arms), message);
+    }
+}
+
+#[test]
+fn arms_have_conditions() {
+    const TREE: &str = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef eat(t: given Tree) -> bool = true\ndef grow(o: mut Option[Tree]) -> bool = true\n";
+    let program = |start: &str, value: &str, arms: &str| format!("{}def f(o: {}) -> i32 = match {}:\n    {}\n    | Some(_) => 2\n    | None => 3", TREE, start, value, arms);
+    // The condition only reads, and the arm can take the value or change it.
+    for (start, value, arms) in [
+        ("Option[Tree]", "o", "| Some(t) if t.n > 1 and t.kids.isEmpty() => t.n"),
+        ("given Option[Tree]", "o.give", "| Some(t) if t.n > 1 => if eat(t.give): 1 else: 2\n    | Some(t) if t.n == 1 => if eat(t.give): 1 else: 2"),
+        ("mut Option[Tree]", "o.mut", "| Some(t) if t.n > 1 =>\n        t.kids.mut.pop()\n        1"),
+        ("Option[Tree]", "o.share", "| None if true => 1\n    | Some(t) if t.n > 1 => if eat(t.give): 1 else: 2"),
+        ("Option[Tree]", "o", "| Some(t) if let Some(t) = t.kids.first() and t.n > 1 => t.n"),
+        ("Option[Tree]", "o", "| None => 1\n    | Some(t) if t.kids.items().any(fn(k) => k.n > t.n) => 1"),
+    ] {
+        accepts(&program(start, value, arms).replace("| None => 3", if arms.starts_with("| None => 1") { "" } else { "| None => 3" }));
+    }
+    let only_reads = "the condition of an arm can only read variables";
+    for (start, value, arms, message) in [
+        ("mut Option[Tree]", "o", "| Some(t) if grow(o.mut) => 1", only_reads),
+        ("mut Option[Tree]", "o.mut", "| Some(t) if grow(o.mut) => 1", only_reads),
+        ("given Option[Tree]", "o", "| Some(t) if eat(t.give) => 1", only_reads),
+        ("given Option[Tree]", "o.give", "| Some(t) if [1].any(fn(x) =>\n        o = None\n        true) => 1", only_reads),
+        ("Option[Tree]", "o", "| Some(t) if t.n => 1", "expected `bool`, found `i32`"),
+        ("Option[Tree]", "o", "| Some(t) if t.n > 1 => if eat(t.give): 1 else: 2", "`t` is only borrowed here"),
+        ("Option[Tree]", "o", "| Some(t) => 1\n    | Some(t) if t.n > 1 => 2", "the arms above already cover this"),
+    ] {
+        rejects(&program(start, value, arms), message);
+    }
+    rejects("def f(n: Option[i32]) -> i32 = match n:\n    | Some(x) if x > 1 => 1\n    | None => 2", "does not cover `Some(_)`. An arm with an `if` does not count, since the condition can be false");
+    rejects("def f(n: i32) -> i32 = match n:\n    | x if x > 1 => 1\n    | x if x < 2 => 2", "Add an arm such as `| _ => ...` for the others. An arm with an `if` does not count");
+    // The types that are left over are only those of arms without a condition.
+    rejects(
+        "def type A = {a: i32}\ndef type B = {b: i32}\ndef f(x: A | B) -> i32 = match x:\n    | A(a) if a.a > 1 => 1\n    | rest => rest.b",
+        "has no field `b`",
+    );
+    rejects(
+        "def trait Show for T: type = {show: (T) -> i32}\ndef Show.show(self: T) -> i32 for T: variants Show = match self:\n    const for v in T.variants:\n        | v(*_) if true => 1\n    | _ => 2",
+        "an arm for each variant has a single pattern and no condition",
+    );
+}

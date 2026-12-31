@@ -145,6 +145,7 @@ pub fn rebind(pattern: &Pattern, to: &dyn Fn(LocalId) -> Pattern) -> Pattern {
         Pattern::Bind(id) => to(*id),
         Pattern::Any | Pattern::Is(_) | Pattern::Each { .. } => pattern.clone(),
         Pattern::Tuple(values) => Pattern::Tuple(all(values)),
+        Pattern::Or(patterns) => Pattern::Or(all(patterns)),
         Pattern::Fields { of, fields, span } => {
             let fields = fields.iter().map(|(name, value)| (name.clone(), rebind(value, to))).collect();
             Pattern::Fields { of: of.clone(), fields, span: span.clone() }

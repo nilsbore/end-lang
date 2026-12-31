@@ -263,7 +263,7 @@ module.exports = grammar({
 
     conditions: $ => sep1(choice(prec(PREC.let_condition, $._expression), $.let_condition), 'and'),
 
-    let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', $._pattern), '=', field('value', $._expression))),
+    let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', choice($._pattern, $.or_pattern)), '=', field('value', $._expression))),
 
     match: $ => prec.right(seq(
       'match',
@@ -289,7 +289,13 @@ module.exports = grammar({
       choice($.arm, seq($._indent, $.arm, optional($._newline), $._dedent)),
     )),
 
-    arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
+    arm: $ => prec.right(seq(
+      '|',
+      field('pattern', choice($._pattern, $.or_pattern)),
+      optional(seq('if', field('condition', $.conditions))),
+      '=>',
+      field('body', $._control_body),
+    )),
 
     while: $ => prec.right(seq(
       'while',
@@ -544,16 +550,19 @@ module.exports = grammar({
       $.variant_pattern,
     ),
 
+    // `1 | 2`
+    or_pattern: $ => prec.left(seq($._pattern, repeat1(seq('|', $._pattern)))),
+
     wildcard: _ => '_',
 
     negative: $ => seq('-', choice($.integer, $.float)),
 
-    tuple_pattern: $ => seq('(', commas($._pattern), ')'),
+    tuple_pattern: $ => seq('(', commas(choice($._pattern, $.or_pattern)), ')'),
 
     field_pattern: $ => seq('{', commas($.field_pattern_item), '}'),
 
     field_pattern_item: $ => choice(
-      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('pattern', $._pattern)),
+      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('pattern', choice($._pattern, $.or_pattern))),
       field('name', alias($.identifier, $.shorthand_field_identifier)),
     ),
 
@@ -561,7 +570,7 @@ module.exports = grammar({
     variant_pattern: $ => seq(
       field('name', choice(alias($.identifier, $.constructor), alias($._primitive_type, $.primitive_type))),
       '(',
-      choice(commas($._pattern), $.rest_pattern),
+      choice(commas(choice($._pattern, $.or_pattern)), $.rest_pattern),
       ')',
     ),
 

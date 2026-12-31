@@ -44,3 +44,11 @@ def main() -> () =
 def type Unshown = {n: i32}
 def inText(x: Unshown) -> String = f"a {x}"
 def inEuros(cents: i32) -> String = f"{cents:.2}"
+
+def first(all: Vec[Option[i32]]) -> i32 = match all[0]:
+    | Some(n) if n > 1 => n
+    | Some(0) | None => 0
+
+def next(all: mut Vec[i32]) -> i32 = match all.first():
+    | Some(n) if all.mut.pop().isSome() => n
+    | _ => 0

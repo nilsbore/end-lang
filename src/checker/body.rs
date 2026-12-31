@@ -3562,7 +3562,7 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// Say with each error in this what it is about.
-    fn noted(&mut self, note: Note, check: impl FnOnce(&mut Self) -> Expr) -> Expr {
+    fn noted<T>(&mut self, note: Note, check: impl FnOnce(&mut Self) -> T) -> T {
         let (first, before) = (self.obligations.len(), self.errors.len());
         let body = check(self);
         let is_wrong = self.errors.len() > before;
@@ -6507,13 +6507,18 @@ impl<'a> BodyChecker<'a> {
         variants.iter().position(|variant| variant.name == name).unwrap_or_default()
     }
 
+    /// Stops the program where it never gets.
+    fn never(&self, message: &str, span: &Span) -> Expr {
+        let Some(Symbol::Func(panic)) = self.env.lookup(PRELUDE, "panic") else { return error_expr(span) };
+        let message = Expr { kind: ExprKind::Literal(Literal::Str(message.to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
+        Expr { kind: ExprKind::Call(Callee::Func(panic, Vec::new()), vec![(0, message)]), ty: Ty::Never, span: span.clone() }
+    }
+
     /// The value in the `Some`, which is there wherever the program uses it.
     fn without_guards(&self, value: Expr, id: LocalId, ty: &Ty, span: &Span) -> Expr {
         let Some(option) = self.env.prelude_type("Option") else { return error_expr(span) };
-        let Some(Symbol::Func(panic)) = self.env.lookup(PRELUDE, "panic") else { return error_expr(span) };
         let found = Expr { kind: ExprKind::Local(id), ty: ty.clone(), span: span.clone() };
-        let message = Expr { kind: ExprKind::Literal(Literal::Str("this branch is never used".to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
-        let never = Expr { kind: ExprKind::Call(Callee::Func(panic, Vec::new()), vec![(0, message)]), ty: Ty::Never, span: span.clone() };
+        let never = self.never("this branch is never used", span);
         let some = Pattern::Variant { of: Cases::Enum(option), index: self.option_variant("Some"), values: vec![Pattern::Bind(id)] };
         Expr { kind: ExprKind::Match(Box::new(value), vec![(some, found), (Pattern::Any, never)]), ty: ty.clone(), span: span.clone() }
     }
@@ -6901,6 +6906,26 @@ impl<'a> BodyChecker<'a> {
     }
 
     /// A value that patterns take apart. If it is a variable or a part of one, also its name, and whether there is no `.mut` or the like.
+    /// `1 | 2`. All of them would need the same variables, from different places, so there are none.
+    fn alternatives(&mut self, patterns: &[ast::Pattern], ty: &Ty) -> Pattern {
+        let first = self.frame.locals.len();
+        let found = patterns.iter().map(|pattern| {
+            // The same name in two of them is only one mistake.
+            self.frame.scopes.push(HashMap::new());
+            let found = self.pattern(pattern, ty);
+            let names = self.frame.scopes.pop().expect("it was just added");
+            self.frame.scopes.last_mut().expect("there is always a scope").extend(names);
+            found
+        });
+        let found = found.collect();
+        if let Some(local) = self.frame.locals.get(first) {
+            let (name, span) = (local.name.clone(), local.origin.clone().unwrap_or_else(|| patterns[0].span().clone()));
+            self.error(format!("patterns with a `|` between them cannot have variables such as `{}`. Write `_`, or an arm for each", name), &span);
+            return Pattern::Any;
+        }
+        Pattern::Or(found)
+    }
+
     fn matched_place(&mut self, value: &Spanned<ast::Expr>) -> (Expr, Option<(String, bool)>) {
         let value = self.expr(value, None);
         let is_plain = !matches!(value.kind, ExprKind::Access(..));
@@ -6934,13 +6959,25 @@ impl<'a> BodyChecker<'a> {
 
     fn match_(&mut self, match_: &ast::MatchExpr, span: &Span, want: Want) -> Expr {
         let (value, place) = self.matched_place(&match_.expr);
+        let has_conditions = match_.branches.iter().any(|branch| !branch.conditions.is_empty());
+        let mut start = Vec::new();
+        let (value, looked_at) = if has_conditions { self.again(value, &mut start) } else { (value.clone(), value) };
         let mut branches = Branches::new(want);
         let mut covered: Vec<Pattern> = Vec::new();
         let mut arms = Vec::new();
         let before = self.errors.len();
-        for branch in &match_.branches {
+        let last_condition = match_.branches.iter().rposition(|branch| !branch.conditions.is_empty()).unwrap_or(0);
+        let is_given = matches!(permissions::unconverted(&value).kind, ExprKind::Access(ast::AccessOp::Give, _));
+        for (index, branch) in match_.branches.iter().enumerate() {
             let mut is_needed = false;
             let mut mistakes = false;
+            let is_conditional = !branch.conditions.is_empty();
+            if let (Some(_), true) = (&branch.each, is_conditional || matches!(branch.pattern, ast::Pattern::Or(..))) {
+                self.error("an arm for each variant has a single pattern and no condition. Write an `if` into the arm", branch.pattern.span());
+                continue;
+            }
+            // Looks if the arm fits before anything is taken from the value. Otherwise `x.give` would be gone for the arms after a condition.
+            let is_looking = is_conditional || is_given && index < last_condition;
             let rounds = self.rounds_of(branch);
             let is_for_one = matches!(rounds[..], [Round::Plain]);
             for round in rounds {
@@ -6948,19 +6985,48 @@ impl<'a> BodyChecker<'a> {
                 let mut is_valid = true;
                 let mut pattern = Pattern::Any;
                 let is_known = matches!(round, Round::One(..));
+                let mut parts = Vec::new();
                 let mut check = |checker: &mut Self| {
                     checker.scoped(|checker| {
                         let variant = branch.each.as_ref().map(|(name, _)| checker.this_variant(name, &round));
                         checker.first_variant = variant.as_ref().map(|(id, _)| *id);
-                        pattern = checker.arm_pattern(&branch.pattern, &value, &place, &covered);
+                        let taken = if is_looking { &looked_at } else { &value };
+                        let place = place.as_ref().filter(|_| !is_looking).cloned();
+                        pattern = checker.arm_pattern(&branch.pattern, taken, &place, &covered);
                         is_valid = checker.errors.len() == known && !value.ty.has_error();
                         let mut start = std::mem::take(&mut checker.gathered);
                         start.extend(variant.and_then(|(_, start)| start));
                         checker.in_variants += is_known as usize;
-                        let body = branches
+                        let mut tests = Vec::new();
+                        checker.frame.scopes.push(HashMap::new());
+                        if is_looking {
+                            tests = checker.arm_conditions(&branch.conditions);
+                            tests.insert(0, Test { pattern: Some(pattern.clone()), value: looked_at.clone(), start: std::mem::take(&mut start) });
+                        }
+                        // The variables are taken from the value once more for the arm, which can move or change what the condition only reads.
+                        let is_twice = is_looking && is_valid && has_variables(&mut pattern.clone());
+                        let own = is_twice.then(|| {
+                            // Those of a `let` in the condition hide the ones of the pattern.
+                            let named = std::mem::take(checker.frame.scopes.last_mut().expect("it was just added"));
+                            let own = checker.arm_pattern(&branch.pattern, &value, &checker.place_of(&value), &covered);
+                            checker.frame.scopes.push(named);
+                            (own, std::mem::take(&mut checker.gathered))
+                        });
+                        let mut body = branches
                             .check(checker, |checker, want| checker.at_runtime(|checker| checker.control(&branch.body, span, want)));
+                        body = starting(start, body);
+                        if let Some((own, start)) = own {
+                            checker.frame.scopes.pop();
+                            // Nothing can have changed since it did.
+                            let never = checker.never("this pattern has fitted before", &body.span);
+                            let (ty, span) = (body.ty.clone(), body.span.clone());
+                            let kind = ExprKind::Match(Box::new(value.clone()), vec![(own, starting(start, body)), (Pattern::Any, never)]);
+                            body = Expr { kind, ty, span };
+                        }
+                        checker.frame.scopes.pop();
                         checker.in_variants -= is_known as usize;
-                        starting(start, body)
+                        parts = tests;
+                        body
                     })
                 };
                 let body = match &round {
@@ -6973,8 +7039,13 @@ impl<'a> BodyChecker<'a> {
                 };
                 // A pattern with a mistake covers nothing, so that it does not lead to others.
                 if is_valid {
-                    is_needed |= patterns::reachable(self.env, &covered, &pattern);
+                    let is_reached = patterns::reachable(self.env, &covered, &pattern);
+                    is_needed |= is_reached;
+                    if let (Pattern::Or(patterns), ast::Pattern::Or(written, _), true) = (&pattern, &branch.pattern, is_reached) {
+                        self.check_alternatives(patterns, written, &covered);
+                    }
                     covered.extend(match round {
+                        _ if is_conditional => None,
                         // All of them together fit every value, but not if there is another part that has to be the same variant.
                         Round::Any(_) if patterns::of_any_variant(&pattern) > 1 => None,
                         Round::Any(_) => Some(patterns::of_all_variants(&pattern)),
@@ -6982,7 +7053,10 @@ impl<'a> BodyChecker<'a> {
                     });
                 }
                 mistakes |= self.errors.len() > known;
-                arms.push((pattern, body));
+                arms.push(match is_looking {
+                    true => Arm::If(parts, body),
+                    false => Arm::Always(pattern, body),
+                });
                 // The other rounds have the same mistake.
                 if mistakes {
                     break;
@@ -6998,16 +7072,116 @@ impl<'a> BodyChecker<'a> {
             let shown: Vec<_> = missing.iter().take(3).map(|value| format!("`{}`", value)).collect();
             let more = if missing.len() > 3 { " and more" } else { "" };
             let is_open = missing.iter().any(|value| value == "_");
+            let hint = if has_conditions { ". An arm with an `if` does not count, since the condition can be false" } else { "" };
             let message = match is_open {
-                true => "this `match` only covers some values. Add an arm such as `| _ => ...` for the others".to_string(),
-                false => format!("this `match` does not cover {}{}", shown.join(", "), more),
+                true => format!("this `match` only covers some values. Add an arm such as `| _ => ...` for the others{}", hint),
+                false => format!("this `match` does not cover {}{}{}", shown.join(", "), more, hint),
             };
             let place = self.defined(&value.ty, None).filter(|_| !is_open);
             self.error(message, &match_.expr.1);
             self.add_note(place);
         }
         let ty = branches.ty();
-        Expr { kind: ExprKind::Match(Box::new(value), arms), ty, span: span.clone() }
+        let whole = with_conditions(value, arms, &ty, span);
+        if start.is_empty() {
+            return whole;
+        }
+        start.push(whole);
+        Expr { kind: ExprKind::Block(start), ty, span: span.clone() }
+    }
+
+    /// The first of several alternatives that nothing needs.
+    fn check_alternatives(&mut self, patterns: &[Pattern], written: &[ast::Pattern], covered: &[Pattern]) {
+        let mut covered = covered.to_vec();
+        for (pattern, written) in patterns.iter().zip(written) {
+            if !patterns::reachable(self.env, &covered, pattern) {
+                return self.error("this is covered already", written.span());
+            }
+            covered.push(pattern.clone());
+        }
+    }
+
+    /// The place that messages about a variable of a pattern mention.
+    fn place_of(&self, value: &Expr) -> Option<(String, bool)> {
+        let source = permissions::unconverted(value);
+        let path = permissions::Path::of(source)?;
+        let is_nameless = self.frame.locals[path.root].name == MATCHED;
+        (!is_nameless).then(|| (self.shown_place(source), !matches!(value.kind, ExprKind::Access(..))))
+    }
+
+    /// If arms have conditions, a value is looked at several times. So this puts what is new, and every computed index, into a variable. Gives the value for the arms,
+    /// and how a condition reads it.
+    fn again(&mut self, value: Expr, start: &mut Vec<Expr>) -> (Expr, Expr) {
+        let Expr { kind, ty, span } = value;
+        match kind {
+            ExprKind::Coerce(inner) => {
+                let (value, read) = self.again(*inner, start);
+                let whole = |inner| Expr { kind: ExprKind::Coerce(Box::new(inner)), ty: ty.clone(), span: span.clone() };
+                (whole(value), whole(read))
+            }
+            ExprKind::Name(inner) => {
+                let (value, read) = self.again(*inner, start);
+                let whole = |inner| Expr { kind: ExprKind::Name(Box::new(inner)), ty: ty.clone(), span: span.clone() };
+                (whole(value), whole(read))
+            }
+            ExprKind::Access(op, inner) if permissions::Path::of(&inner).is_some() => {
+                let place = self.same_place(*inner, start);
+                (Expr { kind: ExprKind::Access(op, Box::new(place.clone())), ty, span }, place)
+            }
+            kind => {
+                let value = Expr { kind, ty, span };
+                if permissions::Path::of(&value).is_some() {
+                    let place = self.same_place(value, start);
+                    return (place.clone(), place);
+                }
+                let op = if self.gives_mut(&value) || matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut, _)) {
+                    Some(ast::AccessOp::Mut)
+                } else {
+                    self.is_new(&value).then_some(ast::AccessOp::Give)
+                };
+                let read = self.kept(value, start);
+                let value = match op {
+                    Some(op) => Expr { kind: ExprKind::Access(op, Box::new(read.clone())), ty: read.ty.clone(), span: read.span.clone() },
+                    None => read.clone(),
+                };
+                (value, read)
+            }
+        }
+    }
+
+    fn kept(&mut self, value: Expr, start: &mut Vec<Expr>) -> Expr {
+        let (ty, span) = (value.ty.clone(), value.span.clone());
+        let id = self.declare(MATCHED.to_string(), ty.clone());
+        // Nobody can write it, so it is not among the names.
+        self.frame.scopes.last_mut().expect("there is always a scope").remove(MATCHED);
+        start.push(unit_expr(ExprKind::Let(id, Box::new(value)), &span));
+        Expr { kind: ExprKind::Local(id), ty, span }
+    }
+
+    /// `list[f()]` with the index in a variable.
+    fn same_place(&mut self, place: Expr, start: &mut Vec<Expr>) -> Expr {
+        let Expr { kind, ty, span } = place;
+        let kind = match kind {
+            ExprKind::Field(object, name) => ExprKind::Field(Box::new(self.same_place(*object, start)), name),
+            ExprKind::Index(object, index) => {
+                let object = self.same_place(*object, start);
+                let is_plain = matches!(permissions::unconverted(&index).kind, ExprKind::Local(_) | ExprKind::Literal(_));
+                ExprKind::Index(Box::new(object), if is_plain { index } else { Box::new(self.kept(*index, start)) })
+            }
+            kind => kind,
+        };
+        Expr { kind, ty, span }
+    }
+
+    /// The arms after a condition rely on what the ones before it have ruled out. So it cannot change the value, and no other variable either, which is easier to explain.
+    fn arm_conditions(&mut self, conditions: &[ast::Condition]) -> Vec<Test> {
+        let first = self.frame.locals.len();
+        let tests = self.tests(conditions, None);
+        let parts = tests.iter().flat_map(|test| [&test.value].into_iter().chain(&test.start));
+        if let Some(span) = parts.filter_map(|part| changed_outside(part, first)).next() {
+            self.error("the condition of an arm can only read variables, since the arms after it are for the same value. Change it in the arm, or in a line before the `match`", &span);
+        }
+        tests
     }
 
     /// What an arm is written for: once, or for each variant with `const for variant in T.variants` before it.
@@ -7371,6 +7545,7 @@ impl<'a> BodyChecker<'a> {
         let (name, span, members) = match pattern {
             ast::Pattern::Name((name, span), members) => (name, span, members.as_deref()),
             ast::Pattern::Tuple(items, span) => return self.tuple_pattern(items, ty, span),
+            ast::Pattern::Or(patterns, _) => return self.alternatives(patterns, ty),
             ast::Pattern::Fields(fields, span) => return self.fields_pattern(fields, ty, span),
             ast::Pattern::Literal { value, negative, span } => return self.literal_pattern(value, *negative, ty, span),
             ast::Pattern::Rest(name) => {
@@ -7467,7 +7642,7 @@ fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) 
         Pattern::Bind(other) if *other == id => *pattern = by(Pattern::Bind(id)),
         Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) | Pattern::Each { .. } => {}
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => replace_bind(inner, id, by),
-        Pattern::Tuple(values) | Pattern::Variant { values, .. } => {
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } | Pattern::Or(values) => {
             values.iter_mut().for_each(|value| replace_bind(value, id, by))
         }
         Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| replace_bind(value, id, by)),
@@ -7565,6 +7740,68 @@ pub fn last(value: &Expr) -> &Expr {
         ExprKind::Coerce(inner) => last(inner),
         _ => value,
     }
+}
+
+/// The name of a variable that nobody has written.
+const MATCHED: &str = "matched value";
+
+/// An arm of a `match`.
+enum Arm {
+    Always(Pattern, Expr),
+    /// The first test is that of the pattern.
+    If(Vec<Test>, Expr),
+}
+
+/// A `match`. If arms have conditions, it becomes several, each in the `else` of the one before. The value has to be the same every time.
+fn with_conditions(value: Expr, arms: Vec<Arm>, ty: &Ty, span: &Span) -> Expr {
+    let expr = |kind| Expr { kind, ty: ty.clone(), span: span.clone() };
+    let leave = Expr { kind: ExprKind::Leave, ty: Ty::Never, span: span.clone() };
+    let mut rest: Option<Expr> = None;
+    // Those without a condition, up to the next one with it. The last one comes first.
+    let mut plain: Vec<(Pattern, Expr)> = Vec::new();
+    let join = |mut plain: Vec<(Pattern, Expr)>, rest: Option<Expr>| {
+        plain.reverse();
+        match rest {
+            Some(rest) if plain.is_empty() => rest,
+            Some(rest) => {
+                plain.push((Pattern::Any, leave.clone()));
+                expr(ExprKind::Otherwise(Box::new(expr(ExprKind::Match(Box::new(value.clone()), plain))), Box::new(rest)))
+            }
+            None => expr(ExprKind::Match(Box::new(value.clone()), plain)),
+        }
+    };
+    for arm in arms.into_iter().rev() {
+        match arm {
+            Arm::Always(pattern, body) => plain.push((pattern, body)),
+            Arm::If(tests, body) => {
+                let after = join(std::mem::take(&mut plain), rest);
+                rest = Some(expr(ExprKind::Otherwise(Box::new(tested(tests, body, &leave, ty)), Box::new(after))));
+            }
+        }
+    }
+    join(plain, rest)
+}
+
+fn has_variables(pattern: &mut Pattern) -> bool {
+    let mut found = false;
+    pattern.variables(&mut |_| found = true);
+    found
+}
+
+/// Where this changes or gives away a variable that was there before, or a part of one.
+fn changed_outside(value: &Expr, first: LocalId) -> Option<Span> {
+    let is_outside = |place: &Expr| permissions::Path::of(permissions::unconverted(place)).map_or(false, |path| path.root < first);
+    let is_change = match &value.kind {
+        ExprKind::Access(ast::AccessOp::Mut | ast::AccessOp::Give, place) | ExprKind::Assign(place, _) => is_outside(place),
+        ExprKind::Closure(closure) => closure.captures.iter().any(|capture| capture.changes && is_outside(&capture.place)),
+        _ => false,
+    };
+    if is_change {
+        return Some(value.span.clone());
+    }
+    let mut found = None;
+    value.children(&mut |child| found = found.take().or_else(|| changed_outside(child, first)));
+    found
 }
 
 /// `then` if all tests are met, and `otherwise` for each that is not.
@@ -7690,7 +7927,7 @@ fn starting(mut start: Vec<Expr>, body: Expr) -> Expr {
 fn mentions(pattern: &ast::Pattern, variant: &str) -> bool {
     match pattern {
         ast::Pattern::Name((name, _), members) => name == variant || members.iter().flatten().any(|member| mentions(member, variant)),
-        ast::Pattern::Tuple(items, _) => items.iter().any(|item| mentions(item, variant)),
+        ast::Pattern::Tuple(items, _) | ast::Pattern::Or(items, _) => items.iter().any(|item| mentions(item, variant)),
         ast::Pattern::Fields(fields, _) => fields.iter().any(|(_, value)| mentions(value, variant)),
         ast::Pattern::Literal { .. } | ast::Pattern::Rest(_) => false,
     }

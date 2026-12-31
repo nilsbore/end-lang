@@ -98,8 +98,7 @@ def lastOf(store: Store, source: String) -> Result[Map[String, Saved], StoreErro
             # before that backup could change again within the same step, and keep its size and time. Only older ones are trusted.
             let settled = snapshot.made.earlier(seconds(2))
             return Ok(gather(snapshot.files.items().filter(fn(file) => file.modified < settled).map(fn(file) => (file.path, file.share))))
-        | Err(NotStored) => ()
-        | Err(Damaged) => ()
+        | Err(NotStored) | Err(Damaged) => ()
         | Err(problem) => return Err(problem)
     Ok(Map.new())
 

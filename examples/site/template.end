@@ -60,8 +60,7 @@ def Tags.parts(self: mut Tags) -> Result[(Vec[Part], Option[Tag]), TemplateError
         if is_alone != about.isEmpty():
             return Err(broken(self.name, line, if is_alone: f"`{word}` stands alone" else: f"`{word}` needs a name"))
         match word:
-        | "end" => return Ok((parts, Some({before, word, about, line})))
-        | "else" => return Ok((parts, Some({before, word, about, line})))
+        | "end" | "else" => return Ok((parts, Some({before, word, about, line})))
         | "include" => parts.mut.push(Include(about, line))
         | "each" =>
             let (inside, _) = self.mut.block(word, line, ["end"])?.give

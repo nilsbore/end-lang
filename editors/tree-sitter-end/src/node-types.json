@@ -416,12 +416,26 @@
           }
         ]
       },
+      "condition": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "conditions",
+            "named": true
+          }
+        ]
+      },
       "pattern": {
         "multiple": false,
         "required": true,
         "types": [
           {
             "type": "_pattern",
+            "named": true
+          },
+          {
+            "type": "or_pattern",
             "named": true
           }
         ]
@@ -1150,6 +1164,10 @@
           {
             "type": "_pattern",
             "named": true
+          },
+          {
+            "type": "or_pattern",
+            "named": true
           }
         ]
       }
@@ -1751,6 +1769,10 @@
           {
             "type": "_pattern",
             "named": true
+          },
+          {
+            "type": "or_pattern",
+            "named": true
           }
         ]
       },
@@ -2026,6 +2048,21 @@
       "types": [
         {
           "type": "type_parameters",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "or_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_pattern",
           "named": true
         }
       ]
@@ -2603,6 +2640,10 @@
         {
           "type": "_pattern",
           "named": true
+        },
+        {
+          "type": "or_pattern",
+          "named": true
         }
       ]
     }
@@ -2895,6 +2936,10 @@
       "types": [
         {
           "type": "_pattern",
+          "named": true
+        },
+        {
+          "type": "or_pattern",
           "named": true
         },
         {

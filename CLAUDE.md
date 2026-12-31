@@ -174,6 +174,9 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 
 - Patterns can be numbers, texts, characters, `true` and `false`, but no numbers with a decimal point. Something has to cover
   all other values, which the compiler checks
+- `| 1 | 2 => ...` is for both, also inside of others as in `Some(1 | 2)`, and in lines of their own. Such patterns cannot have variables
+- `| Some(x) if x > 1 => ...` has a condition, which can be as long as that of an `if`, also with a `let`. If it is false, the next arm is tried. So such an arm covers nothing for sure. The condition can only read variables, but the arm itself can move or change
+  what it found, as with `match x.give` and `match x.mut`
 - Inside of brackets, there are no blocks, but an arm or `else` still belongs to the `match` or `if` above it whose column fits
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
@@ -1246,6 +1249,9 @@ Rules that are easy to miss:
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `if let` becomes a `match` in the typed tree. With several conditions, it is an `ExprKind::Otherwise` with those in each other, and a `Leave` wherever one fails, so
   that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
+- A `match` with conditions becomes several in `with_conditions`, each in the `else` of the one before (`ExprKind::Otherwise`). So the value is looked at several times: `again` puts what is new, and every computed index, into a variable, whose name is `MATCHED`. An arm
+  with a condition has its variables twice, first to read them for the condition, and then to take them as the arm needs it. The arms after it rely on the value being the same, which `arm_conditions` makes sure of
+- `Pattern::Or` never has variables. So only `lower.rs` and `patterns.rs` do something with it
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts

@@ -563,7 +563,8 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 - `if`/`elif`/`else` and `match` are values, and so are loops with a `break x`
 - Conditions are put together with `and`, `or` and `not`, which only evaluate what they need. As in Python, `not` takes a whole comparison:
   `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`. After a dot they are names, as in `option.or(0)`
-- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
+- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts. `| 1 | 2 =>` is for both, and `| n if n > 2 =>` has a condition, which can only read. If that is
+  false, the next arm is tried
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
   pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter
 - `let` makes a variable, which can be changed with `=`. `return` ends the function from everywhere
@@ -575,6 +576,11 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
     | (0, _) => "nothing"
     | (1, "day") => "a day"
     | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
+
+def size(n: i32) -> String = match n:
+    | 0 | 1 => "small"
+    | n if n < 0 => f"{-n} too few"
+    | _ => "large"
 
 def total(lines: Vec[String]) -> Result[i64, String] =
     let Some(title) = lines.first() else: return Err("there are no lines")

@@ -395,6 +395,7 @@ impl<'a> Verifier<'a> {
                 Ty::Held(other, ty) if hold == other => self.pattern(inner, ty),
                 _ => panic!("{:?} for {:?}", pattern, ty),
             },
+            Pattern::Or(patterns) => patterns.iter().for_each(|pattern| self.pattern(pattern, ty)),
             Pattern::Tuple(values) => {
                 let Ty::Tuple(types) = ty else { panic!("{:?} for {:?}", pattern, ty) };
                 assert_eq!(values.len(), types.len());

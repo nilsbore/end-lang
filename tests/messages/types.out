@@ -258,3 +258,23 @@ Error: `.2` is for numbers with a decimal point, and this is a whole one
     │ Help: Write `f64(...)` around it, and for an amount in cents, divide that by 100.0
 ────╯
 
+Error: this `match` does not cover `Some(_)`
+    ╭─[ tests/messages/types.end:48:49 ]
+    │
+ 48 │ def first(all: Vec[Option[i32]]) -> i32 = match all[0]:
+    │                                                 ───┬──
+    │                                                    ╰──── here
+    │
+    │ Help: An arm with an `if` does not count, since the condition can be false
+────╯
+
+Error: the condition of an arm can only read variables, since the arms after it are for the same value
+    ╭─[ tests/messages/types.end:53:18 ]
+    │
+ 53 │     | Some(n) if all.mut.pop().isSome() => n
+    │                  ───┬───
+    │                     ╰───── here
+    │
+    │ Help: Change it in the arm, or in a line before the `match`
+────╯
+

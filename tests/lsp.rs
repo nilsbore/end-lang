@@ -452,6 +452,21 @@ fn renaming_keeps_the_meaning() {
     );
 }
 
+/// The compiler has such a variable twice.
+#[test]
+fn variables_in_the_condition_of_an_arm_can_be_renamed() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    let text = "def f(o: Option[i32]) -> i32 = match o:\n    | Some(n) if n > 1 and let Some(k) = o => n + k\n    | Some(1 | 2) | None => 0\n    | Some(_) => 1\ndef main() -> () = print(f(None))\n";
+    editor.open("app/main.end", text);
+    for (character, count) in [(11, 3), (17, 3), (46, 3), (36, 2), (50, 2)] {
+        let place = json!({"textDocument": {"uri": editor.uri("app/main.end")}, "position": {"line": 1, "character": character}, "newName": "other"});
+        let answer = editor.request("textDocument/rename", place);
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", character, answer));
+        assert_eq!(changes.values().map(|edits| edits.as_array().unwrap().len()).sum::<usize>(), count, "{}: {}", character, answer);
+    }
+}
+
 /// Every reference has to be known for that. The server checks the changed program itself.
 #[test]
 fn constants_that_are_sizes_can_be_renamed() {

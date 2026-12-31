@@ -110,3 +110,12 @@ def called(f: () -> i32) -> i32 = cap(f() + f())
 def twice(f: mut () -> ()) -> () =
     f()
     f()
+
+# The tree itself, a changed one, or a new one, after conditions that only read it.
+def picked(o: given Option[Tree], rest: i32) -> Tree = match o.give:
+    | None => leaf(rest)
+    | Some(t) if sumT(t) % 3 == rest => t
+    | Some(t) if let Some(kid) = t.kids.first() and sumT(kid) % 2 == 0 => t.kids[0].share
+    | Some(t) =>
+        growT(t.mut)
+        t.give
