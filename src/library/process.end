@@ -20,7 +20,8 @@ export def type Command without copy = {
 }
 def MustUse & Command
 
-# It is searched where the shell would look for it, if the name has no `/`.
+# It is searched where the shell would look for it, if the name has no `/`. `args` has no default on purpose: `command("rm -r a")` is an error like this, and would
+# otherwise look for a program with that name.
 export def command(program: String, args: Vec[String]) -> Command =
     let words = [program]
     words.mut.extend(args)

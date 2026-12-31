@@ -1,6 +1,6 @@
 # Parts of files. Each has the checksum of its content as its name, so what is there already is never stored twice, and damage is always noticed.
 from store import Store, StoreError, NotStored, Unavailable
-from std.compress import gzip, gunzipAtMost
+from std.compress import gzip, gunzip
 from std.hash import sha256
 
 # What is stored is not what it should be.
@@ -16,7 +16,7 @@ export def sumIn(name: String) -> String = path(name).name()
 
 # The content, if it is what the name says
 export def opened(name: String, stored: Vec[u8]) -> Result[Vec[u8], Damaged] =
-    let bytes = gunzipAtMost(stored, 100000000).mapErr(fn(e) => Damaged(message = name + " is damaged: " + e.message))?
+    let bytes = gunzip(stored, 100000000).mapErr(fn(e) => Damaged(message = name + " is damaged: " + e.message))?
     if not sumOf(bytes).startsWith(sumIn(name).split("-").last().or("")): return Err({message = name + " is damaged: it has another checksum"})
     Ok(bytes.give)
 

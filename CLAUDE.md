@@ -742,8 +742,8 @@ Other parts have to be imported, so that programs without them do not need to ch
   has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
   is a text as a pattern
 - `from std.net import connect, listen, Udp`: a `Connection` has `readLine()?`, `read()?`, `write(text)?`, `lines()` and `within(seconds(10))`, without which it
-  waits forever. `listener.serve(100, fn(connection) => ...)` answers each in a task, until `listener.stop()`
-- `from std.tls import connectTls`: the same, encrypted. The other side always has to prove who it is. `Trust.only(pem)?` is for own certificates, and
+  waits forever. `connect(host, port, limit = seconds(5))` is about the time until it is there. `listener.serve(100, fn(connection) => ...)` answers each in a task, until `listener.stop()`
+- `from std.tls import connectTls`: the same, encrypted. The other side always has to prove who it is. `connectTls(host, port, trust = Trust.only(pem)?)` is for own certificates, and
   `answerTls` for servers
 - `from std.http import get, request`: `get(url)?.text()?`, or `request("POST", url)?.header(name, value).json(text).within(seconds(5)).send()?`. An answer such as 404
   is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file, `receive(fn(bytes) => ...)?` and `receiveLines` give it bit by bit, and
@@ -752,7 +752,7 @@ Other parts have to be imported, so that programs without them do not need to ch
 - `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
   answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
   `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory.
-  `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless `webSocketFrom` names them
+  `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless the `origins` name them
 - `from std.https import startSecureServer, Identity`: the same, encrypted and with HTTP/2. It is a module of its own, so that others do not need the library for TLS
 - `from std.websocket import Message`: `for message in socket.messages()` gives a `Text(text)` or `Binary(bytes)`, and `socket.receive()?` also says what went wrong.
   `send(text)?`, `sendBytes(bytes)?`, `close()`. One task can receive while others send a `.share`. The other side is asked now and then if it is still there
@@ -764,6 +764,9 @@ Other parts have to be imported, so that programs without them do not need to ch
 reads and writes: whoever waits for something reads for all, so a `Client` has no task that would keep the program from ending. Whoever reads never waits until something
 is sent, since the other side can be waiting for this one to read (`flushLater`). The same goes for `std.tls` and the pings of `std.websocket`. What strangers send must never
 lead to a `panic`, and everything that costs them nothing is counted (`annoy`).
+
+What most people do not have to think about is a parameter with a default, such as a `limit`, and not a second function with another name. So everybody sees what the usual value is. A second function is for doing something else, such as `copyOver`
+next to `copyFile`: `copyFile(a, b, true)` would hide that it replaces something. Do not give a default to what somebody could forget, such as the `args` of `command`.
 
 They can have `builtin` functions, like the prelude, or a C file next to them, which is for more than a few lines of C. New modules go into `MODULES` in
 `src/library.rs`, which also says if they have C code, and what would be the `[c]` of a package. So a large C library is only downloaded for programs

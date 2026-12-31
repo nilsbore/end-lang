@@ -21,10 +21,8 @@ def bad(what: String) -> BadArchive = {message = what}
 
 export def gzip(bytes: Vec[u8]) -> Vec[u8] = deflated(bytes, true)
 
-# At most 100 MB. For others, there is `gunzipAtMost`.
-export def gunzip(bytes: Vec[u8]) -> Result[Vec[u8], BadArchive] = gunzipAtMost(bytes, 100000000)
-
-export def gunzipAtMost(bytes: Vec[u8], most: i64) -> Result[Vec[u8], BadArchive] =
+# An error if there would be more bytes than `most`.
+export def gunzip(bytes: Vec[u8], most: i64 = 100000000) -> Result[Vec[u8], BadArchive] =
     let {reason, bytes = found} = inflated(bytes, true, most).give
     if reason.isEmpty(): Ok(found.give)
     else: Err(bad(reason))
@@ -137,10 +135,8 @@ export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
     else: Ok(found.share)
 
 # Writes all files into a directory, which is made if it is not there. Files with the same names are replaced. Nothing gets to a place outside of
-# the directory, and all files together have at most 1 GB, or else nothing is written.
-export def Zip.extract(self: Zip, directory: Path) -> Result[(), BadArchive | NotFound | NoPermission | IoError] = self.extractAtMost(directory, 1000000000)
-
-export def Zip.extractAtMost(self: Zip, directory: Path, most: i64) -> Result[(), BadArchive | NotFound | NoPermission | IoError] =
+# the directory, and all files together have at most `most` bytes, or else nothing is written.
+export def Zip.extract(self: Zip, directory: Path, most: i64 = 1000000000) -> Result[(), BadArchive | NotFound | NoPermission | IoError] =
     let left = most
     for entry in self.entries:
         left = left - entry.size

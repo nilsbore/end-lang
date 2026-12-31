@@ -12,22 +12,22 @@
 from std.server import startServerThrough, Server, Limits, Request, Response
 from std.headers import Wire
 from std.net import Unreachable
-from std.tls import answerTlsFor, Identity
+from std.tls import answerTls, Identity
 export from std.net import Unreachable
 export from std.tls import Identity
 
-export def startSecureServer(host: String, port: u16, identity: Identity, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
-    startSecureServerWith(host, port, Limits.usual(), fn() => identity.share, answer.give)
+export def startSecureServer(host: String, port: u16, identity: Identity, answer: given (Request) -> Response, limits: Limits = Limits()) -> Result[Server, Unreachable] =
+    startSecureServerWith(host, port, fn() => identity.share, answer.give, limits)
 
 # `identity` is asked for each connection, so that a new certificate can take the place of one that ends soon.
 export def startSecureServerWith(
     host: String,
     port: u16,
-    limits: Limits,
     identity: given () -> Identity,
     answer: given (Request) -> Response,
+    limits: Limits = Limits(),
 ) -> Result[Server, Unreachable] = startServerThrough(host, port, limits, fn(connection) -> Option[Wire] =>
-    match answerTlsFor(connection.share, identity(), limits.time, ["h2", "http/1.1"]):
+    match answerTls(connection.share, identity(), limits.time, ["h2", "http/1.1"]):
     # Somebody who does not know TLS, or does not trust the certificate
     | Err(_) => None
     | Ok(secure) =>

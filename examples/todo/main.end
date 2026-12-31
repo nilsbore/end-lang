@@ -56,7 +56,7 @@ def show(screen: mut Screen) -> () =
 def bench() -> () =
     let ui = Ui.new(fn() => ())
     let size = 10000
-    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = "todo " + i.toString(), done = false))))
+    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = "todo " + i.toString()))))
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     print("make " + size.toString() + " rows: " + screen.mut.takeWork().toString())
@@ -67,7 +67,7 @@ def bench() -> () =
         print(name + ": " + screen.mut.takeWork().toString() + ", " + start.elapsed().toString())
     change("change one title", fn(todos) => todos[5000].title = "new")
     change("change nothing that shows", fn(todos) => todos[5000].done = true)
-    change("add one", fn(todos) => todos.mut.push({id = size, title = "last", done = false}))
+    change("add one", fn(todos) => todos.mut.push({id = size, title = "last"}))
     change("remove one", fn(todos) => todos.mut.remove(0))
     change("move the last to the front", fn(todos) =>
         if let Some(todo) = todos.mut.pop(): todos.mut.insert(0, todo))

@@ -6,15 +6,15 @@
 #     inputs = ["src"]             # it is left out if nothing in them changed since it worked
 #     limit = 300                  # seconds
 #     retries = 2
-from std.toml import parseToml, Part, Missing, WrongType, TomlError
+from std.toml import parseToml, FromToml, Part, Missing, WrongType, TomlError
 
 export def type Job without copy = {
     name: String,
     words: Vec[String],
-    needs: Vec[String],
-    inputs: Vec[Path],
-    limit: Option[Duration],
-    retries: i32,
+    needs: Vec[String] = [],
+    inputs: Vec[Path] = [],
+    limit: Option[Duration] = None,
+    retries: i32 = 0,
 }
 
 export def type ConfigError = TomlError | Missing | WrongType
@@ -22,20 +22,17 @@ export def type ConfigError = TomlError | Missing | WrongType
 export def parseJobs(text: String) -> Result[Vec[Job], ConfigError] =
     gatherOk(parseToml(text)?.root().entries()?.items().map(fn((name, part)) => job(name, part)))
 
-def job(name: String, part: Part) -> Result[Job, Missing | WrongType] =
-    part.only(["run", "needs", "inputs", "limit", "retries"])?
-    let words = texts(part.get("run")?)?
-    if words.isEmpty(): return Err(WrongType(path = part.path + ".run", message = part.path + ".run needs a program"))
-    Ok({
-        name,
-        words,
-        needs = part.optional("needs", texts)?.or([]),
-        inputs = part.optional("inputs", texts)?.or([]).map(path),
-        limit = part.optional("limit", fn(limit) => limit.number())?.map(seconds),
-        retries = part.optional("retries", fn(retries) => retries.within(range(0, 11)))?.or(0),
-    })
+# One table of the file
+def type Entry without copy = {run: Vec[String], needs: Vec[String] = [], inputs: Vec[String] = [], limit: Option[f64], retries: Retries = {times = 0}}
+def FromToml & Entry
 
-def texts(part: Part) -> Result[Vec[String], WrongType] = part.listOf(fn(item) => item.text())
+def type Retries = {times: i32}
+def (FromToml & Retries).fromToml(part: Part) -> Result[Retries, Missing | WrongType] = Ok({times = part.within(range(0, 11))?})
+
+def job(name: String, part: Part) -> Result[Job, Missing | WrongType] =
+    let {run = words, needs, inputs, limit, retries} = Entry.fromToml(part)?.give
+    if words.isEmpty(): return Err(WrongType(path = part.path + ".run", message = part.path + ".run needs a program"))
+    Ok({name, words, needs, inputs = inputs.map(path), limit = limit.map(seconds), retries = retries.times})
 
 def test "a job with everything" =
     match parseJobs("[a]\nrun = ['x', 'y']\nneeds = ['b']\ninputs = ['src']\nlimit = 1.5\nretries = 2"):

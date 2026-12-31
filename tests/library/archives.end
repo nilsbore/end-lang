@@ -1,4 +1,4 @@
-from std.compress import gzip, gunzip, gunzipAtMost, gzipFile, gunzipFile, readZip, makeZip, BadArchive
+from std.compress import gzip, gunzip, gzipFile, gunzipFile, readZip, makeZip, BadArchive
 from std.encoding import fromBase64
 from std.files import temporaryDirectory, walk
 from std.random import Random
@@ -42,9 +42,9 @@ def test "limits" =
     let bomb = gzip(gzip("a".repeat(5000000).bytes()))
     assert(bomb.len() < 200)
     let inner = gunzip(bomb).or([])
-    assertEqual(message(gunzipAtMost(inner, 1000000)), "this has more than 1000000 bytes")
-    assertEqual(message(gunzipAtMost(inner, 4999999)), "this has more than 4999999 bytes")
-    assertEqual(gunzipAtMost(inner, 5000000).or([]).len(), 5000000)
+    assertEqual(message(gunzip(inner, 1000000)), "this has more than 1000000 bytes")
+    assertEqual(message(gunzip(inner, 4999999)), "this has more than 4999999 bytes")
+    assertEqual(gunzip(inner, 5000000).or([]).len(), 5000000)
 
 def test "files" -> Result[(), {message: String}] =
     let work = temporaryDirectory()?
@@ -79,7 +79,7 @@ def test "archives" -> Result[(), {message: String}] =
     let found: Vec[Path] = gatherOk(walk(work.path / "out")?.give)?
     assertEqual(found, ["a.txt", "d", "d/e", "d/e/ü.bin", "d/empty"].map(fn(name) => work.path / "out" / name))
     assertEqual(readBytes(work.path / "out" / "d/e/ü.bin")?, noise(1000))
-    assert(match zip.extractAtMost(work.path / "other", 1000):
+    assert(match zip.extract(work.path / "other", 1000):
         | Err(BadArchive(e)) => e.message == "the files have more than 1000 bytes"
         | _ => false)
     assert(not (work.path / "other").exists())

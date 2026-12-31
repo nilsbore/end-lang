@@ -4,7 +4,7 @@ from store import Store, StoreError, NotStored, Taken, Unavailable, Refused, isN
 from std.date import Moment
 from std.hash import sha256Text
 from std.json import ToJson
-from std.server import Request, Response, Limits, Server, startServerWith, Unreachable
+from std.server import Request, Response, Limits, Server, startServer, Unreachable
 from std.https import startSecureServerWith, Identity
 
 # Nothing of this can stop the program: what somebody sends is only ever answered.
@@ -52,20 +52,19 @@ def problem(error: StoreError) -> Response =
 
 # Until nobody has the server any more. With certificates, it is encrypted, and new ones are read while it runs.
 export def serveStore(store: Store, token: String, host: String, port: u16, files: Option[(Path, Path)]) -> Result[Server, NotServed | Unreachable] =
-    let limits = Limits.usual()
-    limits.bytes = 200000000
+    let limits = Limits(bytes = 200000000)
     let work = fn(request: Request) => answer(store, token, request)
     match files:
-    | None => startServerWith(host, port, limits, work)
+    | None => startServer(host, port, work, limits)
     | Some((certificate, key)) =>
         let current = Mutex.new(readIdentity(certificate, key)?)
         # The old one stays if there is something wrong with the new one.
         let renew = every(hours(1), fn() => match readIdentity(certificate, key):
             | Ok(new) => current.change(fn(identity) => identity = new.share)
             | Err(e) => printError(e.message))
-        startSecureServerWith(host, port, limits, fn() =>
+        startSecureServerWith(host, port, fn() =>
             let _ = renew
-            current.get(), work)
+            current.get(), work, limits)
 
 export def type NotServed = {message: String}
 

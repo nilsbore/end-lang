@@ -10,7 +10,7 @@
 # a computer of your own, use `Trust.only` with its certificate.
 #
 # This downloads Mbed TLS when a program is compiled for the first time.
-from std.net import Connection, connect, connectWithin, Address, Unreachable, ConnectionLost
+from std.net import Connection, connect, Address, Unreachable, ConnectionLost
 export from std.net import Unreachable, ConnectionLost
 
 # The other side could not prove who it is. This can also mean that somebody is in between.
@@ -47,23 +47,18 @@ export def type TlsConnection without copy = {
 }
 def MustUse & TlsConnection
 
-export def connectTls(host: String, port: u16) -> Result[TlsConnection, TlsError] = connectTlsWith(host, port, Trust.system(), seconds(30))
-
-# With other certificates, and another time until the connection has to be there.
-export def connectTlsWith(host: String, port: u16, trust: Trust, limit: Duration) -> Result[TlsConnection, TlsError] =
-    startTls(connectWithin(host, port, limit)?.give, host, trust, limit)
+# `limit` is the time until the connection has to be there.
+export def connectTls(host: String, port: u16, trust: Trust = Trust.system(), limit: Duration = seconds(30)) -> Result[TlsConnection, TlsError] =
+    startTls(connect(host, port, limit)?.give, host, trust, limit)
 
 # Goes on with a connection that is there already, as some protocols do. `host` is who the other side has to be.
-export def startTls(connection: given Connection, host: String, trust: Trust, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
-    startTlsFor(connection.give, host, trust, limit, [])
-
-# Offers these protocols, such as `h2` and `http/1.1`, the best one first. `protocol` says which of them the server has chosen.
-export def startTlsFor(
+# It offers the `protocols`, such as `h2` and `http/1.1`, the best one first. `protocol` says which of them the server has chosen.
+export def startTls(
     connection: given Connection,
     host: String,
-    trust: Trust,
-    limit: Duration,
-    protocols: Vec[String],
+    trust: Trust = Trust.system(),
+    limit: Duration = seconds(30),
+    protocols: Vec[String] = [],
 ) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
     let {reason, session} = newClient(host, trust.certificates, protocols.items().join("\n")).give
     match session.give:
@@ -80,16 +75,12 @@ export def Identity.of(certificates: String, key: String) -> Result[Identity, Ba
     | Some(keys) => Ok({keys.give})
     | None => Err(BadCertificate(message = "this is no certificate with its key: " + reason))
 
-# The side of the server, for a connection from `Listener.accept`.
-export def answerTls(connection: given Connection, identity: Identity, limit: Duration) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
-    answerTlsFor(connection.give, identity, limit, [])
-
-# Chooses one of these protocols, if the client knows one of them.
-export def answerTlsFor(
+# The side of the server, for a connection from `Listener.accept`. It chooses one of the `protocols`, if the client knows one of them.
+export def answerTls(
     connection: given Connection,
     identity: Identity,
-    limit: Duration,
-    protocols: Vec[String],
+    limit: Duration = seconds(30),
+    protocols: Vec[String] = [],
 ) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
     shakeHands(newServer(identity.keys, protocols.items().join("\n")), connection.give, limit)
 

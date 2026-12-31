@@ -18,8 +18,8 @@
 # The variables `https_proxy`, `http_proxy` and `no_proxy` are used as by other programs, but never for this computer itself.
 from std.url import Url, parseUrl, BadUrl
 from std.headers import Headers, Wire, Source, Framing, framingOf, BadMessage
-from std.net import connectWithin, Connection, Unreachable, ConnectionLost
-from std.tls import startTls, startTlsFor, Trust, NotTrusted
+from std.net import connect, Connection, Unreachable, ConnectionLost
+from std.tls import startTls, Trust, NotTrusted
 from std.http2 import Http2, Protocol, Problem, NotAccepted, BrokenRules, first
 from std.encoding import toQuery, toBase64, fromUrlPart, fromHex
 from std.random import secretText
@@ -508,10 +508,10 @@ def open_(url: Url, request: Request, is_shared: bool) -> Result[Opened, HttpErr
     let proxy = proxyFor(url)?
     let extra = Headers.new()
     let connection = match proxy:
-        | None => connectWithin(url.host, port, request.limit)?.give
+        | None => connect(url.host, port, request.limit)?.give
         | Some(proxy) =>
             if not proxy.login.isEmpty(): extra.mut.set("Proxy-Authorization", "Basic " + toBase64(proxy.login.bytes()))
-            connectWithin(proxy.url.host, proxy.url.portNumber().or(80), request.limit)?.give
+            connect(proxy.url.host, proxy.url.portNumber().or(80), request.limit)?.give
     let connection = connection.give.within(request.limit)
     if url.scheme == "http":
         let own = connection.share
@@ -524,7 +524,7 @@ def open_(url: Url, request: Request, is_shared: bool) -> Result[Opened, HttpErr
         if status != 200: return Err(Unreachable(message = name + ": the proxy answered with status " + status.toString()))
     # For a single request, there is no use for more.
     let protocols = if is_shared: ["h2", "http/1.1"] else: []
-    let secure = startTlsFor(connection.give, url.host, request.trust, request.limit, protocols)?.give.within(request.limit)
+    let secure = startTls(connection.give, url.host, request.trust, request.limit, protocols)?.give.within(request.limit)
     if secure.protocol() == Some("h2"):
         # Whoever reads does it for others too, and has to see when the time for its own answer is over.
         let reader = secure.share.within(milliseconds(100))

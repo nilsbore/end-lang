@@ -61,9 +61,7 @@ export def type Connection without copy = {
 def MustUse & Connection
 
 # Tries all addresses of the host, for half a minute at most.
-export def connect(host: String, port: u16) -> Result[Connection, Unreachable | TimedOut] = connectWithin(host, port, seconds(30))
-
-export def connectWithin(host: String, port: u16, limit: Duration) -> Result[Connection, Unreachable | TimedOut] =
+export def connect(host: String, port: u16, limit: Duration = seconds(30)) -> Result[Connection, Unreachable | TimedOut] =
     let {problem, reason, input, output} = open_(host, i32(port), nanoseconds(limit)).give
     let address: Address = {host, port}
     if problem == 2: return Err(TimedOut(message = address.toString() + " did not answer in " + limit.toString()))

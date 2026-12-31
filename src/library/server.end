@@ -140,11 +140,8 @@ export def Response.switch(protocol: String, take: given (Wire) -> ()) -> Respon
     response
 
 # The answer to a page or program that asks for a WebSocket. Pages of other sites are refused: a browser would let them connect as the person who looks at them,
-# with all cookies, and would not say no by itself.
-export def webSocket(request: Request, talk: given (WebSocket) -> ()) -> Response = webSocketFrom(request, [], talk.give)
-
-# Also pages of these sites, such as `https://example.org`.
-export def webSocketFrom(request: Request, origins: Vec[String], talk: given (WebSocket) -> ()) -> Response =
+# with all cookies, and would not say no by itself. Those of the `origins` are allowed too, such as `https://example.org`.
+export def webSocket(request: Request, talk: given (WebSocket) -> (), origins: Vec[String] = []) -> Response =
     let {headers} = request
     let key = headers.get("Sec-WebSocket-Key").or("")
     let is_key = fromBase64(key).map(fn(bytes) => bytes.len() == 16).or(false)
@@ -307,15 +304,12 @@ def kindOf(extension: String) -> String = match extension:
 # How much others can ask for.
 export def type Limits = {
     # At the same time. Others wait.
-    connections: i32,
+    connections: i32 = 200,
     # Of what they send
-    bytes: i64,
+    bytes: i64 = 10000000,
     # How long they can take for the next part of it
-    time: Duration,
+    time: Duration = seconds(30),
 }
-
-# 200 connections, 10 MB, and half a minute.
-export def Limits.usual() -> Limits = {connections = 200, bytes = 10000000, time = seconds(30)}
 
 # A server that runs until nobody has it any more, or until `stop`.
 export def type Server without copy = {address: Address, private listener: Listener, private task: Task[()], private open_ones: Mutex[Open], private cleanup: Cleanup}
@@ -329,10 +323,7 @@ def endAll(open_ones: Mutex[Open]) -> () = open_ones.change(fn(all) =>
     for (_, connection) in all.waiting: connection.abort())
 
 # `127.0.0.1` is only for programs on this computer, and `0.0.0.0` for all others. With port 0, the system chooses one, which is in `address`.
-export def startServer(host: String, port: u16, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
-    startServerWith(host, port, Limits.usual(), answer.give)
-
-export def startServerWith(host: String, port: u16, limits: Limits, answer: given (Request) -> Response) -> Result[Server, Unreachable] =
+export def startServer(host: String, port: u16, answer: given (Request) -> Response, limits: Limits = Limits()) -> Result[Server, Unreachable] =
     startServerThrough(host, port, limits, fn(connection) =>
         let own = connection.share
         Some({read = fn() => own.read(), write = fn(bytes) => own.writeBytes(bytes)}), answer.give)
@@ -380,8 +371,7 @@ export def Server.wait(self: Server) -> () = self.task.wait()
 
 # Answers all requests that come from one connection, such as one of `std.tls`.
 export def answerWire(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response) -> () =
-    let usual = Limits.usual()
-    converse(wire.give, peer, {connections = 1, bytes = most, time = usual.time}, answer, {waits = fn(_) => true, end = fn() => ()})
+    converse(wire.give, peer, Limits(connections = 1, bytes = most), answer, {waits = fn(_) => true, end = fn() => ()})
 
 # What the server knows about a connection. `waits` is told when it waits for a request and when it has one, and says if it should. `end` ends it.
 def type Host = {waits: (bool) -> bool, end: () -> ()}

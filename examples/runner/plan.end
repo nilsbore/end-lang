@@ -26,8 +26,7 @@ def add(name: String, known: Map[String, Job], around: Vec[String], done: mut Se
     ordered.mut.push(job.share)
     Ok(())
 
-def job(name: String, needs: Vec[String]) -> Job =
-    {name, words = ["true"], needs.share, inputs = [], limit = None, retries = 0}
+def job(name: String, needs: Vec[String]) -> Job = {name, words = ["true"], needs.share}
 
 def names(jobs: Vec[Job], wanted: Vec[String]) -> String = match plan(jobs, wanted):
     | Ok(found) => join(found.map(fn(job) => job.name), " ")
