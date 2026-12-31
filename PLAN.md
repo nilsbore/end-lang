@@ -504,6 +504,7 @@ Choices made on the way, all open to change:
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
 - [ ] Code that the compiler writes: `const for`, what a trait offers, and any number of arguments
+- [ ] Values in texts: `f"{name} has {count:>8}"`
 
 #### Threads
 
@@ -1352,6 +1353,86 @@ What was considered for type parameters:
 - [x] 2. Defaults for parameters
 - [x] 3. The library uses them, instead of 13 functions such as `connectWithin` and `startServerWith`, which only existed to change a usual value. Limits are in the signatures now. Methods such as `request.within(limit)` stay, so that
   there is one way to say it, and so does everything that does something else, such as `copyOver`. The `args` of `command` have no default, because `command("rm -r a")` would not be an error any more. `examples/runner` and `examples/site` read their settings into types with defaults
+
+#### Values in texts
+
+**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest, and nothing of it is built yet.
+
+```python
+print(f"{all.len()} links, {bad} lead nowhere")
+print(f"{name:<20}{count:>9} sales{cents:>16} EUR")          # columns
+print(f"{price:.2} EUR on {year:04}-{month:02}-{day:02}")
+```
+
+It is needed all the time: around 250 lines in the library and the examples have a `" + x + "`. `padded` was written three times. Those of `std.date` and `std.toml` would give `0-5` for -5, which never
+happens there, but would in a copy of them. The one of `examples/sales` is for columns.
+
+**What is in the braces**
+
+- Any expression, also with texts in it, as in `f"{ages["Ada"]}"`. It is the same code as elsewhere: `?` and `const` work, a value is only borrowed, and mistakes are shown at their place in the text
+- It needs `ToString`, and `x` means what `print(x)` shows. A `String` is taken as it is. Each value becomes a text before the next one is looked at, from left to right, so `f"{v.len()} {v.mut.pop()}"` is fine
+- `{{` and `}}` are braces, as in Python and Rust. A `}` alone and an empty `{}` are errors. All escapes such as `\n` work outside of the braces
+- The result is an ordinary `String`. There is no type for a text that is not finished
+- It ends in its line, like every text, so there can be no block or comment in the braces
+- The first `:` that is not in brackets of its own starts the format. So an `if` or `match` needs parentheses: `f"{n} file{(if n == 1: "" else: "s")}"`. The error for a format that makes no sense says so
+- It cannot be a pattern, the name of a test, or anywhere else where the text has to be known. In a `const`, it is fine
+
+Without the `f`, nothing changes. Many texts have braces that mean something else, such as `"/users/{name}"` for `routes`, JSON and CSS. So a forgotten `f` is no error, and shows in what the program prints.
+
+**Formats**
+
+Each is short for a method, which can also be used without an `f`:
+
+| Format | Method | Example |
+|---|---|---|
+| `{x:<8}`, `{x:>8}` | `x.toString().padEnd(8)`, `padStart(8)` | `"Ada     "`, `"     Ada"` |
+| `{x:.2}` | `x.toFixed(2)`, for `f32` and `f64` | `"3.14"` |
+| `{x:02}` | `x.toDigits(2)`, for whole numbers | `"07"`, `"-07"` |
+| `{x:>8.2}` | `x.toFixed(2).padStart(8)` | `"    3.14"` |
+
+- That is all of it. `padStart` and `padEnd` have a second parameter `fill: char = ' '`. A width that is computed is not in the format: `f"{cell.padEnd(width)}"`. `examples/runner` needs that for its columns
+- `{x:8}` is an error. In Python, it puts numbers to the right and texts to the left, which nobody could say for a `T`
+- A width counts what people see as characters (`graphemes()`), and never cuts anything off. In a terminal, `中` still takes two columns, see "Texts"
+- `toDigits` counts only digits, so a `-` comes in addition. In Python, it is a part of the width. For dates and times, the digits are what matters
+- `toFixed` rounds the number that is really there, to the nearest one, and to an even digit if both are equally near: `2.675` is a little less than that, and becomes `2.67`. `-0.001` becomes `0.00`, without a `-`.
+  `inf` and `nan` stay as they are. There is always a `.` and never a comma, whatever the language of the computer is
+- A `.2` for a whole number is an error, and not `3.00`. Often it is an amount in cents, which would be wrong by a factor of 100
+- Formats are checked while compiling. For a type parameter, only a width is possible
+
+**In the compiler**
+
+- The lexer gives a token for each piece of text and each format, and ordinary ones for what is in the braces, with their places. So names in there are found, renamed and completed like all others. In the braces, lines and
+  blocks are off, as in brackets. The lexer has to remember the brackets for each text, since there can be another `f"..."` in the braces
+- The parser makes one expression with all pieces. `body.rs` checks each value against `ToString`, and writes the calls into the typed tree. It calls the methods of the library directly, so a program with a `toFixed` of its own changes nothing.
+  Nothing after that knows about it: not the borrow checker, `lower.rs`, the last form or the proofs
+- The pieces go through `joined`, which allocates the result once. `a + b + c` copies the `a` for each `+`. But it needs a `Vec`, which may cost more for two or three pieces, so measure both, and take `+` for few pieces if that is faster
+- `toFixed` is a new `builtin`. So it is written twice, in `runtime.c` and `natives.rs`, and both have to round the same, also on Windows and macOS. `snprintf` can use a comma if a C library has called `setlocale`, which GTK may do.
+  `float_to_string` would have the same problem today, so look at that first. The other methods can be written in End
+- `format.rs` must not touch the pieces of text, but gives the code in the braces its usual spaces. The two grammars in `editors` need rules for it, and `doc.rs` colors
+- `hints.rs` and `Parser::advice` can know what others write: `$"..."`, `s"..."`, `${x}`, and `{x:.2f}` or `{x:>8s}` with a letter at the end
+
+**What was considered**
+
+- **Every text has values in it,** as in Kotlin and Swift. Nobody could forget the `f`, but all braces in texts would need a second one, and programs that work today would change
+- **Only methods, and no formats:** `f"{price.toFixed(2)}"`. There would be nothing to learn, and an `if` would need no parentheses. But columns and amounts are what formats are for, and `:.2` is what people know from Python and Rust.
+  If the four formats turn out to be too much, they can be left out, as step 3 is separate
+- **All formats of Python,** with `^`, `+`, `,`, `e`, `x`, `%` and others. Few people know them all, and each can be a method if a program needs it
+- **A trait for formats,** as in Rust, so that a type can have its own. A method with a name says more, such as `moment.text(Local)`
+- **`{x=}`** for `x = 3`. It is good for looking for mistakes, and could be added later
+
+**Open**
+
+- `f"select * from notes where name = '{name}'"` is easier to write than before, and as wrong as with `+`. `examples/sqlite` takes values separately, but cannot refuse such a text. A function could ask for a text that is known while
+  compiling, which would need a type for that. The same goes for HTML and `escapeHtml`
+- An `Option` in braces shows `Some(3)`, as `print` does. That is rarely what somebody wants in a sentence, but an error would make `ToString` mean two things
+- Texts with several lines, and texts without escapes for patterns, are missing too. They need other letters or quotes, which have to go together with `f`. So decide their form before step 2, even if they come later
+
+**Steps**
+
+- [ ] 1. `padStart`, `padEnd`, `toDigits` and `toFixed`. `std.date`, `std.toml` and `examples/sales` use them instead of `padded`. Test: random numbers, compared with what Rust gives, compiled and with `--interpret`
+- [ ] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and a random program that has them
+- [ ] 3. Formats
+- [ ] 4. The library and the examples use it wherever it is easier to read, and `CLAUDE.md` and `lang-design-summary.md` describe it
 
 #### Functions that change what they capture
 
