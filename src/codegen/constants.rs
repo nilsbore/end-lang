@@ -7,6 +7,7 @@
 use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
 use super::run::{Copies, CopiesAt, Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, Spot, State, Value};
 use super::{const_ids, main_function, numbers, test_ending, Ending, File, Generated, ModuleGraphs, Program};
+use crate::ast::is_default;
 use crate::checker::typed::{Checked, Definitions};
 use crate::checker::types::*;
 use crate::checker::ModuleError;
@@ -190,13 +191,20 @@ fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     let def = env.const_(mistake.id);
     let (name, what) = match def.nameless.is_some() {
         true => ("this `const`".to_string(), "this `const`".to_string()),
-        false => (format!("`{}`", def.name), format!("the constant `{}`", def.name)),
+        false => match def.name.strip_suffix(" default") {
+            Some(field) => (format!("the default of `{}`", field), format!("the default of `{}`", field)),
+            None => (format!("`{}`", def.name), format!("the constant `{}`", def.name)),
+        },
     };
     let message = match mistake.problem {
+        Problem::DependsOnItself if is_default(&def.name) => format!("{} depends on itself", name),
         Problem::DependsOnItself => format!("the value of {} depends on itself", name),
         Problem::Stops(message) => format!("{} cannot be computed: {}", what, message),
         Problem::Impossible(why) if is_size => format!("the size `{}` cannot be computed while compiling, since {}", def.name, why),
         Problem::Impossible(why) if def.nameless.is_some() => format!("{} cannot be computed while compiling, since {}. Leave out the `const`, and the program does it", what, why),
+        Problem::Impossible(why) if is_default(&def.name) => {
+            format!("{} cannot be computed while compiling, since {}. Leave out the default, and give a value where one is made", what, why)
+        }
         Problem::Impossible(why) => format!(
             "the constant `{0}` cannot be computed while compiling, since {1}. With `def lazy {0}`, the program computes it when it first uses it",
             def.name, why

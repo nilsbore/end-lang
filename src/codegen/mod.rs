@@ -544,7 +544,10 @@ fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     for id in const_ids(env) {
         if groups.contains(&emit::const_symbol(env, id).as_str()) {
             let def = env.const_(id);
-            let message = format!("the value of `{}` depends on itself", def.name);
+            let message = match def.name.strip_suffix(" default") {
+                Some(field) => format!("the default of `{}` depends on itself", field),
+                None => format!("the value of `{}` depends on itself", def.name),
+            };
             errors.push((id.module, Diagnostic::new(message, def.span.clone())));
         }
     }

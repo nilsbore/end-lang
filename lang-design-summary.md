@@ -59,7 +59,15 @@ export def type Account = {owner: String, private balance: i64}
 export def Account.new(owner: String) -> Account = {owner, balance = 0}
 ```
 
+```python
+# A field with a default can be left out, here and in a document that `FromToml` or `FromJson` reads
+def type Server without copy = {host: String, port: u16 = 80, tags: Vec[String] = []}
+def local() -> Server = Server(host = "localhost")
+```
+
 `def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
+
+The compiler computes defaults, like constants. Only a type with a name can have them, and they are not part of what others ask for: `{port: u16}` means the same everywhere.
 
 ### Spreading Fields
 `**value` stands for all fields that are needed, in a call or a new value. So a record can get more fields without copying each by hand, and

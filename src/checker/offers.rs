@@ -57,7 +57,14 @@ pub fn lent(value: Expr) -> Expr {
 
 /// A `Field[ty]`, which only the compiler makes.
 pub fn field_value(env: &Env, ty: &Ty, position: usize, name: &str, span: &Span) -> Expr {
-    about(field_type(env, ty), position, name, span)
+    let mut value = about(field_type(env, ty), position, name, span);
+    let infer = Infer::new(env, &[]);
+    let has_default = infer.facts(ty).fields.get(name).map_or(false, |field| default_of(&infer, ty, name, field, span).is_some());
+    if let ExprKind::Record(parts) = &mut value.kind {
+        let kind = ExprKind::Literal(Literal::Bool(has_default));
+        parts.push(("hasDefault".to_string(), Expr { kind, ty: Ty::Prim(Prim::Bool), span: span.clone() }));
+    }
+    value
 }
 
 pub fn variant_value(env: &Env, ty: &Ty, position: usize, name: &str, span: &Span) -> Expr {
@@ -97,6 +104,28 @@ pub fn about_field(what: &str, position: usize, name: &str) -> Option<ExprKind> 
         "position" => Some(ExprKind::Literal(Literal::Nat(position as u64))),
         _ => None,
     }
+}
+
+/// The value of a field that nobody has given one.
+pub fn default_of(infer: &Infer, ty: &Ty, name: &str, field: &Ty, span: &Span) -> Option<Expr> {
+    let (symbol, args) = infer.default(ty, name)?;
+    let (kind, found) = match symbol {
+        Symbol::Const(id) => (ExprKind::Const(id), infer.env.const_(id).ty.clone()),
+        Symbol::Func(id) => (ExprKind::Call(Callee::Func(id, args.clone()), Vec::new()), infer.env.func(id).result.subst(&args)),
+        _ => return None,
+    };
+    // Another type can have added something to the field, which the default does not have.
+    (infer.resolve(&found) == infer.resolve(field)).then(|| Expr { kind, ty: found, span: span.clone() })
+}
+
+/// `field.default`, if the compiler knows which field it is.
+pub fn default_option(infer: &Infer, ty: &Ty, name: &str, field: &Ty, span: &Span) -> Option<Expr> {
+    let option = infer.env.prelude_type("Option")?;
+    let found = default_of(infer, ty, name, field, span);
+    let shown = if found.is_some() { "Some" } else { "None" };
+    let index = infer.env.variants(option)?.iter().position(|variant| variant.name == shown)?;
+    let kind = ExprKind::Variant(index, found.into_iter().collect());
+    Some(Expr { kind, ty: Ty::Named(option, vec![field.clone()]), span: span.clone() })
 }
 
 /// Whether anything needs the value of this variable.
@@ -842,6 +871,13 @@ impl<'a> Writer<'a> {
                     Some(kind) => expr.kind = kind,
                     None => self.expr(object, scope),
                 }
+                return;
+            }
+            ExprKind::Default(field) => {
+                let ExprKind::Local(id) = &field.kind else { unreachable!("{:?}", field) };
+                let whole = self.owner(*id, scope);
+                let (name, ty) = &whole.fields[scope.known[id].0];
+                *expr = default_option(&Infer::new(self.env, &[]), &whole.ty, name, ty, &expr.span).expect("there is an `Option`");
                 return;
             }
             // `field.of(x)`

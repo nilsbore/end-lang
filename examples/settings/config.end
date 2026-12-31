@@ -5,9 +5,15 @@ export def type Server without copy = {name: String, host: String, port: i32, ti
 
 export def type ConfigError = Missing | WrongType
 
-# What can be in the file, such as `[[server]]`. Only the host is needed, and a misspelled name is an error.
+# What can be in the file, such as `[[server]]`. Only the host is needed, since the others have a default, and a misspelled name is an error.
 def type Document without copy = {server: Vec[Entry]}
-def type Entry without copy = {name: Option[String], host: String, port: Option[Port], timeout: Option[f64], tags: Option[Vec[String]]}
+def type Entry without copy = {
+    name: Option[String],
+    host: String,
+    port: Port = {number = 80},
+    timeout: f64 = 30.0,
+    tags: Vec[String] = [],
+}
 def FromToml & Document
 def FromToml & Entry
 
@@ -22,7 +28,7 @@ export def servers(document: Value) -> Result[Vec[Server], ConfigError] =
 def server(entry: Entry) -> Server = {
     name = entry.name.or(entry.host),
     host = entry.host,
-    port = entry.port.map(fn({number}) => number).or(80),
-    timeout = entry.timeout.or(30.0),
-    tags = entry.tags.share.or([]),
+    port = entry.port.number,
+    timeout = entry.timeout,
+    tags = entry.tags.share,
 }

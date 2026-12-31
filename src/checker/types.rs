@@ -633,6 +633,8 @@ pub struct TypeDef {
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,
+    /// What fields are if nobody says it: a constant, or a function for the type parameters.
+    pub defaults: BTreeMap<String, Symbol>,
     /// Traits in the definition, as in `def type A = B & Printable`. They must be implemented
     /// before a value of the type can be built.
     pub required_traits: Vec<TraitRef>,

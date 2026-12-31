@@ -1234,7 +1234,7 @@ What the library offers:
 - `ToJson`: an object with all fields. A variant is `"Nothing"`, `{"Circle": 1.5}` or `{"Rect": [2, 3]}`, as in `serde` of Rust. An enum without values becomes a text, which is what most others expect.
   An object with a `kind` would need names for which every API has others
 - `FromJson` and `FromToml`. They are two traits, because the documents have different values. In TOML, a key that means nothing is an error, or nobody notices a misspelled setting. In JSON it is not, since other programs add keys at any time. A type that needs it the other way
-  writes its own function, with or without `part.only(...)`. A missing key is fine for an `Option`, and defaults are not possible yet
+  writes its own function, with or without `part.only(...)`. A missing key is fine for an `Option`, and for a field with a default, see below
 
 **What was tried**
 
@@ -1304,6 +1304,43 @@ What was considered instead:
 - Changing or moving each part, as in `const for x in a.mut` and `a.give`. The first version only reads and shares
 - `def Equal & Order & Hash & Date` for several traits at once. It is an error today, so it is free
 - How long it takes. Every such loop runs a small program in the compiler, and comparing tuples is common
+
+#### Defaults
+
+**Decided (2026-12-31).** Fields and parameters can say what they are if nobody gives them a value. It means the same for both: whoever makes a value or calls a function can leave it out.
+
+```python
+def type Server without copy = {host: String, port: u16 = 80, tags: Vec[String] = []}     # done
+def FromToml & Server                                                                     # a missing `port` is 80
+let server = Server(host = "a")
+
+def join(words: Vec[String], sep: String = ", ") -> String = ...                          # not yet
+```
+
+- The compiler computes them, once, like every constant. So a wrong one is an error where it is written, and nobody can change one for others, as with a list in Python. It also means that one cannot use another field
+  or parameter, or the time. For that, there is `Option` and `or`
+- They are not part of a type. `{port: u16}` means the same everywhere, and only a type with a name can have defaults
+- A type takes those of the types that it is made from, and the nearest one decides. If two are equally near, that is an error, unless the type has one of its own
+- The danger is a value that is left out by mistake. `**x` is where nobody would see it: with `for T: {price: i64}`, `x` can have a `count` that this function does not know about, and `Priced(**x)` would silently use the
+  default. So that is an error: `count` has to be in the bound, or written. If the type is known, there is nothing hidden
+- After adding a field with a default, the compiler does not show the places that should set it. That is the price, and only for fields where somebody wrote one
+- In something that a trait offers, `field.default` is an `Option`, with the type of the field. A `const` cannot use it, since a value for all fields has one type, but there is `field.hasDefault`
+- In JSON, `null` is not a missing key, and so never means the default
+
+**In the compiler,** each default is a constant that no name leads to (`Server.port default`), or a function without parameters if the type of the field has a type parameter, as in `items: Vec[T] = []`. A constant cannot depend on `T`. Such
+a function runs whenever a value is made, and so could also ask for the time. Nothing prevents that yet.
+
+**For parameters:**
+
+- Those with a default come last. A `mut` parameter cannot have one, and a method of a trait neither: generic code would see that of the trait, and all others that of the implementation
+- After `*values`, only a name can give them something, as in `words(1, 2, sep = "; ")`. Otherwise, the `1` would be the `sep`
+- `rows.map(total)` works if `total` has more parameters, which all have defaults. A function type never has any
+- The error for `**x` is the same
+
+**Steps**
+
+- [x] 1. Defaults for fields, `field.default` and `field.hasDefault`, and `FromJson` and `FromToml`
+- [ ] 2. Defaults for parameters
 
 #### Functions that change what they capture
 

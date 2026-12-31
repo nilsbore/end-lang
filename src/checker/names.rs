@@ -6,7 +6,7 @@ use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::library;
 use crate::packages::Imports;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The definitions of one module, in the order that their ids follow.
@@ -15,6 +15,8 @@ pub struct Names<'a> {
     /// What the package of the module can import.
     pub visible: Arc<Imports>,
     pub types: Vec<&'a DefType>,
+    /// For each of them, the constants and functions with the defaults of its fields.
+    pub defaults: Vec<BTreeMap<String, Symbol>>,
     pub traits: Vec<&'a Trait>,
     pub consts: Vec<&'a Const>,
     pub funcs: Vec<FuncAst<'a>>,
@@ -62,6 +64,7 @@ impl<'a> Names<'a> {
             path,
             visible,
             types: Vec::new(),
+            defaults: Vec::new(),
             traits: Vec::new(),
             consts: Vec::new(),
             funcs: Vec::new(),
@@ -84,6 +87,21 @@ impl<'a> Names<'a> {
                     let symbol = Symbol::Type(TypeId { module, index: names.types.len() });
                     names.define(&def.name.0, &def.name.1, symbol, def.exported);
                     names.types.push(def);
+                    let mut defaults = BTreeMap::new();
+                    for (field, value) in &def.defaults {
+                        let symbol = match value {
+                            Default::Const(value) => {
+                                names.consts.push(value);
+                                Symbol::Const(ConstId { module, index: names.consts.len() - 1 })
+                            }
+                            Default::Func(func) => {
+                                names.funcs.push(FuncAst { func, open: None });
+                                Symbol::Func(FuncId { module, index: names.funcs.len() - 1 })
+                            }
+                        };
+                        defaults.insert(field.clone(), symbol);
+                    }
+                    names.defaults.push(defaults);
                 }
                 Def::Trait(def) => {
                     let symbol = Symbol::Trait(TraitId { module, index: names.traits.len() });

@@ -242,7 +242,7 @@ impl<'a> Module<'a> {
             false => field.name_span.start,
         };
         let has_public = fields.iter().any(|field| !field.private);
-        let ends_alone = fields.last().map_or(false, |field| self.line_of(field.ty.1.end) < self.line_of(ty.1.end - 1));
+        let ends_alone = fields.last().map_or(false, |field| self.line_of(field.end()) < self.line_of(ty.1.end - 1));
         if has_public && ends_alone && fields.iter().all(|field| is_first_in_line(start(field))) {
             // Whole lines, with the comments above them.
             for field in fields.iter().filter(|field| field.private) {
@@ -250,7 +250,7 @@ impl<'a> Module<'a> {
                 while comment_line(&self.line(first - 1)).is_some() {
                     first -= 1;
                 }
-                let last = self.line_of(field.ty.1.end);
+                let last = self.line_of(field.end());
                 pieces.push(Piece::Source(*next..self.lines[first]));
                 *next = self.lines[last + 1];
             }
@@ -262,7 +262,7 @@ impl<'a> Module<'a> {
             if index > 0 {
                 pieces.push(Piece::Text(", "));
             }
-            pieces.push(Piece::Source(field.name_span.start..field.ty.1.end));
+            pieces.push(Piece::Source(field.name_span.start..field.end()));
         }
         pieces.push(Piece::Text("}"));
         *next = ty.1.end;

@@ -473,6 +473,10 @@ impl<'a> Checker<'a> {
                 Mode::Owned
             }
             ExprKind::Name(inner) => self.expr(inner, need),
+            ExprKind::Default(field) => {
+                self.expr(field, Need::Read);
+                Mode::Owned
+            }
             ExprKind::Coerce(inner) => {
                 // A `ref T` is used as a `T`, or the other way around.
                 match (&inner.ty, &expr.ty) {

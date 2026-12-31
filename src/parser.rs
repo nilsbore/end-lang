@@ -33,6 +33,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
         consts: 0,
+        defaults: None,
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -84,6 +85,8 @@ struct Parser {
     maybe_sizes: BTreeSet<String>,
     /// How many `const` there were so far.
     consts: usize,
+    /// In the definition of a type: its name and type parameters, and the defaults of fields with the place of the `{` around each.
+    defaults: Option<(String, Option<Generics>, Vec<(usize, Item, Default)>)>,
 }
 
 // Token access
@@ -442,14 +445,27 @@ impl Parser {
         let generics = self.optional_generics()?;
         let without_copy = self.words("without", "copy")?;
         self.expect(Token::Assign)?;
+        self.defaults = Some((name.0.clone(), generics.clone(), Vec::new()));
         let ty = self.maybe_indented(|parser| {
             if parser.at(&Token::Pipe) {
                 parser.enum_type()
             } else {
                 parser.type_()
             }
-        })?;
+        });
+        let found = self.defaults.take().map_or(Vec::new(), |(.., found)| found);
+        let ty = ty?;
+        let mut own = Vec::new();
+        own_fields(&ty, &mut own);
+        let mut defaults = Vec::new();
+        for (start, field, value) in found {
+            if !own.contains(&start) {
+                return Err(no_default(&field));
+            }
+            defaults.push((field.name, value));
+        }
         Ok(DefType {
+            defaults,
             name,
             generics,
             without_copy,
@@ -541,7 +557,7 @@ impl Parser {
         let result = Box::new(self.type_()?);
         let (names, types) = params.into_iter().map(|param| ((param.name, param.name_span), param.ty)).unzip();
         let ty = (Type::Func(types, result), self.span_from(start));
-        Ok((Item { name, name_span, ty, private: false }, names))
+        Ok((Item { name, name_span, ty, private: false, default: None }, names))
     }
 
     fn function_or_constant(&mut self) -> Parse<Def> {
@@ -718,19 +734,78 @@ impl Parser {
         let (name, name_span) = self.name(what)?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
-        Ok(Item { name, name_span, ty, private: false })
+        Ok(Item { name, name_span, ty, private: false, default: None })
     }
 
-    /// `name: Type`, or `private name: Type`.
-    fn field(&mut self) -> Parse<Item> {
+    /// `name: Type`, `private name: Type` or `name: Type = value`. The `{` is at `start`.
+    fn field(&mut self, start: usize) -> Parse<Item> {
         // Only a special word in front of a name, so a field can still be called `private`.
         let is_marked = matches!(self.peek(), Token::Ident(word) if word == "private")
             && matches!(self.peek_at(1), Token::Ident(_));
         if is_marked {
             self.advance();
         }
-        Ok(Item { private: is_marked, ..self.typed_name("a field name")? })
+        let mut field = Item { private: is_marked, ..self.typed_name("a field name")? };
+        if self.at(&Token::Assign) {
+            self.advance();
+            let consts = self.consts;
+            let first = self.pos;
+            // A type in the value is not part of the definition.
+            let around = self.defaults.take();
+            let value = self.expression();
+            self.defaults = around;
+            let value = value?;
+            field.default = Some(value.1.clone());
+            let of = self.tokens.partition_point(|(_, span)| span.start < field.ty.1.start);
+            let Some((name, generics, _)) = &self.defaults else { return Err(no_default(&field)) };
+            let params: Vec<&String> = generics.iter().flat_map(|generics| &generics.args).map(|param| &param.name).collect();
+            let is_open = self.tokens[of..first].iter().any(|(token, _)| matches!(token, Token::Ident(name) if params.contains(&name)));
+            let ident = format!("{}.{} default", name, field.name);
+            let value = match is_open {
+                false => Default::Const(Const {
+                    is_lazy: false,
+                    name: (ident, field.name_span.clone()),
+                    ty: field.ty.clone(),
+                    generics: None,
+                    value: Box::new(value),
+                    exported: false,
+                }),
+                true => Default::Func(Func {
+                    ty: None,
+                    ident,
+                    ident_span: field.name_span.clone(),
+                    args: Vec::new(),
+                    rest: None,
+                    rtn: field.ty.clone(),
+                    generics: generics.clone(),
+                    body: Box::new(AssignExpr::Expr(Box::new(value))),
+                    exported: false,
+                    has_const: self.consts > consts,
+                    is_test: false,
+                }),
+            };
+            let (.., found) = self.defaults.as_mut().expect("it was just there");
+            found.push((start, field.clone(), value));
+        }
+        Ok(field)
     }
+}
+
+/// Where the fields start that a type has itself, and not a type in it.
+fn own_fields((ty, span): &Spanned<Type>, found: &mut Vec<usize>) {
+    match ty {
+        Type::Struct(_) => found.push(span.start),
+        Type::Intersection(a, b) => {
+            own_fields(a, found);
+            own_fields(b, found);
+        }
+        _ => {}
+    }
+}
+
+fn no_default(field: &Item) -> Diagnostic {
+    let message = format!("only a field of a type with a name can have a default. Write `def type Name = {{{}: ... = ...}}`, and use `Name` here", field.name);
+    Diagnostic::new(message, field.default.clone().unwrap_or(field.name_span.clone()))
 }
 
 fn is_builtin_type(token: &Token) -> bool {
@@ -899,7 +974,7 @@ impl Parser {
             }
             Token::LBrace => {
                 self.advance();
-                Type::Struct(self.list(Token::RBrace, Self::field)?)
+                Type::Struct(self.list(Token::RBrace, |parser| parser.field(start))?)
             }
             _ => return self.unexpected("a type"),
         };

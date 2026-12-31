@@ -15,9 +15,9 @@ type (.Tree)->() function 8 counted ( borrowed .Tree ) -> ()
 type (i32) record 4 bits 0 0 i32
 type (Vec[String]) record 8 counted 0 0 Vec[String]
 type (String) record 8 counted 0 0 String
-type Field[(i32)] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
-type Field[(Vec[String])] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
-type Field[(String)] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
+type Field[(i32)] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
+type Field[(Vec[String])] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
+type Field[(String)] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
 
 declare "-prelude:-prelude.ToString^String.toString" ( borrowed String ) -> String
 declare "-prelude:-prelude.ToString^i32.toString" ( borrowed i32 ) -> String

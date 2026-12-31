@@ -265,6 +265,8 @@ pub struct BodyChecker<'a> {
     /// Values after `**` that are not a variable, which have to be there before the call.
     hoisted: Vec<Expr>,
     spreads: Vec<(Span, String)>,
+    /// Those of them whose type is a type parameter, until the call around them has looked. There can be more fields than the bound has.
+    open_spreads: Vec<(Span, String, String)>,
     /// Each `const` so far.
     fixed: Vec<typed::Closure>,
     /// `Local::item` of the loop that starts here.
@@ -535,6 +537,7 @@ impl<'a> BodyChecker<'a> {
             checked: HashMap::new(),
             hoisted: Vec::new(),
             spreads: Vec::new(),
+            open_spreads: Vec::new(),
             fixed: Vec::new(),
             item: String::new(),
             lists: Vec::new(),
@@ -2034,6 +2037,12 @@ impl<'a> BodyChecker<'a> {
         let mut locals = std::mem::take(&mut closure.body.locals);
         closure.body.value = self.table(&part, &loops, &mut items, &mut locals, span);
         closure.body.locals = locals;
+        let mut wrong = None;
+        closure.body.visit(&mut |_| {}, &mut |expr| wrong = wrong.take().or_else(|| matches!(expr.kind, ExprKind::Default(_)).then(|| expr.span.clone())));
+        if let Some(place) = wrong {
+            self.error("a `const` cannot use `field.default`, since it is computed once for all fields, and each has a type of its own. `field.hasDefault` is possible", &place);
+            return None;
+        }
         let whole = closure.body.value.ty.clone();
         closure.result = whole.clone();
         self.fixed.push(closure);
@@ -2834,6 +2843,18 @@ impl<'a> BodyChecker<'a> {
         let shown = self.shown_place(&value);
         let (place, op) = self.taken_apart(value, "`**` cannot be used with `.mut`. Write the arguments by their names, as in `x = value.x.mut`")?;
         self.spreads.push((span.clone(), format!("**{}", shown)));
+        // Also in `x.inner`, where `x` is a `T`.
+        let mut whole = &place;
+        let open = loop {
+            match (self.infer.facts(&whole.ty).base, &whole.kind) {
+                (Some(Ty::Param(param)), _) => break Some(param),
+                (_, ExprKind::Field(object, _)) => whole = object,
+                _ => break None,
+            }
+        };
+        if let Some(param) = open {
+            self.open_spreads.push((span.clone(), shown.clone(), param.name.to_string()));
+        }
         let fields = fields.into_iter().map(|(name, ty)| (name.clone(), self.part_after_star(&place, op, name, ty, span)));
         Some((fields.collect(), shown))
     }
@@ -2867,7 +2888,22 @@ impl<'a> BodyChecker<'a> {
         permission.as_ref().map_or(false, |found| matches!(found.kind, ast::PermissionKind::Ref | ast::PermissionKind::Mut))
     }
 
-    /// Build a value of a type from all of its fields.
+    /// A value of a type parameter can have more fields than anybody knows here. A default instead of one of those would be a silent mistake.
+    fn hidden_defaults(&mut self, ty: &Ty, fields: &Args, span: &Span, shown: &str, param: &str) {
+        for (name, field) in self.infer.facts(ty).fields {
+            let is_given = fields.iter().any(|(given, _)| given.as_ref().map_or(false, |(given, _)| *given == name));
+            if !is_given && self.infer.default(ty, &name).is_some() {
+                let message = format!(
+                    "`{0}` can have a `{1}` that nobody knows about here, and `{2}` has a default for it. Add `{1}: {3}` to the bound of `{4}`, or write `{1} = ...`",
+                    shown, name, self.show(ty), self.show(&field), param
+                );
+                self.error(message, span);
+                return;
+            }
+        }
+    }
+
+    /// Build a value of a type from its fields. Those with a default can be left out.
     fn record(
         &mut self,
         ty: &Ty,
@@ -2876,8 +2912,15 @@ impl<'a> BodyChecker<'a> {
     ) -> Expr {
         if fields.iter().any(|(_, value)| is_several(value)) {
             let needed: Vec<_> = self.infer.facts(ty).fields.into_keys().collect();
-            return self.with_several(fields, Needed::These(&needed), Vec::new(), |checker, fields| checker.record(ty, fields, span))
-                .unwrap_or_else(|| error_expr(span));
+            let known = self.open_spreads.len();
+            let found = self.with_several(fields, Needed::These(&needed), Vec::new(), |checker, fields| {
+                for (place, shown, param) in checker.open_spreads.split_off(known) {
+                    checker.hidden_defaults(ty, fields, &place, &shown, &param);
+                }
+                checker.record(ty, fields, span)
+            });
+            self.open_spreads.truncate(known);
+            return found.unwrap_or_else(|| error_expr(span));
         }
         let mut missing = self.infer.facts(ty).fields;
         let expected = missing.clone();
@@ -2913,6 +2956,14 @@ impl<'a> BodyChecker<'a> {
                         self.error(message, name_span);
                         self.add_note(place);
                     }
+                }
+            }
+        }
+        for (name, field) in &expected {
+            if missing.contains_key(name) {
+                if let Some(value) = offers::default_of(&self.infer, ty, name, field, span) {
+                    missing.remove(name);
+                    values.push((name.clone(), value));
                 }
             }
         }
@@ -3121,6 +3172,9 @@ impl<'a> BodyChecker<'a> {
         if let (Some(owner), "values") = (self.variant_owner(&object.ty), &name.0[..]) {
             return self.values_of(&object, &owner, span);
         }
+        if let (Some(owner), "default") = (self.field_owner(&object.ty), &name.0[..]) {
+            return self.default_field(&object, &owner, name, span);
+        }
         if let Ty::Union(types) = self.infer.shallow(&object.ty).unheld().clone() {
             return self.common_field(object, &types, name, span);
         }
@@ -3236,6 +3290,22 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    /// `field.default`, the same as an `Option`.
+    fn default_field(&mut self, field: &Expr, owner: &Ty, name: &Spanned<String>, span: &Span) -> Expr {
+        let part = match field.kind {
+            ExprKind::Local(id) => self.frame.locals[id].part.clone(),
+            _ => None,
+        };
+        if let Some((position, _)) = self.known_field(field) {
+            let (name, ty) = offers::parts_of(&self.infer, owner)[position].clone();
+            return offers::default_option(&self.infer, owner, &name, &ty, span).unwrap_or_else(|| error_expr(span));
+        }
+        let (Some(part), Some(option)) = (part, self.env.prelude_type("Option")) else {
+            return self.failed(NOT_THIS_FIELD, &name.1);
+        };
+        Expr { kind: ExprKind::Default(Box::new(field.clone())), ty: Ty::Named(option, vec![Ty::Param(part)]), span: span.clone() }
+    }
+
     /// `field.of(x)`, if the compiler knows which field that is.
     fn field_of(&mut self, field: &Expr, owner: &Ty, name: &Spanned<String>, args: &Args, span: &Span) -> Expr {
         let (known, part, shown) = match field.kind {
@@ -3247,8 +3317,7 @@ impl<'a> BodyChecker<'a> {
         };
         if known.is_none() && part.is_none() {
             self.infer_args(args);
-            let message = "the compiler has to know which field this is, since each has a type of its own. That is only so for the variable of a `const for field in T.fields`";
-            return self.failed(message, &name.1);
+            return self.failed(NOT_THIS_FIELD, &name.1);
         }
         let [(None, arg)] = args else {
             self.infer_args(args);
@@ -7328,6 +7397,7 @@ enum Round {
 }
 
 const NO_MUT_VALUES: &str = "all values of a variant together can only be read. Leave out the `.mut`";
+const NOT_THIS_FIELD: &str = "the compiler has to know which field this is, since each has a type of its own. That is only so for the variable of a `const for field in T.fields`";
 const NOT_THIS_VARIANT: &str = "the compiler has to know which variant this is. That is only so for the variable of a `const for variant in T.variants`";
 
 /// What `**order` is for.

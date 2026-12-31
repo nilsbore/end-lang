@@ -191,6 +191,8 @@ pub enum ExprKind {
     Variants(Ty),
     /// `T.name`, which is gone at the same time.
     TypeName(Ty),
+    /// `field.default`, an `Option`. It is gone once somebody knows which field that is.
+    Default(Box<Expr>),
     /// The body of a loop over fields. In something that a trait offers, nobody knows yet which ones there are, and the parameter stands for the type of
     /// this one. Its value in `x` is an `Index`.
     PerField { field: LocalId, part: Ty, body: Box<Expr> },
@@ -380,6 +382,7 @@ impl Expr {
             | ExprKind::Access(_, inner)
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
+            | ExprKind::Default(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
             | ExprKind::PerField { body: inner, .. }
@@ -451,6 +454,7 @@ impl Expr {
             | ExprKind::Access(_, inner)
             | ExprKind::Unary(_, inner)
             | ExprKind::Coerce(inner)
+            | ExprKind::Default(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
             | ExprKind::PerField { body: inner, .. }

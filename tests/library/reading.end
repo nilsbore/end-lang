@@ -1,5 +1,5 @@
 # `def FromJson & T` reads what `def ToJson & T` writes
-from std.json import parseJson, FromJson, ToJson, Json, Part
+from std.json import parseJson, FromJson, ToJson, Json, Part, Missing, WrongType
 
 def type Color = | Red | Mixed(u8, String) | Named(String)
 def ToJson & Color
@@ -52,3 +52,15 @@ def test "errors say where something is wrong" =
     fails(person("\"color\": {\"Red\": 1}"), "color.Red has no values, so it should be only its name")
     fails(person("\"color\": {}"), "color should be the name of a variant, or an object with that as its only key, but is an object")
     fails(person("\"home\": {\"street\": \"x\", \"at\": [1.5, \"b\"]}"), "home.at[1] should be a number, but is a text")
+
+def type Page for T: type without copy = {items: Vec[T] = [], size: i32 = 20, title: Option[String] = Some("all")}
+def FromJson & Page[T] for T: FromJson
+def ToString & Page[T] for T: ToString
+def test "a missing key gets the default of its field, and null does not" =
+    let page = fn(text: String) =>
+        let found: Result[Page[i32], Missing | WrongType] = Page.fromJson(parseJson(text).orPanic().root())
+        found.give.mapErr(fn(error) => error.message).toString()
+    assertEqual(page("{}"), "Ok(Page(items = [], size = 20, title = Some(all)))")
+    assertEqual(page("{\"items\": [1], \"size\": 3, \"title\": null, \"other\": 1}"), "Ok(Page(items = [1], size = 3, title = None))")
+    assertEqual(page("{\"size\": null}"), "Err(size should be an integer, but is null)")
+    assertEqual(page("[]"), "Err(the document should be an object, but is a list)")

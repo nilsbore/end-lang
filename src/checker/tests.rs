@@ -4031,3 +4031,44 @@ fn variables_and_branches_of_the_compiler() {
         rejects(&format!("{}{}", common, code), message);
     }
 }
+
+#[test]
+fn fields_can_have_defaults() {
+    let types = "def type P = {price: i64, count: i32 = 1}\ndef type Box for T: type without copy = {items: Vec[T] = [], n: i32 = 2}\n";
+    let accepted = |source: &str| accepts(&format!("{}{}", types, source));
+    let rejected = |source: &str, message: &str| rejects(&format!("{}{}", types, source), message);
+    accepted("def f() -> P = P(price = 1)\ndef g() -> P = {price = 1}\ndef h() -> Box[String] = Box()\ndef i() -> Box[T] for T: type = Box(n = 1)");
+    accepted("def f(x: {price: i64}) -> P = P(**x)\ndef g(x: T) -> P for T: {price: i64, count: i32} = P(**x)\ndef h(x: T) -> P for T: {price: i64} = P(**x, count = 2)");
+    // Used before it is defined, and by itself
+    accepted("def type A = {n: i32 = many, p: P = P(price = 3)}\ndef many: i32 = P(price = 2).count");
+    rejected("def f() -> P = P(count = 1)", "missing field `price` of `P`");
+    rejected("def f(x: T) -> P for T: {price: i64} = P(**x)", "`x` can have a `count` that nobody knows about here, and `P` has a default for it. Add `count: i32` to the bound of `T`, or write `count = ...`");
+    rejected("def f(x: T) -> P for T: {price: i64} = {**x}", "`x` can have a `count`");
+    rejected("def f(x: T) -> P for T: {inner: {price: i64}} = P(**x.inner)", "`x.inner` can have a `count`");
+    accepted("def type W = {inner: {price: i64}}\ndef f(x: W) -> P = P(**x.inner)");
+    rejected("def f() -> {price: i64, count: i32} = {price = 1}", "missing field `count`");
+    rejected("def type A = {n: i32 = \"a\"}", "expected `i32`, found `String`");
+    rejected("def type A for T: type = {n: Option[T] = Some(1)}", "expected `T`, found an integer");
+    rejected("def type A = {n: i32 = nope}", "`nope` is not defined");
+    rejected("def type A = {x: i32 = 1}\ndef type B = {x: i32 = 2}\ndef type C = A & B", "`x` has a default in `A` and in `B`. Add `{x: ... = ...}` to say which it is here");
+    // The type is only reported once.
+    let errors = run(&[("", "def type A = {n: Nope = 1}\ndef type B for T: type without copy = {n: Vec[(T, Nope)] = []}")], 1).err().unwrap_or_default();
+    assert_eq!(errors, [":1: type `Nope` is not defined", ":2: type `Nope` is not defined"]);
+    // Private fields stay private.
+    let library = "export def type Closed = {name: String, private n: i32 = 1}\nexport def type Open = {n: i32 = own()}\ndef own() -> i32 = 3";
+    accepts_modules(&[("lib", library), ("main", "from lib import Open\ndef f() -> Open = Open()")]);
+    rejects_modules(&[("lib", library), ("main", "from lib import Closed\ndef f() -> Closed = Closed(name = \"a\")")], "`Closed` has private fields");
+}
+
+#[test]
+fn traits_can_use_defaults() {
+    let trait_ = "def trait Usual for T: type = {usual: () -> Vec[String]}\ndef type A = {n: i32, m: i32 = 1}\ndef Usual & A\n";
+    let offered = |body: &str| format!("{}def Usual.usual() -> Vec[String] for T: fields ToString =\n    let all: Vec[String] = []\n    const for field: F in T.fields:\n        {}\n    all", trait_, body);
+    accepts(&offered("if let Some(x) = field.default: all.mut.push(x.toString())"));
+    accepts(&offered("const if field.hasDefault: all.mut.push(field.name)"));
+    accepts(&offered("const if field.hasDefault: continue\n        let own: Option[F] = field.default\n        all.mut.push(own.isSome().toString())"));
+    rejects(&offered("const if field.default.isSome(): all.mut.push(field.name)"), "a `const` cannot use `field.default`");
+    rejects(&offered("all.mut.push(field.default)"), "expected `String`, found `Option[type of field]`");
+    accepts("def type A = {n: i32, m: i32 = 1}\ndef f() -> () =\n    const for field in A.fields: print(field.default)");
+    rejects("def type A = {n: i32, m: i32 = 1}\ndef f() -> () = print(A.fields[0].default)", "the compiler has to know which field this is");
+}

@@ -2,7 +2,8 @@ from tools import Show, pick
 
 export def type Shape = | Circle(i32) | Square(i32, i32)
 
-export def type Point = {x: i32, y: i32}
+export def type Point = {x: i32, y: i32 = area(Circle(1))}
+export def type Bag for T: type without copy = {items: Vec[T] = [], size: i32 = 3}
 def Show & Point
 
 open Show & Shape

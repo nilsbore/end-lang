@@ -492,6 +492,7 @@ module.exports = grammar({
       field('name', alias($.identifier, $.field_identifier)),
       ':',
       field('type', $._type),
+      optional(seq('=', field('default', $._expression))),
     ),
 
     intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._bound_part)))),

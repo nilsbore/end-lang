@@ -47,6 +47,14 @@ pub struct Item {
     pub ty: Spanned<Type>,
     /// Only for a field: other modules do not see it.
     pub private: bool,
+    /// Only for a field: where the value after the `=` is, which is in `DefType::defaults`.
+    pub default: Option<Span>,
+}
+
+impl Item {
+    pub fn end(&self) -> usize {
+        self.default.as_ref().map_or(self.ty.1.end, |value| value.end)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,13 +273,27 @@ impl fmt::Display for Type {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// `= 80` after a field. It is a constant without a name that the program could use, or a function if the type of the field has a type parameter.
+#[derive(Debug)]
+pub enum Default {
+    Const(Const),
+    Func(Func),
+}
+
+/// What such a constant or function is called. No name of a program has a space.
+pub fn is_default(name: &str) -> bool {
+    name.ends_with(" default")
+}
+
+#[derive(Debug)]
 pub struct DefType {
     pub name: Spanned<String>,
     pub generics: Option<Generics>,
     /// `without copy`: values move, so there is never a second one by accident.
     pub without_copy: Option<Span>,
     pub ty: Spanned<Type>,
+    /// The values of fields that can be left out, by their names.
+    pub defaults: Vec<(String, Default)>,
     pub exported: bool,
 }
 

@@ -1,0 +1,9 @@
+# error: 6: the default of `Out.at` cannot be computed: index 3 is outside of the 1 elements
+# error: 7: the default of `Now.time` cannot be computed while compiling, since this only works in a running program. Leave out the default, and give a value where one is made
+# error: 8: the default of `Endless.inner` depends on itself
+# Also if nothing uses them
+
+def type Out = {at: i32 = [1][3]}
+def type Now = {time: Instant = Instant.now()}
+def type Endless without copy = {inner: Option[Endless] = Some(Endless())}
+def main() -> () = print(1)

@@ -2,7 +2,7 @@
 
 use super::names::Names;
 use super::types::*;
-use crate::ast::{self, Type};
+use crate::ast::{self, is_default, Type};
 use crate::diagnostics::{Diagnostic, Span};
 use std::collections::HashMap;
 
@@ -127,11 +127,11 @@ pub fn collect(names: &[Names], env: &Env, analysis: &mut Analysis) {
                 add(Target::Member(id, index), &member.name, Kind::Method, &member.name_span, member.ty.1.end, Some(name.clone()));
             }
         }
-        for (index, def) in names.consts.iter().enumerate() {
+        for (index, def) in names.consts.iter().enumerate().filter(|(_, def)| !is_default(&def.name.0)) {
             let symbol = Symbol::Const(ConstId { module, index });
             add(Target::Symbol(symbol), &def.name.0, Kind::Constant, &def.name.1, def.ty.1.end, None);
         }
-        for (index, def) in names.funcs.iter().enumerate() {
+        for (index, def) in names.funcs.iter().enumerate().filter(|(_, def)| !is_default(&def.func.ident)) {
             let owner = def.func.ty.as_ref().or(def.open.map(|open| &names.opens[open].ty));
             let kind = match owner {
                 Some(_) => Kind::Method,

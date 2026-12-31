@@ -990,3 +990,31 @@ def f() -> T =
                 (identifier))
               (expression_statement
                 (identifier)))))))))
+
+==================
+Defaults of fields
+==================
+
+def type Server = {host: String, port: u16 = 80, private tags: Vec[String] = []}
+
+---
+
+(source_file
+  (type_definition
+    (type_identifier)
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (integer))
+      (field_declaration
+        (private)
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (list)))))
