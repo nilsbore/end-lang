@@ -1314,7 +1314,7 @@ def type Server without copy = {host: String, port: u16 = 80, tags: Vec[String] 
 def FromToml & Server                                                                     # a missing `port` is 80
 let server = Server(host = "a")
 
-def join(words: Vec[String], sep: String = ", ") -> String = ...                          # not yet
+def join(words: Vec[String], sep: String = ", ") -> String = ...                          # done
 ```
 
 - The compiler computes them, once, like every constant. So a wrong one is an error where it is written, and nobody can change one for others, as with a list in Python. It also means that one cannot use another field
@@ -1332,15 +1332,15 @@ a function runs whenever a value is made, and so could also ask for the time. No
 
 **For parameters:**
 
-- Those with a default come last. A `mut` parameter cannot have one, and a method of a trait neither: generic code would see that of the trait, and all others that of the implementation
-- After `*values`, only a name can give them something, as in `words(1, 2, sep = "; ")`. Otherwise, the `1` would be the `sep`
+- Those with a default come after the others. A `mut` parameter cannot have one, and a method of a trait neither: generic code would see that of the trait, and all others that of the implementation
+- With `*values`, they come before it, and only a name can give them something, as in `words(1, 2, sep = "; ")`. Otherwise, the `1` would be the `sep`
 - `rows.map(total)` works if `total` has more parameters, which all have defaults. A function type never has any
 - The error for `**x` is the same
 
 **Steps**
 
 - [x] 1. Defaults for fields, `field.default` and `field.hasDefault`, and `FromJson` and `FromToml`
-- [ ] 2. Defaults for parameters
+- [x] 2. Defaults for parameters
 
 #### Functions that change what they capture
 

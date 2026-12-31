@@ -951,6 +951,7 @@ impl<'a> Resolver<'a> {
             claims: Claims::default(),
             made: None,
             rest: func.rest,
+            defaults: BTreeMap::new(),
         }
     }
 
@@ -1221,6 +1222,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         let types: Vec<_> = item.func.args.iter().map(|arg| arg.ty.0.to_string()).collect();
         func.exported |= exported;
+        func.defaults = item.defaults.clone();
         func.owner = match &item.func.ty {
             None => block_owner.unwrap_or(Owner::Type(Ty::Error)),
             Some(ty) if item.open.is_some() => {
@@ -1234,6 +1236,10 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             }
         };
         resolver.finish();
+        if let (Owner::Impl(_), Some(default)) = (&func.owner, item.func.args.iter().find_map(|arg| arg.default.as_ref())) {
+            let message = "a method of a trait cannot have a default, since code that only knows the trait would not see it. Write another function that calls this one";
+            resolver.error(message, default);
+        }
         if let Owner::Impl(id_) = func.owner {
             let methods = &mut impls[id_.index].methods;
             if methods.insert(func.name.clone(), id).is_some() {

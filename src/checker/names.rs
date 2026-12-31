@@ -39,6 +39,8 @@ pub struct FuncAst<'a> {
     pub func: &'a Func,
     /// The `open` block it is in, as an index into `opens`.
     pub open: Option<usize>,
+    /// The constants and functions with the defaults of its parameters.
+    pub defaults: BTreeMap<String, Symbol>,
 }
 
 pub struct Import<'a> {
@@ -87,20 +89,7 @@ impl<'a> Names<'a> {
                     let symbol = Symbol::Type(TypeId { module, index: names.types.len() });
                     names.define(&def.name.0, &def.name.1, symbol, def.exported);
                     names.types.push(def);
-                    let mut defaults = BTreeMap::new();
-                    for (field, value) in &def.defaults {
-                        let symbol = match value {
-                            Default::Const(value) => {
-                                names.consts.push(value);
-                                Symbol::Const(ConstId { module, index: names.consts.len() - 1 })
-                            }
-                            Default::Func(func) => {
-                                names.funcs.push(FuncAst { func, open: None });
-                                Symbol::Func(FuncId { module, index: names.funcs.len() - 1 })
-                            }
-                        };
-                        defaults.insert(field.clone(), symbol);
-                    }
+                    let defaults = names.add_defaults(module, &def.defaults);
                     names.defaults.push(defaults);
                 }
                 Def::Trait(def) => {
@@ -119,7 +108,9 @@ impl<'a> Names<'a> {
                         let symbol = Symbol::Func(FuncId { module, index: names.funcs.len() });
                         names.define(&func.ident, &func.ident_span, symbol, func.exported);
                     }
-                    names.funcs.push(FuncAst { func, open });
+                    let place = names.funcs.len();
+                    names.funcs.push(FuncAst { func, open, defaults: BTreeMap::new() });
+                    names.funcs[place].defaults = names.add_defaults(module, &func.defaults);
                 }
                 Def::Open(open) => {
                     open_blocks.push(names.opens.len());
@@ -160,6 +151,24 @@ impl<'a> Names<'a> {
             }
         }
         names
+    }
+
+    fn add_defaults(&mut self, module: usize, values: &'a [(String, Default)]) -> BTreeMap<String, Symbol> {
+        let mut found = BTreeMap::new();
+        for (name, value) in values {
+            let symbol = match value {
+                Default::Const(value) => {
+                    self.consts.push(value);
+                    Symbol::Const(ConstId { module, index: self.consts.len() - 1 })
+                }
+                Default::Func(func) => {
+                    self.funcs.push(FuncAst { func, open: None, defaults: BTreeMap::new() });
+                    Symbol::Func(FuncId { module, index: self.funcs.len() - 1 })
+                }
+            };
+            found.insert(name.clone(), symbol);
+        }
+        found
     }
 
     fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {

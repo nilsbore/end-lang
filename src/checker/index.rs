@@ -215,7 +215,9 @@ pub fn suggestion(env: &Env, name: &str, symbol: Symbol) -> Suggestion {
 pub fn signature(env: &Env, func: &FuncDef, is_method: bool) -> String {
     let params = func.params.iter().skip(is_method as usize).map(|param| {
         let permission = param.permission.as_ref().map_or(String::new(), |permission| format!("{} ", permission));
-        format!("{}: {}{}", param.name.as_deref().unwrap_or("_"), permission, env.show(&param.ty))
+        let name = param.name.as_deref().unwrap_or("_");
+        let default = if func.defaults.contains_key(name) { " = ..." } else { "" };
+        format!("{}: {}{}{}", name, permission, env.show(&param.ty), default)
     });
     format!("({}) -> {}", params.collect::<Vec<_>>().join(", "), env.show(&func.result))
 }

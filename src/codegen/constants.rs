@@ -203,7 +203,7 @@ fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
         Problem::Impossible(why) if is_size => format!("the size `{}` cannot be computed while compiling, since {}", def.name, why),
         Problem::Impossible(why) if def.nameless.is_some() => format!("{} cannot be computed while compiling, since {}. Leave out the `const`, and the program does it", what, why),
         Problem::Impossible(why) if is_default(&def.name) => {
-            format!("{} cannot be computed while compiling, since {}. Leave out the default, and give a value where one is made", what, why)
+            format!("{} cannot be computed while compiling, since {}. Without a default, everybody has to give a value", what, why)
         }
         Problem::Impossible(why) => format!(
             "the constant `{0}` cannot be computed while compiling, since {1}. With `def lazy {0}`, the program computes it when it first uses it",

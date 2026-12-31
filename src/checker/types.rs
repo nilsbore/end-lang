@@ -747,6 +747,8 @@ pub struct FuncDef {
     pub made: Option<Made>,
     /// The last parameter takes any number of arguments: a tuple for `*values`, and a record for `**values`.
     pub rest: Option<PartsKind>,
+    /// What parameters are if nobody says it, as in `TypeDef`. A function takes the first type arguments of the call.
+    pub defaults: BTreeMap<String, Symbol>,
 }
 
 impl FuncDef {

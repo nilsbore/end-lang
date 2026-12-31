@@ -221,6 +221,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         claims: Claims::default(),
         made: None,
         rest: None,
+        defaults: Default::default(),
     }
 }
 

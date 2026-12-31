@@ -30,6 +30,10 @@ export def named(**values: T) -> String for T: fields Show =
     const for field in T.fields: text = text + field.name + field.of(values).show()
     text
 
+# What is left out depends on the body of a private function.
+export def padded(n: i32, by: i32 = spare(4)) -> i32 = n + by
+export def among(x: T, all: Vec[T] = [], by: i32 = 2) -> i32 for T: type = all.len() + by
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

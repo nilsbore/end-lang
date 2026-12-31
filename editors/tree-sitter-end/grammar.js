@@ -168,7 +168,13 @@ module.exports = grammar({
     parameters: $ => seq('(', commas($.parameter), ')'),
 
     // `*values: T` and `**values: T` are for any number of arguments.
-    parameter: $ => seq(optional(choice('*', '**')), field('name', $.identifier), ':', field('type', $._type)),
+    parameter: $ => seq(
+      optional(choice('*', '**')),
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+      optional(seq('=', field('default', $._expression))),
+    ),
 
     type_parameters: $ => seq('for', sep1($.type_parameter, ',')),
 

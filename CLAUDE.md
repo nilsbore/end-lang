@@ -513,6 +513,8 @@ let server = Server(host = "a")
   computes it each time
 - Only a type with a name can have them. `def type Priced = Order & {price: i64 = 0}` also has those of `Order`, and can have others for the same fields
 - With `for T: {price: i64}`, `Priced(**x)` is an error if `Priced` has a default for its `count`: `x` could have one, which nobody would notice. Add it to the bound, or write `count = 1`
+- Parameters can have them too, as in `def cut(words: Vec[String], sep: String = ", ") -> String`, and come after those without. They are given by position or name. With `*values`, they stand before it, and
+  only a name gives them something: `words(1, 2, sep = "; ")`. `rows.map(total)` works if all other parameters of `total` have a default. A `mut` parameter and methods of a trait cannot have one
 - In something that a trait offers, `field.default` is an `Option` with the type of the field, and `field.hasDefault` can also be used in a `const`
 
 ### Private Fields
@@ -1250,7 +1252,8 @@ Rules that are easy to miss:
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that
-- The default of a field is a constant or function of its module that no name leads to, `Server.port default` (`ast::Default`, `is_default`), and `TypeDef::defaults` has them. `Infer::default` finds the nearest, and `record` adds what is missing.
+- The default of a field or parameter is a constant or function of its module that no name leads to, `Server.port default` (`ast::Default`, `is_default`), and `TypeDef::defaults` and `FuncDef::defaults` have them. `with_defaults` in `body.rs`
+  adds what is missing in a call, before anything else looks at the arguments. `Infer::default` finds the nearest, and `record` adds what is missing.
   `ExprKind::Default` is `field.default` until something that a trait offers is written out
 - What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
   names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions

@@ -4072,3 +4072,47 @@ fn traits_can_use_defaults() {
     accepts("def type A = {n: i32, m: i32 = 1}\ndef f() -> () =\n    const for field in A.fields: print(field.default)");
     rejects("def type A = {n: i32, m: i32 = 1}\ndef f() -> () = print(A.fields[0].default)", "the compiler has to know which field this is");
 }
+
+#[test]
+fn parameters_can_have_defaults() {
+    let f = "def f(a: i32, b: i32 = 1, c: String = \"c\") -> i32 = a + b\n";
+    let accepted = |source: &str| accepts(&format!("{}{}", f, source));
+    let rejected = |source: &str, message: &str| rejects(&format!("{}{}", f, source), message);
+    accepted("def g() -> i32 = f(1) + f(1, 2) + f(1, c = \"d\") + f(b = 2, a = 1)");
+    accepted("def g() -> Vec[i32] = [1, 2].map(f)\ndef h() -> (i32, i32) -> i32 = f\ndef i() -> i32 = [1, 2].fold(0, f)");
+    accepted("def g(x: T) -> i32 for T: {a: i32, b: i32} = f(**x, c = \"d\")\ndef h(x: {a: i32}) -> i32 = f(**x)");
+    accepted("def g(x: T, all: Vec[T] = [], f: (T) -> T = fn(x) => x.share) -> i32 for T: type = all.len()\ndef h() -> i32 = g(\"a\") + g(1, [2])");
+    rejected("def g() -> i32 = f()", "`f` also needs `a: i32`");
+    rejected("def g() -> i32 = f(c = \"d\")", "`f` also needs `a: i32`");
+    rejected("def g() -> i32 = f(1, 2, \"c\", 4)", "`f` takes at most 3 arguments, but 4 were given");
+    rejected("def g() -> i32 = f(1, bb = 2)", "`f` has no parameter `bb`");
+    rejected("def g() -> i32 = f(1, a = 2)", "argument `a` is given twice");
+    rejected("def g(x: T) -> i32 for T: {a: i32} = f(**x)", "`x` can have a `b` that nobody knows about here, and `f` has a default for it. Add `b: i32` to the bound of `T`, or write `b = ...`");
+    rejected("def g() -> () -> i32 = f", "expected `() -> i32`, found `(i32, i32, String) -> i32`");
+    rejected("def g() -> i32 =\n    let all = f\n    all(1)", "takes 3 arguments, but 1 was given");
+    rejected("def g(a: i32, b: i32 = a) -> i32 = b", "`a` is not defined. The compiler computes a default once, so it cannot use other fields or parameters");
+    rejected("def type P = {a: i32, b: i32 = a}", "`a` is not defined. The compiler computes a default once");
+    rejected("def g(a: i32 = \"x\") -> i32 = a", "expected `i32`, found `String`");
+    rejected("def g(a: T = 1) -> i32 for T: type = 1", "expected `T`, found an integer");
+    let show = "def trait Show for T: type = {show: (T, i32) -> String}\n";
+    rejects(&format!("{}def (Show & i32).show(x: i32, n: i32 = 1) -> String = \"\"", show), "a method of a trait cannot have a default");
+    // After `*values`, only a name gives them something.
+    let many = "def many(sep: String = \", \", *values: T) -> i32 for T: tuple type = 1\n";
+    accepts(&format!("{}def g() -> i32 = many() + many(1, 2) + many(1, sep = \"a\")", many));
+    // The type is only reported once.
+    let errors = run(&[("", "def g(a: Nope = 1) -> i32 = 1\ndef h(a: Vec[(T, Nope)] = []) -> i32 for T: type = 1")], 1).err().unwrap_or_default();
+    assert_eq!(errors, [":1: type `Nope` is not defined", ":2: type `Nope` is not defined"]);
+}
+
+#[test]
+fn defaults_of_parameters_that_cannot_be() {
+    for (source, message) in [
+        ("def f(a: i32 = 1, b: i32) -> i32 = a", "`b` comes after `a`, which has a default, so it needs one too. Or write `b` before `a`"),
+        ("def f(a: mut i32 = 1) -> i32 = a", "a `mut` parameter changes something that the caller has, so it cannot have a default"),
+        ("def f(*a: T = 1) -> i32 for T: tuple type = 1", "this takes any number of arguments, also none, so it cannot have a default"),
+        ("def f() -> i32 = (fn(x = 1) => x)(2)", "expected `,` or `)`, found `=`"),
+    ] {
+        let errors = parse_program(source).expect_err(source);
+        assert_eq!(errors[0].message, message);
+    }
+}

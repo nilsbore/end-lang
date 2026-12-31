@@ -638,11 +638,11 @@ fn a_variable_of_the_compiler_can_be_renamed() {
 
 #[test]
 fn defaults_can_be_renamed() {
-    let source = "def usual: i32 = 80\ndef type Port = {number: i32 = usual}\ndef type Server = {port: Port = Port(number = usual), name: String = \"a\"}\ndef main() -> () = print(Server(port = Port()).port.number)\n";
+    let source = "def usual: i32 = 80\ndef type Port = {number: i32 = usual}\ndef type Server = {port: Port = Port(number = usual), name: String = \"a\"}\ndef f(n: i32 = usual, p: Port = Port()) -> i32 = n\ndef main() -> () = print(Server(port = Port()).port.number)\n";
     let directory = world(&[("a.end", source)]);
     let mut editor = Editor::new(directory.path());
     editor.open("a.end", source);
-    for (place, count) in [("= us|ual}", 3), ("{num|ber", 3), ("{po|rt: Port", 3), ("(num|ber", 3), ("def type Po|rt", 4), ("port: Po|rt", 4)] {
+    for (place, count) in [("= us|ual}", 4), ("{num|ber", 3), ("{po|rt: Port", 3), ("(num|ber", 3), ("def type Po|rt", 6), ("port: Po|rt", 6)] {
         let marked = source.replacen(&place.replace('|', ""), place, 1);
         let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
         let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));

@@ -267,6 +267,8 @@ pub struct BodyChecker<'a> {
     spreads: Vec<(Span, String)>,
     /// Those of them whose type is a type parameter, until the call around them has looked. There can be more fields than the bound has.
     open_spreads: Vec<(Span, String, String)>,
+    /// This is the default of a field or parameter.
+    in_default: bool,
     /// Each `const` so far.
     fixed: Vec<typed::Closure>,
     /// `Local::item` of the loop that starts here.
@@ -393,6 +395,7 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
     }
     let body = &func.body;
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
+    checker.in_default = ast::is_default(&def.name);
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
         checker.frame.locals[id].is_param = true;
@@ -510,6 +513,7 @@ pub fn check_const(
     let ty = &env.const_(id).ty;
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
     checker.is_constant = true;
+    checker.in_default = ast::is_default(&env.const_(id).name);
     let value = checker.check(value, ty);
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
@@ -538,6 +542,7 @@ impl<'a> BodyChecker<'a> {
             hoisted: Vec::new(),
             spreads: Vec::new(),
             open_spreads: Vec::new(),
+            in_default: false,
             fixed: Vec::new(),
             item: String::new(),
             lists: Vec::new(),
@@ -1173,19 +1178,23 @@ impl<'a> BodyChecker<'a> {
         self.check(&(ast::Expr::Closure(Box::new(closure)), span.clone()), expected)
     }
 
-    /// How many parameters a function value has here, if this is one that takes any number of arguments. Then it stands for `fn(x) => print(x)`.
+    /// How many parameters a function value has here, if this is one that takes any number of arguments, or has defaults. Then it stands for `fn(x) => print(x)`.
     fn needed_params(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty) -> Option<usize> {
         let ast::Expr::QualifiedIdent(name) = &expr.0 else { return None };
         let ([(text, _)], true) = (&name.path[..], name.type_args.is_empty()) else { return None };
         let Some(Symbol::Func(id)) = self.env.lookup(self.module, text) else { return None };
-        if self.env.func(id).rest.is_none() || self.local(text, &expr.1).is_some() {
+        let def = self.env.func(id);
+        if (def.rest.is_none() && def.defaults.is_empty()) || self.local(text, &expr.1).is_some() {
             return None;
         }
         let expected = match self.infer.shallow(expected) {
             Ty::Held(Hold::Mut, inner) => self.infer.shallow(&inner),
             expected => expected,
         };
-        if let Ty::Func(params, _) = expected { Some(params.len()) } else { None }
+        let Ty::Func(params, _) = expected else { return None };
+        // Without the ones that have a default, if that is what is needed.
+        let fits = def.rest.is_some() || (def.params.len() - def.defaults.len()..def.params.len()).contains(&params.len());
+        fits.then_some(params.len())
     }
 
     /// Fresh type arguments for a definition, or the ones that were written.
@@ -2893,14 +2902,17 @@ impl<'a> BodyChecker<'a> {
         for (name, field) in self.infer.facts(ty).fields {
             let is_given = fields.iter().any(|(given, _)| given.as_ref().map_or(false, |(given, _)| *given == name));
             if !is_given && self.infer.default(ty, &name).is_some() {
-                let message = format!(
-                    "`{0}` can have a `{1}` that nobody knows about here, and `{2}` has a default for it. Add `{1}: {3}` to the bound of `{4}`, or write `{1} = ...`",
-                    shown, name, self.show(ty), self.show(&field), param
-                );
-                self.error(message, span);
-                return;
+                return self.hidden_default(span, shown, param, &name, &field, &self.show(ty));
             }
         }
+    }
+
+    fn hidden_default(&mut self, span: &Span, shown: &str, param: &str, name: &str, ty: &Ty, of: &str) {
+        let message = format!(
+            "`{0}` can have a `{1}` that nobody knows about here, and `{2}` has a default for it. Add `{1}: {3}` to the bound of `{4}`, or write `{1} = ...`",
+            shown, name, of, self.show(ty), param
+        );
+        self.error(message, span);
     }
 
     /// Build a value of a type from its fields. Those with a default can be left out.
@@ -3813,7 +3825,10 @@ impl<'a> BodyChecker<'a> {
             self.has_hidden_error = true;
             return error_expr(span);
         }
-        let message = self.undefined(name);
+        let mut message = self.undefined(name);
+        if self.in_default && message.ends_with("is not defined") {
+            message += ". The compiler computes a default once, so it cannot use other fields or parameters";
+        }
         self.failed(message, span)
     }
 
@@ -4170,6 +4185,118 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
         hint: Option<&Ty>,
     ) -> Expr {
+        let env = self.env;
+        let def = env.func(id);
+        if !def.defaults.is_empty() {
+            let Some(found) = self.with_defaults(def, id.module, &type_args, receiver.is_some(), args, span) else { return error_expr(span) };
+            let call = self.call_given(id, type_args, receiver, &found, span, hint);
+            found.iter().for_each(|(_, arg)| drop(self.checked.remove(&(arg as *const _))));
+            return call;
+        }
+        self.call_given(id, type_args, receiver, args, span, hint)
+    }
+
+    /// These arguments, and the defaults of parameters that are left out. All of them have to be removed from `checked` later.
+    fn with_defaults(&mut self, def: &FuncDef, module: usize, type_args: &[Ty], has_receiver: bool, args: &Args, span: &Span) -> Option<Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)>> {
+        let params = &def.params[(has_receiver as usize).min(def.params.len())..];
+        let params = &params[..params.len() - def.rest.is_some() as usize];
+        let name = |param: &ParamDef| param.name.clone().unwrap_or_default();
+        let is_named = |args: &Args, name: &str| args.iter().any(|(given, _)| given.as_ref().map_or(false, |(given, _)| given == name));
+        // With `**fields`, a record only gives something to that.
+        if def.rest.is_none() && has_spread(args) {
+            let names: Vec<String> = params.iter().map(name).collect();
+            let is_value = |(name, value): &&(Option<_>, Spanned<ast::Expr>)| name.is_none() && !matches!(value.0, ast::Expr::Spread(_));
+            let count = args.iter().filter(is_value).count();
+            let given = names.iter().take(count).cloned().collect();
+            let known = self.open_spreads.len();
+            let found = self.with_several(args, Needed::These(&names), given, |checker, args| {
+                for (place, shown, open) in checker.open_spreads.split_off(known) {
+                    let hidden = params.iter().skip(count).find(|param| def.defaults.contains_key(&name(param)) && !is_named(args, &name(param)));
+                    if let Some(param) = hidden {
+                        checker.hidden_default(&place, &shown, &open, &name(param), &param.ty.subst(type_args), &def.name);
+                    }
+                }
+                checker.with_defaults(def, module, type_args, has_receiver, args, span)
+            });
+            self.open_spreads.truncate(known);
+            return found.flatten();
+        }
+        // Whoever comes next knows what to say about any number of arguments.
+        if def.rest.is_none() && !args.iter().any(|(_, value)| is_several(value)) {
+            let mut problem = None;
+            let mut given = vec![false; params.len()];
+            for (position, (arg_name, value)) in args.iter().enumerate() {
+                let index = match arg_name {
+                    None => position,
+                    Some((other, place)) => match params.iter().position(|param| param.name.as_ref() == Some(other)) {
+                        Some(index) => index,
+                        None => {
+                            let near = hints::did_you_mean(other, params.iter().filter_map(|param| param.name.as_deref()));
+                            problem = problem.or(Some((format!("`{}` has no parameter `{}`{}", def.name, other, near), place.clone())));
+                            continue;
+                        }
+                    },
+                };
+                let message = match given.get_mut(index) {
+                    None => format!("`{}` takes at most {}, but {} given", def.name, count(params.len(), "argument"), was(args.len())),
+                    Some(given @ false) => {
+                        *given = true;
+                        continue;
+                    }
+                    Some(true) => format!("argument `{}` is given twice", name(&params[index])),
+                };
+                problem = problem.or(Some((message, value.1.clone())));
+            }
+            let missing = params.iter().zip(&given).filter(|(param, given)| !**given && !def.defaults.contains_key(&name(param)));
+            let missing: Vec<_> = missing.map(|(param, _)| format!("`{}: {}`", name(param), self.show(&param.ty.subst(type_args)))).collect();
+            if problem.is_none() && !missing.is_empty() {
+                problem = Some((format!("`{}` also needs {}", def.name, missing.join(", ")), span.clone()));
+            }
+            if let Some((message, place)) = problem {
+                self.error(message, &place);
+                self.add_note(Some(Note::within(format!("`{}` is defined here", def.name), def.span.clone(), module)));
+                self.infer_args(args);
+                return None;
+            }
+        }
+        let mut found = args.to_vec();
+        let mut values = Vec::new();
+        let count = if def.rest.is_some() { 0 } else { args.iter().filter(|(name, _)| name.is_none()).count() };
+        for param in params.iter().skip(count) {
+            let Some(default) = def.defaults.get(&name(param)).filter(|_| !is_named(args, &name(param))) else { continue };
+            let (kind, ty) = match default {
+                Symbol::Const(id) => (ExprKind::Const(*id), self.env.const_(*id).ty.clone()),
+                Symbol::Func(id) => {
+                    let func = self.env.func(*id);
+                    // Those that were not written come last.
+                    let args = type_args[..func.generics.len()].to_vec();
+                    (ExprKind::Call(Callee::Func(*id, args.clone()), Vec::new()), func.result.subst(&args))
+                }
+                _ => continue,
+            };
+            values.push((found.len(), Expr { kind, ty, span: span.clone() }));
+            // Nobody wrote this name.
+            found.push((Some((name(param), span.end..span.end)), (ast::Expr::Tuple(Vec::new()), span.clone())));
+        }
+        // What was checked already is known by its address.
+        for ((_, before), (_, after)) in args.iter().zip(&found) {
+            if let Some(value) = self.checked.remove(&(before as *const _)) {
+                self.checked.insert(after, value);
+            }
+            if let (ast::Expr::Unpack(before), ast::Expr::Unpack(after)) = (&before.0, &after.0) {
+                if let Some(value) = self.checked.remove(&(&**before as *const _)) {
+                    self.checked.insert(&**after, value);
+                }
+            }
+        }
+        for (index, value) in values {
+            self.checked.insert(&found[index].1, value);
+        }
+        Some(found)
+    }
+
+    /// The same with an argument for each parameter, also for those with a default.
+    fn call_given(&mut self, id: FuncId, type_args: Vec<Ty>, receiver: Option<Expr>, args: &Args, span: &Span, hint: Option<&Ty>) -> Expr {
         let env = self.env;
         let def = env.func(id);
         let Some(kind) = def.rest else { return self.call_plain(id, type_args, receiver, args, span, hint) };

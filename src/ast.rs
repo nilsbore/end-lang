@@ -47,7 +47,7 @@ pub struct Item {
     pub ty: Spanned<Type>,
     /// Only for a field: other modules do not see it.
     pub private: bool,
-    /// Only for a field: where the value after the `=` is, which is in `DefType::defaults`.
+    /// For a field or parameter: where the value after the `=` is, which is in `defaults` of the definition.
     pub default: Option<Span>,
 }
 
@@ -273,7 +273,7 @@ impl fmt::Display for Type {
     }
 }
 
-/// `= 80` after a field. It is a constant without a name that the program could use, or a function if the type of the field has a type parameter.
+/// `= 80` after a field or parameter. It is a constant without a name that the program could use, or a function if the type has a type parameter.
 #[derive(Debug)]
 pub enum Default {
     Const(Const),
@@ -582,6 +582,8 @@ pub struct Func {
     pub args: Vec<Item>,
     /// The last one is `*values` or `**values`, for any number of arguments.
     pub rest: Option<PartsKind>,
+    /// The values of parameters that can be left out, by their names.
+    pub defaults: Vec<(String, Default)>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,

@@ -200,6 +200,7 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
             claims: Claims::default(),
             made: Some(from),
             rest: None,
+            defaults: Default::default(),
         };
         let interface = &mut env.modules[id.module];
         interface.impls[id.index].methods.insert(name, FuncId { module: id.module, index: interface.funcs.len() });

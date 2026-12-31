@@ -63,6 +63,8 @@ export def Account.new(owner: String) -> Account = {owner, balance = 0}
 # A field with a default can be left out, here and in a document that `FromToml` or `FromJson` reads
 def type Server without copy = {host: String, port: u16 = 80, tags: Vec[String] = []}
 def local() -> Server = Server(host = "localhost")
+def label(text: String, mark: String = "!") -> String = text + mark
+def labels() -> Vec[String] = [label("a"), label("a", "?"), label("a", mark = "."), label(**{text = "a"})]
 ```
 
 `def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
