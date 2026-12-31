@@ -17,10 +17,10 @@ export from std.net import Unreachable
 export from std.tls import Identity
 
 export def startSecureServer(host: String, port: u16, identity: Identity, answer: given (Request) -> Response, limits: Limits = Limits()) -> Result[Server, Unreachable] =
-    startSecureServerWith(host, port, fn() => identity.share, answer.give, limits)
+    startSecureServerRenewing(host, port, fn() => identity.share, answer.give, limits)
 
-# `identity` is asked for each connection, so that a new certificate can take the place of one that ends soon.
-export def startSecureServerWith(
+# The same, but `identity` is asked for each connection, so that a new certificate can take the place of one that ends soon.
+export def startSecureServerRenewing(
     host: String,
     port: u16,
     identity: given () -> Identity,
