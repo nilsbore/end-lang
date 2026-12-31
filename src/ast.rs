@@ -47,6 +47,16 @@ pub struct Item {
     pub ty: Spanned<Type>,
     /// Only for a field: other modules do not see it.
     pub private: bool,
+    /// `lazy` in front of a field or parameter: the program computes its default once, and not the compiler.
+    pub is_lazy: bool,
+    /// For a field or parameter: where the value after the `=` is, which is in `defaults` of the definition.
+    pub default: Option<Span>,
+}
+
+impl Item {
+    pub fn end(&self) -> usize {
+        self.default.as_ref().map_or(self.ty.1.end, |value| value.end)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,13 +275,36 @@ impl fmt::Display for Type {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// `= 80` after a field or parameter. It is a constant without a name that the program could use. If it is `lazy` and has type
+/// parameters, it is a function without parameters, which has a single value for each type (`FuncDef::is_lazy`).
+#[derive(Debug)]
+pub enum Default {
+    Const(Const),
+    Func(Func),
+}
+
+/// `the default of `Server.port``, or `limit` in backticks for other constants.
+pub fn shown_constant(name: &str) -> String {
+    match name.strip_suffix(" default") {
+        Some(name) => format!("the default of `{}`", name),
+        None => format!("`{}`", name),
+    }
+}
+
+/// What such a constant or function is called. No name of a program has a space.
+pub fn is_default(name: &str) -> bool {
+    name.ends_with(" default")
+}
+
+#[derive(Debug)]
 pub struct DefType {
     pub name: Spanned<String>,
     pub generics: Option<Generics>,
     /// `without copy`: values move, so there is never a second one by accident.
     pub without_copy: Option<Span>,
     pub ty: Spanned<Type>,
+    /// The values of fields that can be left out, by their names.
+    pub defaults: Vec<(String, Default)>,
     pub exported: bool,
 }
 
@@ -560,6 +593,8 @@ pub struct Func {
     pub args: Vec<Item>,
     /// The last one is `*values` or `**values`, for any number of arguments.
     pub rest: Option<PartsKind>,
+    /// The values of parameters that can be left out, by their names.
+    pub defaults: Vec<(String, Default)>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,

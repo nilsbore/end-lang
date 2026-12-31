@@ -291,7 +291,8 @@ export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
 # Reading into types
 
 # Types that can be read from JSON, as in `Person.fromJson(parseJson(text)?.root())?`. `def FromJson & Person` takes it for all fields under their names, and for an enum it
-# is what `ToJson` writes. A field without a key is an error, unless its type is an `Option`. Other keys do not matter, since many programs add some later. If they
+# is what `ToJson` writes. A field without a key is what the type says, as in `port: u16 = 80`, or `None` for an `Option`. Otherwise, that is an error. `null` is not the same
+# as no key, and never means the default. Other keys do not matter, since many programs add some later. If they
 # should be an error, write `fromJson` with `part.only(...)`.
 export def trait FromJson for T: type = {
     fromJson: (Part) -> Result[T, Missing | WrongType],
@@ -307,7 +308,12 @@ export def Part.read(self: Part, key: String) -> Result[T, Missing | WrongType] 
     | Err(wrong) => Err(wrong)
 
 def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: fields FromJson =
-    Ok(T(const for field in T.fields: field = part.read(field.name)?))
+    Ok(T(const for field: F in T.fields: field = match field.default:
+        | None => part.read(field.name)?
+        | Some(usual) => match part.get(field.name):
+            | Ok(found) => F.fromJson(found)?
+            | Err(Missing) => usual.give
+            | Err(wrong) => return Err(wrong)))
 
 def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: variants FromJson =
     let (name, inner) = part.variant()?

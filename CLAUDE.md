@@ -496,6 +496,28 @@ people.map(fn({name, age}) => name + age.toString())
 - So is everything else that only keeps a part of such a value: `made().name`, a type without the `Cleanup`, or `**made()`. A variable keeps it: `let file = made()`
 - Parameters of a `def` have a name and a type, and no patterns
 
+### Defaults
+
+```python
+def type Server without copy = {
+    host: String,
+    port: u16 = 80,
+    tags: Vec[String] = [],
+}
+def FromToml & Server                      # a missing `port` is 80
+
+let server = Server(host = "a")
+```
+
+- A field with a default can be left out where a value is made. The compiler computes it, once, like a constant. So it cannot use other fields, files or the time
+- `lazy` in front of it means the same as in `def lazy`: the program computes it once, when it first uses it. It is needed if there is a type parameter, as in `lazy items: Vec[T] = []`, since the compiler does not know the type. Then there is one
+  value for each type. A constant that needs such a default has to be `lazy` too. `lazy at: Instant = Instant.now()` is always the same time, so use an `Option` for the time of each value
+- Only a type with a name can have them. `def type Priced = Order & {price: i64 = 0}` also has those of `Order`, and can have others for the same fields
+- With `for T: {price: i64}`, `Priced(**x)` is an error if `Priced` has a default for its `count`: `x` could have one, which nobody would notice. Add it to the bound, or write `count = 1`
+- Parameters can have them too, as in `def cut(words: Vec[String], sep: String = ", ") -> String`, and come after those without. They are given by position or name. With `*values`, they stand before it, and
+  only a name gives them something: `words(1, 2, sep = "; ")`. `rows.map(total)` works if all other parameters of `total` have a default. A `mut` parameter and methods of a trait cannot have one
+- In something that a trait offers, `field.default` is an `Option` with the type of the field, and `field.hasDefault` can also be used in a `const`
+
 ### Private Fields
 
 ```python
@@ -693,7 +715,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
   `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
   people. A number is kept as it is written
-  With `def FromJson & Person`, `Person.fromJson(json.root())?` reads all fields under their names, and `let port: u16 = part.read("port")?` only one. An `Option` can be left out, and other keys do not matter
+  With `def FromJson & Person`, `Person.fromJson(json.root())?` reads all fields under their names, and `let port: u16 = part.read("port")?` only one. An `Option` and a field with a default can be left out, and other keys do not matter. `null` never means the default
 - `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`. `FromToml` is like `FromJson`, but there, other keys are errors, since somebody could have misspelled a setting
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
   `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
@@ -1231,6 +1253,9 @@ Rules that are easy to miss:
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that
+- The default of a field or parameter is a constant of its module that no name leads to, or a function if it is `lazy` and has type parameters (`FuncDef::is_lazy`), whose value is stored for each instance like that of a `lazy` constant, `Server.port default` (`ast::Default`, `is_default`), and `TypeDef::defaults` and `FuncDef::defaults` have them. `with_defaults` in `body.rs`
+  adds what is missing in a call, before anything else looks at the arguments. `Infer::default` finds the nearest, and `record` adds what is missing.
+  `ExprKind::Default` is `field.default` until something that a trait offers is written out
 - What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
   names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions
   without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together, and `needed_params` finds out how many a value like `print` has.

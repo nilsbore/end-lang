@@ -168,7 +168,13 @@ module.exports = grammar({
     parameters: $ => seq('(', commas($.parameter), ')'),
 
     // `*values: T` and `**values: T` are for any number of arguments.
-    parameter: $ => seq(optional(choice('*', '**')), field('name', $.identifier), ':', field('type', $._type)),
+    parameter: $ => seq(
+      optional(choice('*', '**', alias('lazy', $.lazy))),
+      field('name', choice($.identifier, alias('lazy', $.identifier))),
+      ':',
+      field('type', $._type),
+      optional(seq('=', field('default', $._expression))),
+    ),
 
     type_parameters: $ => seq('for', sep1($.type_parameter, ',')),
 
@@ -489,9 +495,11 @@ module.exports = grammar({
 
     field_declaration: $ => seq(
       optional(alias('private', $.private)),
-      field('name', alias($.identifier, $.field_identifier)),
+      optional(alias('lazy', $.lazy)),
+      field('name', alias(choice($.identifier, 'private', 'lazy'), $.field_identifier)),
       ':',
       field('type', $._type),
+      optional(seq('=', field('default', $._expression))),
     ),
 
     intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._bound_part)))),

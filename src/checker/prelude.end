@@ -63,8 +63,8 @@ close ToString & f64
 export def trait MustUse for T: type = {}
 
 # What the compiler knows about a field of the type `T`. `T.fields` is a list with all of them, in the order of the definition. Its value in `x` is `field.of(x)`,
-# which is only possible in a `const for`, since each field has a type of its own.
-export def type Field for T: type = {name: String, position: i32, private of_compiler: ()}
+# which is only possible in a `const for`, since each field has a type of its own. There, `field.default` is an `Option` with the value after the `=` in `port: u16 = 80`.
+export def type Field for T: type = {name: String, position: i32, hasDefault: bool, private of_compiler: ()}
 
 # The same about a variant of an enum. `T.variants` is a list with all of them. With `const for variant in T.variants` before an arm of a `match`, it is there for each of them, and
 # `| variant(*values) => ...` has the values as a tuple.

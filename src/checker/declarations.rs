@@ -37,8 +37,23 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
             let message = format!("`{}` has to say `without copy`, because its values move: {}", def.name, reason);
             errors.push(Diagnostic::new(message, def.span.clone()));
         }
+        errors.extend(two_defaults(env, TypeId { module, index }));
     }
     errors
+}
+
+/// With `def type C = A & B`, both can have a default for the same field.
+fn two_defaults(env: &Env, id: TypeId) -> Option<Diagnostic> {
+    let def = env.type_(id);
+    let args: Vec<Ty> = def.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+    let infer = Infer::new(env, &def.generics);
+    let ty = Ty::Named(id, args);
+    let names = infer.facts(&ty).fields.into_keys();
+    names.into_iter().find_map(|name| {
+        let (first, other) = infer.two_defaults(&ty, &name)?;
+        let message = format!("`{0}` has a default in `{1}` and in `{2}`. Add `{{{0}: ... = ...}}` to say which it is here", name, env.type_(first).name, env.type_(other).name);
+        Some(Diagnostic::new(message, def.span.clone()))
+    })
 }
 
 /// With `for T: type without copy`, a copy of a `T` would be a mistake, such as one of an iterator. A function that gets one only moves

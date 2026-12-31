@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{PartsKind, Permission, PermissionKind, Place};
+use crate::ast::{is_default, PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -633,6 +633,8 @@ pub struct TypeDef {
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
     pub private: BTreeSet<String>,
+    /// What fields are if nobody says it: a constant, or a function for the type parameters.
+    pub defaults: BTreeMap<String, Symbol>,
     /// Traits in the definition, as in `def type A = B & Printable`. They must be implemented
     /// before a value of the type can be built.
     pub required_traits: Vec<TraitRef>,
@@ -745,9 +747,16 @@ pub struct FuncDef {
     pub made: Option<Made>,
     /// The last parameter takes any number of arguments: a tuple for `*values`, and a record for `**values`.
     pub rest: Option<PartsKind>,
+    /// What parameters are if nobody says it, as in `TypeDef`. A function takes the first type arguments of the call.
+    pub defaults: BTreeMap<String, Symbol>,
 }
 
 impl FuncDef {
+    /// The default of a field or parameter, whose type has type parameters. The program computes it once for each type, like a constant that is `lazy`.
+    pub fn is_lazy(&self) -> bool {
+        is_default(&self.name)
+    }
+
     /// The type of the result, with the `ref` that is written in front of it.
     pub fn given(&self) -> Ty {
         given(&self.result_permission, self.result.clone())

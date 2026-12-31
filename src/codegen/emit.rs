@@ -619,6 +619,10 @@ impl<'a> ModuleWriter<'a> {
                     self.compile(instance, &symbol, &signature)?
                 };
                 let linkage = if args.is_empty() { "" } else { "linkonce_odr " };
+                if program.env.func(*id).is_lazy() {
+                    self.define(linkage, &format!("{}.value", symbol), &symbol, &signature, code)?;
+                    return self.constant(&symbol, &signature.result, linkage);
+                }
                 self.define(linkage, &symbol, &symbol, &signature, code)
             }
             Instance::Const(id) => {
@@ -632,7 +636,7 @@ impl<'a> ModuleWriter<'a> {
                 let name = format!("{}.value", symbol);
                 let code = self.compile(instance, &name, &signature)?;
                 self.define("internal ", &name, &symbol, &signature, code)?;
-                self.constant(&symbol, &signature.result)
+                self.constant(&symbol, &signature.result, "")
             }
             Instance::Closure(_, args) => {
                 let signature = self.signature(instance);
@@ -914,8 +918,8 @@ impl<'a> ModuleWriter<'a> {
         let _ = write!(self.text, "\ndefine {}{} {}({}) nounwind \"probe-stack\"=\"inline-asm\" {{\n{}}}\n", linkage, result, name, param, code);
     }
 
-    /// A constant is computed when it is first used.
-    fn constant(&mut self, symbol: &str, ty: &Ty) -> Result<(), String> {
+    /// A constant is computed when it is first used. With a `linkage`, several modules can have it, and share one value.
+    fn constant(&mut self, symbol: &str, ty: &Ty, linkage: &str) -> Result<(), String> {
         let layout = self.layouts.of(ty)?;
         let part = |part: &str| quote(&format!("{}.{}", symbol, part));
         let (compute, stored, ready) = (part("value"), part("stored"), part("ready"));
@@ -946,14 +950,15 @@ impl<'a> ModuleWriter<'a> {
         };
         let _ = write!(
             self.text,
-            "{stored} = internal global [{size} x i8] zeroinitializer, align {align}\n\
-             {ready} = internal global i8 0\n\
-             define {result} {name}({params}) nounwind \"probe-stack\"=\"inline-asm\" {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
+            "{stored} = {shared}global [{size} x i8] zeroinitializer, align {align}\n\
+             {ready} = {shared}global i8 0\n\
+             define {linkage}{result} {name}({params}) nounwind \"probe-stack\"=\"inline-asm\" {{\n  %ready = load atomic i8, ptr {ready} acquire, align 1\n  \
              %is_ready = icmp eq i8 %ready, 1\n  br i1 %is_ready, label %use, label %enter\nenter:\n  \
              %is_first = call i1 @end_enter_constant(ptr {ready})\n  br i1 %is_first, label %compute, label %use\ncompute:\n{call}  \
              call void @end_leave_constant(ptr {ready})\n  br label %use\nuse:\n{retain}{give}}}\n",
             size = layout.size,
             name = quote(symbol),
+            shared = if linkage.is_empty() { "internal " } else { linkage },
         );
         Ok(())
     }

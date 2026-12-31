@@ -221,6 +221,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         claims: Claims::default(),
         made: None,
         rest: None,
+        defaults: Default::default(),
     }
 }
 
@@ -468,6 +469,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Fields(_)
             | ExprKind::Variants(_)
             | ExprKind::TypeName(_)
+            | ExprKind::Default(_)
             | ExprKind::Size(_)
             | ExprKind::Func(..)
             | ExprKind::Builtin

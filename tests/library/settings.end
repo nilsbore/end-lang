@@ -45,3 +45,21 @@ def test "a missing table is not an empty one" =
     let outer = fn(text: String) => Outer.fromToml(parseToml(text).orPanic().root()).mapErr(fn(error) => error.message)
     assertEqual(outer("limits = {}").toString(), "Ok(Outer(limits = Limits(least = None, most = None)))")
     assertEqual(outer("").toString(), "Err(limits is missing)")
+
+def type Limits2 = {least: i32 = 1, most: i32}
+def type Site without copy = {host: String, port: u16 = 80, tags: Vec[String] = ["new"], limits: Limits2 = Limits2(most = 9), title: Option[String] = Some("a page")}
+def FromToml & Limits2
+def FromToml & Site
+def ToString & Limits2
+def ToString & Site
+def test "a missing key gets the default of its field" =
+    let site = fn(text: String) => Site.fromToml(parseToml(text).orPanic().root()).mapErr(fn(error) => error.message).toString()
+    assertEqual(site("host = 'a'"), "Ok(Site(host = a, port = 80, tags = [new], limits = Limits2(least = 1, most = 9), title = Some(a page)))")
+    assertEqual(
+        site("host = 'a'\nport = 1\ntags = []\ntitle = 'b'\n[limits]\nmost = 3"),
+        "Ok(Site(host = a, port = 1, tags = [], limits = Limits2(least = 1, most = 3), title = Some(b)))",
+    )
+    assertEqual(site("port = 1"), "Err(host is missing)")
+    assertEqual(site("host = 'a'\nport = 'b'"), "Err(port should be an integer, but is a text)")
+    assertEqual(site("host = 'a'\nlimits = {least = 1}"), "Err(limits.most is missing)")
+    assertEqual(site("host = 'a'\nprot = 1"), "Err(prot has no meaning. There can be host, port, tags, limits, title)")

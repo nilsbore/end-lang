@@ -4031,3 +4031,94 @@ fn variables_and_branches_of_the_compiler() {
         rejects(&format!("{}{}", common, code), message);
     }
 }
+
+#[test]
+fn fields_can_have_defaults() {
+    let types = "def type P = {price: i64, count: i32 = 1}\ndef type Box for T: type without copy = {lazy items: Vec[T] = [], n: i32 = 2}\n";
+    let accepted = |source: &str| accepts(&format!("{}{}", types, source));
+    let rejected = |source: &str, message: &str| rejects(&format!("{}{}", types, source), message);
+    accepted("def f() -> P = P(price = 1)\ndef g() -> P = {price = 1}\ndef h() -> Box[String] = Box()\ndef i() -> Box[T] for T: type = Box(n = 1)");
+    accepted("def f(x: {price: i64}) -> P = P(**x)\ndef g(x: T) -> P for T: {price: i64, count: i32} = P(**x)\ndef h(x: T) -> P for T: {price: i64} = P(**x, count = 2)");
+    // Used before it is defined, and by itself
+    accepted("def type A = {n: i32 = many, p: P = P(price = 3)}\ndef many: i32 = P(price = 2).count");
+    rejected("def f() -> P = P(count = 1)", "missing field `price` of `P`");
+    rejected("def f(x: T) -> P for T: {price: i64} = P(**x)", "`x` can have a `count` that nobody knows about here, and `P` has a default for it. Add `count: i32` to the bound of `T`, or write `count = ...`");
+    rejected("def f(x: T) -> P for T: {price: i64} = {**x}", "`x` can have a `count`");
+    rejected("def f(x: T) -> P for T: {inner: {price: i64}} = P(**x.inner)", "`x.inner` can have a `count`");
+    accepted("def type W = {inner: {price: i64}}\ndef f(x: W) -> P = P(**x.inner)");
+    rejected("def f() -> {price: i64, count: i32} = {price = 1}", "missing field `count`");
+    rejected("def type A = {n: i32 = \"a\"}", "expected `i32`, found `String`");
+    rejected("def type A for T: type = {lazy n: Option[T] = Some(1)}", "expected `T`, found an integer");
+    rejected("def type A = {n: i32 = nope}", "`nope` is not defined");
+    rejected("def type A = {x: i32 = 1}\ndef type B = {x: i32 = 2}\ndef type C = A & B", "`x` has a default in `A` and in `B`. Add `{x: ... = ...}` to say which it is here");
+    // The type is only reported once.
+    let errors = run(&[("", "def type A = {n: Nope = 1}\ndef type B for T: type without copy = {lazy n: Vec[(T, Nope)] = []}")], 1).err().unwrap_or_default();
+    assert_eq!(errors, [":1: type `Nope` is not defined", ":2: type `Nope` is not defined"]);
+    // Private fields stay private.
+    let library = "export def type Closed = {name: String, private n: i32 = 1}\nexport def type Open = {n: i32 = own()}\ndef own() -> i32 = 3";
+    accepts_modules(&[("lib", library), ("main", "from lib import Open\ndef f() -> Open = Open()")]);
+    rejects_modules(&[("lib", library), ("main", "from lib import Closed\ndef f() -> Closed = Closed(name = \"a\")")], "`Closed` has private fields");
+}
+
+#[test]
+fn traits_can_use_defaults() {
+    let trait_ = "def trait Usual for T: type = {usual: () -> Vec[String]}\ndef type A = {n: i32, m: i32 = 1}\ndef Usual & A\n";
+    let offered = |body: &str| format!("{}def Usual.usual() -> Vec[String] for T: fields ToString =\n    let all: Vec[String] = []\n    const for field: F in T.fields:\n        {}\n    all", trait_, body);
+    accepts(&offered("if let Some(x) = field.default: all.mut.push(x.toString())"));
+    accepts(&offered("const if field.hasDefault: all.mut.push(field.name)"));
+    accepts(&offered("const if field.hasDefault: continue\n        let own: Option[F] = field.default\n        all.mut.push(own.isSome().toString())"));
+    rejects(&offered("const if field.default.isSome(): all.mut.push(field.name)"), "a `const` cannot use `field.default`");
+    rejects(&offered("all.mut.push(field.default)"), "expected `String`, found `Option[type of field]`");
+    accepts("def type A = {n: i32, m: i32 = 1}\ndef f() -> () =\n    const for field in A.fields: print(field.default)");
+    rejects("def type A = {n: i32, m: i32 = 1}\ndef f() -> () = print(A.fields[0].default)", "the compiler has to know which field this is");
+}
+
+#[test]
+fn parameters_can_have_defaults() {
+    let f = "def f(a: i32, b: i32 = 1, c: String = \"c\") -> i32 = a + b\n";
+    let accepted = |source: &str| accepts(&format!("{}{}", f, source));
+    let rejected = |source: &str, message: &str| rejects(&format!("{}{}", f, source), message);
+    accepted("def g() -> i32 = f(1) + f(1, 2) + f(1, c = \"d\") + f(b = 2, a = 1)");
+    accepted("def g() -> Vec[i32] = [1, 2].map(f)\ndef h() -> (i32, i32) -> i32 = f\ndef i() -> i32 = [1, 2].fold(0, f)");
+    accepted("def g(x: T) -> i32 for T: {a: i32, b: i32} = f(**x, c = \"d\")\ndef h(x: {a: i32}) -> i32 = f(**x)");
+    accepted("def g(x: T, lazy all: Vec[T] = [], lazy f: (T) -> T = fn(x) => x.share) -> i32 for T: type = all.len()\ndef h() -> i32 = g(\"a\") + g(1, [2])");
+    rejected("def g() -> i32 = f()", "`f` also needs `a: i32`");
+    rejected("def g() -> i32 = f(c = \"d\")", "`f` also needs `a: i32`");
+    rejected("def g() -> i32 = f(1, 2, \"c\", 4)", "`f` takes at most 3 arguments, but 4 were given");
+    rejected("def g() -> i32 = f(1, bb = 2)", "`f` has no parameter `bb`");
+    rejected("def g() -> i32 = f(1, a = 2)", "argument `a` is given twice");
+    rejected("def g(x: T) -> i32 for T: {a: i32} = f(**x)", "`x` can have a `b` that nobody knows about here, and `f` has a default for it. Add `b: i32` to the bound of `T`, or write `b = ...`");
+    rejected("def g() -> () -> i32 = f", "expected `() -> i32`, found `(i32, i32, String) -> i32`");
+    rejected("def g() -> i32 =\n    let all = f\n    all(1)", "takes 3 arguments, but 1 was given");
+    rejected("def g(a: i32, b: i32 = a) -> i32 = b", "`a` is not defined. A default is computed once, so it cannot use other fields or parameters");
+    rejected("def type P = {a: i32, b: i32 = a}", "`a` is not defined. A default is computed once");
+    rejected("def g(a: i32 = \"x\") -> i32 = a", "expected `i32`, found `String`");
+    rejected("def g(lazy a: T = 1) -> i32 for T: type = 1", "expected `T`, found an integer");
+    let show = "def trait Show for T: type = {show: (T, i32) -> String}\n";
+    rejects(&format!("{}def (Show & i32).show(x: i32, n: i32 = 1) -> String = \"\"", show), "a method of a trait cannot have a default");
+    // After `*values`, only a name gives them something.
+    let many = "def many(sep: String = \", \", *values: T) -> i32 for T: tuple type = 1\n";
+    accepts(&format!("{}def g() -> i32 = many() + many(1, 2) + many(1, sep = \"a\")", many));
+    // The type is only reported once.
+    let errors = run(&[("", "def g(a: Nope = 1) -> i32 = 1\ndef h(lazy a: Vec[(T, Nope)] = []) -> i32 for T: type = 1")], 1).err().unwrap_or_default();
+    assert_eq!(errors, [":1: type `Nope` is not defined", ":2: type `Nope` is not defined"]);
+}
+
+#[test]
+fn defaults_of_parameters_that_cannot_be() {
+    for (source, message) in [
+        ("def f(a: i32 = 1, b: i32) -> i32 = a", "`b` comes after `a`, which has a default, so it needs one too. Or write `b` before `a`"),
+        ("def f(a: mut i32 = 1) -> i32 = a", "a `mut` parameter changes something that the caller has, so it cannot have a default"),
+        ("def f(*a: T = 1) -> i32 for T: tuple type = 1", "this takes any number of arguments, also none, so it cannot have a default"),
+        ("def f(x: T, all: Vec[T] = []) -> i32 for T: type = 1", "the compiler computes this default, and does not know what `T` is. Write `lazy all: ...`, and the program computes it once for each type"),
+        ("def type A for T: type = {private n: i32 = f[T]()}", "Write `lazy n: ...`"),
+        ("def f(lazy a: i32) -> i32 = a", "`lazy` is about a default, so write `lazy a: ... = ...`, or leave it out"),
+        ("def type A = {lazy a: i32}", "`lazy` is about a default"),
+        ("def f() -> i32 = (fn(x = 1) => x)(2)", "expected `,` or `)`, found `=`"),
+    ] {
+        let errors = parse_program(source).expect_err(source);
+        assert!(errors[0].message.contains(message), "{}", errors[0].message);
+    }
+    // It is an ordinary name otherwise.
+    accepts("def type A = {lazy: i32 = 1}\ndef f(lazy: i32 = 2) -> i32 = lazy + A().lazy\ndef type B for T: type = {private lazy lazy: Option[T] = None}");
+}

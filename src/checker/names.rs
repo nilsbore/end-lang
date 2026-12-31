@@ -6,7 +6,7 @@ use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::library;
 use crate::packages::Imports;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The definitions of one module, in the order that their ids follow.
@@ -15,6 +15,8 @@ pub struct Names<'a> {
     /// What the package of the module can import.
     pub visible: Arc<Imports>,
     pub types: Vec<&'a DefType>,
+    /// For each of them, the constants and functions with the defaults of its fields.
+    pub defaults: Vec<BTreeMap<String, Symbol>>,
     pub traits: Vec<&'a Trait>,
     pub consts: Vec<&'a Const>,
     pub funcs: Vec<FuncAst<'a>>,
@@ -37,6 +39,8 @@ pub struct FuncAst<'a> {
     pub func: &'a Func,
     /// The `open` block it is in, as an index into `opens`.
     pub open: Option<usize>,
+    /// The constants and functions with the defaults of its parameters.
+    pub defaults: BTreeMap<String, Symbol>,
 }
 
 pub struct Import<'a> {
@@ -62,6 +66,7 @@ impl<'a> Names<'a> {
             path,
             visible,
             types: Vec::new(),
+            defaults: Vec::new(),
             traits: Vec::new(),
             consts: Vec::new(),
             funcs: Vec::new(),
@@ -84,6 +89,8 @@ impl<'a> Names<'a> {
                     let symbol = Symbol::Type(TypeId { module, index: names.types.len() });
                     names.define(&def.name.0, &def.name.1, symbol, def.exported);
                     names.types.push(def);
+                    let defaults = names.add_defaults(module, &def.defaults);
+                    names.defaults.push(defaults);
                 }
                 Def::Trait(def) => {
                     let symbol = Symbol::Trait(TraitId { module, index: names.traits.len() });
@@ -101,7 +108,9 @@ impl<'a> Names<'a> {
                         let symbol = Symbol::Func(FuncId { module, index: names.funcs.len() });
                         names.define(&func.ident, &func.ident_span, symbol, func.exported);
                     }
-                    names.funcs.push(FuncAst { func, open });
+                    let place = names.funcs.len();
+                    names.funcs.push(FuncAst { func, open, defaults: BTreeMap::new() });
+                    names.funcs[place].defaults = names.add_defaults(module, &func.defaults);
                 }
                 Def::Open(open) => {
                     open_blocks.push(names.opens.len());
@@ -142,6 +151,24 @@ impl<'a> Names<'a> {
             }
         }
         names
+    }
+
+    fn add_defaults(&mut self, module: usize, values: &'a [(String, Default)]) -> BTreeMap<String, Symbol> {
+        let mut found = BTreeMap::new();
+        for (name, value) in values {
+            let symbol = match value {
+                Default::Const(value) => {
+                    self.consts.push(value);
+                    Symbol::Const(ConstId { module, index: self.consts.len() - 1 })
+                }
+                Default::Func(func) => {
+                    self.funcs.push(FuncAst { func, open: None, defaults: BTreeMap::new() });
+                    Symbol::Func(FuncId { module, index: self.funcs.len() - 1 })
+                }
+            };
+            found.insert(name.clone(), symbol);
+        }
+        found
     }
 
     fn define(&mut self, name: &'a str, span: &Span, symbol: Symbol, exported: bool) {

@@ -1,0 +1,44 @@
+# Parameters that can be left out, since the function says what they are then
+def usual: Vec[String] = ["u"]
+def words(all: Vec[String], sep: String = ", ", limit: i32 = 100) -> String = all.items().take(limit).join(sep)
+def first(x: T, lazy others: Vec[T] = [], lazy n: Option[T] = None) -> i32 for T: type = others.len() + (if n.isSome(): 10 else: 0)
+def both(a: i32 = 1, b: i32 = 2) -> i32 = a * 10 + b
+def tell(end: String, sep: String = "-", *values: T) -> String for T: tuple ToString = join([const for x in values: x.toString()], sep) + end
+def named(sep: String = "-", **fields: T) -> String for T: fields ToString = join([const for f in T.fields: f.name + f.of(fields).toString()], sep)
+def own(list: given Vec[String] = usual, f: (i32) -> i32 = fn(x) => x + 1) -> Vec[String] =
+    list.mut.push(f(1).toString())
+    list
+def type Box for T: type without copy = {items: Vec[T]}
+def Box[T].of(lazy items: given Vec[T] = []) -> Box[T] for T: type = {items = items.give}
+def Box[T].add(self: mut Box[T], x: given T, times: i32 = 1) -> i32 for T: type =
+    self.items.mut.push(x.give)
+    times
+open Box[T] for T: type
+def grow(self: Box[T], lazy more: Vec[T] = [], by: i32 = 3) -> i32 = self.items.len() + more.len() + by
+close Box[T]
+def type Conf without copy = {all: Vec[String], sep: String}
+def shout(text: String, mark: String = "!") -> String = text + mark
+def wait(work: () -> i32, n: i32 = 2) -> i32 = work() * n
+open Conf
+def words(self: Conf, limit: i32 = 1) -> String = words(**self, limit = limit)
+close Conf
+open Other
+def words(self: Other, limit: i32 = 2) -> String = words(["r", "s", "t"], limit = limit)
+close Other
+def type Other = {n: i32}
+def main() -> () =
+    print(words(["a", "b"]), words(["a", "b"], "+"), words(["a", "b", "c"], limit = 2), words(limit = 1, all = ["z", "y"]))
+    print(first(1), first("a", ["b"]), first("a", n = Some("c")))
+    print(both(), both(3), both(b = 5), both(b = 6, a = 7), both(*(8, 9)))
+    print(tell("."), tell("!", 1, "a"), tell("!", sep = "+", 1, "a"), tell("!", 1, 2, sep = "+"))
+    print(named(a = 1, b = "x"), named(a = 1, b = 2, sep = "+"))
+    print(own(), own(["k"], fn(x) => x * 7), own(), usual)
+    let b: Box[i32] = Box.of()
+    print(b.mut.add(5), b.mut.add(6, 2), b.mut.add(7, times = 3), b.grow(), b.grow([1]), b.grow(by = 0))
+    let conf = {all = ["p", "q"], sep = "/"}
+    print(words(**conf), words(**{all = ["p", "q"]}), words(**conf, limit = 1))
+    print(["a"].map(shout), ["a"].map(fn(t) => shout(t, "?")), [1, 2].fold(0, both))
+    print(wait(fn() => 4), wait(n = 3, work = fn() => 4))
+    print(conf_(["m", "n"]).words(), Other(n = 1).words(), Other(n = 1).words(limit = 3))
+
+def conf_(all: given Vec[String], sep: String = "/") -> Conf = {all = all.give, sep}

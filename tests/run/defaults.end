@@ -1,0 +1,91 @@
+# Fields that can be left out, since the type says what they are then
+def port: u16 = 80
+def names: Vec[String] = ["a", "b"]
+def type Server without copy = {
+    host: String,
+    # The usual one
+    port: u16 = port,
+    timeout: f64 = 30.0,
+    tags: Vec[String] = [],
+    names: Vec[String] = names,
+    other: Option[i32] = None,
+}
+def ToString & Server
+def type Box for T: type without copy = {lazy items: Vec[T] = [], count: i32 = 0, lazy first: Option[T] = None}
+def ToString & Box[T] for T: ToString
+def type Big without copy = Server & {size: i32, port: u16 = 8080}
+def ToString & Big
+def type A = {x: i32 = 1, y: i32 = 2}
+def ToString & A
+def type B = {a: A = A(x = 5), b: String = "b"}
+def ToString & B
+def show(s: Server) -> () = print(s)
+def main() -> () =
+    let s = Server(host = "h")
+    s.tags.mut.push("new")
+    print(s)
+    print(Server(host = "h", port = 1))
+    show({host = "g", tags = ["q"]})
+    let b: Box[i32] = Box(count = 3)
+    b.items.mut.push(4)
+    print(b)
+    print(Big(size = 1, host = "z"))
+    print(Big(**s.share, size = 1))
+    print(A())
+    let a: A = {y = 3}
+    print(a)
+    print(B())
+    const for f in A.fields: print(f.name, f.default)
+    const for f in Server.fields:
+        const if f.default.isSome(): print(f.name)
+    owned()
+    shapes()
+    print(Usual(a = 1).unusual(), Usual(a = 1, b = "x", c = None).unusual())
+    let own: Open[String] = {n = 1}
+    print(own.unusual())
+    print(Usual.fields.filter(fn(f) => not f.hasDefault).map(fn(f) => f.name))
+
+# Nobody else sees what happens to a default
+def owned() -> () =
+    let a = Server(host = "a")
+    let b = Server(host = "b")
+    a.names.mut.push("c")
+    let taken = b.names.give
+    taken.mut.push("d")
+    print(a.names, taken, names, Server(host = "c").names)
+    let tree = Tree(value = 1, inner = [Tree(value = 2), Tree()])
+    tree.inner[1].inner.mut.push(Tree(value = 3))
+    print(tree.total(), Tree().total())
+
+def type Tree without copy = {value: i32 = 10, inner: Vec[Tree] = []}
+def Tree.total(self: Tree) -> i32 = self.value + self.inner.fold(0, fn(sum, tree) => sum + tree.total())
+
+# With several types for the same field, the nearest one decides
+def type Left = {x: i32 = 1, y: i32}
+def type Right = {x: i32 = 2}
+def type Both = Left & Right & {x: i32 = 3}
+def type Below = Both & {z: i32 = 4}
+def type Priced = {price: i64, count: i32 = 1}
+def known(x: {price: i64}) -> Priced = {**x}
+def open_(x: T) -> Priced for T: {price: i64} = Priced(**x, count = 2)
+def width: i32 = Both(y = 0).x
+def shapes() -> () =
+    let below = Below(y = 5)
+    print(below.x, below.y, below.z)
+    let row: Array[i32, width] = Array.filled(1)
+    print(row.len(), known(Priced(price = 5, count = 7)).count, open_(Priced(price = 5)).count)
+
+# A trait can use them
+def trait Unusual for T: type = {unusual: (T) -> String}
+def Unusual.unusual(self: T) -> String for T: fields (ToString & Equal) =
+    let text = T.name
+    const for field in T.fields:
+        const if field.hasDefault: text = text + " ?"
+        match field.default:
+        | Some(usual) => if usual != field.of(self): text = text + field.name + "=" + field.of(self).toString()
+        | None => text = text + " " + field.name + "!" + field.of(self).toString()
+    text
+def type Usual = {a: i32, b: String = "b", c: Option[i32] = Some(3)}
+def type Open for T: type = {lazy a: Option[T] = None, n: i32 = 7}
+def Unusual & Usual
+def Unusual & Open[T] for T: ToString & Equal

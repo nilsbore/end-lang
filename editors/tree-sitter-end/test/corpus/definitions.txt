@@ -990,3 +990,69 @@ def f() -> T =
                 (identifier))
               (expression_statement
                 (identifier)))))))))
+
+==================
+Defaults of fields
+==================
+
+def type Server = {host: String, port: u16 = 80, private lazy tags: Vec[String] = [], lazy: i32}
+
+---
+
+(source_file
+  (type_definition
+    (type_identifier)
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (integer))
+      (field_declaration
+        (private)
+        (lazy)
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (list))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)))))
+
+======================
+Defaults of parameters
+======================
+
+def join(words: Vec[String], sep: String = ", ", lazy limit: i32 = 1 + 2) -> String = sep
+
+---
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)
+        (string
+          (string_content)))
+      (parameter
+        (lazy)
+        (identifier)
+        (type_identifier)
+        (binary_expression
+          (integer)
+          (integer))))
+    (type_identifier)
+    (identifier)))

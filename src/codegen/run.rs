@@ -9,7 +9,7 @@ use super::emit::{Definition, Instance, ModuleWriter};
 use super::layout::NOT_KNOWN;
 use super::natives::{self, Native};
 use super::numbers::{self, Wrong};
-use crate::ast::BinaryOp;
+use crate::ast::{shown_constant, BinaryOp};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
 use crate::mir::{self, Index, Kind, Shape, TypeId};
@@ -198,6 +198,8 @@ enum Entry {
     Code(Rc<Code>),
     Native(Native),
     Constant(ConstId),
+    /// `FuncDef::is_lazy`, only in a whole program
+    Lazy(Rc<Code>),
     /// Only in a whole program: `taskResult`. A task is its function here, which runs when somebody waits for it. It changes nothing outside, so
     /// nobody can tell.
     Task,
@@ -213,6 +215,8 @@ struct Frame {
     target: usize,
     /// If it computes a constant.
     constant: Option<Task>,
+    /// If the program only computes this once: its position in `entries`.
+    lazy: Option<usize>,
 }
 
 /// A constant that is being computed. Each has limits of its own. So it makes no difference which of them comes first.
@@ -325,6 +329,8 @@ pub struct Machine<'w, 'a> {
     depth: usize,
     /// Whether the constant that is being computed has used something hidden.
     has_hidden: bool,
+    /// The values of `Entry::Lazy`, by their positions.
+    lazy: HashMap<usize, Value>,
     pub constants: HashMap<ConstId, State>,
     pub mistakes: Vec<Mistake>,
     /// The modules whose functions were used.
@@ -352,6 +358,7 @@ impl<'w, 'a> Machine<'w, 'a> {
             depth: 0,
             has_hidden: false,
             constants: HashMap::new(),
+            lazy: HashMap::new(),
             mistakes: Vec::new(),
             read: BTreeSet::new(),
             shown: None,
@@ -823,7 +830,19 @@ impl<'w, 'a> Machine<'w, 'a> {
             let instance = instance.clone();
             self.entries[entry] = self.load(&instance)?;
         }
+        if let Some(value) = self.lazy.get(&entry) {
+            let value = value.clone();
+            self.count_copy(&value)?;
+            self.stack[target] = value;
+            self.frames.last_mut().expect("somebody has called it").statement += 1;
+            return Ok(());
+        }
+        let mut lazy = None;
         let code = match &self.entries[entry] {
+            Entry::Lazy(code) => {
+                lazy = Some(entry);
+                code.clone()
+            }
             Entry::Code(code) => code.clone(),
             Entry::Native(native) => {
                 let (call, extra) = (native.call, native.extra);
@@ -853,7 +872,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         self.work(code.locals / 8)?;
         self.has_hidden |= code.is_hidden;
         self.stack.resize(new + code.locals, Value::Nothing);
-        self.frames.push(Frame { code, base: new, block: 0, statement: 0, target, constant: None });
+        self.frames.push(Frame { code, base: new, block: 0, statement: 0, target, constant: None, lazy });
         Ok(())
     }
 
@@ -897,7 +916,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
         let def = self.writer.program.env.const_(id);
         if def.is_lazy && self.shown.is_none() {
-            return impossible(format!("it needs `{}`, which is `lazy`", def.name));
+            return impossible(format!("it needs {}, which is `lazy`", shown_constant(&def.name)));
         }
         let code = self.translated(&Instance::Const(id))?;
         self.constants.insert(id, State::Running);
@@ -907,13 +926,13 @@ impl<'w, 'a> Machine<'w, 'a> {
         }
         self.depth = self.frames.len();
         self.stack.resize(new + code.locals, Value::Nothing);
-        self.frames.push(Frame { code, base: new, block: 0, statement: 0, target, constant: Some(task) });
+        self.frames.push(Frame { code, base: new, block: 0, statement: 0, target, constant: Some(task), lazy: None });
         Ok(())
     }
 
     fn leave(&mut self) -> Done<()> {
         let frame = self.frames.last().expect("something runs");
-        let (base, target) = (frame.base, frame.target);
+        let (base, target, frame_lazy) = (frame.base, frame.target, frame.lazy);
         let result = std::mem::replace(&mut self.stack[base + frame.code.result], Value::Nothing);
         if let Some(task) = &frame.constant {
             let id = task.id;
@@ -925,6 +944,10 @@ impl<'w, 'a> Machine<'w, 'a> {
             if self.shown.is_none() {
                 self.work = task.work;
             }
+        }
+        if let Some(entry) = frame_lazy {
+            self.keep(&result)?;
+            self.lazy.insert(entry, result.clone());
         }
         self.frames.pop();
         self.stack.truncate(base);
@@ -1099,7 +1122,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         self.stack.extend(args);
         let code = self.translated(&instance)?;
         self.stack.resize(1 + code.locals, Value::Nothing);
-        self.frames.push(Frame { code, base: 1, block: 0, statement: 0, target: 0, constant: None });
+        self.frames.push(Frame { code, base: 1, block: 0, statement: 0, target: 0, constant: None, lazy: None });
         self.run(0)?;
         Ok(std::mem::replace(&mut self.stack[0], Value::Nothing))
     }
@@ -1139,6 +1162,13 @@ impl<'w, 'a> Machine<'w, 'a> {
         if let Instance::Func(id, _) = instance {
             let program = self.writer.program;
             let Some(func) = program.known_func(*id) else { return Err(Failure::Follows) };
+            let def = program.env.func(*id);
+            if def.is_lazy() {
+                if self.shown.is_none() {
+                    return impossible(format!("it needs {}, which is `lazy`", shown_constant(&def.name)));
+                }
+                return Ok(Entry::Lazy(self.translated(instance)?));
+            }
             if func.builtin {
                 let name = &program.env.func(*id).name;
                 if program.env.modules[id.module].has_c {

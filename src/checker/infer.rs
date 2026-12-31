@@ -370,6 +370,38 @@ impl<'a> Infer<'a> {
             })
     }
 
+    /// What this field is if nobody says it. The nearest type decides, so a type can have another default than what it is made from.
+    pub fn default(&self, ty: &Ty, field: &str) -> Option<(Symbol, Vec<Ty>)> {
+        match &self.defaults(ty, field)[..] {
+            [(_, symbol, args)] => Some((*symbol, args.clone())),
+            _ => None,
+        }
+    }
+
+    /// Two types with different defaults for a field, neither of which is nearer.
+    pub fn two_defaults(&self, ty: &Ty, field: &str) -> Option<(TypeId, TypeId)> {
+        match &self.defaults(ty, field)[..] {
+            [(first, ..), (other, ..), ..] => Some((*first, *other)),
+            _ => None,
+        }
+    }
+
+    fn defaults(&self, ty: &Ty, field: &str) -> Vec<(TypeId, Symbol, Vec<Ty>)> {
+        let facts = self.facts(ty);
+        let mut found = Vec::new();
+        let mut nearest = 0;
+        for (id, args, distance) in facts.named {
+            if !found.is_empty() && distance > nearest {
+                break;
+            }
+            if let Some(symbol) = self.env.type_(id).defaults.get(field) {
+                nearest = distance;
+                found.push((id, *symbol, args));
+            }
+        }
+        found
+    }
+
     /// Whether a type has fields that the module being checked cannot see.
     fn hides(&self, id: TypeId) -> bool {
         self.viewer.map_or(false, |viewer| viewer != id.module) && !self.env.type_(id).private.is_empty()

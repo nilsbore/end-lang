@@ -1,0 +1,7 @@
+# The modules use the same default for the same type, so it is computed once
+from lib import Box, fresh
+from other import three
+def mine(lazy all: Vec[String] = fresh().items.share) -> i32 = all.len()
+def main() -> () =
+    let tasks = [1, 2, 3, 4].map(fn(i) => spawn(fn() => fresh().items.len() + mine()))
+    print(tasks.map(fn(t) => t.wait()), three(), mine())

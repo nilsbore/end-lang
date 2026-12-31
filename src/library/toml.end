@@ -137,7 +137,7 @@ export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
 # Reading into types
 
 # Types that can be read from TOML. `def FromToml & Settings` takes it for all fields under their names, and for an enum: `"Nothing"`, `{Circle = 2}` or `{Rect = [2, 3]}`.
-# A field without a key is an error, unless its type is an `Option`. Other keys are errors too, since somebody could have misspelled one.
+# A field without a key is what the type says, as in `port: u16 = 80`, or `None` for an `Option`. Otherwise, that is an error. Other keys are errors too, since somebody could have misspelled one.
 export def trait FromToml for T: type = {
     fromToml: (Part) -> Result[T, Missing | WrongType],
 }
@@ -153,7 +153,11 @@ export def Part.read(self: Part, key: String) -> Result[T, Missing | WrongType] 
 
 def FromToml.fromToml(part: Part) -> Result[T, Missing | WrongType] for T: fields FromToml =
     part.only(T.fields.map(fn(field) => field.name))?
-    Ok(T(const for field in T.fields: field = part.read(field.name)?))
+    Ok(T(const for field: F in T.fields: field = match field.default:
+        | None => part.read(field.name)?
+        | Some(usual) => match part.find(field.name)?:
+            | Some(found) => F.fromToml(found)?
+            | None => usual.give))
 
 def FromToml.fromToml(part: Part) -> Result[T, Missing | WrongType] for T: variants FromToml =
     let (name, inner) = part.variant()?

@@ -236,13 +236,11 @@ impl<'a> Module<'a> {
             let start = self.lines[self.line_of(offset)];
             self.text[start..offset].iter().all(|c| c.is_whitespace())
         };
-        // `private` is the token before the name.
-        let start = |field: &crate::ast::Item| match field.private {
-            true => self.tokens[self.token_at(field.name_span.start) - 1].1.start,
-            false => field.name_span.start,
-        };
+        // `private` and `lazy` are the tokens before the name.
+        let before = |field: &crate::ast::Item, count: usize| self.tokens[self.token_at(field.name_span.start) - count].1.start;
+        let start = |field: &crate::ast::Item| before(field, field.private as usize + field.is_lazy as usize);
         let has_public = fields.iter().any(|field| !field.private);
-        let ends_alone = fields.last().map_or(false, |field| self.line_of(field.ty.1.end) < self.line_of(ty.1.end - 1));
+        let ends_alone = fields.last().map_or(false, |field| self.line_of(field.end()) < self.line_of(ty.1.end - 1));
         if has_public && ends_alone && fields.iter().all(|field| is_first_in_line(start(field))) {
             // Whole lines, with the comments above them.
             for field in fields.iter().filter(|field| field.private) {
@@ -250,7 +248,7 @@ impl<'a> Module<'a> {
                 while comment_line(&self.line(first - 1)).is_some() {
                     first -= 1;
                 }
-                let last = self.line_of(field.ty.1.end);
+                let last = self.line_of(field.end());
                 pieces.push(Piece::Source(*next..self.lines[first]));
                 *next = self.lines[last + 1];
             }
@@ -262,7 +260,7 @@ impl<'a> Module<'a> {
             if index > 0 {
                 pieces.push(Piece::Text(", "));
             }
-            pieces.push(Piece::Source(field.name_span.start..field.ty.1.end));
+            pieces.push(Piece::Source(start(field)..field.end()));
         }
         pieces.push(Piece::Text("}"));
         *next = ty.1.end;
@@ -772,7 +770,7 @@ fn highlighted(text: &[char], tokens: &[Spanned<Token>], span: Span, link: &dyn 
         };
         let is_keyword = match token {
             Token::Ident(_) => is(0, "without") && is(1, "copy") || is(0, "copy") && is(-1, "without")
-                || is(0, "lazy") && index > 0 && tokens[index - 1].0 == Token::Def && matches!(tokens.get(index + 1), Some((Token::Ident(_), _))),
+                || is(0, "lazy") && matches!(tokens.get(index + 1), Some((Token::Ident(_), _))),
             // Some words are names after a dot, as in `File.open(path)`.
             Token::Open | Token::Close | Token::From | Token::Import if index > 0 && tokens[index - 1].0 == Token::Dot => false,
             Token::BoolType | Token::CharType | Token::Wildcard | Token::Bool(_) => false,
