@@ -7,7 +7,7 @@
 use super::build::{self, Built, Interned};
 use super::constants::Writing;
 use super::layout::{Kind as LayoutKind, Layout, Layouts};
-use super::{Ending, Generated, Program, Start};
+use super::{Ending, Generated, Graph, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::foreign::{self, Cross, Gives};
 use crate::checker::permissions::{is_mut, passing, Passing};
@@ -79,6 +79,8 @@ pub enum Definition {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ClosureId {
     pub definition: Definition,
+    /// If the function around it is written once for all tuples or records.
+    pub shape: Option<PartsShape>,
     pub path: Vec<usize>,
 }
 
@@ -90,12 +92,16 @@ impl ClosureId {
         }
     }
 
-    fn graph<'a>(&self, program: &'a Program) -> &'a ir::Function {
-        let graph = match self.definition {
-            Definition::Func(id) => program.func(id),
-            Definition::Const(id) => program.const_(id),
-        };
-        self.path.iter().fold(graph, |graph, index| &graph.closures[*index])
+    /// The graph of the definition. `inside` finds the one of this function in there.
+    fn whole<'a>(&self, program: &'a Program) -> Graph<'a> {
+        match self.definition {
+            Definition::Func(id) => program.graph(id, self.shape.as_ref()),
+            Definition::Const(id) => Graph::Written(program.const_(id)),
+        }
+    }
+
+    fn inside<'a>(&self, whole: &'a ir::Function) -> &'a ir::Function {
+        self.path.iter().fold(whole, |graph, index| &graph.closures[*index])
     }
 }
 
@@ -275,31 +281,24 @@ impl<'a> ModuleWriter<'a> {
         match instance {
             Instance::Const(id) => const_symbol(env, *id),
             Instance::Func(id, args) => {
-                let def = env.func(*id);
-                let owner = match &def.owner {
-                    Owner::Module => String::new(),
-                    Owner::Type(ty) => format!("{}.", self.type_symbol(ty)),
-                    Owner::Impl(id) => {
-                        let def = env.impl_(*id);
-                        let mut trait_ = env.trait_(def.trait_.id).name.clone();
-                        if !def.trait_.args.is_empty() {
-                            let args: Vec<_> = def.trait_.args.iter().map(|ty| self.type_symbol(ty)).collect();
-                            trait_ += &format!("[{}]", args.join(","));
-                        }
-                        let path = &env.modules[def.trait_.id.module].path;
-                        format!("{}.{}^{}.", path, trait_, self.type_symbol(&def.target))
-                    }
-                };
                 let args: Vec<_> = args.iter().map(|ty| self.type_symbol(ty)).collect();
                 let args = if args.is_empty() { args.concat() } else { format!("[{}]", args.join(",")) };
-                format!("{}:{}{}{}", env.modules[id.module].path, owner, def.name, args)
+                format!("{}:{}{}", env.modules[id.module].path, env.full_name(*id), args)
             }
             Instance::Borrowing(id, args) => {
                 format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))
             }
             Instance::Closure(id, args) => {
                 let definition = match id.definition {
-                    Definition::Func(id) => Instance::Func(id, args.clone()),
+                    // With the tuple or record again, whose names belong to the symbol.
+                    Definition::Func(func) => Instance::Func(func, match (&id.shape, env.any_shape(func)) {
+                        (Some(shape), Some(whole)) => {
+                            let (before, rest) = args.split_at(whole);
+                            let (inside, after) = rest.split_at(shape.len());
+                            [before, &[shape.with(inside.to_vec())], after].concat()
+                        }
+                        _ => args.clone(),
+                    }),
                     Definition::Const(id) => Instance::Const(id),
                 };
                 let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
@@ -366,7 +365,8 @@ impl<'a> ModuleWriter<'a> {
                 signature
             }
             Instance::Closure(id, args) => {
-                let graph = id.graph(self.program);
+                let whole = id.whole(self.program);
+                let graph = id.inside(&whole);
                 let ty = |local: &LocalDef| local.ty.subst(args).erased();
                 let passing = |local: &LocalDef| match local.kind {
                     LocalKind::Pointer => Passing::Mut,
@@ -657,12 +657,22 @@ impl<'a> ModuleWriter<'a> {
     /// The last form of a function with these types, before anything has checked it. That is all that somebody needs who only wants to run it.
     pub fn form(&mut self, instance: &Instance, symbol: &str, signature: &Signature) -> Result<Built, String> {
         let program = self.program;
-        let whole = |definition: Definition| ClosureId { definition, path: Vec::new() };
+        let whole = |definition: Definition, shape: Option<PartsShape>| ClosureId { definition, shape, path: Vec::new() };
         let made;
+        let own;
+        let found: Graph;
         let (graph, definition, args): (&ir::Function, Option<ClosureId>, &[Ty]) = match instance {
-            Instance::Func(id, args) => (program.func(*id), Some(whole(Definition::Func(*id))), args),
-            Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id))), &[]),
-            Instance::Closure(id, args) => (id.graph(program), Some(id.clone()), args),
+            Instance::Func(id, args) => {
+                let (shape, flat) = program.shape_of(*id, args).unzip();
+                own = flat.unwrap_or_else(|| args.clone());
+                found = program.graph(*id, shape.as_ref());
+                (&found, Some(whole(Definition::Func(*id), shape)), &own)
+            }
+            Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id), None)), &[]),
+            Instance::Closure(id, args) => {
+                found = id.whole(program);
+                (id.inside(&found), Some(id.clone()), args)
+            }
             Instance::Choose(id, member, ty) => {
                 made = build::choosing(signature, *id, *member, ty);
                 (&made, None, &[])
@@ -680,10 +690,15 @@ impl<'a> ModuleWriter<'a> {
 
     /// The module of the source code of a function.
     pub fn home(&self, instance: &Instance) -> usize {
+        let env = self.program.env;
+        let constant = |id: &ConstId| env.const_(*id).nameless.unwrap_or(id.module);
         match instance {
-            Instance::Func(id, _) | Instance::Borrowing(id, _) => id.module,
-            Instance::Const(id) => id.module,
-            Instance::Closure(id, _) => id.module(),
+            Instance::Func(id, _) | Instance::Borrowing(id, _) => env.written(*id).module,
+            Instance::Const(id) => constant(id),
+            Instance::Closure(id, _) => match id.definition {
+                Definition::Func(id) => env.written(id).module,
+                Definition::Const(id) => constant(&id),
+            },
             _ => self.module,
         }
     }

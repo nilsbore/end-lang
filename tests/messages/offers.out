@@ -1,0 +1,52 @@
+Error: `name` is `String`, which does not implement `Show`
+   ╭─[ tests/messages/offers.end:9:5 ]
+   │
+ 9 │ def Show & Person
+   │     ──────┬──────
+   │           ╰──────── here
+   │
+   │ Help: Without that, write `show` yourself
+───╯
+
+Error: `Color` has variants and no fields, and `Show` only offers `show` to types with fields
+    ╭─[ tests/messages/offers.end:11:5 ]
+    │
+ 11 │ def Show & Color
+    │     ──────┬─────
+    │           ╰─────── here
+    │
+    │ Help: Write it yourself
+────╯
+
+Error: `Point` does not implement `ToString`
+    ╭─[ tests/messages/offers.end:14:5 ]
+    │
+ 14 │     print(p)
+    │     ──┬──
+    │       ╰──── `print` asks for it
+    │
+    │ Help: Write `def ToString & Point` to go through all fields, or `toString` yourself
+────╯
+
+Error: `Point` has no method `show`
+    ╭─[ tests/messages/offers.end:15:13 ]
+    │
+ 15 │     print(p.show())
+    │             ──┬─
+    │               ╰─── here
+    │
+    │ Help: `Show` has it, so write `def Show & Point`. Its fields are `x`, `y`
+────╯
+
+Error: `+` cannot be applied to `String` and an integer
+    ╭─[ tests/messages/offers.end:16:45 ]
+    │
+ 16 │     const for field in Person.fields: print(field.of(Person(name = "Ada", age = 36)) + 1)
+    │               ──┬──                         ──────────────────────┬─────────────────────
+    │                 ╰───────────────────────────────────────────────────────────────────────── this is `name`, which is `String` in round 1
+    │                                                                   │
+    │                                                                   ╰─────────────────────── here
+    │
+    │ Help: Use `.toString()` on the right side
+────╯
+

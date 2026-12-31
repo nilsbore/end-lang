@@ -91,6 +91,7 @@
 [
   "def"
   "fn"
+  "const"
 ] @keyword.function
 
 (test) @keyword.function
@@ -108,6 +109,7 @@
   "mut"
   (private)
   (lazy)
+  (fields)
   (without_copy)
 ] @keyword.storage.modifier
 

@@ -32,6 +32,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         nesting: 0,
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
+        consts: 0,
     };
     let mut defs = Vec::new();
     let mut errors = Vec::new();
@@ -81,6 +82,8 @@ struct Parser {
     nesting: usize,
     /// See `Program`.
     maybe_sizes: BTreeSet<String>,
+    /// How many `const` there were so far.
+    consts: usize,
 }
 
 // Token access
@@ -176,9 +179,6 @@ impl Parser {
             ("`(` or `:` after the name", _, Token::Less) => {
                 "Type parameters come last, as in `def name(x: T) -> T for T: type = ...`".to_string()
             }
-            ("`(` or `:` after the name", Some(Token::Ident(word)), Token::Ident(name)) if word == "const" => {
-                format!("Every `def {}: T = ...` is a constant", name)
-            }
             ("`->`", _, _) => "Every function says what it gives, as in `-> i32`, or `-> ()` for nothing".to_string(),
             ("`:`", Some(Token::Ident(name)), Token::Comma | Token::RParen) => {
                 format!("Every parameter has a type, as in `{}: i32`", name)
@@ -202,9 +202,8 @@ impl Parser {
             ("an expression", Some(Token::Star), Token::Star) => {
                 "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
             }
-            ("an expression", Some(Token::LBracket), Token::Star) => "Lists are put together with `+`".to_string(),
-            ("an expression", Some(Token::LParen | Token::Comma), Token::Star) => {
-                "A tuple is taken apart first, as in `let (a, b) = pair`. For the fields of a value, there is `**`".to_string()
+            ("an expression", _, Token::Star) => {
+                "`*` stands for several values, so it is only possible in brackets, as in `f(*pair)`, `(*pair, 1)` and `[*pair]`".to_string()
             }
             ("an expression", _, Token::Let) => {
                 "In a condition, it is directly after `if`, `elif`, `while` or an `and` between conditions, and never next to `or`".to_string()
@@ -222,7 +221,7 @@ impl Parser {
                 "A variable is changed on a line of its own. To compare, write `==`".to_string()
             }
             ("end of line", _, Token::FatArrow) => "A function without a name starts with `fn`, as in `fn x => x + 1`".to_string(),
-            ("end of line", Some(Token::Ident(word)), Token::Ident(_)) if matches!(&word[..], "var" | "val" | "const") => {
+            ("end of line", Some(Token::Ident(word)), Token::Ident(_)) if matches!(&word[..], "var" | "val") => {
                 "Write `let name = ...`".to_string()
             }
             ("`,` or `)`", Some(Token::Ident(name)), Token::Colon) => format!("Write `{} = ...` to name an argument", name),
@@ -571,6 +570,9 @@ impl Parser {
                 }
             }
         }
+        if let (Token::Const, Token::Ident(name)) = (self.peek(), self.peek_at(1)) {
+            return self.error(format!("every `def {}: T = ...` is a constant. Leave out the `const`", name));
+        }
         // `def (Show & Box).show(...)`
         let parenthesized = self.at(&Token::LParen);
         if !parenthesized && !matches!(self.peek(), Token::Ident(_)) && !is_builtin_type(self.peek()) {
@@ -605,30 +607,7 @@ impl Parser {
     /// `def Equal & Pair[T] for T: Equal`
     fn implement(&mut self, ty: Spanned<Type>) -> Parse<Implement> {
         let generics = self.optional_generics()?;
-        let span = &ty.1;
-        let is_equal = |ty: &Type| matches!(ty, Type::Ident(name) if name.path.len() == 1 && name.path[0].0 == "Equal");
-        let target = match &ty.0 {
-            Type::Intersection(a, b) if is_equal(&a.0) => Some(&**b),
-            Type::Intersection(a, b) if is_equal(&b.0) => Some(&**a),
-            _ => None,
-        };
-        let equals = target.map(|target| {
-            let param = |name: &str| Item { name: name.to_string(), name_span: span.clone(), ty: target.clone(), private: false };
-            let nothing = Expr::Literal(Literal::Bool(true));
-            Func {
-                ty: Some(ty.clone()),
-                ident: "equals".to_string(),
-                ident_span: span.clone(),
-                args: vec![param("a"), param("b")],
-                rtn: (Type::Literal(LiteralType::Bool), span.clone()),
-                generics: generics.clone(),
-                body: Box::new(AssignExpr::Expr(Box::new((nothing, span.clone())))),
-                exported: false,
-                is_derived: true,
-                is_test: false,
-            }
-        });
-        Ok(Implement { open: Open { ty, generics, exported: false }, equals })
+        Ok(Implement { open: Open { ty, generics, exported: false } })
     }
 
     fn constant(&mut self, is_lazy: bool) -> Parse<Const> {
@@ -659,17 +638,19 @@ impl Parser {
             false => (Type::Tuple(Vec::new()), ident_span.clone()),
         };
         self.expect(Token::Assign)?;
+        let consts = self.consts;
         let body = Box::new(self.function_body()?);
         Ok(Func {
             ty: None,
             ident: format!("{:?}", name),
             ident_span,
             args: Vec::new(),
+            rest: None,
             rtn,
             generics: None,
             body,
             exported: false,
-            is_derived: false,
+            has_const: self.consts > consts,
             is_test: true,
         })
     }
@@ -677,22 +658,36 @@ impl Parser {
     fn function(&mut self, ty: Option<Spanned<Type>>) -> Parse<Func> {
         let (ident, ident_span) = self.member_name("a function name")?;
         self.expect(Token::LParen)?;
-        let args = self.list(Token::RParen, |parser| parser.typed_name("a parameter name"))?;
+        let mut rest = None;
+        let args = self.list(Token::RParen, |parser| {
+            if let Some((kind, _)) = &rest {
+                return parser.error(format!("`{}` takes all other arguments, so it is the last parameter", if *kind == PartsKind::Tuple { "*" } else { "**" }));
+            }
+            let start = parser.span();
+            if parser.eat(&Token::Star) {
+                let kind = if parser.eat(&Token::Star) { PartsKind::Fields } else { PartsKind::Tuple };
+                rest = Some((kind, start));
+            }
+            parser.typed_name("a parameter name")
+        })?;
+        let rest = rest.map(|(kind, _)| kind);
         self.expect(Token::Arrow)?;
         let rtn = self.type_()?;
         let generics = self.optional_generics()?;
         self.expect(Token::Assign)?;
+        let consts = self.consts;
         let body = Box::new(self.function_body()?);
         Ok(Func {
             ty,
             ident,
             ident_span,
             args,
+            rest,
             rtn,
             generics,
             body,
             exported: false,
-            is_derived: false,
+            has_const: self.consts > consts,
             is_test: false,
         })
     }
@@ -886,6 +881,12 @@ impl Parser {
                 self.advance();
                 Type::Opaque
             }
+            // Only a special word in front of something else.
+            Token::Ident(name) if PartsKind::from_word(name).is_some() && matches!(self.peek_at(1), Token::Ident(_) | Token::Type | Token::LParen | Token::LBrace) => {
+                let kind = PartsKind::from_word(name).expect("it was just looked at");
+                self.advance();
+                Type::Parts(kind, Box::new(self.simple_type()?))
+            }
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::LParen => {
                 self.advance();
@@ -968,7 +969,8 @@ impl Parser {
                 .find(|(token, _)| !layout(token))
                 .map_or(parser.span().start, |(_, span)| span.start);
             let block = match parser.peek() {
-                Token::If => BlockExpr::If(parser.if_()?),
+                Token::If => BlockExpr::If(parser.if_(false)?),
+                Token::Const if *parser.peek_at(1) == Token::If => BlockExpr::If(parser.const_if()?),
                 Token::Match => BlockExpr::Match(parser.match_()?),
                 Token::While => {
                     let start = parser.pos;
@@ -977,14 +979,17 @@ impl Parser {
                     let (body, otherwise) = parser.loop_body(start)?;
                     BlockExpr::While(WhileExpr { conditions, body, otherwise })
                 }
-                Token::For => {
+                Token::For | Token::Const if parser.at(&Token::For) || *parser.peek_at(1) == Token::For => {
                     let start = parser.pos;
+                    let is_const = parser.eat(&Token::Const);
+                    parser.consts += usize::from(is_const);
                     parser.advance();
                     let pattern = parser.variable()?;
+                    let type_name = if is_const { parser.type_name(&pattern)? } else { None };
                     parser.expect(Token::In)?;
                     let expr = Box::new(parser.expression()?);
                     let (body, otherwise) = parser.loop_body(start)?;
-                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise })
+                    BlockExpr::For(ForExpr { pattern, expr, body, otherwise, is_const, type_name })
                 }
                 Token::Newline => BlockExpr::Block(parser.block()?),
                 _ => return Ok(AssignExpr::Expr(Box::new(parser.expression()?))),
@@ -994,12 +999,69 @@ impl Parser {
         })
     }
 
+    /// `: F` after the variable of a `const for`
+    fn type_name(&mut self, pattern: &Pattern) -> Parse<Option<Spanned<String>>> {
+        if !self.eat(&Token::Colon) {
+            return Ok(None);
+        }
+        if !matches!(pattern, Pattern::Name(_, None)) {
+            return self.error("only the type of a single variable can have a name here, as in `const for field: F in T.fields`");
+        }
+        Ok(Some(self.name("a name for the type, such as `F`")?))
+    }
+
+    /// `*pair` or `const for ...` in brackets
+    fn several(&mut self) -> Parse<Option<Spanned<Expr>>> {
+        if self.at_spread() {
+            return self.error("`**` gives names to the values, so it is only possible in a call or in braces. For the values of a tuple, write `*`");
+        }
+        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
+            return self.each_argument().map(Some);
+        }
+        if !self.at(&Token::Star) {
+            return Ok(None);
+        }
+        let start = self.span().start;
+        self.advance();
+        let value = Box::new(self.value()?);
+        Ok(Some((Expr::Unpack(value), self.span_from(start))))
+    }
+
+    /// An element of a list or tuple
+    fn element(&mut self) -> Parse<Spanned<Expr>> {
+        match self.several()? {
+            Some((Expr::Each(each), _)) if each.field.is_some() => {
+                let place = each.field.map(|(_, place)| place).unwrap_or_default();
+                Err(Diagnostic::new("the values in here have no names. Leave out what is before the `=`", place))
+            }
+            Some(several) => Ok(several),
+            None => self.value(),
+        }
+    }
+
+    /// `const for field: F in T.fields: field = value`
+    fn each_argument(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        self.advance();
+        self.advance();
+        self.consts += 1;
+        let pattern = self.variable()?;
+        let type_name = self.type_name(&pattern)?;
+        self.expect(Token::In)?;
+        let items = self.expression()?;
+        self.expect(Token::Colon)?;
+        let field = if *self.peek_at(1) == Token::Assign { Some(self.field_name()?) } else { None };
+        let value = self.value()?;
+        Ok((Expr::Each(Box::new(EachArg { pattern, type_name, items, field, value })), self.span_from(start)))
+    }
+
     /// The body of the loop that starts at `start`, and its `else`. After `if c: for x in v: ...`, that belongs to the `if`. So a loop only
     /// has one if its line starts with it, or gives it to something, as in `let x = for ...`.
     fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
         let line = self.line_start(start);
         let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::Return | Token::Break);
-        let has_other = matches!(self.tokens[line].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
+        let first = if self.tokens[line].0 == Token::Const { line + 1 } else { line };
+        let has_other = matches!(self.tokens[first].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
         if start != line && (!is_given || has_other) {
             return Ok((Box::new(self.body()?), None));
         }
@@ -1051,6 +1113,24 @@ impl Parser {
                 let otherwise = if self.eat(&Token::Else) { Some(self.body()?) } else { None };
                 Statement::Let(Box::new(Let { pattern, ty, value, otherwise }))
             }
+            Token::Const if *self.peek_at(1) == Token::Let => {
+                self.advance();
+                self.consts += 1;
+                match self.statement()? {
+                    (Statement::Let(let_), _) if let_.otherwise.is_some() => {
+                        return Err(Diagnostic::new("a `const let` has no `else`. Use a `match` in the value, as in `const let x = match ...`", let_.pattern.span().clone()));
+                    }
+                    (Statement::Let(let_), _) => Statement::ConstLet(let_),
+                    _ => unreachable!("it starts with a `let`"),
+                }
+            }
+            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && *self.peek_at(2) == Token::Assign => {
+                self.advance();
+                self.consts += 1;
+                let name = self.name("a variable")?;
+                self.advance();
+                Statement::ConstAssign(name, Box::new(self.block_or_expression()?))
+            }
             Token::Return => {
                 self.advance();
                 Statement::Return(self.optional_value()?)
@@ -1099,6 +1179,10 @@ impl Parser {
     fn assignment(&mut self, expr: AssignExpr, start: usize) -> Parse<Spanned<Statement>> {
         let statement = match expr {
             AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+                if let Expr::Const(_) = &target.0 {
+                    let message = "a `const let` can only get another value as a whole. Write `const name = ...`";
+                    return Err(Diagnostic::new(message, target.1));
+                }
                 if !is_place(&target.0) {
                     return Err(Diagnostic::new("only a variable or a field can be assigned to", target.1));
                 }
@@ -1128,7 +1212,7 @@ impl Parser {
                     body: vec![(Statement::Expr(Box::new(expr)), span)],
                 }),
             },
-            (Statement::Let(_), span) => {
+            (Statement::Let(_) | Statement::ConstLet(_), span) => {
                 return Err(Diagnostic::new("this variable could never be used. A block with more lines starts after a `:` at the end of a line, and inside of brackets after a `=>`", span));
             }
             statement => ControlExpr::Block(Block {
@@ -1137,7 +1221,13 @@ impl Parser {
         })
     }
 
-    fn if_(&mut self) -> Parse<IfExpr> {
+    fn const_if(&mut self) -> Parse<IfExpr> {
+        self.advance();
+        self.consts += 1;
+        self.if_(true)
+    }
+
+    fn if_(&mut self, is_const: bool) -> Parse<IfExpr> {
         let column = self.columns[self.pos].0;
         // After `for x in v: if c: ...`, an `else` in the next line belongs to the loop.
         let is_in_loop = self.loops.last() == Some(&self.line_start(self.pos));
@@ -1152,7 +1242,7 @@ impl Parser {
         } else {
             None
         });
-        Ok(IfExpr { branches, else_body })
+        Ok(IfExpr { branches, else_body, is_const })
     }
 
     /// An expression, or several and patterns as in `a and let Some(x) = b and x > 1`.
@@ -1209,11 +1299,18 @@ impl Parser {
             _ => 0,
         };
         let mut branches = Vec::new();
-        while !self.is_outside(column) && self.eat_continuation(&Token::Pipe) {
-            let pattern = self.pattern()?;
-            self.expect(Token::FatArrow)?;
-            let body = Box::new(self.control_body()?);
-            branches.push(MatchBranch { pattern, body });
+        while !self.is_outside(column) {
+            // On the level of the `match`, this would be the next statement.
+            let line = self.pos + self.at(&Token::Newline) as usize;
+            if indented && self.tokens[line].0 == Token::Const && self.tokens[line + 1].0 == Token::For {
+                self.pos = line;
+                branches.push(self.repeated_arm()?);
+                continue;
+            }
+            if !self.eat_continuation(&Token::Pipe) {
+                break;
+            }
+            branches.push(self.arm(None)?);
         }
         if branches.is_empty() {
             return self.error("expected a match arm, such as `| None => 0`");
@@ -1225,6 +1322,38 @@ impl Parser {
             }
         }
         Ok(MatchExpr { expr, branches })
+    }
+
+    /// What comes after the `|`
+    fn arm(&mut self, each: Option<(Spanned<String>, Spanned<Expr>)>) -> Parse<MatchBranch> {
+        let pattern = self.pattern()?;
+        self.expect(Token::FatArrow)?;
+        Ok(MatchBranch { each, pattern, body: Box::new(self.control_body()?) })
+    }
+
+    /// `const for variant in T.variants: | variant(*values) => ...`
+    fn repeated_arm(&mut self) -> Parse<MatchBranch> {
+        self.advance();
+        self.advance();
+        let name = self.name("a variable for the variant")?;
+        self.expect(Token::In)?;
+        let variants = self.expression()?;
+        self.expect(Token::Colon)?;
+        let has_block = self.eat_block_start();
+        if !self.eat(&Token::Pipe) {
+            return self.error(format!("in a `match`, a `const for` is for one arm, such as `| {}(*values) => ...`", name.0));
+        }
+        let arm = self.arm(Some((name, variants)))?;
+        if has_block {
+            self.end_of_line()?;
+            if self.at(&Token::Pipe) {
+                return self.error("a `const for` is only for one arm. Write the others next to it");
+            }
+            if !self.eat(&Token::Dedent) {
+                return self.unexpected("the end of the block");
+            }
+        }
+        Ok(arm)
     }
 
     fn pattern(&mut self) -> Parse<Pattern> {
@@ -1281,7 +1410,20 @@ impl Parser {
                 _ => parser.name("a pattern")?,
             };
             let members = if parser.eat(&Token::LParen) {
-                Some(parser.list(Token::RParen, Self::pattern)?)
+                let mut members = parser.list(Token::RParen, |parser| match parser.eat(&Token::Star) {
+                    true if parser.at(&Token::Wildcard) => {
+                        let span = parser.span();
+                        parser.advance();
+                        Ok(Pattern::Rest(("_".to_string(), span)))
+                    }
+                    true => Ok(Pattern::Rest(parser.name("a name for all values")?)),
+                    false => parser.pattern(),
+                })?;
+                if let (true, Some(rest)) = (members.len() > 1, members.iter().position(|member| matches!(member, Pattern::Rest(_)))) {
+                    let span = members.swap_remove(rest).span().clone();
+                    return Err(Diagnostic::new("`*` stands for all values of the variant, so there cannot be others next to it", span));
+                }
+                Some(members)
             } else {
                 None
             };
@@ -1348,7 +1490,8 @@ impl Parser {
     fn value(&mut self) -> Parse<Spanned<Expr>> {
         let start = self.span().start;
         let control = match self.peek() {
-            Token::If => BlockExpr::If(self.nested(Self::if_)?),
+            Token::If => BlockExpr::If(self.nested(|parser| parser.if_(false))?),
+            Token::Const if *self.peek_at(1) == Token::If => BlockExpr::If(self.nested(Self::const_if)?),
             Token::Match => BlockExpr::Match(self.nested(Self::match_)?),
             _ => return self.expression(),
         };
@@ -1444,7 +1587,11 @@ impl Parser {
                     self.advance();
                     let args = self.list(Token::RParen, Self::argument)?;
                     let spread = args.iter().position(|(_, value)| matches!(value.0, Expr::Spread(_)));
-                    let is_unnamed = |(name, value): &&(Option<_>, Spanned<Expr>)| name.is_none() && !matches!(value.0, Expr::Spread(_));
+                    let is_unnamed = |(name, value): &&(Option<_>, Spanned<Expr>)| name.is_none() && match &value.0 {
+                        Expr::Spread(_) => false,
+                        Expr::Each(each) => each.field.is_none(),
+                        _ => true,
+                    };
                     if let Some((_, value)) = spread.and_then(|first| args[first..].iter().find(is_unnamed)) {
                         return Err(Diagnostic::new("arguments without a name come before `**`", value.1.clone()));
                     }
@@ -1488,6 +1635,9 @@ impl Parser {
         if self.at_spread() {
             return self.spread();
         }
+        if let Some(several) = self.several()? {
+            return Ok((None, several));
+        }
         let name = if *self.peek_at(1) == Token::Assign {
             Some(self.field_name()?)
         } else {
@@ -1500,6 +1650,13 @@ impl Parser {
     fn field_value(&mut self) -> Parse<(Option<Spanned<String>>, Spanned<Expr>)> {
         if self.at_spread() {
             return self.spread();
+        }
+        if self.at(&Token::Const) && *self.peek_at(1) == Token::For {
+            let several = self.each_argument()?;
+            if matches!(&several.0, Expr::Each(each) if each.field.is_none()) {
+                return Err(Diagnostic::new("in braces, each value needs a name, as in `{const for field in Person.fields: field = ...}`", several.1));
+            }
+            return Ok((None, several));
         }
         let is_short = matches!(self.peek(), Token::Ident(_)) && matches!(self.peek_at(1), Token::Comma | Token::RBrace | Token::Dot);
         if !is_short {
@@ -1568,7 +1725,7 @@ impl Parser {
             }
             Token::LBracket => {
                 self.advance();
-                Expr::List(self.list(Token::RBracket, Self::value)?)
+                Expr::List(self.list(Token::RBracket, Self::element)?)
             }
             Token::LBrace => {
                 self.advance();
@@ -1577,8 +1734,9 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 // `()` is the only value of the type `()`, and `(a)` is only `a`.
-                let mut items = self.list(Token::RParen, Self::value)?;
-                if items.len() == 1 && !self.has_trailing_comma() {
+                let mut items = self.list(Token::RParen, Self::element)?;
+                let is_several = matches!(items[..], [(Expr::Unpack(_) | Expr::Each(_), _)]);
+                if items.len() == 1 && !is_several && !self.has_trailing_comma() {
                     items.remove(0).0
                 } else {
                     Expr::Tuple(items)
@@ -1609,6 +1767,15 @@ impl Parser {
                 self.expect(Token::FatArrow)?;
                 let body = self.function_body()?;
                 Expr::Closure(Box::new(Closure { params, result, body }))
+            }
+            Token::Const => {
+                self.advance();
+                self.consts += 1;
+                // It takes everything that comes after it, like a function without a name.
+                Expr::Const(Box::new(match self.at(&Token::Colon) {
+                    true => self.body()?,
+                    false => ControlExpr::Expr(Box::new(self.value()?)),
+                }))
             }
             token if binary_operator(&token).is_some() && self.is_line_start() => {
                 return self.error(format!("a line that starts with {} must be indented more than the one before", token));
@@ -1749,7 +1916,7 @@ mod tests {
             other => panic!("{:?}", other),
         });
         assert_eq!(shown.collect::<Vec<_>>(), ["a true false", "lazy true true", "lazy false false", "lazy()"]);
-        for (source, message) in [("def lazy f() -> i32 = 1", "only a constant can be `lazy`"), ("def const a: i32 = 1", "Every `def a: T = ...` is a constant")] {
+        for (source, message) in [("def lazy f() -> i32 = 1", "only a constant can be `lazy`"), ("def const a: i32 = 1", "every `def a: T = ...` is a constant. Leave out the `const`")] {
             let errors = parse_program(source).unwrap_err();
             assert!(errors[0].message.contains(message), "{}", errors[0].message);
         }
@@ -1797,6 +1964,73 @@ mod tests {
     }
 
     #[test]
+    fn any_number_of_arguments() {
+        let program = parse_test_program("def f(a: i32, *b: T) -> i32 for T: tuple type = a\ndef g(**b: T) -> i32 for T: fields type = 1\ndef h(a: i32) -> i32 = a").unwrap();
+        let rest = program.defs.iter().map(|def| match def {
+            Def::Func(def) => (def.args.len(), def.rest),
+            other => panic!("{:?}", other),
+        });
+        assert_eq!(rest.collect::<Vec<_>>(), [(2, Some(PartsKind::Tuple)), (1, Some(PartsKind::Fields)), (1, None)]);
+        assert!(error("def f(*a: T, b: i32) -> i32 for T: tuple type = b").contains("`*` takes all other arguments, so it is the last parameter"));
+        assert!(error("def f(**a: T, *b: T) -> i32 for T: tuple type = b").contains("`**` takes all other arguments"));
+    }
+
+    #[test]
+    fn an_arm_for_each_variant() {
+        let program = parse_program("def f(x: T) -> i32 = match x:\n    | A => 1\n    const for v in T.variants:\n        | v(*a) =>\n            let b = 1\n            b\n    const for w in T.variants: | (w(*_), B(*c)) => 2\n    | _ => 3").unwrap();
+        let Def::Func(def) = &program.defs[0] else { panic!("{:?}", program) };
+        assert_eq!(format!("{:?}", def.body).matches("each: Some(").count(), 2);
+        assert_eq!(format!("{:?}", def.body).matches("each: None").count(), 2);
+        assert_eq!(format!("{:?}", def.body).matches("Rest(").count(), 3);
+        // At the column of the `match`, it is the next statement.
+        assert!(parse_program("def f(x: T) -> () =\n    match x:\n    | A => 1\n    const for v in T.variants: g(v)").is_ok());
+        let arms = |text: &str| error(&format!("def f(x: T) -> i32 = match x:\n    {}", text));
+        assert!(arms("const for v in T.variants:\n        | v(*a) => 1\n        | v(*b) => 2").contains("a `const for` is only for one arm"));
+        assert!(arms("const for v in T.variants: 1").contains("a `const for` is for one arm, such as `| v(*values) => ...`"));
+        assert!(arms("| A(a, *b) => 1").contains("`*` stands for all values of the variant"));
+        assert!(arms("| (*b) => 1").contains("expected a pattern"));
+    }
+
+    #[test]
+    fn several_values_in_brackets() {
+        let body = |text: &str| format!("{:?}", parse_program(&format!("def f() -> T = {}", text)).unwrap());
+        assert_eq!(body("(*a, 1, const for (x, y) in b: x, *c)").matches("Unpack").count(), 2);
+        // With a single one, it is a tuple all the same.
+        assert!(body("(*a)").contains("Tuple([(Unpack") && body("(const for x in b: x)").contains("Tuple([(Each") && !body("(a)").contains("Tuple"));
+        assert!(body("[*a, const for x in b: x]").contains("List([(Unpack"));
+        assert!(body("{**a, const for f in P.fields: f = 1}").contains("Object([(None, (Spread"));
+        assert!(error("def f() -> T = [**a]").contains("only possible in a call or in braces"));
+        assert!(error("def f() -> T = {*a}").contains("expected"));
+        assert!(error("def f() -> T = {const for x in b: x}").contains("in braces, each value needs a name"));
+        assert!(error("def f() -> T = (const for x in b: x = 1)").contains("the values in here have no names"));
+    }
+
+    #[test]
+    fn an_argument_for_each_field() {
+        let body = |text: &str| format!("{:?}", parse_program(&format!("def f() -> T = {}", text)).unwrap());
+        let shown = body("T(const for a: F in T.fields: a = F.g(1), b = 2)");
+        assert!(shown.contains("EachArg { pattern: Name((\"a\"") && shown.contains("type_name: Some((\"F\"") && shown.contains("field: Some((\"a\""));
+        assert!(body("v(const for a in v.values:\n    g(a))").contains("type_name: None"));
+        assert!(body("\n    const for a: F in T.fields: g(a)").contains("type_name: Some((\"F\""));
+        assert!(error("def f() -> T =\n    const for (a, b): F in c: a").contains("only the type of a single variable"));
+        assert!(error("def f() -> T =\n    for a: F in c: a").contains("expected `in`"));
+        assert!(error("def f() -> T = g(for a in b: a)").contains("`for` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn bounds_for_fields() {
+        let program = parse_test_program("def S.s(x: T) -> i32 for T: Named & fields (S & {x: i32}) & {y: i32} = 1\nopen S & T for T: tuple type\nclose S & T\ndef f(fields: fields, tuple: tuple) -> T for T: fields = fields").unwrap();
+        let bound = |generics: &Option<Generics>| generics.as_ref().unwrap().args[0].ty.0.to_string();
+        let found: Vec<_> = program.defs.iter().map(|def| match def {
+            Def::Func(def) => bound(&def.generics),
+            Def::Open(def) => bound(&def.generics),
+            _ => "?".to_string(),
+        }).collect();
+        // It is only for what comes right after it, and an ordinary name everywhere else.
+        assert_eq!(found, ["Named & fields (S & {x: i32}) & {y: i32}", "tuple type", "?", "fields"]);
+    }
+
+    #[test]
     fn traits_can_be_implemented_without_a_body() {
         let program = parse_test_program(
             "def type A without copy = i32\ndef Equal & A\ndef MustUse & B[T] for T: type\ndef B & Equal\ndef without(copy: i32) -> i32 = copy\ndef (Equal & A).equals(a: A, b: A) -> bool = true",
@@ -1805,10 +2039,10 @@ mod tests {
         let found = program.defs.iter().map(|def| match def {
             Def::Type(def) => format!("type {}", def.without_copy.is_some()),
             Def::Func(def) => def.ident.clone(),
-            Def::Implement(def) => format!("{} {}", def.open.generics.is_some(), def.equals.is_some()),
+            Def::Implement(def) => format!("{}", def.open.generics.is_some()),
             _ => "?".to_string(),
         });
-        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false true", "true false", "false true", "without", "equals"]);
+        assert_eq!(found.collect::<Vec<_>>(), ["type true", "false", "true", "false", "without", "equals"]);
         for (wrong, message) in [
             ("def type A without = i32", "expected `copy` after `without`"),
             ("def type A = i32 without copy", "expected end of line"),
@@ -2001,7 +2235,7 @@ def localHelper() -> i32 = 42
         let valid_inputs = vec![
             "export def type A = {x: i32}",
             "export def func() -> i32 = 42",
-            "export def const: i32 = 42",
+            "export def value: i32 = 42",
             "export open Print & A",
         ];
 
@@ -2248,6 +2482,35 @@ def localHelper() -> i32 = 42
     }
 
     #[test]
+    fn constants_in_expressions() {
+        let body = |source: &str| match &parse_program(&format!("def f() -> i32 = {}", source)).unwrap().defs[0] {
+            Def::Func(func) => {
+                assert!(func.has_const);
+                format!("{:?}", func.body)
+            }
+            other => panic!("{:?}", other),
+        };
+        // It takes everything after it.
+        assert!(body("const a + b.c()").starts_with("Expr((Const(Expr((Binary("));
+        assert!(body("(const a) + b").starts_with("Expr((Binary((Const("));
+        assert!(body("a + const b + c").contains("Const(Expr((Binary("));
+        assert!(body("f(const if a: b else: c, const [1])").contains("is_const: true"));
+        assert!(body("(const (if a: b else: c))").contains("Const(Expr((Control(If("));
+        assert!(body("\n    let a = const:\n        let b = 1\n        b\n    a").contains("Const(Block("));
+        assert!(!matches!(&parse_program("def g() -> i32 = const 1\ndef f() -> i32 = 1").unwrap().defs[1], Def::Func(func) if func.has_const));
+        assert!(body("\n    const let n: i32 = 1\n    const n = n + 1\n    const if n > 1: f(n)\n    elif b: g()\n    else: h()\n    n").contains("ConstAssign((\"n\""));
+        assert!(error("def f() -> i32 =\n    const n.a = 1\n    n").contains("Write `const name = ...`"));
+        assert!(error("def f() -> i32 =\n    const let Some(n) = a else: return 1\n    n").contains("a `const let` has no `else`"));
+        assert!(error("def f() -> i32 =\n    if a: const let n = 1\n    1").contains("this variable could never be used"));
+        // A loop, and no value
+        assert!(body("\n    const for x in t: f(x)\n    1").contains("is_const: true"));
+        assert!(body("const:\n        for x in t: f(x)").contains("is_const: false"));
+        assert!(body("[const for x in t: x]").contains("EachArg"));
+        assert!(error("def f() -> i32 = 1 + const for x in t: x").contains("`for` cannot be used inside an expression"));
+        assert!(error("def const(x: i32) -> i32 = x").contains("`const` is a reserved word"));
+    }
+
+    #[test]
     fn sizes() {
         let program = parse_program("def f(a: Array[i32, 3], size: i32) -> A[N, 0] for N: size, T: type = size").unwrap();
         let [Def::Func(func)] = &program.defs[..] else { panic!("{:?}", program) };
@@ -2269,13 +2532,12 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn spreads() {
-        for source in ["f(**a)", "f(1, **a.give, x = 2, **g(y))", "{**a, x = 1}", "{**a}", "f(\n        **a,\n        x = 1,\n    )"] {
+        for source in ["f(*a)", "f(1, *a.give, 2, *g(y), x = 1, **z)", "a.f(* b)", "f(**a)", "f(1, **a.give, x = 2, **g(y))", "{**a, x = 1}", "{**a}", "f(\n        **a,\n        x = 1,\n    )"] {
             assert!(parse_program(&format!("def f() -> A = {}", source)).is_ok(), "{}", source);
         }
         assert!(error("def a: A = f(**b, 1)").contains("come before `**`"));
-        assert!(error("def a: A = f(*b)").contains("A tuple is taken apart first"));
+        assert!(error("def a: A = 1 + *b").contains("`*` stands for several values"));
         assert!(error("def a: A = 2 ** 3").contains("`power(a, b)`"));
-        assert!(error("def a: A = [**b]").contains("put together with `+`"));
     }
 
     #[test]

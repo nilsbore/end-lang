@@ -247,7 +247,7 @@ Error: `Plain` does not implement `Order`
     │                                                         ────┬───
     │                                                             ╰───── `cheapest` asks for it here
     │
-    │ Help: Write `def (Order & Plain).compare(a: Plain, b: Plain) -> i32 = ...`
+    │ Help: Write `def Order & Plain` to go through all fields, or `compare` yourself
 ────╯
 
 Error: `Plain` does not implement `Describe`
@@ -285,7 +285,7 @@ Error: `Plain` does not implement `ToString`
     │     ──┬──
     │       ╰──── `print` asks for it
     │
-    │ Help: Write `def (ToString & Plain).toString(self: Plain) -> String = ...`
+    │ Help: Write `def ToString & Plain` to go through all fields, or `toString` yourself
 ────╯
 
 Error: `Plain` does not implement `Order`
@@ -295,6 +295,6 @@ Error: `Plain` does not implement `Order`
     │             ──┬─
     │               ╰─── `sort` asks for it
     │
-    │ Help: Write `def (Order & Plain).compare(a: Plain, b: Plain) -> i32 = ...`
+    │ Help: Write `def Order & Plain` to go through all fields, or `compare` yourself
 ────╯
 

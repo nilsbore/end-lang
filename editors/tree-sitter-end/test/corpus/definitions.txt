@@ -452,3 +452,541 @@ def f(a: bool, b: bool, n: i32) -> bool =
             (identifier)
             (identifier))
           (identifier))))))
+
+================================================================================
+Values that the compiler computes
+================================================================================
+
+def f() -> i32 =
+    let a = const:
+        let b = 1
+        b
+    a + (const g(1, const [2])) + const 3 + 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (const
+          (block
+            (let_statement
+              (identifier)
+              (integer))
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (parenthesized
+              (const
+                (call
+                  (identifier)
+                  (arguments
+                    (argument
+                      (integer))
+                    (argument
+                      (const
+                        (list
+                          (integer)))))))))
+          (const
+            (binary_expression
+              (integer)
+              (integer))))))))
+
+================================================================================
+Loops that the compiler writes out
+================================================================================
+
+def f() -> () =
+    const for (x, y) in a.zip(b): g(x)
+    for x in a: g(const x)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (unit_type)
+    (block
+      (for
+        (tuple_pattern
+          (identifier)
+          (identifier))
+        (call
+          (member
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (identifier))))
+        (expression_statement
+          (call
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))))
+      (for
+        (identifier)
+        (identifier)
+        (expression_statement
+          (call
+            (identifier)
+            (arguments
+              (argument
+                (const
+                  (identifier))))))))))
+
+================================================================================
+What a trait offers
+================================================================================
+
+def Show.show(self: T) -> i32 for T: Named & fields (Show & Equal) & {id: i32}, U: type = T.fields.len()
+
+open Show for T: fields type
+def f(fields: i32) -> i32 = fields
+close Show
+
+def Show & Person
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (type_identifier)
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (intersection_type
+          (type_identifier)
+          (fields_bound
+            (fields)
+            (tuple_type
+              (intersection_type
+                (type_identifier)
+                (type_identifier))))
+          (record_type
+            (field_declaration
+              (field_identifier)
+              (type_identifier)))))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (call
+      (member
+        (member
+          (identifier)
+          (identifier))
+        (identifier))
+      (arguments)))
+  (open
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type)))))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (identifier))
+  (close
+    (type_identifier))
+  (implementation
+    (intersection_type
+      (type_identifier)
+      (type_identifier))))
+
+================================================================================
+All values of a tuple
+================================================================================
+
+def (Show & T).show(x: T) -> i32 for T: tuple Show = f(*pair, 1 * 2, *g(x).give, **order)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (intersection_type
+      (type_identifier)
+      (type_identifier))
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (type_identifier))))
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (unpack
+            (identifier)))
+        (argument
+          (binary_expression
+            (integer)
+            (integer)))
+        (argument
+          (unpack
+            (access
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier))))
+              (permission))))
+        (argument
+          (spread
+            (identifier)))))))
+
+================================================================================
+Any number of arguments
+================================================================================
+
+def f(a: i32, *b: T) -> i32 for T: tuple type = a
+
+def g(**b: T) -> i32 for T: fields type = 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type))))
+    (identifier))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (primitive_type))))
+    (integer)))
+
+================================================================================
+An arm for each variant
+================================================================================
+
+def f(x: T) -> i32 for T: variants A = match x:
+    | A => 1
+    const for v in T.variants:
+        | v(*a) =>
+            let b = 1
+            b
+    const for w in T.variants: | w(*_) => 2
+    | _ => 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (type_identifier))))
+    (match
+      (identifier)
+      (arms
+        (arm
+          (identifier)
+          (expression_statement
+            (integer)))
+        (repeated_arm
+          (identifier)
+          (member
+            (identifier)
+            (identifier))
+          (arm
+            (variant_pattern
+              (constructor)
+              (rest_pattern
+                (identifier)))
+            (block
+              (let_statement
+                (identifier)
+                (integer))
+              (expression_statement
+                (identifier)))))
+        (repeated_arm
+          (identifier)
+          (member
+            (identifier)
+            (identifier))
+          (arm
+            (variant_pattern
+              (constructor)
+              (rest_pattern
+                (wildcard)))
+            (expression_statement
+              (integer))))
+        (arm
+          (wildcard)
+          (expression_statement
+            (integer)))))))
+
+================================================================================
+A value from its parts
+================================================================================
+
+def f(n: i32) -> T for T: fields A =
+    const for field: F in T.fields: F.g()
+    T(const for field: F in T.fields: field = F.f(n))
+
+def g(v: i32) -> T = v(const for value in v.values:
+    h(value))
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (fields_bound
+          (fields)
+          (type_identifier))))
+    (block
+      (for
+        (identifier)
+        (type_identifier)
+        (member
+          (identifier)
+          (identifier))
+        (expression_statement
+          (call
+            (member
+              (identifier)
+              (identifier))
+            (arguments))))
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (each_argument
+                (identifier)
+                (type_identifier)
+                (member
+                  (identifier)
+                  (identifier))
+                (field_identifier)
+                (call
+                  (member
+                    (identifier)
+                    (identifier))
+                  (arguments
+                    (argument
+                      (identifier)))))))))))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (each_argument
+            (identifier)
+            (member
+              (identifier)
+              (identifier))
+            (call
+              (identifier)
+              (arguments
+                (argument
+                  (identifier))))))))))
+
+================================================================================
+Several values in brackets
+================================================================================
+
+def f() -> T = g((*a, 1), (*b), [*a, const for x in b: x + 1], (const for (x, y) in b: x), {const for f in P.fields: f = 1, a = 2})
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (tuple
+            (unpack
+              (identifier))
+            (integer)))
+        (argument
+          (tuple
+            (unpack
+              (identifier))))
+        (argument
+          (list
+            (unpack
+              (identifier))
+            (each_argument
+              (identifier)
+              (identifier)
+              (binary_expression
+                (identifier)
+                (integer)))))
+        (argument
+          (tuple
+            (each_argument
+              (tuple_pattern
+                (identifier)
+                (identifier))
+              (identifier)
+              (identifier))))
+        (argument
+          (record
+            (field_value
+              (each_argument
+                (identifier)
+                (member
+                  (identifier)
+                  (identifier))
+                (field_identifier)
+                (integer)))
+            (field_value
+              (field_identifier)
+              (integer))))))))
+
+================================================================================
+Variables and branches of the compiler
+================================================================================
+
+def f() -> T =
+    const let n: i32 = 1
+    const n = n + 1
+    const if n > 1: g(n)
+    elif b:
+        h()
+    else: i()
+    [const if a: b]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (type_identifier)
+        (integer))
+      (assignment
+        (const
+          (identifier))
+        (binary_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (const
+          (if
+            (conditions
+              (binary_expression
+                (identifier)
+                (integer)))
+            (expression_statement
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier)))))
+            (elif
+              (conditions
+                (identifier))
+              (block
+                (expression_statement
+                  (call
+                    (identifier)
+                    (arguments)))))
+            (else
+              (expression_statement
+                (call
+                  (identifier)
+                  (arguments)))))))
+      (expression_statement
+        (list
+          (const
+            (if
+              (conditions
+                (identifier))
+              (expression_statement
+                (identifier)))))))))

@@ -1,0 +1,130 @@
+# Implementations that are written once for all tuples, and `*` for arguments
+def type Tree without copy = | Leaf | Node(Tree, Tree)
+def Equal & Tree
+def size(t: Tree) -> i32 = match t:
+    | Leaf => 1
+    | Node(a, b) => size(a) + size(b)
+
+def trait Describe for T: type = {describe: (T) -> String, twice: (T) -> String}
+def (Describe & i32).describe(self: i32) -> String = "i" + self.toString()
+def (Describe & i32).twice(self: i32) -> String = self.describe() + self.describe()
+def (Describe & String).describe(self: String) -> String = "s" + self
+def (Describe & String).twice(self: String) -> String = self.describe() + self.describe()
+# What is written for all calls that of the trait, and not this one.
+def type Own = {x: i32}
+def Own.describe(self: Own) -> String = "the own method"
+def (Describe & Own).describe(self: Own) -> String = "that of the trait"
+def (Describe & Own).twice(self: Own) -> String = "both"
+
+open Describe & T for T: tuple Describe
+def describe(self: T) -> String =
+    let words: Vec[String] = []
+    const for (i, part) in self.enumerate():
+        let show = fn(times: i32) => part.describe() + "@" + i.toString() + "x" + times.toString()
+        words.mut.push(show(i + 1))
+    "<" + join(words, " ") + ">"
+def twice(self: T) -> String = self.describe() + " " + self.describe()
+close Describe & T
+
+def trait Change for T: type = {change: (mut T) -> ()}
+def (Change & i32).change(self: mut i32) -> () = self = self * 2
+def (Change & Vec[i32]).change(self: mut Vec[i32]) -> () = self.mut.push(9)
+def (Change & T).change(self: mut T) -> () for T: tuple Change =
+    const for x in self.mut: x.mut.change()
+
+# Leaving loops, and loops in loops
+def trait Loops for T: type = {pairs: (T, T) -> i32, second: (T) -> String, kept: (given T) -> i32, functions: (T) -> Vec[() -> bool]}
+open Loops & T for T: tuple Equal
+def pairs(a: T, b: T) -> i32 =
+    let same = 0
+    const for (i, (x, y)) in a.zip(b).enumerate():
+        const for (j, (v, w)) in a.zip(b).enumerate():
+            if i < j and x == y and v == w: same = same + 1
+    same
+def second(self: T) -> String =
+    const for (i, _) in self.enumerate():
+        if i == 1: break "there is a second one"
+    else: "there is none"
+def kept(self: given T) -> i32 =
+    let own = self.give
+    let n = 0
+    const for (i, x) in own.enumerate():
+        if i == 1: continue
+        let list = [x.share]
+        for item in list.give:
+            if item == x: n = n + 1
+    n
+def functions(self: T) -> Vec[() -> bool] =
+    let all: Vec[() -> bool] = []
+    const for (i, x) in self.enumerate():
+        let part = x.share
+        all.mut.push(fn() => part == part and i < 2)
+    all
+close Loops & T
+
+# With the arguments of a trait, another type parameter before the tuple, and a constant
+def trait Into for T: type, U: type = {into: (T, U) -> Vec[U]}
+def (Into[U] & T).into(self: T, x: U) -> Vec[U] for U: type, T: tuple type =
+    let all: Vec[U] = []
+    const for _ in self: all.mut.push(x.share)
+    if all.len() > const [1, 2].len() * 5: panic("too many")
+    all
+
+# Generic code that calls it for tuples of several lengths
+def shown(all: Vec[T]) -> String for T: ToString & Order & Hash =
+    let own = all.share
+    own.mut.sort()
+    own.toString() + (own[0].hash() == own[0].hash()).toString()
+
+def add(a: i32, b: i32) -> i32 = a + b
+def join3(a: String, n: i32, b: String) -> String = a + n.toString() + b
+def eat(t: given Tree, n: i32) -> i32 = size(t) + n
+def grow(n: mut i32, by: i32) -> () = n = n + by
+def make(n: i32) -> (i32, i32) =
+    print("once")
+    (n, n + 1)
+def type Shape = | Rect(i32, i32) | Named(String, i32, i32)
+def ToString & Pair
+def type Pair = {x: i32, y: i32}
+def Pair.moved(self: Pair, x: i32, y: i32) -> Pair = Pair(x = self.x + x, y = self.y + y)
+
+def main() -> () =
+    print((1, "b", (2, 3)).describe())
+    print((1, "b").twice())
+    print(Own(x = 1).describe() + ", " + (Own(x = 1), 2).describe())
+    print(().describe() + (5,).describe())
+    let t = (1, [1], (2, 3))
+    t.mut.change()
+    print(t)
+    let trees = (Node(Leaf, Node(Leaf, Leaf)), 1, "x", Leaf)
+    print(trees.pairs((Node(Leaf, Node(Leaf, Leaf)), 1, "y", Leaf)))
+    print(trees.second() + ", " + (1,).second())
+    for f in trees.functions(): print(f())
+    let (first, _, _, _) = trees
+    print(size(first))
+    print(trees.give.kept())
+    print((1, 2, 3).into("x"))
+    # Of the library, for any length
+    let long = (1, 2, 3, 4, 5, 6, 7, 8, 9, "ten")
+    print(long)
+    print(long == long and long < (1, 2, 3, 4, 5, 6, 7, 8, 9, "to") and () == ())
+    print(long.hash() == (1, 2, 3, 4, 5, 6, 7, 8, 9, "ten").hash())
+    let counts: Map[(i32, String), i32] = Map.new()
+    counts[(1, "a")] = 5
+    print(counts[(1, "a")])
+    print(shown([(2, "b"), (1, "c")]) + shown([(1,)]) + shown([((3, 1), 'a', 2, 5), ((2, 9), 'b', 1, 1)]))
+
+    # `*` gives each value to a parameter
+    let pair = (3, 4)
+    print(add(*pair) + add(*(1, 2)))
+    print(join3("a", *(5, "b")))
+    print(add(*make(1)))
+    print(Pair(x = 1, y = 1).moved(*pair))
+    let f = fn(x: i32, y: i32) => x * y
+    print(f(*pair))
+    match Named("n", *pair):
+        | Named(name, a, b) => print(name + (a + b).toString())
+        | Rect(a, b) => print(a + b)
+    let grown = (Node(Leaf, Leaf), 5)
+    print(eat(*grown.share) + eat(*grown.give))
+    print([(1, 2), (3, 4)].map(fn(p) => add(*p)))

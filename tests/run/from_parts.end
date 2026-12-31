@@ -1,0 +1,74 @@
+# Values that are made from their parts, in something that a trait offers and in ordinary functions
+
+def trait Make for T: type = {make: (i32) -> Result[T, String], more: () -> i32}
+def (Make & i32).make(n: i32) -> Result[i32, String] = if n < 100: Ok(n) else: Err("too large")
+def (Make & i32).more() -> i32 = 1
+def (Make & String).make(n: i32) -> Result[String, String] = Ok("s" + n.toString())
+def (Make & String).more() -> i32 = 10
+def (Make & Vec[T]).make(n: i32) -> Result[Vec[T], String] for T: Make = Ok([T.make(n)?, T.make(n + 1)?])
+def (Make & Vec[T]).more() -> i32 for T: Make = 100 + T.more()
+def (Make & T).make(n: i32) -> Result[T, String] for T: tuple Make =
+    Ok(T(const for value: V in T.values: V.make(n + value.position)?))
+def (Make & T).more() -> i32 for T: tuple Make =
+    let n = 0
+    const for value: V in T.values: n = n + V.more()
+    n
+
+open Make for T: fields Make
+def make(n: i32) -> Result[T, String] =
+    let seen: Vec[String] = []
+    let made = T(const for field: F in T.fields: field = F.make(n + field.position)?)
+    const for field: F in T.fields: seen.mut.push(field.name + F.more().toString())
+    print(seen)
+    Ok(made)
+def more() -> i32 = 5
+close Make
+
+open Make for T: variants Make
+def make(n: i32) -> Result[T, String] =
+    const for variant in T.variants:
+        if variant.position == n % 10: return Ok(variant(const for value: V in variant.values:
+            V.make(n + value.position)?))
+    Err("no such variant")
+def more() -> i32 =
+    let n = 0
+    const for variant in T.variants:
+        const for value: V in variant.values: n = n + V.more()
+    n
+close Make
+
+def type P without copy = {b: i32, a: String, c: Vec[(i32, String)]}
+def Make & P
+def ToString & P
+def type S without copy = | R | G(i32, String) | T(S, P)
+def Make & S
+def ToString & S
+def type Pair for T: type = {x: T, y: T}
+def Make & Pair[T] for T: Make
+def ToString & Pair[T] for T: ToString
+
+def main() -> () =
+    print(P.make(1), P.make(99), (P.more()))
+    print(S.make(0), S.make(1), S.make(3), S.make(201))
+    let q: Result[Pair[String], String] = Pair.make(3)
+    print(q)
+    let same = P(const for field: F in P.fields: field = F.make(field.position + 40).ok().orPanic("fine"))
+    print(same)
+    const for v in S.variants: print(v.name, v.values.len())
+    const for v in Two.variants:
+        let made = v(const for value: V in v.values: V.make(value.position).ok().orPanic("fine"))
+        print(made)
+    let (a, b) = next(5, "x")
+    print(a, b)
+    let {long, x} = named(long = 1, x = "y")
+    print(long, x)
+    # Every function can get one argument for each field
+    print(sum(const for field in Three.fields: field = field.position + 1))
+def type Two = | One(i32) | Both(String, i32)
+def ToString & Two
+
+# For any number of arguments too
+def next(*values: T) -> T for T: tuple Make = T(const for value: V in T.values: V.make(value.position).ok().orPanic("fine"))
+def named(**fields: T) -> T for T: fields Make = T(const for field: F in T.fields: field = F.make(field.name.len()).ok().orPanic("fine"))
+def sum(a: i32, b: i32, c: i32) -> i32 = a + b * 10 + c * 100
+def type Three = {a: i32, b: i32, c: i32}

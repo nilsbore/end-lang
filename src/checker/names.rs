@@ -19,6 +19,8 @@ pub struct Names<'a> {
     pub consts: Vec<&'a Const>,
     pub funcs: Vec<FuncAst<'a>>,
     pub opens: Vec<&'a Open>,
+    /// Those of them that are only `def Trait & Type`, without any methods.
+    pub asking: BTreeSet<usize>,
     pub imports: Vec<Import<'a>>,
     pub defined: HashMap<&'a str, Definition>,
     pub errors: Vec<Diagnostic>,
@@ -64,6 +66,7 @@ impl<'a> Names<'a> {
             consts: Vec::new(),
             funcs: Vec::new(),
             opens: Vec::new(),
+            asking: BTreeSet::new(),
             imports: Vec::new(),
             defined: HashMap::new(),
             errors: Vec::new(),
@@ -104,11 +107,10 @@ impl<'a> Names<'a> {
                     open_blocks.push(names.opens.len());
                     names.opens.push(open);
                 }
-                Def::Implement(def) => match &def.equals {
-                    Some(func) if module == PRELUDE || !has_own_equal(program) => names.funcs.push(FuncAst { func, open: None }),
-                    // Without methods, it is all there is.
-                    _ => names.opens.push(&def.open),
-                },
+                Def::Implement(def) => {
+                    names.asking.insert(names.opens.len());
+                    names.opens.push(&def.open);
+                }
                 Def::Close(close) => {
                     let closing = close.ty.0.to_string();
                     let message = match open_blocks.pop() {
@@ -170,16 +172,6 @@ impl<'a> Names<'a> {
     pub fn type_params(&self, id: TypeId) -> Vec<bool> {
         self.types[id.index].generics.iter().flat_map(|generics| &generics.args).map(is_size).collect()
     }
-}
-
-/// Whether `Equal` is not the one of the library.
-fn has_own_equal(program: &Program) -> bool {
-    program.defs.iter().any(|def| match def {
-        Def::Trait(def) => def.name.0 == "Equal",
-        Def::Import(ImportStatement::From(import)) => import.items.iter().any(|item| item == "Equal"),
-        Def::Import(ImportStatement::Direct(import)) => import.item == "Equal",
-        _ => false,
-    })
 }
 
 fn is_size(param: &Item) -> bool {

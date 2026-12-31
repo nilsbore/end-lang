@@ -1,0 +1,40 @@
+# `*pair`, `**order` and `const for` in all kinds of brackets
+
+def type P = {x: i32, name: String}
+def type B without copy = {all: Vec[i32], n: i32}
+def ToString & B
+def add(a: i32, b: i32, c: i32) -> i32 = a + b * 10 + c * 100
+def eat(a: given Vec[i32], b: given Vec[i32]) -> i32 = a.len() + b.len()
+def look(a: Vec[i32], b: Vec[i32]) -> i32 = a.len() * 10 + b.len()
+def make() -> (i32, String) =
+    print("made")
+    (7, "seven")
+def lists() -> (Vec[i32], Vec[i32]) = ([1], [2, 3])
+def show(*values: T) -> String for T: tuple ToString = join([const for x in values: x.toString()], "; ")
+def around(*values: T) -> Vec[String] for T: tuple ToString = ["<", const for (i, x) in values.enumerate(): i.toString() + x.toString(), ">"]
+def names(**fields: T) -> Vec[String] for T: fields ToString = [const for field in T.fields: field.name + "=" + field.of(fields).toString()]
+def larger(a: i32, b: String) -> (i32, String) = (a + 1, b + "!")
+def main() -> () =
+    let pair = (1, 2)
+    print(add(const for x in pair: x + 1, 5), add(5, const for x in pair: x))
+    print((*pair, 3), (0, *pair), (*pair), (*pair,), (const for x in pair: x.toString()), [*pair, 3], [0, *pair])
+    print((const for (x, y) in pair.zip(("a", "b")): (y, x)), [const for (i, x) in pair.enumerate(): i * x])
+    print(show(*make(), const for x in make(): x), (*make(), *make()))
+    let p = P(x = 3, name = "n")
+    print((const for f in P.fields: f.of(p)), [const for f in P.fields: f.name], {const for f in P.fields: f = f.of(p)}.name)
+    print(larger(const for f in P.fields: f.of(p)), {**p, more = 1}.more, {const for f in P.fields: f = f.of(p), more = 2}.more)
+    let two = lists()
+    print(look(*two), look(const for v in two: v), look(const for v in two: v.map(fn(n) => n + 1)))
+    print(eat(const for v in two.share: v), eat(const for v in two: v.share), eat(const for v in lists(): v))
+    print([*two.share], (*two.share, 1), [const for v in two: v.len()], [const for v in two.share: v])
+    print(eat(const for v in two.give: v.give))
+    let array: Array[i32, 3] = [*pair, 3]
+    let other: Array[i32, 2] = [const for x in pair: x * 2]
+    print(array.len(), other[1])
+    print(around(1, "a"), show(), names(a = 1, b = "x"), around())
+    let empty: Vec[String] = [const for x in (): "no"]
+    print(empty)
+    let fs = (const for n in pair: fn(m: i32) => m * n)
+    let (f, g) = fs
+    print(f(10), g(10))
+    print([const for n in range(0, 3): n * n], [const for name in ["a", "b"]: name + const name.toUpper()])

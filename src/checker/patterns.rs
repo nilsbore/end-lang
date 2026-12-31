@@ -15,16 +15,48 @@ fn plain(pattern: &Pattern) -> &Pattern {
     }
 }
 
+/// How often it has a `variant(*values)` that can be any variant.
+pub fn of_any_variant(pattern: &Pattern) -> usize {
+    match pattern {
+        Pattern::Each { .. } => 1,
+        Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => 0,
+        Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => of_any_variant(inner),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter().map(of_any_variant).sum(),
+        Pattern::Fields { fields, .. } => fields.iter().map(|(_, value)| of_any_variant(value)).sum(),
+    }
+}
+
+/// What the arms for each variant cover together.
+pub fn of_all_variants(pattern: &Pattern) -> Pattern {
+    let all = |values: &[Pattern]| values.iter().map(of_all_variants).collect();
+    match pattern {
+        Pattern::Each { .. } => Pattern::Any,
+        Pattern::Held(hold, inner) => Pattern::Held(*hold, Box::new(of_all_variants(inner))),
+        Pattern::Tuple(values) => Pattern::Tuple(all(values)),
+        Pattern::Variant { of, index, values } => Pattern::Variant { of: of.clone(), index: *index, values: all(values) },
+        Pattern::Fields { of, fields, span } => {
+            let fields = fields.iter().map(|(name, value)| (name.clone(), of_all_variants(value))).collect();
+            Pattern::Fields { of: of.clone(), fields, span: span.clone() }
+        }
+        pattern => pattern.clone(),
+    }
+}
+
+/// Nobody knows what such a pattern covers. For an arm that is there for each variant, the caller does.
+fn is_clear(pattern: &&Pattern) -> bool {
+    of_any_variant(pattern) == 0
+}
+
 /// Descriptions of values that no pattern matches. Empty when all are covered.
 pub fn missing(env: &Env, patterns: &[Pattern]) -> Vec<String> {
-    let rows = patterns.iter().map(|pattern| vec![pattern]).collect();
+    let rows = patterns.iter().filter(is_clear).map(|pattern| vec![pattern]).collect();
     let mut found = uncovered(env, rows, 1);
     found.iter_mut().map(|row| row.remove(0)).collect()
 }
 
 /// Whether a pattern matches anything that the ones before it do not.
 pub fn reachable(env: &Env, before: &[Pattern], pattern: &Pattern) -> bool {
-    let rows = before.iter().map(|pattern| vec![pattern]).collect();
+    let rows = before.iter().filter(is_clear).map(|pattern| vec![pattern]).collect();
     useful(env, rows, vec![pattern])
 }
 
@@ -36,7 +68,7 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], kind: &Kind, variant: usize, values: us
         let mut selected: Vec<&'p Pattern> = match plain(row[0]) {
             Pattern::Variant { index, .. } if *index != variant => return None,
             Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().collect(),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
+            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) => vec![&ANY; values],
             Pattern::Several { of, part, inner } => {
                 let ty = of.get(variant).filter(|ty| part.members().contains(ty))?;
                 match plain(inner) {
@@ -77,7 +109,7 @@ fn fits_all(pattern: &Pattern) -> bool {
     match plain(pattern) {
         Pattern::Fields { fields, .. } => fields.iter().all(|(_, value)| fits_all(value)),
         Pattern::Tuple(values) => values.iter().all(fits_all),
-        Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) => true,
+        Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) => true,
         _ => false,
     }
 }
@@ -133,7 +165,7 @@ impl Kind {
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
             Pattern::Fields { fields, .. } => Some(Kind::Fields(fields.iter().map(|(name, _)| name.clone()).collect())),
             Pattern::Is(_) => Some(Kind::Literals),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Part(..) | Pattern::Held(..) => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) => None,
         }
     }
 

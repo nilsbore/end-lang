@@ -600,6 +600,22 @@ def lazy start: Instant = Instant.now()
 
 - The compiler computes them, with whatever functions they need. So a table costs nothing when the program runs
 - If that would stop the program, such as with an overflow or a wrong pattern for `regex`, it is an error of the compiler
+- `const` does the same for a part of a function: `(const regex("[0-9]+").orPanic()).isIn(text)`. It takes everything after it, and cannot use variables or type parameters
+- `const for x in (1, "a"): print(x)` goes through a tuple, whose values can have different types. The body is there once for each of them. It also goes through lists that the compiler can compute, and then a
+  `const` in the body can use the item. Two tuples go together as in `const for (x, y) in a.zip(b): ...`
+- `const let n = 0` is a variable that only the compiler has, and `const n = n + 1` changes it. `const if c: ... else: ...` is decided by the compiler, and a `const` in the other branch is not computed. So
+  `const if T.fields.len() > 20: const panic("...")` refuses some types
+- `def (Show & T).show(self: T) -> String for T: tuple Show` is for all tuples, and goes through their values with `const for x in self`. `f(*pair)` gives each value of a tuple to a parameter
+- In all brackets, a `const for` stands for several values: `f(const for x in pair: x + 1)`, `(const for x in pair: x.toString())` and `[const for field in T.fields: field.name]`. `*pair` is short for `const for x in pair: x`, and
+  `**order` for one over the fields that are needed
+- `def printAll(*values: T) -> () for T: tuple ToString` takes any number of arguments, which are a tuple in there. `def json(**fields: T) -> Json for T: fields ToJson` takes any with names, as in `json(name = "Ada", age = 36)`,
+  which are a record
+- A trait can offer something to types that ask for it. After `def ToJson.toJson(self: T) -> Json for T: fields ToJson = ...`, a type with fields only needs `def ToJson & Person`. In there, `const for field in T.fields` goes
+  through all fields, with `field.name` and `field.of(self)`. The library offers `ToString`, `Equal`, `Order` and `Hash` like that
+- `for T: variants ToJson` is the same for enums. In a `match`, `const for variant in T.variants:` makes the arm after it one for each variant, and in `| variant(*values) => ...`, all values are a tuple. For an enum that is known, that
+  works everywhere, and so does `| Rect(*sides)`
+- `T(const for field: F in T.fields: field = F.fromJson(...)?)` makes a value from all of its fields, where `F` is the type of each. For a variant, that is `variant(const for value: V in variant.values: ...)`. So
+  `def FromJson & Person` is enough to read a type from JSON, and `FromToml` from TOML
 - It is also an error if only a running program can compute it, because it needs a file, the time or a `Mutex`, or if it takes too much work. With `lazy`, the program does
   that when it first uses the constant. What needs a `lazy` constant has to be `lazy` too
 

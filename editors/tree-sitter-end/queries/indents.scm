@@ -5,6 +5,7 @@
 (function_definition body: (block)) @indent @extend
 (test_definition body: (block)) @indent @extend
 (closure body: (block)) @indent @extend
+(const body: (block)) @indent @extend
 (let_statement value: (block)) @indent @extend
 (assignment value: (block)) @indent @extend
 (return_statement (block)) @indent @extend

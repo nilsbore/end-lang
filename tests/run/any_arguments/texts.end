@@ -1,0 +1,13 @@
+# Functions with any number of arguments, for another module
+export def words(sep: String, *values: T) -> String for T: tuple ToString =
+    let text = ""
+    const for (i, x) in values.enumerate(): text = text + (if i > 0: sep else: "") + x.toString()
+    text
+
+export def type Tag = {name: String, text: String}
+export def Tag.new(name: String) -> Tag = {name, text = ""}
+# Quotes are not looked at here.
+export def Tag.with(self: Tag, inside: String, **attributes: T) -> Tag for T: fields ToString =
+    let text = self.text
+    const for field in T.fields: text = text + " " + field.name + "='" + field.of(attributes).toString() + "'"
+    {name = self.name, text = "<" + self.name + text + ">" + inside + "</" + self.name + ">"}

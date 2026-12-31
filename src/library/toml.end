@@ -5,6 +5,13 @@
 #     let settings = parseToml(readFile(path("settings.toml"))?)?.root()
 #     let port = settings.get("server")?.get("port")?.within(range(1, 65536))?
 #
+# A type can also say what it needs:
+#
+#     def type Settings = {port: u16, name: Option[String]}
+#     def FromToml & Settings
+#
+#     let settings = Settings.fromToml(parseToml(readFile(path("settings.toml"))?)?.root())?
+#
 # Errors say where in the document they are, such as `server.port should be an integer, but is a text`.
 export from std.json import Missing, WrongType
 from std.date import Date, Moment, Zone, parseDate
@@ -25,9 +32,10 @@ export def type Value without copy =
     | Table(Map[String, Value])
 
 # A part of a document, which knows where it is, so that errors can say it.
-export def type Part without copy = {value: Value, path: String}
+# If it only stands for a key that is missing, `is_there` is false.
+export def type Part without copy = {value: Value, path: String, private is_there: bool}
 
-export def Value.root(self: Value) -> Part = {value = self.share, path = ""}
+export def Value.root(self: Value) -> Part = {value = self.share, path = "", is_there = true}
 
 def Part.inside(self: Part, key: String) -> String = if self.path.isEmpty(): key
 else: self.path + "." + key
@@ -38,14 +46,14 @@ export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType
     match self.value:
     | Table(entries) =>
         match entries.get(key):
-        | Some(value) => Ok({value.share, path})
+        | Some(value) => Ok({value.share, path, is_there = true})
         | None => Err(Missing(path = path, message = path + " is missing"))
     | _ => Err(self.wrong("a table"))
 
 # The same, for something that does not have to be there.
 export def Part.find(self: Part, key: String) -> Result[Option[Part], WrongType] = match self.get(key):
     | Ok(part) => Ok(Some(part.give))
-    | Err(Missing) => Ok(None)
+    | Err(Missing) => if self.is_there: Ok(None) else: Err(self.wrong("a table"))
     | Err(wrong) => Err(wrong)
 
 def Part.wrong(self: Part, expected: String) -> WrongType =
@@ -94,7 +102,7 @@ export def Part.moment(self: Part) -> Result[Moment, WrongType] = match self.val
 export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
     | List(items) =>
         let parts: Vec[Part] = []
-        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
+        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]", is_there = true})
         Ok(parts)
     | _ => Err(self.wrong("a list"))
 
@@ -113,8 +121,9 @@ export def Part.listOf(self: Part, read: (Part) -> Result[T, E]) -> Result[Vec[T
 # The entries of a table, in the order of the file.
 export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = match self.value:
     | Table(entries) =>
+        if not self.is_there: return Err(self.wrong("a table"))
         let parts: Vec[(String, Part)] = []
-        for (key, value) in entries: parts.mut.push((key, {value.share, path = self.inside(key)}))
+        for (key, value) in entries: parts.mut.push((key, {value.share, path = self.inside(key), is_there = true}))
         Ok(parts)
     | _ => Err(self.wrong("a table"))
 
@@ -124,6 +133,86 @@ export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
         if not keys.contains(key):
             return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
     Ok(())
+
+# Reading into types
+
+# Types that can be read from TOML. `def FromToml & Settings` takes it for all fields under their names, and for an enum: `"Nothing"`, `{Circle = 2}` or `{Rect = [2, 3]}`.
+# A field without a key is an error, unless its type is an `Option`. Other keys are errors too, since somebody could have misspelled one.
+export def trait FromToml for T: type = {
+    fromToml: (Part) -> Result[T, Missing | WrongType],
+}
+
+# What is in a table with this key, as the type that is expected: `let port: u16 = part.read("port")?`. If it is not there, that is an error, unless the type is
+# an `Option`.
+export def Part.read(self: Part, key: String) -> Result[T, Missing | WrongType] for T: FromToml = match self.get(key):
+    | Ok(part) => T.fromToml(part)
+    | Err(Missing(missing)) => match T.fromToml({value = Table(Map.new()), path = missing.path, is_there = false}):
+        | Ok(value) => Ok(value.give)
+        | Err(_) => Err(missing)
+    | Err(wrong) => Err(wrong)
+
+def FromToml.fromToml(part: Part) -> Result[T, Missing | WrongType] for T: fields FromToml =
+    part.only(T.fields.map(fn(field) => field.name))?
+    Ok(T(const for field in T.fields: field = part.read(field.name)?))
+
+def FromToml.fromToml(part: Part) -> Result[T, Missing | WrongType] for T: variants FromToml =
+    let (name, inner) = part.variant()?
+    const for variant in T.variants:
+        if variant.name == name:
+            let values = part.valuesOf(name, inner, variant.values.len())?
+            return Ok(variant(const for value: V in variant.values: V.fromToml(values[value.position])?))
+    let where = if part.path.isEmpty(): "the document" else: part.path
+    let message = where + " should be one of " + join(T.variants.map(fn(variant) => variant.name), ", ") + ", but is " + name
+    Err(WrongType(path = part.path, message = message))
+
+# The name of a variant, and what belongs to it, if there is something.
+def Part.variant(self: Part) -> Result[(String, Option[Part]), WrongType] = match self.value:
+    | Text(name) => Ok((name, None))
+    | Table(_) =>
+        let entries = self.entries()?
+        if entries.len() == 1:
+            for (name, part) in entries.give: return Ok((name, Some(part.give)))
+        Err(self.wrong("the name of a variant, or a table with that as its only key"))
+    | _ => Err(self.wrong("the name of a variant, or a table with that as its only key"))
+
+def Part.valuesOf(self: Part, name: String, inner: Option[Part], count: i32) -> Result[Vec[Part], WrongType] = match inner:
+    | None => if count == 0: Ok([]) else: Err(self.wrong("a table with the key " + name + ", since that has values"))
+    | Some(part) =>
+        if count == 0: return Err(WrongType(path = part.path, message = part.path + " has no values, so it should be only its name"))
+        if count == 1: return Ok([part.share])
+        let values = part.list()?
+        if values.len() == count: return Ok(values)
+        Err(WrongType(path = part.path, message = part.path + " should have " + count.toString() + " values, but has " + values.len().toString()))
+
+def Part.bounded(self: Part, least: i64, most: i64) -> Result[i64, WrongType] =
+    let value = self.integer()?
+    if value >= least and value <= most: return Ok(value)
+    let message = self.path + " should be from " + least.toString() + " to " + most.toString() + ", but is " + value.toString()
+    Err(WrongType(path = self.path, message = message))
+
+def (FromToml & Value).fromToml(part: Part) -> Result[Value, Missing | WrongType] = if part.is_there: Ok(part.value.share) else: Err(part.wrong("something"))
+def (FromToml & bool).fromToml(part: Part) -> Result[bool, Missing | WrongType] = part.boolean()
+def (FromToml & i8).fromToml(part: Part) -> Result[i8, Missing | WrongType] = Ok(i8(part.bounded(-128, 127)?))
+def (FromToml & i16).fromToml(part: Part) -> Result[i16, Missing | WrongType] = Ok(i16(part.bounded(-32768, 32767)?))
+def (FromToml & i32).fromToml(part: Part) -> Result[i32, Missing | WrongType] = Ok(i32(part.bounded(-2147483648, 2147483647)?))
+def (FromToml & i64).fromToml(part: Part) -> Result[i64, Missing | WrongType] = part.integer()
+def (FromToml & u8).fromToml(part: Part) -> Result[u8, Missing | WrongType] = Ok(u8(part.bounded(0, 255)?))
+def (FromToml & u16).fromToml(part: Part) -> Result[u16, Missing | WrongType] = Ok(u16(part.bounded(0, 65535)?))
+def (FromToml & u32).fromToml(part: Part) -> Result[u32, Missing | WrongType] = Ok(u32(part.bounded(0, 4294967295)?))
+def (FromToml & f64).fromToml(part: Part) -> Result[f64, Missing | WrongType] = part.number()
+def (FromToml & String).fromToml(part: Part) -> Result[String, Missing | WrongType] = part.text()
+def (FromToml & Date).fromToml(part: Part) -> Result[Date, Missing | WrongType] = part.date()
+def (FromToml & Moment).fromToml(part: Part) -> Result[Moment, Missing | WrongType] = part.moment()
+def (FromToml & Option[T]).fromToml(part: Part) -> Result[Option[T], Missing | WrongType] for T: FromToml = if part.is_there: Ok(Some(T.fromToml(part)?)) else: Ok(None)
+def (FromToml & Vec[T]).fromToml(part: Part) -> Result[Vec[T], Missing | WrongType] for T: FromToml = part.listOf(fn(item) => T.fromToml(item))
+def (FromToml & Map[String, T]).fromToml(part: Part) -> Result[Map[String, T], Missing | WrongType] for T: FromToml =
+    let found: Map[String, T] = Map.new()
+    for (key, value) in part.entries()?: found[key] = T.fromToml(value)?
+    Ok(found)
+# A list with as many values
+def (FromToml & T).fromToml(part: Part) -> Result[T, Missing | WrongType] for T: tuple FromToml =
+    let values = part.valuesOf("", Some(part.share), T.values.len())?
+    Ok(T(const for value: V in T.values: V.fromToml(values[value.position])?))
 
 export def Value.kind(self: Value) -> String = match self:
     | Text(_) => "a text"

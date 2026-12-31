@@ -1,0 +1,30 @@
+# One variant is taken apart and made again, in a loop and in the arm of a `match`
+
+def trait S for T: type = {s: (T) -> String, again: (T, i32) -> T, make: (i32) -> T}
+def (S & i32).s(self: i32) -> String = self.toString()
+def (S & i32).again(self: i32, n: i32) -> i32 = self * n
+def (S & i32).make(n: i32) -> i32 = n
+def (S & Vec[i32]).s(self: Vec[i32]) -> String = self.toString()
+def (S & Vec[i32]).again(self: Vec[i32], n: i32) -> Vec[i32] = [n]
+def (S & Vec[i32]).make(n: i32) -> Vec[i32] = [n]
+def S.make(n: i32) -> T for T: variants S =
+    const for v in T.variants: if v.position == 1: return v(const for value: V in v.values: V.make(n))
+    panic("")
+def S.s(self: T) -> String for T: variants S =
+    const for v in T.variants:
+        if let v(*xs) = self:
+            let t = v.name
+            const for x: X in xs: t = t + " " + x.s()
+            return t
+    "none"
+def S.again(self: T, n: i32) -> T for T: variants S = match self:
+    const for v in T.variants:
+        | v(*xs) =>
+            let made = v(const for value: V in v.values: V.make(n))
+            const for x in xs: print("had", x.s())
+            made
+def type C without copy = | R | G(i32, Vec[i32]) | W(Vec[i32], C)
+def S & C
+def main() -> () =
+    let all = [R, G(1, [2]), W([3], G(4, []))]
+    for c in all: print(c.s(), "|", c.again(7).s())

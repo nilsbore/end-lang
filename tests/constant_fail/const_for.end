@@ -1,0 +1,15 @@
+# error: 7: this `const` cannot be computed: division by zero
+# error: 9: this `const` cannot be computed: division by zero
+# error: 11: this `const` cannot be computed while compiling, since this only works in a running program. Leave out the `const`, and the program does it
+# error: 15: this `const` cannot be computed: index 2 is outside of the 2 elements
+def main() -> () =
+    const for x in [1, 0]:
+        print(const 1 / x)
+    # Once, although two constants need it
+    const for x in [1, 0].map(fn(x) => 1 / x):
+        print(const x + 1)
+    const for x in readLine().or("").split(" "): print(x)
+    const for x in (1, 2):
+        const for y in [1, 2]:
+            let names = [y]
+            print(const [1, 2][x])

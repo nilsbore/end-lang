@@ -70,6 +70,10 @@
         "named": true
       },
       {
+        "type": "const",
+        "named": true
+      },
+      {
         "type": "float",
         "named": true
       },
@@ -353,6 +357,10 @@
           "named": true
         },
         {
+          "type": "each_argument",
+          "named": true
+        },
+        {
           "type": "if",
           "named": true
         },
@@ -362,6 +370,10 @@
         },
         {
           "type": "spread",
+          "named": true
+        },
+        {
+          "type": "unpack",
           "named": true
         }
       ]
@@ -422,6 +434,10 @@
       "types": [
         {
           "type": "arm",
+          "named": true
+        },
+        {
+          "type": "repeated_arm",
           "named": true
         }
       ]
@@ -815,6 +831,44 @@
     }
   },
   {
+    "type": "const",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_statement",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        },
+        {
+          "type": "if",
+          "named": true
+        },
+        {
+          "type": "match",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "constant_definition",
     "named": true,
     "fields": {
@@ -872,6 +926,70 @@
     "type": "continue_statement",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "each_argument",
+    "named": true,
+    "fields": {
+      "items": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "field_identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_pattern",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          },
+          {
+            "type": "if",
+            "named": true
+          },
+          {
+            "type": "match",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "elif",
@@ -1061,7 +1179,58 @@
           "named": true
         },
         {
+          "type": "each_argument",
+          "named": true
+        },
+        {
           "type": "spread",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "fields_bound",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "fields",
+          "named": true
+        },
+        {
+          "type": "generic_type",
+          "named": true
+        },
+        {
+          "type": "primitive_type",
+          "named": true
+        },
+        {
+          "type": "record_type",
+          "named": true
+        },
+        {
+          "type": "scoped_type",
+          "named": true
+        },
+        {
+          "type": "size",
+          "named": true
+        },
+        {
+          "type": "tuple_type",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "unit_type",
           "named": true
         }
       ]
@@ -1101,6 +1270,16 @@
         "types": [
           {
             "type": "_pattern",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_identifier",
             "named": true
           }
         ]
@@ -1486,6 +1665,10 @@
       "required": true,
       "types": [
         {
+          "type": "fields_bound",
+          "named": true
+        },
+        {
           "type": "generic_type",
           "named": true
         },
@@ -1629,11 +1812,19 @@
           "named": true
         },
         {
+          "type": "each_argument",
+          "named": true
+        },
+        {
           "type": "if",
           "named": true
         },
         {
           "type": "match",
+          "named": true
+        },
+        {
+          "type": "unpack",
           "named": true
         }
       ]
@@ -1936,6 +2127,61 @@
       "types": [
         {
           "type": "field_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "repeated_arm",
+    "named": true,
+    "fields": {
+      "variable": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "variants": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "arm",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "rest_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "wildcard",
           "named": true
         }
       ]
@@ -2248,11 +2494,19 @@
           "named": true
         },
         {
+          "type": "each_argument",
+          "named": true
+        },
+        {
           "type": "if",
           "named": true
         },
         {
           "type": "match",
+          "named": true
+        },
+        {
+          "type": "unpack",
           "named": true
         }
       ]
@@ -2367,6 +2621,10 @@
         "types": [
           {
             "type": "_type",
+            "named": true
+          },
+          {
+            "type": "fields_bound",
             "named": true
           }
         ]
@@ -2492,6 +2750,21 @@
     "fields": {}
   },
   {
+    "type": "unpack",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "variant",
     "named": true,
     "fields": {
@@ -2542,6 +2815,10 @@
       "types": [
         {
           "type": "_pattern",
+          "named": true
+        },
+        {
+          "type": "rest_pattern",
           "named": true
         }
       ]
@@ -2741,6 +3018,10 @@
     "extra": true
   },
   {
+    "type": "const",
+    "named": false
+  },
+  {
     "type": "constructor",
     "named": true
   },
@@ -2778,6 +3059,10 @@
   },
   {
     "type": "field_identifier",
+    "named": true
+  },
+  {
+    "type": "fields",
     "named": true
   },
   {

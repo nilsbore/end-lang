@@ -1,0 +1,14 @@
+[b1, a10, c111]
+Ok(P(b = 1, a = s2, c = [(3, s4), (4, s5)])) Err(too large) 5
+Ok(R) Ok(G(1, s2)) Err(no such variant) Err(too large)
+[x10, y10]
+Ok(Pair(x = s3, y = s4))
+P(b = 40, a = s41, c = [(42, s43), (43, s44)])
+R 0
+G 2
+T 2
+One(0)
+Both(s0, 1)
+0 s1
+4 s1
+321

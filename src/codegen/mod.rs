@@ -15,6 +15,8 @@ mod run;
 
 pub use constants::{mistakes, sizes, Interpreter};
 
+use crate::ast::PartsKind;
+use crate::checker::check_shape;
 use crate::checker::typed::{Checked, Definitions};
 use crate::checker::infer::Infer;
 use crate::checker::types::*;
@@ -27,7 +29,7 @@ use crate::parallel;
 use constants::Computed;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// What the C files of the library can include as `system.h`.
 pub const SYSTEM: &str = include_str!("system.h");
@@ -80,6 +82,8 @@ struct Program<'a> {
     bodies: Bodies<'a>,
     env: &'a Env,
     modules: Vec<ModuleGraphs>,
+    /// What is written once for all tuples or records, for the shapes that somebody needs.
+    shapes: Mutex<HashMap<(FuncId, PartsShape), Arc<Function>>>,
     /// The prelude comes first, like in `env`.
     files: Vec<File>,
     /// Functions of the library that can stop the program because of how they are called. They are told where that is.
@@ -94,6 +98,23 @@ struct Program<'a> {
     /// they can be computed later, only as far as somebody needs them.
     inlined: Option<Arc<Computed>>,
     is_for_windows: bool,
+}
+
+/// A graph that is there once, or that was made for one shape.
+enum Graph<'a> {
+    Written(&'a Function),
+    Made(Arc<Function>),
+}
+
+impl std::ops::Deref for Graph<'_> {
+    type Target = Function;
+
+    fn deref(&self) -> &Function {
+        match self {
+            Graph::Written(graph) => graph,
+            Graph::Made(graph) => graph,
+        }
+    }
 }
 
 /// Where the bodies of functions come from.
@@ -122,6 +143,7 @@ impl<'a> Program<'a> {
             bodies,
             env,
             modules: env.modules.iter().map(empty).collect(),
+            shapes: Mutex::default(),
             files,
             placed: HashSet::new(),
             has_tests: false,
@@ -132,6 +154,40 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// For something that is written once for all tuples or records: the shape of the one in these arguments, and the arguments of the function for that shape.
+    fn shape_of(&self, id: FuncId, args: &[Ty]) -> Option<(PartsShape, Vec<Ty>)> {
+        let whole = self.env.any_shape(id)?;
+        let (shape, items) = PartsShape::of(&args[whole]);
+        Some((shape, args[..whole].iter().cloned().chain(items).chain(args[whole + 1..].iter().cloned()).collect()))
+    }
+
+    /// The graph of a function, or of one around a function without a name.
+    fn graph(&self, id: FuncId, shape: Option<&PartsShape>) -> Graph<'_> {
+        match shape {
+            None => Graph::Written(self.func(id)),
+            Some(shape) => Graph::Made(self.of_shape(id, shape).expect("somebody has asked before if it is known")),
+        }
+    }
+
+    /// Something that is written once for all tuples or records, for one shape.
+    fn of_shape(&self, id: FuncId, shape: &PartsShape) -> Option<Arc<Function>> {
+        let key = (id, shape.clone());
+        if let Some(found) = self.shapes.lock().unwrap().get(&key) {
+            return Some(found.clone());
+        }
+        let made = Arc::new(self.made_for(id, shape)?);
+        Some(self.shapes.lock().unwrap().entry(key).or_insert(made).clone())
+    }
+
+    fn made_for(&self, id: FuncId, shape: &PartsShape) -> Option<Function> {
+        let body = match self.bodies {
+            Bodies::Checked(checked) => checked.body(id),
+            Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),
+        };
+        let (def, body) = check_shape(self.env, id, &body, shape);
+        Some(lower(self.env, Some(&def), &def.result, &body))
+    }
+
     fn func(&self, id: FuncId) -> &Function {
         self.known_func(id).expect("somebody has asked before if it is known")
     }
@@ -140,6 +196,14 @@ impl<'a> Program<'a> {
     fn known_func(&self, id: FuncId) -> Option<&Function> {
         let def = self.env.func(id);
         let found = self.modules[id.module].funcs[id.index].get_or_init(|| {
+            if self.env.any_shape(id).is_some() {
+                // One with a single value shows what it does.
+                let shape = match def.rest {
+                    Some(PartsKind::Fields) => PartsShape::Fields(vec!["name".to_string()]),
+                    _ => PartsShape::Values(1),
+                };
+                return self.made_for(id, &shape);
+            }
             let body = match self.bodies {
                 Bodies::Checked(checked) => checked.body(id),
                 Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),

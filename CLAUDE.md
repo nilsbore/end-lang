@@ -48,6 +48,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - `types.rs` defines resolved types and interfaces, `typed.rs` the typed tree
    - `sizes.rs` has the values of constants that are sizes. If one is not in the text, `check_all` computes it with bodies that are checked early, and resolves all signatures
      once more. Until then, `Ty::Error` stands for a size that is not known yet, and everything with one is left out (`early_body`)
+   - `offers.rs` gives types what they take from a trait, and writes it out for the fields of each
+   - `constants.rs` makes a constant without a name from each `const` in a function, once all bodies are checked
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
    - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
@@ -140,8 +142,20 @@ def main() -> () =
 
 - `(a)` is only `a`. A tuple with one value is `(a,)`, and `()` is the one without values
 - `f(a, b)` passes two arguments, and `f((a, b))` passes one tuple. The same goes for variants and function types
-- Tuples with up to 8 values can be printed, compared, sorted and used as keys, if all of their values can. Longer ones need a type
-  with names. The library lists every length, since a trait cannot be implemented for all of them at once
+- Tuples can be printed, compared, sorted and used as keys, if all of their values can. If it is not clear what each value is, a type with names is better
+- `f(*pair)` gives each value of a tuple to a parameter, as `**order` does with fields. It works for functions, methods and variants, with other arguments before and after it. `*pair.give` moves the values,
+  and `*pair.share` shares them. `(*pair, 1)` and `[*pair, 3]` have its values too, see Several Values in Brackets
+- An implementation can be for all tuples, whose values all have something. `for T: tuple type` is for any tuple:
+
+```python
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
+    const for (x, y) in a.zip(b):
+        let order = x.compare(y)
+        if order != 0: return order
+    0
+```
+
+- In there, `const for` goes through the values, also with `a.mut`, but not with `a.give` yet. `tuple` is only possible for the type that a trait is implemented for, and for any number of arguments, see below
 - Patterns can be nested, as in `| Some((a, _)) =>`. In a `let`, a pattern must match every value
 - `let (a, b) = pair` borrows the parts, `pair.give` moves them, and with `pair.mut` they can be changed
 
@@ -300,8 +314,125 @@ def Equal & Pair[T, U] for T: Equal, U: Equal
 def MustUse & Change                               # there is nothing to write
 ```
 
-- `def Trait & Type` says that a type has a trait. For a trait with methods, that is an error, except for `Equal`: the compiler writes
-  `equals`, for types with fields or variants. All parts need `Equal` themselves. No type has it without being told
+- `def Trait & Type` says that a type has a trait. If that has methods, the type takes those that the trait offers, see below. No type has a trait without being told
+
+### What a Trait Offers
+
+```python
+def trait ToJson for T: type = {toJson: (T) -> Json}
+
+def ToJson.toJson(self: T) -> Json for T: fields ToJson =        # offered to types whose fields all have `ToJson`
+    object([const for field in T.fields: (field.name, field.of(self).toJson())])
+
+def ToJson & Person                                              # takes it
+
+def ToString.toString(self: T) -> String for T: variants ToString = match self:
+    const for variant in T.variants:                             # an arm for each variant
+        | variant(*values) =>                                    # `values` is a tuple
+            let text = variant.name
+            const for x in values: text = text + " " + x.toString()
+            text
+```
+
+- With `&`, a type has the trait. Without it, the trait only offers something to those that ask. For several methods, there is `open ToJson for T: ...` and `close ToJson`
+- The library offers `ToString` (`Person(name = Ada, age = 36)`), `Equal`, `Order` and `Hash` to types with fields and to enums (`Circle(2)`), and `std.json` offers `ToJson`: `"Nothing"`,
+  `{"Circle": 2}` or `{"Rect": [2, 3]}` for an enum. `FromJson` and `FromToml` of `std.toml` read the same. `Order` goes by the order of the definition
+- Methods that are written for the type stay, and the others are taken. An offer can be for every type, as in `def Show.twice(self: T) -> String for T: type = self.show() + self.show()`. In there, `T` has the trait itself
+- `fields X` is a bound for types with fields that all have `X`, or `fields type` for any. It belongs to what comes right after it: `Named & fields (Show & Equal)`. It is only possible in an offer, which can have all other bounds too
+- `T.fields` is a `Vec[Field[T]]`, with `field.name` and `field.position`, in the order of the definition. `T.name` is the name of the type. For a type that is known, both work in every function: `Person.fields`
+- `field.of(x)` is the value of that field in `x`. The compiler has to know which field it is, so this needs a `const for`. That can also go through a computed list, as in `const for field in visible(T.fields)`
+- Mistakes in an offer are found where it is written, and what is wrong with a type at the line that asks. If two offers fit, that is an error too. Only the module of a trait can offer something for it
+- Private fields of other modules are not in `fields`, and a type whose fields are hidden there cannot take an offer. In an offer, a `const` can use `T.fields` and `T.name`. For a type with type parameters, that only works if its
+  value does not contain a `Field`, so no computed list of fields
+- `variants X` is the same for enums, where all values in them have `X`. `T.variants` is a `Vec[Variant[T]]`, with `variant.name` and `variant.position`, also as `Color.variants`
+- In a `match`, `const for variant in T.variants:` belongs to the one arm after it, whose pattern has a `variant(*values)`, or `variant(*_)`. If it is there twice, as in `(variant(*xs), variant(*ys))`, both are the same
+  variant, and the `match` needs a `| _`. In the arm, `if let variant(*others) = b` is for the same one again
+- For a type that is known, this works in every function. Arms before it can be for some of the variants. `| Rect(*sides)` is a tuple of all values of one variant there, also in an `if let`
+- The values can only be read in something that a trait offers.
+
+```python
+def trait FromJson for T: type = {fromJson: (Part) -> Result[T, Missing | WrongType]}
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: fields FromJson =
+    Ok(T(const for field: F in T.fields: field = F.fromJson(part.get(field.name)?)?))      # an argument for each field
+
+def FromJson.fromJson(part: Part) -> Result[T, Missing | WrongType] for T: variants FromJson =
+    const for variant in T.variants:
+        if variant.name == part.text()?: return Ok(variant(const for value: V in variant.values: V.fromJson(part)?))
+    ...
+```
+
+- `T(const for field in T.fields: field = ...)` makes a value of a type whose fields nobody knows there. The `field` before the `=` stands for its name. For a tuple, that is `T(const for value in T.values: ...)`, and for
+  a variant `variant(const for value in variant.values: ...)`, without names. It has to go through all of them
+- `field: F` gives the type of the field a name, for `F.fromJson(part)` and `Vec[F]`. That works in every `const for` over fields, values or a tuple
+- For types that are known, every call can have an argument like this, as in `P(const for field in P.fields: field = field.of(p).share)`
+
+### Several Values in Brackets
+
+```python
+add(const for x in pair: x + 1)                             # an argument for each value
+let both = (const for x in pair: x.toString(), *pair)       # a tuple with 4 values
+let {name, age} = {const for f in Person.fields: f = f.of(p)}
+def show(*values: T) -> String for T: tuple ToString = join([const for x in values: x.toString()], " ")
+```
+
+- In all brackets, a `const for` stands for the value of each round. `*pair` is short for `const for x in pair: x`, and `*pair.share` for `const for x in pair: x.share`
+- `**order` is short for a loop over the fields, as in `const for f in Order.fields: f = f.of(order)`, but only those that are needed there. It is also possible for a type parameter with some fields
+- The number of values has to be known for an argument, a tuple or an `Array`. A `Vec` can have any number, so a list also goes through `values`, `T.fields` and `T.variants` in generic code, or through everything that the compiler can compute
+- Its elements have the same type all the same, so `[*values]` is an error. For a `Vec` of the program, there is `map`
+
+### Values That the Compiler Computes
+
+```python
+def hasNumber(text: String) -> bool = (const regex("[0-9]+").orPanic()).isIn(text)
+
+def square(at: i32) -> i32 =
+    let table = const:
+        let all: Vec[i32] = []
+        for i in range(0, 100): all.mut.push(i * i)
+        all
+    table[at]
+```
+
+- `const` takes everything that comes after it, like `fn`, so it often needs parentheses. With a `:`, a block can follow
+- It is like a constant with a name: it can call everything that needs no running program, its value can be shared and not changed, and if it stops, that is an error of the compiler
+- It cannot use variables or type parameters, and `return` and `?` cannot leave it. It is always computed, also if the function never gets there
+
+```python
+def main() -> () =
+    let row = (1, "a", 2.5)
+    const for x in row: print(x)                              # the values can have different types
+    const for (i, (x, y)) in row.zip((true, 'c', 0)).enumerate():
+        print(i.toString() + x.toString() + y.toString())
+    const for v in lists.mut: v.mut.push(1)                   # changes a tuple. `lists.give` moves what is in it
+    const for name in ["b", "a"]: print(name + const name.toUpper())
+```
+
+- `const for` goes through something whose length the compiler knows: a tuple, where the body is there once for each value, or a list that it can compute. `break`, `continue`, `else`, `return` and
+  `?` work as in every other loop
+- `a.zip(b)` and `a.enumerate()` of tuples are only possible after the `in`, make no tuple, and need a pattern for both. In `(x, y)` after the `in`, variables are only borrowed
+- What comes from a list or `enumerate()`, or stands in the head, can be used in a `const`. What is in a tuple of the program cannot
+- What a list is made from cannot be a variable of the program. A normal `for` is for that
+
+```python
+def Show.show(self: T) -> String for T: fields Show =
+    const if T.fields.len() > 20: const panic("this has too many fields")
+    const let isFirst = true                                  # only the compiler has this variable
+    let text = T.name + "("
+    const for field in T.fields:
+        const if field.name == "password": continue
+        const if not isFirst: text = text + ", "
+        const isFirst = false                                 # from here on, also in the next rounds
+        text = text + field.of(self).show()
+    text + ")"
+```
+
+- `const let n = 0` is a variable of the compiler, and `const n = n + 1` gives it another value from that line on. A `const` can use it, and in the program, it is only its value at this place of the text
+- `const if` has a condition that the compiler knows. Both branches are checked, but a `const` in the other one is not computed. The same goes for what comes after a `const if c: continue`, `break` or `return`
+- The compiler goes through the text once, and through each round of a `const for`. So a `const let` cannot change in a normal `if`, `match` or loop around which it was made, or in a function without a name. It cannot change in a loop over
+  `values` of any length either
+- In a list, `const if c: x` without an `else` leaves the element out: `[const for field in T.fields: const if field.name != "id": field.name]`
+- Everything that starts with `const` in a `const:` or in the value of a `const` is the same as without it, since all of it runs in the compiler
 
 ### Spreading Fields
 
@@ -319,8 +450,28 @@ def total(all: Vec[T]) -> i64 for T: {price: i64, count: i32} = all.fold(0, fn(s
 - Nothing is overwritten: a field that is there twice is an error. To change one, change a copy
 - `**x.give` moves the fields, and `**x.share` shares them, if they are not always copied. Only those that are needed move
 - For a type parameter, only the fields of its bound are there, and private fields of other modules never are
-- There is no `*` for tuples, and there are no functions with any number of arguments. The arguments of a function value and the values of a variant have
+- For the values of a tuple, there is `*pair`. The arguments of a function value and the values of a variant have
   no names, so `**` is not for them
+
+### Any Number of Arguments
+
+```python
+def printAll(*values: T) -> () for T: tuple ToString =
+    const for x in values: print(x)
+
+def json(**fields: T) -> Json for T: fields ToJson =
+    object([const for field in T.fields: (field.name, field.of(fields).toJson())])
+
+printAll(1, "a", *pair)
+json(name = "Ada", **address)
+```
+
+- `*` is for positions and `**` for names, for whoever calls a function and for the function itself. `values` is a tuple in there, and `fields` a record. It has to be the last parameter
+- Arguments fill the other parameters first, as in `words(", ", 1, 2)` or `words(1, 2, sep = ", ")`. `**record` only gives something to `**fields`, and never to another parameter
+- What is in a variable is only borrowed, unless the parameter is `given`, as in `*values: given T`
+- A record without a name has no order, so `T.fields` goes by the alphabet. It has no `T.name` either
+- `f(*values)` and `f(**fields)` pass all of it on, but nothing can be added to that in such a function
+- If all arguments have the same type, a `Vec` is simpler, and `*values: String` is an error. Such a function is only a value where the number of arguments is known, as in `words.each(print)`, and never a method of a trait. The result can have the type `T`, but no tuple with other types
 
 ### Fields by Their Names
 
@@ -498,14 +649,14 @@ def main() -> () =
 - `onRelease(fn() => ...)` gives a `Cleanup`, which calls the function when nobody has it any more. Put it into a type to
   clean up after its values, usually in a function like `TempFile.new`:
   `{path, cleanup = onRelease(fn() => removeFile(path))}`
-- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(x)` and `printError(x)` take everything with `ToString`
+- `Option` and `Result` with `or`, `map`, `ok`, `err`, `okOr`, `mapErr`, `isOk`, `isErr`, `isSome`, `isNone`, and `min` and `max`, `readLine`, `readFile`, `writeFile`, `removeFile`, `args`, `panic`, `exit`. `print(a, b)` and `printError(a, b)` take everything with `ToString`, and put a space between the values
 - `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `floor` and `ceil` need no import. More is in `std.math`
 - `.share` is another owner of a whole value, and `.shared()` makes your own from something with a `ref` in it. A `.share` of an `Option[ref T]` is still borrowed.
   `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
-- Implement `ToString` to print a type, `Equal` for `==` (`def Equal & T` is enough), and `Order` for `<` and `sort`. A key of a `Map` needs
+- Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. For types with fields, `def ToString & T` is enough. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
 - Implement `Collection[Item, Place]` for `for x in c`, with `nextPlace` and `itemAt`, and `CollectionMut` for `for x in c.mut`, with
   `changeAt`. A place can be of any type: a position, a path in a tree, or something that remembers where it was. A type around a
@@ -542,7 +693,8 @@ Other parts have to be imported, so that programs without them do not need to ch
   `within(range(1, 65536))?`, `list()?`, `only(keys)?`,
   `optional("port", fn(p) => p.integer())?`, `listOf(fn(p) => p.text())?`, ... Errors say where they are. `object([("a", x.toJson())])` makes one, and `pretty()` is for
   people. A number is kept as it is written
-- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`
+  With `def FromJson & Person`, `Person.fromJson(json.root())?` reads all fields under their names, and `let port: u16 = part.read("port")?` only one. An `Option` can be left out, and other keys do not matter
+- `from std.toml import parseToml, toToml`: the same `Part`, also with `date()?` and `moment()?`. `FromToml` is like `FromJson`, but there, other keys are errors, since somebody could have misspelled a setting
 - `from std.cli import Cli, readArgs`: a function takes a `mut Cli` and gives the options, with `flag`, `option`, `number`, `choice`, `parsed`, `argument`,
   `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
 - `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
@@ -922,6 +1074,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
   They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. Without it, they are left out, which only `--nocapture` shows. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
   belongs into `Maker::what`
+- `what_the_compiler_decides_is_what_the_program_would` in `tests/random.rs` makes programs in which everything is known, and compares them with the same ones without `const`. After a change to `const let`, `if` or `for`, run
+  more of them, with `RANDOM_PROGRAMS=200`
 - `tests/windows.rs` runs the programs of `tests/run` and the tests of the library in Wine, if MinGW and Wine are installed, and `tests/windows/arguments.end`, which
   starts itself with all kinds of arguments. GitHub also runs all tests on Windows, which is stricter than Wine
 - `nothing_is_missed...` in `src/changes.rs` changes each line of some programs, and compares what would come from the cache with what a whole build gives.
@@ -1038,8 +1192,7 @@ Rules that are easy to miss:
 - `wrapped_function` in `body.rs` makes `fn(x) => f(x)` from `f`, if its type does not fit but calling it would. An `(A) -> B` fits a `(ref A) -> B`
   without that (`Infer::coerce_functions`)
 - An error that a type is not known is left out if the same body has another one, or uses something that has (`has_hidden_error`)
-- `with_spreads` in `body.rs` replaces `**order` by arguments with a name, whose values are in `checked` already. What is not a variable is
-  put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
+- The values after `**order` are in `checked` already. What is not a variable is put into one before the call (`hoisted`). `check_ownership` changes errors about such fields, because nobody wrote them
 - `check_left_out` in `permissions.rs` looks for a `Cleanup` that a pattern does not list, and `check_kept` does for fields and conversions. A method of a new
   value is fine, as in `File.open(p)?.readLine()`, unless its result can borrow from the value (`can_borrow_from`), as with
   `-> ref[self] Path`. Functions as results are left out, since they often only keep a share
@@ -1064,6 +1217,25 @@ Rules that are easy to miss:
 - A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
   fields that are always copied
 - How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
+- Each `const f(x)` is one of `Body::fixed` while a body is checked, like a function without parameters that is called once, and `ExprKind::Fixed` refers to it. `constants::collect` puts all of them behind the other constants of their module,
+  as `f const 1` (`ConstDef::is_nameless`), and there are only `ExprKind::Const` after that. `Names::consts` does not have them. A function with a `const` is always checked (`Func::has_const`), also if
+  nothing in its module has changed, since the file `-constants` needs all of them
+- A `const for` over a tuple is checked once for each value (`const_rounds` in `body.rs`), so several expressions and variables have the same place in the text. Whatever finds something by its
+  place has to expect that, such as `Gives`. In `finish`, only the first error of a place stays, and `borrows.rs` only says that a change is useless if it is that in all rounds
+- One over a list is a normal loop over a constant. What a module is compiled to can therefore not depend on what is in the list, which bodies of other modules decide. A `const` in the body that uses the item is
+  a table with a value for each round (`number` and `table` in `body.rs`), and the program reads it at the position of the round. `Local::known` says how the compiler gets the value of a variable
+- A `const let` never is in the program. Each value that it gets is a constant of its own (`new_version`), which others refer to, or they would contain all that came before. Where a list is gone through, `states_of` computes what it is
+  at the start of each round, with a program that only has the lines with a `const` (`const_lines`)
+- A `const if` is an `if` with a constant, since what a module is compiled to cannot depend on it. What is computed in a branch is an `Option`, which is `None` if the compiler does not get there (`guards`). `Left` is for a branch that
+  leaves a round or loop: what comes after that depends on the condition too, and in `come_together`, the values of each `const let` do
+- What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
+  `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
+  `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that
+- What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain
+  names, when code generation needs it, with a type parameter for each value (`offers::for_shape`). An `Instance::Func` has the tuple or record as its argument, and the graph gets each value of it (`Program::shape_of`), as do the functions
+  without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together, and `needed_params` finds out how many a value like `print` has.
+  A `Field` of a tuple has the position as its name in the typed tree
+- Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown
@@ -1078,8 +1250,14 @@ Rules that are easy to miss:
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
-- The body of `def Equal & T` is written as End code by `derived_equals` in `body.rs`, and checked like any other. The parser makes the
-  function, which `names.rs` ignores if `Equal` is not the one of the library
+- An arm for each variant is a `Pattern::Each` in something that a trait offers. The variable for the variant has two type parameters, first for a tuple with references to its values, and then for one with the values (`Local::part`). `Writer::arms` writes it out. For a type
+  that is known, `match_` in `body.rs` checks the arm once for each variant (`rounds_of`)
+- `with_several` in `body.rs` replaces `*pair`, `const for x in pair: ...` and `**order` in brackets by arguments that are checked already. In `const for x in pair: x`, `x` becomes `pair.0` where nothing changes it (`with_places`), so it is
+  exactly what `*pair` is. `list_of_several` writes a list as a loop with `push`, since that needs no known number
+- `T(const for ...)` is an `ExprKind::Build` in something that a trait offers. What one round gives is still there in the next one, so `borrows.rs` looks at two of them.
+  `F` is in `BodyChecker::type_names`, and only another name for the type parameter or type
+- `*values` in a pattern has a variable for each value, and a `let values = (a.ref, b.ref)` at the start of the arm (`all_values`). `Writer::arm` leaves that out where only one value after another is needed, since making
+  a tuple costs something for texts
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can

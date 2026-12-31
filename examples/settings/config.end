@@ -1,24 +1,28 @@
 # Settings of a program, from a document. This is how `std.toml` is meant to be used.
-from std.toml import Value, Part, Missing, WrongType
+from std.toml import Value, Part, Missing, WrongType, FromToml
 
 export def type Server without copy = {name: String, host: String, port: i32, timeout: f64, tags: Vec[String]}
 
 export def type ConfigError = Missing | WrongType
 
-# From a list such as `[[server]]`. Only the host is needed.
-export def servers(document: Value) -> Result[Vec[Server], ConfigError] =
-    let result: Vec[Server] = []
-    for part in document.root().get("server")?.list()?: result.mut.push(server(part)?)
-    Ok(result)
+# What can be in the file, such as `[[server]]`. Only the host is needed, and a misspelled name is an error.
+def type Document without copy = {server: Vec[Entry]}
+def type Entry without copy = {name: Option[String], host: String, port: Option[Port], timeout: Option[f64], tags: Option[Vec[String]]}
+def FromToml & Document
+def FromToml & Entry
 
-def server(part: Part) -> Result[Server, ConfigError] =
-    # So that a misspelled name is not ignored
-    part.only(["name", "host", "port", "timeout", "tags"])?
-    let host = part.get("host")?.text()?
-    Ok({
-        name = part.optional("name", fn(name) => name.text())?.or(host),
-        host,
-        port = part.optional("port", fn(port) => port.within(range(1, 65536)))?.or(80),
-        timeout = part.optional("timeout", fn(timeout) => timeout.number())?.or(30.0),
-        tags = part.optional("tags", fn(tags) => tags.listOf(fn(tag) => tag.text()))?.or([]),
-    })
+# A type that checks more than the others has its own function.
+def type Port = {number: i32}
+def (FromToml & Port).fromToml(part: Part) -> Result[Port, ConfigError] = Ok({number = part.within(range(1, 65536))?})
+
+export def servers(document: Value) -> Result[Vec[Server], ConfigError] =
+    let {server = entries} = Document.fromToml(document.root())?
+    Ok(entries.map(server))
+
+def server(entry: Entry) -> Server = {
+    name = entry.name.or(entry.host),
+    host = entry.host,
+    port = entry.port.map(fn({number}) => number).or(80),
+    timeout = entry.timeout.or(30.0),
+    tags = entry.tags.share.or([]),
+}

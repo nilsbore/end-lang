@@ -135,6 +135,8 @@ pub enum Type {
     UniverseType,
     /// The bound in `for N: size`.
     AnySize,
+    /// `fields ToJson` or `tuple Order` in a bound: what kind of type it is, and what all of its parts have.
+    Parts(PartsKind, Box<Spanned<Self>>),
     /// A number as a type argument, as in `Array[f64, 3]`.
     Size(u64),
     /// `N + 1` or `2 * N` as a type argument. The parser also takes `N - 1`, for a better error.
@@ -167,6 +169,38 @@ fn write_list<T>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartsKind {
+    /// A type with fields.
+    Fields,
+    /// An enum.
+    Variants,
+    /// Any tuple.
+    Tuple,
+}
+
+impl PartsKind {
+    /// They are only special in front of another type.
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "fields" => Some(PartsKind::Fields),
+            "variants" => Some(PartsKind::Variants),
+            "tuple" => Some(PartsKind::Tuple),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for PartsKind {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            PartsKind::Fields => "fields",
+            PartsKind::Variants => "variants",
+            PartsKind::Tuple => "tuple",
+        })
+    }
+}
+
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -174,6 +208,10 @@ impl fmt::Display for Type {
             Type::Ident(ident) => write!(f, "{}", ident),
             Type::UniverseType => write!(f, "type"),
             Type::AnySize => write!(f, "size"),
+            Type::Parts(kind, part) => match part.0 {
+                Type::Intersection(..) => write!(f, "{} ({})", kind, part.0),
+                _ => write!(f, "{} {}", kind, part.0),
+            },
             Type::Size(size) => write!(f, "{}", size),
             Type::Arithmetic(left, operator, right) => {
                 let part = |ty: &Type| match ty {
@@ -263,12 +301,10 @@ pub struct Open {
     pub exported: bool,
 }
 
-/// `def MustUse & Change`: the type has this trait, and there is nothing to write for it.
+/// `def MustUse & Change`: the type has this trait. If that has methods, it takes those that the trait offers.
 #[derive(Debug)]
 pub struct Implement {
     pub open: Open,
-    /// For something that is called `Equal`, the method that compares all parts.
-    pub equals: Option<Func>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +356,10 @@ pub enum Expr {
     ),
     /// `**value` in a call or an `Object`: all fields that are needed there, by their names.
     Spread(Box<Spanned<Self>>),
+    /// `*pair` in a call: all values of a tuple, in their order.
+    Unpack(Box<Spanned<Self>>),
+    /// `const for x in pair: value` in brackets, which stands for several values. As in `T(const for field in T.fields: field = value)`, they can have names.
+    Each(Box<EachArg>),
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
@@ -329,6 +369,8 @@ pub enum Expr {
     Closure(Box<Closure>),
     /// An `if` or `match` inside of brackets.
     Control(Box<BlockExpr>),
+    /// `const f(x)`, or `const:` and a block: computed by the compiler.
+    Const(Box<ControlExpr>),
 }
 
 /// `fn(x, y: i32) => x + y`
@@ -371,6 +413,17 @@ pub struct Const {
     pub exported: bool,
 }
 
+/// A value in brackets that is there for each value of a tuple or variant, or for each field.
+#[derive(Clone, Debug)]
+pub struct EachArg {
+    pub pattern: Pattern,
+    pub type_name: Option<Spanned<String>>,
+    pub items: Spanned<Expr>,
+    /// The name in front of the `=`, which has to be the variable for a field.
+    pub field: Option<Spanned<String>>,
+    pub value: Spanned<Expr>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Assign {
     /// A variable or a field of one. The parser accepts nothing else.
@@ -401,6 +454,10 @@ pub struct ForExpr {
     pub body: Box<ControlExpr>,
     /// What happens if no `break` stops the loop.
     pub otherwise: Option<ControlExpr>,
+    /// `const for`: the compiler knows what this goes through.
+    pub is_const: bool,
+    /// `F` in `const for field: F in T.fields`, a name for the type of the field.
+    pub type_name: Option<Spanned<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -420,18 +477,22 @@ pub enum Pattern {
     Tuple(Vec<Self>, Span),
     /// `{name, age = 3}`. Of `name`, there is also a pattern for a variable, with the same place.
     Fields(Vec<(Spanned<String>, Self)>, Span),
+    /// `*values` for all values of a variant.
+    Rest(Spanned<String>),
 }
 
 impl Pattern {
     pub fn span(&self) -> &Span {
         match self {
-            Pattern::Name((_, span), _) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
+            Pattern::Name((_, span), _) | Pattern::Rest((_, span)) | Pattern::Tuple(_, span) | Pattern::Fields(_, span) | Pattern::Literal { span, .. } => span,
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct MatchBranch {
+    /// `const for variant in T.variants:` before it, so it is there for each of them.
+    pub each: Option<(Spanned<String>, Spanned<Expr>)>,
     pub pattern: Pattern,
     pub body: Box<ControlExpr>,
 }
@@ -447,12 +508,18 @@ pub struct IfExpr {
     /// The `if`, and every `elif`. There are only several conditions if one has a pattern.
     pub branches: Vec<(Vec<Condition>, ControlExpr)>,
     pub else_body: Box<Option<ControlExpr>>,
+    /// `const if`, which the compiler decides.
+    pub is_const: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Statement {
     Expr(Box<AssignExpr>),
     Let(Box<Let>),
+    /// `const let n = 0`, a variable of the compiler. It never has an `else`.
+    ConstLet(Box<Let>),
+    /// `const n = n + 1`
+    ConstAssign(Spanned<String>, Box<AssignExpr>),
     Assign(Box<Assign>),
     Return(Option<Box<AssignExpr>>),
     Break(Option<Box<AssignExpr>>),
@@ -491,12 +558,14 @@ pub struct Func {
     pub ident: String,
     pub ident_span: Span,
     pub args: Vec<Item>,
+    /// The last one is `*values` or `**values`, for any number of arguments.
+    pub rest: Option<PartsKind>,
     pub rtn: Spanned<Type>,
     pub generics: Option<Generics>,
     pub body: Box<AssignExpr>,
     pub exported: bool,
-    /// The compiler writes the body.
-    pub is_derived: bool,
+    /// There is a `const` in its body.
+    pub has_const: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
     pub is_test: bool,
 }

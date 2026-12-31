@@ -89,7 +89,8 @@ An object literal still constructs a named type when one is expected (`let p: Pe
 **D2. Do traits propagate through structure automatically? Decided: no.** Implementing `Add` for
 `i32` does not implement it for types with `i32` fields. Generic code can *use* a field's `Add`.
 Automatic implementation would conflict with explicit implementation, and `Person + Person` has no
-obvious meaning. An opt-in `derive` can come later.
+obvious meaning. A trait can offer something to types that ask for it:
+see "Code that the compiler writes" (2026-12-30).
 
 **D3. Permission syntax. Decided: postfix words.** `x.mut`, `x.give`, `x.share`, and in types
 `mut Person`, `given Person`, `shared Person`, `ref[x] Person`. Dada's `x!` would make `x!=y`
@@ -502,6 +503,7 @@ Choices made on the way, all open to change:
 - [x] Traits with several type parameters, and loops over types of a program with `Iterate`
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
+- [ ] Code that the compiler writes: `const for`, what a trait offers, and any number of arguments
 
 #### Threads
 
@@ -706,7 +708,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 - [x] No `toUpper`, `toLower`, `replace` or `repeat` for a `String`, and no `zip` or `flatten`
 - [x] No list of the files in a directory, and no way to make a directory
 - [x] No way to measure time
-- [x] Tuples with one and with up to 8 values can be printed, compared, sorted and hashed. The library has each length, which costs
+- [x] Tuples with one and with up to 8 values (any number since 2026-12-30) can be printed, compared, sorted and hashed. The library had each length, which cost
   every program 5 ms, so there are no longer ones
 
 #### Texts
@@ -1047,6 +1049,7 @@ What that gives: tables such as `codes` in `std.hpack`, and regular expressions 
 error of the compiler. And it is a second opinion about `emit.rs`, which the proofs do not cover.
 
 Not part of this: functions whose result is part of a type, and templates for traits. Constants as sizes came later, see above.
+For templates, see "Code that the compiler writes" below.
 
 **What runs is the last form (`src/mir`).** There, types are known, calls of traits are resolved, and conversions, copies
 and releases are statements of their own. `run.rs` only reads it, so no rule and no proof has changed. It does not wait for `check.rs`, since everything that becomes a
@@ -1104,6 +1107,203 @@ needed if nobody looked at the other one before that was released. This is exact
   needs, one is the help of `std.cli`, and two are in the tests themselves. The most copies are from shuffling the same list 6,000 times, which needs them
 - The examples that can run have one more, of 3 elements, for the same reason as `median`: a borrowed parameter that a caller could have given away
 - [ ] The same for compiled programs would see the modules with large buffers, such as `std.http` and `std.compress`. Only worth it if a real program is slow
+
+#### Code that the compiler writes
+
+**Designed (2026-12-30), steps 1 to 5 are done.** Parts of a function can run in the compiler. That way, code can go through the fields of a type, the variants of an enum or any number of arguments, and
+is written out for each of them.
+
+```python
+def trait ToJson for T: type = {toJson: (T) -> Json}
+
+# The trait offers this to types with fields
+def ToJson.toJson(self: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    const for field in T.fields:
+        all.mut.push((field.name, field.of(self).toJson()))
+    object(all)
+
+def ToJson & Person         # and `Person` takes it
+```
+
+For a `Person` with a `name` and an `age`, that is the same as writing `all.mut.push(("name", self.name.toJson()))` and `all.mut.push(("age", self.age.toJson()))`.
+
+**The compiler runs what says `const`**
+
+| | |
+|---|---|
+| `const f(x)` | a value. It takes everything after it, so it often needs parentheses |
+| `const:` and a block | the same, with several lines |
+| `const let n = 0`, `const n = n + 1` | a variable of the compiler. The program only sees the values that it has |
+| `const if c: ... else: ...` | only one branch becomes a part of the program |
+| `const for x in list: ...` | the body becomes a part of the program once for each item |
+
+- Every line says who runs it. `const` in front of a `for` or `if` is about its head. What is below is normal code, in which there can be `const` lines again
+- They work in ordinary code too, as in `const for i in range(0, 4): step(i)`. `const` is a reserved word
+- Normal lines can use variables of the compiler, and get the value as it is at that place in the text. `const` lines cannot use those of the program, since nobody knows them yet. The values have to be
+  possible in a constant, with the same limits
+- `continue`, `break` and `return` in a `const if` count for the compiler too: it does not get to the `const` lines after that. Otherwise, `const if x == 2: continue` would still count that round
+- The compiler goes through the text once, from top to bottom. So a `const let` cannot change under a normal `if`, `match` or loop, or in a function without a name. `if x > 0: const n = n + 1` would always count, which nobody expects
+- Both branches of a `const if` are checked, so a mistake in one does not wait for the first type that needs it. A `const` in the other branch is not computed
+- `return`, `?`, `break` and `continue` in a `const for` work like in every loop. If all items have the same type, it does the same as a normal `for`
+- What a `const` computes can depend on the type parameters whose parts it goes through (`T: fields X`), as the code is written once for each of these. It cannot depend on others
+- A `panic` in a `const` is an error of the compiler, at the line that asks or the call. So `const if T.fields.len() > 8: const panic(...)` refuses some types
+
+**What can be gone through**
+
+- `T.fields` is a list of `Field[T]`, in the order of the definition, with a `name` and a `position`. `T.variants` is the same for enums. They are ordinary values, also as `Person.fields`, so
+  `Person.fields.map(fn(field) => field.name)` can run in the program too
+- In a `const for`, `field.of(x)` is the value of that field in `x`. That is only possible where the compiler knows the field
+- The head can compute the list: `const for field in visible(T.fields)`, where `visible` is any function from a `Vec[Field[T]]` to another, or `T.fields.zip(columns)`
+- A tuple can be in the head although only the program knows its values, since its length and types are known: `const for x in pair`. `a.zip(b)` and `a.enumerate()` of tuples make no tuple there, but only say
+  what belongs together. If `a` and `b` can have different lengths, that is an error
+- `const for field: F in T.fields` gives the type of the field a name, as in `F.sqlType()`
+
+**The body is checked once.** The item has a type that nobody knows, except for what the bounds say. Another round has another type, so nothing of that type can leave the loop. In ordinary code
+there are no bounds. The compiler collects what the body asks for, and looks for each item if it has that: "`tags` is a `Vec[Tag]`, which does not implement `ToString`". Zig checks the body for each
+type instead. That needs fewer rules, but shows mistakes of a library to those who use it.
+
+**Where several things can be, `const for` and `const if` can be too**
+
+```python
+match self:
+    const for variant in T.variants:
+        | variant(*values) => object([(variant.name, values.toJson())])     # `values` is a tuple
+
+Ok(T(const for field in T.fields: field = read(part.get(field.name)?)?))    # all fields of a new value
+
+(const for f in fs: spawn(f))                                               # a tuple with as many values
+```
+
+- If the variant is in a pattern twice, as in `match (a.ref, b.ref):` with `| (variant(*xs), variant(*ys)) => ...`, both are the same one. Only the compiler of the type knows what that covers, so a `| _` is needed
+- In front of a `=`, the variable of such a loop means that field, and in a pattern or call, that variant. `variant(const for value in variant.values: ...)` makes a value, as in `if variant.name == name: return Ok(variant(...))`
+- `| variant(*others)` can also be in a `match` inside of the arm, for the same variant of another value. That needs a `| _`
+- All of `T.fields` or `T.variants` is complete. With a computed list, a `match` needs a `| _`, and a new value needs the other fields next to it. If it is still not complete, the error is at the line that asks
+
+**Any number of values**
+
+```python
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =         # done
+    const for (x, y) in a.zip(b):
+        let order = x.compare(y)
+        if order != 0: return order
+    0
+
+add(*pair)                                                              # done
+
+def printAll(*values: T) -> () for T: tuple ToString =                  # done
+    const for x in values: print(x)
+def json(**fields: T) -> Json for T: fields ToJson = ...                # done
+```
+
+- `T: tuple Order` is a type parameter for a whole tuple, whose values all have `Order`. It reads like `T: fields Order`, and needs no new kind of type parameter
+- With `*values: T` as the last parameter, a function takes any number of arguments, which are a tuple in there. `**values: T` takes any number of arguments with names, which are a record. So `*` and `**` are for positions and
+  names everywhere, for whoever calls a function and for the function itself: `printAll(*pair)` passes a tuple on, and `json(**person, active = true)` a record
+- What is given to `**values` has no name as a type, so its fields have no order but that of the alphabet, also in a JSON. Keeping the order of the call would mean that `{a, b}` and `{b, a}` are different types
+- `*names: String` is an error, since a `Vec[String]` does that. A function with such a parameter can only be a value where something says how many arguments it gets. Then `words.each(print)` is `words.each(fn(x) => print(x))`
+- `print(a, b)` prints both, with a space between them, as in Python. For anything else, there is `join`
+- It cannot give a tuple with *other* types than it got, such as `all(fn() => 1, fn() => "two")`, which would be an `(i32, String)`. A type parameter for several types can do that, as in
+  `def all(*tasks: () -> Rs) -> (*Rs) for *Rs: type`. But it needs a `*` in types too, and most functions do not need it. So it is only for later, if something really needs it
+- `(first, *others)` is possible if the types are known, but not in generic code. It would lead to recursion, and to lengths without an end
+
+**What a trait offers**
+
+> With `&`, a type has the trait. Without it, the trait only offers something to those who ask.
+
+| | |
+|---|---|
+| `def (ToJson & Person).toJson(...)` | `Person` has it |
+| `def (Order & T).compare(...) for T: tuple Order` | all tuples have it. They are nothing more than their values, and have no name to ask with |
+| `def ToJson.toJson(...) for T: fields ToJson` | the trait offers it to types with fields. For several methods: `open ToJson for T: fields ToJson` |
+| `def ToJson & Person` | `Person` takes what is offered |
+
+- So D2 stays: no type with a name gets a trait from its parts without being told
+- Bounds are those of every type parameter, and also `fields X` and `variants X`, for types with fields or variants that all have `X`. These belong to what comes right after them: `Named & fields ToJson`
+  has `Named` itself, and `fields (ToJson & Equal)` is for two traits of the fields
+- An offer can be for every type, as in `def Show.twice(self: T) -> String for T: type = self.show() + self.show()`. In an offer, `T` always has the trait itself, since only types that take it get there
+- Methods that are written for the type come first, and the others are taken. If all of them are written, or there are two such lines, that is an error, since the line asks for nothing then
+- If something is missing, the error is at the line that asks. The same goes for two offers that both fit. If the more special one won, adding a trait to a type could change what another trait does
+- An offer sees the private fields that the module with the line sees. If one is hidden, that is an error
+- An offer is in the module of the trait, like every implementation that is not for a type of its own module. Another format for many types needs another trait
+- Nothing else is needed for settings, such as another name in JSON: a trait can have `jsonName: (Field[T]) -> String`, and offer `field.name`
+
+What the library offers:
+
+- `ToString`: `Person(name = Ada, age = 36)`, and variants like those of `Option`. `T.name` is the name of the type
+- `Equal`, `Order` and `Hash`. `Order` goes by the order of the definition, also for variants
+- `ToJson`: an object with all fields. A variant is `"Nothing"`, `{"Circle": 1.5}` or `{"Rect": [2, 3]}`, as in `serde` of Rust. An enum without values becomes a text, which is what most others expect.
+  An object with a `kind` would need names for which every API has others
+- `FromJson` and `FromToml`. They are two traits, because the documents have different values. In TOML, a key that means nothing is an error, or nobody notices a misspelled setting. In JSON it is not, since other programs add keys at any time. A type that needs it the other way
+  writes its own function, with or without `part.only(...)`. A missing key is fine for an `Option`, and defaults are not possible yet
+
+**What was tried**
+
+There is a first version on the branch `claude/awesome-cori-shomi6`, with `def template`, `for field in T.fields`, `| each variant(values)`, and `const` in expressions. It showed:
+
+- Checking a body once and writing it out for each item works. That has to happen with the typed tree. As a text, `x.label()` can mean something else once the type is known, since a method of the type comes before
+  one of a trait
+- Nothing changes in `src/mir`, its rules and proofs
+- One implementation for all tuples instead of 32 makes every check 2.5 ms faster, and there is no limit of 8 values. What is written out is as fast as what the compiler wrote for `Equal`
+- That version wrote everything out for each length of a tuple that is in the text of any module. This cannot work for all arguments, and what other modules contain must not matter
+- `Facts::fields` is sorted by name, so the order of the definition has to be kept as well
+
+What was considered instead:
+
+- **Only what is built in,** such as `def Equal & T` today. Nothing to learn, but no own traits, and JSON would have to be built in too
+- **`def template` and `each`,** as in the first version. Easy to read, but with many words for a single purpose, and `ToJson & T` says that every type has it. No building, and no functions with any number of arguments
+- **Recursion** with `(A, *Rest)` and `{N: A, **Rest}`. This has the fewest new ideas. With nested pairs, it works today, also for building values and `all`, and is as fast. But every trait needs two implementations, and
+  often a helper. It is harder to read, mistakes are about a `Rest` that nobody wrote, and the rest of a type would have to remember its order. **If `const for` needs too many rules, or makes compiling slow, this is the
+  other way**
+- **`for x in *a`** without a word for it. Short, but it looks like a normal loop and is none. What the head can use would surprise everybody
+- **Syntax trees as values,** with quotes. `const for` is a short form for a program that puts these together. They can do the most, and are the hardest to read and explain: names have to mean what they
+  meant where they were written, and no variable can leave its place. They can still come, for example to make a function from a regular expression
+- **Macros that make definitions.** Names have to be known before anybody looks at a body, modules are checked independently, and renaming and `dacapo doc` have to see everything
+
+**In the compiler**
+
+- **Tuples whose length is in the text** are written out while a body is checked, once for each value. All types are known there, so there is nothing that has to be collected and looked up later. This is different from
+  the design above, and the errors are the same: they say which type it is, and in which round
+- **Lists** are not written out at all. All items have the same type, so it is a loop over a constant, and a `const` that uses the item is a constant with a value for each round. Nobody can see the difference, but what a module
+  is compiled to never depends on a body in another one, and nothing has to be remembered for that. A list of fields can work in the same way: each round chooses what is written for the field with this position
+- Something that is slow to compute after the `in` is computed again for each `const` in the body that uses the item. Nothing needs that so far, and it could be avoided
+- **What a type takes from a trait** is written out in the typed tree when that type is checked. All fields are known then, also for a type with type parameters. It is as fast as the same code written by hand. A `==` of
+  a built-in type had to become a direct comparison for that, as small functions of the library cannot be inlined into programs
+- A `const` cannot depend on a type parameter yet. So a type with some, such as `Pair[A, B]`, cannot take an offer that goes through a computed list of fields, since the type of such a list contains `Pair[A, B]`. Those
+  that only use names are fine. Constants for each version of a generic function would solve this
+- The prefix `type of` in a name marks the type of a field in messages, as in "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"
+- **All tuples:** the body is checked once and stays as it is. When code generation needs it for three values, it writes the typed tree out for three type parameters, finds out again who owns what, and lowers that. Each
+  length is there once in a program, and nothing has to know before which ones there are. Everything that needs the graph of a function goes through one place (`Program::of_shape`), so a `const` for each version of a generic
+  function could be made there too
+- Where types are only known later (`T: tuple X`), `const for` and `const if` stay in the typed tree of a body, which is checked once. Code generation writes them out when somebody needs the function for certain types. There, the compiler can already run code
+- `dacapo check` writes out everything that a line asks for, all calls with any number of arguments, and all `const` in ordinary code, since only that finds some of the mistakes
+- Who owns what is checked for the body as it is written, for the errors, and found out again for what is written out, where each field is a place of its own
+- Only something whose type contains the length, such as a tuple made from a list, would depend on what a `const` in a head computes, and so on bodies in other modules. That is like a size (`Hidden::sizes`)
+- A `const` without a name becomes a constant like any other, in `-constants`, named after the function that it is in
+
+**Steps.** After each, everything works, and there is only one way to do things
+
+- [x] 1. `const` in expressions, and `const:`. Taken over from the first version. It cannot depend on any type parameter yet. That comes with `const for`
+- [ ] 2. `const for` between statements, over tuples, `T.fields` and lists of values, also in ordinary code, and what a trait offers. Test: `Equal` without `derived_equals`, and one implementation of `Order` for all tuples
+  - [x] Tuples and lists, in ordinary code
+  - [x] What a trait offers, and `T.fields`
+  - [x] All tuples at once, with `for T: tuple Order` in implementations. This makes the function for each length in code generation, and the plan holds
+  - [x] `f(*pair)`
+- [x] 3. `const let` and `const if`. The program has an `if` with a constant, as what a module is compiled to must not depend on bodies in other modules. Nobody can see the difference, but the other branch is still there. In a loop over any tuple, a
+  `const let` cannot change yet
+- [ ] 4. `const for` in brackets, calls and a `match`, `T.variants`, and building. Test: `ToJson` and `FromJson`, with `examples/backup` and `examples/settings`
+  - [x] `const for` in a `match`, and `T.variants`. The library offers all of its traits to enums, and the compiler writes no `Equal` any more. Comparing enums became 5 % slower
+  - [x] Building a record, variant or tuple from its parts, with `FromJson` and `FromToml`. `variant.values` and `T.values` are what is gone through, since these have no names. An argument with a `const for` can be in every call,
+    if the type is known
+  - [x] `const for` in all brackets. `*pair` and `**order` are short forms of it: `const for x in pair: x`, and a loop over the fields that are needed there. That is all that `**` adds, and the loop cannot say it, because only the function that is
+    called knows what it needs. All three are the same code in the compiler. A list can go through any number of values, since all elements have the same type
+- [x] 5. Any number of arguments: `*values: T` with `for T: tuple X`, and `**values: T` with `for T: fields X`
+- [ ] 6. Only if something needs it: `*Rs`, for functions that give a tuple of other types. Test: `all`
+
+**Open**
+
+- Changing or moving each part, as in `const for x in a.mut` and `a.give`. The first version only reads and shares
+- `def Equal & Order & Hash & Date` for several traits at once. It is an error today, so it is free
+- How long it takes. Every such loop runs a small program in the compiler, and comparing tuples is common
 
 #### Functions that change what they capture
 

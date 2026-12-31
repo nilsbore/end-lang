@@ -410,7 +410,7 @@ impl<'a> Lowering<'a> {
 
     /// The place that an expression names. Values without a place get a temporary one.
     fn place(&mut self, expr: &Expr) -> Place {
-        if let (Some(ids), Some(_)) = (self.gives.get(&(expr.span.start, expr.span.end)), root(expr)) {
+        if let Some(ids) = root(expr).and_then(|root| self.gives.get(&(expr.span.start, expr.span.end, root))) {
             // Whoever has something without a `Cleanup` does not decide when that of the whole is released.
             let is_cleaning = self.env.is_kept(&expr.ty) || expr.ty.any(&mut |ty| matches!(ty, Ty::Param(_)));
             for id in ids.iter().filter(|_| is_cleaning) {
@@ -420,7 +420,14 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Local(id) => Place::local(self.renamed.get(id).copied().unwrap_or(*id)),
-            ExprKind::Field(object, name) => self.place(object).then(Step::Field(name.clone())),
+            ExprKind::Field(object, name) => {
+                let step = match object.ty.unheld() {
+                    // Only in what is written once for all tuples.
+                    Ty::Tuple(_) => Step::Item(name.parse().expect("the values of a tuple are named by position")),
+                    _ => Step::Field(name.clone()),
+                };
+                self.place(object).then(step)
+            }
             ExprKind::Index(object, index) => {
                 let object = self.place(object);
                 // The variables in it may change before the place is used.
@@ -521,7 +528,7 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Literal(_) => unreachable!("literals are constants"),
-            ExprKind::Builtin | ExprKind::Error => unreachable!("{:?}", expr),
+            ExprKind::Builtin | ExprKind::Fixed(..) | ExprKind::Fields(_) | ExprKind::Variants(_) | ExprKind::TypeName(_) | ExprKind::PerField { .. } | ExprKind::Build { .. } | ExprKind::Error => unreachable!("{:?}", expr),
             ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let place = self.place(expr);
                 self.assign(target, Value::Use(Operand::Place(place, Mode::Copy)), span);
@@ -865,6 +872,7 @@ impl<'a> Lowering<'a> {
     /// `exact` if the value is a variable that can be borrowed from.
     fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
+            Pattern::Each { .. } => unreachable!("{:?}", pattern),
             Pattern::Any | Pattern::Is(_) => {}
             Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
                 self.locals[*id].kind = LocalKind::Pointer;

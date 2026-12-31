@@ -389,7 +389,7 @@ fn implementations_must_match_the_trait() {
         "open Show & Person\ndef show(p: Person) -> String = \"\"\nclose Show & Person",
         "`show` is already defined",
     );
-    rejects_with_common("open Show\nclose Show", "expected a type to implement `Show` for");
+    rejects_with_common("open Show\nclose Show", "this says what `Show` offers, but not to which types");
     rejects_with_common("open Show & Pet\nclose Show & Person", "expected `close Show & Pet`, found `close Show & Person`");
     rejects_with_common("close Show & Person", "has no matching `open`");
 }
@@ -1441,10 +1441,9 @@ fn one_mistake_gives_one_error() {
 fn what_tuples_can_do() {
     accepts("def f(a: (i32, String, (bool, i32), Vec[i32])) -> String = if a == a: a.toString()\nelse: \"\"");
     accepts("def f(a: (T, T, T, T, T, T, T, T), b: (T,)) -> u64 for T: Hash = a.hash() + b.hash()");
-    let nine = "(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+    // There is no limit.
+    accepts("def f() -> bool = (1, 2, 3, 4, 5, 6, 7, 8, 9) == (1, 2, 3, 4, 5, 6, 7, 8, 9)");
     for (code, message) in [
-        (format!("print({})", nine), "Only tuples with up to 8 values can. Use a type with names for them"),
-        (format!("print({} == {0})", nine), "Only tuples with up to 8 values can"),
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
         ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
         ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
@@ -1461,7 +1460,8 @@ fn traits_without_a_body() {
     accepts(&format!("{}def Marker & Vec[T] for T: type\ndef f() -> i32 = marked([1])", common));
     accepts(&format!("{}def Marker & i32\ndef f() -> i32 = marked(1)", common));
     rejects(&format!("{}def f() -> i32 = marked(1)", common), "does not implement `Marker`");
-    rejects("def type P = {x: i32}\ndef ToString & P", "`ToString` for `P` is missing `toString`");
+    accepts("def type P = {x: i32}\ndef ToString & P");
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef type P = {x: i32}\ndef S & P", "`S` for `P` is missing `s`");
     rejects("def type P = {x: i32}\ndef Nothing & P", "type `Nothing` is not defined");
     rejects("def ToString & i32", "either the trait or the type must be defined in this module");
 
@@ -1481,11 +1481,11 @@ fn traits_without_a_body() {
     }
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
-        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which cannot be compared"),
-        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which cannot be compared"),
-        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which cannot be compared. Write `for T: Equal`"),
-        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants to compare, so write `equals`"),
-        ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`equals` is already defined"),
+        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which does not implement `Equal`. Without that, write `equals` yourself"),
+        ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which does not implement `Equal`"),
+        ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which does not implement `Equal`. Write `for T: Equal`"),
+        ("def type X = i32\ndef Equal & X", "`X` has no fields or variants, so `Equal` offers no `equals` for it"),
+        ("def type X = {n: i32}\ndef Equal & X\ndef Equal & X", "`X` already has this trait"),
         ("def type X = {n: i32}\ndef Equal & X\ndef (Equal & X).equals(a: X, b: X) -> bool = true", "`equals` is already defined"),
         ("def type X = {n: i32}\ndef Equal & Nope", "type `Nope` is not defined"),
     ] {
@@ -1494,7 +1494,7 @@ fn traits_without_a_body() {
     let other = "export def type Secret = {private code: i32}";
     rejects_modules(
         &[("other", other), ("main", "from other import Secret\ndef type X = Secret & {m: i32}\ndef Equal & X")],
-        "`code` is private to another module, so write `equals`",
+        "`code` is private to another module, so write `equals` yourself",
     );
     let union = "def type A = {x: i32}\ndef type B = {y: i32}\ndef type E = A | B\ndef Equal & E";
     assert_eq!(run(&[("main", union)], 1).err().map(|errors| errors.len()), Some(1));
@@ -3581,4 +3581,453 @@ fn constants_are_sizes() {
     rejects("def n: i32 = one()\ndef one() -> i32 = \"a\"\ndef f() -> Array[i32, n] = [1]", "expected `i32`, found `String`");
     rejects("def n: i32 = n + 1\ndef f() -> Array[i32, n] = [1]", "the value of `n` depends on itself");
     rejects("def n: i32 = 2147483647 + 1\ndef f() -> Array[i32, n] = [1]", "the constant `n` cannot be computed: integer overflow");
+}
+
+#[test]
+fn constants_in_functions() {
+    accepts("def f(n: i32) -> i32 = n + const g(3)\ndef g(n: i32) -> i32 = const n2 + 1\ndef n2: i32 = 2");
+    accepts("def f() -> Vec[f64] =\n    let v: Vec[f64] = const [1, 2]\n    v.share");
+    accepts("def f() -> i32 = const:\n    let all: Vec[i32] = []\n    for i in range(0, 3): all.mut.push(i)\n    all.fold(0, fn(a, b) => a + b)");
+    accepts("def f(x: T) -> T for T: type =\n    let table = const [1, 2].map(fn(y) => y + 1)\n    print(table[0])\n    x.share");
+    accepts("def f() -> (i32) -> i32 = const fn(x) => x + 1");
+    accepts("def f(x: i32) -> () =\n    const (if 1 > 2: panic(\"no\"))\n    print(fn() => x + const 2)\ndef print(f: () -> i32) -> () = ()");
+    let known = "a `const` is computed by the compiler, which does not know the value of `n`";
+    rejects("def f(n: i32) -> i32 = const n + 1", known);
+    rejects("def f() -> i32 =\n    let n = 1\n    (const 1 + n)", known);
+    rejects("def f(n: i32) -> () -> i32 = fn() => const n", known);
+    rejects("def f(x: T) -> i32 for T: type =\n    let y = const None[T]\n    1", "a `const` is computed once, so it cannot depend on `T`");
+    rejects("def f(a: Array[i32, N]) -> i32 for N: size = const N + 1", "it cannot depend on `N`");
+    rejects("def f() -> Option[i32] = Some(const Some(1)?)", "`?` returns from a function, and this is a constant");
+    rejects("def f() -> i32 = const:\n    return 1", "a `return` cannot leave a `const`");
+    rejects("def f() -> () =\n    for i in range(0, 3):\n        const:\n            break", "`break`");
+    rejects("def trait S for T: type = {s: (T) -> i32}\ndef (S & Vec[T]).s(x: Vec[T]) -> i32 for T: S = const [none[T]()].len()\ndef none() -> Option[A] for A: type = None", "cannot depend on `T`");
+    // Nobody but the compiler owns it.
+    rejects("def f() -> Vec[i32] =\n    let v = const [1]\n    v.mut.push(1)\n    [1]", "constant");
+    rejects("def f() -> i32 = const \"a\"", "expected `i32`, found `String`");
+}
+
+#[test]
+fn loops_that_the_compiler_writes_out() {
+    accepts("def f(t: (i32, String)) -> () =\n    const for x in t: print(x)\ndef print(x: T) -> () for T: type = ()");
+    // Each round has types of its own, which can be decided later.
+    accepts("def f() -> f64 =\n    let sum = 0\n    const for (x, y) in (1, 2).zip((3, 4)): sum = sum + x * y\n    sum + 0.5");
+    accepts("def f(x: T, y: U) -> String for T: ToString, U: ToString =\n    const for z in (x, y): return z.toString()\n    \"\"");
+    accepts("def f(t: mut (Vec[i32], Vec[i32])) -> () =\n    const for (i, v) in t.mut.enumerate(): v.mut.push(i)");
+    accepts("def f(t: given (Vec[i32], Vec[i32])) -> Vec[Vec[i32]] =\n    let all = []\n    const for v in t.give: all.mut.push(v.give)\n    all");
+    // The next round uses it.
+    accepts("def f(n: i32) -> () =\n    const for _ in (1, 2):\n        print(n)\n        n = n + 1");
+    accepts("def f() -> i32 =\n    const for i in range(0, 3):\n        const for j in range(0, i): return const i * j\n    1");
+    accepts("def f() -> () =\n    const for i in range(0, 3): g(fn() => i + const i * 2)\ndef g(f: () -> i32) -> () = ()");
+    let rounds = |head: &str, body: &str| format!("def f(t: (i32, String), v: given Vec[i32], n: i32) -> () =\n    const for {}: {}\ndef eat(v: given Vec[i32]) -> () = ()", head, body);
+    rejects(&rounds("x in t", "print(x + 1)"), "`+` cannot be applied to `String` and an integer");
+    rejects(&rounds("x in v", "print(x)"), "only the program knows `v`. Leave out the `const`");
+    rejects(&rounds("x in range(0, n)", "print(x)"), "only the program knows `n`");
+    rejects(&rounds("x in t", "print(const x)"), "does not know the value of `x`");
+    rejects(&rounds("x in t.zip((1, 2, 3))", "print(x)"), "the first has 2, and this one 3");
+    rejects(&rounds("(x, y) in t.zip([1, 2])", "print(x)"), "so this has to be one too, and not `Vec[_]`");
+    rejects(&rounds("x in t.enumerate()", "print(x)"), "write `const for (a, b) in ...`");
+    rejects(&rounds("(x, x) in t.enumerate()", "print(x)"), "`x` is already used in this pattern");
+    rejects(&rounds("Some(x) in (Some(1), None)", "print(x)"), "this only fits some values");
+    rejects(&rounds("x in ()", "print(1)"), "there is nothing in this tuple");
+    rejects(&rounds("x in 5", "print(1)"), "cannot loop over");
+    rejects(&rounds("x in t", "eat(v.give)"), "`v` is used after it was moved");
+    rejects(&rounds("x in (v, v)", "eat(x.give)"), "`x` is only borrowed here");
+    rejects(&rounds("x in (v.mut, v.mut)", "x.mut.push(1)"), "`v`");
+    rejects(&rounds("x in (1, 2)", "x = x + 1"), "this has no effect, because nothing uses `x` after it");
+    rejects("def f() -> Option[i32] =\n    const for x in range(0, Some(1)?): print(x)\n    None", "so this cannot leave the function");
+    rejects("def f(t: (i32, i32)) -> i32 =\n    const for x in t: break x", "this loop can also end without a `break`");
+    // One mistake, although there are two rounds
+    let errors = run(&[("", "def type P = {x: i32}\ndef f(t: (P, P)) -> () =\n    const for x in t:\n        print(x)\n        zz(x)")], 2).err().unwrap_or_default();
+    assert_eq!(errors.len(), 2, "{:#?}", errors);
+}
+
+#[test]
+fn what_a_trait_offers() {
+    let common = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = \"i\"\ndef type P = {name: i32, age: i32}\ndef type C = | A | B(i32)\n";
+    let offer = "def Show.show(self: T) -> String for T: fields Show =\n    const for field in T.fields: print(field.of(self).show())\n    T.name\n";
+    let with = |rest: &str| format!("{}{}{}", common, offer, rest);
+    accepts(&with("def Show & P\ndef f(p: P) -> String = p.show()"));
+    accepts(&with("def type Q for T: type = {n: T}\ndef Show & Q[T] for T: Show\ndef f() -> String = Q(n = Q(n = 1)).show()"));
+    // One that contains itself
+    accepts(&with("def (Show & Vec[T]).show(x: Vec[T]) -> String for T: Show = \"\"\ndef type Q without copy = {all: Vec[Q]}\ndef Show & Q"));
+    for (rest, message) in [
+        ("def f(p: P) -> String = p.show()", "`P` has no method `show`. `Show` has it, so write `def Show & P`"),
+        ("def f(p: P) -> () = g(p)\ndef g(x: T) -> () for T: Show = ()", "Write `def Show & P` to go through all fields, or `show` yourself"),
+        ("def Show & C", "`C` has variants and no fields, and `Show` only offers `show` to types with fields"),
+        ("def type Q = {n: String}\ndef Show & Q", "`n` is `String`, which does not implement `Show`. Without that, write `show` yourself"),
+        ("def type Q for T: type = {n: T}\ndef Show & Q[T] for T: type", "`n` is `T`, which does not implement `Show`. Write `for T: Show`"),
+        ("def Show & P\ndef Show & P", "`P` already has this trait"),
+        ("def Show & P\ndef (Show & P).show(x: P) -> String = \"\"", "`show` is already defined for `P`, so there is nothing that this could take"),
+        ("def Show.show(self: T) -> String for T: type = \"\"\ndef Show & P", "in several ways that all fit `P`"),
+        ("def Show.show(self: T) -> String for T: type = 1", "expected `String`"),
+        ("def Show.other(self: T) -> i32 for T: type = 1", "`other` is not a member of the trait `Show`. End its block with `close Show` before"),
+        ("def Show.show(self: T) -> i32 for T: type = 1", "`show` must have the type `(T) -> String`"),
+        ("def Order.compare(a: T, b: T) -> i32 for T: type = 1", "only the module of `Order` can offer something for it"),
+    ] {
+        rejects(&with(rest), message);
+    }
+
+    // Other bounds
+    let needs = |bound: &str, body: &str| format!("{}def Show.show(self: T) -> String for T: {} = {}\ndef Show & P", common, bound, body);
+    accepts(&needs("{name: i32}", "self.name.show()"));
+    accepts(&format!("{}\ndef Order & P", needs("Order & {age: i32} & fields (Show & Equal)", "if self < self: \"\" else: self.age.show()").replace("if self < self: \"\" else: self.age.show()", "self.compare(self).show() + self.age.show()")));
+    rejects(&needs("{name: String}", "self.name"), "`Show` does not offer `show` to this type, because expected `{name: String}`, found `P`");
+    rejects(&needs("Order", "\"\""), "because `P` does not implement `Order`. Write `def Order & P`");
+    // It has the trait itself, since only types that take it get here.
+    accepts("def trait S for T: type = {one: (T) -> i32, two: (T) -> i32}\ndef S.two(x: T) -> i32 for T: type = x.one() * 2\ndef type P = {n: i32}\ndef (S & P).one(x: P) -> i32 = x.n\ndef S & P\ndef f(p: P) -> i32 = p.two()");
+    rejects("def trait S for T: type = {one: (T) -> i32, two: (T) -> i32}\ndef S.two(x: T) -> i32 for T: type = x.one() * 2\ndef S & i32", "`S` for `i32` is missing `one`");
+
+    // Checked once, where it is written
+    for (body, message) in [
+        ("self.other()", "`T` has no method `other`"),
+        ("T.fields[0].of(self).show()", "the compiler has to know which field this is"),
+        ("\n    for field in T.fields: print(field.of(self).show())\n    \"\"", "the compiler has to know which field this is"),
+        ("\n    const for field in T.fields: print(field.of(self))\n    \"\"", "`type of field` does not implement `ToString`. Write `for T: fields (Show & ToString)`"),
+        ("\n    const for field in T.fields: return field.of(self)\n    \"\"", "expected `String`, found `type of field`"),
+        ("\n    let all = []\n    const for field in T.fields: all.mut.push(field.of(self))\n    \"\"", "this has the `type of field`, which is another one in each round"),
+        ("\n    const for field in T.fields: print(const field.of(self).show())\n    \"\"", "does not know the value of `self`"),
+        ("\n    const for field in T.fields: print(field.of(1).show())\n    \"\"", "this is a field of `T`, and not of an integer"),
+        ("\n    const for field in T.fields: print(field.of())\n    \"\"", "`field.of` needs one value of the type `T`"),
+        ("\n    const for field in T.fields: print([field.of(self).give].len())\n    \"\"", "`field.of(self)`"),
+    ] {
+        rejects(&needs("fields Show", body), message);
+        let errors = run(&[("", &needs("fields Show", body))], 2).err().unwrap_or_default();
+        assert_eq!(errors.len(), 1, "{}: {:#?}", body, errors);
+    }
+    rejects(&needs("type", "\n    const for field in T.fields: print(1)\n    \"\""), "nothing says that `T` has fields");
+    rejects("def f(x: T) -> () for T: fields ToString = ()", "`fields` is only possible for something that a trait offers");
+    rejects("def type Q for T: fields ToString = {x: T}", "`fields` is only possible for something that a trait offers");
+    rejects("def f(x: fields ToString) -> () = ()", "`fields` is only possible in a bound");
+    // What a `Cleanup` does is only known for each type.
+    accepts("def trait S for T: type = {s: (T) -> i32}\ndef S.s(x: T) -> i32 for T: fields type =\n    let n = 0\n    const for f in T.fields:\n        let y = f.of(x)\n        n = n + g(y)\n    n\ndef g(x: T) -> i32 for T: type = 1\ndef type P without copy = {c: Cleanup, n: i32}\ndef S & P");
+}
+
+#[test]
+fn fields_of_known_types() {
+    let with = |body: &str| format!("def type P = {{name: String, age: i32}}\ndef type C = | A | B(i32)\ndef type Q for T: type = {{x: T}}\ndef f(p: P, q: Q[i32]) -> () =\n    {}\ndef none(all: Vec[Field[T]]) -> Vec[Field[T]] for T: type = all.filter(fn(f) => f.name == \"\")", body);
+    accepts(&with("const for field in P.fields: print(field.of(p).toString() + const field.name.toUpper())"));
+    accepts(&with("const for (i, field) in Q[i32].fields.enumerate(): print(i + field.of(q) + 1)"));
+    accepts(&with("print(P.name + P.fields.len().toString() + P.fields[0].name)"));
+    accepts(&with("const for field in none(P.fields): print(field.of(p))"));
+    accepts(&with("const for (a, b) in P.fields.zip([1, 2]): print(a.of(p).toString() + b.toString())"));
+    for (body, message) in [
+        ("const for field in P.fields: print(field.of(p) + 1)", "`+` cannot be applied to `String` and an integer"),
+        ("const for field in none(P.fields): print(field.of(p) + 1)", "`+` cannot be applied to `String` and an integer"),
+        ("const for field in P.fields: print(field.of(q))", "this is a field of `P`, and not of `Q[i32]`"),
+        ("const for field in C.fields: print(1)", "`C` has variants and no fields"),
+        ("const for field in i32.fields: print(1)", "`i32` has no fields"),
+        ("print(P.fields[0].of(p))", "the compiler has to know which field this is"),
+        ("print(Field(name = \"a\", position = 1).name)", "`Field` has private fields"),
+        ("print(P.other)", "`P` is a type"),
+    ] {
+        rejects(&with(body), message);
+    }
+    rejects("def f(x: T) -> () for T: type = print(T.name)", "only something that a trait offers knows the name of `T`");
+    rejects("def f(x: T) -> () for T: type =\n    const for field in T.fields: print(1)", "only something that a trait offers can go through the fields of `T`");
+}
+
+#[test]
+fn implementations_for_all_tuples() {
+    let common = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = \"i\"\ndef gen(x: T) -> () for T: Show = ()\n";
+    let with = |rest: &str| format!("{}def (Show & T).show(x: T) -> String for T: tuple Show =\n    const for y in x: print(y.show())\n    \"\"\n{}", common, rest);
+    accepts(&with("def f() -> String = (1, 2, (3, 4), ()).show()"));
+    accepts(&with("def f(x: T, y: U) -> String for T: Show, U: Show = (x.share, y.share, 1).show()"));
+    accepts(&with("def type P = (i32, i32)\ndef f(p: P) -> () = gen(p)"));
+    rejects(&with("def f() -> String = (1, \"a\").show()"), "`(i32, String)` has no method `show`");
+    rejects(&with("def f() -> () = gen((1, \"a\"))"), "`(i32, String)` does not implement `Show`, because value 2 is `String`");
+    rejects(&with("def f() -> () = gen(1.5)"), "`f64` does not implement `Show`");
+    rejects(&with("def (Show & (i32, i32)).show(x: (i32, i32)) -> String = \"\""), "`Show` is already implemented for all tuples");
+
+    // Checked once, for any tuple
+    let body = |bound: &str, body: &str| format!("{}def (Show & T).show(x: T) -> String for T: {} =\n    {}", common, bound, body);
+    accepts(&body("tuple (Show & ToString)", "x.toString()"));
+    accepts(&body("tuple Show", "const for (i, (y, _)) in x.zip(x).enumerate(): return y.show() + i.toString()\n    x.show()"));
+    for (code, message) in [
+        ("const for y in x: print(y)\n    \"\"", "`type of y` does not implement `ToString`. Write `for T: tuple (Show & ToString)`"),
+        ("const for (y, z) in x.zip((1, 2)): print(y.show())\n    \"\"", "but one of them can be any tuple"),
+        ("const for y in x.give: print(y.show())\n    \"\"", "cannot be moved out one after another yet"),
+        ("const for y in x: print([y.give].len())\n    \"\"", "`y` is only borrowed here"),
+        ("const for y in x: return y\n    \"\"", "expected `String`, found `type of y`"),
+        ("let all = []\n    const for y in x: all.mut.push(y)\n    \"\"", "another one in each round of the loop"),
+        ("const for (i, _) in x.enumerate(): print(const i + 1)\n    \"\"", "does not know the value of `i`"),
+        ("const for (y, y) in x.zip(x): print(y.show())\n    \"\"", "`y` is already used in this pattern"),
+        ("T.fields.len().toString()", "the values of a tuple have no names"),
+        ("let (a, b) = x\n    a.show()", "this value is `T`, and not a tuple"),
+        ("\"a\".repeat(*x)", "nobody knows how many values this has"),
+    ] {
+        rejects(&body("tuple Show", code), message);
+    }
+    rejects("def f(x: T) -> () for T: tuple ToString = ()", "`tuple` is only possible for the type that a trait is implemented for");
+    rejects(&format!("{}def Show.show(x: T) -> String for T: tuple Show = \"\"", common), "a tuple has no name to ask with");
+    rejects(&body("tuple Show & fields Show", "\"\""), "no type has fields and is a tuple too");
+}
+
+#[test]
+fn values_of_tuples_as_arguments() {
+    let with = |head: &str, body: &str| format!("def add(a: i32, b: i32) -> i32 = a + b\ndef eat(v: given Vec[i32], n: i32) -> i32 = n\ndef type P = {{x: i32, y: i32}}\ndef type E = | A(i32, i32)\ndef P.plus(self: P, a: i32, b: i32) -> i32 = a\ndef f({}) -> () =\n    let _ = {}", head, body);
+    for (head, body) in [
+        ("p: (i32, i32)", "add(*p)"), ("p: (i32,)", "add(*p, 1) + add(1, *p) + add(*p, b = 2)"), ("p: (i32, i32)", "A(*p)"), ("p: (i32, i32), s: P", "s.plus(*p)"),
+        ("p: (i32, i32), g: (i32, i32) -> i32", "g(*p)"), ("p: given (Vec[i32], i32)", "eat(*p.share) + eat(*p.give)"), ("p: (i32,), s: {b: i32}", "add(*p, **s)"),
+        ("p: i32", "add(*(p, 1)) + eat(*([1], 2))"), ("p: Vec[(i32, i32)]", "p.map(fn(x) => add(*x))"), ("p: ()", "add(*p, 1, *p, 2)"),
+    ] {
+        accepts(&with(head, body));
+    }
+    for (head, body, message) in [
+        ("p: (i32, i32, i32)", "add(*p)", "`add` takes 2 arguments, but 3 were given"),
+        ("p: (i32, String)", "add(*p)", "expected `i32`, found `String`"),
+        ("p: P", "add(*p)", "and this is `P`. For its fields, write `**`"),
+        ("p: Vec[i32]", "add(*p)", "`*` is for the values of a tuple, and this is `Vec[i32]`"),
+        ("p: given (Vec[i32], i32)", "eat(*p) + p.count()", "has no method"),
+        ("p: given (Vec[i32], i32)", "eat(*p)", "a value in `*p` gets a new owner here. Write `*p.give` to move the values, or `*p.share` to keep them too"),
+        ("p: given (Vec[i32], i32)", "eat(*p.give) + eat(*p.give)", "`p` is used after it was moved"),
+        ("p: mut (i32, i32)", "add(*p.mut)", "`*` cannot be used with `.mut`"),
+    ] {
+        rejects(&with(head, body), message);
+    }
+}
+
+#[test]
+fn any_number_of_arguments() {
+    let common = "def all(*xs: T) -> () for T: tuple ToString = ()\ndef js(**xs: T) -> () for T: fields ToString = ()\ndef sep(s: String, *xs: T) -> () for T: tuple type = ()\ndef tag(s: String, **xs: T) -> () for T: fields type = ()\ndef own(*xs: given T) -> T for T: tuple type = xs\ndef type P = {s: String, n: i32}\ndef P.log(self: P, *xs: T) -> i32 for T: tuple ToString = self.n\n";
+    let with = |body: &str| format!("{}def f(v: given Vec[i32], p: P, t: (i32, String)) -> () =\n    {}", common, body);
+    for body in [
+        "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js(**p)", "js(a = 1, **p, b = v)", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
+        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))", "[1].each(all)", "let g: (i32, String) -> () = all\n    g(1, \"a\")",
+    ] {
+        accepts(&with(body));
+    }
+    for (body, message) in [
+        ("all(1, fn() => 1)", "`() -> i32` does not implement `ToString`"),
+        ("js(a = 1, b = fn() => 1)", "for `b`, `() -> i32` does not implement `ToString`"),
+        ("all(a = 1)", "`all` has no parameter `a`"),
+        ("all(xs = 1)", "`*xs` takes the arguments one after another"),
+        ("all(**p)", "`**` is for names, and `*xs` takes the arguments by their positions"),
+        ("js(1)", "`**xs` takes arguments with names"),
+        ("js()", "there is nothing for `**xs`"),
+        ("js(a = 1, a = 2)", "`a` is given twice"),
+        ("js(s = 1, **p)", "`s` is given twice"),
+        ("sep()", "`sep` also needs `s: String`"),
+        ("tag(**p)", "`tag` also needs `s: String`"),
+        ("print(own(v).count())", "has no method `count`"),
+        ("let _ = own(v)", "`v` gets a new owner here. Write `v.give` to move it"),
+        ("let _ = own(v.give)\n    print(v.len())", "`v` is used after it was moved"),
+        ("let g = all\n    ()", "`all` takes any number of arguments, and nothing says how many it gets here"),
+        ("[fn() => 1].each(all)", "`() -> i32` does not implement `ToString`"),
+        ("all(v.mut)", "can only read them, so leave out the `.mut`"),
+        ("all(zz)", "`zz` is not defined"),
+    ] {
+        rejects(&with(body), message);
+    }
+    // Passed on as a whole, if all values have what is needed
+    let inside = |head: &str, body: &str| format!("{}def g({}) -> () for T: {}", common, head, body);
+    accepts(&inside("*ys: T", "tuple ToString = all(*ys)"));
+    accepts(&inside("**ys: T", "fields ToString = js(**ys)"));
+    rejects(&inside("*ys: T", "tuple type = all(*ys)"), "Write `for T: tuple ToString`");
+    rejects(&inside("**ys: T", "fields type = js(**ys)"), "Write `for T: fields ToString`");
+    rejects(&inside("*ys: T", "tuple ToString = all(1, *ys)"), "so it can only be passed on alone");
+    // It is never a single argument.
+    rejects(&inside("*ys: T", "tuple ToString = one(*ys)\ndef one(x: U) -> () for U: type = ()"), "nobody knows how many values this has");
+    rejects(&inside("*ys: T", "tuple ToString = sep(*ys)"), "nobody knows how many values this has");
+    rejects(&inside("**ys: T", "fields ToString = js(a = 1, **ys)"), "so it can only be passed on alone");
+    rejects(&inside("**ys: T", "fields type = print(ys.a)"), "`T` has no field `a`");
+    for (head, bound, message) in [
+        ("*xs: String", "type", "are a tuple of any length, so write `*xs: T` with `for T: tuple ToString`"),
+        ("*xs: T", "type", "are a tuple of any length"),
+        ("**xs: T", "tuple type", "are a record with any fields, so write `**xs: T` with `for T: fields ToString`"),
+        ("*xs: mut T", "tuple type", "Leave out the `mut`"),
+        ("xs: T", "tuple type", "`tuple` is only possible for"),
+        ("xs: T", "fields type", "`fields` is only possible for"),
+    ] {
+        rejects(&format!("def g({}) -> () for T: {} = ()", head, bound), message);
+    }
+    rejects("def trait S for T: type = {s: (T) -> ()}\ndef (S & T).s(*x: T) -> () for T: tuple type = ()", "a trait cannot ask for any number of arguments");
+    // What is only there for the call can be given back, but what is borrowed in it stays borrowed.
+    rejects("def r(*xs: T) -> ref T for T: tuple type = xs\ndef f() -> () =\n    let v = [1]\n    let x = r(v, 1)\n    v.mut.push(1)\n    let (a, _) = x\n    print(a.len())", "`v` cannot be changed while it is borrowed");
+}
+
+#[test]
+fn an_arm_for_each_variant() {
+    let common = "def trait S for T: type = {s: (T) -> String}\ndef (S & i32).s(self: i32) -> String = \"a\"\ndef type C without copy = | R | G(i32, i32) | V(Vec[i32])\ndef type P = {a: i32}\ndef takes(*xs: T) -> i32 for T: tuple S = 1\ndef takesAny(*xs: T) -> i32 for T: tuple type = 1\n";
+    for code in [
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name + takes(*xs).toString()",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*_) => v.name\ndef type E = | X(i32)\ndef S & E\ndef f(e: E) -> String = e.s()",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => if let v(*ys) = self: \"\" else: \"a\"",
+        "def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) =>\n                const for (x, y) in xs.zip(xs): print(x.s() + y.s())\n                \"\"",
+        "def S.s(self: T) -> String for T: variants S =\n    match (self.ref, self.ref):\n        const for v in T.variants:\n            | (v(*xs), v(*ys)) => \"\"\n        | _ => \"\"",
+        "def S.s(self: T) -> String for T: variants S =\n    const for v in T.variants: print(v.name, v.position)\n    \"\"",
+        "def f(c: C) -> i32 = match c:\n    | R => 1\n    | G(*g) => takes(*g)\n    | V(*b) => takesAny(*b)",
+        "def f(c: C) -> i32 = match c:\n    | R => 1\n    const for v in C.variants: | v(*xs) => takesAny(*xs) + const v.name.len()",
+        "def f(c: Option[i32]) -> i32 = match c:\n    const for v in Option[i32].variants:\n        | v(*g) => takes(*g)",
+        "def f(c: given C) -> Vec[i32] = match c.give:\n    | V(*xs) =>\n        let (all,) = xs.give\n        all\n    | _ => []",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name\ndef S & C", "`V` has a `Vec[i32]`, which does not implement `S`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => v.name\ndef S & P", "`P` has fields and no variants, and `S` only offers `s` to types with variants"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v => v.name", "`v` stands for a variant here, so write `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(a, b) => v.name", "`v` stands for a variant here, so write `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | _ => v.name", "so it needs a `v(*values)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.fields:\n            | v(*xs) => v.name", "`T` has variants and no fields"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in [1]:\n            | v(*xs) => v.name", "goes through all variants of a type"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in C.variants:\n            | v(*xs) => v.name", "`v` is a variant of `C`, but this is `T`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => xs.toString()", "write `for T: variants (S & ToString)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) =>\n                const for x in xs: print(x)\n                \"\"", "Write `for T: variants (S & ToString)`"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match (self.ref, self.ref):\n        const for v in T.variants:\n            | (v(*xs), v(*ys)) => \"\"", "this `match` only covers some values"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => \"\"\n        | _ => \"\"", "the arms above already cover this"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                const for w in T.variants:\n                    | w(*ys) =>\n                        const for (x, y) in xs.zip(ys): print(x.s() + y.s())\n                        \"\"", "these are the values of two variants"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => match self:\n                | v(*ys) => \"\"", "this `match` only covers some values"),
+        ("def S.s(self: T) -> String for T: variants S =\n    let v = T.variants[0]\n    if let v(*xs) = self: return \"a\"\n    \"\"", "the compiler has to know which variant this is"),
+        ("def S.s(self: T) -> String for T: variants S =\n    let all = match self:\n        const for v in T.variants:\n            | v(*xs) => xs\n    \"\"", "this has the `values of v`, which is another one in each round"),
+        ("def S.s(self: T) -> String for T: variants S =\n    match self:\n        const for v in T.variants:\n            | v(*xs) => takesAny(xs.give).toString()", "`xs` is only borrowed here"),
+        ("def S.s(self: T) -> String for T: type =\n    let v = T.variants\n    \"\"", "nothing says that `T` has variants"),
+        ("def f(c: T) -> i32 for T: type =\n    let x = T.variants\n    1", "only something that a trait offers can go through the variants of `T`"),
+        ("def f(c: T) -> i32 for T: variants S = 1", "`variants` is only possible for something that a trait offers"),
+        ("def f(c: C) -> i32 = match c:\n    const for v in C.variants: | v(*xs) => takes(*xs)", "`Vec[i32]` does not implement `S`"),
+        ("def f(c: C) -> i32 = match c:\n    const for v in C.variants: | v(*xs) => 2\n    const for v in C.variants: | v(*xs) => 2", "the arms above already cover all variants"),
+        ("def f(c: P) -> i32 = match c:\n    const for v in P.variants: | v(*xs) => 2", "`P` has no variants"),
+        ("def f(c: mut C) -> () = match c.mut:\n    | G(*g) => ()\n    | _ => ()", "all values of a variant together can only be read"),
+        ("def f(c: C) -> i32 =\n    let G(*x) = c else: return 1\n    2", "only possible in a `match` or an `if let`"),
+        ("def f(c: mut C) -> i32 = match c:\n    const for v in C.variants:\n        | v(*xs) =>\n            c = R\n            takesAny(*xs)", "`c` cannot be changed while it is borrowed"),
+        ("def trait M for T: type = {m: (mut T, T) -> i32}\ndef M.m(self: mut T, other: T) -> i32 for T: variants type = match self:\n    const for v in T.variants:\n        | v(*xs) =>\n            self = other.share\n            takesAny(*xs)", "`self` cannot be changed while it is borrowed"),
+        ("def ToString & C\ndef type D = | A(() -> i32)\ndef Order & D", "`A` has a `() -> i32`, which does not implement `Order`"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn values_from_their_parts() {
+    let common = "def trait M for T: type = {m: (i32) -> T}\ndef (M & i32).m(n: i32) -> i32 = n\ndef (M & Vec[i32]).m(n: i32) -> Vec[i32] = [n]\ndef type C without copy = | R | G(i32, i32) | V(Vec[i32])\ndef type P without copy = {a: i32, b: Vec[i32]}\ndef type H = {private x: i32}\ndef eat(v: given Vec[i32]) -> i32 = v.len()\n";
+    for code in [
+        "def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.m(n))\ndef M & P\ndef M & H",
+        "def M.m(n: i32) -> T for T: fields M =\n    const for f: F in T.fields:\n        let all: Vec[F] = [F.m(1)]\n    panic(\"\")",
+        "def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(const for x: X in v.values: X.m(n))\n    panic(\"\")\ndef M & C",
+        "def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share)",
+        "def f(p: P, c: C) -> () =\n    const for v in C.variants:\n        let q = v(const for x: X in v.values: X.m(1))",
+        "def f(p: P, c: C) -> () =\n    const for v in C.variants:\n        if let v(*xs) = c: print(v.name)",
+        "def f(p: P, c: C) -> () =\n    const for x: X in (1, \"a\"):\n        let l: Vec[X] = [x]\n        print(l)",
+        "def g(*xs: T) -> T for T: tuple M = T(const for x: X in T.values: X.m(x.position))\ndef h() -> i32 =\n    let (a, b) = g(1, 2)\n    a + b",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f in T.fields: f = 1)", "expected `type of f`, found an integer"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: F.m(n))", "a field needs its name. Write `f = ...`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: g = F.m(n))", "this has to be the variable of the loop"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(a = 1)", "its only argument is `const for field in T.fields: field = ...`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in P.fields: f = F.m(n))", "this has to go through `T.fields`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    let v = [1]\n    T(const for f: F in T.fields: f = F.m(eat(v.give)))", "`v` is used after it was moved"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.zz(n))", "`F` has no function `zz`"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    const for f: T in T.fields: print(f.name)\n    panic(\"\")", "there is a type parameter `T` already"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    let all: Vec[F] = []\n    panic(\"\")", "type `F` is not defined"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    eat(const for f: F in T.fields: f = F.m(n))\n    panic(\"\")", "Only a value with these parts can be made from them"),
+        ("def M.m(n: i32) -> T for T: fields M =\n    T(const for f: F in T.fields: f = F.m(n))\ndef type Q = {a: String}\ndef M & Q\n", "`a` is `String`, which does not implement `M`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    return T(const for v in T.variants: v = 1)\n    panic(\"\")", "`T` is an enum here, and only one of its variants can be made"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(1, 2)\n    panic(\"\")", "its only argument is `const for value in v.values: ...`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v: V in T.variants: print(v.name)\n    panic(\"\")", "a variant has no type of its own"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: return v(const for x: X in v.values: x = X.m(n))\n    panic(\"\")", "these values have no names"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    const for v in T.variants: const for w in T.variants: return v(const for x: X in w.values: X.m(n))\n    panic(\"\")", "this has to go through `v.values`"),
+        ("def M.m(n: i32) -> T for T: variants M =\n    let v = T.variants[0]\n    print(v.values.len())\n    panic(\"\")", "the compiler has to know which variant this is"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = 1)", "expected `Vec[i32]`, found an integer"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p))", "`p.b` is only borrowed here"),
+        ("def f(p: P, c: C) -> () =\n    let q = P(const for f: F in P.fields: f = f.of(p).share, a = 2)", "`a` is given twice"),
+        ("def f(p: P, c: C) -> () =\n    const for x: X in [1, 2]: print(x)", "all items have the same type here"),
+        ("def g(x: T) -> T for T: type = T(x)", "nothing is known about `T`, so nothing can make one"),
+        ("def type D without copy = C\ndef Equal & D", "`D` is a `C`, and uses what that has. Write `def Equal & C`"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn several_values_in_brackets() {
+    let common = "def type P without copy = {a: i32, b: Vec[i32]}\ndef add(a: i32, b: i32) -> i32 = a + b\ndef look(a: Vec[i32], b: Vec[i32]) -> i32 = 1\ndef eat(a: given Vec[i32], b: given Vec[i32]) -> i32 = 1\ndef push(a: mut Vec[i32], b: i32) -> i32 = 1\ndef add2(n: mut i32) -> i32 =\n    n = n + 1\n    n\n";
+    for code in [
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in range(0, 3): x])",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let m = (1, 2)\n    print((const for x in m.mut: add2(x.mut)), m)",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let q = {const for f in P.fields: f = f.of(p).share}\n    print(q.a)",
+        "def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in n: if x > 1: x else: 0])",
+        "def g(*xs: T) -> () for T: tuple ToString =\n    print([const for x in xs: x.toString()], [const for (i, x) in xs.enumerate(): i])",
+        "def h(r: Result[i32, String]) -> Result[Vec[i32], String] = Ok([const for x in (1, 2): x + r?])",
+        "def type K = {a: i32}\ndef trait N for T: type = {n: (T) -> Vec[String]}\ndef N.n(self: T) -> Vec[String] for T: fields ToString = [const for f in T.fields: f.of(self).toString()]\ndef N & K\ndef N.n(self: T) -> Vec[String] for T: variants ToString = [const for v in T.variants: v.name]",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in v: x))", "so that it is known how many there are, and not `Vec[i32]`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([const for x in v: x])", "only the program knows `v`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in (1, \"a\"): x))", "expected `i32`, found `String`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: x.foo()))", "`i32` has no method `foo`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: zz))", "`zz` is not defined"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(add(const for x in n: x, 1))", "`add` takes 2 arguments, but 3 were given"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(eat(const for x in two: x))", "`two` is only borrowed here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print(eat(*two))", "a value in `*two` cannot be moved from here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let t = (*two, 1)\n    print(t)", "a value in `*two` cannot be moved from here"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print((const for (x, y) in n.zip((1, 2, 3)): x))", "the first has 2, and this one 3"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print({const for x in n: x = 1}.a)", "has to be the variable for a field"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print({const for f in P.fields: f = 1, a = 2}.a)", "`a` is given twice"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let q = P(**p.share, const for f in P.fields: f = f.of(p).share)\n    print(q.a)", "`a` is given twice, because `**p` has it too"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let a: Array[i32, 2] = [*n, 1]\n    print(a.len())", "expected 2 elements, found 3"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    let a: Vec[String] = [*n, 1]\n    print(a)", "expected `String`, found `i32`"),
+        ("def f(p: P, two: (Vec[i32], Vec[i32]), n: (i32, i32), v: Vec[i32]) -> () =\n    print([*v])", "`*` is for the values of a tuple"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print((const for x in xs: x.toString()))", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print((*xs, 1))", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print([const for x in xs: x])", "which is another one in each round"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    let a: Array[i32, 2] = [const for x in xs: 1]\n    print(a.len())", "nobody knows how many values this has"),
+        ("def g(*xs: T) -> () for T: tuple ToString =\n    print([*xs])", "these values can have different types"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
+}
+
+#[test]
+fn variables_and_branches_of_the_compiler() {
+    let common = "def type P = {a: i32, b: String}\ndef trait S for T: type = {s: (T) -> String}\ndef fail(n: i32) -> i32 =\n    if n > 0: panic(\"too large\")\n    n\n";
+    for code in [
+        "def f(x: i32, v: Vec[i32]) -> i32 =\n    const if false: const fail(1)\n    else: 2",
+        "def f(x: i32, v: Vec[i32]) -> i32 =\n    const if false:\n        const let n = fail(1)\n        n\n    else: 3",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let (a, b) = (1, \"x\")\n    const a = a + 1\n    print(a, b)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    const let k = k + 1\n    print(k)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    let k = k + x\n    print(k)",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = 1\n    let f = fn(y: i32) =>\n        const let m = k + 1\n        const m = m + 1\n        m + y\n    print(f(1))",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let k = fail\n    print(k(0))",
+        "def S.s(self: T) -> String for T: fields ToString =\n    const if T.fields.len() > 9: const panic(\"too many\")\n    \"\"\ndef S & P",
+        "def S.s(self: T) -> String for T: fields ToString =\n    const let n = 0\n    const for f in T.fields: const n = n + f.name.len()\n    n.toString()\ndef S & P",
+        "def g(*xs: T) -> i32 for T: tuple type =\n    const let n = 2\n    const if n > 1: n\n    else: 0",
+        "def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 5\n    const assert(n > 2)\n    const if n > 7: const assert(false)",
+        "def type U without copy = {v: Vec[i32]}\ndef f(u: given U) -> U =\n    const if true: return u\n    u",
+    ] {
+        accepts(&format!("{}{}", common, code));
+    }
+    for (code, message) in [
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = x\n    print(n)", "which does not know the value of `x`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n: String = 1\n    print(n)", "expected `String`, found an integer"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    n = 2", "only the compiler has `n`, so the program cannot change it"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    const n = \"a\"", "expected an integer, found `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    let n = 1\n    const n = 2", "`n` is a variable of the program"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const n = 2", "`n` is not defined, use `const let n = ...`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    if x > 0: const n = 2", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    for i in v: const n = n + i", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    v.each(fn(i) =>\n        const n = 2)", "nobody knows when or how often this function runs"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    while x > n: const n = n + 1", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 1\n    match x:\n        | 0 => const n = 2\n        | _ => ()\n    print(n)", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let v = [1]\n    v.mut.push(2)", "only the compiler has `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if x > 0: print(1)", "does not know the value of `x`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if 1: print(1)", "expected `bool`, found an integer"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if true: print(zz)\n    else: print(yy)", "`yy` is not defined"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const if let Some(y) = Some(1): print(y)", "a `const if` has a single condition and no patterns"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if true: 1", "but there is no `else`"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if true: 1\n    else: \"a\"", "expected `i32`, found `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> i32 =\n    const if v.len() > 0: 1\n    else: 2", "does not know the value of `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let Some(a) = Some(1)\n    print(a)", "this only fits some values. Use a `match` in the value"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3): const n = n + \"a\"", "`+` cannot be applied to an integer and `String`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3): const n = n + zz", "`zz` is not defined"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in range(0, 3):\n        if x > 0: const n = n + 1", "does not know if this runs, or how often"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    const let n = 0\n    const for i in v: const n = n + 1", "only the program knows `v`"),
+        ("def f(x: i32, v: Vec[i32]) -> () =\n    print([const if x > 1: 1])", "does not know the value of `x`"),
+        ("def g(*xs: T) -> i32 for T: tuple type =\n    const let n = 0\n    const for x in xs: const n = n + 1\n    n", "does not know yet how many rounds there are"),
+    ] {
+        rejects(&format!("{}{}", common, code), message);
+    }
 }

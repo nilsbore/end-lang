@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{Permission, PermissionKind, Place};
+use crate::ast::{PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -552,15 +552,34 @@ pub struct GenericParam {
     pub bound: Bound,
     /// `N: size`
     pub is_size: bool,
+    /// For `T: fields ToJson` or `T: tuple Order`, what each field or value provides.
+    pub parts: Option<(PartsKind, Bound)>,
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
     pub written: Written,
 }
 
+impl GenericParam {
+    /// What each field provides, for `T: fields ToJson`.
+    pub fn fields(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Fields).map(|(_, bound)| bound)
+    }
+
+    /// What all values of each variant provide, for `T: variants ToJson`.
+    pub fn variants(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Variants).map(|(_, bound)| bound)
+    }
+
+    /// What each value provides, for `T: tuple Order`.
+    pub fn tuple(&self) -> Option<&Bound> {
+        self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Tuple).map(|(_, bound)| bound)
+    }
+}
+
 /// Claims made by the types written in a signature. They need the implementations of all
 /// modules, so they are collected here and checked after the merge.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Claims {
     /// Type arguments must satisfy their bounds, and intersections must not conflict.
     pub types: Vec<(Ty, Span)>,
@@ -592,6 +611,13 @@ pub enum TypeBody {
     Enum(Vec<Variant>),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FieldOrder {
+    Field(String),
+    /// All of another type.
+    Of(TypeId),
+}
+
 #[derive(Debug)]
 pub struct TypeDef {
     pub name: String,
@@ -601,6 +627,8 @@ pub struct TypeDef {
     /// Something that C makes and releases.
     pub is_foreign: bool,
     pub body: TypeBody,
+    /// Its fields, and the types that it gets some from, in the order in which they are written.
+    pub order: Vec<FieldOrder>,
     /// Where its fields and variants are, for errors.
     pub places: BTreeMap<String, Span>,
     /// Fields that only the module of the type can see.
@@ -653,7 +681,51 @@ pub enum Owner {
     Impl(ImplId),
 }
 
-#[derive(Debug)]
+/// What code generation has to know about the tuple or record that a function is written for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PartsShape {
+    /// How many values the tuple has.
+    Values(usize),
+    /// The names of all fields.
+    Fields(Vec<String>),
+}
+
+impl PartsShape {
+    /// The shape of a type, and the types in it.
+    pub fn of(ty: &Ty) -> (PartsShape, Vec<Ty>) {
+        match ty.unheld() {
+            Ty::Tuple(items) => (PartsShape::Values(items.len()), items.clone()),
+            Ty::Meet(meet) => (PartsShape::Fields(meet.fields.keys().cloned().collect()), meet.fields.values().cloned().collect()),
+            ty => unreachable!("{:?} is no tuple or record", ty),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            PartsShape::Values(count) => *count,
+            PartsShape::Fields(names) => names.len(),
+        }
+    }
+
+    /// A type of this shape.
+    pub fn with(&self, types: Vec<Ty>) -> Ty {
+        match self {
+            PartsShape::Values(_) => Ty::Tuple(types),
+            PartsShape::Fields(names) => Ty::Meet(Meet { named: BTreeMap::new(), fields: names.iter().cloned().zip(types).collect() }),
+        }
+    }
+}
+
+/// For a method that a type takes from a trait.
+#[derive(Debug, Clone)]
+pub struct Made {
+    /// What the trait offers, which can be in another module.
+    pub offer: FuncId,
+    /// What the type parameters there stand for.
+    pub args: Vec<Ty>,
+}
+
+#[derive(Clone, Debug)]
 pub struct FuncDef {
     pub name: String,
     pub span: Span,
@@ -670,6 +742,9 @@ pub struct FuncDef {
     /// any of them.
     pub origins: Option<Vec<Place>>,
     pub claims: Claims,
+    pub made: Option<Made>,
+    /// The last parameter takes any number of arguments: a tuple for `*values`, and a record for `**values`.
+    pub rest: Option<PartsKind>,
 }
 
 impl FuncDef {
@@ -690,6 +765,10 @@ pub fn given(permission: &Option<Permission>, ty: Ty) -> Ty {
 #[derive(Debug)]
 pub struct ConstDef {
     pub name: String,
+    /// For a `const` in a function, which comes after those that have a name. It says where the text of that is, which is another module for what a trait offers.
+    pub nameless: Option<usize>,
+    /// It is in something that a trait offers, and `span` is where a type asks for that.
+    pub is_asked: bool,
     pub is_lazy: bool,
     pub span: Span,
     pub ty: Ty,
@@ -704,6 +783,18 @@ pub struct ImplDef {
     pub methods: BTreeMap<String, FuncId>,
     pub span: Span,
     pub claims: Claims,
+    /// Where there is only `def Trait & Type`, which asks for what the trait offers.
+    pub asked: Vec<Span>,
+    /// For `def Trait.method(...)`, which is only for types that ask: the type parameter that stands for those. It is also the target.
+    pub offered_to: Option<usize>,
+}
+
+impl ImplDef {
+    /// The type parameter that stands for any tuple, if it is for that.
+    pub fn any_tuple(&self) -> Option<usize> {
+        let Ty::Param(param) = &self.target else { return None };
+        self.generics.get(param.index)?.tuple().map(|_| param.index)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -751,6 +842,10 @@ pub struct Env {
     /// Module 0 is the prelude.
     pub modules: Vec<Interface>,
     pub impls_of: BTreeMap<TraitId, Vec<ImplId>>,
+    /// The methods that a trait offers to types that ask for it.
+    pub offers: BTreeMap<TraitId, Vec<FuncId>>,
+    /// Those that ask for something they cannot get, which is reported.
+    pub refused: BTreeSet<ImplId>,
     /// Types whose definition leads back to them. Their values are on the heap.
     pub recursive: BTreeSet<TypeId>,
     /// Types with a `ref` or function somewhere in their definition.
@@ -858,6 +953,70 @@ impl Env {
 
     pub fn func(&self, id: FuncId) -> &FuncDef {
         &self.modules[id.module].funcs[id.index]
+    }
+
+    /// The name of a function without its module, which no other function there has. Contains the types that it is for.
+    pub fn full_name(&self, id: FuncId) -> String {
+        let def = self.func(id);
+        let owner = match &def.owner {
+            Owner::Module => String::new(),
+            Owner::Type(ty) => format!("{}.", self.symbol(ty)),
+            Owner::Impl(id) => {
+                let def = self.impl_(*id);
+                let mut trait_ = self.trait_(def.trait_.id).name.clone();
+                if !def.trait_.args.is_empty() {
+                    let args: Vec<_> = def.trait_.args.iter().map(|ty| self.symbol(ty)).collect();
+                    trait_ += &format!("[{}]", args.join(","));
+                }
+                format!("{}.{}^{}.", self.modules[def.trait_.id.module].path, trait_, self.symbol(&def.target))
+            }
+        };
+        owner + &def.name
+    }
+
+    /// The names of all fields of a type, in the order in which they are written.
+    pub fn field_order(&self, id: TypeId) -> Vec<String> {
+        fn add(env: &Env, id: TypeId, seen: &mut Vec<TypeId>, found: &mut Vec<String>) {
+            if seen.contains(&id) {
+                return;
+            }
+            seen.push(id);
+            for part in &env.type_(id).order {
+                match part {
+                    FieldOrder::Of(id) => add(env, *id, seen, found),
+                    FieldOrder::Field(name) if !found.contains(name) => found.push(name.clone()),
+                    FieldOrder::Field(_) => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        add(self, id, &mut Vec::new(), &mut found);
+        found
+    }
+
+    /// What somebody has written, for a function that a type takes from a trait.
+    pub fn written(&self, id: FuncId) -> FuncId {
+        match self.func(id).made {
+            Some(Made { offer, .. }) => offer,
+            _ => id,
+        }
+    }
+
+    /// For something that is written once for all tuples or records: the type parameter that stands for the tuple or record. That is so for an implementation such as
+    /// `Order & T` with `for T: tuple Order`, and for `*values: T`. Code generation makes a function for each `PartsShape` that a program needs.
+    pub fn any_shape(&self, id: FuncId) -> Option<usize> {
+        let def = self.func(id);
+        if def.rest.is_some() {
+            let Ty::Param(param) = &def.params.last()?.ty else { return None };
+            return Some(param.index);
+        }
+        let Owner::Impl(owner) = def.owner else { return None };
+        self.impl_(owner).any_tuple()
+    }
+
+    /// Whether this is only for types that ask for it. Then it is never called itself.
+    pub fn is_offer(&self, id: FuncId) -> bool {
+        matches!(self.func(id).owner, Owner::Impl(id) if self.impl_(id).offered_to.is_some())
     }
 
     pub fn const_(&self, id: ConstId) -> &ConstDef {

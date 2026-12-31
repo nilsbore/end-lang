@@ -12,6 +12,12 @@ type .Empty record 8 counted name 0 String
 type Option[.Tree] enum 24 counted i8 | None 0  | Some 1 0 8 .Tree
 type Vec[String] vec 8 counted String
 type (.Tree)->() function 8 counted ( borrowed .Tree ) -> ()
+type (i32) record 4 bits 0 0 i32
+type (Vec[String]) record 8 counted 0 0 Vec[String]
+type (String) record 8 counted 0 0 String
+type Field[(i32)] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
+type Field[(Vec[String])] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
+type Field[(String)] record 16 counted name 0 String , of_compiler 8 () , position 8 i32
 
 declare "-prelude:-prelude.ToString^String.toString" ( borrowed String ) -> String
 declare "-prelude:-prelude.ToString^i32.toString" ( borrowed i32 ) -> String
@@ -176,94 +182,104 @@ function ":main" ( ) -> ()
   var %9 owned ()
   var %10 owned ()
   var %11 owned ()
-  var %12 owned i32
-  var %13 owned ()
-  var %14 owned Vec[String]
-  var %15 owned ()
-  var %16 owned Result[String,<.Missing,.Empty>]
+  var %12 owned (i32)
+  var %13 owned i32
+  var %14 owned ()
+  var %15 owned (Vec[String])
+  var %16 owned Vec[String]
   var %17 owned ()
-  var %18 owned ()
-  var %19 owned String
-  var %20 owned ()
-  var %21 owned String
-  var %22 owned () result
+  var %18 owned Result[String,<.Missing,.Empty>]
+  var %19 owned ()
+  var %20 owned (String)
+  var %21 owned ()
+  var %22 owned (String)
+  var %23 owned String
+  var %24 owned ()
+  var %25 owned (String)
+  var %26 owned String
+  var %27 owned () result
 block 0
-  holds %22
+  holds %27
   %8 = list
   %7 = record move %8 , const "b" String
   %6 = list move %7
   %0_tree = record move %6 , const "a" String
   %1_old = copy %0_tree
   %10 = call ":rename" mut %0_tree , borrow const "c" String
-  %12 = call ":size" borrow read %0_tree
-  %11 = call "-prelude:print[i32]" borrow read %12
-  %14 = call ":names" borrow read %1_old.0_kids
+  %13 = call ":size" borrow read %0_tree
+  %12 = record copy %13
+  %11 = call "-prelude:print[(i32)]" borrow read %12
+  %16 = call ":names" borrow read %1_old.0_kids
   release %1_old
-  %13 = call "-prelude:print[-prelude.Vec[String]]" borrow read %14
-  release %14
-  %16 = call ":first" borrow read %0_tree
+  %15 = record move %16
+  %14 = call "-prelude:print[(-prelude.Vec[String])]" borrow read %15
+  release %15
+  %18 = call ":first" borrow read %0_tree
   release %0_tree
-  switch 1 3 %16 0
+  switch 1 3 %18 0
 block 1
-  holds %16 %22
-  case %16 0
-  %2_name = copy %16.0_Ok:0
-  release %16
-  %17 = call "-prelude:print[String]" borrow read %2_name
-  release %2_name
+  holds %18 %27
+  case %18 0
+  %2_name = copy %18.0_Ok:0
+  release %18
+  %20 = record move %2_name
+  %19 = call "-prelude:print[(String)]" borrow read %20
+  release %20
   goto 2
 block 2
-  holds %22
+  holds %27
   return
 block 3
-  holds %16 %22
-  case %16 1
-  switch 4 6 %16 1
+  holds %18 %27
+  case %18 1
+  switch 4 6 %18 1
 block 4
-  holds %16 %22
-  case %16 1
-  switch 5 6 %16.1_Err:0 0
+  holds %18 %27
+  case %18 1
+  switch 5 6 %18.1_Err:0 0
 block 5
-  holds %16 %22
-  case %16 1
-  case %16.1_Err:0 0
-  %3_e = copy %16.1_Err:0.0_Missing:0
-  release %16
-  %19 = binary add read %3_e.0_name , const " has no kids" String
+  holds %18 %27
+  case %18 1
+  case %18.1_Err:0 0
+  %3_e = copy %18.1_Err:0.0_Missing:0
+  release %18
+  %23 = binary add read %3_e.0_name , const " has no kids" String
   release %3_e
-  %18 = call "-prelude:print[String]" borrow read %19
-  release %19
+  %22 = record move %23
+  %21 = call "-prelude:print[(String)]" borrow read %22
+  release %22
   goto 2
 block 6
-  holds %16 %22
-  case %16 1
-  case %16.1_Err:0 1
-  switch 7 9 %16 1
+  holds %18 %27
+  case %18 1
+  case %18.1_Err:0 1
+  switch 7 9 %18 1
 block 7
-  holds %16 %22
-  case %16 1
-  case %16.1_Err:0 1
-  switch 8 10 %16.1_Err:0 1
+  holds %18 %27
+  case %18 1
+  case %18.1_Err:0 1
+  switch 8 10 %18.1_Err:0 1
 block 8
-  holds %16 %22
-  case %16 1
-  case %16.1_Err:0 1
-  %4_e = copy %16.1_Err:0.1_Empty:0
-  release %16
-  %21 = binary add read %4_e.0_name , const " has a kid without a name" String
+  holds %18 %27
+  case %18 1
+  case %18.1_Err:0 1
+  %4_e = copy %18.1_Err:0.1_Empty:0
+  release %18
+  %26 = binary add read %4_e.0_name , const " has a kid without a name" String
   release %4_e
-  %20 = call "-prelude:print[String]" borrow read %21
-  release %21
+  %25 = record move %26
+  %24 = call "-prelude:print[(String)]" borrow read %25
+  release %25
   goto 2
 block 9
-  holds %16
-  case %16
-  case %16.1_Err:0 1
+  holds %18
+  case %18
+  case %18.1_Err:0 1
   unreachable
 block 10
-  holds %16
-  case %16 1
-  case %16.1_Err:0
+  holds %18
+  case %18 1
+  case %18.1_Err:0
   unreachable
 
 function "-prelude:-prelude.Vec[T].isEmpty[.Tree]" ( borrowed Vec[.Tree] ) -> bool
@@ -338,38 +354,197 @@ block 3
   holds %8
   return
 
-function "-prelude:print[i32]" ( borrowed i32 ) -> ()
-  var %0_value borrowed i32
+function "-prelude:print[(i32)]" ( borrowed (i32) ) -> ()
+  var %0_values borrowed (i32)
   var %1 owned String
   var %2 owned () result
 block 0
   holds %0
-  %1 = call "-prelude:-prelude.ToString^i32.toString" borrow read %0_value
+  %1 = call "-prelude:spaced[(i32)]" borrow read %0_values
   %2 = call "-prelude:printLine" borrow read %1
   release %1
   return
 
-function "-prelude:print[-prelude.Vec[String]]" ( borrowed Vec[String] ) -> ()
-  var %0_value borrowed Vec[String]
+function "-prelude:print[(-prelude.Vec[String])]" ( borrowed (Vec[String]) ) -> ()
+  var %0_values borrowed (Vec[String])
   var %1 owned String
   var %2 owned () result
 block 0
   holds %0
-  %1 = call "-prelude:-prelude.ToString^-prelude.Vec[T].toString[String]" borrow read %0_value
+  %1 = call "-prelude:spaced[(-prelude.Vec[String])]" borrow read %0_values
   %2 = call "-prelude:printLine" borrow read %1
   release %1
   return
 
-function "-prelude:print[String]" ( borrowed String ) -> ()
-  var %0_value borrowed String
+function "-prelude:print[(String)]" ( borrowed (String) ) -> ()
+  var %0_values borrowed (String)
   var %1 owned String
   var %2 owned () result
 block 0
   holds %0
-  %1 = call "-prelude:-prelude.ToString^String.toString" borrow read %0_value
+  %1 = call "-prelude:spaced[(String)]" borrow read %0_values
   %2 = call "-prelude:printLine" borrow read %1
   release %1
   return
+
+function "-prelude:spaced[(i32)]" ( borrowed (i32) ) -> String
+  var %0_values borrowed (i32)
+  var %1_text owned String
+  var %2 owned Field[(i32)]
+  var %3_i owned i32
+  var %4_x owned ()
+  var %5 owned Field[(i32)]
+  var %6_i owned i32
+  var %7_x borrowed i32
+  var %8 owned ()
+  var %9 owned ()
+  var %10 owned ()
+  var %11 owned ()
+  var %12 owned ()
+  var %13 owned ()
+  var %14 owned ()
+  var %15 owned ()
+  var %16 owned ()
+  var %17 owned String
+  var %18 owned bool
+  var %19 owned String
+  var %20 owned String
+  var %21 owned String result
+block 0
+  holds %0
+  %1_text = const "" String
+  %6_i = const 0 i32
+  %7_x = borrow %0_values.0
+  %18 = binary eq read %6_i , const 0 i32
+  branch 4 3 read %18
+block 1
+  holds %7
+  %17 = call "-prelude:-prelude.ToString^i32.toString" borrow read %7_x
+  goto 2
+block 2
+  holds %17
+  %1_text = move %17
+  %21 = move %1_text
+  return
+block 3
+  holds %1 %7
+  %19 = binary add read %1_text , const " " String
+  release %1_text
+  %20 = call "-prelude:-prelude.ToString^i32.toString" borrow read %7_x
+  %17 = binary add read %19 , read %20
+  release %20
+  release %19
+  goto 2
+block 4
+  holds %1 %7
+  release %1_text
+  goto 1
+
+function "-prelude:spaced[(-prelude.Vec[String])]" ( borrowed (Vec[String]) ) -> String
+  var %0_values borrowed (Vec[String])
+  var %1_text owned String
+  var %2 owned Field[(Vec[String])]
+  var %3_i owned i32
+  var %4_x owned ()
+  var %5 owned Field[(Vec[String])]
+  var %6_i owned i32
+  var %7_x borrowed Vec[String]
+  var %8 owned ()
+  var %9 owned ()
+  var %10 owned ()
+  var %11 owned ()
+  var %12 owned ()
+  var %13 owned ()
+  var %14 owned ()
+  var %15 owned ()
+  var %16 owned ()
+  var %17 owned String
+  var %18 owned bool
+  var %19 owned String
+  var %20 owned String
+  var %21 owned String result
+block 0
+  holds %0
+  %1_text = const "" String
+  %6_i = const 0 i32
+  %7_x = borrow %0_values.0
+  %18 = binary eq read %6_i , const 0 i32
+  branch 4 3 read %18
+block 1
+  holds %7
+  %17 = call "-prelude:-prelude.ToString^-prelude.Vec[T].toString[String]" borrow read %7_x
+  goto 2
+block 2
+  holds %17
+  %1_text = move %17
+  %21 = move %1_text
+  return
+block 3
+  holds %1 %7
+  %19 = binary add read %1_text , const " " String
+  release %1_text
+  %20 = call "-prelude:-prelude.ToString^-prelude.Vec[T].toString[String]" borrow read %7_x
+  %17 = binary add read %19 , read %20
+  release %20
+  release %19
+  goto 2
+block 4
+  holds %1 %7
+  release %1_text
+  goto 1
+
+function "-prelude:spaced[(String)]" ( borrowed (String) ) -> String
+  var %0_values borrowed (String)
+  var %1_text owned String
+  var %2 owned Field[(String)]
+  var %3_i owned i32
+  var %4_x owned ()
+  var %5 owned Field[(String)]
+  var %6_i owned i32
+  var %7_x borrowed String
+  var %8 owned ()
+  var %9 owned ()
+  var %10 owned ()
+  var %11 owned ()
+  var %12 owned ()
+  var %13 owned ()
+  var %14 owned ()
+  var %15 owned ()
+  var %16 owned ()
+  var %17 owned String
+  var %18 owned bool
+  var %19 owned String
+  var %20 owned String
+  var %21 owned String result
+block 0
+  holds %0
+  %1_text = const "" String
+  %6_i = const 0 i32
+  %7_x = borrow %0_values.0
+  %18 = binary eq read %6_i , const 0 i32
+  branch 4 3 read %18
+block 1
+  holds %7
+  %17 = call "-prelude:-prelude.ToString^String.toString" borrow read %7_x
+  goto 2
+block 2
+  holds %17
+  %1_text = move %17
+  %21 = move %1_text
+  return
+block 3
+  holds %1 %7
+  %19 = binary add read %1_text , const " " String
+  release %1_text
+  %20 = call "-prelude:-prelude.ToString^String.toString" borrow read %7_x
+  %17 = binary add read %19 , read %20
+  release %20
+  release %19
+  goto 2
+block 4
+  holds %1 %7
+  release %1_text
+  goto 1
 
 function "-prelude:-prelude.ToString^-prelude.Vec[T].toString[String]" ( borrowed Vec[String] ) -> String
   var %0_self borrowed Vec[String]

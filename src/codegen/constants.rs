@@ -96,7 +96,14 @@ impl Computed {
                 open.insert(*id);
             }
         }
-        let mistakes = mistakes.into_iter().map(|mistake| with_files(explained(env, false, mistake))).collect();
+        let mut found: Vec<ModuleError> = Vec::new();
+        for (module, error) in mistakes.into_iter().map(|mistake| with_files(explained(env, false, mistake))) {
+            // What a `const for` goes through can be a part of several constants.
+            if !found.iter().any(|(other, known)| *other == module && known.span == error.span && known.message == error.message) {
+                found.push((module, error));
+            }
+        }
+        let mistakes = found;
         let Computed { objects, functions, .. } = Arc::into_inner(std::mem::take(&mut writer.constants).computed).expect("nobody else has it");
         Computed { constants, objects, functions, mistakes, read, open }
     }
@@ -152,7 +159,7 @@ pub fn mistakes(checked: &Checked, is_for_windows: bool, threads: usize) -> Vec<
     let mut errors = found.concat();
     errors.sort_by_key(|(module, error)| (*module, error.span.start, error.message.clone()));
     // Constants of two threads can need the same one.
-    errors.dedup();
+    errors.dedup_by(|(module, error), (other, known)| module == other && error.span == known.span && error.message == known.message);
     errors.into_iter().map(|(module, error)| (module - 1, error)).collect()
 }
 
@@ -181,15 +188,29 @@ fn with_files((module, mut error): ModuleError) -> ModuleError {
 /// The error for a constant without a value. Modules are those of `Env`, also in notes.
 fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     let def = env.const_(mistake.id);
+    let (name, what) = match def.nameless.is_some() {
+        true => ("this `const`".to_string(), "this `const`".to_string()),
+        false => (format!("`{}`", def.name), format!("the constant `{}`", def.name)),
+    };
     let message = match mistake.problem {
-        Problem::DependsOnItself => format!("the value of `{}` depends on itself", def.name),
-        Problem::Stops(message) => format!("the constant `{}` cannot be computed: {}", def.name, message),
+        Problem::DependsOnItself => format!("the value of {} depends on itself", name),
+        Problem::Stops(message) => format!("{} cannot be computed: {}", what, message),
         Problem::Impossible(why) if is_size => format!("the size `{}` cannot be computed while compiling, since {}", def.name, why),
+        Problem::Impossible(why) if def.nameless.is_some() => format!("{} cannot be computed while compiling, since {}. Leave out the `const`, and the program does it", what, why),
         Problem::Impossible(why) => format!(
             "the constant `{0}` cannot be computed while compiling, since {1}. With `def lazy {0}`, the program computes it when it first uses it",
             def.name, why
         ),
     };
+    // What a trait offers is right for others, so this is about the type that asks for it.
+    if def.is_asked {
+        let error = Diagnostic::new(message.replacen("this `const`", "a `const` of what the trait offers", 1), def.span.clone());
+        let places = mistake.places.iter().take(SHOWN_CALLS).enumerate().map(|(index, (module, span))| {
+            let text = if index == 0 { "this is where it stops" } else { "called here" };
+            Note { file: (*module != mistake.id.module).then_some(*module), ..Note::new(text.to_string(), span.clone()) }
+        });
+        return (mistake.id.module, Diagnostic { notes: places.collect(), ..error });
+    }
     let Some(((module, span), calls)) = mistake.places.split_first() else {
         return (mistake.id.module, Diagnostic::new(message, def.span.clone()));
     };
@@ -203,7 +224,7 @@ fn explained(env: &Env, is_size: bool, mistake: Mistake) -> ModuleError {
     };
     if let Some((first, others)) = calls.split_last() {
         others.iter().take(SHOWN_CALLS).for_each(|call| note("called here".to_string(), call));
-        note(format!("`{}` needs it here", def.name), first);
+        note(if def.nameless.is_some() { "the `const` needs it here".to_string() } else { format!("`{}` needs it here", def.name) }, first);
     }
     (*module, error)
 }
@@ -329,6 +350,8 @@ impl ModuleWriter<'_> {
                 placed(&cases.iter().find(|case| case.number == *number).expect("it is one of the cases").values, parts)
             }
             (Shape::Plain(_), Value::Int(_) | Value::Float(_)) => Vec::new(),
+            // Nobody sets a `()`, as with an `if` without an `else`.
+            (Shape::Record(fields), Value::Nothing) if fields.is_empty() => Vec::new(),
             (shape, value) => unreachable!("{:?} as {:?}", value, shape),
         }
     }

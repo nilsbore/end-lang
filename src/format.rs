@@ -3,6 +3,7 @@
 //!
 //! This only looks at tokens. The result has to have the same ones, with the same comments, so it means the same.
 
+use crate::ast::PartsKind;
 use crate::diagnostics::{Diagnostic, Spanned};
 use crate::lexer::{lex, Token};
 use crate::parser;
@@ -283,6 +284,16 @@ impl Formatter {
     }
 
     /// Whether there is a space between two tokens in the same line.
+    /// Whether this is at the start of a bound, as in `for T: fields (A & B)`, or after a `&`.
+    fn is_bound(&self, at: usize) -> bool {
+        let before = |count: usize| at.checked_sub(count).map(|at| &self.tokens[at].0);
+        match before(1) {
+            Some(Token::Amp) => true,
+            Some(Token::Colon) => matches!((before(2), before(3)), (Some(Token::Ident(_)), Some(Token::For | Token::Comma))),
+            _ => false,
+        }
+    }
+
     fn has_space(&self, left: usize, right: usize) -> bool {
         let is_unary = |at: usize| match self.tokens[at].0 {
             // At the start of a statement as well.
@@ -296,6 +307,7 @@ impl Formatter {
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
             (Token::Dot | Token::DoubleColon, _) | (_, Token::Dot | Token::DoubleColon) => false,
             (Token::Minus | Token::Star, _) if is_unary(left) => false,
+            (Token::Ident(word), Token::LParen) if PartsKind::from_word(word).is_some() && self.is_bound(left) => true,
             (Token::Fn, Token::LParen) => false,
             // `ref[a] T`
             (Token::Ref | Token::Mut | Token::Given, Token::LBracket) => false,
@@ -328,6 +340,26 @@ mod tests {
         becomes(
             "def f( a:i32 ,b : Vec[ i32 ] )->i32=- a+b [0]*( -1 )- -a\n",
             "def f(a: i32, b: Vec[i32]) -> i32 = -a + b[0] * (-1) - -a\n",
+        );
+        becomes(
+            "def f(a:i32,* b:T)->i32 for T:tuple  type=g( * b,a*2, ** c )\ndef g( ** b:T)->i32 for T:fields (A&B)=1\n",
+            "def f(a: i32, *b: T) -> i32 for T: tuple type = g(*b, a * 2, **c)\ndef g(**b: T) -> i32 for T: fields (A & B) = 1\n",
+        );
+        becomes(
+            "def f(a: T) -> i32 for T: variants( A&B) = match a:\n  const   for v in T.variants:\n    | v( * a )=>1\n",
+            "def f(a: T) -> i32 for T: variants (A & B) = match a:\n    const for v in T.variants:\n        | v(*a) => 1\n",
+        );
+        becomes(
+            "def f()->T for T:fields A=T( const  for a :F in T.fields :a=F.b( ) )\n",
+            "def f() -> T for T: fields A = T(const for a: F in T.fields: a = F.b())\n",
+        );
+        becomes(
+            "def f()->T=g([ * a,b * c, * d ],( * a ,1),(const for x in b :x *2))\n",
+            "def f() -> T = g([*a, b * c, *d], (*a, 1), (const for x in b: x * 2))\n",
+        );
+        becomes(
+            "def f()->T=\n  const  let n:i32=1\n  const n=n+1\n  const if n>1:g( n )\n  else :  h()\n",
+            "def f() -> T =\n    const let n: i32 = 1\n    const n = n + 1\n    const if n > 1: g(n)\n    else: h()\n",
         );
         becomes(
             "def type P={ x : i32,private y:{ z:i32 } }\ndef type E=|A|B( i32,(i32,i32) )",

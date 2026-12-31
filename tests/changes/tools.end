@@ -2,6 +2,34 @@ export def trait Show for T: type = {
     show: (T) -> String
 }
 
+def (Show & i32).show(x: i32) -> String = x.toString()
+# What a type gets from this depends on the body of a private function in here.
+def Show.show(self: T) -> String for T: fields Show =
+    let text = const T.name + spare(9).toString()
+    const for field in T.fields: text = text + field.name + field.of(self).show()
+    text
+
+# The same for enums
+def Show.show(self: T) -> String for T: variants Show = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let text = variant.name + spare(6).toString()
+            const for x in values: text = text + x.show()
+            text
+
+# For each length that a module needs
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = spare(4).toString()
+    const for (i, x) in self.enumerate(): text = text + i.toString() + x.show()
+    text
+
+# For each number of arguments, and each set of names
+export def together(*values: T) -> String for T: tuple Show = values.show()
+export def named(**values: T) -> String for T: fields Show =
+    let text = spare(7).toString()
+    const for field in T.fields: text = text + field.name + field.of(values).show()
+    text
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))
@@ -13,5 +41,11 @@ export def pick(all: Vec[i32], at: i32) -> i32 =
 export def first(all: Vec[T]) -> ref T for T: type = all[0]
 
 export def checked(n: i32) -> i32 =
-    let half = n / 2
+    # Nobody else sees that this has a constant.
+    let half = n / const spare(3)
+    # How often this goes round depends on the body of a private function.
+    const for i in range(0, spare(3)): half = half + i * const spare(i)
+    const let count = spare(2)
+    const for i in range(0, 3): const if i < spare(3): const count = count + spare(i)
+    const if count > 1: half = half + 1
     spare(half) + 1

@@ -1,0 +1,91 @@
+# Loops that the compiler knows everything about
+def type Tree without copy = | Leaf | Node(String, Vec[Tree])
+def type Person = {name: String, age: i32}
+def (ToString & Person).toString(self: Person) -> String = self.name
+def square(n: i32) -> i32 = n * n
+def pair: (i32, String) = (7, "seven")
+def names: Vec[String] = ["a", "b", "c"]
+def twice(x: T, y: U) -> String for T: ToString, U: ToString =
+    let text = ""
+    const for z in (x, y): text = text + z.toString() + z.toString()
+    text
+
+def find(wanted: i32) -> String =
+    const for n in (1, 2, 3):
+        if n == wanted: return "found " + n.toString()
+    "nothing"
+
+def size(tree: Tree) -> i32 = match tree:
+    | Leaf => 1
+    | Node(_, all) => all.fold(1, fn(sum, x) => sum + size(x))
+
+def eat(tree: given Tree) -> i32 = size(tree)
+
+def read(texts: (String, String)) -> Result[i32, String] =
+    let sum = 0
+    const for text in texts: sum = sum + i32(text.toInt().okOr(text + " is no number")?)
+    Ok(sum)
+
+def main() -> () =
+    # Each value has a type of its own.
+    let values = (1, "a", 2.5, Person(name = "Ada", age = 36))
+    const for x in values: print(x)
+    print(twice(1, "b"))
+    print(find(2) + ", " + find(9))
+    print(read(("1", "2")).or(0).toString() + read(("1", "x")).err().toString())
+
+    # Two at the same time
+    const for (x, y) in (1, "a").zip((2.5, "b")): print(x.toString() + y.toString())
+    const for (i, (x, y)) in values.zip((1, 2, 3, 4)).enumerate():
+        print(i.toString() + x.toString() + y.toString() + (const square(i)).toString())
+    const for (i, _) in values.enumerate(): print(const names.get(i))
+
+    # Changing and moving them
+    let numbers = (1, 2, 3)
+    const for n in numbers.mut: n = n * 2
+    print(numbers)
+    let trees = (Leaf, Node("a", [Leaf, Leaf]))
+    const for tree in trees: print(size(tree))
+    const for tree in trees.give: print(eat(tree.give))
+    const for tree in (Node("b", []), Leaf): print(eat(tree.give))
+
+    # Leaving them
+    let found = const for (i, n) in (3, 5, 8, 9).enumerate():
+        if n == 3: continue
+        if n % 2 == 0: break i
+    else: 0 - 1
+    print(found)
+    const for x in (1, "a", true):
+        let text = x.toString()
+        if text == "a": break
+        print(text)
+
+    # Lists, where a `const` has a value for each item
+    const for i in range(0, 3): print(i + const square(i + 10))
+    const for (name, x) in [("a", 1.5), ("b", 2.0)]:
+        if name == "a": continue
+        print(name + (const name.toUpper() + x.toString()))
+    const for x in [1, 2]: print(x + 0.5 + const x / 2)
+    const for i in range(1, 4):
+        const for j in range(0, i):
+            print((const i.toString() + "-" + j.toString()) + (const j * 2).toString() + j.toString())
+    const for (key, value) in toMap([("x", 1), ("y", 2)]): print(key + (const value * 3).toString())
+    const for word in "to be".split(" ").items().map(fn(w) => w.toUpper()): print(word)
+    let all: Vec[() -> i32] = []
+    const for i in range(0, 3): all.mut.push(fn() => const square(i) + 1)
+    print(all.map(fn(f) => f()))
+    let last = const for n in names:
+        if n == "b": break const n + "!"
+    else: ""
+    print(last)
+
+    # What the compiler knows about a tuple
+    const for x in pair: print(const x.toString() + "?")
+    const for n in (2, 3): print(const square(n))
+    const for tree in [Node("c", [Leaf]), Leaf]: print((const size(tree)) + size(tree))
+    let sum = const:
+        let sum = 0
+        const for n in (1, 2, 3): sum = sum + n
+        const for n in names: sum = sum + n.len()
+        sum
+    print(sum)

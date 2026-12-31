@@ -2,6 +2,7 @@
 
 
 use super::body::{check_const, check_func};
+use super::constants;
 use super::index::Index;
 use super::names::Names;
 use super::types::*;
@@ -34,18 +35,17 @@ impl std::fmt::Debug for Definitions<'_> {
 impl Definitions<'_> {
     /// A body before all types are known. Nothing if there is a mistake in it, or a type that is not known yet.
     pub fn early_body(&self, env: &Env, id: FuncId) -> Option<Body> {
-        let func = self.0[id.module].funcs[id.index].func;
-        whole(check_func(env, &self.0, id, func))
+        whole(check_func(env, &self.0, id)).map(constants::called)
     }
 
     pub fn early_constant(&self, env: &Env, id: ConstId) -> Option<Body> {
-        whole(check_const(env, &self.0, id, &self.0[id.module].consts[id.index].value))
+        whole(check_const(env, &self.0, id, &self.0[id.module].consts[id.index].value)).map(constants::called)
     }
 }
 
 fn whole((mut body, errors): (Body, Vec<Diagnostic>)) -> Option<Body> {
     let mut is_whole = errors.is_empty() && !body.locals.iter().any(|local| local.ty.has_error());
-    body.value.visit(&mut |ty| is_whole &= !ty.has_error(), &mut |_| {});
+    body.visit(&mut |ty| is_whole &= !ty.has_error(), &mut |_| {});
     is_whole.then_some(body)
 }
 
@@ -55,8 +55,7 @@ impl Checked<'_> {
         if !self.skipped.contains(&id) {
             return Cow::Borrowed(&self.modules[id.module].funcs[id.index]);
         }
-        let func = self.sources.0[id.module].funcs[id.index].func;
-        let (body, errors) = check_func(&self.env, &self.sources.0, id, func);
+        let (body, errors) = check_func(&self.env, &self.sources.0, id);
         assert!(errors.is_empty(), "this was right before: {:?}", errors);
         Cow::Owned(body)
     }
@@ -69,16 +68,20 @@ pub struct CheckedModule {
     pub consts: Vec<Body>,
 }
 
-/// The variables that an expression gives away, or a part of them, by where it is.
-pub type Gives = BTreeMap<(usize, usize), Vec<LocalId>>;
+/// The variables that an expression gives away, or a part of them, by where it is, and the variable that it starts from. The same place can be there
+/// several times, once for each round of a `const for`.
+pub type Gives = BTreeMap<(usize, usize, LocalId), Vec<LocalId>>;
 
 #[derive(Debug, Clone)]
 pub struct Body {
     /// The parameters, then the variables in the order they appear.
     pub locals: Vec<Local>,
     pub value: Expr,
+    /// Each `const` in it, like a function without parameters that is only called once, by the compiler. Of what is around it, it only captures variables for
+    /// variants, in the order of `ExprKind::Fixed`. It can use those before it.
+    pub fixed: Vec<Closure>,
     pub gives: Gives,
-    /// Each `**order`, and how to write it in errors about its fields.
+    /// Each `**order` and `*pair`, as they are in errors about their fields or values.
     pub spreads: Vec<(Span, String)>,
     /// What names in it refer to, if somebody wants to know.
     pub index: Option<Box<Index>>,
@@ -103,7 +106,55 @@ pub struct Local {
     pub copy_of: Option<String>,
     /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
     pub part_of: Option<String>,
+    /// How the compiler gets its value.
+    pub known: Option<Box<Known>>,
+    /// It is the field of a `const for` in something that a trait offers. This parameter stands for the type of that field. For a variant, it is a tuple with
+    /// references to its values, and the next parameter is a tuple of the values themselves.
+    pub part: Option<Param>,
     pub holding: Holding,
+}
+
+/// A variable whose value the compiler knows, so that a `const` can use it. Only while a body is checked.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub value: KnownValue,
+    /// What takes that apart, and which variable of it this is.
+    pub pattern: Pattern,
+    pub id: LocalId,
+    /// For a `const let`, which only the compiler has: how many normal branches and loops are around it.
+    pub variable: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub enum KnownValue {
+    /// Without any variables in it.
+    Is(Expr),
+    /// The item of this loop over a list.
+    Item(usize),
+    /// In a `const`, another variable of that.
+    Outside(LocalId),
+    /// The variable for the variant of a `match` in something that a trait offers, by its type parameter. It is known once that is written out.
+    Variant(Param),
+    /// What a `const let` is at the start of a round of this loop, which has several of them.
+    State(usize, usize),
+    /// What this gives, with the values of its first variables. It is only computed if something needs it.
+    Of(Box<Closure>, Vec<(LocalId, Box<Known>)>),
+    /// One of `Body::fixed`.
+    Fixed(Box<FixedValue>),
+}
+
+#[derive(Debug, Clone)]
+pub struct FixedValue {
+    pub number: usize,
+    /// In loops over lists, it is a table, and is read at the position of the round in each of these.
+    pub loops: Vec<usize>,
+    /// The type parameters of the variants that it needs.
+    pub variants: Vec<usize>,
+    /// Inside of a `const if`, it is an `Option`, with a value if the compiler gets there.
+    pub is_guarded: bool,
+    /// The type of the value, and that of the constant.
+    pub ty: Ty,
+    pub whole: Ty,
 }
 
 /// What a variable is at run time.
@@ -134,10 +185,25 @@ pub enum ExprKind {
     Const(ConstId),
     /// The number that a type parameter like `N: size` stands for.
     Size(Ty),
+    /// `T.fields`, a `Vec` of all fields. Gone once all types are known, except in what a trait offers.
+    Fields(Ty),
+    /// `T.variants`, the same for an enum.
+    Variants(Ty),
+    /// `T.name`, which is gone at the same time.
+    TypeName(Ty),
+    /// The body of a loop over fields. In something that a trait offers, nobody knows yet which ones there are, and the parameter stands for the type of
+    /// this one. Its value in `x` is an `Index`.
+    PerField { field: LocalId, part: Ty, body: Box<Expr> },
+    /// A value of a type with these parts, made in a loop over all of them: `T(const for field in T.fields: field = ...)`. For a variant, that is the variable for
+    /// it. The value is a `PerField` for this field. Only in something that is written once for all such types.
+    Build { field: LocalId, variant: Option<LocalId>, value: Box<Expr> },
     /// A function used as a value.
     Func(FuncId, Vec<Ty>),
     /// A function without a name.
     Closure(Box<Closure>),
+    /// `const f(x)`, by its position in `Body::fixed`. In something that a trait offers, it can need variables for the variants around it, which are known once that is
+    /// written out. `constants::collect` turns it into a `Const`.
+    Fixed(usize, Vec<Expr>),
     Tuple(Vec<Expr>),
     /// Every field of the expression's type, in the order they are evaluated.
     Record(Vec<(String, Expr)>),
@@ -240,6 +306,26 @@ pub enum Pattern {
     /// The value of an `A | B | C` can only have this type here, such as `B | C`, since the arms above
     /// have the others.
     Part(Ty, Box<Pattern>),
+    /// `variant(*values)` in something that a trait offers to every enum. The type parameter `part` stands for a tuple with references to these values. If it
+    /// `is_first`, the arm is there for each variant, and this sets the variable for it. Otherwise it is the same one again.
+    Each { variant: LocalId, part: Ty, is_first: bool, values: Option<LocalId> },
+}
+
+impl Body {
+    /// Every type and expression in it, also in what the compiler computes.
+    pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
+        self.value.visit(on_type, on_expr);
+        self.fixed.iter_mut().for_each(|closure| closure.visit(on_type, on_expr));
+    }
+}
+
+impl Closure {
+    pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
+        self.captures.iter_mut().for_each(|capture| capture.place.visit(on_type, on_expr));
+        self.body.value.visit(on_type, on_expr);
+        self.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
+        on_type(&mut self.result);
+    }
 }
 
 impl Expr {
@@ -267,6 +353,9 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::Fields(_)
+            | ExprKind::Variants(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
@@ -282,6 +371,7 @@ impl Expr {
             }
             // The body has variables of its own, so it is not a part of this expression.
             ExprKind::Closure(closure) => closure.captures.iter().for_each(|capture| each(&capture.place)),
+            ExprKind::Fixed(_, variants) => variants.iter().for_each(each),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::OneOf(inner)
@@ -292,6 +382,8 @@ impl Expr {
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
+            | ExprKind::PerField { body: inner, .. }
+            | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
@@ -332,6 +424,9 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::Const(_)
             | ExprKind::Size(_)
+            | ExprKind::Fields(_)
+            | ExprKind::Variants(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Func(..)
             | ExprKind::Return(None)
             | ExprKind::Leave
@@ -347,6 +442,7 @@ impl Expr {
             }
             // The body has variables of its own, so it is not a part of this expression.
             ExprKind::Closure(closure) => closure.captures.iter_mut().for_each(|capture| each(&mut capture.place)),
+            ExprKind::Fixed(_, variants) => variants.iter_mut().for_each(each),
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
             | ExprKind::OneOf(inner)
@@ -357,6 +453,8 @@ impl Expr {
             | ExprKind::Coerce(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
+            | ExprKind::PerField { body: inner, .. }
+            | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => each(inner),
             ExprKind::Binary(a, _, b)
@@ -394,17 +492,25 @@ impl Expr {
     /// the bodies of functions without a name.
     pub fn visit(&mut self, on_type: &mut dyn FnMut(&mut Ty), on_expr: &mut dyn FnMut(&mut Expr)) {
         self.children_mut(&mut |child| child.visit(on_type, on_expr));
+        if let ExprKind::Closure(closure) = &mut self.kind {
+            closure.body.value.visit(on_type, on_expr);
+        }
+        self.own_types(on_type);
+        on_expr(self);
+    }
+
+    /// All types that are part of this expression, but not of those inside it.
+    pub fn own_types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
         match &mut self.kind {
             ExprKind::Func(_, args) | ExprKind::Call(Callee::Func(_, args), _) => {
                 args.iter_mut().for_each(|ty| on_type(ty))
             }
-            ExprKind::Size(ty) => on_type(ty),
+            ExprKind::Size(ty) | ExprKind::Fields(ty) | ExprKind::Variants(ty) | ExprKind::TypeName(ty) => on_type(ty),
             ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));
             }
             ExprKind::Closure(closure) => {
-                closure.body.value.visit(on_type, on_expr);
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
                 on_type(&mut closure.result);
             }
@@ -413,13 +519,28 @@ impl Expr {
             _ => {}
         }
         on_type(&mut self.ty);
-        on_expr(self);
     }
 }
 
 impl Pattern {
-    fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+    /// Change which variables it sets.
+    pub fn variables(&mut self, each: &mut dyn FnMut(&mut LocalId)) {
         match self {
+            Pattern::Any | Pattern::Is(_) => {}
+            Pattern::Bind(id) => each(id),
+            Pattern::Each { variant, values, .. } => {
+                each(variant);
+                values.iter_mut().for_each(each);
+            }
+            Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => inner.variables(each),
+            Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter_mut().for_each(|value| value.variables(each)),
+            Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| value.variables(each)),
+        }
+    }
+
+    pub fn types(&mut self, on_type: &mut dyn FnMut(&mut Ty)) {
+        match self {
+            Pattern::Each { part, .. } => on_type(part),
             Pattern::Any | Pattern::Bind(_) => {}
             Pattern::Is(value) => value.visit(on_type, &mut |_| {}),
             Pattern::Held(_, inner) => inner.types(on_type),

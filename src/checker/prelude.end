@@ -62,6 +62,14 @@ close ToString & f64
 # alone. A function can say that about its result: `-> String & MustUse`.
 export def trait MustUse for T: type = {}
 
+# What the compiler knows about a field of the type `T`. `T.fields` is a list with all of them, in the order of the definition. Its value in `x` is `field.of(x)`,
+# which is only possible in a `const for`, since each field has a type of its own.
+export def type Field for T: type = {name: String, position: i32, private of_compiler: ()}
+
+# The same about a variant of an enum. `T.variants` is a list with all of them. With `const for variant in T.variants` before an arm of a `match`, it is there for each of them, and
+# `| variant(*values) => ...` has the values as a tuple.
+export def type Variant for T: type = {name: String, position: i32, private of_compiler: ()}
+
 # `a == b` and `a != b` for types that are not built in call this. `def Equal & Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
@@ -142,9 +150,15 @@ def (Order & f64).compare(a: f64, b: f64) -> i32 =
 
 # Printing and stopping
 
-export def print(value: T) -> () for T: ToString = printLine(value.toString())
+# One line with all values, and a space between them.
+export def print(*values: T) -> () for T: tuple ToString = printLine(spaced(*values))
 
-export def printError(value: T) -> () for T: ToString = printErrorLine(value.toString())
+export def printError(*values: T) -> () for T: tuple ToString = printErrorLine(spaced(*values))
+
+def spaced(*values: T) -> String for T: tuple ToString =
+    let text = ""
+    const for (i, x) in values.enumerate(): text = if i == 0: x.toString() else: text + " " + x.toString()
+    text
 
 def printLine(line: String) -> () = builtin
 def printErrorLine(line: String) -> () = builtin
@@ -556,69 +570,77 @@ def failMain(message: String) -> i32 =
     printErrorLine("error: " + message)
     1
 
-def (ToString & Option[T]).toString(self: Option[T]) -> String for T: ToString = match self:
-    | None => "None"
-    | Some(value) => "Some(" + value.toString() + ")"
-
-def (Equal & Result[T, E]).equals(a: Result[T, E], b: Result[T, E]) -> bool for T: Equal, E: Equal = match (a.ref, b.ref):
-    | (Ok(a), Ok(b)) => a == b
-    | (Err(a), Err(b)) => a == b
-    | _ => false
-
-def (Equal & Option[T]).equals(a: Option[T], b: Option[T]) -> bool for T: Equal = match (a.ref, b.ref):
-    | (None, None) => true
-    | (Some(x), Some(y)) => x == y
-    | _ => false
-
+def ToString & Option[T] for T: ToString
+def Equal & Option[T] for T: Equal
 # No value comes before all others.
-def (Order & Option[T]).compare(a: Option[T], b: Option[T]) -> i32 for T: Order = match (a.ref, b.ref):
-    | (Some(a), Some(b)) => a.compare(b)
-    | (Some(_), None) => 1
-    | (None, Some(_)) => -1
-    | (None, None) => 0
+def Order & Option[T] for T: Order
+def Hash & Option[T] for T: Hash
 
-def (ToString & Result[T, E]).toString(self: Result[T, E]) -> String for T: ToString, E: ToString = match self:
-    | Ok(value) => "Ok(" + value.toString() + ")"
-    | Err(error) => "Err(" + error.toString() + ")"
+def ToString & Result[T, E] for T: ToString, E: ToString
+def Equal & Result[T, E] for T: Equal, E: Equal
 
-def (ToString & ()).toString(self: ()) -> String = "()"
+# What types with fields get from `def ToString & Person`: `Person(name = Ada, age = 36)`.
+def ToString.toString(self: T) -> String for T: fields ToString =
+    T.name + "(" + join([const for field in T.fields: field.name + " = " + field.of(self).toString()], ", ") + ")"
 
-def (ToString & (A,)).toString(self: (A,)) -> String for A: ToString =
-    let (a,) = self
-    "(" + a.toString() + ",)"
+# The same for enums: `Circle(2)`.
+def ToString.toString(self: T) -> String for T: variants ToString = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let all: Vec[String] = [const for x in values: x.toString()]
+            if all.isEmpty(): variant.name else: variant.name + "(" + join(all, ", ") + ")"
 
-def (ToString & (A, B)).toString(self: (A, B)) -> String for A: ToString, B: ToString =
-    let (a, b) = self
-    "(" + a.toString() + ", " + b.toString() + ")"
+def Equal.equals(a: T, b: T) -> bool for T: variants Equal = match (a.ref, b.ref):
+    const for variant in T.variants:
+        | (variant(*xs), variant(*ys)) =>
+            const for (x, y) in xs.zip(ys):
+                if x != y: return false
+            true
+    | _ => false
 
-def (ToString & (A, B, C)).toString(self: (A, B, C)) -> String for A: ToString, B: ToString, C: ToString =
-    let (a, b, c) = self
-    "(" + a.toString() + ", " + b.toString() + ", " + c.toString() + ")"
+# Variants are in the order of the definition.
+def Order.compare(a: T, b: T) -> i32 for T: variants Order =
+    let place = match a:
+        const for variant in T.variants: | variant(*_) => variant.position
+    let other = match b:
+        const for variant in T.variants: | variant(*_) => variant.position
+    if place != other: return place - other
+    match (a.ref, b.ref):
+        const for variant in T.variants:
+            | (variant(*xs), variant(*ys)) =>
+                const for (x, y) in xs.zip(ys):
+                    let order = x.compare(y)
+                    if order != 0: return order
+                0
+        | _ => 0
 
-def Equal & (A,) for A: Equal
-def Equal & (A, B) for A: Equal, B: Equal
-def Equal & (A, B, C) for A: Equal, B: Equal, C: Equal
+def Equal.equals(a: T, b: T) -> bool for T: fields Equal =
+    const for field in T.fields:
+        if field.of(a) != field.of(b): return false
+    true
 
-def (Order & (A,)).compare(a: (A,), b: (A,)) -> i32 for A: Order =
-    let (a1,) = a
-    let (b1,) = b
-    a1.compare(b1)
+# The first field that differs decides.
+def Order.compare(a: T, b: T) -> i32 for T: fields Order =
+    const for field in T.fields:
+        let order = field.of(a).compare(field.of(b))
+        if order != 0: return order
+    0
 
-def (Order & (A, B, C)).compare(a: (A, B, C), b: (A, B, C)) -> i32 for A: Order, B: Order, C: Order =
-    let (a1, a2, a3) = a
-    let (b1, b2, b3) = b
-    let first = a1.compare(b1)
-    if first != 0: return first
-    let second = a2.compare(b2)
-    if second != 0: second
-    else: a3.compare(b3)
+# All tuples, if their values can. `(1)` is only a number.
+def (ToString & T).toString(self: T) -> String for T: tuple ToString =
+    let all: Vec[String] = [const for x in self: x.toString()]
+    "(" + join(all, ", ") + (if all.len() == 1: ",)" else: ")")
 
-def (Order & (A, B)).compare(a: (A, B), b: (A, B)) -> i32 for A: Order, B: Order =
-    let (a1, a2) = a
-    let (b1, b2) = b
-    let first = a1.compare(b1)
-    if first != 0: first
-    else: a2.compare(b2)
+def (Equal & T).equals(a: T, b: T) -> bool for T: tuple Equal =
+    const for (x, y) in a.zip(b):
+        if x != y: return false
+    true
+
+def (Order & T).compare(a: T, b: T) -> i32 for T: tuple Order =
+    const for (x, y) in a.zip(b):
+        let order = x.compare(y)
+        if order != 0: return order
+    0
 
 # Change a variable, and get what was in it before.
 export def replace(place: mut T, value: given T) -> T for T: type =
@@ -933,17 +955,12 @@ def (Hash & u16).hash(x: u16) -> u64 = builtin
 def (Hash & u32).hash(x: u32) -> u64 = builtin
 def (Hash & u64).hash(x: u64) -> u64 = builtin
 
-def (Hash & (A,)).hash(x: (A,)) -> u64 for A: Hash =
-    let (a,) = x
-    a.hash()
-
-def (Hash & (A, B)).hash(x: (A, B)) -> u64 for A: Hash, B: Hash =
-    let (a, b) = x
-    combinedHash(a.hash(), b.hash())
-
-def (Hash & (A, B, C)).hash(x: (A, B, C)) -> u64 for A: Hash, B: Hash, C: Hash =
-    let (a, b, c) = x
-    combinedHash(combinedHash(a.hash(), b.hash()), c.hash())
+def (Hash & T).hash(x: T) -> u64 for T: tuple Hash =
+    let result: u64 = 0
+    const for (i, part) in x.enumerate():
+        let hash = part.hash()
+        result = if i == 0: hash else: combinedHash(result, hash)
+    result
 
 def (Hash & Vec[T]).hash(x: Vec[T]) -> u64 for T: Hash =
     let result = x.len().hash()
@@ -955,9 +972,19 @@ def (Hash & Array[T, N]).hash(x: Array[T, N]) -> u64 for T: Hash, N: size =
     for item in x: result = combinedHash(result, item.hash())
     result
 
-def (Hash & Option[T]).hash(x: Option[T]) -> u64 for T: Hash = match x:
-    | None => 0
-    | Some(value) => combinedHash(1, value.hash())
+def Hash.hash(x: T) -> u64 for T: fields Hash =
+    let result: u64 = 0
+    const for field in T.fields:
+        let hash = field.of(x).hash()
+        result = if field.position == 0: hash else: combinedHash(result, hash)
+    result
+
+def Hash.hash(x: T) -> u64 for T: variants Hash = match x:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let result = u64(variant.position)
+            const for value in values: result = combinedHash(result, value.hash())
+            result
 
 def combinedHash(a: u64, b: u64) -> u64 = builtin
 
@@ -1923,137 +1950,3 @@ def stopTimer(timer: Timer) -> () = builtin
 
 # What was written after the name of the program when it was started.
 export def args() -> Vec[String] = builtin
-
-# Larger tuples
-#
-# Up to 8 values. With more, or if it is not clear what each of them is, a type with names is better.
-
-def Equal & (A, B, C, D) for A: Equal, B: Equal, C: Equal, D: Equal
-
-def (ToString & (A, B, C, D)).toString(self: (A, B, C, D)) -> String for A: ToString, B: ToString, C: ToString, D: ToString =
-    let (a, b, c, d) = self
-    "(" + join([a.toString(), b.toString(), c.toString(), d.toString()], ", ") + ")"
-
-def (Order & (A, B, C, D)).compare(a: (A, B, C, D), b: (A, B, C, D)) -> i32 for A: Order, B: Order, C: Order, D: Order =
-    let (a1, a2, a3, a4) = a
-    let (b1, b2, b3, b4) = b
-    let order = a1.compare(b1)
-    if order == 0: order = a2.compare(b2)
-    if order == 0: order = a3.compare(b3)
-    if order == 0: order = a4.compare(b4)
-    order
-
-def (Hash & (A, B, C, D)).hash(x: (A, B, C, D)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash =
-    let (a, b, c, d) = x
-    let hash = combinedHash(a.hash(), b.hash())
-    hash = combinedHash(hash, c.hash())
-    hash = combinedHash(hash, d.hash())
-    hash
-
-def Equal & (A, B, C, D, E) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal
-
-def (ToString & (A, B, C, D, E)).toString(self: (A, B, C, D, E)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString =
-    let (a, b, c, d, e) = self
-    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString()], ", ") + ")"
-
-def (Order & (A, B, C, D, E)).compare(a: (A, B, C, D, E), b: (A, B, C, D, E)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order =
-    let (a1, a2, a3, a4, a5) = a
-    let (b1, b2, b3, b4, b5) = b
-    let order = a1.compare(b1)
-    if order == 0: order = a2.compare(b2)
-    if order == 0: order = a3.compare(b3)
-    if order == 0: order = a4.compare(b4)
-    if order == 0: order = a5.compare(b5)
-    order
-
-def (Hash & (A, B, C, D, E)).hash(x: (A, B, C, D, E)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash =
-    let (a, b, c, d, e) = x
-    let hash = combinedHash(a.hash(), b.hash())
-    hash = combinedHash(hash, c.hash())
-    hash = combinedHash(hash, d.hash())
-    hash = combinedHash(hash, e.hash())
-    hash
-
-def Equal & (A, B, C, D, E, F) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal
-
-def (ToString & (A, B, C, D, E, F)).toString(self: (A, B, C, D, E, F)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString =
-    let (a, b, c, d, e, f) = self
-    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString()], ", ") + ")"
-
-def (Order & (A, B, C, D, E, F)).compare(a: (A, B, C, D, E, F), b: (A, B, C, D, E, F)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order =
-    let (a1, a2, a3, a4, a5, a6) = a
-    let (b1, b2, b3, b4, b5, b6) = b
-    let order = a1.compare(b1)
-    if order == 0: order = a2.compare(b2)
-    if order == 0: order = a3.compare(b3)
-    if order == 0: order = a4.compare(b4)
-    if order == 0: order = a5.compare(b5)
-    if order == 0: order = a6.compare(b6)
-    order
-
-def (Hash & (A, B, C, D, E, F)).hash(x: (A, B, C, D, E, F)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash =
-    let (a, b, c, d, e, f) = x
-    let hash = combinedHash(a.hash(), b.hash())
-    hash = combinedHash(hash, c.hash())
-    hash = combinedHash(hash, d.hash())
-    hash = combinedHash(hash, e.hash())
-    hash = combinedHash(hash, f.hash())
-    hash
-
-def Equal & (A, B, C, D, E, F, G) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal
-
-def (ToString & (A, B, C, D, E, F, G)).toString(self: (A, B, C, D, E, F, G)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString =
-    let (a, b, c, d, e, f, g) = self
-    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString()], ", ") + ")"
-
-def (Order & (A, B, C, D, E, F, G)).compare(a: (A, B, C, D, E, F, G), b: (A, B, C, D, E, F, G)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order =
-    let (a1, a2, a3, a4, a5, a6, a7) = a
-    let (b1, b2, b3, b4, b5, b6, b7) = b
-    let order = a1.compare(b1)
-    if order == 0: order = a2.compare(b2)
-    if order == 0: order = a3.compare(b3)
-    if order == 0: order = a4.compare(b4)
-    if order == 0: order = a5.compare(b5)
-    if order == 0: order = a6.compare(b6)
-    if order == 0: order = a7.compare(b7)
-    order
-
-def (Hash & (A, B, C, D, E, F, G)).hash(x: (A, B, C, D, E, F, G)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash =
-    let (a, b, c, d, e, f, g) = x
-    let hash = combinedHash(a.hash(), b.hash())
-    hash = combinedHash(hash, c.hash())
-    hash = combinedHash(hash, d.hash())
-    hash = combinedHash(hash, e.hash())
-    hash = combinedHash(hash, f.hash())
-    hash = combinedHash(hash, g.hash())
-    hash
-
-def Equal & (A, B, C, D, E, F, G, H) for A: Equal, B: Equal, C: Equal, D: Equal, E: Equal, F: Equal, G: Equal, H: Equal
-
-def (ToString & (A, B, C, D, E, F, G, H)).toString(self: (A, B, C, D, E, F, G, H)) -> String for A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString, G: ToString, H: ToString =
-    let (a, b, c, d, e, f, g, h) = self
-    "(" + join([a.toString(), b.toString(), c.toString(), d.toString(), e.toString(), f.toString(), g.toString(), h.toString()], ", ") + ")"
-
-def (Order & (A, B, C, D, E, F, G, H)).compare(a: (A, B, C, D, E, F, G, H), b: (A, B, C, D, E, F, G, H)) -> i32 for A: Order, B: Order, C: Order, D: Order, E: Order, F: Order, G: Order, H: Order =
-    let (a1, a2, a3, a4, a5, a6, a7, a8) = a
-    let (b1, b2, b3, b4, b5, b6, b7, b8) = b
-    let order = a1.compare(b1)
-    if order == 0: order = a2.compare(b2)
-    if order == 0: order = a3.compare(b3)
-    if order == 0: order = a4.compare(b4)
-    if order == 0: order = a5.compare(b5)
-    if order == 0: order = a6.compare(b6)
-    if order == 0: order = a7.compare(b7)
-    if order == 0: order = a8.compare(b8)
-    order
-
-def (Hash & (A, B, C, D, E, F, G, H)).hash(x: (A, B, C, D, E, F, G, H)) -> u64 for A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash =
-    let (a, b, c, d, e, f, g, h) = x
-    let hash = combinedHash(a.hash(), b.hash())
-    hash = combinedHash(hash, c.hash())
-    hash = combinedHash(hash, d.hash())
-    hash = combinedHash(hash, e.hash())
-    hash = combinedHash(hash, f.hash())
-    hash = combinedHash(hash, g.hash())
-    hash = combinedHash(hash, h.hash())
-    hash

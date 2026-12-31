@@ -1,0 +1,24 @@
+Shape.Nothing0() Nothing0 | none at all
+Shape.Circle1(3) Circle13; | Circle6 3
+Shape.Rect2(4, 'a') Rect24;'a'; | Rect4 4 'a'
+Shape.Both3(Shape.Circle1(1) Circle11;, Shape.Rect2(2, 'b') Rect22;'b';) Both2Shape.Circle1(1) Circle11;;Shape.Rect2(2, 'b') Rect22;'b';; | Both4 Shape.Circle1(1) Circle11; Shape.Rect2(2, 'b') Rect22;'b';
+Maybe.Yes1(Maybe.Yes1(3) Yes13;) Yes1Maybe.Yes1(3) Yes13;; Maybe.Yes1('x') Yes1'x';
+[(true, false), (false, true), (false, true), (false, true)]
+[(false, false), (true, false), (false, true), (false, true)]
+[(false, false), (false, false), (true, false), (false, true)]
+[(false, false), (false, false), (false, false), (true, false)]
+[Nothing, Circle, Rect, Both]
+0 Red
+1 Mixed
+2 Named
+(4, a) 2
+released 1
+[1]
+Taken 2
+last use
+[Red, Mixed(2, a), Mixed(2, b), Named(a), Named(b)] true false
+["Red", {"Mixed":[2,"a"]}, {"Mixed":[2,"b"]}, {"Named":"a"}, {"Named":"b"}]
+Node(Node(Leaf, 1, Leaf), 2, Leaf) true {"Node":[{"Node":["Leaf",1,"Leaf"]},2,"Leaf"]} false true
+2 false
+true true false
+released 2

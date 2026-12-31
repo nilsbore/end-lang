@@ -1,0 +1,118 @@
+# What a trait offers to enums, where an arm is there for each variant
+
+from std.json import ToJson
+
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(self: i32) -> String = self.toString()
+def (Show & String).show(self: String) -> String = "'" + self + "'"
+def (Show & T).show(self: T) -> String for T: tuple Show =
+    let text = ""
+    const for x in self: text = text + x.show() + ";"
+    text
+
+def Show.show(self: T) -> String for T: variants Show = match self:
+    const for variant in T.variants:
+        | variant(*values) =>
+            let text = T.name + "." + variant.name + variant.position.toString() + "("
+            const for (i, x) in values.enumerate(): text = text + (if i > 0: ", " else: "") + x.show()
+            # All of them together are a tuple, also in a function without a name.
+            let whole = fn() => variant.name + count(*values).toString() + values.show()
+            text + ") " + whole()
+
+def count(*values: T) -> i32 for T: tuple type =
+    let n = 0
+    const for _ in values: n = n + 1
+    n
+
+# Several methods, and a variant that is compared with the same one
+def trait Same for T: type = {same: (T, T) -> bool, before: (T, T) -> bool}
+def (Same & i32).same(a: i32, b: i32) -> bool = a == b
+def (Same & i32).before(a: i32, b: i32) -> bool = a < b
+def (Same & String).same(a: String, b: String) -> bool = a == b
+def (Same & String).before(a: String, b: String) -> bool = a < b
+
+open Same for T: variants Same
+def same(a: T, b: T) -> bool = match (a.ref, b.ref):
+    const for variant in T.variants:
+        | (variant(*xs), variant(*ys)) =>
+            const for (x, y) in xs.zip(ys):
+                if not x.same(y): return false
+            true
+    | _ => false
+
+def before(a: T, b: T) -> bool =
+    let place = match a:
+        const for variant in T.variants: | variant(*_) => variant.position
+    let other = match b:
+        const for variant in T.variants: | variant(*_) => variant.position
+    if place != other: return place < other
+    match a:
+        const for variant in T.variants:
+            | variant(*xs) =>
+                if let variant(*ys) = b and place >= 0:
+                    const for (x, y) in xs.zip(ys):
+                        if x.before(y): return true
+                        if y.before(x): return false
+                false
+close Same
+
+def type Shape without copy = | Nothing | Circle(i32) | Rect(i32, String) | Both(Shape, Shape)
+def Show & Shape
+def Same & Shape
+def type Maybe for T: type = | No | Yes(T)
+def Show & Maybe[T] for T: Show
+
+# For a type that is known, the arms before it can be for some of the variants.
+def names(s: Shape) -> String = match s:
+    | Nothing => "none at all"
+    const for variant in Shape.variants:
+        | variant(*values) =>
+            let text = variant.name + (const variant.name.len().toString())
+            const for x in values: text = text + " " + x.show()
+            text
+
+def type Held without copy = | Free | Taken(Vec[i32], Cleanup)
+def taken(n: i32) -> Held = Taken([n], onRelease(fn() => print("released", n)))
+
+# What nothing else has can be moved out.
+def inside(held: given Held) -> Vec[i32] = match held.give:
+    | Taken(*all) =>
+        let (numbers, _) = all.give
+        numbers
+    | Free => []
+
+# What the library offers
+def type Color = | Red | Mixed(i32, String) | Named(String)
+def ToString & Color
+def Equal & Color
+def Order & Color
+def Hash & Color
+def ToJson & Color
+def type Tree without copy = | Leaf | Node(Tree, i32, Tree)
+def ToString & Tree
+def Equal & Tree
+def Order & Tree
+def ToJson & Tree
+
+def main() -> () =
+    let all = [Nothing, Circle(3), Rect(4, "a"), Both(Circle(1), Rect(2, "b"))]
+    for shape in all: print(shape.show(), "|", names(shape))
+    print(Yes(Yes(3)).show(), Yes("x").show())
+    for a in all: print(all.map(fn(b) => (a.same(b), a.before(b))))
+    print(Shape.variants.map(fn(variant) => variant.name))
+    const for variant in Color.variants: print(variant.position, variant.name)
+    if let Rect(*pair) = all[2]: print(pair, count(*pair))
+    let (first, second) = (taken(1), taken(2))
+    print(inside(first.give))
+    match second:
+        const for variant in Held.variants: | variant(*values) => print(variant.name, count(*values))
+    print("last use")
+    let colors: Vec[Color] = [Named("b"), Mixed(2, "b"), Red, Mixed(2, "a"), Named("a")]
+    colors.mut.sort()
+    print(colors, colors[1] == Mixed(2, "a"), colors[1] == colors[2])
+    print(collect(colors.items().map(fn(color) => color.toJson())))
+    let tree = Node(Node(Leaf, 1, Leaf), 2, Leaf)
+    print(tree, tree == tree.share, tree.toJson(), tree < Leaf, Leaf < tree)
+    let counts: Map[Color, i32] = toMap([(Red, 1), (Mixed(1, "x"), 2)])
+    print(counts[Mixed(1, "x")], counts.contains(Mixed(1, "y")))
+    print(Some(3) > None, Some("a") == Some("a"), Some((1, None)) == Some((1, Some(2))))

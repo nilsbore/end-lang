@@ -561,3 +561,77 @@ fn a_forgotten_without_copy_can_be_added() {
     editor.change("single.end", &format!("{} without copy{}", &text[..at], &text[at..]));
     assert!(editor.problems("single.end").is_empty(), "{:?}", editor.problems("single.end"));
 }
+
+#[test]
+fn a_loop_that_is_written_out_is_there_once() {
+    let source = "def main() -> () =\n    let total = 0\n    const for (i, item) in (1, \"a\", 2.5).enumerate():\n        total = total + i\n        print(item.toString() + item.toString())\n    print(total)\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("(i, it|em)", 3), ("let to|tal", 4), ("+ |i", 2)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}", answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}
+
+#[test]
+fn what_a_trait_offers_can_be_renamed() {
+    let source = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = x.toString()\ndef Show.show(self: T) -> String for T: fields Show =\n    let text = T.name\n    const for field in T.fields: text = text + field.name + field.of(self).show()\n    text\ndef type P = {x: i32}\ndef Show & P\ndef main() -> () = print(P(x = 1).show())\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    // The trait, both that implement it, and both calls
+    for (place, count) in [("= 1).sh|ow", 5), ("const for fi|eld", 3), ("def type |P", 3), ("def trait |Show", 5)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}", answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}
+
+#[test]
+fn an_arm_for_each_variant_can_be_renamed() {
+    let source = "def trait Show for T: type = {show: (T) -> String}\ndef (Show & i32).show(x: i32) -> String = x.toString()\ndef Show.show(self: T) -> String for T: variants Show = match self:\n    const for variant in T.variants:\n        | variant(*values) =>\n            let text = variant.name\n            const for x in values: text = text + x.show()\n            if let variant(*others) = self: text else: \"\"\ndef type C = | A | B(i32)\ndef Show & C\ndef f(c: C) -> String = match c:\n    const for which in C.variants:\n        | which(*parts) =>\n            const for x in parts: print(x)\n            which.name\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("const for vari|ant", 4), ("*valu|es", 2), ("const for whi|ch", 3), ("*par|ts", 2), ("def type |C", 4)] {
+        let (before, after) = place.split_once('|').unwrap();
+        // The arms also have a `|`, which is no mark.
+        let start = source.find(&format!("{}{}", before, after)).unwrap() + before.len();
+        let marked = source[..start].replace('|', "-") + "|";
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Other"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}
+
+#[test]
+fn what_makes_a_value_can_be_renamed() {
+    let source = "def trait Make for T: type = {make: (i32) -> T}\ndef (Make & i32).make(n: i32) -> i32 = n\ndef Make.make(n: i32) -> T for T: fields Make = T(const for field: F in T.fields: field = F.make(n + field.position))\ndef type P = {a: i32, b: i32}\ndef Make & P\ndef copy(p: P) -> P = P(const for which in P.fields: which = which.of(p) + which.position)\ndef all(*values: T) -> Vec[String] for T: tuple ToString = [const for one in values: one.toString() + one.toString()]\ndef two(a: (i32, i32)) -> (i32, i32) = (const for part in a: part + part)\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for (place, count) in [("const for fi|eld", 3), ("const for whi|ch", 4), ("const for on|e", 3), ("const for pa|rt", 3), ("*val|ues", 2), ("def type |P", 6)] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": if place.contains("type") { "Other" } else { "other" }}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), count, "{}", place);
+    }
+}
+
+#[test]
+fn a_variable_of_the_compiler_can_be_renamed() {
+    let source = "def main() -> () =\n    const let count = 1\n    const for x in [1, 2]:\n        const if x > count: const count = count + x\n        print(count, const count * 2)\n    let f = fn(y: i32) => y + count\n    print(f(count))\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for place in ["const let cou|nt", "const cou|nt = ", "print(cou|nt", "y + cou|nt"] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "total"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), 8, "{}", place);
+    }
+}

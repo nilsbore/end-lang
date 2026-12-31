@@ -1,0 +1,85 @@
+# Any number of arguments, with `*` for their positions and `**` for their names
+from texts import words, Tag
+from std.json import object, Json, ToJson
+
+def printAll(*values: T) -> () for T: tuple ToString =
+    const for x in values: print(x)
+
+def json(**fields: T) -> Json for T: fields ToJson =
+    let all: Vec[(String, Json)] = []
+    const for field in T.fields: all.mut.push((field.name, field.of(fields).toJson()))
+    object(all)
+
+# Passed on as a whole
+def twice(*values: T) -> String for T: tuple (ToString & Equal) =
+    if values != values: panic("each is equal to itself")
+    words("+", *values) + words("-", *values)
+def shown(**fields: T) -> String for T: fields (ToJson & ToString) = json(**fields).toString()
+
+# What it is given, it can give back.
+def same(*values: given T) -> T for T: tuple type = values
+def kept(name: String, **fields: given T) -> T for T: fields type =
+    print(name)
+    fields
+
+# Another type parameter, functions without a name, and one that is called for other lengths
+def adders(n: U, *values: T) -> Vec[() -> String] for U: ToString, T: tuple ToString =
+    let all: Vec[() -> String] = []
+    const for x in values:
+        let text = x.toString()
+        all.mut.push(fn() => text + n.toString())
+    all
+def names(**fields: T) -> Vec[() -> String] for T: fields ToString =
+    let all: Vec[() -> String] = []
+    const for field in T.fields:
+        let text = field.of(fields).toString()
+        all.mut.push(fn() => field.name + text)
+    all
+def countdown(n: i32, *values: T) -> i32 for T: tuple type =
+    if n == 0: return 0
+    let count = 0
+    const for _ in values: count = count + 1
+    count + countdown(n - 1, *values) + countdown(0, 1, 2) + countdown(0)
+
+def type Person = {name: String, age: i32}
+def type Box without copy = {items: Vec[i32], label: String}
+def size(items: Vec[i32]) -> i32 = items.len()
+
+def main() -> () =
+    printAll(1, "a", 2.5)
+    printAll()
+    print(words(", ", 1, "b", (1, 2)) + words("x") + words(sep = "-", 1, 2))
+    let pair = (1, "two")
+    print(words(" ", *pair, 3, *pair))
+    print(twice(1, "b") + twice(*pair))
+
+    let person = Person(name = "Ada", age = 36)
+    print(json(name = "Ada", age = 36))
+    print(json(**person, active = true).toString() + shown(b = 1, a = "x") + shown(**person))
+    print(Tag.new("a").with("text", href = "x.html", width = 5).text)
+
+    # What is in a variable is only borrowed.
+    let list = [1, 2]
+    printAll(list, list, [3])
+    print(json(x = list, y = [3]))
+    let box = Box(items = [1], label = "l")
+    print(json(**box))
+    print(size(list) + size(box.items))
+    # Except for those that are `given`
+    let (a, n) = same(list.give, 5)
+    print(size(a) + n)
+    let both = kept("kept", **box.give, more = [1, 2, 3])
+    print(size(both.items) + size(both.more))
+
+    print(adders("!", 1, "b").map(fn(f) => f()))
+    print(names(a = 1, b = 2).map(fn(f) => f()))
+    print(names(c = 1, d = 2).map(fn(f) => f()))
+    print(countdown(2, 1, 2, 3))
+
+    # `print` is one of them. As a value, it has as many as are needed.
+    print(1, "b", 2.5, (3, 4))
+    print()
+    print("")
+    [1, 2].each(print)
+    let show: (i32, String) -> () = print
+    show(1, "one")

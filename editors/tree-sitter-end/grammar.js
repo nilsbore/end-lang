@@ -167,16 +167,26 @@ module.exports = grammar({
 
     parameters: $ => seq('(', commas($.parameter), ')'),
 
-    parameter: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
+    // `*values: T` and `**values: T` are for any number of arguments.
+    parameter: $ => seq(optional(choice('*', '**')), field('name', $.identifier), ':', field('type', $._type)),
 
     type_parameters: $ => seq('for', sep1($.type_parameter, ',')),
 
     type_parameter: $ => prec.right(seq(
       field('name', alias($.identifier, $.type_identifier)),
       ':',
-      field('bound', $._type),
+      field('bound', $._bound),
       optional($.without_copy),
     )),
+
+    _bound: $ => choice($._type, $.fields_bound, alias($.bounds, $.intersection_type)),
+
+    bounds: $ => prec.left(2, seq($.fields_bound, repeat1(seq('&', $._bound_part)))),
+
+    _bound_part: $ => choice($._simple_type, $.fields_bound),
+
+    // `fields ToString`, `variants ToString` or `tuple ToString`, which are only special words in front of something else
+    fields_bound: $ => seq(alias($.identifier, $.fields), $._simple_type),
 
     _function_body: $ => choice($._value_body, $.assignment),
 
@@ -199,7 +209,9 @@ module.exports = grammar({
       $._control,
     ),
 
+    // `const let` is a variable of the compiler.
     let_statement: $ => prec.right(seq(
+      optional('const'),
       'let',
       field('pattern', $._pattern),
       optional(seq(':', field('type', $._type))),
@@ -254,7 +266,18 @@ module.exports = grammar({
     )),
 
     // Arms that are indented more than the `match`
-    arms: $ => seq($._indent, optional(seq(repeat1($.arm), optional($._newline))), $._dedent),
+    arms: $ => seq($._indent, optional(seq(repeat1(choice($.arm, seq(optional($._newline), $.repeated_arm))), optional($._newline))), $._dedent),
+
+    // `const for variant in T.variants: | variant(*values) => ...`
+    repeated_arm: $ => prec.right(seq(
+      'const',
+      'for',
+      field('variable', $.identifier),
+      'in',
+      field('variants', $._expression),
+      ':',
+      choice($.arm, seq($._indent, $.arm, optional($._newline), $._dedent)),
+    )),
 
     arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
 
@@ -266,9 +289,12 @@ module.exports = grammar({
       optional($.else),
     )),
 
+    // `const for` is one that the compiler writes out.
     for: $ => prec.right(seq(
+      optional('const'),
       'for',
       field('pattern', $._pattern),
+      optional($._type_name),
       'in',
       field('items', $._expression),
       ':',
@@ -292,6 +318,7 @@ module.exports = grammar({
       $.parenthesized,
       $.unit,
       $.closure,
+      $.const,
       $.call,
       $.index,
       $.member,
@@ -308,23 +335,30 @@ module.exports = grammar({
 
     scoped_identifier: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
 
-    list: $ => seq('[', commas($._value), ']'),
+    // `*pair` and `const for ...` stand for several values.
+    _element: $ => choice($._value, $.unpack, $.each_argument),
+
+    list: $ => seq('[', commas($._element), ']'),
 
     record: $ => seq('{', commas($.field_value), '}'),
 
     field_value: $ => choice(
       seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
       $.spread,
+      $.each_argument,
       $._expression,
     ),
 
     spread: $ => seq('**', $._expression),
 
+    // `*pair`, in calls, tuples and lists
+    unpack: $ => seq('*', $._expression),
+
     unit: _ => seq('(', ')'),
 
     parenthesized: $ => seq('(', $._value, ')'),
 
-    tuple: $ => seq('(', $._value, ',', commas($._value), ')'),
+    tuple: $ => seq('(', choice(seq($._element, ',', commas($._element)), $.unpack, $.each_argument), ')'),
 
     closure: $ => prec.right(PREC.closure, seq(
       'fn',
@@ -333,6 +367,9 @@ module.exports = grammar({
       '=>',
       field('body', $._function_body),
     )),
+
+    // `const f(x)`, or `const:` and a block
+    const: $ => prec.right(PREC.closure, seq('const', choice($._value, seq(':', field('body', $._control_body))))),
 
     closure_parameters: $ => seq('(', commas($.closure_parameter), ')'),
 
@@ -345,8 +382,26 @@ module.exports = grammar({
     argument: $ => choice(
       seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._value)),
       $.spread,
+      $.unpack,
+      $.each_argument,
       $._value,
     ),
+
+    // `const for field: F in T.fields: field = value`
+    each_argument: $ => prec.right(seq(
+      'const',
+      'for',
+      field('pattern', $._pattern),
+      optional($._type_name),
+      'in',
+      field('items', $._expression),
+      ':',
+      optional(seq(field('name', alias($.identifier, $.field_identifier)), '=')),
+      field('value', $._value),
+    )),
+
+    // In a `const for`, a name for the type of the variable
+    _type_name: $ => seq(':', field('type', alias($.identifier, $.type_identifier))),
 
     index: $ => prec(PREC.postfix, seq(field('value', $._expression), '[', commas($._type_argument_or_value), ']')),
 
@@ -439,7 +494,7 @@ module.exports = grammar({
       field('type', $._type),
     ),
 
-    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._simple_type)))),
+    intersection_type: $ => prec.left(2, seq($._simple_type, repeat1(seq('&', $._bound_part)))),
 
     union_type: $ => prec.left(1, seq(
       choice($._simple_type, $.intersection_type),
@@ -493,9 +548,12 @@ module.exports = grammar({
     variant_pattern: $ => seq(
       field('name', choice(alias($.identifier, $.constructor), alias($._primitive_type, $.primitive_type))),
       '(',
-      commas($._pattern),
+      choice(commas($._pattern), $.rest_pattern),
       ')',
     ),
+
+    // `variant(*values)`
+    rest_pattern: $ => seq('*', choice($.identifier, $.wildcard)),
 
     // Literals
 
