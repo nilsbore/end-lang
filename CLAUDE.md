@@ -753,7 +753,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
   `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory.
   `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless the `origins` name them
-- `from std.https import startSecureServer, Identity`: the same, encrypted and with HTTP/2. It is a module of its own, so that others do not need the library for TLS
+- `from std.https import startSecureServer, Identity`: the same, encrypted and with HTTP/2. `startSecureServerRenewing` asks for the certificate for each connection, so that a new one can take its place. It is a module of its own, so that others do not need the library for TLS
 - `from std.websocket import Message`: `for message in socket.messages()` gives a `Text(text)` or `Binary(bytes)`, and `socket.receive()?` also says what went wrong.
   `send(text)?`, `sendBytes(bytes)?`, `close()`. One task can receive while others send a `.share`. The other side is asked now and then if it is still there
 - `from std.url import parseUrl`: `url.host`, `url.with("q", text)`, `url / "part"` and `url.resolve(link)?`. The parts stay as they are written

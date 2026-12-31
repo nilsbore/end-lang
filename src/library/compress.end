@@ -37,8 +37,11 @@ export def gzipFile(source: Path, target: Path) -> Result[(), NotFound | NoPermi
     | Some(IoError(e)) => Err(e)
     | Some(BadArchive(e)) => Err(IoError(path = source, message = e.message))
 
-export def gunzipFile(source: Path, target: Path) -> Result[(), NotFound | NoPermission | IoError | BadArchive] =
-    match fileProblem(expandFile(source.toString(), target.toString()), source, target):
+# An error if there would be more bytes than `most`, which are 1 GB. Then `target` stays as it was.
+export def gunzipFile(source: Path, target: Path, most: i64 = 1000000000) -> Result[(), NotFound | NoPermission | IoError | BadArchive] =
+    let found = expandFile(source.toString(), target.toString(), most)
+    if found.problem == 5: return Err(bad(source.toString() + ": this has more than " + most.toString() + " bytes"))
+    match fileProblem(found, source, target):
     | None => Ok(())
     | Some(e) => Err(e)
 
@@ -212,4 +215,4 @@ def deflated(bytes: Vec[u8], is_gzip: bool) -> Vec[u8] = c
 def inflated(bytes: Vec[u8], is_gzip: bool, most: i64) -> {reason: String, bytes: Vec[u8]} = c
 def checksum(bytes: Vec[u8]) -> u32 = c
 def compressFile(source: String, target: String) -> {problem: i32, reason: String, is_target: bool} = c
-def expandFile(source: String, target: String) -> {problem: i32, reason: String, is_target: bool} = c
+def expandFile(source: String, target: String, most: i64) -> {problem: i32, reason: String, is_target: bool} = c

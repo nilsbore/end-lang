@@ -64,6 +64,14 @@ def test "files" -> Result[(), {message: String}] =
     assert(match gunzipFile(work.path / "no", d):
         | Err(NotFound(_)) => true
         | _ => false)
+    # 550000 bytes, and many more in a file that is small
+    gzipFile(a, b)?
+    gunzipFile(b, d, most = 550000)?
+    writeFile(d, "old")?
+    for most in [i64(549999), i64(65536), i64(1), i64(0)]:
+        assertEqual(gunzipFile(b, d, most).err().map(fn(e) => e.message), Some(b.toString() + ": this has more than " + most.toString() + " bytes"))
+    assertEqual(readFile(d)?, "old")
+    gunzipFile(b, d)?
     # The old file is still there, and nothing else.
     assertEqual((readFile(d)?, listDirectory(work.path)?), (readFile(a)?, [a, b, d]))
     Ok(())

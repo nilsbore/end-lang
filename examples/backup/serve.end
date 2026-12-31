@@ -5,7 +5,7 @@ from std.date import Moment
 from std.hash import sha256Text
 from std.json import ToJson
 from std.server import Request, Response, Limits, Server, startServer, Unreachable
-from std.https import startSecureServerWith, Identity
+from std.https import startSecureServerRenewing, Identity
 
 # Nothing of this can stop the program: what somebody sends is only ever answered.
 export def answer(store: Store, token: String, request: Request) -> Response =
@@ -62,7 +62,7 @@ export def serveStore(store: Store, token: String, host: String, port: u16, file
         let renew = every(hours(1), fn() => match readIdentity(certificate, key):
             | Ok(new) => current.change(fn(identity) => identity = new.share)
             | Err(e) => printError(e.message))
-        startSecureServerWith(host, port, fn() =>
+        startSecureServerRenewing(host, port, fn() =>
             let _ = renew
             current.get(), work, limits)
 
