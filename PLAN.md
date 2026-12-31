@@ -504,7 +504,7 @@ Choices made on the way, all open to change:
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
 - [ ] Code that the compiler writes: `const for`, what a trait offers, and any number of arguments
-- [ ] Values in texts: `f"{name} has {count:>8}"`
+- [ ] Values in texts: `f"{name} has {count:>8}"`, and `"""` and `r"..."`
 
 #### Threads
 
@@ -1356,7 +1356,7 @@ What was considered for type parameters:
 
 #### Values in texts
 
-**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest. Only the methods for the formats are built.
+**Decided (2026-12-31): a text with an `f` in front has values in it.** What follows is the design for the rest. The texts are built, and the methods for the formats, but not the formats themselves.
 
 ```python
 print(f"{all.len()} links, {bad} lead nowhere")
@@ -1424,14 +1424,22 @@ Each is short for a method, which can also be used without an `f`:
 - `f"select * from notes where name = '{name}'"` is easier to write than before, and as wrong as with `+`. `examples/sqlite` takes values separately, but cannot refuse such a text. A function could ask for a text that is known while
   compiling, which would need a type for that. The same goes for HTML and `escapeHtml`
 - An `Option` in braces shows `Some(3)`, as `print` does. That is rarely what somebody wants in a sentence, but an error would make `ToString` mean two things
-- Texts with several lines, and texts without escapes for patterns, are missing too. They need other letters or quotes, which have to go together with `f`. So decide their form before step 2, even if they come later
+- Texts with several lines, and texts without escapes for patterns, are missing too. See below
+
+**Other texts, decided (2026-12-31):** as in Python, `"""` is for several lines, and an `r` in front for texts without escapes. Not built yet.
+
+- Both go together with `f`: `f"""..."""`, `rf"..."` and `rf"""..."""`. There is only the order `rf`, and no `fr`, so that all texts look the same
+- In `r"\d+"`, a `\` is a `\`. So it cannot have a `"` in it, but `r"""..."""` can. In `rf"..."`, `{{` is still a brace
+- What is not decided: whether the indentation of the lines in `"""` counts. Most programs do not want it, so it could be that of the closing `"""` that is left out, as in Swift. The formatter must not change such lines, or has to change all of them
 
 **Steps**
 
 - [x] 1. `padStart`, `padEnd`, `toDigits` and `toFixed` (2026-12-31). The library and the examples use them instead of functions of their own. `toFixed` takes 0 to 100 digits, and anything else stops the program.
   It showed a mistake: after a C library had called `setlocale`, as GTK does, `1.5` was printed as `1,5` in many countries, and `"1.5".toFloat()` was `None`
-- [ ] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and a random program that has them
+- [x] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and random programs that have them.
+  Up to three parts are put together with `+`, which took 0.4 to 0.7 of the time of a list (2026-12-31). With five, both are the same. Until there are formats, a `:` is an error
 - [ ] 3. Formats
+- [ ] `"""` and `r`, in the same places as step 2
 - [ ] 4. The library and the examples use it wherever it is easier to read, and `CLAUDE.md` and `lang-design-summary.md` describe it
 
 #### Functions that change what they capture

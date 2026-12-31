@@ -160,6 +160,9 @@ def spaced(*values: T) -> String for T: tuple ToString =
     const for (i, x) in values.enumerate(): text = if i == 0: x.toString() else: text + " " + x.toString()
     text
 
+# For each value in a text such as `f"{count} files"`, which `joined` puts together.
+def shownText(value: T) -> String for T: ToString = value.toString()
+
 def printLine(line: String) -> () = builtin
 def printErrorLine(line: String) -> () = builtin
 

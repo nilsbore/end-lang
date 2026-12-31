@@ -238,3 +238,13 @@ Error: expected `bool`, found an integer
     │        ╰── this is an integer
 ────╯
 
+Error: `Unshown` does not implement `ToString`
+    ╭─[ tests/messages/types.end:45:41 ]
+    │
+ 45 │ def inText(x: Unshown) -> String = f"a {x}"
+    │                                         ┬
+    │                                         ╰── a value in a text needs it
+    │
+    │ Help: Write `def ToString & Unshown` to go through all fields, or `toString` yourself
+────╯
+

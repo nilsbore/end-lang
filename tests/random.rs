@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(72) {
+        Some(match self.random.below(74) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -790,6 +790,22 @@ impl Maker {
                     changed.grow();
                     let second = changed.sum();
                     world.print(cap(first * 3 + second))
+                })
+            }
+            // Each value in a text is finished before the next one changes something.
+            72 | 73 => {
+                let (read, changed) = (self.any(), self.any());
+                let way = self.random.pick(&["", "", ".share"]);
+                let sum = format!("{{sum{:?}({}{})}}", read.kind, read.text, way);
+                let end = if self.random.chance(50) { "." } else { "" };
+                let line = format!("print(f\"{} {{changed{:?}({}.mut)}} {}{}\")", sum, changed.kind, changed.text, sum, end);
+                plain(line, move |world| {
+                    let first = world.get(&read).sum();
+                    let value = world.change(&changed);
+                    value.grow();
+                    let second = value.sum();
+                    let third = world.get(&read).sum();
+                    world.printed.push(format!("{} {} {}{}", first, second, third, end));
                 })
             }
             34 if depth < 2 => {
@@ -1426,7 +1442,10 @@ impl Known {
                 }
                 _ => {
                     let (a, b) = (self.value(&names, 0), self.value(&names, 0));
-                    self.line(depth, format!("print({}, @({}))", a, b));
+                    match self.random.chance(30) {
+                        true => self.line(depth, format!("print(f\"{{{}}} a\", @f\"{{{}}}{{{}}}\")", a, b, b)),
+                        false => self.line(depth, format!("print({}, @({}))", a, b)),
+                    }
                 }
             }
         }

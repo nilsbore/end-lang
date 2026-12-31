@@ -229,6 +229,10 @@ impl Parser {
             ("end of line", Some(Token::Ident(_)), Token::Ident(word)) if word == "as" => {
                 "An import keeps its name. If two modules have the same one, use them in different modules".to_string()
             }
+            (_, Some(Token::Ident(word)), Token::Str(_)) if matches!(&word[..], "s" | "F" | "format") => {
+                "A text with values in it is written `f\"{a} and {b}\"`".to_string()
+            }
+            ("`}`", Some(Token::Ident(name)), Token::Assign) => format!("Write `{0} = {{{0}}}` to show the name too", name),
             ("end of line", Some(Token::Question), _) => "Write `if a: b else: c` to choose a value".to_string(),
             ("end of line", _, Token::Assign) => {
                 "A variable is changed on a line of its own. To compare, write `==`".to_string()
@@ -254,7 +258,7 @@ impl Parser {
             return Ok((name, span));
         }
         let is_word = self.peek().to_string().trim_matches('`').starts_with(char::is_alphabetic);
-        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::Char(_)) {
+        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Char(_)) {
             let advice = match (what, self.peek()) {
                 ("a variable name", Token::Mut) => ". Every variable can get another value, so leave it out",
                 _ => ". Choose another name",
@@ -577,6 +581,10 @@ impl Parser {
         if let Token::Ident(word) = self.peek() {
             if let ("test", Token::Str(_)) = (&word[..], self.peek_at(1)) {
                 return Ok(Def::Func(self.test()?));
+            }
+            if let ("test", Token::TextStart) = (&word[..], self.peek_at(1)) {
+                self.advance();
+                return self.error("the name of a test cannot have values in it. Write it without the `f`");
             }
             // Only a special word in front of a name.
             if let ("lazy", Token::Ident(name)) = (&word[..], self.peek_at(1)) {
@@ -1566,6 +1574,7 @@ impl Parser {
                 Token::Char(value) if !negative => Some(Literal::Char(value)),
                 Token::Bool(value) if !negative => Some(Literal::Bool(value)),
                 _ if negative => return parser.unexpected("a number"),
+                Token::TextStart => return parser.error("a text with values in it cannot be a pattern. Compare it with `==`, after an `if`"),
                 _ => None,
             };
             if let Some(value) = value {
@@ -1883,6 +1892,21 @@ impl Parser {
             Token::Int(value) => self.literal(Literal::Nat(value)),
             Token::Float(value) => self.literal(Literal::Real(value)),
             Token::Str(value) => self.literal(Literal::Str(value)),
+            Token::TextStart => {
+                self.advance();
+                let mut parts = Vec::new();
+                while !self.eat(&Token::TextEnd) {
+                    let span = self.span();
+                    if let Token::TextPart(text) = self.peek().clone() {
+                        parts.push((self.literal(Literal::Str(text)), span));
+                        continue;
+                    }
+                    self.expect(Token::Hole)?;
+                    parts.push(self.value()?);
+                    self.expect(Token::HoleEnd)?;
+                }
+                Expr::Text(parts)
+            }
             Token::Char(value) => self.literal(Literal::Char(value)),
             Token::Bool(value) => self.literal(Literal::Bool(value)),
             Token::Ident(_) => Expr::QualifiedIdent(self.name_or_index()?),
@@ -2427,6 +2451,7 @@ def localHelper() -> i32 = 42
             Expr::Literal(literal) => format!("{:?}", literal),
             Expr::QualifiedIdent(name) => name.to_string(),
             Expr::Tuple(items) => format!("({},)", list(items)),
+            Expr::Text(parts) => format!("f({})", list(parts)),
             Expr::List(items) => format!("[{}]", list(items)),
             Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),

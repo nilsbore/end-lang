@@ -162,7 +162,7 @@ const DRAW: &str = "from shapes import Box\n\
 const MAIN: &str = "from shapes import area, Box\n\
     from draw import Color, Show, paint\n\
     def main() -> () =\n    let b = Box.new(3)\n    let text = \"é𝒳\" + b.width.toString()\n    \
-    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    \
+    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    print(f\"é{list.len()}{b.width}\")\n    \
     for item in list: print(item)\n";
 
 fn app() -> TempDir {
@@ -338,6 +338,12 @@ fn what_fits_is_suggested_in_unfinished_code() {
         ("list[0].|", "toString", "width"),
         ("let f = fn(y: Box) => y.|", "width", "secret"),
         ("let {wi|} = b", "width", "secret text"),
+        // In a text, whether it is finished or not
+        ("print(f\"{te|} a\")", "text b area", "width"),
+        ("print(f\"{{ {b.|", "width grow", "secret text"),
+        ("print(f\"{1} (a {b.wi|}", "width", "secret text"),
+        ("print(f\"a{f\"{b.wi|", "width", "secret text"),
+        ("print(\"a) f\", b.wi|", "width", "secret text"),
     ];
     for (code, fitting, others) in cases {
         let marked = format!("{}    {}\n\ndef after() -> () = ()\n", MAIN, code);
@@ -377,7 +383,7 @@ fn renaming_keeps_the_meaning() {
     };
     let changes = |all: &[(&str, usize)]| Ok(all.iter().map(|(file, count)| (file.to_string(), *count)).collect::<BTreeMap<_, _>>());
     assert_eq!(rename("ar|ea(b", "size"), changes(&[("app/main.end", 2), ("shapes/mod.end", 1)]));
-    assert_eq!(rename("b.wid|th", "size"), changes(&[("app/main.end", 2), ("shapes/mod.end", 4)]));
+    assert_eq!(rename("b.wid|th", "size"), changes(&[("app/main.end", 3), ("shapes/mod.end", 4)]));
     // The trait, both types that implement it, and the calls
     assert_eq!(rename("b.sh|ow", "draw"), changes(&[("app/main.end", 1), ("app/draw.end", 4)]));
     assert_eq!(rename("fn(|x)", "y"), changes(&[("app/main.end", 2)]));

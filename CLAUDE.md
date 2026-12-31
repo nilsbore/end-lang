@@ -33,6 +33,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - A line that starts with an operator, `.` or the `for` of a signature continues the one before, if it is indented more
    - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
+   - `f"a{b}"` is a `TextStart`, a `TextPart`, a `Hole`, the tokens of `b`, a `HoleEnd` and a `TextEnd`. So names in there have their places, like all others. `closing` in `lsp.rs` and
+     the two grammars in `editors` have to know such texts too
 
 2. **Parser** (`src/parser.rs`): Hand-written recursive descent. `parse_program(source)` is the only entry point
    - An error abandons its definition and parsing resumes at the next one
@@ -834,6 +836,8 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 ```
 
 - A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
+- `f"{count} files, {price.toFixed(2)} EUR"` has values in it: any expression whose type has `ToString`, also with texts in it, as in `f"{ages["Ada"]}"`. `{{` and `}}` are braces. An `if` needs
+  parentheses, as in `f"{n} file{(if n == 1: "" else: "s")}"`, since a `:` is kept for formats. Without the `f`, braces mean nothing. It cannot be a pattern, or the name of a test
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
 - `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
   since a function that got a copy would not move yours forward. `chars.share` looks ahead
@@ -1229,6 +1233,7 @@ Rules that are easy to miss:
   that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
+- `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. After `body.rs`, nothing knows about such texts
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every

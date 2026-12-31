@@ -779,7 +779,7 @@ fn highlighted(text: &[char], tokens: &[Spanned<Token>], span: Span, link: &dyn 
         let shown = escaped(&word);
         result += &match (token, link(place.start)) {
             (_, Some(address)) => format!("<a href=\"{}\">{}</a>", escaped(&address), shown),
-            (Token::Str(_) | Token::Char(_) | Token::Int(_) | Token::Float(_) | Token::Bool(_), _) => format!("<var>{}</var>", shown),
+            (Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Char(_) | Token::Int(_) | Token::Float(_) | Token::Bool(_), _) => format!("<var>{}</var>", shown),
             _ if is_keyword => format!("<b>{}</b>", shown),
             _ => shown,
         };
@@ -920,6 +920,7 @@ mod tests {
         // Code that is not in End, and cannot be read
         assert_eq!(markup("    it's \"<b>"), "<pre>it's &quot;&lt;b&gt;</pre>\n");
         assert_eq!(markup("ü\n\n    # é\n    \"ß\" + x"), "<p>ü</p>\n<pre><i># é</i>\n<var>&quot;ß&quot;</var> + x</pre>\n");
+        assert_eq!(markup("    f\"#a{x.give}\""), "<pre><var>f&quot;</var><var>#a</var>{x.<b>give</b>}<var>&quot;</var></pre>\n");
     }
 
     #[test]

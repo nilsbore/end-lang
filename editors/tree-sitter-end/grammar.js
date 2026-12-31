@@ -316,6 +316,7 @@ module.exports = grammar({
       $.integer,
       $.float,
       $.string,
+      $.text_with_values,
       $.character,
       $.boolean,
       $.list,
@@ -581,6 +582,20 @@ module.exports = grammar({
       repeat(choice(alias(token.immediate(prec(1, /[^"\\\n]+/)), $.string_content), $.escape_sequence)),
       token.immediate('"'),
     ),
+
+    // `f"{count} files"`
+    text_with_values: $ => seq(
+      'f"',
+      repeat(choice(
+        alias(token.immediate(prec(1, /[^"\\\n{}]+/)), $.string_content),
+        $.escape_sequence,
+        alias(token.immediate(prec(2, choice('{{', '}}'))), $.escape_sequence),
+        $.interpolation,
+      )),
+      token.immediate('"'),
+    ),
+
+    interpolation: $ => seq(token.immediate(prec(1, '{')), $._expression, '}'),
 
     escape_sequence: _ => token.immediate(choice(
       /\\[ntr0\\"']/,

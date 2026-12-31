@@ -765,18 +765,8 @@ impl Project {
             return self.modules(file, line.rsplit(' ').next().unwrap_or_default());
         }
         // What was written so far is rarely complete. The end that gives the fewest syntax errors is used.
-        let mut open = Vec::new();
-        for c in line.chars().chain(after.chars()) {
-            match c {
-                '(' => open.push(')'),
-                '[' => open.push(']'),
-                '{' => open.push('}'),
-                ')' | ']' | '}' => drop(open.pop()),
-                _ => {}
-            }
-        }
         let marker: Vec<char> = MARKER.chars().collect();
-        let closing: String = open.into_iter().rev().collect();
+        let closing = closing(&(line.clone() + &after));
         let indent: String = line.chars().take_while(|c| *c == ' ').collect();
         let arm = format!(":\n{}| _ => pass", indent);
         let ends = ["", ": pass", &arm, " => pass", " = pass", " -> () = pass"].map(|end| format!("{}{}", closing, end));
@@ -821,6 +811,32 @@ impl Project {
         let names: BTreeSet<&str> = all.filter_map(|name| name.strip_prefix(inside)?.split('.').next()).filter(|name| !name.is_empty()).collect();
         Value::Array(names.into_iter().map(|name| json!({"label": name, "kind": 9})).collect())
     }
+}
+
+/// What ends all brackets and texts that are open at the end of a line.
+fn closing(line: &str) -> String {
+    let mut open = Vec::new();
+    // Where a text with values starts, its `"` is written as an `f` here.
+    let mut before = ' ';
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (open.last().copied(), c) {
+            (Some('"' | 'f'), '\\') => drop(chars.next()),
+            (Some('"' | 'f'), '"') => drop(open.pop()),
+            (Some('"'), _) => {}
+            (Some('f'), '{') if chars.peek() == Some(&'{') => drop(chars.next()),
+            (Some('f'), '{') => open.push('}'),
+            (Some('f'), _) => {}
+            (_, '"') => open.push(if before == 'f' { 'f' } else { '"' }),
+            (_, '(') => open.push(')'),
+            (_, '[') => open.push(']'),
+            (_, '{') => open.push('}'),
+            (_, ')' | ']' | '}') => drop(open.pop()),
+            _ => {}
+        }
+        before = c;
+    }
+    open.into_iter().rev().map(|c| if c == 'f' { '"' } else { c }).collect()
 }
 
 /// What is most likely comes first.

@@ -62,7 +62,7 @@ def trait Comparable for T: type = {
 open Printable & Person
 
 def toString(p: Person) -> String =
-    "Person(name=" + p.name + ", age=" + p.age.toString() + ")"
+    f"Person(name={p.name}, age={p.age})"
 
 close Printable & Person
 

@@ -375,6 +375,8 @@ pub enum ImportStatement {
 #[derive(Clone, Debug)]
 pub enum Expr {
     Literal(Literal),
+    /// `f"{count} files"`. The text between the values is there as literals.
+    Text(Vec<Spanned<Self>>),
     Tuple(Vec<Spanned<Self>>),
     /// `[a, b]`: a `Vec`.
     List(Vec<Spanned<Self>>),

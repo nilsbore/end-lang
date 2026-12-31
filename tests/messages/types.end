@@ -40,3 +40,6 @@ def main() -> () =
     a(1)
     if a: print(1)
     let empty = []
+
+def type Unshown = {n: i32}
+def inText(x: Unshown) -> String = f"a {x}"

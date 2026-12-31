@@ -268,6 +268,7 @@ impl Formatter {
                     | Token::Int(_)
                     | Token::Float(_)
                     | Token::Str(_)
+                    | Token::TextEnd
                     | Token::Char(_)
                     | Token::Bool(_)
                     | Token::RParen
@@ -303,6 +304,10 @@ impl Formatter {
             _ => false,
         };
         match (&self.tokens[left].0, &self.tokens[right].0) {
+            // `{{` would be a brace in the text.
+            (Token::Hole, Token::LBrace) => true,
+            (Token::TextStart | Token::TextPart(_) | Token::Hole | Token::HoleEnd, _) => false,
+            (_, Token::HoleEnd) => false,
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
             (Token::Dot | Token::DoubleColon, _) | (_, Token::Dot | Token::DoubleColon) => false,
@@ -387,6 +392,8 @@ mod tests {
         becomes("def f() -> i32 =\n    a\n      -1\n", "def f() -> i32 =\n    a\n        - 1\n");
         // How a number or text is written stays the same.
         becomes("def a: (f64, String) = (1_000.50,\"a  b\\u{e9}\")", "def a: (f64, String) = (1_000.50, \"a  b\\u{e9}\")\n");
+        becomes("def a: String = f\"a  {b+ c}{d ( 1,2 )}  {{ { {e=1} . e }\\n{-f}\" +g", "def a: String = f\"a  {b + c}{d(1, 2)}  {{ { {e = 1}.e}\\n{-f}\" + g\n");
+        becomes("def a: i32 = f\"{ f\"{ a }\" }\" .len( )", "def a: i32 = f\"{f\"{a}\"}\".len()\n");
         becomes("export  from  a . b   import C ,d", "export from a.b import C, d\n");
     }
 

@@ -124,3 +124,43 @@ Error: tabs cannot be used for indentation
     │ Help: Use spaces
 ────╯
 
+Error: this `{` is never closed
+    ╭─[ tests/messages/text.end:32:13 ]
+    │
+ 32 │     print(f"{a + b")
+    │             ┬
+    │             ╰── here
+    │
+    │ Help: A text ends in its line, and so does a value in it. For a brace in the text, write `{{`
+────╯
+
+Error: a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`
+    ╭─[ tests/messages/text.end:33:31 ]
+    │
+ 33 │     print(f"{n} file{if n == 1: "" else: "s"}")
+    │                               ┬
+    │                               ╰── here
+    │
+    │ Help: For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`
+────╯
+
+Error: a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`
+    ╭─[ tests/messages/text.end:36:25 ]
+    │
+ 36 │     print(f"body { color: red }")
+    │                         ┬
+    │                         ╰── here
+    │
+    │ Help: For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`
+────╯
+
+Error: this `}` belongs to no `{`
+    ╭─[ tests/messages/text.end:37:15 ]
+    │
+ 37 │     print(f"a } b")
+    │               ┬
+    │               ╰── here
+    │
+    │ Help: For a brace in a text with an `f`, write `}}`
+────╯
+

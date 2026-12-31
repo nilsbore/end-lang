@@ -4122,3 +4122,29 @@ fn defaults_of_parameters_that_cannot_be() {
     // It is an ordinary name otherwise.
     accepts("def type A = {lazy: i32 = 1}\ndef f(lazy: i32 = 2) -> i32 = lazy + A().lazy\ndef type B for T: type = {private lazy lazy: Option[T] = None}");
 }
+
+#[test]
+fn texts_have_values_in_them() {
+    accepts("def f(a: T, n: i32) -> String for T: ToString = f\"{a} {n + 1} {(if n == 1: \"\" else: \"s\")}{{\"");
+    accepts("def f(a: String) -> Option[String] = Some(f\"{a.toInt()?}\")\ndef c: String = f\"{const 1 + 2}\"");
+    // A name of the program does not get in the way.
+    accepts("def shownText(a: i32) -> i32 = a\ndef joined(a: i32) -> i32 = a\ndef f() -> String = f\"{1} a {2} b {3}\"");
+    // Each value is a text before the next one changes something.
+    accepts("def f(v: mut Vec[i32]) -> String = f\"{v} {v.mut.pop()} {v}\"");
+    // It keeps nothing of them.
+    accepts("def f(v: given Vec[i32]) -> (String, Vec[i32]) =\n    let text = f\"{v}\"\n    (text, v.give)");
+    rejects("def type P = {n: i32}\ndef f(p: P) -> String = f\"{p}\"", "`P` does not implement `ToString`");
+    rejects("def f(a: T) -> String for T: type = f\"a{a}\"", "`T` does not implement `ToString`");
+    rejects("def f(v: Vec[i32]) -> i32 = f\"{v}\"", "expected `i32`, found `String`");
+    rejects("def f(v: given Vec[i32]) -> String =\n    let w = v.give\n    f\"{v}{w}\"", "`v` is used after it was moved");
+    for (source, message) in [
+        ("def f(a: String) -> i32 = match a:\n    | f\"{a}\" => 1\n    | _ => 2", "a text with values in it cannot be a pattern"),
+        ("def test f\"{1}\" = assert(true)", "the name of a test cannot have values in it"),
+        ("def f(a: i32) -> String = f\"{a=}\"", "Write `a = {a}` to show the name too"),
+        ("def f(a: i32) -> String = f\"{a b}\"", "expected `}`, found `b`"),
+        ("def f(a: i32) -> () = print(s\"{a}\")", "A text with values in it is written `f\"{a} and {b}\"`"),
+    ] {
+        let errors = parse_program(source).expect_err(source);
+        assert!(errors[0].message.contains(message), "{}", errors[0].message);
+    }
+}

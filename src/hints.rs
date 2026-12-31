@@ -71,7 +71,7 @@ pub fn value(name: &str) -> Option<&'static str> {
         "False" | "FALSE" => "Write `false`",
         "println" | "printf" | "echo" | "puts" | "console" | "putStrLn" | "printLine" => "Use `print(...)`, which ends the line",
         "len" | "length" | "size" => "Use the method, as in `x.len()`",
-        "str" | "repr" | "format" => "Use `x.toString()`, and `+` to put texts together",
+        "str" | "repr" | "format" => "Use `x.toString()`, or `f\"{x} and {y}\"` for a text with several values",
         "int" | "Int" | "integer" | "parseInt" => "Use `text.toInt()` for a text, and `i32(x)` for a number",
         "float" | "Float" | "double" | "parseFloat" => "Use `text.toFloat()` for a text, and `f64(x)` for a number",
         "self" | "this" => "A method has it as a parameter: `def Name.method(self: Name) -> ...`",

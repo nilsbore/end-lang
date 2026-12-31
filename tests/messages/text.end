@@ -27,3 +27,11 @@ def layout() -> () =
 def tabs() -> () =
     let a = 1
 	print(a)
+
+def values() -> () =
+    print(f"{a + b")
+    print(f"{n} file{if n == 1: "" else: "s"}")
+
+def braces() -> () =
+    print(f"body { color: red }")
+    print(f"a } b")

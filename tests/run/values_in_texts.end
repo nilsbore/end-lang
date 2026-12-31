@@ -1,0 +1,24 @@
+# Texts with values in them, and everything that can be between the braces
+def type P = {name: String, age: i32}
+def ToString & P
+def type Tree without copy = {kids: Vec[Tree], n: i32}
+def ToString & Tree
+def show(x: T) -> String for T: ToString = f"<{x}>"
+def twice(text: String) -> Result[String, {message: String}] = Ok(f"{text.toInt().okOr({message = f"no {text}"})? * 2}!")
+def shownText(x: i32) -> String = "hidden"
+def fixed: String = f"{1 + 2} and {const "b".toUpper()}"
+def main() -> () =
+    let (n, x, name) = (3, 2.5, "Ada")
+    print(f"n is {n}, x is {x.toFixed(2)}, {name}!")
+    print(f"", f"plain", f"{n}", f"{name}", f"{{{n}}}", f"{{}}")
+    let ages: Map[String, i32] = toMap([("Ada", 36)])
+    print(f"{ages["Ada"]} {P(name = "x", age = 1)} { {a = 1}.a} {[1, 2].map(fn(x) => x + n)} {(1, 'c')}")
+    print(f"{n} file{(if n == 1: "" else: "s")}, {(match n: | 3 => "three" | _ => "other")}")
+    let v = [1, 2, 3]
+    print(f"{v.len()} {v.mut.pop()} {v.len()} {v}")
+    print(show(Tree(kids = [Tree(kids = [], n = 1)], n = 2)))
+    print(f"a{f"b{f"c{n}"}"}d" + f"é\u{e9}\t|" + fixed)
+    print(twice("21").mapErr(fn(e) => e.message), twice("x").mapErr(fn(e) => e.message))
+    let f = fn(x) => f"{x}-{name}"
+    print(f(1), [1, 2].map(fn(x) => f"#{x}"))
+    print(f"ßü{n}".len(), -f"{n}".len())

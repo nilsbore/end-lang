@@ -14,6 +14,12 @@ pub enum Token {
     Int(u64),
     Float(f64),
     Str(String),
+    /// `f"` starts a text with values in it. Then come its parts, with `Hole` and `HoleEnd` around each value, and `TextEnd`.
+    TextStart,
+    TextPart(String),
+    TextEnd,
+    Hole,
+    HoleEnd,
     Char(char),
     Bool(bool),
     Ident(String),
@@ -160,7 +166,10 @@ impl fmt::Display for Token {
             Token::Float(x) => return write!(f, "`{:?}`", x),
             Token::Bool(b) => return write!(f, "`{}`", b),
             Token::Ident(name) => return write!(f, "`{}`", name),
-            Token::Str(_) => return write!(f, "string"),
+            Token::Str(_) | Token::TextStart | Token::TextPart(_) => return write!(f, "string"),
+            Token::TextEnd => return write!(f, "the end of the text"),
+            Token::Hole => "{",
+            Token::HoleEnd => "}",
             Token::Char(_) => return write!(f, "character"),
             Token::Newline => return write!(f, "end of line"),
             Token::Indent => return write!(f, "indented block"),
@@ -246,6 +255,7 @@ impl Token {
                 | Token::Int(_)
                 | Token::Float(_)
                 | Token::Str(_)
+                | Token::TextEnd
                 | Token::Char(_)
                 | Token::Bool(_)
                 | Token::RParen
@@ -296,7 +306,8 @@ pub fn lex(source: &str) -> Result<Vec<Spanned<Token>>, Vec<Diagnostic>> {
         indents: Vec::new(),
         brackets: Vec::new(),
         layouts: Vec::new(),
-            errors_before: 0,
+        errors_before: 0,
+        texts: 0,
     };
     lexer.run();
     if lexer.errors.is_empty() {
@@ -319,7 +330,11 @@ struct Lexer {
     layouts: Vec<(usize, usize)>,
     /// How many errors there were before this definition.
     errors_before: usize,
+    /// How many texts with values are around this place, each in a value of the one before.
+    texts: usize,
 }
+
+const MAX_TEXTS: usize = 50;
 
 impl Lexer {
     fn peek(&self) -> Option<char> {
@@ -523,7 +538,9 @@ impl Lexer {
     }
 
     fn token(&mut self, c: char) {
-        if c.is_alphabetic() || c == '_' {
+        if c == 'f' && self.peek_at(1) == Some('"') {
+            self.text_with_values();
+        } else if c.is_alphabetic() || c == '_' {
             self.word();
         } else if c.is_ascii_digit() {
             self.number();
@@ -659,6 +676,122 @@ impl Lexer {
         }
     }
 
+    /// `f"{count} files"`
+    fn text_with_values(&mut self) {
+        let start = self.pos;
+        let brackets = self.brackets.len();
+        self.pos += 2;
+        self.push(Token::TextStart, start..self.pos);
+        self.texts += 1;
+        let is_complete = match self.texts > MAX_TEXTS {
+            true => {
+                self.error("too many texts are in each other", start..self.pos);
+                false
+            }
+            false => self.text_parts(start),
+        };
+        self.texts -= 1;
+        // Nobody knows what belongs to the text after a mistake in it.
+        if !is_complete {
+            self.brackets.truncate(brackets);
+            self.skip_comment();
+        }
+    }
+
+    /// Everything up to the `"`. `false` after a mistake that leaves open where the text ends.
+    fn text_parts(&mut self, start: usize) -> bool {
+        loop {
+            let part = self.pos;
+            let mut text = String::new();
+            loop {
+                match (self.peek(), self.peek_at(1)) {
+                    (Some(brace @ '{'), Some('{')) | (Some(brace @ '}'), Some('}')) => {
+                        self.pos += 2;
+                        text.push(brace);
+                    }
+                    (Some('"' | '{'), _) => break,
+                    (Some('}'), _) => {
+                        self.error("this `}` belongs to no `{`. For a brace in a text with an `f`, write `}}`", self.pos..self.pos + 1);
+                        return false;
+                    }
+                    (Some('\\'), Some(brace @ ('{' | '}'))) => {
+                        self.error(format!("there is no such escape sequence. For a brace in a text with an `f`, write `{0}{0}`", brace), self.pos..self.pos + 2);
+                        return false;
+                    }
+                    (None | Some('\n'), _) => {
+                        self.error("this text has no `\"` at its end. For one with several lines, write `\\n`", start..self.pos);
+                        return false;
+                    }
+                    _ => text.extend(self.escaped()),
+                }
+            }
+            if self.pos > part {
+                self.push(Token::TextPart(text), part..self.pos);
+            }
+            if self.peek() == Some('"') {
+                self.pos += 1;
+                self.push(Token::TextEnd, self.pos - 1..self.pos);
+                return true;
+            }
+            if !self.hole() {
+                return false;
+            }
+        }
+    }
+
+    /// A value in a text, with its braces. `false` after a mistake.
+    fn hole(&mut self) -> bool {
+        let open = self.pos..self.pos + 1;
+        self.pos += 1;
+        self.push(Token::Hole, open.clone());
+        // Lines and blocks are off, as in all brackets.
+        self.brackets.push(('{', open.clone()));
+        let depth = self.brackets.len();
+        let known = self.errors.len();
+        let never_closed = "this `{` is never closed. A text ends in its line, and so does a value in it. For a brace in the text, write `{{`";
+        loop {
+            let is_outside = self.brackets.len() == depth;
+            match self.peek() {
+                None | Some('\n') => {
+                    self.error(never_closed, open);
+                    return false;
+                }
+                Some(' ' | '\t' | '\r') => self.pos += 1,
+                Some('#') => {
+                    self.error("there cannot be a comment in a text. For a brace in front of it, write `{{`", self.pos..self.pos + 1);
+                    return false;
+                }
+                Some('}') if is_outside => {
+                    if matches!(self.tokens.last(), Some((Token::Hole, _))) {
+                        self.error("there is no value in these braces. For braces in the text, write `{{}}`", open.start..self.pos + 1);
+                        return false;
+                    }
+                    self.brackets.pop();
+                    self.pos += 1;
+                    self.push(Token::HoleEnd, self.pos - 1..self.pos);
+                    return true;
+                }
+                // For the formats that come later, see `PLAN.md`.
+                Some(':') if is_outside => {
+                    let message = "a `:` in a text needs parentheses around what it belongs to, as in `{(if a: b else: c)}`. For digits and columns, there are methods such as `x.toFixed(2)` and `x.padEnd(20)`. For a brace in the text, write `{{`";
+                    self.error(message, self.pos..self.pos + 1);
+                    return false;
+                }
+                Some(c) => {
+                    self.token(c);
+                    if self.errors.len() > known {
+                        // This `"` was meant to be the end of the text.
+                        if c == '"' && matches!(self.peek(), None | Some('\n')) {
+                            self.errors.truncate(known);
+                            self.error(never_closed, open);
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
     fn character(&mut self) {
         let start = self.pos;
         self.pos += 1;
@@ -727,6 +860,7 @@ impl Lexer {
                     ';' => ". Lines end without one",
                     '“' | '”' | '„' => ". Texts are written with `\"`",
                     '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
+                    '$' => ". A text with values in it is written `f\"{a} and {b}\"`",
                     '^' => ". Write `&`, as in `i32 & Add`",
                     '\u{a0}' => ". It looks like a space, but is one that does not break a line",
                     _ => "",
@@ -870,5 +1004,46 @@ mod tests {
     fn spans_count_characters() {
         let tokens = lex("\"é\" x").unwrap();
         assert_eq!(tokens[1].1, 4..5);
+    }
+
+    #[test]
+    fn texts_have_values_in_them() {
+        use Token::{Hole, HoleEnd, LBrace, RBrace, TextEnd, TextStart};
+        let part = |text: &str| Token::TextPart(text.to_string());
+        assert_eq!(tokens("f\"a{b}{{}}\\n\"")[..], [TextStart, part("a"), Hole, id("b"), HoleEnd, part("{}\n"), TextEnd, Newline, Eof]);
+        assert_eq!(tokens("f\"\"")[..2], [TextStart, TextEnd]);
+        // Braces, texts and other texts with values can be in a value.
+        assert_eq!(tokens("f\"{ {} }\"")[..6], [TextStart, Hole, LBrace, RBrace, HoleEnd, TextEnd]);
+        assert_eq!(tokens("f\"{\"}\"}\"")[..5], [TextStart, Hole, Str("}".to_string()), HoleEnd, TextEnd]);
+        assert_eq!(tokens("f\"{f\"{a}\"}\"")[..8], [TextStart, Hole, TextStart, Hole, id("a"), HoleEnd, TextEnd, HoleEnd]);
+        // Only an `f` alone
+        assert_eq!(tokens("if\"{\"")[..2], [Token::If, Str("{".to_string())]);
+        assert_eq!(lex("f\"é{b}\"").unwrap()[3], (id("b"), 4..5));
+        // A line can go on after it, and it can go on in brackets.
+        assert!(!tokens("a = f\"{b}\"\n    + c")[..].iter().take(8).any(|token| *token == Newline));
+    }
+
+    #[test]
+    fn mistakes_in_texts_with_values() {
+        for (source, message, span) in [
+            ("a(f\"{b\")", "this `{` is never closed. A text ends in its line", 4..5),
+            ("a(f\"{b", "this `{` is never closed", 4..5),
+            ("a(f\"b\n)", "this text has no `\"` at its end", 2..5),
+            ("f\"a}\"", "this `}` belongs to no `{`", 3..4),
+            ("f\"\\{a}\"", "For a brace in a text with an `f`, write `{{`", 2..4),
+            ("f\"{ }\"", "there is no value in these braces", 2..5),
+            ("f\"{a:.2}\"", "a `:` in a text needs parentheses", 4..5),
+            ("f\"{(a}\"", "expected `)`, found `}`", 5..6),
+            ("f\"{a)}\"", "expected `}`, found `)`", 4..5),
+            ("f\"{a # b}\"", "there cannot be a comment in a text", 5..6),
+        ] {
+            let errors = lex(source).unwrap_err();
+            assert_eq!(errors.len(), 1, "{}: {:?}", source, errors);
+            assert!(errors[0].message.contains(message), "{}: {:?}", source, errors);
+            assert_eq!(errors[0].span, span, "{}", source);
+        }
+        // Whatever comes after that line is fine, also in deep ones.
+        assert_eq!(lex("def a: String = g(f\"{b\")\ndef c: i32 = 1b").unwrap_err().len(), 2);
+        assert_eq!(lex(&"f\"{".repeat(100000)).unwrap_err().len(), 1);
     }
 }

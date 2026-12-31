@@ -1,0 +1,53 @@
+================================================================================
+Values in a text
+================================================================================
+
+def a: String = f"{n} files, {{ {ages["Ada"]}\n"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (text_with_values
+      (interpolation
+        (identifier))
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (interpolation
+        (index
+          (identifier)
+          (string
+            (string_content))))
+      (escape_sequence))))
+
+================================================================================
+Texts in each other, and records
+================================================================================
+
+def a: String = f"" + f"a{f"b{ {c = 1}.c }"} }}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (text_with_values)
+      (text_with_values
+        (string_content)
+        (interpolation
+          (text_with_values
+            (string_content)
+            (interpolation
+              (member
+                (record
+                  (field_value
+                    (field_identifier)
+                    (integer)))
+                (identifier)))))
+        (string_content)
+        (escape_sequence)))))

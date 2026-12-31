@@ -80,6 +80,12 @@
 
 (string) @string
 
+(text_with_values) @string
+
+(interpolation) @none
+
+(interpolation "{" @punctuation.special "}" @punctuation.special)
+
 (escape_sequence) @constant.character.escape
 
 (wildcard) @variable.builtin

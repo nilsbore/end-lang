@@ -3,6 +3,7 @@
   "scopeName": "source.end",
   "patterns": [
     { "include": "#comment" },
+    { "include": "#values" },
     { "include": "#text" },
     { "include": "#character" },
     { "include": "#definition" },
@@ -14,6 +15,29 @@
   ],
   "repository": {
     "comment": { "name": "comment.line.number-sign.end", "match": "#.*$" },
+    "values": {
+      "name": "string.interpolated.end",
+      "begin": "\\bf\"",
+      "end": "\"|$",
+      "patterns": [
+        { "include": "#escape" },
+        { "name": "constant.character.escape.end", "match": "\\{\\{|\\}\\}" },
+        {
+          "name": "meta.interpolation.end",
+          "contentName": "source.end",
+          "begin": "\\{",
+          "end": "\\}|$",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.end" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.end" } },
+          "patterns": [{ "include": "#braces" }, { "include": "$self" }]
+        }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "end": "\\}|$",
+      "patterns": [{ "include": "#braces" }, { "include": "$self" }]
+    },
     "text": {
       "name": "string.quoted.double.end",
       "begin": "\"",

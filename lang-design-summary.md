@@ -600,6 +600,17 @@ def main() -> () =
     while let Some(line) = readLine() and line != "end": print(line)
 ```
 
+### Texts With Values in Them
+
+```python
+def summary(files: Vec[String], size: f64) -> String =
+    let count = files.len()
+    f"{count} file{(if count == 1: "" else: "s")} with {size.toFixed(1)} MB: {files.items().join(", ")}"
+```
+
+With an `f` in front, there can be any expression between `{` and `}`. It is code like everywhere else, needs `ToString`, and becomes a text before the next one is
+looked at. `{{` and `}}` are braces. Without the `f`, braces mean nothing.
+
 ## Constants
 
 ```python

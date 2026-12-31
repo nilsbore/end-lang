@@ -686,6 +686,7 @@ impl<'a> BodyChecker<'a> {
             if let Some(problem) = problem {
                 self.error(problem, &span);
                 match (written.module, self.errors.last_mut()) {
+                    (PRELUDE, Some(error)) if name == "shownText" => error.label = Some("a value in a text needs it".to_string()),
                     (PRELUDE, Some(error)) => error.label = Some(format!("`{}` asks for it", name)),
                     _ => self.add_note(Some(Note::within(format!("`{}` asks for it here", name), written.span, written.module))),
                 }
@@ -1351,6 +1352,7 @@ impl<'a> BodyChecker<'a> {
                 items.push(value);
                 Expr { kind: ExprKind::Block(items), ty, span }
             }
+            ast::Expr::Text(parts) => self.text(parts, &span),
             ast::Expr::Tuple(items) => self.tuple(items, &span, hint),
             ast::Expr::List(items) => self.list(items, &span, hint),
             ast::Expr::Object(fields) => self.object(fields, &span, hint),
@@ -1441,6 +1443,37 @@ impl<'a> BodyChecker<'a> {
         };
         let kind = ExprKind::Literal(literal.clone());
         self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
+    }
+
+    /// `f"{count} files"` is `joined([shownText(count), " files"], "")`. Each value becomes a text before the next one is looked at, so it is only borrowed for that long.
+    fn text(&mut self, parts: &[Spanned<ast::Expr>], span: &Span) -> Expr {
+        let text = Ty::Prim(Prim::String);
+        let literal = |text: &str| Expr { kind: ExprKind::Literal(Literal::Str(text.to_string())), ty: Ty::Prim(Prim::String), span: span.clone() };
+        let (Some(Symbol::Func(shown_text)), Some(Symbol::Func(joined)), Some(vec)) = (self.env.lookup(PRELUDE, "shownText"), self.env.lookup(PRELUDE, "joined"), self.env.vec) else {
+            return error_expr(span);
+        };
+        let mut found = Vec::new();
+        for part in parts {
+            found.push(match &part.0 {
+                ast::Expr::Literal(Literal::Str(_)) => self.expr(part, None),
+                _ => {
+                    let type_args = self.type_args("shownText", &self.env.func(shown_text).generics, &[], &part.1);
+                    self.call_func(shown_text, type_args, None, &[(None, part.clone())], &part.1, None)
+                }
+            });
+        }
+        match found.len() {
+            0 => literal(""),
+            // With so few, copying the first ones again costs less than a list.
+            1..=3 => {
+                let first = found.remove(0);
+                found.into_iter().fold(first, |all, part| Expr { kind: ExprKind::Binary(Box::new(all), BinaryOp::Add, Box::new(part)), ty: text.clone(), span: span.clone() })
+            }
+            _ => {
+                let list = Expr { kind: ExprKind::List(found), ty: Ty::Named(vec, vec![text.clone()]), span: span.clone() };
+                Expr { kind: ExprKind::Call(Callee::Func(joined, Vec::new()), vec![(0, list), (1, literal(""))]), ty: text, span: span.clone() }
+            }
+        }
     }
 
     /// With `def type Metres = f64`, a literal can be used directly where `Metres` is expected.
