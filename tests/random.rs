@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(77) {
+        Some(match self.random.below(79) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -824,6 +824,18 @@ impl Maker {
                         },
                     };
                     world.set(&name, found)
+                })
+            }
+            77 | 78 => {
+                let (tree, name, rest) = (self.place(&[T])?, self.name("x"), self.random.below(3) as i64);
+                self.names.values.push((name.clone(), T));
+                plain(format!("let {} = turned({}.share, {})", name, tree.text, rest), move |world| {
+                    let mut tree = world.get(&tree);
+                    tree.grow();
+                    if tree.sum() % 3 != rest {
+                        tree.parts[0].parts.push(Value::number(7));
+                    }
+                    world.set(&name, tree)
                 })
             }
             // Each value in a text is finished before the next one changes something.

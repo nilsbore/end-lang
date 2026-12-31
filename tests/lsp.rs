@@ -452,6 +452,21 @@ fn renaming_keeps_the_meaning() {
     );
 }
 
+/// The compiler has a variable for each of the patterns.
+#[test]
+fn variables_of_joined_patterns_can_be_renamed() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    let text = "def f(o: Result[i32, i32]) -> i32 = match o:\n    | Ok(n) | Err(n) if n > 1 => n\n    | _ => 0\ndef main() -> () = print(f(Ok(1)))\n";
+    editor.open("app/main.end", text);
+    for character in [9, 18, 24, 33] {
+        let place = json!({"textDocument": {"uri": editor.uri("app/main.end")}, "position": {"line": 1, "character": character}, "newName": "other"});
+        let answer = editor.request("textDocument/rename", place);
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", character, answer));
+        assert_eq!(changes.values().map(|edits| edits.as_array().unwrap().len()).sum::<usize>(), 4, "{}: {}", character, answer);
+    }
+}
+
 /// The compiler has such a variable twice.
 #[test]
 fn variables_in_the_condition_of_an_arm_can_be_renamed() {

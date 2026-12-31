@@ -99,8 +99,7 @@ def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names
                 fill(other, other.parts, all, names, depth + 1)?
             | If(name, line, inside, other) =>
                 let is_there = match find(name, line)?:
-                    | Text(text) => not text.isEmpty()
-                    | Html(text) => not text.isEmpty()
+                    | Text(text) | Html(text) => not text.isEmpty()
                     | Flag(value) => value
                     | List(items) => not items.isEmpty()
                 fill(template, if is_there: inside else: other, all, names, depth)?

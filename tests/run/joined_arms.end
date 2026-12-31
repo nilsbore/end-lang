@@ -1,0 +1,75 @@
+# Arms whose patterns have the same variables in several places
+def type Tree without copy = {n: i32, kids: Vec[Tree]}
+def type Side without copy = | Left(Tree) | Right(i32, Tree) | Both(Tree, Tree) | Neither
+def type Event = | Key(char) | Paste(String) | Move(i32, i32) | Drag({x: i32, y: i32}) | Quit
+def type Small = {n: i32, name: String}
+def type Big = {n: i32, name: String}
+
+def tree(n: i32) -> Tree = {n = n, kids = []}
+def show(t: Tree) -> String = f"{t.n}({t.kids.items().map(fn(k) => show(k)).join(" ")})"
+
+def lent(s: Side, other: Tree) -> ref[s, other] Tree = match s:
+    | Left(t) | Right(_, t) | Both(_, t) => t
+    | Neither => other
+
+def taken(s: given Side) -> Tree = match s.give:
+    | Left(t) | Right(_, t) if t.n > 5 =>
+        t.kids.mut.push(tree(t.n))
+        t.give
+    | Left(t) | Right(_, t) => t.give
+    | Both(a, b) => {n = a.n, kids = [a.give, b.give]}
+    | Neither => tree(0)
+
+def change(s: mut Side) -> () = match s.mut:
+    | Left(t)
+    | Right(_, t) =>
+        t.n = t.n + 1
+        t.kids.mut.push(tree(1))
+    | Both(a, b) if a.n == b.n => b.n = 100
+    | Both(b, a) => a.n = b.n
+    | Neither => ()
+
+def place(e: Event) -> String = match e:
+    | Move(x, y) | Drag({x, y}) if x == y => f"diagonal {x}"
+    | Move(x, y) | Drag({y, x}) => f"{x},{y}"
+    | Key('a' | 'b') | Quit => "special"
+    | Key(_) | Paste(_) => "other"
+
+def pair(p: (Option[i32], Result[i32, i32])) -> i32 = match p:
+    | (Some(a), Ok(b) | Err(b)) => a * 10 + b
+    | (None, Ok(b) | Err(b)) => b
+
+# The first pattern that fits is tried, then the second one.
+def larger(p: (i32, i32)) -> i32 = match p:
+    | (x, _) | (_, x) if x > 10 => x
+    | _ => 0
+
+def sized(x: Small | Big | String) -> String = match x:
+    | Small({n, name}) | Big({name, n}) => name.repeat(n)
+    | String(name) => name
+
+def first(e: Event) -> i32 = if let Move(x, _) | Drag({x}) = e and x > 0: x else: -1
+
+def drain(all: mut Vec[Side]) -> i32 =
+    let sum = 0
+    while let Some(Left(t) | Right(_, t)) = all.mut.pop() and t.n < 50:
+        if t.n == 2: continue
+        sum = sum + t.n
+    sum
+
+def main() -> () =
+    print(show(lent(Left(tree(1)), tree(9))), show(lent(Right(1, tree(2)), tree(9))), show(lent(Both(tree(1), tree(3)), tree(9))), show(lent(Neither, tree(9))))
+    for s in [Left(tree(1)), Left(tree(6)), Right(7, tree(7)), Both(tree(1), tree(2)), Neither].give: print(show(taken(s.give)))
+    let sides = [Left(tree(1)), Right(5, tree(2)), Both(tree(3), tree(3)), Both(tree(3), tree(4)), Neither]
+    for s in sides.mut: change(s.mut)
+    print(sides.map(fn(s) => match s:
+        | Left(t) | Right(_, t) => show(t)
+        | Both(a, b) => show(a) + show(b)
+        | Neither => "-"))
+    print([Move(1, 1), Drag({x = 2, y = 2}), Move(1, 2), Drag({x = 1, y = 2}), Key('a'), Key('c'), Paste("x"), Quit].map(place))
+    print(pair((Some(1), Ok(2))), pair((Some(1), Err(3))), pair((None, Ok(4))), pair((None, Err(5))))
+    print(larger((11, 12)), larger((1, 12)), larger((1, 2)))
+    print(sized(Small(n = 2, name = "s")), sized(Big(n = 3, name = "b")), sized("t"))
+    print(first(Move(3, 1)), first(Drag({x = 4, y = 1})), first(Drag({x = 0, y = 1})), first(Quit))
+    let all = [Left(tree(9)), Neither, Left(tree(1)), Right(1, tree(2)), Right(0, tree(3))]
+    print(drain(all.mut), all.len())

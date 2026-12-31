@@ -4175,7 +4175,7 @@ fn arms_have_several_patterns() {
         ("| Some(1) | None => 1", "does not cover `Some(_)`"),
         ("| Some(1 | 2) | None => 1\n    | Some(2 | 1) => 2\n    | _ => 3", "the arms above already cover this"),
         ("| None | Some(1) | None => 1\n    | _ => 3", "this is covered already"),
-        ("| Some(x) | None => 1", "patterns with a `|` between them cannot have variables such as `x`. Write `_`, or an arm for each"),
+        ("| Some(x) | None => 1", "this has no `x`, but another pattern next to it has"),
         ("| Some(\"a\" | 1) => 1\n    | _ => 2", "this is a pattern for `String`, but the value is `i32`"),
     ] {
         rejects(&format!("def f(n: Option[i32]) -> i32 = match n:\n    {}", arms), message);
@@ -4220,4 +4220,44 @@ fn arms_have_conditions() {
         "def trait Show for T: type = {show: (T) -> i32}\ndef Show.show(self: T) -> i32 for T: variants Show = match self:\n    const for v in T.variants:\n        | v(*_) if true => 1\n    | _ => 2",
         "an arm for each variant has a single pattern and no condition",
     );
+}
+
+#[test]
+fn arms_have_the_same_variables_in_several_places() {
+    const TYPES: &str = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef type E = | A(i32) | B(i32, i32) | S(String) | C\ndef type F without copy = | L(Tree) | R(i32, Tree)\ndef eat(t: given Tree) -> i32 = 1\n";
+    for source in [
+        "def f(e: E) -> i32 = match e:\n    | A(x) | B(_, x) => x\n    | _ => 0",
+        "def f(e: Option[E]) -> i32 = match e:\n    | Some(A(x) | B(x, 1 | 2)) if x > 1 => x\n    | _ => 0",
+        "def f(a: F) -> ref[a] Tree = match a:\n    | L(t) | R(_, t) => t",
+        "def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) => eat(t.give)",
+        "def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) if t.n > 1 => eat(t.give)\n    | L(t) | R(_, t) => t.n",
+        "def f(a: mut F) -> () = match a.mut:\n    | L(t) | R(_, t) => t.kids.mut.push(Tree(n = 1, kids = []))",
+        "def f(e: E) -> i32 = if let A(x) | B(x, _) = e and x > 1: x elif let S(_) = e: 1 else: 0",
+        "def f(e: E) -> () =\n    let e = e\n    while let A(x) | B(x, _) = e: e = if x > 1: A(x - 1) else: C",
+        "def f(x: Option[{n: i32}], y: {n: i32}) -> i32 = match (x, y):\n    | (Some({n}), _) | (None, {n}) => n",
+        // Nested ones multiply.
+        "def f(a: E, b: E) -> i32 = match (a, b):\n    | (A(x) | B(x, _), A(y) | B(_, y)) => match a:\n        | A(z) | B(z, _) => x + y + z\n        | _ => 1\n    | _ => 0",
+    ] {
+        accepts(&format!("{}{}", TYPES, source));
+    }
+    let only_arms = "here, patterns with a `|` between them cannot have variables such as `x`";
+    for (source, message) in [
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | S(x) => 1\n    | _ => 0", "the type of `x` is `String` here, and `i32` in another pattern of this arm"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, y) => 1\n    | _ => 0", "this has no `y`"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | C => 1\n    | _ => 0", "this has no `x`"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, _) | A(x) => x\n    | _ => 0", "this is covered already"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, 1) => x\n    | S(_) | C => 0", "does not cover `B(_, _)`"),
+        ("def f(a: F) -> i32 = match a:\n    | L(t) | R(_, t) => eat(t.give)", "is only borrowed here"),
+        ("def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) => eat(t.give) + a.kind()", "has no method `kind`"),
+        ("def f(e: E) -> i32 =\n    let A(x) | B(x, _) = e else: return 0\n    x", only_arms),
+        ("def f(e: E) -> i32 = match e:\n    | C if let A(x) | B(x, _) = e => x\n    | _ => 0", only_arms),
+        ("def f(r: Result[i32, i32]) -> i32 = if let Ok(x) | Err(x) = r: x else: 0", "this pattern fits every value"),
+        ("def f(r: Result[E, E]) -> () = if let Ok(A(x)) | Err(A(x)) = r: print(x)", "a `Result` has to be used"),
+    ] {
+        rejects(&format!("{}{}", TYPES, source), message);
+    }
+    let each: Vec<String> = ["a", "b", "c", "d", "e", "g", "h"].iter().map(|name| format!("A({0}) | B({0}, _)", name)).collect();
+    let many = |count: usize| format!("{}def f(e: E) -> i32 = match ({}):\n    | ({}) => 1\n    | _ => 0", TYPES, vec!["e"; count].join(", "), each[..count].join(", "));
+    accepts(&many(6));
+    rejects(&many(7), "what this arm does would be there 128 times in the program");
 }

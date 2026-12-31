@@ -16,8 +16,7 @@ def links(site: Site) -> (Vec[Found], Vec[Mistake]) =
             | Ok(url) => found.mut.push({page = page.source, link, url})
             | Err(e) => wrong.mut.push(mistake(page.source, 0, e.message))
         eachInline(page.blocks, fn(part) => match part:
-            | Link(_, link) => add(link)
-            | Image(_, link) => add(link)
+            | Link(_, link) | Image(_, link) => add(link)
             | _ => ())
     (found, wrong)
 

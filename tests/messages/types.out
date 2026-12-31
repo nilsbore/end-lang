@@ -278,3 +278,15 @@ Error: the condition of an arm can only read variables, since the arms after it 
     │ Help: Change it in the arm, or in a line before the `match`
 ────╯
 
+Error: the type of `x` is `String` here, and `i32` in another pattern of this arm
+    ╭─[ tests/messages/types.end:57:19 ]
+    │
+ 57 │     | Ok(x) | Err(x) => 1
+    │          ┬        ┬
+    │          ╰─────────── here, it is `i32`
+    │                   │
+    │                   ╰── here
+    │
+    │ Help: Write an arm for each
+────╯
+

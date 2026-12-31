@@ -1459,16 +1459,18 @@ match event:
 ```
 
 - A `|` was already what separates the types of an `A | B`, and `| NotFound | NoPermission =>` means the same as that. Patterns next to each other can have lines of their own, as each starts with a `|`
-- **No variables in alternatives.** `| A(x) | B(x) =>` would need an `x` that comes from two places. That is possible, but the rules for ownership and the last form would have to know about it. A field that all types of an `A | B` have can be read without it, as in
-  `| rest => rest.message`. They do miss it: of the places in the library and the examples
-  where an arm repeated the one above, about 16 have a variable, such as `| Strong(inside) => ...` and `| Emphasis(inside) => ...` in `examples/site`. The others use this now
+- **Variables in alternatives,** as in `| A(x) | B(_, x) =>`, need the same names with the same types in each. The first version had none, and about 16 places in the library and the examples missed them. In 11 of these, the types are the same. If they are not, the variable could be
+  an `A | B`, but nobody would have written that, and it cannot work with `.mut`. That can still be added, since it only allows more
+- **The arm is there for each of them** in the program. A single one would need rules for a variable that comes from two places, and after `A(t) | B(_, t)`, what is left of the value depends on which it was. Nobody can see the difference, so that can change later. The price is a larger
+  program, and nested ones multiply. More than 64 are an error
+- A `let ... else` cannot have them, because the rest of the block would be there for each
 - **A condition starts with `if`,** as in Rust and Scala, and can be everything that an `if` takes, also with a `let`. Such an arm never counts as covering something, even for `n > 1` and `n < 2`, since the compiler does not prove things about numbers
 - **It can only read.** The arms after it rely on what the ones before have ruled out. If a condition could change the value, they would read a `B` where there is an `A` now. The rule is for all variables outside of the condition, since that is easier to
   explain, and a condition that changes something is hard to read
 - Nothing after the type checker knows about conditions, so the proofs did not change. The value is taken apart twice for such an arm. With an `Option[String]`, that took 3 to 8 % more time than an `if` in the arm, and with numbers nothing (2026-12-31)
 
 - [x] Several patterns and conditions
-- [ ] Variables in several patterns, if all have the same ones with the same types
+- [x] Variables in several patterns, if all have the same ones with the same types
 
 #### Functions that change what they capture
 

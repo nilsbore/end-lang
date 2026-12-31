@@ -56,8 +56,6 @@ def meaning(error: HttpError) -> NotStored | Taken | StoreError = match error:
         | 404 => NotStored(message = message)
         | 412 => Taken(message = message)
         | _ => if status >= 500 or status == 429 or status == 408: Unavailable(message = message) else: Refused(message = message)
-    | NotTrusted({message}) => Refused(message = message)
-    | BadUrl({message}) => Refused(message = message)
-    | BadUpload({message}) => Refused(message = message)
+    | NotTrusted({message}) | BadUrl({message}) | BadUpload({message}) => Refused(message = message)
     # The connection, or what came through it
     | other => Unavailable(message = other.message)

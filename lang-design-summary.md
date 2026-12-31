@@ -563,7 +563,7 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 - `if`/`elif`/`else` and `match` are values, and so are loops with a `break x`
 - Conditions are put together with `and`, `or` and `not`, which only evaluate what they need. As in Python, `not` takes a whole comparison:
   `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`. After a dot they are names, as in `option.or(0)`
-- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts. `| 1 | 2 =>` is for both, and `| n if n > 2 =>` has a condition, which can only read. If that is
+- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts. `| 1 | 2 =>` is for both, `| Left(t) | Right(_, t) =>` needs the same variables in each, and `| n if n > 2 =>` has a condition, which can only read. If that is
   false, the next arm is tried
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
   pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter

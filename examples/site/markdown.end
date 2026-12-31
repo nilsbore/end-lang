@@ -190,12 +190,9 @@ def target(text: String) -> Option[(String, String, i32)] =
 # What others want to know
 
 export def plainText(words: Vec[Inline]) -> String = words.items().map(fn(part) => match part:
-    | Plain(text) => text
-    | CodeSpan(text) => text
+    | Plain(text) | CodeSpan(text) => text
     | Break => " "
-    | Strong(inside) => plainText(inside)
-    | Emphasis(inside) => plainText(inside)
-    | Link(inside, _) => plainText(inside)
+    | Strong(inside) | Emphasis(inside) | Link(inside, _) => plainText(inside)
     | Image(words, _) => words).join("")
 
 # All words, such as for a search
@@ -204,8 +201,7 @@ export def Block.text(self: Block) -> String = match self:
     | Paragraph(words) => plainText(words)
     | Code(_, text) => text
     | Quote(inside) => textOfAll(inside)
-    | Bullets(items) => items.items().map(fn(item) => textOfAll(item)).join(" ")
-    | Numbers(_, items) => items.items().map(fn(item) => textOfAll(item)).join(" ")
+    | Bullets(items) | Numbers(_, items) => items.items().map(fn(item) => textOfAll(item)).join(" ")
     | Table(columns, rows) => join(columns, " ") + " " + rows.items().map(fn(row) => join(row, " ")).join(" ")
     | Line => ""
 
@@ -216,16 +212,13 @@ export def eachInline(all: Vec[Block], f: mut (Inline) -> ()) -> () = for block 
     | Heading(title) => eachIn(title.words, f)
     | Paragraph(words) => eachIn(words, f)
     | Quote(inside) => eachInline(inside, f)
-    | Bullets(items) => for item in items: eachInline(item, f)
-    | Numbers(_, items) => for item in items: eachInline(item, f)
+    | Bullets(items) | Numbers(_, items) => for item in items: eachInline(item, f)
     | _ => ()
 
 def eachIn(words: Vec[Inline], f: mut (Inline) -> ()) -> () = for part in words:
     f(part)
     match part:
-    | Strong(inside) => eachIn(inside, f)
-    | Emphasis(inside) => eachIn(inside, f)
-    | Link(inside, _) => eachIn(inside, f)
+    | Strong(inside) | Emphasis(inside) | Link(inside, _) => eachIn(inside, f)
     | _ => ()
 
 # Headings are only at the top, or in a quote or list, which nobody lists in a table of contents.

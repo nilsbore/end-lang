@@ -119,3 +119,15 @@ def picked(o: given Option[Tree], rest: i32) -> Tree = match o.give:
     | Some(t) =>
         growT(t.mut)
         t.give
+
+# The same variable in several places, which is changed, read by a condition and then taken
+def type Side without copy = | Left(Tree) | Right(i32, Tree)
+def turned(t: given Tree, rest: i32) -> Tree =
+    let side = if sumT(t) % 2 == 0: Left(t.give) else: Right(1, t.give)
+    match side.mut:
+        | Left(t) | Right(_, t) => growT(t.mut)
+    match side.give:
+        | Left(t) | Right(_, t) if sumT(t) % 3 == rest => t.give
+        | Left(t) | Right(_, t) =>
+            t.v.mut.push(7)
+            t.give

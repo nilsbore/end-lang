@@ -52,3 +52,6 @@ def first(all: Vec[Option[i32]]) -> i32 = match all[0]:
 def next(all: mut Vec[i32]) -> i32 = match all.first():
     | Some(n) if all.mut.pop().isSome() => n
     | _ => 0
+
+def either(r: Result[i32, String]) -> i32 = match r:
+    | Ok(x) | Err(x) => 1
