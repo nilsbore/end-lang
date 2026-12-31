@@ -11,12 +11,12 @@ export def partSize: i32 = 1000000
 
 # The checksum, and the name with it
 export def sumOf(bytes: Vec[u8]) -> String = sha256(bytes).toString()
-export def nameOf(sum: String) -> String = "objects/" + sum.slice(0, 2) + "/" + sum
+export def nameOf(sum: String) -> String = f"objects/{sum.slice(0, 2)}/{sum}"
 export def sumIn(name: String) -> String = path(name).name()
 
 # The content, if it is what the name says
 export def opened(name: String, stored: Vec[u8]) -> Result[Vec[u8], Damaged] =
-    let bytes = gunzip(stored, 100000000).mapErr(fn(e) => Damaged(message = name + " is damaged: " + e.message))?
+    let bytes = gunzip(stored, 100000000).mapErr(fn(e) => Damaged(message = f"{name} is damaged: {e.message}"))?
     if not sumOf(bytes).startsWith(sumIn(name).split("-").last().or("")): return Err({message = name + " is damaged: it has another checksum"})
     Ok(bytes.give)
 

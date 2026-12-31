@@ -23,9 +23,9 @@ export def type Invalid = {column: String, text: String}
 export def type UnknownProduct = {code: String}
 export def type Problem = BadQuotes | WrongColumns | Missing | Invalid | UnknownProduct
 
-def (ToString & WrongColumns).toString(self: WrongColumns) -> String = "expected 6 columns, found " + self.found.toString()
+def (ToString & WrongColumns).toString(self: WrongColumns) -> String = f"expected 6 columns, found {self.found}"
 def (ToString & Missing).toString(self: Missing) -> String = self.column + " is missing"
-def (ToString & Invalid).toString(self: Invalid) -> String = self.column + " is invalid: " + self.text
+def (ToString & Invalid).toString(self: Invalid) -> String = f"{self.column} is invalid: {self.text}"
 def (ToString & UnknownProduct).toString(self: UnknownProduct) -> String = "unknown product " + self.code
 
 def (ToString & Date).toString(self: Date) -> String = join([self.year.toString(), self.month.toDigits(2), self.day.toDigits(2)], "-")

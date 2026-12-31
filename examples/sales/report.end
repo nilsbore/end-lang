@@ -42,7 +42,7 @@ def (ToString & Report).toString(self: Report) -> String =
         let (month, _) = entry
         month)
     let lines: Vec[String] = [line("Total", self.total), "", "By month"]
-    for ((year, month), sum) in months: lines.mut.push(line(year.toString() + "-" + month.toDigits(2), sum))
+    for ((year, month), sum) in months: lines.mut.push(line(f"{year}-{month:02}", sum))
     lines.mut.append(section("By category", largest(self.categories, 10)))
     lines.mut.append(section("By shop", largest(self.shops, 10)))
     lines.mut.append(section("Best customers", largest(self.customers, 5)))
@@ -67,8 +67,6 @@ def entries(map: Map[K, V]) -> Vec[(K, V)] for K: type, V: type =
     found
 
 def line(name: String, sum: Sum) -> String =
-    "  " + name.padEnd(20)
-        + sum.sales.toString().padStart(9) + " sales"
-        + money(sum.cents).padStart(16) + " EUR"
+    f"  {name:<20}{sum.sales:>9} sales{money(sum.cents):>16} EUR"
 
-export def money(cents: i64) -> String = (cents / 100).toString() + "." + (cents % 100).toDigits(2)
+export def money(cents: i64) -> String = f"{cents / 100}.{cents % 100:02}"

@@ -23,7 +23,7 @@ export def directoryStore(directory: Path) -> Store = {
 }
 
 def placeOf(directory: Path, name: String) -> Result[Path, Refused] =
-    if isName(name): Ok(directory / name) else: Err(Refused(message = "`" + name + "` is no name in a store"))
+    if isName(name): Ok(directory / name) else: Err(Refused(message = f"`{name}` is no name in a store"))
 
 def write(directory: Path, name: String, bytes: Vec[u8]) -> Result[(), Refused] =
     let place = placeOf(directory, name)?

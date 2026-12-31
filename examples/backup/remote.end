@@ -11,7 +11,7 @@ def type Answer = Response | HttpError
 export def remoteStore(address: String, token: String) -> Result[Store, Refused] =
     let url = parseUrl(address).mapErr(fn(e) => Refused(message = e.message))?
     if url.scheme != "https" and not ["127.0.0.1", "localhost", "::1"].contains(url.host):
-        return Err(Refused(message = "everybody on the way to " + url.host + " could read the password. Use `https`"))
+        return Err(Refused(message = f"everybody on the way to {url.host} could read the password. Use `https`"))
     let client = Client.new()
     let place = url.toString().stripSuffix("/").or(url.toString())
     let ask = fn(method: String, name: String, change: (Request) -> Request) -> Result[Vec[u8], NotStored | Taken | StoreError] =>
@@ -39,7 +39,7 @@ export def remoteStore(address: String, token: String) -> Result[Store, Refused]
             | Err(Taken(e)) => Err(e)
             | other => sure(other).map(fn(_) => ()),
         remove = fn(name) => sure(ask("DELETE", "/data/" + name, same)).map(fn(_) => ()),
-        tidy = fn(before) => sure(ask("DELETE", "/unfinished?before=" + before.toUnix().toString(), same)).map(fn(_) => ()),
+        tidy = fn(before) => sure(ask("DELETE", f"/unfinished?before={before.toUnix()}", same)).map(fn(_) => ()),
         list = fn(start) =>
             let text = fromUtf8Lossy(sure(ask("GET", "/list/" + start, same))?)
             let names = parseJson(text).map(fn(list) => list.root().listOf(fn(name) => name.text()))

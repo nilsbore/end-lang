@@ -31,7 +31,7 @@ export def makeBackup(store: Store, directory: Path, exclude: Vec[Regex]) -> Res
     let source = absolutePath(directory).mapErr(fn(e) => NotMade(message = e.message))?
     let {files, directories, links, skipped} = find(source, exclude)?.give
     # Such as a disk that is not there today. With `prune`, empty backups would replace the good ones.
-    if files.isEmpty() and links.isEmpty(): return Err(NotMade(message = "there are no files in " + source.toString() + ", so there is no backup of it"))
+    if files.isEmpty() and links.isEmpty(): return Err(NotMade(message = f"there are no files in {source}, so there is no backup of it"))
     let lock = lock(store, "backup")?
     let made = after(store.list(snapshots)?, Moment.now())
     let known: Set[String] = gather(store.list("objects/")?.items().map(fn(name) => path(name).name()))
@@ -79,14 +79,14 @@ def type Item = | OneFile | OneLink(Link) | OneFolder(Folder)
 
 def look(place: Path, name: String) -> Result[Item, String] =
     let message = fn(e: {message: String}) => e.message
-    if not isInside(name): return Err(place.toString() + ": other systems could not have a file with this name")
+    if not isInside(name): return Err(f"{place}: other systems could not have a file with this name")
     # It can lead nowhere, so this comes first.
     if let Some(target) = linkTarget(place).mapErr(message)?: return Ok(OneLink({path = name, target = target.toString()}))
     let {kind, modified, permissions} = fileInfo(place).mapErr(message)?
     match kind:
     | RegularFile => Ok(OneFile)
     | Directory => Ok(OneFolder({path = name, modified, permissions}))
-    | OtherFile => Err(place.toString() + ": this is no file")
+    | OtherFile => Err(f"{place}: this is no file")
 
 # The files of the last backup of the same directory. If that one is damaged, all files are read again, which is only slower.
 def lastOf(store: Store, source: String) -> Result[Map[String, Saved], StoreError] =
@@ -122,7 +122,7 @@ def save(work: Work, name: String, before: Option[ref Saved]) -> Result[Saved, S
         # Otherwise, it could be the start of the old one with the end of the new one.
         if (start.size, start.modified) == (end.size, end.modified):
             return Ok({path = name, size = start.size, modified = start.modified, permissions = start.permissions, sums.give})
-    Err(skipped(place.toString() + ": it changes all the time"))
+    Err(skipped(f"{place}: it changes all the time"))
 
 # The sums of the parts, which are all stored then
 def store(work: Work, place: Path) -> Result[Vec[String], AccessError | NotText | StoreError] =

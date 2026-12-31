@@ -60,7 +60,7 @@ def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result
     let remember = fn(run: Run) => if let Some(e) = addRun(log, run).err(): problems.mut.push(e)
     let is_fine = runAll(jobs, limit, last, is_forced, fn(job, outcome) => match outcome:
         | Worked(run, text) =>
-            print("ok       " + job.name + "  " + run.time.toString())
+            print(f"ok       {job.name}  {run.time}")
             show(text)
             remember(run)
         | Broke(run, why) =>
@@ -68,9 +68,9 @@ def start(jobs: Vec[Job], limit: i32, is_forced: bool, runs: Vec[Run]) -> Result
             show(why)
             remember(run)
         | Unchanged => print("same     " + job.name)
-        | LeftOut(need) => print("left out " + job.name + ", since " + need + " did not work"))
+        | LeftOut(need) => print(f"left out {job.name}, since {need} did not work"))
     if let Some(problem) = problems.first(): return Err(problem)
-    print("done in " + clock.elapsed().toString())
+    print(f"done in {clock.elapsed()}")
     if is_fine: Ok(()) else: Err(Problem(message = "not all tasks worked"))
 
 # What a task wrote, below its name
@@ -81,7 +81,7 @@ def show_history(runs: Vec[Run]) -> () =
     let rows = [["task", "runs", "worked", "typical", "last"]]
     for s in summaries(runs):
         let day = s.last.dateTime(Local).date.toString()
-        rows.mut.push([s.job, s.runs.toString(), (s.fine * 100 / s.runs).toString() + "%", s.typical.toString(), day])
+        rows.mut.push([s.job, s.runs.toString(), f"{s.fine * 100 / s.runs}%", s.typical.toString(), day])
     let widths = collect(range(0, 5).map(fn(column) => rows.items().map(fn(row) => row[column].graphemes().count()).max().or(0)))
     for row in rows:
         let cells = row.items().zip(widths.items()).map(fn((cell, width)) => cell.padEnd(width))

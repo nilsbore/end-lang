@@ -52,7 +52,7 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
 
     for (shop, reader) in shops.zip(readers):
         match reader.wait():
-        | Ok(count) => print(shop.name + ": " + count.toString() + " rows")
+        | Ok(count) => print(f"{shop.name}: {count} rows")
         # The others still count
         | Err(NotFound(e)) => printError("warning: " + e.message)
         | Err(e) => return Err(e)
@@ -68,7 +68,7 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
     writeFile(dir / "rejected.csv", "file,line,reason\n" + join(parts.map(fn(part) => part.rejected), ""))?
     writeFile(dir / "report.txt", report.toString())?
     print(report)
-    printError("took " + start.elapsed().toString())
+    printError(f"took {start.elapsed()}")
     Ok(())
 
 # Reading
@@ -77,16 +77,16 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
 def read_table(path: Path, columns: i32) -> Result[Vec[Vec[String]], FileError | BadTable] =
     let rows: Vec[Vec[String]] = []
     for line in readFile(path)?.trim().split("\n").items():
-        let values = fields(line).mapErr(fn(e) => BadTable(message = path.toString() + ": the quotes in `" + line + "` are not closed"))?
-        if values.len() != columns: return Err(BadTable(message = path.toString() + ": `" + line + "` needs " + columns.toString() + " columns"))
+        let values = fields(line).mapErr(fn(e) => BadTable(message = f"{path}: the quotes in `{line}` are not closed"))?
+        if values.len() != columns: return Err(BadTable(message = f"{path}: `{line}` needs {columns} columns"))
         rows.mut.push(values.give)
-    if rows.isEmpty(): return Err(BadTable(message = path.toString() + " is empty"))
+    if rows.isEmpty(): return Err(BadTable(message = f"{path} is empty"))
     Ok(rows.slice(1, rows.len()))
 
 def read_shops(dir: Path) -> Result[Vec[Shop], FileError | BadTable] =
     let shops: Vec[Shop] = []
     for values in read_table(dir / "shops.csv", 3)?:
-        let rate = values[2].toInt().okOr(BadTable(message = "the rate of " + values[0] + " is not a number"))?
+        let rate = values[2].toInt().okOr(BadTable(message = f"the rate of {values[0]} is not a number"))?
         shops.mut.push({name = values[0], file = values[1], rate})
     Ok(shops)
 
@@ -165,4 +165,4 @@ def finish(batches: Vec[Batch]) -> Part =
 def clean_row(sale: Sale) -> String =
     let product = sale.product
     let values = [sale.order, sale.date.toString(), sale.shop, product.category, product.name, sale.customer]
-    row(values) + "," + sale.quantity.toString() + "," + money(sale.cents) + "\n"
+    f"{row(values)},{sale.quantity},{money(sale.cents)}\n"

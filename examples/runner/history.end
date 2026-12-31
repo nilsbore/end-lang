@@ -30,7 +30,7 @@ export def readHistory(file: Path) -> Result[Vec[Run], FileError | Problem] =
     | Err(e) => return Err(e)
     | Ok(lines) =>
         for (i, line) in lines.share.enumerate():
-            runs.mut.push(readRun(line).context(file.toString() + ":" + (i + 1).toString())?)
+            runs.mut.push(readRun(line).context(f"{file}:{i + 1}")?)
         lines.give.close()?
     Ok(runs)
 

@@ -10,5 +10,5 @@ def (ToString & Usage).toString(self: Usage) -> String = self.message
 def main() -> Result[(), FileError | TomlError | Usage | ConfigError] =
     let path = path(args().get(0).okOr(Usage(message = "expected the path of a TOML file"))?)
     for server in servers(parseToml(readFile(path)?)?)?:
-        print(server.name + ": " + server.host + ":" + server.port.toString() + " " + server.tags.toString())
+        print(f"{server.name}: {server.host}:{server.port} {server.tags}")
     Ok(())

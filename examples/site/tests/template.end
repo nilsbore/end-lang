@@ -32,4 +32,4 @@ def test "mistakes" =
         ("{{include header}}", "page:1: there is no template `header`"),
         ("{{include itself}}", "itself:1: `itself` includes itself"),
     ]
-    for (text, message) in cases: assertEqual(filled(text).err().map(fn({name, line, message}) => name + ":" + line.toString() + ": " + message), Some(message))
+    for (text, message) in cases: assertEqual(filled(text).err().map(fn({name, line, message}) => f"{name}:{line}: {message}"), Some(message))

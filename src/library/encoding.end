@@ -12,7 +12,7 @@
 export def type BadEncoding = {position: i32, message: String}
 def (ToString & BadEncoding).toString(self: BadEncoding) -> String = self.message
 
-def bad(position: i32, what: String) -> BadEncoding = {position, message = what + " at position " + position.toString()}
+def bad(position: i32, what: String) -> BadEncoding = {position, message = f"{what} at position {position}"}
 
 # Only for bytes that are ASCII.
 def ascii(bytes: Vec[u8]) -> String = fromUtf8Lossy(bytes)
@@ -143,7 +143,7 @@ export def fromUrlPart(text: String) -> Result[String, BadEncoding] =
 
 # `a=1&b=x%20y`, for the part of a URL after `?`, or what a form sends.
 export def toQuery(values: Vec[(String, String)]) -> String =
-    values.items().map(fn((name, value)) => urlPart(name) + "=" + urlPart(value)).join("&")
+    values.items().map(fn((name, value)) => f"{urlPart(name)}={urlPart(value)}").join("&")
 
 # In their order. A name can be there several times, or without a value, which is the empty text then.
 export def parseQuery(text: String) -> Result[Vec[(String, String)], BadEncoding] =

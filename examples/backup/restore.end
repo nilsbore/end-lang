@@ -16,7 +16,7 @@ export def type Restored without copy = {files: i32, links: i32, bytes: i64, fai
 export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Restored, NotRestored | StoreError] =
     let wrong = fn(e: {message: String}) => NotRestored(message = e.message)
     makeDirectory(target).mapErr(wrong)?
-    if not listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = target.toString() + " is not empty, so nothing was restored"))
+    if not listDirectory(target).mapErr(wrong)?.isEmpty(): return Err(NotRestored(message = f"{target} is not empty, so nothing was restored"))
     for folder in snapshot.directories: makeDirectory(target / folder.path).mapErr(wrong)?
     let results = snapshot.files.parallelMap(fn(file) => restoreFile(store, file, target / file.path))
     let done = Restored(files = 0, links = 0, bytes = 0, failed = [])
@@ -26,7 +26,7 @@ export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Res
             done.bytes = done.bytes + file.size
         # Nobody can be reached, or lets us in. The others would fail as well.
         | Err(StoreError(e)) => return Err(e)
-        | Err({message}) => done.failed.mut.push({path = file.path, message = file.path + ": " + message})
+        | Err({message}) => done.failed.mut.push({path = file.path, message = f"{file.path}: {message}"})
     for link in snapshot.links: match makeLink(target / link.path, path(link.target)):
         | Ok(_) => done.links = done.links + 1
         # Such as on Windows, where not everybody may do that
@@ -48,7 +48,7 @@ def restoreFile(store: Store, file: Saved, place: Path) -> Result[(), FileProble
     let wrong = fn(e: {message: String}) => FileProblem(message = e.message)
     if let Some(directory) = place.parent(): makeDirectory(directory).mapErr(wrong)?
     # With another name until all of it is there, so that nobody takes half a file for a whole one.
-    let part = path(place.toString() + ".part")
+    let part = path(f"{place}.part")
     let written = writeParts(store, file, part)
     match written:
     | Ok(_) => moveFile(part, place).mapErr(wrong)
@@ -71,4 +71,4 @@ def writeParts(store: Store, file: Saved, place: Path) -> Result[(), FileProblem
         out.writeBytes(bytes)
     # Such as a full disk
     out.give.close().mapErr(wrong)?
-    if size == file.size: finish(place, file).mapErr(wrong) else: Err(FileProblem(message = "it has " + size.toString() + " bytes instead of " + file.size.toString()))
+    if size == file.size: finish(place, file).mapErr(wrong) else: Err(FileProblem(message = f"it has {size} bytes instead of {file.size}"))

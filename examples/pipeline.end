@@ -30,7 +30,7 @@ def main() -> () =
     let total = 0
     for (path, counts) in results:
         total = total + counts.values().fold(0, fn(a, b) => a + b)
-    print(total.toString() + " words")
+    print(f"{total} words")
 
     # The simpler way, when there is nothing to do in between
     let sizes = paths.parallelMap(fn(path) => readFile(path).or("").len())

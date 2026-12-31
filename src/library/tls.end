@@ -62,7 +62,7 @@ export def startTls(
 ) -> Result[TlsConnection, ConnectionLost | TimedOut | NotTrusted] =
     let {reason, session} = newClient(host, trust.certificates, protocols.items().join("\n")).give
     match session.give:
-    | None => Err(NotTrusted(message = host + ": " + reason))
+    | None => Err(NotTrusted(message = f"{host}: {reason}"))
     | Some(session) => shakeHands(session.give, connection.give, limit)
 
 # What a server shows to prove who it is.
@@ -100,15 +100,15 @@ def shakeHands(session: given Session, connection: given Connection, limit: Dura
         let {state, reason} = handshake(session)
         # Also what tells the other side what was wrong
         let sent = connection.writeBytes(outgoing(session))
-        if state == 2: return Err(NotTrusted(message = connection.peer.host + ": " + reason))
-        if state == 3: return Err(ConnectionLost(message = connection.peer.toString() + ": " + reason))
+        if state == 2: return Err(NotTrusted(message = f"{connection.peer.host}: {reason}"))
+        if state == 3: return Err(ConnectionLost(message = f"{connection.peer}: {reason}"))
         sent?
         if state == 0:
             let peer = connection.peer
             return Ok({peer, session.give, connection = connection.give.withoutLimit(), arrived = Mutex.new([]), sending = Mutex.new(())})
-        if start.elapsed() > limit: return Err(TimedOut(message = connection.peer.toString() + " was too slow"))
+        if start.elapsed() > limit: return Err(TimedOut(message = f"{connection.peer} was too slow"))
         let bytes = connection.read()?
-        if bytes.isEmpty(): return Err(ConnectionLost(message = connection.peer.toString() + ": the connection ended too early"))
+        if bytes.isEmpty(): return Err(ConnectionLost(message = f"{connection.peer}: the connection ended too early"))
         incoming(session, bytes)
 
 # The longest time that each `read` and `write` waits for the other side.
@@ -137,9 +137,9 @@ def TlsConnection.more(self: TlsConnection, arrived: mut Vec[u8]) -> Result[bool
             arrived.mut.extend(bytes)
             return Ok(true)
         if state == 0: return Ok(false)
-        if state == 3: return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
+        if state == 3: return Err(ConnectionLost(message = f"{self.peer}: {reason}"))
         let encrypted = self.connection.read()?
-        if encrypted.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": the connection was cut off"))
+        if encrypted.isEmpty(): return Err(ConnectionLost(message = f"{self.peer}: the connection was cut off"))
         incoming(self.session, encrypted)
 
 def TlsConnection.flush(self: TlsConnection) -> Result[(), Lost] = self.sending.change(fn(_) => self.connection.writeBytes(outgoing(self.session)))
@@ -149,9 +149,9 @@ export def TlsConnection.isQuiet(self: TlsConnection) -> bool = self.arrived.cha
 
 # Exactly this many bytes. It is an error if the other side sends less.
 export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[Vec[u8], Lost] = self.arrived.change(fn(arrived) =>
-    if count < 0: panic("nobody can read " + count.toString() + " bytes")
+    if count < 0: panic(f"nobody can read {count} bytes")
     while arrived.len() < count:
-        if not self.more(arrived.mut)?: return Err(ConnectionLost(message = self.peer.toString() + ": the connection ended too early"))
+        if not self.more(arrived.mut)?: return Err(ConnectionLost(message = f"{self.peer}: the connection ended too early"))
     let found = arrived.slice(0, count)
     arrived = arrived.slice(count, arrived.len())
     Ok(found))
@@ -167,7 +167,7 @@ export def TlsConnection.readLine(self: TlsConnection) -> Result[Option[String],
             let line = arrived.slice(0, end)
             arrived = arrived.slice(min(at + 1, arrived.len()), arrived.len())
             return Ok(Some(fromUtf8(line)?))
-        if at > 1048576: return Err(ConnectionLost(message = self.peer.toString() + ": a line is too long")))
+        if at > 1048576: return Err(ConnectionLost(message = f"{self.peer}: a line is too long")))
 
 # Sends all of it right away.
 export def TlsConnection.write(self: TlsConnection, text: String) -> Result[(), Lost] = self.writeBytes(text.bytes())
@@ -177,7 +177,7 @@ export def TlsConnection.writeBytes(self: TlsConnection, bytes: Vec[u8]) -> Resu
     while at < bytes.len():
         let end = min(at + 262144, bytes.len())
         let {reason, encrypted} = encrypt(self.session, bytes.slice(at, end))
-        if not reason.isEmpty(): return Err(ConnectionLost(message = self.peer.toString() + ": " + reason))
+        if not reason.isEmpty(): return Err(ConnectionLost(message = f"{self.peer}: {reason}"))
         self.connection.writeBytes(encrypted)?
         at = end
     Ok(()))

@@ -61,7 +61,7 @@ def FromToml & Written
 def type Address = {url: Url}
 def (FromToml & Address).fromToml(part: Part) -> Result[Address, Missing | WrongType] =
     let url = parseUrl(part.text()?).mapErr(fn(e) => WrongType(path = "url", message = "url: " + e.message))?
-    if url.path != "/": return Err(WrongType(path = "url", message = "url: a site has to be at the start of its address, and not in `" + url.path + "`"))
+    if url.path != "/": return Err(WrongType(path = "url", message = f"url: a site has to be at the start of its address, and not in `{url.path}`"))
     Ok({url})
 
 def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
@@ -90,7 +90,7 @@ def readTemplate(file: Path) -> Result[(String, Template), Mistake] =
 def readCopied(file: Path, start: Path) -> Result[File, Mistake] =
     let name = nameIn(file, start)
     let sum = sha256File(file).mapErr(fn({message}) => Mistake(path = file, line = 0, message = message))?
-    Ok({source = file, name, address = "/" + urlPath(name) + "?v=" + sum.toString().slice(0, 12)})
+    Ok({source = file, name, address = f"/{urlPath(name)}?v={sum.toString().slice(0, 12)}"})
 
 # Links
 
@@ -136,11 +136,11 @@ export def Site.render(self: Site, script: String) -> Result[Vec[Output], Mistak
     common.mut.addAll(self.files.items().map(fn(file) => (file.name, Value::Text(file.address))))
     # What a page says about itself comes before what is the same everywhere.
     let fill = fn(name: String, url: String, source: Path, own: Map[String, Value]) -> Result[Output, Mistake] =>
-        let template = self.templates.get(name).okOr(mistake(source, 0, "there is no `templates/" + name + ".html`"))?
+        let template = self.templates.get(name).okOr(mistake(source, 0, f"there is no `templates/{name}.html`"))?
         let text = template.fill(self.templates, fn(name) => match own.get(name):
             | Some(value) => Some(value.share)
             | None => common.get(name).shared())
-        Ok(output(fileOf(url), text.mapErr(fn({name, line, message}) => mistake(path("templates") / (name + ".html"), line, message + ", for " + source.toString()))?))
+        Ok(output(fileOf(url), text.mapErr(fn({name, line, message}) => mistake(path("templates") / (name + ".html"), line, f"{message}, for {source}"))?))
     let pages = self.pages.parallelMap(fn(page) =>
         let own = entry(page)
         own.mut.set("content", Html(toHtml(page.blocks, fn(link) => self.shownAddress(page, link))))
@@ -179,7 +179,7 @@ def Site.tags(self: Site) -> Vec[(String, Vec[ref Page])] =
     all.mut.sortBy(fn((tag, _)) => tag.toLower())
     all
 
-def tagUrl(tag: String) -> String = "/tags/" + urlPath(tag.toLower().replace(" ", "-")) + "/"
+def tagUrl(tag: String) -> String = f"/tags/{urlPath(tag.toLower().replace(" ", "-"))}/"
 def tagEntry(tag: String) -> Map[String, Value] = toMap([("name", Text(tag)), ("url", Text(tagUrl(tag)))])
 
 # What templates know about a page in a list
@@ -199,30 +199,39 @@ def searchEntry(page: {title: String, url: String, blocks: Vec[Block]}) -> Json 
 ])
 
 export def sitemap(url: Url, pages: Vec[T]) -> String for T: {url: String} =
-    let places = pages.items().map(fn(page) => "  <url><loc>" + escapeHtml(url.origin() + page.url) + "</loc></url>\n").join("")
-    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" + places + "</urlset>\n"
+    let places = pages.items().map(fn(page) => f"  <url><loc>{escapeHtml(url.origin() + page.url)}</loc></url>\n").join("")
+    f"""
+    <?xml version="1.0" encoding="utf-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    {places}</urlset>
+
+    """
 
 # For programs that tell their users about new pages, as Atom
 export def feed(settings: {title: String, url: Url}, posts: Vec[T]) -> String for T: {title: String, url: String, date: Option[Date], blocks: Vec[Block]} =
     let start = settings.url.origin()
-    let time = fn(date: Option[Date]) => date.or(today(Utc)).toString() + "T00:00:00Z"
-    let entries = posts.items().take(20).map(fn(post) => join([
-        "  <entry>",
-        "    <title>" + escapeHtml(post.title) + "</title>",
-        "    <id>" + escapeHtml(start + post.url) + "</id>",
-        "    <link href=\"" + escapeHtml(start + post.url) + "\"/>",
-        "    <updated>" + time(post.date) + "</updated>",
-        "    <summary>" + escapeHtml(summary(post)) + "</summary>",
-        "  </entry>",
-    ], "\n") + "\n").join("")
-    join([
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
-        "<feed xmlns=\"http://www.w3.org/2005/Atom\">",
-        "  <title>" + escapeHtml(settings.title) + "</title>",
-        "  <id>" + escapeHtml(start) + "/</id>",
-        "  <author><name>" + escapeHtml(settings.title) + "</name></author>",
-        "  <updated>" + time(posts.first().map(fn(post) => post.date).or(None)) + "</updated>",
-    ], "\n") + "\n" + entries + "</feed>\n"
+    let time = fn(date: Option[Date]) => f"{date.or(today(Utc))}T00:00:00Z"
+    let entries = posts.items().take(20).map(fn(post) => f"""
+          <entry>
+            <title>{escapeHtml(post.title)}</title>
+            <id>{escapeHtml(start + post.url)}</id>
+            <link href="{escapeHtml(start + post.url)}"/>
+            <updated>{time(post.date)}</updated>
+            <summary>{escapeHtml(summary(post))}</summary>
+          </entry>
+
+        """).join("")
+    let newest = posts.first().map(fn(post) => post.date).or(None)
+    f"""
+    <?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>{escapeHtml(settings.title)}</title>
+      <id>{escapeHtml(start)}/</id>
+      <author><name>{escapeHtml(settings.title)}</name></author>
+      <updated>{time(newest)}</updated>
+    {entries}</feed>
+
+    """
 
 # Links that a page shows only have the path, so that the site works at every address.
 def Site.shownAddress(self: Site, page: {name: String}, link: String) -> String = match self.address(page, link):

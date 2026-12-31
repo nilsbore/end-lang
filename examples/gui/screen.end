@@ -47,8 +47,7 @@ def type Node without copy = {
 export def type Work = {computed: i32, made: i32, changed: i32, moved: i32, removed: i32}
 def no_work: Work = {computed = 0, made = 0, changed = 0, moved = 0, removed = 0}
 def (ToString & Work).toString(self: Work) -> String =
-    "computed " + self.computed.toString() + ", made " + self.made.toString() + ", changed " + self.changed.toString()
-        + ", moved " + self.moved.toString() + ", removed " + self.removed.toString()
+    f"computed {self.computed}, made {self.made}, changed {self.changed}, moved {self.moved}, removed {self.removed}"
 
 export def type Screen without copy = {private ui: Ui, private nodes: Map[i32, Node], private root: i32, private changes: Vec[Change], private work: Work}
 
@@ -199,11 +198,11 @@ def Screen.lines(self: Screen, id: i32, number: mut i32) -> Vec[String] =
     | Label(_) => ()
     | Group(_) => ()
     | _ => number = number + 1
-    let tag = "[" + number.toString() + "] "
+    let tag = f"[{number}] "
     match node.look:
     | Label(value) => [value]
-    | Press(label) => [tag + "(" + label + ")"]
-    | Input(label, value) => [tag + label + ": " + value + "_"]
+    | Press(label) => [f"{tag}({label})"]
+    | Input(label, value) => [f"{tag}{label}: {value}_"]
     | Check(label, on) => [tag + (if on: "[x] " else: "[ ] ") + label]
     | Group(is_row) =>
         let parts = node.children.map(fn(child) => self.lines(child, number.mut))

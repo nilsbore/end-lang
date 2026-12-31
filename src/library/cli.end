@@ -75,7 +75,7 @@ def Cli.help(self: Cli, about: String) -> String =
     let width = shown.fold(0, fn(width, (name, _)) => max(width, name.graphemes().count()))
     lines.mut.push("")
     for (name, about) in shown:
-        lines.mut.push("  " + name.padEnd(width + 2) + about)
+        lines.mut.push(f"  {name.padEnd(width + 2)}{about}")
     join(lines.map(fn(line) => line.trimEnd()), "\n")
 
 def is_option(word: String) -> bool =
@@ -85,11 +85,11 @@ def is_option(word: String) -> bool =
 def Cli.finish(self: mut Cli) -> () =
     for word in self.words.share:
         if is_option(word): self.mut.unknown(word)
-        else: self.problems.mut.push("`" + word + "` is one argument too many")
-    for word in self.others.share: self.problems.mut.push("`" + word + "` is one argument too many")
+        else: self.problems.mut.push(f"`{word}` is one argument too many")
+    for word in self.others.share: self.problems.mut.push(f"`{word}` is one argument too many")
 
 def Cli.unknown(self: mut Cli, word: String) -> () =
-    self.problems.mut.push("there is no option `" + name_of(word) + "`" + suggestion(name_of(word), self.known))
+    self.problems.mut.push(f"there is no option `{name_of(word)}`{suggestion(name_of(word), self.known)}")
 
 # The one that was probably meant, if there is one with only a few other letters.
 export def closest(name: String, others: Vec[String]) -> Option[String] =
@@ -117,7 +117,7 @@ def distance(a: Vec[char], b: Vec[char]) -> i32 =
     row[b.len()]
 
 export def suggestion(name: String, others: Vec[String]) -> String =
-    closest(name, others).map(fn(other) => ". Did you mean `" + other + "`?").or("")
+    closest(name, others).map(fn(other) => f". Did you mean `{other}`?").or("")
 
 def name_of(word: String) -> String = match word.find("="):
     | Some(at) => word.slice(0, at)
@@ -125,12 +125,12 @@ def name_of(word: String) -> String = match word.find("="):
 
 # `--jobs -j` as `["--jobs", "-j"]`
 def Cli.declare(self: mut Cli, names: String, shown: String, about: String) -> Vec[String] =
-    if self.has_arguments: panic("ask for the option `" + names + "` before the arguments, since those are what is left")
+    if self.has_arguments: panic(f"ask for the option `{names}` before the arguments, since those are what is left")
     let all = names.split(" ")
     for name in all:
         let is_fine = name.startsWith("--") and name.len() > 3 or name.startsWith("-") and name.chars().count() == 2 and name != "--"
-        if not is_fine: panic("an option is written as `--name`, or `--name -n` with a short form, not `" + names + "`")
-        if self.known.contains(name): panic("the option `" + name + "` is there twice")
+        if not is_fine: panic(f"an option is written as `--name`, or `--name -n` with a short form, not `{names}`")
+        if self.known.contains(name): panic(f"the option `{name}` is there twice")
         self.known.mut.push(name)
     self.shown.mut.push((shown, about))
     all
@@ -139,7 +139,7 @@ def Cli.declare(self: mut Cli, names: String, shown: String, about: String) -> V
 export def Cli.flag(self: mut Cli, names: String, about: String) -> bool =
     let all = self.mut.declare(names, names, about)
     for word in self.words:
-        if word.contains("=") and all.contains(name_of(word)): self.problems.mut.push("`" + name_of(word) + "` takes no value")
+        if word.contains("=") and all.contains(name_of(word)): self.problems.mut.push(f"`{name_of(word)}` takes no value")
     let left = self.words.filter(fn(word) => not all.contains(name_of(word)))
     let is_there = left.len() < self.words.len()
     self.words = left.give
@@ -159,7 +159,7 @@ export def Cli.options(self: mut Cli, names: String, about: String) -> Vec[Strin
         elif i + 1 < self.words.len() and not is_option(self.words[i + 1]):
             i = i + 1
             values.mut.push(self.words[i])
-        else: self.problems.mut.push("`" + name + "` needs a value. If it starts with `-`, write `" + name + "=...`")
+        else: self.problems.mut.push(f"`{name}` needs a value. If it starts with `-`, write `{name}=...`")
         i = i + 1
     self.words = left.give
     values
@@ -167,15 +167,15 @@ export def Cli.options(self: mut Cli, names: String, about: String) -> Vec[Strin
 # The value of an option, if it is there: `--out file` or `--out=file`.
 export def Cli.option(self: mut Cli, names: String, about: String) -> Option[String] =
     let values = self.mut.options(names, about)
-    if values.len() > 1: self.problems.mut.push("`" + names.split(" ")[0] + "` is there " + values.len().toString() + " times")
+    if values.len() > 1: self.problems.mut.push(f"`{names.split(" ")[0]}` is there {values.len()} times")
     values.first()
 
 # An integer that is in the range, which does not include its end.
 export def Cli.number(self: mut Cli, names: String, about: String, numbers: Range) -> Option[i32] =
     let text = self.mut.option(names, about)?
     if let Some(n) = text.toInt() and n >= i64(numbers.start) and n < i64(numbers.end): return Some(i32(n))
-    let allowed = numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
-    self.problems.mut.push("`" + names.split(" ")[0] + "` should be a number from " + allowed + ", not `" + text + "`")
+    let allowed = f"{numbers.start} to {i64(numbers.end) - 1}"
+    self.problems.mut.push(f"`{names.split(" ")[0]}` should be a number from {allowed}, not `{text}`")
     None
 
 # Something else that is wrong, such as two options that do not fit together. It is shown with all other mistakes, and the program ends then.
@@ -187,7 +187,7 @@ export def Cli.eachParsed(self: mut Cli, names: String, about: String, read: (St
     for text in self.mut.options(names, about):
         match read(text):
         | Ok(value) => found.mut.push(value.give)
-        | Err({message}) => self.problems.mut.push("`" + names.split(" ")[0] + "`: " + message)
+        | Err({message}) => self.problems.mut.push(f"`{names.split(" ")[0]}`: {message}")
     found
 
 # What a function makes of the value, such as `cli.mut.parsed("--since", "the first day", parseDate)`. Its error is one of the mistakes.
@@ -196,14 +196,14 @@ export def Cli.parsed(self: mut Cli, names: String, about: String, read: (String
     match read(text):
     | Ok(value) => Some(value)
     | Err(e) =>
-        self.problems.mut.push("`" + names.split(" ")[0] + "`: " + e.message)
+        self.problems.mut.push(f"`{names.split(" ")[0]}`: {e.message}")
         None
 
 # One of these: `cli.mut.choice("--format", "how to write it", ["text", "json"])`.
 export def Cli.choice(self: mut Cli, names: String, about: String, choices: Vec[String]) -> Option[String] =
-    let text = self.mut.option(names, about + ": " + join(choices, ", "))?
+    let text = self.mut.option(names, f"{about}: {join(choices, ", ")}")?
     if choices.contains(text): return Some(text)
-    self.problems.mut.push("`" + names.split(" ")[0] + "` should be one of " + join(choices, ", ") + ", not `" + text + "`")
+    self.problems.mut.push(f"`{names.split(" ")[0]}` should be one of {join(choices, ", ")}, not `{text}`")
     None
 
 # The first argument, if the program does several things. Ask for it before the options, which can depend on it. Each choice has a
@@ -241,17 +241,17 @@ export def Cli.argument(self: mut Cli, name: String, about: String) -> String =
     match self.mut.next():
     | Some(word) => word
     | None =>
-        self.problems.mut.push(name + " is missing, " + about)
+        self.problems.mut.push(f"{name} is missing, {about}")
         ""
 
 export def Cli.optional(self: mut Cli, name: String, about: String) -> Option[String] =
-    self.usage.mut.push("[" + name + "]")
+    self.usage.mut.push(f"[{name}]")
     self.shown.mut.push((name, about))
     self.mut.next()
 
 # All that are left.
 export def Cli.rest(self: mut Cli, name: String, about: String) -> Vec[String] =
-    self.usage.mut.push("[" + name + "...]")
+    self.usage.mut.push(f"[{name}...]")
     self.shown.mut.push((name, about))
     let found: Vec[String] = []
     while true:

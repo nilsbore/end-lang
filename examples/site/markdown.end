@@ -32,10 +32,10 @@ export def type Title without copy = {level: i32, id: String, words: Vec[Inline]
 # `line` counts from the start of the text.
 export def type MarkdownError = {line: i32, message: String}
 
-def heading: Regex = regex("(#{1,6})\\s+(.+?)[\\s#]*").orPanic()
-def rule: Regex = regex(" {0,3}(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})").orPanic()
-def item: Regex = regex("( {0,3}(?:[-*+]|(\\d{1,9})[.)])\\s+)(.*)").orPanic()
-def fence: Regex = regex("(```+|~~~+)\\s*([^`\\s]*).*").orPanic()
+def heading: Regex = regex(r"(#{1,6})\s+(.+?)[\s#]*").orPanic()
+def rule: Regex = regex(r" {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})").orPanic()
+def item: Regex = regex(r"( {0,3}(?:[-*+]|(\d{1,9})[.)])\s+)(.*)").orPanic()
+def fence: Regex = regex(r"(```+|~~~+)\s*([^`\s]*).*").orPanic()
 
 export def parseMarkdown(text: String) -> Result[Vec[Block], MarkdownError] =
     let ids: Map[String, i32] = Map.new()
@@ -99,7 +99,7 @@ def code(lines: mut Lines) -> Result[Block, MarkdownError] =
     let (fence, language) = (opened.group(1).or(""), opened.group(2).or(""))
     lines.at = lines.at + 1
     let inside = lines.mut.takeWhile(fn(line) => line.text.trimEnd() != fence)
-    if lines.peek().isNone(): return Err({line = first.number, message = "this code never ends. It needs a line with `" + fence + "`"})
+    if lines.peek().isNone(): return Err({line = first.number, message = f"this code never ends. It needs a line with `{fence}`"})
     lines.at = lines.at + 1
     let text = inside.items().map(fn(line) => line.text + "\n").join("")
     if language != "csv": return Ok(Code(language, text))
@@ -128,11 +128,11 @@ def list(lines: mut Lines, ids: mut Map[String, i32]) -> Result[Block, MarkdownE
 
 # Small letters, digits and `-`. A second heading with the same words gets a number.
 def newId(ids: mut Map[String, i32], words: String) -> String =
-    let parts = regex("\\W+").orPanic().split(words.toLower()).filter(fn(part) => not part.isEmpty())
+    let parts = regex(r"\W+").orPanic().split(words.toLower()).filter(fn(part) => not part.isEmpty())
     let id = if parts.isEmpty(): "part" else: join(parts, "-")
     let count = ids.mut.at(id, 0)
     count = count + 1
-    if count == 1: id else: id + "-" + count.toString()
+    if count == 1: id else: f"{id}-{count}"
 
 # Parts of a line
 
@@ -154,7 +154,7 @@ def inlines(text: String) -> Vec[Inline] =
 # Whether the text starts with something else than a letter, and how long that is
 def special(text: String) -> Option[(Inline, i32)] =
     if text.startsWith("\n"): return Some((Break, 1))
-    if text.startsWith("\\") and text.len() > 1:
+    if text.startsWith(r"\") and text.len() > 1:
         let next = text.slice(1, text.len()).chars().peek()?
         return if next.isAlphanumeric(): None else: Some((Plain(next.toString()), 1 + next.utf8Len()))
     if text.startsWith("`"): return between(text, "`").map(fn(inside) => (CodeSpan(inside), inside.len() + 2))
@@ -241,15 +241,15 @@ export def toHtml(all: Vec[Block], link: (String) -> String) -> String = all.ite
 
 def html(block: Block, link: (String) -> String) -> String = match block:
     | Heading({level, id, words}) =>
-        let tag = "h" + level.toString()
-        "<" + tag + " id=\"" + escapeHtml(id) + "\">" + inlineHtml(words, link) + "</" + tag + ">\n"
-    | Paragraph(words) => "<p>" + inlineHtml(words, link) + "</p>\n"
+        let tag = f"h{level}"
+        f"<{tag} id=\"{escapeHtml(id)}\">{inlineHtml(words, link)}</{tag}>\n"
+    | Paragraph(words) => f"<p>{inlineHtml(words, link)}</p>\n"
     | Code(language, text) =>
-        let kind = if language.isEmpty(): "" else: " class=\"language-" + escapeHtml(language) + "\""
-        "<pre><code" + kind + ">" + escapeHtml(text) + "</code></pre>\n"
-    | Quote(inside) => "<blockquote>\n" + toHtml(inside, link) + "</blockquote>\n"
-    | Bullets(items) => "<ul>\n" + itemsHtml(items, link) + "</ul>\n"
-    | Numbers(first, items) => (if first == 1: "<ol>\n" else: "<ol start=\"" + first.toString() + "\">\n") + itemsHtml(items, link) + "</ol>\n"
+        let kind = if language.isEmpty(): "" else: f" class=\"language-{escapeHtml(language)}\""
+        f"<pre><code{kind}>{escapeHtml(text)}</code></pre>\n"
+    | Quote(inside) => f"<blockquote>\n{toHtml(inside, link)}</blockquote>\n"
+    | Bullets(items) => f"<ul>\n{itemsHtml(items, link)}</ul>\n"
+    | Numbers(first, items) => f"{(if first == 1: "<ol>\n" else: f"<ol start=\"{first}\">\n")}{itemsHtml(items, link)}</ol>\n"
     | Table(columns, rows) => "<table>\n" + rowHtml("th", columns) + rows.items().map(fn(row) => rowHtml("td", row)).join("") + "</table>\n"
     | Line => "<hr>\n"
 
@@ -258,16 +258,16 @@ def itemsHtml(items: Vec[Vec[Block]], link: (String) -> String) -> String = item
     let inside = match item.first():
         | Some(Paragraph(words)) => inlineHtml(words, link) + (if item.len() == 1: "" else: "\n" + toHtml(item.slice(1, item.len()), link))
         | _ => toHtml(item, link)
-    "<li>" + inside + "</li>\n").join("")
+    f"<li>{inside}</li>\n").join("")
 
 def rowHtml(tag: String, cells: Vec[String]) -> String =
-    "<tr>" + cells.items().map(fn(cell) => "<" + tag + ">" + escapeHtml(cell) + "</" + tag + ">").join("") + "</tr>\n"
+    "<tr>" + cells.items().map(fn(cell) => f"<{tag}>{escapeHtml(cell)}</{tag}>").join("") + "</tr>\n"
 
 def inlineHtml(words: Vec[Inline], link: (String) -> String) -> String = words.items().map(fn(part) => match part:
     | Plain(text) => escapeHtml(text)
-    | CodeSpan(text) => "<code>" + escapeHtml(text) + "</code>"
+    | CodeSpan(text) => f"<code>{escapeHtml(text)}</code>"
     | Break => "\n"
-    | Strong(inside) => "<strong>" + inlineHtml(inside, link) + "</strong>"
-    | Emphasis(inside) => "<em>" + inlineHtml(inside, link) + "</em>"
-    | Link(inside, url) => "<a href=\"" + escapeHtml(link(url)) + "\">" + inlineHtml(inside, link) + "</a>"
-    | Image(words, url) => "<img src=\"" + escapeHtml(link(url)) + "\" alt=\"" + escapeHtml(words) + "\">").join("")
+    | Strong(inside) => f"<strong>{inlineHtml(inside, link)}</strong>"
+    | Emphasis(inside) => f"<em>{inlineHtml(inside, link)}</em>"
+    | Link(inside, url) => f"<a href=\"{escapeHtml(link(url))}\">{inlineHtml(inside, link)}</a>"
+    | Image(words, url) => f"<img src=\"{escapeHtml(link(url))}\" alt=\"{escapeHtml(words)}\">").join("")

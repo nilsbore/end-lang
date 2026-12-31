@@ -17,7 +17,7 @@
 export def type CsvError = {line: i32, message: String}
 def (ToString & CsvError).toString(self: CsvError) -> String = self.message
 
-def mistake(line: i32, what: String) -> CsvError = {line, message = "line " + line.toString() + ": " + what}
+def mistake(line: i32, what: String) -> CsvError = {line, message = f"line {line}: {what}"}
 
 export def type Table without copy = {columns: Vec[String], rows: Vec[Row]}
 
@@ -37,7 +37,7 @@ export def Row.values(self: Row) -> Vec[String] = self.values.share
 # An error if there is no such column, so that a misspelled name is not taken for an empty value.
 export def Row.text(self: Row, column: String) -> Result[String, CsvError] = match self.columns.find(column):
     | Some(at) => Ok(self.values[at])
-    | None => Err(mistake(self.line, "there is no column `" + column + "`, only `" + self.columns.items().join("`, `") + "`"))
+    | None => Err(mistake(self.line, f"there is no column `{column}`, only `{self.columns.items().join("`, `")}`"))
 
 # `None` if there is nothing in it.
 export def Row.optional(self: Row, column: String) -> Result[Option[String], CsvError] =
@@ -52,7 +52,7 @@ export def Row.number(self: Row, column: String) -> Result[f64, CsvError] =
 # What `parse` makes of the text. `what` is for the error: `row.parsed("day", "a date", fn(text) => parseDate(text).ok())?`
 export def Row.parsed(self: Row, column: String, what: String, parse: (String) -> Option[T]) -> Result[T, CsvError] for T: type =
     let text = self.text(column)?
-    parse(text).okOr(mistake(self.line, "`" + text + "` in the column `" + column + "` is not " + what))
+    parse(text).okOr(mistake(self.line, f"`{text}` in the column `{column}` is not {what}"))
 
 # Goes through the rows without keeping them. Each item can be an error, after which there are no more.
 export def csvRows(lines: given I, separator: char = ',') -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
@@ -63,7 +63,7 @@ export def csvRows(lines: given I, separator: char = ',') -> Result[CsvRows[I], 
     # Programs of Microsoft write this in front of a text.
     columns[0] = columns[0].stripPrefix("\u{feff}").or(columns[0])
     for (at, name) in columns.items().enumerate():
-        if columns.find(name) != Some(at): return Err(mistake(1, "there are two columns `" + name + "`"))
+        if columns.find(name) != Some(at): return Err(mistake(1, f"there are two columns `{name}`"))
     rows.columns = columns.give
     Ok(rows)
 
@@ -85,7 +85,7 @@ def (Iterate[Result[Row, CsvError]] & CsvRows[I]).next(self: mut CsvRows[I]) -> 
     | Ok(Some(values)) =>
         let (expected, found) = (self.columns.len(), values.len())
         if found == expected: Some(Ok({line, columns = self.columns.share, values.give}))
-        else: Some(Err(mistake(line, "there are " + found.toString() + " values for " + expected.toString() + " columns")))
+        else: Some(Err(mistake(line, f"there are {found} values for {expected} columns")))
 
 # Those of the next row, which can go over several lines. Empty lines are left out.
 def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvError] for I: Iterate[String] =
@@ -117,7 +117,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
             if rest.isEmpty(): return Ok(Some(values))
             match rest.stripPrefix(self.separator):
             | Some(after) => rest = after
-            | None => return Err(mistake(self.line, "after a closing `\"` comes `" + self.separator + "` or the end of the line"))
+            | None => return Err(mistake(self.line, f"after a closing `\"` comes `{self.separator}` or the end of the line"))
         else:
             let (value, after) = match rest.splitOnce(self.separator):
                 | Some((value, after)) => (value, Some(after))
@@ -137,7 +137,7 @@ export def toCsv(columns: Vec[String], rows: Vec[Vec[String]], separator: char =
     let lines = [csvLine(columns, separator)]
     for row in rows:
         if row.len() != columns.len():
-            panic("a row has " + row.len().toString() + " values for " + columns.len().toString() + " columns")
+            panic(f"a row has {row.len()} values for {columns.len()} columns")
         lines.mut.push(csvLine(row, separator))
     lines.items().join("")
 
@@ -149,5 +149,5 @@ export def csvLine(values: Vec[String], separator: char = ',') -> String =
     if values.len() == 1 and values[0].isEmpty(): return "\"\"\n"
     let quoted = fn(value: String) =>
         let has_special = value.contains(separator) or value.contains("\"") or value.contains("\n") or value.contains("\r")
-        if has_special: "\"" + value.replace("\"", "\"\"") + "\"" else: value
+        if has_special: f"\"{value.replace("\"", "\"\"")}\"" else: value
     values.items().map(quoted).join(separator) + "\n"

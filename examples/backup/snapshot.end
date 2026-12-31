@@ -59,19 +59,19 @@ def (ToJson & Snapshot).toJson(self: Snapshot) -> Json = object([
 export def sortable(moment: Moment) -> String =
     let text = moment.text(Utc).stripSuffix("Z").or("").replace("-", "").replace(":", "")
     let (second, fraction) = text.splitOnce(".").or((text, ""))
-    second + (fraction + "000").slice(0, 3) + "Z"
+    f"{second}{(fraction + "000").slice(0, 3)}Z"
 
 # Gives its name.
 export def writeSnapshot(store: Store, snapshot: Snapshot) -> Result[String, StoreError] =
     let bytes = snapshot.toJson().toString().bytes()
-    let name = snapshots + sortable(snapshot.made) + "-" + sumOf(bytes).slice(0, 16)
+    let name = f"{snapshots}{sortable(snapshot.made)}-{sumOf(bytes).slice(0, 16)}"
     store.write(name, gzip(bytes))?
     Ok(name)
 
 export def readSnapshot(store: Store, name: String) -> Result[Snapshot, NotStored | Damaged | StoreError] =
     let bytes = opened(name, store.read(name)?)?
     let snapshot = parseSnapshot(fromUtf8Lossy(bytes))
-    snapshot.give.mapErr(fn(e) => Damaged(message = name + " is not a snapshot that this version knows: " + e.message))
+    snapshot.give.mapErr(fn(e) => Damaged(message = f"{name} is not a snapshot that this version knows: {e.message}"))
 
 def type Unknown = {message: String}
 
@@ -91,7 +91,7 @@ def sum: Regex = regex("[0-9a-f]{64}").orPanic()
 
 def placeIn(part: Part) -> Result[String, Missing | WrongType | Unknown] =
     let place = part.get("path")?.text()?
-    if isInside(place): Ok(place) else: Err(Unknown(message = "`" + place + "` would be outside of the directory"))
+    if isInside(place): Ok(place) else: Err(Unknown(message = f"`{place}` would be outside of the directory"))
 
 def parseFolder(part: Part) -> Result[Folder, Missing | WrongType | BadDate | BadPermissions | Unknown] =
     Ok({path = placeIn(part)?, modified = parseMoment(part.get("modified")?.text()?)?, permissions = parsePermissions(part.get("permissions")?.text()?)?})
@@ -99,9 +99,9 @@ def parseFolder(part: Part) -> Result[Folder, Missing | WrongType | BadDate | Ba
 def parseSaved(part: Part) -> Result[Saved, Missing | WrongType | BadDate | BadPermissions | Unknown] =
     let {path = place, modified, permissions} = parseFolder(part)?
     let sums = part.get("sums")?.listOf(fn(sum) => sum.text())?
-    if not sums.all(fn(one) => sum.fits(one).isSome()): return Err(Unknown(message = "`" + place + "` has a checksum that is none"))
+    if not sums.all(fn(one) => sum.fits(one).isSome()): return Err(Unknown(message = f"`{place}` has a checksum that is none"))
     Ok({path = place, size = part.get("size")?.integer()?, modified, permissions, sums.give})
 
 # Whether it stays inside of a directory, on every system
 export def isInside(place: String) -> bool =
-    not place.contains("\\") and not place.contains(":") and not place.contains("\0") and not place.split("/").any(fn(part) => part.isEmpty() or part == "." or part == "..")
+    not place.contains(r"\") and not place.contains(":") and not place.contains("\0") and not place.split("/").any(fn(part) => part.isEmpty() or part == "." or part == "..")

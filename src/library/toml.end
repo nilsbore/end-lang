@@ -38,7 +38,7 @@ export def type Part without copy = {value: Value, path: String, private is_ther
 export def Value.root(self: Value) -> Part = {value = self.share, path = "", is_there = true}
 
 def Part.inside(self: Part, key: String) -> String = if self.path.isEmpty(): key
-else: self.path + "." + key
+else: f"{self.path}.{key}"
 
 # What is in a table with this key.
 export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType] =
@@ -59,7 +59,7 @@ export def Part.find(self: Part, key: String) -> Result[Option[Part], WrongType]
 def Part.wrong(self: Part, expected: String) -> WrongType =
     let name = if self.path.isEmpty(): "the document"
     else: self.path
-    {path = self.path, message = name + " should be " + expected + ", but is " + self.value.kind()}
+    {path = self.path, message = f"{name} should be {expected}, but is {self.value.kind()}"}
 
 export def Part.text(self: Part) -> Result[String, WrongType] = match self.value:
     | Text(text) => Ok(text)
@@ -73,8 +73,8 @@ export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value
 export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
     let value = self.integer()?
     if value >= i64(numbers.start) and value < i64(numbers.end): return Ok(i32(value))
-    let expected = "from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()
-    Err(WrongType(path = self.path, message = self.path + " should be " + expected + ", but is " + value.toString()))
+    let expected = f"from {numbers.start} to {i64(numbers.end) - 1}"
+    Err(WrongType(path = self.path, message = f"{self.path} should be {expected}, but is {value}"))
 
 # Integers are fine as well.
 export def Part.number(self: Part) -> Result[f64, WrongType] = match self.value:
@@ -102,7 +102,7 @@ export def Part.moment(self: Part) -> Result[Moment, WrongType] = match self.val
 export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
     | List(items) =>
         let parts: Vec[Part] = []
-        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]", is_there = true})
+        for item in items: parts.mut.push({value = item.share, path = f"{self.path}[{parts.len()}]", is_there = true})
         Ok(parts)
     | _ => Err(self.wrong("a list"))
 
@@ -131,7 +131,7 @@ export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = 
 export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
     for (key, part) in self.entries()?:
         if not keys.contains(key):
-            return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
+            return Err(WrongType(path = part.path, message = f"{part.path} has no meaning. There can be {join(keys, ", ")}"))
     Ok(())
 
 # Reading into types
@@ -180,18 +180,18 @@ def Part.variant(self: Part) -> Result[(String, Option[Part]), WrongType] = matc
     | _ => Err(self.wrong("the name of a variant, or a table with that as its only key"))
 
 def Part.valuesOf(self: Part, name: String, inner: Option[Part], count: i32) -> Result[Vec[Part], WrongType] = match inner:
-    | None => if count == 0: Ok([]) else: Err(self.wrong("a table with the key " + name + ", since that has values"))
+    | None => if count == 0: Ok([]) else: Err(self.wrong(f"a table with the key {name}, since that has values"))
     | Some(part) =>
         if count == 0: return Err(WrongType(path = part.path, message = part.path + " has no values, so it should be only its name"))
         if count == 1: return Ok([part.share])
         let values = part.list()?
         if values.len() == count: return Ok(values)
-        Err(WrongType(path = part.path, message = part.path + " should have " + count.toString() + " values, but has " + values.len().toString()))
+        Err(WrongType(path = part.path, message = f"{part.path} should have {count} values, but has {values.len()}"))
 
 def Part.bounded(self: Part, least: i64, most: i64) -> Result[i64, WrongType] =
     let value = self.integer()?
     if value >= least and value <= most: return Ok(value)
-    let message = self.path + " should be from " + least.toString() + " to " + most.toString() + ", but is " + value.toString()
+    let message = f"{self.path} should be from {least} to {most}, but is {value}"
     Err(WrongType(path = self.path, message = message))
 
 def (FromToml & Value).fromToml(part: Part) -> Result[Value, Missing | WrongType] = if part.is_there: Ok(part.value.share) else: Err(part.wrong("something"))
@@ -234,26 +234,26 @@ export def Value.kind(self: Value) -> String = match self:
 export def table(entries: Vec[(String, Value)]) -> Value =
     let found: Map[String, Value] = Map.new()
     for (key, value) in entries:
-        if found.contains(key): panic("the key `" + key + "` is there twice")
+        if found.contains(key): panic(f"the key `{key}` is there twice")
         found[key] = value.share
     Table(found)
 
 def (ToString & Time).toString(self: Time) -> String =
-    let whole = self.hour.toDigits(2) + ":" + self.minute.toDigits(2) + ":" + self.second.toDigits(2)
+    let whole = f"{self.hour:02}:{self.minute:02}:{self.second:02}"
     let fraction = self.nanosecond.toDigits(9)
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
-    if fraction.isEmpty(): whole else: whole + "." + fraction
+    if fraction.isEmpty(): whole else: f"{whole}.{fraction}"
 
 def offsetText(minutes: i32) -> String =
     if minutes == 0: return "Z"
     let size = if minutes < 0: -minutes else: minutes
-    (if minutes < 0: "-" else: "+") + (size / 60).toDigits(2) + ":" + (size % 60).toDigits(2)
+    f"{(if minutes < 0: "-" else: "+")}{size / 60:02}:{size % 60:02}"
 
 # Reading
 
 export def type TomlError = {line: i32, column: i32, message: String}
 def (ToString & TomlError).toString(self: TomlError) -> String =
-    "line " + self.line.toString() + ", column " + self.column.toString() + ": " + self.message
+    f"line {self.line}, column {self.column}: {self.message}"
 
 # How a table came to be decides what can be added to it later.
 def type Origin =
@@ -358,7 +358,7 @@ def add_value(table: mut Branch, path: Vec[String], at: i32, value: given Value)
     | Leaf(_) => Err(shown(path, at) + " has a value already")
     | Group(_) => Err(shown(path, at) + " is a list of tables already")
 
-def shown(path: Vec[String], last: i32) -> String = "`" + join(path.slice(0, last + 1), ".") + "`"
+def shown(path: Vec[String], last: i32) -> String = f"`{join(path.slice(0, last + 1), ".")}`"
 
 def finished(table: given Branch) -> Value =
     let entries: Map[String, Value] = Map.new()
@@ -379,7 +379,7 @@ def most_levels: i32 = 200
 
 def Parser.check_depth(self: Parser, more: i32) -> Result[(), TomlError] =
     if self.depth + more <= most_levels: Ok(())
-    else: Err(self.error("more than " + most_levels.toString() + " tables and lists inside each other"))
+    else: Err(self.error(f"more than {most_levels} tables and lists inside each other"))
 
 def Parser.error(self: Parser, message: String) -> TomlError = self.error_at(self.chars.offset(), message)
 
@@ -392,7 +392,7 @@ def Parser.next_shown(self: Parser) -> String = match self.chars.peek():
     | None => "the end of the file"
     | Some('\n') => "the end of the line"
     | Some('\r') => "the end of the line"
-    | Some(c) => "`" + c.toString() + "`"
+    | Some(c) => f"`{c}`"
 
 def Parser.eat(self: mut Parser, expected: char) -> bool = match self.chars.peek():
     | Some(c) =>
@@ -403,7 +403,7 @@ def Parser.eat(self: mut Parser, expected: char) -> bool = match self.chars.peek
 
 def Parser.expect_here(self: mut Parser, expected: char) -> Result[(), TomlError] =
     if self.mut.eat(expected): Ok(())
-    else: Err(self.error("expected `" + expected.toString() + "`, found " + self.next_shown()))
+    else: Err(self.error(f"expected `{expected}`, found {self.next_shown()}"))
 
 def Parser.expect(self: mut Parser, expected: char) -> Result[(), TomlError] =
     self.mut.skip_spaces()
@@ -430,7 +430,7 @@ def Parser.comment(self: mut Parser) -> Result[(), TomlError] =
         | Some('\r') =>
             let ahead = self.share
             if ahead.mut.line_break(): return Ok(())
-            return Err(self.error("a comment cannot have a `\\r` without a `\\n`"))
+            return Err(self.error(r"a comment cannot have a `\r` without a `\n`"))
         | Some(c) =>
             if is_forbidden(c): return Err(self.error("a comment cannot have control characters"))
             self.chars.mut.next()
@@ -617,7 +617,7 @@ def Parser.text_char(self: mut Parser, has_lines: bool) -> Result[(), TomlError]
     | Some(c) =>
         if has_lines and self.mut.line_break(): return Ok(())
         if c == '\n' or c == '\r': return Err(self.error("this text has no end in its line"))
-        if is_forbidden(c): return Err(self.error("a text cannot have control characters. Use an escape such as `\\u0000`"))
+        if is_forbidden(c): return Err(self.error(r"a text cannot have control characters. Use an escape such as `\u0000`"))
         self.chars.mut.next()
         Ok(())
 
@@ -633,7 +633,7 @@ def Parser.continues(self: mut Parser) -> bool =
             return true
 
 def Parser.escape(self: mut Parser) -> Result[String, TomlError] =
-    let error = self.error("unknown escape, as " + self.next_shown() + " after a `\\`")
+    let error = self.error(f"unknown escape, as {self.next_shown()} after a `\\`")
     Ok(match self.chars.mut.next():
         | Some('b') => "\x08"
         | Some('t') => "\t"
@@ -642,14 +642,14 @@ def Parser.escape(self: mut Parser) -> Result[String, TomlError] =
         | Some('r') => "\r"
         | Some('e') => "\x1b"
         | Some('"') => "\""
-        | Some('\\') => "\\"
+        | Some('\\') => r"\"
         | Some('x') => self.mut.code(2)?
         | Some('u') => self.mut.code(4)?
         | Some('U') => self.mut.code(8)?
         | _ => return Err(error))
 
 def Parser.code(self: mut Parser, length: i32) -> Result[String, TomlError] =
-    let error = self.error("expected the number of a character, with " + length.toString() + " hexadecimal digits")
+    let error = self.error(f"expected the number of a character, with {length} hexadecimal digits")
     let code = u32(0)
     for _ in range(0, length):
         let digit = hexDigit(self.chars.mut.next().okOr(error)?).okOr(error)?
@@ -682,7 +682,7 @@ def scalar(word: String) -> Result[Value, String] =
     if word.get(4, 5) == Some("-") and all_digits(word.slice(0, 4)): return date_time(word)
     if word.get(2, 3) == Some(":"): return Ok(LocalTime(time(word)?))
     let is_number = word.chars().peek().map(fn(c) => c.isDigit() or c == '+' or c == '-').or(false)
-    if not is_number: return Err("`" + word + "` is not a value. A text needs quotes")
+    if not is_number: return Err(f"`{word}` is not a value. A text needs quotes")
     number(word)
 
 def infinity: f64 = 1.0 / 0.0
@@ -696,7 +696,7 @@ def number(word: String) -> Result[Value, String] =
         match word.stripPrefix(prefix):
         | Some(digits) => return in_base(digits, i64(base)).map(fn(n) => Integer(n))
         | None => pass
-    let invalid = "`" + word + "` is not a number"
+    let invalid = f"`{word}` is not a number"
     let unsigned = word.stripPrefix("+").or(word.stripPrefix("-").or(word))
     let (mantissa, exponent) = match unsigned.replace("E", "e").splitOnce("e"):
         | Some((mantissa, exponent)) => (mantissa, Some(exponent))
@@ -710,10 +710,10 @@ def number(word: String) -> Result[Value, String] =
     if fraction.isNone() and exponent.isNone():
         return match (sign + digits).toInt():
             | Some(n) => Ok(Integer(n))
-            | None => Err("`" + word + "` does not fit into 64 bits")
+            | None => Err(f"`{word}` does not fit into 64 bits")
     let text = sign + digits
     match fraction:
-    | Some(fraction) => text = text + "." + without_underscores(fraction).okOr(invalid)?
+    | Some(fraction) => text = f"{text}.{without_underscores(fraction).okOr(invalid)?}"
     | None => pass
     match exponent:
     | Some(exponent) =>
@@ -729,24 +729,24 @@ def without_underscores(text: String) -> Option[String] =
     Some(text.replace("_", ""))
 
 def in_base(text: String, base: i64) -> Result[i64, String] =
-    let invalid = "`" + text + "` is not a number in base " + base.toString()
+    let invalid = f"`{text}` is not a number in base {base}"
     let n = i64(0)
     for part in text.split("_"):
         if part.isEmpty(): return Err(invalid)
         for c in part.chars():
             let digit = i64(hexDigit(c).okOr(invalid)?)
             if digit >= base: return Err(invalid)
-            if n > (9223372036854775807 - digit) / base: return Err("`" + text + "` does not fit into 64 bits")
+            if n > (9223372036854775807 - digit) / base: return Err(f"`{text}` does not fit into 64 bits")
             n = n * base + digit
     Ok(n)
 
 # Dates and times
 
 def date_time(word: String) -> Result[Value, String] =
-    let day = date(word.get(0, 10).okOr("`" + word + "` is not a date")?)?
+    let day = date(word.get(0, 10).okOr(f"`{word}` is not a date")?)?
     if word.len() == 10: return Ok(LocalDate(day))
     let separator = word.get(10, 11).or("")
-    if separator != "T" and separator != "t": return Err("`" + word + "` is not a date and time")
+    if separator != "T" and separator != "t": return Err(f"`{word}` is not a date and time")
     let rest = word.slice(11, word.len())
     match rest.toUpper().stripSuffix("Z"):
     | Some(rest) => return Ok(OffsetDateTime(day, time(rest)?, 0))
@@ -756,17 +756,17 @@ def date_time(word: String) -> Result[Value, String] =
     let sign = rest.get(cut, cut + 1).or("")
     if sign != "+" and sign != "-": return Ok(LocalDateTime(day, time(rest)?))
     let offset = rest.slice(cut + 1, rest.len())
-    let hours = two_digits(offset, 0, 23).okOr("the offset of `" + word + "` is not valid")?
-    let minutes = two_digits(offset, 3, 59).okOr("the offset of `" + word + "` is not valid")?
-    if offset.get(2, 3) != Some(":"): return Err("the offset of `" + word + "` is not valid")
+    let hours = two_digits(offset, 0, 23).okOr(f"the offset of `{word}` is not valid")?
+    let minutes = two_digits(offset, 3, 59).okOr(f"the offset of `{word}` is not valid")?
+    if offset.get(2, 3) != Some(":"): return Err(f"the offset of `{word}` is not valid")
     let size = hours * 60 + minutes
     Ok(OffsetDateTime(day, time(rest.slice(0, cut))?, if sign == "-": -size else: size))
 
-def date(text: String) -> Result[Date, String] = parseDate(text).mapErr(fn(_) => "`" + text + "` is not a date, or there is no such day")
+def date(text: String) -> Result[Date, String] = parseDate(text).mapErr(fn(_) => f"`{text}` is not a date, or there is no such day")
 
 # `07:32`, `07:32:05` or `07:32:05.25`
 def time(text: String) -> Result[Time, String] =
-    let invalid = "`" + text + "` is not a time"
+    let invalid = f"`{text}` is not a time"
     let hour = two_digits(text, 0, 23).okOr(invalid)?
     let minute = two_digits(text, 3, 59).okOr(invalid)?
     if text.get(2, 3) != Some(":"): return Err(invalid)
@@ -800,7 +800,7 @@ export def toToml(document: Value) -> String =
 def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () = match table:
     | Table(entries) =>
         for (key, value) in entries:
-            if not has_header(value): lines.mut.push(keyText(key) + " = " + inline(value))
+            if not has_header(value): lines.mut.push(f"{keyText(key)} = {inline(value)}")
         for (key, value) in entries:
             if has_header(value):
                 let inner = path.share
@@ -808,10 +808,10 @@ def write_table(table: Value, path: Vec[String], lines: mut Vec[String]) -> () =
                 match value:
                 | List(items) =>
                     for item in items:
-                        header("[[" + join(inner, ".") + "]]", lines.mut)
+                        header(f"[[{join(inner, ".")}]]", lines.mut)
                         write_table(item, inner, lines.mut)
                 | _ =>
-                    header("[" + join(inner, ".") + "]", lines.mut)
+                    header(f"[{join(inner, ".")}]", lines.mut)
                     write_table(value, inner, lines.mut)
     | _ => panic("only a table can be a document")
 
@@ -836,15 +836,15 @@ def inline(value: Value) -> String = match value:
     | List(items) => "[" + join(items.map(fn(item) => inline(item)), ", ") + "]"
     | Table(entries) =>
         let parts: Vec[String] = []
-        for (key, value) in entries: parts.mut.push(keyText(key) + " = " + inline(value))
-        if parts.isEmpty(): "{}" else: "{ " + join(parts, ", ") + " }"
+        for (key, value) in entries: parts.mut.push(f"{keyText(key)} = {inline(value)}")
+        if parts.isEmpty(): "{}" else: f"{{ {join(parts, ", ")} }}"
     | other => plain(other)
 
 def plain(value: Value) -> String = match value:
     | Integer(n) => n.toString()
     | Boolean(b) => b.toString()
-    | OffsetDateTime(date, time, offset) => date.toString() + "T" + time.toString() + offsetText(offset)
-    | LocalDateTime(date, time) => date.toString() + "T" + time.toString()
+    | OffsetDateTime(date, time, offset) => f"{date}T{time}{offsetText(offset)}"
+    | LocalDateTime(date, time) => f"{date}T{time}"
     | LocalDate(date) => date.toString()
     | LocalTime(time) => time.toString()
     | _ => panic("this has parts")
@@ -854,10 +854,10 @@ def floatText(x: f64) -> String = x.toString()
 def quoted(text: String) -> String =
     "\"" + text.chars().map(fn(c) => match c:
         | '"' => "\\\""
-        | '\\' => "\\\\"
-        | '\n' => "\\n"
-        | '\r' => "\\r"
-        | '\t' => "\\t"
-        | _ => if c < ' ' or c == '\x7f': "\\u00" + hex(u32(c) / 16) + hex(u32(c) % 16) else: c.toString()).join("") + "\""
+        | '\\' => r"\\"
+        | '\n' => r"\n"
+        | '\r' => r"\r"
+        | '\t' => r"\t"
+        | _ => if c < ' ' or c == '\x7f': f"\\u00{hex(u32(c) / 16)}{hex(u32(c) % 16)}" else: c.toString()).join("") + "\""
 
 def hex(digit: u32) -> String = "0123456789abcdef".slice(i32(digit), i32(digit) + 1)

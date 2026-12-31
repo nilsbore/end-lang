@@ -26,7 +26,7 @@ def (ToString & BadDigest).toString(self: BadDigest) -> String = self.message
 export def parseDigest(text: String) -> Result[Digest, BadDigest] =
     let bytes = parseHex(text)
     if bytes.len() == 32: Ok({bytes.give})
-    else: Err(BadDigest(message = "`" + text + "` is not a SHA-256 checksum, which has 64 hexadecimal digits"))
+    else: Err(BadDigest(message = f"`{text}` is not a SHA-256 checksum, which has 64 hexadecimal digits"))
 
 export def sha256(data: Vec[u8]) -> Digest = {bytes = hashOf(data)}
 
@@ -36,7 +36,7 @@ export def sha256Text(text: String) -> Digest = sha256(text.bytes())
 # Of a file of any size.
 export def sha256File(path: Path) -> Result[Digest, NotFound | NoPermission | IoError] =
     let {problem, reason, bytes} = hashFile(path.toString()).give
-    let message = path.toString() + ": " + reason
+    let message = f"{path}: {reason}"
     if problem == 0: Ok({bytes.give})
     elif problem == 1: Err(NotFound(path = path, message = message))
     elif problem == 2: Err(NoPermission(path = path, message = message))

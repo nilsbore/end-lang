@@ -40,7 +40,7 @@ export def type Store = {
     tidy: (Moment) -> Result[(), StoreError],
 }
 
-def names: Regex = regex("objects/[0-9a-f]{2}/[0-9a-f]{64}|snapshots/\\d{8}T\\d{9}Z-[0-9a-f]{16}|lock|format").orPanic()
+def names: Regex = regex(r"objects/[0-9a-f]{2}/[0-9a-f]{64}|snapshots/\d{8}T\d{9}Z-[0-9a-f]{16}|lock|format").orPanic()
 
 # Everything else is refused, so that a name never leads to a file outside of the store.
 export def isName(text: String) -> bool = names.fits(text).isSome()

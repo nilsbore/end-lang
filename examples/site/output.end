@@ -38,4 +38,4 @@ def written(target: Path) -> Vec[String] =
     let names = match readFile(target / listName):
         | Ok(text) => parseJson(text).map(fn(list) => list.root().listOf(fn(name) => name.text()).or([])).or([])
         | Err(_) => []
-    names.filter(fn(name) => not name.startsWith("/") and not name.contains("\\") and not name.contains(":") and not name.split("/").contains(".."))
+    names.filter(fn(name) => not name.startsWith("/") and not name.contains(r"\") and not name.contains(":") and not name.split("/").contains(".."))

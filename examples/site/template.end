@@ -28,7 +28,7 @@ def broken(name: String, line: i32, message: String) -> TemplateError = {name, l
 
 # Reading
 
-def tag: Regex = regex("\\{\\{\\s*([\\w./-]+)(?:\\s+([\\w.-]+))?\\s*\\}\\}").orPanic()
+def tag: Regex = regex(r"\{\{\s*([\w./-]+)(?:\s+([\w.-]+))?\s*\}\}").orPanic()
 
 # The text before a tag, and what is in it
 def type Tag = {before: String, word: String, about: String, line: i32}
@@ -43,7 +43,7 @@ export def parseTemplate(name: String, text: String) -> Result[Template, Templat
         at = found.end
     let tags = Tags(name = name, all = tags.give, at = 0)
     let (parts, end) = tags.mut.parts()?.give
-    if let Some(end) = end: return Err(broken(name, end.line, "there is nothing that `" + end.word + "` belongs to"))
+    if let Some(end) = end: return Err(broken(name, end.line, f"there is nothing that `{end.word}` belongs to"))
     parts.mut.push(Words(text.slice(at, text.len())))
     Ok({name, parts.give})
 
@@ -58,7 +58,7 @@ def Tags.parts(self: mut Tags) -> Result[(Vec[Part], Option[Tag]), TemplateError
         parts.mut.push(Words(before))
         let is_alone = word != "each" and word != "if" and word != "include"
         if is_alone != about.isEmpty():
-            return Err(broken(self.name, line, if is_alone: "`" + word + "` stands alone" else: "`" + word + "` needs a name"))
+            return Err(broken(self.name, line, if is_alone: f"`{word}` stands alone" else: f"`{word}` needs a name"))
         match word:
         | "end" => return Ok((parts, Some({before, word, about, line})))
         | "else" => return Ok((parts, Some({before, word, about, line})))
@@ -86,17 +86,17 @@ export def Template.fill(self: Template, all: Map[String, Template], names: Name
 
 def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names: Names, depth: i32) -> Result[String, TemplateError] =
     let texts: Vec[String] = []
-    let find = fn(name: String, line: i32) => names(name).okOr(broken(template.name, line, "there is no `" + name + "` here"))
+    let find = fn(name: String, line: i32) => names(name).okOr(broken(template.name, line, f"there is no `{name}` here"))
     for part in parts:
         texts.mut.push(match part:
             | Words(text) => text
             | Insert(name, line) => match find(name, line)?:
                 | Text(text) => escapeHtml(text)
                 | Html(text) => text
-                | _ => return Err(broken(template.name, line, "`" + name + "` is not a text"))
+                | _ => return Err(broken(template.name, line, f"`{name}` is not a text"))
             | Include(name, line) =>
-                let other = all.get(name).okOr(broken(template.name, line, "there is no template `" + name + "`"))?
-                if depth > 20: return Err(broken(template.name, line, "`" + name + "` includes itself"))
+                let other = all.get(name).okOr(broken(template.name, line, f"there is no template `{name}`"))?
+                if depth > 20: return Err(broken(template.name, line, f"`{name}` includes itself"))
                 fill(other, other.parts, all, names, depth + 1)?
             | If(name, line, inside, other) =>
                 let is_there = match find(name, line)?:
@@ -112,5 +112,5 @@ def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names
                         | None => names(name), depth))
                     let filled: Vec[String] = gatherOk(filled.give)?
                     join(filled, "")
-                | _ => return Err(broken(template.name, line, "`" + name + "` is not a list")))
+                | _ => return Err(broken(template.name, line, f"`{name}` is not a list")))
     Ok(join(texts, ""))

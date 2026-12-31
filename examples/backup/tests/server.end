@@ -14,7 +14,7 @@ from std.server import Server
 def secret: String = "a secret for tests"
 
 def serve(directory: Path, port: u16) -> Server = serveStore(directoryStore(directory), secret, "127.0.0.1", port, None).orPanic()
-def addressOf(server: Server) -> String = "http://" + server.address.toString()
+def addressOf(server: Server) -> String = f"http://{server.address}"
 
 def test "a store on another computer" =
     let place = temporaryDirectory().orPanic()
@@ -82,7 +82,7 @@ def test "a server that is away for a moment" =
     let port = server.address.port
     let store = patient(remoteStore(addressOf(server), secret).orPanic(), 10, milliseconds(20), fn(_) => ())
     makeDirectory(place.path / "data").orPanic()
-    for i in range(0, 60): writeFile(place.path / "data" / i.toString(), "file " + i.toString()).orPanic()
+    for i in range(0, 60): writeFile(place.path / "data" / i.toString(), f"file {i}").orPanic()
     let making = spawn(fn() => makeBackup(store, place.path / "data", []).orPanic())
     # In the middle of it
     while store.list("objects/").map(fn(names) => names.len()).or(0) < 5: sleep(milliseconds(1))

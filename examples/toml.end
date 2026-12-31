@@ -32,7 +32,7 @@ def task(cli: mut Cli) -> Task =
 
 # An error, and the file that it is in
 def type InFile = {path: Path, error: TomlError}
-def (ToString & InFile).toString(self: InFile) -> String = self.path.toString() + ": " + self.error.toString()
+def (ToString & InFile).toString(self: InFile) -> String = f"{self.path}: {self.error}"
 
 def load(path: Path) -> Result[Value, FileError | InFile] =
     parseToml(readFile(path)?).mapErr(fn(error) => InFile(path = path, error = error))
@@ -57,7 +57,7 @@ def main() -> Result[(), FileError | InFile | Missing | WrongType] =
     | Check(paths) =>
         for path in paths:
             load(path)?
-            print(path.toString() + ": fine")
+            print(f"{path}: fine")
     | Tidy(path) => print(toToml(load(path)?).trimEnd())
     | Convert(path, is_pretty) =>
         let found = json(load(path)?)

@@ -504,7 +504,7 @@ Choices made on the way, all open to change:
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
 - [ ] Code that the compiler writes: `const for`, what a trait offers, and any number of arguments
-- [ ] Values in texts: `f"{name} has {count:>8}"`
+- [x] Values in texts: `f"{name} has {count:>8}"`
 
 #### Threads
 
@@ -1356,7 +1356,7 @@ What was considered for type parameters:
 
 #### Values in texts
 
-**Decided (2026-12-31): a text with an `f` in front has values in it.** All of it is built, except that the library and the examples do not use it yet.
+**Decided (2026-12-31): a text with an `f` in front has values in it.** All of it is built.
 
 ```python
 print(f"{all.len()} links, {bad} lead nowhere")
@@ -1445,7 +1445,7 @@ With `f`, it made the lexer longer by more than a third, which is why everything
   Up to three parts are put together with `+`, which took 0.4 to 0.7 of the time of a list (2026-12-31). With five, both are the same
 - [x] 3. Formats. The lexer reads them, so what comes after a `:` and is none can say that an `if` needs parentheses
 - [x] `"""` and `r`, in the same places as step 2
-- [ ] 4. The library and the examples use it wherever it is easier to read, and `CLAUDE.md` and `lang-design-summary.md` describe it
+- [x] 4. The library and the examples use it wherever it is easier to read (2026-12-31). `"a" + x` often is, and so is a value that is a text with braces or quotes of its own. `examples/site/start.end` shows best what `"""` is for
 
 #### Functions that change what they capture
 

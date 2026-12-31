@@ -26,7 +26,7 @@ export def type NetError = Unreachable | ConnectionLost | TimedOut
 export def type Address = {host: String, port: u16}
 def Equal & Address
 def (ToString & Address).toString(self: Address) -> String =
-    (if self.host.contains(":"): "[" + self.host + "]" else: self.host) + ":" + self.port.toString()
+    f"{(if self.host.contains(":"): f"[{self.host}]" else: self.host)}:{self.port}"
 
 # Such as `example.org:80` or `[::1]:80`.
 export def parseAddress(text: String) -> Option[Address] =
@@ -45,7 +45,7 @@ export def parseAddress(text: String) -> Option[Address] =
 export def lookUp(host: String) -> Result[Vec[String], Unreachable] =
     let {reason, found} = resolve(host)
     if reason.isEmpty(): Ok(found.split("\n"))
-    else: Err(Unreachable(message = "`" + host + "`: " + reason))
+    else: Err(Unreachable(message = f"`{host}`: {reason}"))
 
 # What goes through a connection arrives complete and in order, but not in the same pieces. So both sides need to know where something
 # ends, for example at the end of a line.
@@ -64,8 +64,8 @@ def MustUse & Connection
 export def connect(host: String, port: u16, limit: Duration = seconds(30)) -> Result[Connection, Unreachable | TimedOut] =
     let {problem, reason, input, output} = open_(host, i32(port), nanoseconds(limit)).give
     let address: Address = {host, port}
-    if problem == 2: return Err(TimedOut(message = address.toString() + " did not answer in " + limit.toString()))
-    let message = address.toString() + ": " + reason
+    if problem == 2: return Err(TimedOut(message = f"{address} did not answer in {limit}"))
+    let message = f"{address}: {reason}"
     match (input.give, output.give):
     | (Some(input), Some(output)) => Ok({peer = address, input.give, output.give, limit = -1})
     | _ => Err(Unreachable(message = message))
@@ -83,7 +83,7 @@ export def Connection.withoutLimit(self: given Connection) -> Connection =
     self
 
 def Connection.error(self: Connection, problem: i32, reason: String) -> ConnectionLost | TimedOut =
-    let message = self.peer.toString() + ": " + reason
+    let message = f"{self.peer}: {reason}"
     if problem == 2: TimedOut(message = message)
     else: ConnectionLost(message = message)
 
@@ -95,7 +95,7 @@ export def Connection.read(self: Connection) -> Result[Vec[u8], ConnectionLost |
 
 # Exactly this many bytes. It is an error if the other side sends less.
 export def Connection.readExactly(self: Connection, count: i32) -> Result[Vec[u8], ConnectionLost | TimedOut] =
-    if count < 0: panic("nobody can read " + count.toString() + " bytes")
+    if count < 0: panic(f"nobody can read {count} bytes")
     if count == 0: return Ok([])
     let {problem, reason, bytes} = receive(self.input, count, self.limit).give
     if problem == 0: Ok(bytes.give)
@@ -146,7 +146,7 @@ export def listen(host: String, port: u16) -> Result[Listener, Unreachable] =
     let address: Address = {host, port = u16(found)}
     match (socket.give, stopper.give):
     | (Some(socket), Some(stopper)) => Ok({address, socket.give, stopper.give})
-    | _ => Err(Unreachable(message = address.toString() + ": " + reason))
+    | _ => Err(Unreachable(message = f"{address}: {reason}"))
 
 # The next connection, or `None` after `stop`. `for connection in listener.share` takes one after the other.
 export def Listener.accept(self: Listener) -> Option[Connection] =
@@ -185,7 +185,7 @@ export def Udp.bind(host: String, port: u16) -> Result[Udp, Unreachable] =
     let address: Address = {host, port = u16(found)}
     match socket.give:
     | Some(socket) => Ok({address, socket.give, limit = -1})
-    | None => Err(Unreachable(message = address.toString() + ": " + reason))
+    | None => Err(Unreachable(message = f"{address}: {reason}"))
 
 # The longest time that `receive` waits.
 export def Udp.within(self: given Udp, limit: Duration) -> Udp =
@@ -196,14 +196,14 @@ export def Udp.within(self: given Udp, limit: Duration) -> Udp =
 export def Udp.send(self: Udp, to: Address, bytes: Vec[u8]) -> Result[(), Unreachable] =
     let {reason} = sendMessage(self.socket, to.host, i32(to.port), bytes)
     if reason.isEmpty(): Ok(())
-    else: Err(Unreachable(message = to.toString() + ": " + reason))
+    else: Err(Unreachable(message = f"{to}: {reason}"))
 
 # The next message, and who has sent it. Anybody can send one, and say that it comes from somebody else.
 export def Udp.receive(self: Udp) -> Result[(Vec[u8], Address), ConnectionLost | TimedOut] =
     let {problem, reason, bytes, host, port} = receiveMessage(self.socket, self.limit).give
     if problem == 0: Ok((bytes.give, {host, port = u16(port)}))
-    elif problem == 2: Err(TimedOut(message = self.address.toString() + ": " + reason))
-    else: Err(ConnectionLost(message = self.address.toString() + ": " + reason))
+    elif problem == 2: Err(TimedOut(message = f"{self.address}: {reason}"))
+    else: Err(ConnectionLost(message = f"{self.address}: {reason}"))
 
 # Both directions of a connection are something of their own, so that they can be used at the same time.
 def type Input without copy = c

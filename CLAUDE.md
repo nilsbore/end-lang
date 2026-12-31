@@ -743,7 +743,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   `pool.get(id)` is an `Option`, `let x = pool.mut.at(id)` can change it, `remove(id)`, `keepReachable(roots, links)`, `merge(other.give)`, and `for (id, x) in pool`. No two ids are the same, so one
   whose value is gone, or of another pool, gives `None`. `pool.share` is a snapshot. For values in a `Mutex`, `Weak.of(mutex)` does not keep it, and
   `weak.get()` is an `Option[Mutex[T]]`. Two values that have each other through a `Mutex` are never released otherwise
-- `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
+- `from std.regex import regex`: `regex(r"(?<year>\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
   has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
   is a text as a pattern
 - `from std.net import connect, listen, Udp`: a `Connection` has `readLine()?`, `read()?`, `write(text)?`, `lines()` and `within(seconds(10))`, without which it

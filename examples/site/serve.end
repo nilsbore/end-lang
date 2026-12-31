@@ -38,15 +38,15 @@ def follow(readers: Readers, socket: WebSocket) -> () =
     telling.wait()
 
 # `textContent`, so that a message stays a text
-def script: String = join([
-    "<script>",
-    "(() => { const socket = new WebSocket(location.origin.replace('http', 'ws') + '/.changes')",
-    "socket.onmessage = event => { if (event.data == 'changed') return location.reload()",
-    "const box = document.createElement('pre'); box.textContent = event.data",
-    "box.style = 'position:fixed;inset:auto 0 0 0;margin:0;padding:1rem;background:#fee;color:#900;white-space:pre-wrap'",
-    "document.body.append(box) } })()",
-    "</script>",
-], "\n")
+def script: String = """
+    <script>
+    (() => { const socket = new WebSocket(location.origin.replace('http', 'ws') + '/.changes')
+    socket.onmessage = event => { if (event.data == 'changed') return location.reload()
+    const box = document.createElement('pre'); box.textContent = event.data
+    box.style = 'position:fixed;inset:auto 0 0 0;margin:0;padding:1rem;background:#fee;color:#900;white-space:pre-wrap'
+    document.body.append(box) } })()
+    </script>
+    """
 
 def answer(request: Request, directory: Path, readers: Readers) -> Response =
     if request.path == "/.changes": return webSocket(request, fn(socket) => follow(readers, socket))
@@ -80,7 +80,7 @@ export def serve(directory: Path, port: u16, with_drafts: bool) -> Result[(), Fi
     let known = snapshot(directory)
     show(make())
     let server = startServer("127.0.0.1", port, fn(request) => answer(request, target, readers))?
-    print("http://" + server.address.toString())
+    print(f"http://{server.address}")
     while true:
         sleep(milliseconds(300))
         let now = snapshot(directory)

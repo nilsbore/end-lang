@@ -26,19 +26,19 @@ def during(all: Vec[T], month: i32) -> Vec[T] for T: {date: Date} = all.filter(f
 
 def named(all: Vec[T], name: String) -> Option[ref T] for T: {name: String} = all.items().filter(fn(x) => x.name == name).first()
 
-def label(to: {name: String, street: String, city: String}) -> String = to.name + ", " + to.street + ", " + to.city
+def label(to: {name: String, street: String, city: String}) -> String = f"{to.name}, {to.street}, {to.city}"
 
 def raise(x: mut {price: i64}, percent: i64) -> () =
     x.price = x.price * (100 + percent) / 100
 
-def euros(cents: i64) -> String = (cents / 100).toString() + "." + (cents % 100).toDigits(2)
+def euros(cents: i64) -> String = f"{cents / 100}.{cents % 100:02}"
 
 # The way of an order
 
 # This can fail with a `BadLine`, or a `BadDate` of the library. All that anybody needs is the message.
 def parseOrder(line: String) -> Result[Order, {message: String}] =
     let parts = line.split(",").map(fn(part) => part.trim())
-    let bad = BadLine(message = "cannot read `" + line + "`", line = line)
+    let bad = BadLine(message = f"cannot read `{line}`", line = line)
     if parts.len() != 5: return Err(bad)
     Ok({
         id = i32(parts[0].toInt().okOr(bad)?),
@@ -56,7 +56,7 @@ def pack(order: Priced) -> Packed = {**order, parcels = (order.count + 9) / 10}
 
 def slip(order: Packed, customers: Vec[Customer]) -> Result[String, Unknown] =
     let to = named(customers, order.customer).okOr({message = "no customer " + order.customer, id = order.id})?
-    Ok(order.parcels.toString() + " x " + order.item + " to " + label(to))
+    Ok(f"{order.parcels} x {order.item} to {label(to)}")
 
 # A result that is only used here needs no name
 def month(number: i32, sold: Vec[Packed], refunds: Vec[Refund], bought: Vec[Purchase]) -> {sold: i64, back: i64, spent: i64} = {
@@ -89,6 +89,6 @@ def main() -> Result[(), {message: String}] =
     for order in packed: print(slip(order, customers)?)
     for number in range(3, 5):
         let m = month(number, packed, refunds, bought)
-        print("month " + number.toString() + ": " + euros(m.sold) + " sold, " + euros(m.back) + " back, " + euros(m.spent) + " spent")
+        print(f"month {number}: {euros(m.sold)} sold, {euros(m.back)} back, {euros(m.spent)} spent")
     print("order from " + suppliers.map(fn(s) => label(s)).items().join("; "))
     Ok(())

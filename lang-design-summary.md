@@ -549,7 +549,7 @@ and compiled if somebody imports them:
 from std.regex import regex, BadRegex
 
 def main() -> Result[(), BadRegex] =
-    let date = regex("(?<year>\\d{4})-(?<month>\\d\\d)")?
+    let date = regex(r"(?<year>\d{4})-(?<month>\d\d)")?
     for found in date.findAll("from 2024-03 to 2025-04").give:
         print(found.named("month").or("") + "/" + found.named("year").or(""))
     Ok(())

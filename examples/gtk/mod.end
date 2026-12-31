@@ -38,8 +38,8 @@ export def Shown.outline(self: Shown) -> String = outline(self.widget)
 # As if somebody uses the first part whose line starts with this: clicks it, or writes `text` into it
 export def Shown.use(self: Shown, start: String, text: String) -> () =
     match self.outline().lines().items().enumerate().filter(fn((_, line)) => line.startsWith(start)).first():
-    | Some((at, _)) => if not use(self.widget, at, text): panic("nobody can use `" + start + "`")
-    | None => panic("there is no `" + start + "`")
+    | Some((at, _)) => if not use(self.widget, at, text): panic(f"nobody can use `{start}`")
+    | None => panic(f"there is no `{start}`")
 
 # `content` with bars to move it, if it is larger than the window
 export def scroll(content: Shown) -> Shown = {widget = scrolled(content.widget)}

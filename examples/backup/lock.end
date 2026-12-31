@@ -8,14 +8,14 @@ export def type Locked = {message: String}
 
 # Until nobody has the `Cleanup` any more
 export def lock(store: Store, what: String) -> Result[Cleanup, Locked | StoreError] =
-    let own = what + " since " + Moment.now().text(Local) + ", " + secretText(16)
+    let own = f"{what} since {Moment.now().text(Local)}, {secretText(16)}"
     match store.create("lock", own.bytes()):
     | Ok(_) => ()
     | Err(Taken) => match store.read("lock"):
         | Ok(bytes) =>
             let other = fromUtf8Lossy(bytes)
             # If an answer was lost, the second try finds the lock of the first.
-            if other != own: return Err(Locked(message = store.name + " is in use: " + other + ". If that one does not run any more, use `unlock`"))
+            if other != own: return Err(Locked(message = f"{store.name} is in use: {other}. If that one does not run any more, use `unlock`"))
         | Err(NotStored) => return Err(Locked(message = store.name + " was in use until now. Try it again"))
         | Err(other) => return Err(other)
     | Err(other) => return Err(other)

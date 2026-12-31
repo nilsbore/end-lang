@@ -44,8 +44,8 @@ export def Command.inside(self: given Command, directory: Path) -> Command =
 
 # Sets a variable of its environment. The others are those of this program.
 export def Command.variable(self: given Command, name: String, value: String) -> Command =
-    if name.isEmpty() or name.contains("="): panic("`" + name + "` cannot be the name of a variable")
-    self.variables.mut.push(name + "=" + value)
+    if name.isEmpty() or name.contains("="): panic(f"`{name}` cannot be the name of a variable")
+    self.variables.mut.push(f"{name}={value}")
     self
 
 # What it reads as its input.
@@ -99,8 +99,8 @@ export def Command.status(self: Command) -> Result[i32, NotStarted | TimedOut] =
     Ok(code)
 
 def Command.failed(self: Command, code: i32, errors: String) -> Failed =
-    let how = if code > 128 and not isWindows(): "was stopped by signal " + (code - 128).toString() else: "ended with code " + code.toString()
-    let message = "`" + self.words[0] + "` " + how + (if errors.isEmpty(): "" else: ": " + errors)
+    let how = if code > 128 and not isWindows(): f"was stopped by signal {code - 128}" else: f"ended with code {code}"
+    let message = f"`{self.words[0]}` {how}{(if errors.isEmpty(): "" else: ": " + errors)}"
     {code, errors, message}
 
 def isWindows() -> bool = builtin
@@ -109,10 +109,10 @@ def Command.start(self: Command, keeps_output: bool) -> Result[(i32, Vec[u8], St
     let limit = self.limit.map(fn(limit) => limit.toSeconds()).or(-1.0)
     let (problem, code, bytes, errors, reason) =
         runProcess(self.words, self.directory.toString(), self.variables, self.input.isSome(), self.input.or(""), keeps_output, limit)
-    if problem == 1: return Err(NotStarted(message = "`" + self.words[0] + "` cannot be started: " + reason))
+    if problem == 1: return Err(NotStarted(message = f"`{self.words[0]}` cannot be started: {reason}"))
     if problem == 2:
         let time = self.limit.or(seconds(0)).toString()
-        return Err(TimedOut(message = "`" + self.words[0] + "` was stopped, because it took longer than " + time))
+        return Err(TimedOut(message = f"`{self.words[0]}` was stopped, because it took longer than {time}"))
     Ok((code, bytes, fromUtf8Lossy(errors)))
 
 def runProcess(

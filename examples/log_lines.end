@@ -23,7 +23,7 @@ def main() -> i32 =
         return 2
     match copy_lines(words[0], path(words[1]), path(words[2])):
     | Ok(count) =>
-        print(count.toString() + " lines")
+        print(f"{count} lines")
         0
     | Err(error) =>
         printError(error.message)

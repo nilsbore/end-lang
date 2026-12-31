@@ -21,7 +21,7 @@ export def openStore(place: String) -> Result[Store, StoreError] =
     let store = anyStore(place)?
     match store.read("format"):
     | Ok(bytes) => if bytes == format.bytes(): Ok(store) else: Err(Refused(message = place + " was made by a newer version of this program"))
-    | Err(NotStored) => Err(Refused(message = "there is no store in " + place + ". Use `init` to make one"))
+    | Err(NotStored) => Err(Refused(message = f"there is no store in {place}. Use `init` to make one"))
     | Err(StoreError(e)) => Err(e)
 
 export def initStore(place: String) -> Result[Store, Taken | StoreError] =

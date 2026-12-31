@@ -38,12 +38,12 @@ def content(directory: Path) -> Map[String, String] =
             | Some(target) => found[name + "@"] = target.toString()
             | None =>
                 let {permissions, modified} = fileInfo(file).orPanic()
-                if file.isFile(): found[name] = permissions.toString() + " " + modified.toString() + " " + readFile(file).orPanic()
+                if file.isFile(): found[name] = f"{permissions} {modified} {readFile(file).orPanic()}"
                 else: found[name + "/"] = permissions.toString()
     found
 
 def restored(place: Place, name: String, number: i32) -> Map[String, String] =
-    let target = place.directory.path / ("restored" + number.toString())
+    let target = place.directory.path / f"restored{number}"
     let done = restore(place.store, readSnapshot(place.store, name).orPanic(), target).orPanic()
     assertEqual(done.failed.map(fn(one) => one.message), [])
     content(target)
@@ -84,7 +84,7 @@ def test "whatever fails, every backup is whole" =
     let expected: Map[String, Map[String, String]] = Map.new()
     let (worked, failed) = (0, 0)
     for step in range(0, 150):
-        write(place.source / ("file" + random.mut.within(range(0, 8)).toString()), "text " + random.mut.within(range(0, 60)).toString())
+        write(place.source / f"file{random.mut.within(range(0, 8))}", f"text {random.mut.within(range(0, 60))}")
         let store = flaky(place.store, step, 0.12)
         if random.mut.chance(0.2):
             # It can stop in the middle, too.
@@ -114,7 +114,7 @@ def test "what is restored is right, or reported" =
     let snapshot = readSnapshot(place.store, made.name).orPanic()
     let reported = 0
     for step in range(0, 60):
-        let target = place.directory.path / ("try" + step.toString())
+        let target = place.directory.path / f"try{step}"
         if let Some(done) = restore(flaky(place.store, step, 0.6), snapshot, target).ok(): reported = reported + done.failed.len()
         # Whatever is there has the right content. Nothing is half.
         for (name, text) in content(target): if not name.endsWith("/"): assertEqual((name, Some(text)), (name, expected.get(name)))
@@ -308,7 +308,7 @@ def test "no file could be stored" =
 # Somebody else could have made the store.
 def test "nothing outside of the directory" =
     assert(["a", "a/b", ".a", "a..b"].all(isInside))
-    assert(not ["..", "a/../b", "/a", "a//b", "a/", "c:x", "a\\b", ""].any(isInside))
+    assert(not ["..", "a/../b", "/a", "a//b", "a/", "c:x", r"a\b", ""].any(isInside))
     assertEqual(["lock", "../lock", "objects/ab/../../x", "snapshots/x", "format"].map(isName), [true, false, false, false, true])
     let text = "{\"version\": 2, \"made\": \"2024-05-01T00:00:00Z\", \"source\": \"/a\", \"directories\": [], \"links\": [], \"skipped\": [], \"files\": [{\"path\": \"../x\", \"size\": 1, \"modified\": \"2024-05-01T00:00:00Z\", \"permissions\": \"rw-r--r--\", \"sums\": []}]}"
     assertEqual(parseSnapshot(text).err().map(fn(e) => e.message), Some("`../x` would be outside of the directory"))

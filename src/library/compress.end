@@ -45,7 +45,7 @@ export def gunzipFile(source: Path, target: Path) -> Result[(), NotFound | NoPer
 def fileProblem(found: {problem: i32, reason: String, is_target: bool}, source: Path, target: Path) -> Option[NotFound | NoPermission | IoError | BadArchive] =
     let {problem, reason, is_target} = found
     let path = if is_target: target else: source
-    let message = path.toString() + ": " + reason
+    let message = f"{path}: {reason}"
     if problem == 0: None
     elif problem == 1: Some(NotFound(path = path, message = message))
     elif problem == 2: Some(NoPermission(path = path, message = message))
@@ -93,7 +93,7 @@ export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
         let length = i32(numberAt(bytes, here + 28, 2))
         let next = at + 46 + i64(length) + numberAt(bytes, here + 30, 2) + numberAt(bytes, here + 32, 2)
         if next > i64(end): return Err(bad("the list of files in this archive is damaged"))
-        let name = fromUtf8Lossy(bytes.slice(here + 46, here + 46 + length)).replace("\\", "/")
+        let name = fromUtf8Lossy(bytes.slice(here + 46, here + 46 + length)).replace(r"\", "/")
         let place = numberAt(bytes, here + 42, 4)
         if packed == 4294967295 or size == 4294967295 or place == 4294967295: return Err(bad("this archive is too large"))
         if place + 30 > i64(bytes.len()): return Err(bad("the list of files in this archive is damaged"))
@@ -118,7 +118,7 @@ export def Zip.find(self: Zip, name: String) -> Option[ZipEntry] =
 
 # What is in a file of the archive.
 export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
-    let wrong = fn(what: String) => bad("`" + entry.name + "`: " + what)
+    let wrong = fn(what: String) => bad(f"`{entry.name}`: {what}")
     if entry.is_secret: return Err(wrong("this needs a password, which is not supported"))
     let at = entry.at
     if numberAt(self.bytes, at, 4) != 67324752: return Err(wrong("this is damaged"))
@@ -140,8 +140,8 @@ export def Zip.extract(self: Zip, directory: Path, most: i64 = 1000000000) -> Re
     let left = most
     for entry in self.entries:
         left = left - entry.size
-        if left < 0: return Err(bad("the files have more than " + most.toString() + " bytes"))
-        if not isInside(entry.name): return Err(bad("`" + entry.name + "` would be outside of the directory"))
+        if left < 0: return Err(bad(f"the files have more than {most} bytes"))
+        if not isInside(entry.name): return Err(bad(f"`{entry.name}` would be outside of the directory"))
     makeDirectory(directory)?
     for entry in self.entries:
         let target = directory / entry.name
@@ -168,8 +168,8 @@ export def makeZip(files: Vec[(String, Vec[u8])]) -> Vec[u8] =
     let names: Set[String] = Set.new()
     if files.len() > 65534: panic("a zip archive has room for 65534 files")
     for (name, bytes) in files:
-        if not isInside(name) or name.endsWith("/"): panic("`" + name + "` cannot be the name of a file in an archive")
-        if not names.mut.add(name): panic("there are two files `" + name + "`")
+        if not isInside(name) or name.endsWith("/"): panic(f"`{name}` cannot be the name of a file in an archive")
+        if not names.mut.add(name): panic(f"there are two files `{name}`")
         let small = deflated(bytes, false)
         # Some things are only larger afterwards.
         let is_small = small.len() < bytes.len()
