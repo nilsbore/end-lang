@@ -47,6 +47,8 @@ pub struct Item {
     pub ty: Spanned<Type>,
     /// Only for a field: other modules do not see it.
     pub private: bool,
+    /// `lazy` in front of a field or parameter: the program computes its default once, and not the compiler.
+    pub is_lazy: bool,
     /// For a field or parameter: where the value after the `=` is, which is in `defaults` of the definition.
     pub default: Option<Span>,
 }
@@ -273,11 +275,20 @@ impl fmt::Display for Type {
     }
 }
 
-/// `= 80` after a field or parameter. It is a constant without a name that the program could use, or a function if the type has a type parameter.
+/// `= 80` after a field or parameter. It is a constant without a name that the program could use. If it is `lazy` and has type
+/// parameters, it is a function without parameters, which has a single value for each type (`FuncDef::is_lazy`).
 #[derive(Debug)]
 pub enum Default {
     Const(Const),
     Func(Func),
+}
+
+/// `the default of `Server.port``, or `limit` in backticks for other constants.
+pub fn shown_constant(name: &str) -> String {
+    match name.strip_suffix(" default") {
+        Some(name) => format!("the default of `{}`", name),
+        None => format!("`{}`", name),
+    }
 }
 
 /// What such a constant or function is called. No name of a program has a space.

@@ -1092,9 +1092,13 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "lazy",
+          "named": true
+        },
         {
           "type": "private",
           "named": true
@@ -2038,6 +2042,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "lazy",
+          "named": true
+        }
+      ]
     }
   },
   {

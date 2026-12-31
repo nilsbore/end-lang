@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{PartsKind, Permission, PermissionKind, Place};
+use crate::ast::{is_default, PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -752,6 +752,11 @@ pub struct FuncDef {
 }
 
 impl FuncDef {
+    /// The default of a field or parameter, whose type has type parameters. The program computes it once for each type, like a constant that is `lazy`.
+    pub fn is_lazy(&self) -> bool {
+        is_default(&self.name)
+    }
+
     /// The type of the result, with the `ref` that is written in front of it.
     pub fn given(&self) -> Ty {
         given(&self.result_permission, self.result.clone())

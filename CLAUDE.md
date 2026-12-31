@@ -509,8 +509,9 @@ def FromToml & Server                      # a missing `port` is 80
 let server = Server(host = "a")
 ```
 
-- A field with a default can be left out where a value is made. The compiler computes it like a constant, so it cannot use other fields, files or the time. With a type parameter in the type of the field, as in `items: Vec[T] = []`, the program
-  computes it each time
+- A field with a default can be left out where a value is made. The compiler computes it, once, like a constant. So it cannot use other fields, files or the time
+- `lazy` in front of it means the same as in `def lazy`: the program computes it once, when it first uses it. It is needed if there is a type parameter, as in `lazy items: Vec[T] = []`, since the compiler does not know the type. Then there is one
+  value for each type. A constant that needs such a default has to be `lazy` too. `lazy at: Instant = Instant.now()` is always the same time, so use an `Option` for the time of each value
 - Only a type with a name can have them. `def type Priced = Order & {price: i64 = 0}` also has those of `Order`, and can have others for the same fields
 - With `for T: {price: i64}`, `Priced(**x)` is an error if `Priced` has a default for its `count`: `x` could have one, which nobody would notice. Add it to the bound, or write `count = 1`
 - Parameters can have them too, as in `def cut(words: Vec[String], sep: String = ", ") -> String`, and come after those without. They are given by position or name. With `*values`, they stand before it, and
@@ -1252,7 +1253,7 @@ Rules that are easy to miss:
 - What a trait offers is an `ImplDef` with `offered_to`, which nothing finds as an implementation. `offers::add_functions` adds a function with a `Made` to each type that asks, after all others of its module. So
   `Names::funcs` has fewer than `Interface::funcs`, and `Env::written` says where the text is. The body is checked once, with a type parameter for the type of the field in each loop (`Local::part`), and
   `write_out` replaces these in the typed tree. As text, `x.f()` could mean something else once the type is known. `ExprKind::Fields`, `Variants`, `TypeName`, `PerField` and `Build` are gone after that
-- The default of a field or parameter is a constant or function of its module that no name leads to, `Server.port default` (`ast::Default`, `is_default`), and `TypeDef::defaults` and `FuncDef::defaults` have them. `with_defaults` in `body.rs`
+- The default of a field or parameter is a constant of its module that no name leads to, or a function if it is `lazy` and has type parameters (`FuncDef::is_lazy`), whose value is stored for each instance like that of a `lazy` constant, `Server.port default` (`ast::Default`, `is_default`), and `TypeDef::defaults` and `FuncDef::defaults` have them. `with_defaults` in `body.rs`
   adds what is missing in a call, before anything else looks at the arguments. `Infer::default` finds the nearest, and `record` adds what is missing.
   `ExprKind::Default` is `field.default` until something that a trait offers is written out
 - What is written once for all tuples or records (`Env::any_shape`), such as with `*values: T`, is checked once, and stays like that in the typed tree. `Program::of_shape` makes the function for a certain number of values, or for certain

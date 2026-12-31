@@ -15,7 +15,7 @@ mod run;
 
 pub use constants::{mistakes, sizes, Interpreter};
 
-use crate::ast::PartsKind;
+use crate::ast::{is_default, shown_constant, PartsKind};
 use crate::checker::check_shape;
 use crate::checker::typed::{Checked, Definitions};
 use crate::checker::infer::Infer;
@@ -544,11 +544,20 @@ fn circular_constants(env: &Env, generated: &[Generated]) -> Vec<ModuleError> {
     for id in const_ids(env) {
         if groups.contains(&emit::const_symbol(env, id).as_str()) {
             let def = env.const_(id);
-            let message = match def.name.strip_suffix(" default") {
-                Some(field) => format!("the default of `{}` depends on itself", field),
-                None => format!("the value of `{}` depends on itself", def.name),
+            let message = match is_default(&def.name) {
+                true => format!("{} depends on itself", shown_constant(&def.name)),
+                false => format!("the value of `{}` depends on itself", def.name),
             };
             errors.push((id.module, Diagnostic::new(message, def.span.clone())));
+        }
+    }
+    // Those with type parameters are functions, with a value for each type.
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, def) in interface.funcs.iter().enumerate().filter(|(_, def)| def.is_lazy()) {
+            let symbol = format!("{}:{}[", interface.path, env.full_name(FuncId { module, index }));
+            if groups.iter().any(|name| name.starts_with(&symbol)) {
+                errors.push((module, Diagnostic::new(format!("{} depends on itself", shown_constant(&def.name)), def.span.clone())));
+            }
         }
     }
     errors

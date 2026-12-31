@@ -169,8 +169,8 @@ module.exports = grammar({
 
     // `*values: T` and `**values: T` are for any number of arguments.
     parameter: $ => seq(
-      optional(choice('*', '**')),
-      field('name', $.identifier),
+      optional(choice('*', '**', alias('lazy', $.lazy))),
+      field('name', choice($.identifier, alias('lazy', $.identifier))),
       ':',
       field('type', $._type),
       optional(seq('=', field('default', $._expression))),
@@ -495,7 +495,8 @@ module.exports = grammar({
 
     field_declaration: $ => seq(
       optional(alias('private', $.private)),
-      field('name', alias($.identifier, $.field_identifier)),
+      optional(alias('lazy', $.lazy)),
+      field('name', alias(choice($.identifier, 'private', 'lazy'), $.field_identifier)),
       ':',
       field('type', $._type),
       optional(seq('=', field('default', $._expression))),

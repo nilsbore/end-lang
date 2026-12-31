@@ -11,7 +11,7 @@ def type Server without copy = {
     other: Option[i32] = None,
 }
 def ToString & Server
-def type Box for T: type without copy = {items: Vec[T] = [], count: i32 = 0, first: Option[T] = None}
+def type Box for T: type without copy = {lazy items: Vec[T] = [], count: i32 = 0, lazy first: Option[T] = None}
 def ToString & Box[T] for T: ToString
 def type Big without copy = Server & {size: i32, port: u16 = 8080}
 def ToString & Big
@@ -86,6 +86,6 @@ def Unusual.unusual(self: T) -> String for T: fields (ToString & Equal) =
         | None => text = text + " " + field.name + "!" + field.of(self).toString()
     text
 def type Usual = {a: i32, b: String = "b", c: Option[i32] = Some(3)}
-def type Open for T: type = {a: Option[T] = None, n: i32 = 7}
+def type Open for T: type = {lazy a: Option[T] = None, n: i32 = 7}
 def Unusual & Usual
 def Unusual & Open[T] for T: ToString & Equal

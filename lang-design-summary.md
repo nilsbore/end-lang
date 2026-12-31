@@ -69,7 +69,8 @@ def labels() -> Vec[String] = [label("a"), label("a", "?"), label("a", mark = ".
 
 `def type A = B` is always a new type, which can be used as a `B`, but not the other way around.
 
-The compiler computes defaults, like constants. Only a type with a name can have them, and they are not part of what others ask for: `{port: u16}` means the same everywhere.
+The compiler computes defaults, once, like constants. With `lazy`, the program does it when it first uses them, also once. That is needed for type parameters, as in `lazy items: Vec[T] = []`, where each type has
+a value of its own. Only a type with a name can have them, and they are not part of what others ask for: `{port: u16}` means the same everywhere.
 
 ### Spreading Fields
 `**value` stands for all fields that are needed, in a call or a new value. So a record can get more fields without copying each by hand, and

@@ -32,7 +32,7 @@ export def named(**values: T) -> String for T: fields Show =
 
 # What is left out depends on the body of a private function.
 export def padded(n: i32, by: i32 = spare(4)) -> i32 = n + by
-export def among(x: T, all: Vec[T] = [], by: i32 = 2) -> i32 for T: type = all.len() + by
+export def among(x: T, lazy all: Vec[T] = [], by: i32 = 2) -> i32 for T: type = all.len() + by
 
 def spare(n: i32) -> i32 = n - 1
 

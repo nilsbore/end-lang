@@ -53,7 +53,7 @@ def test "errors say where something is wrong" =
     fails(person("\"color\": {}"), "color should be the name of a variant, or an object with that as its only key, but is an object")
     fails(person("\"home\": {\"street\": \"x\", \"at\": [1.5, \"b\"]}"), "home.at[1] should be a number, but is a text")
 
-def type Page for T: type without copy = {items: Vec[T] = [], size: i32 = 20, title: Option[String] = Some("all")}
+def type Page for T: type without copy = {lazy items: Vec[T] = [], size: i32 = 20, title: Option[String] = Some("all")}
 def FromJson & Page[T] for T: FromJson
 def ToString & Page[T] for T: ToString
 def test "a missing key gets the default of its field, and null does not" =

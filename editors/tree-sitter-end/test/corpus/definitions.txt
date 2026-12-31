@@ -995,7 +995,7 @@ def f() -> T =
 Defaults of fields
 ==================
 
-def type Server = {host: String, port: u16 = 80, private tags: Vec[String] = []}
+def type Server = {host: String, port: u16 = 80, private lazy tags: Vec[String] = [], lazy: i32}
 
 ---
 
@@ -1012,18 +1012,22 @@ def type Server = {host: String, port: u16 = 80, private tags: Vec[String] = []}
         (integer))
       (field_declaration
         (private)
+        (lazy)
         (field_identifier)
         (generic_type
           (type_identifier)
           (type_arguments
             (type_identifier)))
-        (list)))))
+        (list))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)))))
 
 ======================
 Defaults of parameters
 ======================
 
-def join(words: Vec[String], sep: String = ", ", limit: i32 = 1 + 2) -> String = sep
+def join(words: Vec[String], sep: String = ", ", lazy limit: i32 = 1 + 2) -> String = sep
 
 ---
 
@@ -1044,6 +1048,7 @@ def join(words: Vec[String], sep: String = ", ", limit: i32 = 1 + 2) -> String =
         (string
           (string_content)))
       (parameter
+        (lazy)
         (identifier)
         (type_identifier)
         (binary_expression

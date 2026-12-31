@@ -3827,7 +3827,7 @@ impl<'a> BodyChecker<'a> {
         }
         let mut message = self.undefined(name);
         if self.in_default && message.ends_with("is not defined") {
-            message += ". The compiler computes a default once, so it cannot use other fields or parameters";
+            message += ". A default is computed once, so it cannot use other fields or parameters";
         }
         self.failed(message, span)
     }

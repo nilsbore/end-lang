@@ -1,0 +1,28 @@
+# Defaults that the program computes once, when it first uses them, and for each type if there are type parameters
+def trait Zero for T: type = {zero: () -> T}
+def (Zero & i32).zero() -> i32 =
+    print("zero of i32")
+    0
+def (Zero & String).zero() -> String =
+    print("zero of String")
+    "nothing"
+def type Sum for T: Zero = {lazy total: T = T.zero(), n: i32 = 1}
+def type Box for T: type without copy = {lazy items: Vec[T] = [], lazy more: Option[Vec[T]] = Some([])}
+def type Event = {name: String, lazy at: Instant = Instant.now()}
+def first(x: T, lazy others: Vec[T] = [], lazy n: i32 = args().len()) -> i32 for T: type = others.len() + n
+def slow() -> i32 =
+    print("slow")
+    7
+def wait(lazy n: i32 = slow()) -> i32 = n
+def main() -> () =
+    print("start")
+    let a: Sum[i32] = Sum()
+    let b: Sum[i32] = Sum()
+    let c: Sum[String] = Sum()
+    print(a.total, b.total, c.total, Sum[String]().total)
+    let x: Box[String] = Box()
+    x.items.mut.push("a")
+    let y: Box[String] = Box()
+    print(x.items, y.items, y.more.isSome())
+    print(Event(name = "a").at == Event(name = "b").at)
+    print(first(1), first("a", ["b"]), wait(), wait(), wait(3))

@@ -567,7 +567,7 @@ impl Parser {
         let result = Box::new(self.type_()?);
         let (names, types) = params.into_iter().map(|param| ((param.name, param.name_span), param.ty)).unzip();
         let ty = (Type::Func(types, result), self.span_from(start));
-        Ok((Item { name, name_span, ty, private: false, default: None }, names))
+        Ok((Item { name, name_span, ty, private: false, is_lazy: false, default: None }, names))
     }
 
     fn function_or_constant(&mut self) -> Parse<Def> {
@@ -696,11 +696,14 @@ impl Parser {
                 let kind = if parser.eat(&Token::Star) { PartsKind::Fields } else { PartsKind::Tuple };
                 rest = Some((kind, start));
             }
+            let is_lazy = rest.is_none() && parser.lazy();
             let first = parser.pos;
-            let mut item = parser.typed_name("a parameter name")?;
-            let end = parser.pos;
+            let mut item = Item { is_lazy, ..parser.typed_name("a parameter name")? };
             let consts = parser.consts;
             if !parser.eat(&Token::Assign) {
+                if is_lazy {
+                    return Err(only_defaults_are_lazy(&item));
+                }
                 if let (Some((_, other, ..)), None) = (values.last(), &rest) {
                     let message = format!("`{0}` comes after `{1}`, which has a default, so it needs one too. Or write `{0}` before `{1}`", item.name, other.name);
                     return Err(Diagnostic::new(message, item.name_span));
@@ -717,7 +720,7 @@ impl Parser {
                 (_, Type::Permission(_, inner)) => (**inner).clone(),
                 _ => item.ty.clone(),
             };
-            values.push((first..end, item.clone(), ty, value, parser.consts > consts));
+            values.push((first..parser.pos, item.clone(), ty, value, parser.consts > consts));
             Ok(item)
         })?;
         let rest = rest.map(|(kind, _)| kind);
@@ -732,11 +735,11 @@ impl Parser {
         let around = self.opened.last().and_then(|(_, generics)| generics.clone());
         let all: Vec<Item> = [&around, &generics].into_iter().flatten().flat_map(|generics| generics.args.clone()).collect();
         let defaults = values.into_iter().map(|(tokens, item, ty, value, has_const)| {
-            let is_open = self.mentions(tokens, &[&around, &generics]);
-            let needed = is_open.then(|| Generics { args: all.clone() });
-            (item.name.clone(), default_value(format!("{}{}.{} default", owner, ident, item.name), &item, ty, needed, value, has_const))
+            let open = self.mentions(tokens, &[&around, &generics]);
+            let name = format!("{}{}.{} default", owner, ident, item.name);
+            Ok((item.name.clone(), default_value(name, &item, ty, open, Some(Generics { args: all.clone() }), value, has_const)?))
         });
-        let defaults = defaults.collect();
+        let defaults = defaults.collect::<Parse<_>>()?;
         self.expect(Token::Assign)?;
         let consts = self.consts;
         let body = Box::new(self.function_body()?);
@@ -757,9 +760,21 @@ impl Parser {
     }
 
     /// Whether one of these type parameters is in this part of the text.
-    fn mentions(&self, tokens: std::ops::Range<usize>, generics: &[&Option<Generics>]) -> bool {
+    fn mentions(&self, tokens: std::ops::Range<usize>, generics: &[&Option<Generics>]) -> Option<String> {
         let is_param = |name: &String| generics.iter().copied().flatten().flat_map(|generics| &generics.args).any(|param| param.name == *name);
-        self.tokens[tokens].iter().any(|(token, _)| matches!(token, Token::Ident(name) if is_param(name)))
+        self.tokens[tokens].iter().find_map(|(token, _)| match token {
+            Token::Ident(name) if is_param(name) => Some(name.clone()),
+            _ => None,
+        })
+    }
+
+    /// `lazy` in front of a name that gets a default. It can still be a name itself.
+    fn lazy(&mut self) -> bool {
+        let found = matches!(self.peek(), Token::Ident(word) if word == "lazy") && matches!(self.peek_at(1), Token::Ident(_));
+        if found {
+            self.advance();
+        }
+        found
     }
 
     /// `for T: type, U: Add`
@@ -788,7 +803,7 @@ impl Parser {
         let (name, name_span) = self.name(what)?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
-        Ok(Item { name, name_span, ty, private: false, default: None })
+        Ok(Item { name, name_span, ty, private: false, is_lazy: false, default: None })
     }
 
     /// `name: Type`, `private name: Type` or `name: Type = value`. The `{` is at `start`.
@@ -799,11 +814,14 @@ impl Parser {
         if is_marked {
             self.advance();
         }
-        let mut field = Item { private: is_marked, ..self.typed_name("a field name")? };
+        let is_lazy = self.lazy();
+        let mut field = Item { private: is_marked, is_lazy, ..self.typed_name("a field name")? };
+        if is_lazy && !self.at(&Token::Assign) {
+            return Err(only_defaults_are_lazy(&field));
+        }
         if self.at(&Token::Assign) {
             self.advance();
             let consts = self.consts;
-            let first = self.pos;
             // A type in the value is not part of the definition.
             let around = self.defaults.take();
             let value = self.expression();
@@ -812,9 +830,9 @@ impl Parser {
             field.default = Some(value.1.clone());
             let of = self.tokens.partition_point(|(_, span)| span.start < field.ty.1.start);
             let Some((name, generics, _)) = &self.defaults else { return Err(no_default(&field)) };
-            let is_open = self.mentions(of..first, &[generics]);
+            let open = self.mentions(of..self.pos, &[generics]);
             let ident = format!("{}.{} default", name, field.name);
-            let value = default_value(ident, &field, field.ty.clone(), generics.clone().filter(|_| is_open), value, self.consts > consts);
+            let value = default_value(ident, &field, field.ty.clone(), open, generics.clone(), value, self.consts > consts)?;
             let (.., found) = self.defaults.as_mut().expect("it was just there");
             found.push((start, field.clone(), value));
         }
@@ -823,10 +841,25 @@ impl Parser {
 }
 
 /// The constant for a default, or the function if there are type parameters that it needs.
-fn default_value(ident: String, item: &Item, ty: Spanned<Type>, generics: Option<Generics>, value: Spanned<Expr>, has_const: bool) -> Default {
-    match generics {
+fn default_value(
+    ident: String,
+    item: &Item,
+    ty: Spanned<Type>,
+    open: Option<String>,
+    generics: Option<Generics>,
+    value: Spanned<Expr>,
+    has_const: bool,
+) -> Parse<Default> {
+    if let (Some(param), false) = (&open, item.is_lazy) {
+        let message = format!(
+            "the compiler computes this default, and does not know what `{}` is. Write `lazy {}: ...`, and the program computes it once for each type",
+            param, item.name
+        );
+        return Err(Diagnostic::new(message, value.1));
+    }
+    Ok(match generics.filter(|_| open.is_some()) {
         None => Default::Const(Const {
-            is_lazy: false,
+            is_lazy: item.is_lazy,
             name: (ident, item.name_span.clone()),
             ty,
             generics: None,
@@ -847,7 +880,12 @@ fn default_value(ident: String, item: &Item, ty: Spanned<Type>, generics: Option
             has_const,
             is_test: false,
         }),
-    }
+    })
+}
+
+fn only_defaults_are_lazy(item: &Item) -> Diagnostic {
+    let message = format!("`lazy` is about a default, so write `lazy {}: ... = ...`, or leave it out", item.name);
+    Diagnostic::new(message, item.name_span.clone())
 }
 
 /// Where the fields start that a type has itself, and not a type in it.

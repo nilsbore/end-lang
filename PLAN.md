@@ -1327,8 +1327,17 @@ def join(words: Vec[String], sep: String = ", ") -> String = ...                
 - In something that a trait offers, `field.default` is an `Option`, with the type of the field. A `const` cannot use it, since a value for all fields has one type, but there is `field.hasDefault`
 - In JSON, `null` is not a missing key, and so never means the default
 
-**In the compiler,** each default is a constant that no name leads to (`Server.port default`), or a function without parameters if the type of the field has a type parameter, as in `items: Vec[T] = []`. A constant cannot depend on `T`. Such
-a function runs whenever a value is made, and so could also ask for the time. Nothing prevents that yet.
+- With `lazy` in front, the program computes it once, when it first uses it, like `def lazy`. A default with a type parameter needs that, as in `lazy items: Vec[T] = []`, because the compiler does not know the type. Each type has a value
+  of its own then
+
+**In the compiler,** each default is a constant that no name leads to (`Server.port default`). A `lazy` one with type parameters is a function without parameters, and what it gives is stored for each instance. Several modules can have the same
+instance, and share the value.
+
+What was considered for type parameters:
+
+- **Computing them each time,** without a word for it. That was the first version, and `([], Instant.now())` was another value each time, only because there was a `T` in the type
+- **Checking them once** with `()` for `T`, since without a bound nothing can depend on it. Nobody would have to write `lazy`, but it needs a rule for bounds, and is hard to explain
+- **Every default as an expression that each call computes,** as in Kotlin. One rule, but defaults would not be constants any more, and mistakes in them would be found late
 
 **For parameters:**
 

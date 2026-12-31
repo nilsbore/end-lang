@@ -1,0 +1,5 @@
+export def type Box for T: type without copy = {lazy items: Vec[T] = made(), private lazy k: Vec[T] = [], n: i32 = 1}
+def made() -> Vec[T] for T: type =
+    print("made")
+    []
+export def fresh() -> Box[String] = Box()
