@@ -1,4 +1,4 @@
-from std.server import startServer, startServerWith, routes, Limits, Request, Response, Output, answerWire, escapeHtml, fileResponse, httpDate
+from std.server import startServer, routes, Limits, Request, Response, Output, answerWire, escapeHtml, fileResponse, httpDate
 from std.http import get
 from std.net import connect, Address
 from std.headers import Wire
@@ -146,7 +146,7 @@ def test "stops without waiting for idle connections" -> Result[(), {message: St
 def test "many at the same time" -> Result[(), {message: String}] =
     let count = Mutex.new(0)
     let limits: Limits = {connections = 4, bytes = 10, time = seconds(10)}
-    let server = startServerWith("127.0.0.1", 0, limits, fn(_) => Response.text(count.change(fn(n) =>
+    let server = startServer("127.0.0.1", 0, limits = limits, answer = fn(_) => Response.text(count.change(fn(n) =>
         n = n + 1
         n).toString()))?
     let url = "http://" + server.address.toString()

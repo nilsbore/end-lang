@@ -1,4 +1,4 @@
-from std.csv import parseCsv, parseSeparated, toCsv, csvLine, csvLineWith, csvRows, CsvError
+from std.csv import parseCsv, toCsv, csvLine, csvRows, CsvError
 from std.date import parseDate
 
 def values(text: String) -> Result[Vec[Vec[String]], CsvError] = Ok(parseCsv(text)?.rows.map(fn(row) => row.values()))
@@ -26,7 +26,7 @@ def test "lines and quotes" -> Result[(), {message: String}] =
     assertEqual(values("a\n\"\"\n\"\"\"\"\n\" \"\n")?, [[""], ["\""], [" "]])
     assertEqual(values("\u{feff}a,b\n\"1\",\"\"")?, [["1", ""]])
     assertEqual(values("a,b")?, [])
-    assertEqual(parseSeparated("a;b\n1,5;\"x;y\"", ';')?.rows[0].values(), ["1,5", "x;y"])
+    assertEqual(parseCsv("a;b\n1,5;\"x;y\"", ';')?.rows[0].values(), ["1,5", "x;y"])
     # The line where a row starts
     assertEqual(parseCsv("a\n\"1\n2\n3\"\n4")?.rows.map(fn(row) => row.line), [2, 5])
     assertEqual(message(""), "line 1: there is no line with the names of the columns")
@@ -39,10 +39,12 @@ def test "lines and quotes" -> Result[(), {message: String}] =
 
 def test "what is written can be read" -> Result[(), {message: String}] =
     assertEqual(csvLine(["a", "b,c", "d\"e", "f\ng", ""]), "a,\"b,c\",\"d\"\"e\",\"f\ng\",\n")
-    assertEqual(csvLineWith(["a,b", "c;d"], ';'), "a,b;\"c;d\"\n")
+    assertEqual(csvLine(["a,b", "c;d"], ';'), "a,b;\"c;d\"\n")
     let rows = [["1", ""], ["", ""], ["a\n\nb", "\""], [" x ", ","]]
     assertEqual(values(toCsv(["a", "b"], rows))?, rows)
     assertEqual(values(toCsv(["a"], [[""], ["x"]]))?, [[""], ["x"]])
+    assertEqual(toCsv(["a", "b"], [["1;2", "3,4"]], ';'), "a;b\n\"1;2\";3,4\n")
+    assertEqual(parseCsv(toCsv(["a", "b"], rows, separator = ';'), separator = ';')?.rows.map(fn(row) => row.values()), rows)
     Ok(())
 
 def test "rows need all values" =

@@ -13,7 +13,7 @@ from std.files import walk
 from std.hash import sha256File
 from std.json import Json, object, ToJson
 from std.server import escapeHtml
-from std.toml import parseToml, TomlError, Missing, WrongType
+from std.toml import parseToml, FromToml, Part, TomlError, Missing, WrongType
 from std.url import Url, BadUrl, parseUrl
 
 export def type Settings = {title: String, about: String, language: String, url: Url}
@@ -53,18 +53,20 @@ export def readSite(directory: Path, with_drafts: bool) -> Result[Site, Mistakes
         Ok({settings, pages.give, templates.give, files.give})
     | (pages, templates, files) => Err(mistakes([pages.give.err().or([]), templates.give.err().or([]), files.give.err().or([])].flatten()))
 
-def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
-    let root = parseToml(text)?.root()
-    root.only(["title", "about", "language", "url"])?
-    let address = root.get("url")?
-    let url = parseUrl(address.text()?).mapErr(fn(e) => WrongType(path = "url", message = "url: " + e.message))?
+# What is in `site.toml`
+def type Written = {title: String, about: String = "", language: String = "en", url: Address}
+def FromToml & Written
+
+# The start of all links to the site
+def type Address = {url: Url}
+def (FromToml & Address).fromToml(part: Part) -> Result[Address, Missing | WrongType] =
+    let url = parseUrl(part.text()?).mapErr(fn(e) => WrongType(path = "url", message = "url: " + e.message))?
     if url.path != "/": return Err(WrongType(path = "url", message = "url: a site has to be at the start of its address, and not in `" + url.path + "`"))
-    Ok({
-        title = root.get("title")?.text()?,
-        about = root.optional("about", fn(part) => part.text())?.or(""),
-        language = root.optional("language", fn(part) => part.text())?.or("en"),
-        url,
-    })
+    Ok({url})
+
+def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
+    let {title, about, language, url = {url}} = Written.fromToml(parseToml(text)?.root())?
+    Ok({title, about, language, url})
 
 def isPage(file: Path) -> bool = file.extension() == Some("md")
 

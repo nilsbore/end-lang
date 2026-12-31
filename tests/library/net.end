@@ -1,4 +1,4 @@
-from std.net import connect, connectWithin, listen, lookUp, parseAddress, Address, Connection, Listener, Udp
+from std.net import connect, listen, lookUp, parseAddress, Address, Connection, Listener, Udp
 
 # Answers in a task of its own, until the listener stops.
 def echo(listener: Listener) -> Task[()] =
@@ -59,7 +59,7 @@ def test "many at the same time" -> Result[(), {message: String}] =
     for client in clients: assert(client.wait().or(false))
     listener.stop()
     task.wait()
-    assert(connectWithin("127.0.0.1", port, seconds(5)).isErr())
+    assert(connect("127.0.0.1", port, seconds(5)).isErr())
     Ok(())
 
 def test "limits" -> Result[(), {message: String}] =

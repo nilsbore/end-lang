@@ -1,5 +1,5 @@
 from std.net import listen, connect, Connection, ConnectionLost
-from std.tls import connectTls, connectTlsWith, startTls, answerTls, Trust, Identity, TlsConnection, TlsError
+from std.tls import connectTls, startTls, answerTls, Trust, Identity, TlsConnection, TlsError
 
 # Made for these tests only, for `localhost` and `127.0.0.1`. Everybody knows its key.
 def certificate: String = join([
@@ -36,7 +36,7 @@ def together(host: String, server: (TlsConnection) -> (), client: (TlsConnection
                 | Err(_) => ()
             | None => ()
         | None => panic("nobody came"))
-    let connection = connectTlsWith(host, port, Trust.only(certificate)?, seconds(20))
+    let connection = connectTls(host, port, Trust.only(certificate)?, seconds(20))
     let result = match connection:
         | Ok(connection) => client(connection.share.within(seconds(20)))
         | Err(e) => Err(e)
@@ -112,7 +112,7 @@ def test "somebody who does not speak TLS" -> Result[(), {message: String}] =
     let port = listener.address.port
     let task = spawn(fn() =>
         for connection in listener.share: connection.write("HTTP/1.1 400 Bad Request\r\n\r\n").or(()))
-    assert(match connectTlsWith("localhost", port, Trust.only(certificate)?, seconds(20)):
+    assert(match connectTls("localhost", port, Trust.only(certificate)?, seconds(20)):
         | Err(ConnectionLost(_)) => true
         | _ => false)
     listener.stop()
@@ -130,7 +130,7 @@ def test "a connection that is cut off" -> Result[(), {message: String}] =
 
 def test "too slow" -> Result[(), {message: String}] =
     let listener = listen("127.0.0.1", 0)?
-    assert(match connectTlsWith("localhost", listener.address.port, Trust.only(certificate)?, milliseconds(50)):
+    assert(match connectTls("localhost", listener.address.port, Trust.only(certificate)?, milliseconds(50)):
         | Err(TimedOut(_)) => true
         | _ => false)
     Ok(())

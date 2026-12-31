@@ -1350,6 +1350,8 @@ What was considered for type parameters:
 
 - [x] 1. Defaults for fields, `field.default` and `field.hasDefault`, and `FromJson` and `FromToml`
 - [x] 2. Defaults for parameters
+- [x] 3. The library uses them, instead of 13 functions such as `connectWithin` and `startServerWith`, which only existed to change a usual value. Limits are in the signatures now. Methods such as `request.within(limit)` stay, so that
+  there is one way to say it, and so does everything that does something else, such as `copyOver`. The `args` of `command` have no default, because `command("rm -r a")` would not be an error any more. `examples/runner` and `examples/site` read their settings into types with defaults
 
 #### Functions that change what they capture
 

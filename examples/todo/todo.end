@@ -1,7 +1,7 @@
 # An app, from small views that only know the state they need.
 from gui import Ui, State, Binding, View, text, live, button, field, toggle, column, row, when, either, each, keep
 
-export def type Todo = {id: i32, title: String, done: bool}
+export def type Todo = {id: i32, title: String, done: bool = false}
 def Equal & Todo
 
 # Has a state of its own, which lasts as long as the view is there
@@ -40,7 +40,7 @@ export def todoApp(ui: Ui) -> View =
         let id = last.change(fn(last) =>
             last = last + 1
             last)
-        todos.change(fn(todos) => todos.mut.push({id, title, done = false}))
+        todos.change(fn(todos) => todos.mut.push({id, title}))
     let add = fn() =>
         let title = draft.get().trim()
         if not title.isEmpty():

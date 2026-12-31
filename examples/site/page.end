@@ -10,7 +10,7 @@
 #     Hello *there*.
 from markdown import Block, plainText, parseMarkdown, textOfAll, MarkdownError
 from std.date import Date
-from std.toml import parseToml, Missing, WrongType, TomlError
+from std.toml import parseToml, FromToml, Missing, WrongType, TomlError
 
 export def type Page without copy = {
     source: Path,
@@ -47,7 +47,7 @@ export def parsePage(source: Path, name: String, text: String) -> Result[Page, M
         | TomlError({line, message}) => mistake(source, line + 1, message)
         | _ => mistake(source, 0, e.message))?.give
     let blocks = parseMarkdown(body).mapErr(fn(e: MarkdownError) => mistake(source, line + e.line, e.message))?.give
-    Ok({**page.give, source, name, url = urlOf(name), blocks.give})
+    Ok({**page.give, is_draft = page.draft, source, name, url = urlOf(name), blocks.give})
 
 # The settings, the text, and the number of lines before that
 def divided(source: Path, text: String) -> Result[(String, String, i32), Mistake] =
@@ -56,18 +56,10 @@ def divided(source: Path, text: String) -> Result[(String, String, i32), Mistake
     let (settings, body) = ("\n" + rest).splitOnce("\n+++\n").okOr(mistake(source, 1, "these settings never end. They need a line with `+++`"))?
     Ok((settings.stripPrefix("\n").or(""), body, settings.split("\n").len() + 1))
 
-def type Settings without copy = {title: String, date: Option[Date], tags: Vec[String], is_draft: bool, template: String}
+def type Settings without copy = {title: String, date: Option[Date], tags: Vec[String] = [], draft: bool = false, template: String = "page"}
+def FromToml & Settings
 
-def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] =
-    let root = parseToml(text)?.root()
-    root.only(["title", "date", "tags", "draft", "template"])?
-    Ok({
-        title = root.get("title")?.text()?,
-        date = root.optional("date", fn(part) => part.date())?,
-        tags = root.optional("tags", fn(part) => part.listOf(fn(tag) => tag.text()))?.or([]),
-        is_draft = root.optional("draft", fn(part) => part.boolean())?.or(false),
-        template = root.optional("template", fn(part) => part.text())?.or("page"),
-    })
+def readSettings(text: String) -> Result[Settings, TomlError | Missing | WrongType] = Ok(Settings.fromToml(parseToml(text)?.root())?)
 
 # The first paragraph, for lists and feeds
 export def summary(page: {blocks: Vec[Block]}) -> String =

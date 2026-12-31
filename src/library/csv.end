@@ -21,11 +21,9 @@ def mistake(line: i32, what: String) -> CsvError = {line, message = "line " + li
 
 export def type Table without copy = {columns: Vec[String], rows: Vec[Row]}
 
-export def parseCsv(text: String) -> Result[Table, CsvError] = parseSeparated(text, ',')
-
-# With something else between the values, such as `;` or a tab.
-export def parseSeparated(text: String, separator: char) -> Result[Table, CsvError] =
-    let rows = csvRowsWith(text.lines().items(), separator)?
+# With a `separator`, there is something else between the values, such as `;` or a tab.
+export def parseCsv(text: String, separator: char = ',') -> Result[Table, CsvError] =
+    let rows = csvRows(text.lines().items(), separator)?
     let columns = rows.columns.share
     let all = gatherOk(rows.give)?
     Ok({columns.share, rows = all.give})
@@ -57,9 +55,7 @@ export def Row.parsed(self: Row, column: String, what: String, parse: (String) -
     parse(text).okOr(mistake(self.line, "`" + text + "` in the column `" + column + "` is not " + what))
 
 # Goes through the rows without keeping them. Each item can be an error, after which there are no more.
-export def csvRows(lines: given I) -> Result[CsvRows[I], CsvError] for I: Iterate[String] = csvRowsWith(lines.give, ',')
-
-export def csvRowsWith(lines: given I, separator: char) -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
+export def csvRows(lines: given I, separator: char = ',') -> Result[CsvRows[I], CsvError] for I: Iterate[String] =
     if separator == '"' or separator == '\n' or separator == '\r': panic("this cannot be between values")
     let rows = CsvRows(lines = lines.give, separator = separator.toString(), line = 0, columns = [])
     let Some(columns) = rows.mut.values()? else:
@@ -137,19 +133,17 @@ def CsvRows[I].nextLine(self: mut CsvRows[I]) -> Option[String] for I: Iterate[S
     Some(line.stripSuffix("\r").or(line))
 
 # The whole text of a table. Every row needs a value for each column.
-export def toCsv(columns: Vec[String], rows: Vec[Vec[String]]) -> String =
-    let lines = [csvLine(columns)]
+export def toCsv(columns: Vec[String], rows: Vec[Vec[String]], separator: char = ',') -> String =
+    let lines = [csvLine(columns, separator)]
     for row in rows:
         if row.len() != columns.len():
             panic("a row has " + row.len().toString() + " values for " + columns.len().toString() + " columns")
-        lines.mut.push(csvLine(row))
+        lines.mut.push(csvLine(row, separator))
     lines.items().join("")
 
 # One line with its line break, to write a file bit by bit: `out.write(csvLine([name, count.toString()]))`. Values are put into `"` if
 # they need it.
-export def csvLine(values: Vec[String]) -> String = csvLineWith(values, ',')
-
-export def csvLineWith(values: Vec[String], separator: char) -> String =
+export def csvLine(values: Vec[String], separator: char = ',') -> String =
     let separator = separator.toString()
     # A line with one empty value would look like no row at all.
     if values.len() == 1 and values[0].isEmpty(): return "\"\"\n"

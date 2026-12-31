@@ -81,7 +81,7 @@ def outcome(job: Job, before: Option[String]) -> Outcome = match fingerprint(job
 
 def test "jobs run after what they need" =
     let job = fn(name: String, words: Vec[String], needs: Vec[String]) =>
-        Job(name = name, words = words.share, needs = needs.share, inputs = [], limit = None, retries = 0)
+        Job(name = name, words = words.share, needs = needs.share)
     let jobs = [job("a", ["sleep", "0.05"], []), job("b", ["true"], ["a"]), job("c", ["false"], []), job("d", ["true"], ["c"]), job("e", ["true"], ["d"])]
     let order: Vec[String] = []
     let is_fine = runAll(jobs, 3, Map.new(), false, fn(job, outcome) => order.mut.push(job.name + (match outcome:

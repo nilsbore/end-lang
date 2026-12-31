@@ -327,9 +327,9 @@ Error: `command` takes 2 arguments, but 1 was given
     │     ─────────┬────────
     │              ╰────────── here
     │
-    ├─[ std/process.end:24:12 ]
+    ├─[ std/process.end:25:12 ]
     │
- 24 │ export def command(program: String, args: Vec[String]) -> Command =
+ 25 │ export def command(program: String, args: Vec[String]) -> Command =
     │            ───┬───
     │               ╰───── `command` is defined here
     │

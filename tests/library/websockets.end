@@ -1,4 +1,4 @@
-from std.server import startServer, routes, Server, webSocket, webSocketFrom
+from std.server import startServer, routes, Server, webSocket
 from std.http import connectWebSocket, request, BadStatus
 from std.websocket import WebSocket, Message, SocketError, newWebSocket, acceptedKey, EndedWith
 from std.https import startSecureServer, Identity
@@ -15,10 +15,10 @@ def talk() -> (WebSocket) -> () = fn(socket) =>
 
 def start() -> Server = match startServer("127.0.0.1", 0, routes([
     ("GET", "/talk", fn(request) => webSocket(request, talk())),
-    ("GET", "/others", fn(request) => webSocketFrom(request, ["https://example.org"], talk())),
+    ("GET", "/others", fn(request) => webSocket(request, talk(), origins = ["https://example.org"])),
     ("GET", "/count", fn(request) => webSocket(request, fn(socket) =>
         for i in range(0, 100): socket.send(i.toString()).or(()))),
-    ("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.closeWith(4001, "Grüße"))),
+    ("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.close(4001, "Grüße"))),
     ("GET", "/who", fn(request) =>
         let who = request.headers.get("Authorization").or("nobody")
         webSocket(request, fn(socket) => socket.send(who).or(()))),
@@ -189,4 +189,4 @@ def test "frames that break the rules" =
 def test "a code that nobody may send" =
     shouldStop("1005 cannot be sent as a code")
     let wire: Wire = {read = fn() => Ok([]), write = fn(_) => Ok(())}
-    newWebSocket(wire.give, true).closeWith(1005, "")
+    newWebSocket(wire.give, true).close(1005, "")

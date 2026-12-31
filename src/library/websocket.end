@@ -135,11 +135,9 @@ export def WebSocket.messages(self: WebSocket) -> Messages = {socket = self.shar
 export def type Messages without copy = {private socket: WebSocket}
 def (Iterate[Message] & Messages).next(self: mut Messages) -> Option[Message] = self.socket.receive().ok()?
 
-# Ends it. What was sent before still arrives.
-export def WebSocket.close(self: given WebSocket) -> () = self.give.closeWith(1000, "")
-
-# With a code from 4000 to 4999, whose meaning is up to the program, or one of those that everybody knows, such as 1001 for a server that stops.
-export def WebSocket.closeWith(self: given WebSocket, code: i32, reason: String) -> () =
+# Ends it. What was sent before still arrives. The `code` can be from 4000 to 4999, whose meaning is up to the program, or one of those that everybody knows, such as
+# 1001 for a server that stops.
+export def WebSocket.close(self: given WebSocket, code: i32 = 1000, reason: String = "") -> () =
     if not isCode(code): panic(code.toString() + " cannot be sent as a code")
     if reason.len() > 123: panic("the reason can have at most 123 bytes")
     if sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, reason).isErr(): return
