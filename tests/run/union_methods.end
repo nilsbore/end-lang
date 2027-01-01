@@ -1,0 +1,63 @@
+# An `A | B` has the traits of both, also those whose methods change the value or take it over
+def type It = Filtered[Range, i32] | Mapped[Range, i32, i32]
+def numbers(up: bool) -> It =
+    if up: range(0, 9).filter(fn(x) => x % 2 == 0)
+    else: range(0, 3).map(fn(x) => x * 2)
+def hidden(up: bool) -> Iterate[i32] = numbers(up)
+def trait Part for T: type = {finish: (given T, i32) -> Vec[i32], name: (t: T) -> ref[t] String, at: (t: mut T) -> mut[t] i32}
+def type X without copy = {v: Vec[i32], s: String}
+def type Y without copy = {a: i32, v: Vec[i32], t: String}
+open Part & X
+def finish(self: given X, n: i32) -> Vec[i32] =
+    self.v.mut.push(n)
+    self.v.give
+def name(self: X) -> ref[self] String = self.s
+def at(self: mut X) -> mut[self] i32 = self.v[0].mut
+close Part & X
+open Part & Y
+def finish(self: given Y, n: i32) -> Vec[i32] = [self.a, n]
+def name(self: Y) -> ref[self] String = self.t
+def at(self: mut Y) -> mut[self] i32 = self.a.mut
+close Part & Y
+def trait Grow for T: type = {grow: (mut T) -> ()}
+def type Small = {n: i32}
+def type Tree without copy = {kids: Vec[Tree], n: i32}
+def (Grow & Small).grow(self: mut Small) -> () = self.n += 5
+def (Grow & Tree).grow(self: mut Tree) -> () =
+    self.n += 1
+    for kid in self.kids.mut: kid.mut.grow()
+def sum(tree: Tree) -> i32 = tree.n + tree.kids.fold(0, fn(a, b) => a + sum(b))
+def growTwice(x: mut Grow) -> () =
+    x.mut.grow()
+    x.mut.grow()
+def trait Turn for T: type, To: type = {turn: (T) -> To}
+def (Turn[i32] & Small).turn(self: Small) -> i32 = self.n
+def (Turn[String] & Small).turn(self: Small) -> String = f"small {self.n}"
+def (Turn[String] & Tree).turn(self: Tree) -> String = f"tree {sum(self)}"
+def type Temp without copy = {name: String, cleanup: Cleanup}
+def (Grow & Temp).grow(self: mut Temp) -> () = self.name += "!"
+def temp(name: String) -> Temp = {name, cleanup = onRelease(fn() => print("cleaned", name))}
+def main() -> () =
+    for x in numbers(true).give: print(x)
+    print(collect(hidden(false)), numbers(true).map(fn(x) => x + 1).count(), numbers(true).fold(0, fn(a, b) => a + b))
+    let it = numbers(true)
+    print(it.mut.next(), it.share.count(), it.mut.next())
+    let all: Vec[X | Y] = [X(v = [1], s = "x"), Y(a = 2, v = [], t = "y")]
+    let before = all.share
+    all[1].mut.at() += 5
+    all[0].mut.at() = 9
+    for z in all: print(z.name())
+    for z in all.share.give: print(z.give.finish(7))
+    print(all[0].share.finish(3), all[1].name(), before[0].share.finish(4))
+    let one: Small | Tree = Tree(kids = [Tree(kids = [], n = 1)], n = 1)
+    let old = one.share
+    growTwice(one.mut)
+    print(one.turn(), old.turn())
+    one = Small(n = 1)
+    one.mut.grow()
+    print(one.turn(), one.n)
+    let lines: Reader | Mapped[Range, i32, String] = range(0, 2).map(fn(x) => x.toString())
+    for line in lines.give: print(line)
+    let kept: Temp | Small = temp("t")
+    kept.mut.grow()
+    print("end")

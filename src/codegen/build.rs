@@ -8,7 +8,7 @@ use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
 use crate::ast::BinaryOp;
-use crate::checker::types::{FuncId, Prim, TraitId, TraitRef, Ty};
+use crate::checker::types::{FuncId, Prim, TraitRef, Ty};
 use crate::diagnostics::Span;
 use crate::ir;
 use crate::mir::*;
@@ -271,13 +271,32 @@ pub fn unboxing(signature: &Signature, trait_: TraitRef, member: usize, ty: &Ty)
 }
 
 /// The graph of a function for an `A | B`, which calls the one for the type that the value has.
-pub fn choosing(signature: &Signature, id: TraitId, member: usize, ty: &Ty) -> ir::Function {
+pub fn choosing(signature: &Signature, trait_: &TraitRef, member: usize, ty: &Ty) -> ir::Function {
     let params = signature.params.len();
     let mut blocks = Vec::new();
     let types = ty.members();
+    let mut locals = passed_on(signature);
+    let assign = |target: usize, value: ir::Value| ir::Statement::Assign { target: ir::Place::local(target), value, span: 0..0 };
+    let is_given = signature.params[0].1 == Passing::Own;
+    if is_given {
+        // A variable for each type. The result comes last.
+        locals.splice(params..params, types.iter().map(|ty| ir::LocalDef::new(ty.clone(), ir::LocalKind::Owned)));
+    }
+    let result = locals.len() - 1;
     for (index, ty) in types.iter().enumerate() {
         let first = ir::Place::local(0).then(ir::Step::As(ty.clone()));
-        let mut args = vec![ir::Argument::Value(ir::Operand::Place(first, ir::Mode::Borrow))];
+        let mut statements = Vec::new();
+        let mut args = vec![match signature.params[0].1 {
+            Passing::Mut => ir::Argument::Mut(first),
+            // The rest goes before the call, so that the function can be the only owner of what was in it.
+            Passing::Own => {
+                let taken = params + index;
+                statements.push(assign(taken, ir::Value::Use(ir::Operand::Place(first, ir::Mode::Copy))));
+                statements.push(ir::Statement::Release(ir::Place::local(0)));
+                ir::Argument::Value(ir::Operand::Place(ir::Place::local(taken), ir::Mode::Move))
+            }
+            Passing::Borrow => ir::Argument::Value(ir::Operand::Place(first, ir::Mode::Borrow)),
+        }];
         for (local, (_, passing)) in signature.params.iter().enumerate().skip(1) {
             args.push(match passing {
                 Passing::Mut => ir::Argument::Mut(ir::Place::local(local)),
@@ -285,9 +304,8 @@ pub fn choosing(signature: &Signature, id: TraitId, member: usize, ty: &Ty) -> i
                 Passing::Borrow => ir::Argument::Value(ir::Operand::Place(ir::Place::local(local), ir::Mode::Borrow)),
             });
         }
-        let callee = ir::Callee::Member { trait_: TraitRef { id, args: Vec::new() }, member, ty: ty.clone() };
-        let value = ir::Value::Call(callee, args);
-        let call = ir::Statement::Assign { target: ir::Place::local(params), value, span: 0..0 };
+        let callee = ir::Callee::Member { trait_: trait_.clone(), member, ty: ty.clone() };
+        statements.push(assign(result, ir::Value::Call(callee, args)));
         let next = blocks.len() + 1;
         if index + 1 < types.len() {
             let end = ir::End::IsType(ir::Place::local(0), ty.clone(), next, next + 1);
@@ -297,10 +315,10 @@ pub fn choosing(signature: &Signature, id: TraitId, member: usize, ty: &Ty) -> i
             let end = ir::End::IsType(ir::Place::local(0), ty.clone(), next, next + 1);
             blocks.push(ir::Block { statements: Vec::new(), end });
         }
-        blocks.push(ir::Block { statements: vec![call], end: ir::End::Return });
+        blocks.push(ir::Block { statements, end: ir::End::Return });
     }
     blocks.push(ir::Block { statements: Vec::new(), end: ir::End::Unreachable });
-    ir::Function { locals: passed_on(signature), params, blocks, ..ir::Function::default() }
+    ir::Function { locals, params, blocks, ..ir::Function::default() }
 }
 
 impl Builder<'_, '_> {
@@ -803,7 +821,7 @@ impl Builder<'_, '_> {
                         let name = &env.trait_(trait_.id).members[*member].name;
                         Instance::Func(env.impl_(id).methods[name], args)
                     }
-                    Ok(Implementation::Each) => Instance::Choose(trait_.id, *member, ty),
+                    Ok(Implementation::Each(_)) => Instance::Choose(trait_, *member, ty),
                     other => unreachable!("{:?} for {:?}", other, ty),
                 }
             }

@@ -172,3 +172,16 @@ def behindTrait(t: given Tree, kept: mut Vec[Tree]) -> Tree =
     let _ = cap(all.fold(0, fn(sum, x) => cap(sum + x.total())))
     kept.mut.push(old.give.back())
     now.give.back()
+def type Around without copy = {inside: Tree}
+open Hidden & Around
+def total(self: Around) -> i32 = sumT(self.inside)
+def more(self: mut Around) -> () = growT(self.inside.mut)
+def back(self: given Around) -> Tree = self.inside.give
+close Hidden & Around
+def behindEither(t: given Tree, kept: mut Vec[Tree]) -> Tree =
+    let now: Tree | Around = if sumT(t) % 2 == 0: t.give else: Around(inside = t.give)
+    let old = now.share
+    now.mut.more()
+    let _ = cap(old.total() + now.total())
+    kept.mut.push(old.give.back())
+    now.give.back()
