@@ -75,7 +75,7 @@ enum Event {
     /// Functions in this value can have captured whatever it holds, so copies hold it too.
     Capture(LocalId),
     /// The variable holds these too.
-    Extend(LocalId, Vec<Source>),
+    Extend(LocalId, Vec<Source>, Span),
     /// The function in this variable can put these into whatever it changes.
     Keep(LocalId, Vec<Source>),
     /// An item of a loop, or another copy, or a part of it, has got another value. That is only good for something if it is used after that.
@@ -445,8 +445,18 @@ impl<'a> Builder<'a> {
         self.borrow(path, expr, false, span)
     }
 
+    /// What `people.mut.at(id).name` borrows, which is everything that the call can lend.
+    fn lent(&mut self, place: &Expr) -> Vec<Source> {
+        let Some(whole) = place.whole() else { return self.value(place) };
+        let sources = self.lent(whole);
+        let ExprKind::Index(_, index) = &place.kind else { return sources };
+        let held = self.hold(sources);
+        self.value(index);
+        self.release(held, &place.span)
+    }
+
     fn change_place(&mut self, place: &Expr, span: &Span) -> Vec<Source> {
-        let Some(path) = Path::of(place) else { return self.value(place) };
+        let Some(path) = Path::of(place) else { return self.lent(place) };
         self.indices(place);
         self.add(Event::Access(path.clone(), Access::Change, span.clone()));
         self.add(Event::Use(path.root, span.clone()));
@@ -916,10 +926,16 @@ impl<'a> Builder<'a> {
                 .collect();
             // Also what a function value captured.
             others.extend(function.map(Source::HeldToRead));
-            if let (ExprKind::Access(_, place), false) = (&arg.kind, others.is_empty()) {
-                if let Some(path) = Path::of(place) {
-                    self.extend(path.root, others, span);
-                }
+            if others.is_empty() {
+                continue;
+            }
+            let path = if let ExprKind::Access(_, place) = &arg.kind { Path::of(place) } else { None };
+            let own = held.iter().find(|(other, _)| other == index).and_then(|(_, held)| *held);
+            match (path, own) {
+                (Some(path), _) => self.extend(path.root, others, span),
+                // What a call lends, as in `lists.mut.at(key, []).mut.push(x)`. The solver finds out where that is.
+                (None, Some(own)) => drop(self.add(Event::Extend(own, others, span.clone()))),
+                (None, None) => {}
             }
         }
         let gives_borrowed = permission.as_ref().map(|permission| permission.kind);
@@ -1075,10 +1091,9 @@ impl<'a> Builder<'a> {
     /// Something with loans is stored in a variable, or in what it points at.
     fn extend(&mut self, root: LocalId, sources: Vec<Source>, span: &Span) {
         let belongs_to_caller = self.locals[root].is_param && self.modes[root] == Mode::Mut;
-        self.add(Event::Extend(root, sources.clone()));
+        self.add(Event::Extend(root, sources.clone(), span.clone()));
         if belongs_to_caller || self.is_pointer(root) {
             if let Some(id) = self.hold(sources) {
-                // For another pointer, the solver finds out where it points.
                 if belongs_to_caller {
                     self.add(Event::Escape(id, Leaving::Store, span.clone()));
                 }
@@ -1088,8 +1103,18 @@ impl<'a> Builder<'a> {
 
     fn assign(&mut self, target: &Expr, value: &Expr, span: &Span) {
         let sources = self.value(value);
-        let path = Path::of(target).expect("only variables and their fields are assigned to");
         let sources = self.keep(&target.ty, sources);
+        let Some(path) = Path::of(target) else {
+            let value = self.hold(sources);
+            let lent = self.lent(target);
+            let place = self.hold(lent);
+            let sources = self.release(value, span);
+            self.release(place, &target.span);
+            if let (Some(place), false) = (place, sources.is_empty()) {
+                self.add(Event::Extend(place, sources, span.clone()));
+            }
+            return;
+        };
         self.indices(target);
         self.add(Event::Access(path.clone(), Access::Change, target.span.clone()));
         if path.fields.is_empty() && self.modes[path.root] != Mode::Mut {
@@ -1320,6 +1345,14 @@ impl<'a> Solver<'a> {
                     let outside = loans.clone().find(|loan| !self.may_leave(loan, leaving));
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
+                // Something is stored in what belongs to the caller, through another variable or a call. Without one, there is an `Escape`.
+                Event::Extend(holder, sources, span) => {
+                    let belongs_to_caller = |id: &LocalId| self.locals.get(*id).map_or(false, |local| local.is_param && local.holding == Holding::Pointer);
+                    let is_stored = !belongs_to_caller(holder) && self.targets(held, *holder).iter().any(belongs_to_caller);
+                    let loans = if is_stored { self.resolve(held, sources) } else { BTreeSet::new() };
+                    let outside = loans.iter().map(|held| &self.loans[held.loan]).find(|loan| !self.may_leave(loan, &Leaving::Store));
+                    outside.map(|loan| self.explain_leaving(loan, &Leaving::Store, span))
+                }
                 Event::Assigned(item, span) if !live[id].contains(item) && !is_used(span) => {
                     let local = &self.locals[*item];
                     let Local { name, item, copy_of, .. } = local;
@@ -1368,7 +1401,7 @@ impl<'a> Solver<'a> {
             let (loans, all) = match &node.event {
                 Event::Escape(holder, Leaving::Result(..), _) => (held.get(holder).cloned().unwrap_or_default(), &mut found.result),
                 // Whatever is put anywhere, since it is not always known what a pointer points at.
-                Event::Extend(_, sources) | Event::Keep(_, sources) => (self.resolve(held, sources), &mut found.stored),
+                Event::Extend(_, sources, _) | Event::Keep(_, sources) => (self.resolve(held, sources), &mut found.stored),
                 _ => continue,
             };
             for loan in loans.iter().map(|held| &self.loans[held.loan]) {
@@ -1449,6 +1482,21 @@ impl<'a> Solver<'a> {
         loans
     }
 
+    /// A variable, and everything that it can change if it is a pointer
+    fn targets(&self, state: &Held, id: LocalId) -> Vec<LocalId> {
+        let mut targets = vec![id];
+        let mut index = 0;
+        while let Some(target) = targets.get(index).copied() {
+            index += 1;
+            for loan in state.get(&target).into_iter().flatten().map(|held| &self.loans[held.loan]) {
+                if loan.is_mut && !targets.contains(&loan.path.root) {
+                    targets.push(loan.path.root);
+                }
+            }
+        }
+        targets
+    }
+
     fn apply(&self, event: &Event, mut state: Held) -> Held {
         match event {
             Event::Define(id, sources) => {
@@ -1464,19 +1512,9 @@ impl<'a> Solver<'a> {
                     Rc::make_mut(&mut state).insert(*id, loans);
                 }
             }
-            Event::Extend(id, sources) => {
+            Event::Extend(id, sources, _) => {
                 let loans: BTreeSet<_> = self.resolve(&state, sources).into_iter().map(HeldLoan::captured).collect();
-                // A pointer passes it on to what it points at.
-                let mut targets = vec![*id];
-                let mut index = 0;
-                while let Some(target) = targets.get(index).copied() {
-                    index += 1;
-                    for loan in state.get(&target).into_iter().flatten().map(|held| &self.loans[held.loan]) {
-                        if loan.is_mut && !targets.contains(&loan.path.root) {
-                            targets.push(loan.path.root);
-                        }
-                    }
-                }
+                let targets = self.targets(&state, *id);
                 let state = Rc::make_mut(&mut state);
                 for target in targets {
                     state.entry(target).or_default().extend(&loans);
@@ -1527,7 +1565,7 @@ impl<'a> Solver<'a> {
             Event::Join | Event::Access(..) | Event::Assigned(..) | Event::Changed(..) => Vec::new(),
             Event::Use(id, _) | Event::Escape(id, ..) | Event::Capture(id) => vec![(*id, false)],
             Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
-            Event::Extend(id, from) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),
+            Event::Extend(id, from, _) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),
         };
         found.retain(|(id, _)| *id >= self.locals.len());
         found

@@ -47,6 +47,7 @@ def keepO(o: given Option[Tree]) -> Option[Tree] =
     o
 def last(w: Vec[Vec[i32]]) -> ref[w] Vec[i32] = w[w.len() - 1]
 def numbers(t: mut Tree) -> mut[t] Vec[i32] = t.v.mut
+def whole(t: mut Tree) -> mut[t] Tree = t.mut
 def longer(a: Vec[i32], b: Vec[i32]) -> ref[a, b] Vec[i32] = if a.len() > b.len(): a else: b
 def same(x: given T) -> T for T: type = x.give
 def copied(x: T) -> T for T: type = x.share

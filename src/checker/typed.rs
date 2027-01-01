@@ -5,6 +5,7 @@ use super::body::{check_const, check_func};
 use super::constants;
 use super::index::Index;
 use super::names::Names;
+use super::permissions::is_mut;
 use super::types::*;
 use crate::ast::{AccessOp, BinaryOp, Literal, Permission, UnaryOp};
 use crate::diagnostics::{Diagnostic, Span};
@@ -338,6 +339,30 @@ impl Expr {
         match &self.kind {
             ExprKind::Field(object, _) | ExprKind::Index(object, _) => Some(object),
             _ => None,
+        }
+    }
+
+    /// The variable or value that a place starts with.
+    pub fn start(&self) -> &Expr {
+        self.whole().map_or(self, Expr::start)
+    }
+
+    /// Whether this is a call whose result is a `mut`.
+    pub fn gives_mut(&self, env: &Env) -> bool {
+        let ExprKind::Call(callee, _) = &self.kind else { return false };
+        match callee {
+            Callee::Func(id, _) => is_mut(&env.func(*id).result_permission),
+            Callee::TraitMember { trait_, member, .. } => is_mut(&env.trait_(trait_.id).members[*member].result_permission),
+            Callee::Value(_) => false,
+        }
+    }
+
+    /// Whether an argument is what another call lends, or a part of that. This is only looked up when the call with this argument starts, after all others,
+    /// because these could use what it is a part of.
+    pub fn is_lent(&self, env: &Env) -> bool {
+        match &self.kind {
+            ExprKind::Access(AccessOp::Mut, place) => place.start().gives_mut(env),
+            _ => self.gives_mut(env),
         }
     }
 

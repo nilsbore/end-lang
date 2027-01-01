@@ -1428,14 +1428,7 @@ impl<'a> BodyChecker<'a> {
 
     /// Whether this is a call whose result is a `mut`.
     fn gives_mut(&self, expr: &Expr) -> bool {
-        let ExprKind::Call(callee, _) = &expr.kind else { return false };
-        match callee {
-            Callee::Func(id, _) => permissions::is_mut(&self.env.func(*id).result_permission),
-            Callee::TraitMember { trait_, member, .. } => {
-                permissions::is_mut(&self.env.trait_(trait_.id).members[*member].result_permission)
-            }
-            Callee::Value(_) => false,
-        }
+        expr.gives_mut(self.env)
     }
 
     fn literal(&mut self, literal: &Literal, negative: bool, span: &Span, hint: Option<&Ty>) -> Expr {
@@ -1840,8 +1833,14 @@ impl<'a> BodyChecker<'a> {
         let stand_in = (ast::Expr::Tuple(Vec::new()), value.span.clone());
         let args = [(None, key), (None, stand_in)];
         self.checked.insert(&args[1].1, value);
+        if let Some(message) = self.not_lent(&object) {
+            return Some(self.failed(message, &assign.target.1));
+        }
         let (ty, place) = (object.ty.clone(), object.span.clone());
-        let object = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(object)), ty, span: place };
+        let object = match self.gives_mut(&object) {
+            true => object,
+            false => Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(object)), ty, span: place },
+        };
         Some(self.map_method(object, map, &type_args, "set", &args, span))
     }
 
@@ -5590,6 +5589,10 @@ impl<'a> BodyChecker<'a> {
             let message = "this function can change something, so the variable cannot get another one";
             self.error(message, &assign.target.1);
         }
+        if let Some(message) = self.not_lent(&target) {
+            self.assigned(&assign.value, Want::Value);
+            return self.failed(message, &assign.target.1);
+        }
         let before = self.errors.len();
         let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
         if let ExprKind::Local(id) = target.kind {
@@ -5599,6 +5602,15 @@ impl<'a> BodyChecker<'a> {
             }
         }
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
+    }
+
+    /// Why nothing can be assigned to this, if it starts with a call or another value instead of a variable.
+    fn not_lent(&self, target: &Expr) -> Option<&'static str> {
+        let start = target.start();
+        if start.ty.has_error() || self.gives_mut(start) {
+            return None;
+        }
+        permissions::not_a_place(start)
     }
 
     /// What has to be true, and what the patterns have to fit. Their variables are added to the scope. Without an `else`, nothing is

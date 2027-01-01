@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(79) {
+        Some(match self.random.below(83) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -836,6 +836,31 @@ impl Maker {
                         tree.parts[0].parts.push(Value::number(7));
                     }
                     world.set(&name, tree)
+                })
+            }
+            // What a call lends gets another value, or a part of it does
+            79..=82 => {
+                let (tree, way) = (self.place(&[T])?, self.random.below(5));
+                let kind = [T, V, K, T, T][way];
+                let (code, value) = self.value(kind);
+                let line = match way {
+                    0 => format!("whole({}.mut) = {}", tree.text, code),
+                    1 => format!("numbers({}.mut) = {}", tree.text, code),
+                    2 => format!("whole({}.mut).kids = {}", tree.text, code),
+                    3 => format!("whole({}.mut).kids.mut.push({})", tree.text, code),
+                    // The sum comes first, also if it is that of the same tree.
+                    _ => format!("numbers({}.mut).mut.push(sumT({}))", tree.text, code),
+                };
+                plain(line, move |world| {
+                    let value = value(world);
+                    let tree = world.change(&tree);
+                    match way {
+                        0 => *tree = value,
+                        1 => tree.parts[0] = value,
+                        2 => tree.parts[1] = value,
+                        3 => tree.parts[1].parts.push(value),
+                        _ => tree.parts[0].parts.push(Value::number(value.sum())),
+                    }
                 })
             }
             // Each value in a text is finished before the next one changes something.

@@ -454,15 +454,7 @@ impl<'a> Lowering<'a> {
 
     /// Whether a call gives a pointer instead of a value.
     fn is_mut_call(&self, expr: &Expr) -> bool {
-        let ExprKind::Call(callee, _) = &expr.kind else { return false };
-        let permission = match callee {
-            typed::Callee::Func(id, _) => &self.env.func(*id).result_permission,
-            typed::Callee::TraitMember { trait_, member, .. } => {
-                &self.env.trait_(trait_.id).members[*member].result_permission
-            }
-            typed::Callee::Value(_) => return false,
-        };
-        is_mut(permission)
+        expr.gives_mut(self.env)
     }
 
     /// Make a variable point at `x.mut`, or at what a call gives.
@@ -801,9 +793,11 @@ impl<'a> Lowering<'a> {
                 (Callee::Value(value), passed)
             }
         };
-        // Evaluated in the order they are written, passed in the order of the parameters.
-        let mut args: Vec<_> = args
-            .iter()
+        let (lent, others): (Vec<_>, Vec<_>) = args.iter().partition(|(index, arg)| passed[*index] == Passing::Mut && arg.is_lent(env));
+        // Evaluated in the order they are written, except for what another call lends, and passed in the order of the parameters.
+        let mut args: Vec<_> = others
+            .into_iter()
+            .chain(lent)
             .map(|(index, arg)| match passed[*index] {
                 Passing::Mut => {
                     (*index, Argument::Mut(self.place(arg)))
