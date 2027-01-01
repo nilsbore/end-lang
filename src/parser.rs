@@ -1384,7 +1384,7 @@ impl Parser {
                     return Err(Diagnostic::new(message, target.1));
                 }
                 if !is_place(&target.0) {
-                    return Err(Diagnostic::new("only a variable or a field can be assigned to", target.1));
+                    return Err(Diagnostic::new("only a variable, a field, or what a call gives as a `mut` can be assigned to", target.1));
                 }
                 self.advance();
                 let value = Box::new(self.block_or_expression()?);
@@ -1691,6 +1691,8 @@ fn is_place(expr: &Expr) -> bool {
     match expr {
         Expr::QualifiedIdent(name) => name.path.len() == 1,
         Expr::Member(object, _) | Expr::Index(object, _) => is_place(&object.0),
+        // The type checker knows if it gives a `mut`.
+        Expr::Call(..) => true,
         _ => false,
     }
 }
@@ -2694,7 +2696,7 @@ def localHelper() -> i32 = 42
     #[test]
     fn a_function_can_be_one_assignment() {
         for start in ["def f(x: mut T) -> () =", "def test \"a\" ="] {
-            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
+            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "g(x.mut) = 1", "x.mut.at(1).n[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
                 let body = |source: &str| match parse_program(source).unwrap().defs.remove(0) {
                     Def::Func(def) => def.body,
                     other => panic!("{:?}", other),
@@ -2703,7 +2705,7 @@ def localHelper() -> i32 = 42
                 assert!(format!("{:?}", body(&source)).contains("Assign("), "{}", source);
             }
         }
-        assert!(error("def f() -> () = a() = 1").contains("only a variable or a field can be assigned to"));
+        assert!(error("def f() -> () = a + b = 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
         assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
     }
@@ -2862,7 +2864,7 @@ def localHelper() -> i32 = 42
         for source in ["let f = fn(x) => x = 1", "f(fn(x: mut A) => x.y[0] = x + 1, 2)", "let g: (mut A, B) -> C = f"] {
             assert_eq!(body(&[source, "z"]).len(), 2, "{}", source);
         }
-        assert_eq!(error("def f() -> i32 = g(fn(x) => 1 = 2)"), "only a variable or a field can be assigned to @ 1");
+        assert_eq!(error("def f() -> i32 = g(fn(x) => 1 = 2)"), "only a variable, a field, or what a call gives as a `mut` can be assigned to @ 1");
         for next in ["(1, 2)", "[1]", "-1"] {
             assert_eq!(body(&["let f = fn(x) =>", "    x", next]).len(), 2, "{}", next);
         }
@@ -2892,8 +2894,8 @@ def localHelper() -> i32 = 42
             ]
         ));
         assert_eq!(
-            error("def f() -> i32 =\n    g() = 1\n"),
-            "only a variable or a field can be assigned to @ g()"
+            error("def f() -> i32 =\n    -g = 1\n"),
+            "only a variable, a field, or what a call gives as a `mut` can be assigned to @ -g"
         );
         assert!(error("def f() -> i32 =\n    a b\n").starts_with("expected end of line"));
     }

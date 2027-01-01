@@ -879,8 +879,11 @@ impl<'a> Checker<'a> {
 
     /// Check the indices in a place, which are values.
     fn indices(&mut self, place: &Expr) {
-        if let Some(whole) = place.whole() {
-            self.indices(whole);
+        match place.whole() {
+            Some(whole) => self.indices(whole),
+            // As in `people.mut.at(id).name = ...`
+            None if place.gives_mut(self.env) => drop(self.expr(place, Need::Read)),
+            None => {}
         }
         if let ExprKind::Index(_, index) = &place.kind {
             self.expr(index, Need::Read);
@@ -1094,7 +1097,9 @@ impl<'a> Checker<'a> {
             }
         };
         let mut changed: Vec<(Path, &Span)> = Vec::new();
-        for (index, arg) in args {
+        // In the order of the program
+        let (lent, others): (Vec<_>, Vec<_>) = args.iter().partition(|(index, arg)| passed[*index] == Passing::Mut && arg.is_lent(env));
+        for (index, arg) in others.into_iter().chain(lent) {
             let known = self.errors.len();
             match passed[*index] {
                 Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) => {
@@ -1214,7 +1219,7 @@ impl<'a> Checker<'a> {
     fn assign(&mut self, target: &Expr) {
         self.indices(target);
         let Some(path) = Path::of(target) else {
-            self.fail(unchangeable(target), &target.span);
+            self.changeable(target);
             return;
         };
         if path.fields.is_empty() {
@@ -1250,10 +1255,11 @@ impl<'a> Checker<'a> {
             }
             root = object;
         }
-        let ExprKind::Local(id) = root.kind else {
+        let is_lent = root.gives_mut(self.env);
+        if !is_lent && !matches!(root.kind, ExprKind::Local(_)) {
             self.fail(unchangeable(place), &place.span);
             return false;
-        };
+        }
         if hold_on_the_way(place).is_some() {
             let message = match &root.ty {
                 Ty::Held(Hold::Ref, _) => self.is_reference(root),
@@ -1262,6 +1268,7 @@ impl<'a> Checker<'a> {
             self.fail(message, &place.span);
             return false;
         }
+        let ExprKind::Local(id) = root.kind else { return true };
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
@@ -1484,16 +1491,25 @@ pub fn released(env: &Env, ty: &Ty) -> String {
     format!("this would release the `{}` right away, before its parts are used. Keep it in a variable first", env.show(ty))
 }
 
-/// Why something cannot be changed that is not a variable or a part of one.
-fn unchangeable(place: &Expr) -> &'static str {
-    let mut root = place;
-    while let Some(whole) = root.whole() {
-        root = whole;
-    }
-    match &root.kind {
+/// Why a place cannot start with this. For a variable, there is no reason.
+pub fn not_a_place(start: &Expr) -> Option<&'static str> {
+    Some(match &start.kind {
+        ExprKind::Local(_) => return None,
+        ExprKind::Call(..) if matches!(start.ty, Ty::Held(Hold::Ref, _)) => "what this call gives is a `ref`, which can only be read",
+        ExprKind::Call(..) => "what this call gives is a value of its own, so nobody would see the change. Put it into a variable first",
         ExprKind::Coerce(inner) if matches!(inner.ty.unheld(), Ty::Union(_)) => {
             "the fields of an `A | B` can only be read. Use `match x.mut` to change them"
         }
+        ExprKind::Block(_) => "this map comes from a call, so its values can only be changed after it was put into a variable",
+        _ => "only a variable, a field, or what a call gives as a `mut` can be assigned to",
+    })
+}
+
+/// Why something cannot be changed that is not a variable or a part of one.
+fn unchangeable(place: &Expr) -> &'static str {
+    let root = place.start();
+    match &root.kind {
+        ExprKind::Call(..) | ExprKind::Block(_) | ExprKind::Coerce(_) => not_a_place(root).expect("it is no variable"),
         _ => "only a variable or its fields can be changed",
     }
 }

@@ -255,7 +255,7 @@ impl<'a> Verifier<'a> {
                 {
                     root = inner;
                 }
-                assert!(matches!(root.kind, ExprKind::Local(_)));
+                assert!(matches!(root.kind, ExprKind::Local(_)) || root.gives_mut(self.infer.env));
                 self.expr(target);
                 self.expr(value);
                 self.gives(value, &target.ty);

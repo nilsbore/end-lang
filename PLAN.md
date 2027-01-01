@@ -1494,6 +1494,25 @@ let key = key.shiftLeft(8).bitOr(u32(byte))
 - [ ] Counting bits, and turning them around (`rotateLeft`), if something needs it
 - [ ] `0xff.bitOr(x)` is about an `i32`, as with all methods of a number that is written out. Otherwise, it has to be `u32(0xff)`, or the second one
 
+#### Assigning to what a call gives
+
+Decided and built on 2027-01-01.
+
+```python
+people.mut.at(id).name = "Ada"
+better(a.mut, b.mut) = person("New")
+grow(better(a.mut, b.mut).scores[0].mut)
+```
+
+- **Everything that is a place can be assigned to:** a variable, a call that gives a `mut[...]`, and a field or element of either. Before, such a call needed a `let` in between, although its type already says that it is a place
+- **`.mut` follows the same rule,** so that a place can be passed on wherever something could be assigned to it
+- **The new value is made first,** then the call runs, as for `list[f()] = g()`. So `counts.mut.at(word, 0) = counts.get(word).or(0) + 1` works
+- A new value or a `ref` is an error, with the reason. So is `(if c: a else: b) = x`, which is hard to read. A function such as `better` does that
+- The borrow checker missed something that a call lends: after `lists.mut.at(key, []).mut.push(Some(t.ref))`, `t` could still be changed, which a `let` in between did not allow. Memory was never used wrongly, since the list has an owner of its own. Both are errors now. So is putting something that ends with the function into what belongs to the caller through another variable, as in `let all = r.all.mut` and `all[0] = Some(c.ref)`
+- What a call lends is looked up after all other arguments. The borrow checker always assumed that, but programs did it first, so that `lists.mut.at(1, []).mut.push(lists.len())` crashed the compiler
+- [x] `=` and `.mut`
+- [ ] `lent(map.mut)[key].n = 1`. Looking for a key needs the map twice, so it has to be in a variable. `lent(map.mut)[key] = value` works
+
 #### Functions that change what they capture
 
 **Decided (2026-12-23): a second function type, `mut (A) -> B`,** and calls are written `f(x)`.

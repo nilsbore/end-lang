@@ -564,6 +564,7 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 - Conditions are put together with `and`, `or` and `not`, which only evaluate what they need. As in Python, `not` takes a whole comparison:
   `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`. After a dot they are names, as in `option.or(0)`
 - `0xff`, `0b101` and `0o755` are whole numbers too. Their bits have methods and no operators: `a.bitAnd(b)`, `bitOr`, `bitXor`, `bitNot()`, `shiftLeft(3)` and `shiftRight(3)`
+- A variable can be assigned to, and so can what a call gives as a `mut[...]`, and a field or element of these: `people.mut.at(id).name = "Ada"`. If a call gives a value of its own, that is an error, since nobody would see the change
 - `match` has to cover all cases. Patterns can be nested, and can be numbers and texts. `| 1 | 2 =>` is for both, `| Left(t) | Right(_, t) =>` needs the same variables in each, and `| n if n > 2 =>` has a condition, which can only read. If that is
   false, the next arm is tried
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a

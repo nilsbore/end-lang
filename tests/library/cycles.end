@@ -234,3 +234,12 @@ def test "threads get and release at the same time" =
         list.mut.pop()
         for task in tasks: assert(task.wait() <= 20)
         assert(weak.get().isNone())
+
+def test "a value of a pool can be changed without a variable for it" =
+    let pool: Pool[{name: String, links: Vec[i32]}] = Pool.new()
+    let id = pool.mut.add({name = "a", links = [1]})
+    let before = pool.share
+    pool.mut.at(id).name = pool.get(id).orPanic("it is there").name + "b"
+    pool.mut.at(id).links[0] = 5
+    assertEqual(pool.get(id).map(fn(x) => (x.name, x.links.share)), Some(("ab", [5])))
+    assertEqual(before.get(id).map(fn(x) => x.links.share), Some([1]))

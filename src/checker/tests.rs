@@ -4263,6 +4263,56 @@ fn arms_have_the_same_variables_in_several_places() {
 }
 
 #[test]
+fn what_a_call_lends_can_be_assigned_to() {
+    let with = |body: &str| format!(
+        "def type P without copy = {{n: i32, v: Vec[i32]}}\ndef type R without copy = {{all: Vec[Option[ref P]]}}\n\
+        def big(a: mut P, b: mut P) -> mut[a, b] P = if a.n > b.n: a.mut else: b.mut\ndef one(a: P) -> ref[a] P = a\n\
+        def made() -> P = {{n = 1, v = []}}\ndef maps(m: mut Map[i32, P]) -> mut[m] Map[i32, P] = m.mut\n\
+        def refs(r: mut R) -> mut[r] Vec[Option[ref P]] = r.all.mut\ndef count(v: mut Vec[i32]) -> i32 = v.len()\ndef grow(n: mut i32) -> () = n = 2\ndef eat(p: given P) -> i32 = p.n\n\
+        def f(a: mut P, b: mut P, m: mut Map[i32, P], r: mut R) -> () =\n    {}\n",
+        body.replace('\n', "\n    ")
+    );
+    for body in [
+        "big(a.mut, b.mut) = made()",
+        "big(a.mut, b.mut).n = a.n + b.n",
+        "big(a.mut, b.mut).v[0] = 1",
+        "grow(big(a.mut, b.mut).n.mut)",
+        "let n = big(a.mut, b.mut).n.mut\nn = 3\na.n = 4",
+        "m.mut.at(1, made()).n = m.len()",
+        "maps(m.mut)[1] = made()",
+        "maps(m.mut) = Map.new()",
+        "maps(m.mut).mut.at(m.len(), made()).v.mut.push(m.len())",
+    ] {
+        accepts(&with(body));
+    }
+    for (body, message) in [
+        ("made() = made()", "what this call gives is a value of its own"),
+        ("made().n = 3", "Put it into a variable first"),
+        ("a.v.len() = 3", "what this call gives is a value of its own"),
+        ("grow(made().n.mut)", "what this call gives is a value of its own"),
+        ("one(a).n = 3", "what this call gives is a `ref`"),
+        ("i32(3) = 4", "only a variable, a field, or what a call gives as a `mut` can be assigned to"),
+        ("Some(a) = None", "only a variable, a field, or what a call gives as a `mut` can be assigned to"),
+        ("let c = made()\nbig(a.mut, c.mut).v.mut.push(eat(c.give))", "`c` is used after it was moved"),
+        ("let c = made()\nbig(a.mut, c.mut) = c.give", "`c` is used after it was moved"),
+        ("big(a.mut, b.mut).n = \"x\"", "expected `i32`, found `String`"),
+        ("big(a.mut, b.mut) = a", "`a.share`"),
+        ("maps(m.mut)[1].n = 3", "after it was put into a variable"),
+        ("big(a.mut, b.mut).v[a.n] = 1", "`a.n` cannot be used while something else can change it"),
+        ("big(a.mut, b.mut).v[count(a.v.mut)] = 1", "`a.v` cannot be changed while it is borrowed"),
+        ("let n = big(a.mut, b.mut).n.mut\na.n = 4\nn = 3", "`a.n` cannot be changed while it is borrowed"),
+        ("let c = made()\nlet own = R(all = [None])\nrefs(own.mut)[0] = Some(c.ref)\nc.n = 5\nprint(own.all.len())", "`c.n` cannot be changed while it is borrowed"),
+        // Also for what is changed in another way
+        ("let c = made()\nlet own = R(all = [])\nrefs(own.mut).mut.push(Some(c.ref))\nc.n = 5\nprint(own.all.len())", "`c.n` cannot be changed while it is borrowed"),
+        ("let c = made()\nrefs(r.mut)[0] = Some(c.ref)", "`c`"),
+        ("let c = made()\nrefs(r.mut).mut.push(Some(c.ref))", "`c`"),
+        ("let c = made()\nlet all = r.all.mut\nall[0] = Some(c.ref)", "`c`, which ends before what it is stored in"),
+    ] {
+        rejects(&with(body), message);
+    }
+}
+
+#[test]
 fn numbers_have_bits() {
     accepts("def f(a: u8, n: i32) -> u8 = a.bitAnd(0x0f).bitOr(0b1).bitXor(a).bitNot().shiftLeft(n).shiftRight(1)");
     accepts("def f(all: Vec[i64]) -> Vec[i64] = all.map(fn(x) => x.bitNot())");
