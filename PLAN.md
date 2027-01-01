@@ -1708,7 +1708,7 @@ allocation for each node, and each value goes up through all levels. With a list
 - [x] 1. Syntax, types, borrowing, and everything that is refused
 - [x] 2. Compile them. `tests/run/generators.end` and `generator_owners.end` have most of what there is, and every other function of the random programs is one now. The checker in Lean accepts them too
 - [ ] `endless_results` looks at all variables of a generator, and not only at those that are kept. So `let inner = walk(kid)` is an error, also if only `inner.give.dyn` is there after the next `yield`
-- [ ] 3. Write some of the library with them, such as `walk` of `std.files`, and see if it gets nicer. Most of these give a `Result` around the iterator, so that needs hidden types inside of others first
+- Left out for now (2027-01-01, decided with the user): writing some of the library with them, such as `walk` of `std.files`. Most of these give a `Result` around the iterator, so that would need hidden types inside of others first, as in `-> Result[Iterate[T], E]`
 - Later, if somebody needs it: methods of a trait that give an `Iterate`, such as `taken` of `CollectionGive`, where each implementation has a type of its own. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
 
 #### Functions that change what they capture
