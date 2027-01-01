@@ -149,8 +149,8 @@ for shape in shapes: print(draw(shape))
 - `x: Show` is for every type with the trait, and as fast as `x: T` with `for T: Show`. `a: Show, b: Show` can be two types
 - `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
 - What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it can be `dyn Show`
-- `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or one of several iterators. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
-  An `A | B` has no trait whose methods change the value, such as `Iterate`
+- `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or plugins. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
+  For two types that only differ in their arguments, such as a `Filtered[Range, i32]` and a `Filtered[Items[Vec[i32], i32], i32]`, write an enum with the trait
 - `x.dyn` makes the value, and then puts it on the heap. Something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
 - A `dyn Show` is a type like all others. It has the trait, and those that it asks for, but nobody finds out which type is inside. It moves, and a `.share` is independent
 - There is none for a trait whose methods do not have the type only as their first parameter, such as `Equal` and `Add`, or that give a `mut` of something in it
@@ -324,7 +324,7 @@ def total_or_zero(path: String) -> Result[i32, BadNumber] = match total(path):
   `e` is a `StoreError`
 - It has to be written. `if b: 1 else: "a"` is an error, unless an `i32 | String` is expected
 - A name such as `LoadError` only stands for the types. So it has no methods, and cannot contain itself. Use an enum for that
-- It implements a trait if all of the types do, such as `ToString`. That needs methods that only read one value of the type,
+- It has a trait if all of the types do, with the same arguments, such as `ToString` or `Iterate[i32]`. Its methods find out which type it is, also if they change the value or take it over. Each needs exactly one value of the type, which comes first,
   so there is no `==`
 - It cannot be the bound of a type parameter. For a bound such as `{message: String}` it can be the argument, if the fields are always copied
 - It can contain a type parameter:
@@ -1353,7 +1353,7 @@ Rules that are easy to miss:
   fields of an argument where its type has them
 - A field of a `T` that is an `A | B` is found by `common_field` in `emit.rs`, when the program runs. `Infer::satisfies` only allows that for
   fields that are always copied
-- How an `A | B` implements a trait is `Implementation::Each`. The compiled program calls an `Instance::Choose` then
+- How an `A | B` implements a trait is `Implementation::Each`, with the arguments of the trait, which `for_each` in `infer.rs` finds. The compiled program calls an `Instance::Choose` then
 - Each `const f(x)` is one of `Body::fixed` while a body is checked, like a function without parameters that is called once, and `ExprKind::Fixed` refers to it. `constants::collect` puts all of them behind the other constants of their module,
   as `f const 1` (`ConstDef::is_nameless`), and there are only `ExprKind::Const` after that. `Names::consts` does not have them. A function with a `const` is always checked (`Func::has_const`), also if
   nothing in its module has changed, since the file `-constants` needs all of them

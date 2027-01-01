@@ -57,7 +57,7 @@ pub enum Instance {
     Closure(ClosureId, Vec<Ty>),
     Const(ConstId),
     /// A method of a trait for an `A | B`, which calls the one of the type that the value has.
-    Choose(TraitId, usize, Ty),
+    Choose(TraitRef, usize, Ty),
     /// Adds an owner to everything in a value. Gets a pointer to it.
     Retain(Ty),
     Release(Ty),
@@ -128,17 +128,19 @@ const MAX_SIZES: usize = 1000;
 
 /// The variables of a function that passes its parameters on to another one.
 pub fn passed_on(signature: &Signature) -> Vec<LocalDef> {
-    let param = |(ty, passing): &(Ty, Passing)| {
+    let param = |((ty, passing), is_lent): (&(Ty, Passing), &bool)| {
         let kind = match passing {
             Passing::Mut => LocalKind::Pointer,
             Passing::Own => LocalKind::Owned,
             Passing::Borrow => LocalKind::Borrowed,
         };
-        LocalDef::new(ty.clone(), kind)
+        // The signature has types without it.
+        let ty = if *is_lent { Ty::held(Hold::Mut, ty.clone()) } else { ty.clone() };
+        LocalDef::new(ty, kind)
     };
     let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
     let result = LocalDef::new(signature.result.clone(), kind);
-    signature.params.iter().map(param).chain([result]).collect()
+    signature.params.iter().zip(&signature.lent).map(param).chain([result]).collect()
 }
 
 pub struct ModuleWriter<'a> {
@@ -212,7 +214,7 @@ impl ModuleWriter<'_> {
                         Definition::Const(id) => (id.module, env.const_(id).span.clone()),
                     },
                     Instance::Dyn(..) => (writer.module, 0..0),
-                    Instance::Choose(id, ..) => (id.module, 0..0),
+                    Instance::Choose(trait_, ..) => (trait_.id.module, 0..0),
                     Instance::Retain(ty)
                     | Instance::Release(ty)
                     | Instance::RetainContents(ty)
@@ -321,10 +323,12 @@ impl<'a> ModuleWriter<'a> {
                 let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
                 format!("fn {} in {}", path.join("."), self.symbol(&definition))
             }
-            Instance::Choose(id, member, ty) => {
-                let trait_ = env.trait_(*id);
-                let path = &env.modules[id.module].path;
-                format!("choose:{}.{}.{} for {}", path, trait_.name, trait_.members[*member].name, self.type_symbol(ty))
+            Instance::Choose(trait_, member, ty) => {
+                let def = env.trait_(trait_.id);
+                let path = &env.modules[trait_.id.module].path;
+                let args = trait_.args.iter().map(|ty| self.type_symbol(ty)).collect::<Vec<_>>().join(",");
+                let args = if args.is_empty() { args } else { format!("[{}]", args) };
+                format!("choose:{}.{}{}.{} for {}", path, def.name, args, def.members[*member].name, self.type_symbol(ty))
             }
             Instance::Dyn(part, types) => {
                 let what = match part {
@@ -365,9 +369,9 @@ impl<'a> ModuleWriter<'a> {
                     is_placed: self.program.placed.contains(id),
                 }
             }
-            Instance::Choose(id, member, ty) => {
-                let member = &env.trait_(*id).members[*member];
-                let args = std::slice::from_ref(ty);
+            Instance::Choose(trait_, member, ty) => {
+                let member = &env.trait_(trait_.id).members[*member];
+                let args = &trait_.with(ty)[..];
                 let params = member.params.iter();
                 let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
@@ -736,8 +740,8 @@ impl<'a> ModuleWriter<'a> {
                 found = id.whole(program);
                 (id.inside(&found), Some(id.clone()), args)
             }
-            Instance::Choose(id, member, ty) => {
-                made = build::choosing(signature, *id, *member, ty);
+            Instance::Choose(trait_, member, ty) => {
+                made = build::choosing(signature, trait_, *member, ty);
                 (&made, None, &[])
             }
             // Calls the real function with values of its own.

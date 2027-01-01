@@ -4606,14 +4606,16 @@ fn a_result_can_hide_its_type() {
     }
     for (source, message) in [
         ("def f(b: bool) -> Show = if b: A(n = 1) else: B(v = [])", "All values that this function gives need the same type"),
-        ("def f(b: bool) -> Show =\n    if b: return A(n = 1)\n    B(v = [])", "The result can be an `A | B`, or `dyn Show` if others can add more"),
+        ("def f(b: bool) -> Show =\n    if b: return A(n = 1)\n    B(v = [])", "The result can be `A | B`, or `dyn Show` if others can add more"),
         ("def f() -> Show = 1", "`i32` does not implement `Show`"),
         ("def f() -> Show = panic(\"\")", "nothing here says which type with `Show` this is"),
         // Nobody else knows more.
         ("def f() -> Show = A(n = 1)\ndef g() -> i32 = f().n", "`Show of f` has no field `n`"),
         ("def f() -> Show = A(n = 1)\ndef g() -> A = f()", "Nothing else is known about what `f` gives"),
         ("def f() -> Show = A(n = 1)\ndef g() -> () = f().mut.grow()", "grow"),
-        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1) else: [1].items()", "Use `dyn Iterate[i32]`, since a method of the trait changes the value"),
+        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1) else: [1].items()", "The result can be `Range | Items[Vec[i32], i32]`, or `dyn Iterate[i32]`"),
+        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1).filter(fn(x) => x > 1) else: [1].items().filter(fn(x) => x > 1)", "`def type Either = | First(Filtered[Range, i32]) | Second(Filtered[Items[Vec[i32], i32], i32])`"),
+        ("def a() -> Show = A(n = 1)\ndef f(b: bool) -> Show = if b: a() else: A(n = 1)", "If the other function says which type it gives"),
         ("def f() -> Show = A(n = 1)\ndef g() -> Show = A(n = 1)\ndef h() -> i32 = [f(), g()].len()", "Each function gives a type of its own"),
         // It moves, also if it could be copied.
         ("def f() -> Show = A(n = 1)\ndef g() -> () =\n    let a = f()\n    let b = Some(a.give)\n    print(a.show())", "`a` is used after it was moved"),
@@ -4632,6 +4634,38 @@ fn a_result_can_hide_its_type() {
         ("def trait Make for T: type = {make: (T) -> Show}", "`Show` is a trait"),
         ("def f(*values: T) -> Show for T: tuple Show = A(n = 1)", "any number of arguments"),
         ("def test \"a\" -> Show = A(n = 1)", "a test gives nothing, or a `Result`"),
+    ] {
+        rejects(&with(source), message);
+    }
+}
+
+#[test]
+fn one_of_several_types_has_their_traits() {
+    let with = |code: &str| format!("def trait Grow for T: type = {{grow: (mut T) -> ()}}\ndef trait Turn for T: type, To: type = {{turn: (given T) -> To}}\ndef type A = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef type C = {{c: i32}}\ndef (Grow & A).grow(self: mut A) -> () = self.n += 1\ndef (Grow & B).grow(self: mut B) -> () = self.v.mut.push(1)\ndef (Turn[i32] & A).turn(self: given A) -> i32 = 1\ndef (Turn[String] & A).turn(self: given A) -> String = \"\"\ndef (Turn[String] & B).turn(self: given B) -> String = \"\"\ndef (Turn[i32] & C).turn(self: given C) -> i32 = 1\n{}", code);
+    for source in [
+        // Also if a method changes the value, or takes it over
+        "def f(x: mut A | B) -> () = x.mut.grow()",
+        "def f(x: mut Grow) -> () = x.mut.grow()\ndef g(x: mut A | B) -> () = f(x.mut)",
+        "def f(x: given A | B) -> dyn Grow = x.dyn",
+        // `B` says which one of `A` is meant, in any order.
+        "def f(x: given A | B) -> String = x.give.turn()",
+        "def type Z without copy = {v: Vec[i32]}\ndef (Turn[String] & Z).turn(self: given Z) -> String = \"\"\ndef f(x: given A | Z) -> String =\n    let y = x.give.turn()\n    y",
+        "def f(x: given A | C) -> i32 = x.give.turn()",
+        "def f(x: given Filtered[Range, i32] | Mapped[Range, i32, i32]) -> i32 =\n    let sum = 0\n    for y in x.share: sum += y\n    sum + x.give.map(fn(y) => y + 1).count()",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def f(x: A | B) -> () = x.mut.grow()", "`x` can only be read here"),
+        ("def f(x: mut A | C) -> () = x.mut.grow()", "`A | C` has no method `grow`"),
+        // They need the same arguments.
+        ("def f(x: given B | C) -> String = x.give.turn()", "`B | C` has no method `turn`"),
+        ("def f(x: given A | B) -> i32 = x.give.turn()", "expected `i32`, found `String`"),
+        ("def f(x: given Filtered[Range, i32] | Mapped[Range, i32, i64]) -> () =\n    for y in x.give: print(y)", "cannot loop over"),
+        ("def f(x: A | B) -> String = x.turn()", "`x` is only borrowed here"),
+        // Two values can have different types.
+        ("def f(x: i32 | String) -> bool = x == x", "`==` cannot be applied"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let x: Items[Vec[i32], i32] | Filtered[Range, i32] = v.items()\n    v.mut.push(1)\n    for y in x.give: print(y)", "`v` cannot be changed while it is borrowed"),
     ] {
         rejects(&with(source), message);
     }

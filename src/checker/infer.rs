@@ -5,7 +5,6 @@
 //! there is no conversion, so types must be the same there, which is what `unify` checks.
 
 use super::offers;
-use super::permissions::{passing, Passing};
 use super::types::*;
 use crate::ast::PartsKind;
 use crate::diagnostics::Span;
@@ -71,7 +70,8 @@ pub struct Facts {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Implementation {
     /// All types of an `A | B` do, and its methods only have to find out which one it is.
-    Each,
+    /// These are the arguments of the trait.
+    Each(Vec<Ty>),
     /// Through the bound of a type parameter, which has these arguments for the trait.
     Bound(Vec<Ty>),
     Impl {
@@ -859,13 +859,9 @@ impl<'a> Infer<'a> {
                 return found;
             }
         }
-        if let (Ty::Union(types), true) = (&ty, trait_.args.is_empty() && self.can_choose(trait_.id)) {
-            let first = &self.env.trait_(trait_.id).generics[0];
-            let required = first.bound.subst(std::slice::from_ref(&ty)).traits;
-            if types.iter().all(|ty| self.implementation_at(ty, trait_, depth + 1).is_ok())
-                && required.iter().all(|trait_| self.implementation_at(&ty, trait_, depth + 1).is_ok())
-            {
-                return vec![Implementation::Each];
+        if let (Ty::Union(types), true) = (&ty, self.can_choose(trait_.id)) {
+            if let Some(args) = self.for_each(&ty, types, trait_, depth) {
+                return vec![Implementation::Each(args)];
             }
         }
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
@@ -959,14 +955,36 @@ impl<'a> Infer<'a> {
         found
     }
 
-    /// Whether all methods of a trait get exactly one value of the type, and only read it. Then the type
+    /// The arguments with which all types of an `A | B` have a trait. They need to have the same.
+    fn for_each(&mut self, ty: &Ty, types: &[Ty], trait_: &TraitRef, depth: usize) -> Option<Vec<Ty>> {
+        let known = self.slots.len();
+        let mut found = None;
+        self.attempt(|infer| {
+            // One of them can say what the arguments are, for others that have the trait several times.
+            for ty in types {
+                let _ = infer.implementation_at(ty, trait_, depth + 1);
+            }
+            let has_all = types.iter().all(|ty| infer.implementation_at(ty, trait_, depth + 1).is_ok());
+            let required = infer.env.trait_(trait_.id).generics[0].bound.subst(&trait_.with(ty)).traits;
+            let is_fine = has_all && required.iter().all(|trait_| infer.implementation_at(ty, trait_, depth + 1).is_ok());
+            let args: Vec<Ty> = trait_.args.iter().map(|ty| infer.resolve(ty)).collect();
+            // Unknowns that only exist here mean nothing later.
+            let is_lost = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Meta(index) if *index >= known));
+            if is_fine && !args.iter().any(is_lost) {
+                found = Some(args);
+            }
+            is_fine
+        });
+        found
+    }
+
+    /// Whether all methods of a trait get exactly one value of the type, as their first parameter. Then the type
     /// of that value says which function to call.
     pub fn can_choose(&self, id: TraitId) -> bool {
         let mentions = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.index == 0));
         self.env.trait_(id).members.iter().all(|member| {
             let Some((first, others)) = member.params.split_first() else { return false };
             matches!(&first.ty, Ty::Param(param) if param.index == 0)
-                && passing(first) == Passing::Borrow
                 && !others.iter().any(|param| mentions(&param.ty))
                 && !mentions(&member.result)
         })
@@ -985,7 +1003,10 @@ impl<'a> Infer<'a> {
             }
         }
         match found {
-            Implementation::Each => found,
+            Implementation::Each(args) => {
+                self.unify_all(&args, &trait_.args);
+                Implementation::Each(args)
+            }
             Implementation::Bound(args) => {
                 self.unify_all(&args, &trait_.args);
                 Implementation::Bound(args)
@@ -1027,8 +1048,7 @@ impl<'a> Infer<'a> {
     /// Tells implementations of one trait apart.
     fn describe(&self, found: &Implementation, id: TraitId) -> String {
         match found {
-            Implementation::Each => format!("`{}`", self.env.trait_(id).name),
-            Implementation::Bound(args) => {
+            Implementation::Each(args) | Implementation::Bound(args) => {
                 let trait_ = self.resolve_trait(&TraitRef { id, args: args.clone() });
                 format!("`{}`", self.env.show_trait(&trait_))
             }
@@ -1180,7 +1200,7 @@ impl<'a> Infer<'a> {
             let found = self.implementation(ty, trait_);
             let name = self.env.show_trait_of(&self.resolve(ty), &self.resolve_trait(trait_));
             match found {
-                Ok(Implementation::Each) => {}
+                Ok(Implementation::Each(_)) => {}
                 Ok(Implementation::Bound(_)) if def.inheritable => {}
                 Ok(Implementation::Bound(_)) => {
                     if let ty @ Ty::Held(..) = self.resolve(ty) {

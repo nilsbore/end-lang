@@ -1798,13 +1798,21 @@ impl<'a> BodyChecker<'a> {
     /// What a function gives of which others only know this.
     fn hides(&mut self, ty: Ty, bound: &Bound, written: &Spanned<ast::Type>, value: &Expr, results: &[Span]) {
         // Something like a `return` in the middle has the same problem, with a note that leads to the result.
-        let several = match bound.traits.iter().all(|trait_| self.infer.can_choose(trait_.id)) {
-            true => format!("The result can be an `A | B`, or `dyn {}` if others can add more", written.0),
-            false => format!("Use `dyn {}`, since a method of the trait changes the value, and an `A | B` cannot have it then", written.0),
-        };
+        let can_choose = bound.traits.iter().all(|trait_| self.infer.can_choose(trait_.id));
         for error in self.errors.iter_mut().filter(|error| error.message.starts_with("expected ") && error.notes.iter().any(|note| note.span == written.1)) {
             let headline = error.message.split(". ").next().unwrap_or_default().to_string();
-            error.message = format!("{}. All values that this function gives need the same type, since others cannot know which one it is. {}", headline, several);
+            // "expected `A`, found `B`"
+            let types: Vec<&str> = headline.split('`').skip(1).step_by(2).take(2).collect();
+            let name = |ty: &str| ty.split('[').next().unwrap_or_default().to_string();
+            let advice = match types[..] {
+                // Nobody can write this one.
+                _ if types.iter().any(|ty| ty.contains(" of ")) => format!("If the other function says which type it gives, the result can be an `A | B`. Or use `dyn {}`", written.0),
+                _ if types.len() < 2 || types.iter().any(|ty| ty.starts_with("dyn ")) => format!("Use an enum with the trait, or `dyn {}` if others can add more", written.0),
+                [one, other] if can_choose && name(one) != name(other) => format!("The result can be `{} | {}`, or `dyn {}` if others can add more", one, other, written.0),
+                [one, other] => format!("Write an enum such as `def type Either = | First({}) | Second({})`, which has the trait by a `match` in each method, or use `dyn {}` if others can add more", one, other, written.0),
+                _ => unreachable!("there are two"),
+            };
+            error.message = format!("{}. All values that this function gives need the same type, since others cannot know which one it is. {}", headline, advice);
         }
         if self.infer.open_kind(&ty) == Some(Kind::Any) {
             if self.errors.is_empty() {
@@ -5156,7 +5164,7 @@ impl<'a> BodyChecker<'a> {
                 args.iter().for_each(|ty| infer.default_literals(ty));
             }
             let method = match infer.decide(way.clone(), trait_, 0) {
-                Implementation::Bound(_) | Implementation::Each => {
+                Implementation::Bound(_) | Implementation::Each(_) => {
                     let member = env.trait_(trait_.id).members.iter().find(|member| member.name == name);
                     member.map(|member| (&member.params, &member.result, trait_.with(ty)))
                 }
@@ -5372,8 +5380,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            Method::Trait(trait_, way @ (Implementation::Bound(_) | Implementation::Each)) => {
-                let trait_args = if let Implementation::Bound(args) = way { args } else { Vec::new() };
+            Method::Trait(trait_, Implementation::Bound(trait_args) | Implementation::Each(trait_args)) => {
                 let ty = self.infer.resolve(ty).unheld().clone();
                 let members = &env.trait_(trait_.id).members;
                 let Some(index) = members.iter().position(|member| member.name == name.0) else {

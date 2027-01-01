@@ -16,6 +16,18 @@ def known: Vec[dyn Show] = [Circle(size = 3).dyn, Group(name = "k", parts = [Cir
 def numbers: dyn Iterate[i32] = range(0, 3).dyn
 def describe(f: (dyn Show) -> String, x: dyn Show) -> String = f(x)
 
+# With functions that change something outside
+def trait Each for T: type = {each: (T, mut (i32) -> ()) -> (), both: (T, (i32) -> i32, mut (i32) -> i32) -> i32}
+def type Numbers without copy = {all: Vec[i32]}
+open Each & Numbers
+def each(self: Numbers, f: mut (i32) -> ()) -> () = for x in self.all: f(x)
+def both(self: Numbers, f: (i32) -> i32, g: mut (i32) -> i32) -> i32 = f(g(1))
+close Each & Numbers
+open Each & Circle
+def each(self: Circle, f: mut (i32) -> ()) -> () = f(self.size)
+def both(self: Circle, f: (i32) -> i32, g: mut (i32) -> i32) -> i32 = g(f(1))
+close Each & Circle
+
 def main() -> () =
     let shapes: Vec[dyn Show] = [Circle(size = 1).dyn, Group(name = "g", parts = [Circle(size = 2).dyn]).dyn]
     for shape in shapes: print(shape.show(), draw(shape))
@@ -38,3 +50,13 @@ def main() -> () =
     let sorted: Vec[dyn Show] = [Circle(size = 9).dyn, Circle(size = 8).dyn]
     sorted.mut.sortBy(fn(x) => x.show())
     print(sorted, sorted[1..])
+    let sum = 0
+    let many: dyn Each = Numbers(all = [1, 2, 3]).dyn
+    many.each(fn(n) => sum += n)
+    let either: Circle | Numbers = Circle(size = 10)
+    either.each(fn(n) => sum += n)
+    let change = fn(n: i32) -> i32 =>
+        sum += 100
+        n * 2
+    let found = many.both(fn(n) => n + 1, change) * 10 + either.both(fn(n) => n + 1, change)
+    print(sum, found)

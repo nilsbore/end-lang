@@ -27,6 +27,13 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
         *PLANTED.lock().unwrap().entry(kind).or_default() += 1;
     };
     let is_counted = |id: LocalId| types.get(function.locals[id].ty).counted;
+    for id in 0..function.params() {
+        plant("another parameter than in the signature", &mut |wrong| {
+            let local = &mut wrong.locals[id];
+            local.kind = if local.kind == Kind::Borrowed { Kind::Pointer } else { Kind::Borrowed };
+            local.is_lent = false;
+        });
+    }
     for (index, block) in function.blocks.iter().enumerate() {
         let ends = !matches!(block.end, End::Unreachable | End::Stop);
         for (at, statement) in block.statements.iter().enumerate() {
@@ -113,14 +120,14 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
 /// Compile these programs, with mistakes in each function. Those of the library that they use are among them.
 #[test]
 fn planted_mistakes_are_found() {
-    let programs = ["borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions"];
+    let programs = ["borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions", "union_methods", "dyn"];
     for name in programs {
         let path = format!("{}/tests/run/{}.end", env!("CARGO_MANIFEST_DIR"), name);
         crate::compile_for_tests(&std::fs::read_to_string(path).unwrap());
     }
     let planted = PLANTED.lock().unwrap();
     println!("{:#?}", planted);
-    assert_eq!(planted.len(), 9);
+    assert_eq!(planted.len(), 10);
     assert!(planted.values().all(|count| *count >= 3), "{:?}", planted);
 }
 

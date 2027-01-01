@@ -151,6 +151,16 @@ def main() -> () = match check("abcdefgh"):
 
 A name for several types is of use in a pattern too: `| Err(StoreError(e)) => ...` is for all of them, and `e` is one of these.
 
+It has the traits that all of them have, also if a method changes the value, as in `Iterate[i32]`. So a function can choose between two iterators:
+
+```python
+def numbers(up: bool) -> Filtered[Range, i32] | Mapped[Range, i32, i32] =
+    if up: range(0, 9).filter(fn(x) => x % 2 == 0)
+    else: range(0, 3).map(fn(x) => x * 2)
+
+def main() -> () = print(collect(numbers(true)))
+```
+
 ### Tuples and Sizes
 `(1, "a")` has the type `(i32, String)`. An `Array[T, N]` has a size that is a part of its type, and functions can have sizes as parameters.
 They can be computed, as in `def rest(a: Array[T, N + 1]) -> Array[T, N]`, which cannot be called with an empty array. There is no `-` for parameters, since every size

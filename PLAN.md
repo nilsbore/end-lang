@@ -1638,9 +1638,10 @@ In all three, whoever gets the value only knows what is written there.
 - [x] 2. `dyn`, also in constants
 - [x] 3. Results. Only code generation changed a little, since it replaces the type where it replaces type parameters. The library stays as it is: its long types, such as `Filtered`, are results of methods of a trait, where nobody could look them up
 - Open: `temp("a").name()` is an error if the type of `temp` says that it has a `Cleanup`, which would run before the name is used. For `-> Named` and `dyn Named`, nobody knows that, so it is none, as in generic code. An error for all of them would also be about most types, which have none
-- **To need `dyn` less often**, which is wanted. Not decided yet, but these are the next steps to think about:
-  - An `A | B` with traits whose methods change the value, such as `Iterate`. Now, `can_choose` only allows methods that read it. The function that chooses would pass on a part of the value to change, which the rules of the last form have to allow
-  - With that, `-> Iterate[i32]` could have several types, for which the compiler makes the `A | B`. Then `if up: range(0, 9).filter(f) else: range(0, 3).map(g)` needs no heap. But another type in a branch is no mistake any more, and the value is as large as the largest one
+- **To need `dyn` less often**, which is wanted:
+  - An `A | B` has traits whose methods change the value or take it over too, such as `Iterate` (`choosing` in `build.rs`). No rule had to change, since a `match` does the same
+  - Decided on 2027-01-01, with the user: `-> Iterate[i32]` with several types stays an error, which shows the `A | B` or the enum to write. The compiler could make an enum. But then another type in a branch would be no mistake any more, and nobody would see that the value is as large as the largest one,
+    and that each call looks at which one it is
 - **Why not like in Rust,** where `dyn Show` has no size, and is behind a `&`, `Box` or `Arc`: the address of the methods is next to that of the value there, so everything can be a `&dyn Show` without being moved. But there are no such pointers here, and everything on the heap is one address with a count of its owners. `x.ref.dyn` only borrows, but makes a small box for the reference.
   A `ref dyn Show` with two addresses would need new rules and proofs, and no program needs it yet. Measured like above, `Box<dyn>` takes 16 to 37 ms and 4 to 6 ms
 - A value is made first, and then moved into its box, like all others on the heap. With `--release`, LLVM writes the fields of a small one right into the box. One with a large `Array` is copied, which could be avoided if functions could write their result there
