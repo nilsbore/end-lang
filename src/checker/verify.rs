@@ -151,6 +151,10 @@ impl<'a> Verifier<'a> {
                 }
                 _ => panic!("{:?}", expr),
             },
+            ExprKind::Dyn(inner) => {
+                self.expr(inner);
+                assert!(matches!(ty, Ty::Dyn(_)), "{:?}", expr);
+            }
             ExprKind::OneOf(inner) => {
                 self.expr(inner);
                 assert!(matches!(ty, Ty::Union(types) if types.contains(&inner.ty)), "{:?}", expr);

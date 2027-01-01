@@ -1225,3 +1225,52 @@ def f(v: Vec[i32], n: i32) -> Slice[i32] = g(v[1..n + 1], v[..2].share, v[n..], 
         (range
           (integer)))
       (permission))))
+
+================================================================================
+Values of which only a trait is known
+================================================================================
+
+def f(all: Vec[dyn Show], it: mut dyn Iterate[i32]) -> dyn Show = g([dyn Circle(2), dyn x.give], -1)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (dyn_type
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (permission_type
+          (dyn_type
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)))))))
+    (dyn_type
+      (type_identifier))
+    (call
+      (identifier)
+      (arguments
+        (argument
+          (list
+            (dyn_expression
+              (call
+                (identifier)
+                (arguments
+                  (argument
+                    (integer)))))
+            (dyn_expression
+              (access
+                (identifier)
+                (permission)))))
+        (argument
+          (unary_expression
+            (integer)))))))

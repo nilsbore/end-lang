@@ -1,0 +1,40 @@
+# Values of which only a trait is known
+def trait Show for T: type = {show: (T) -> String}
+def type Circle = {size: i32}
+def type Group without copy = {name: String, parts: Vec[dyn Show]}
+def (Show & Circle).show(self: Circle) -> String = f"({self.size})"
+def (Show & Group).show(self: Group) -> String = self.name + self.parts.items().map(fn(part) => part.show()).join("")
+def draw(shape: Show) -> String = shape.show()
+def first(all: Vec[dyn Show]) -> dyn Show = all[0].share
+def count(from_: i32) -> dyn Iterate[i32] = dyn range(from_, 5).filter(fn(x) => x % 2 == 0)
+def type Wrapped for T: type = {x: T}
+def (Show & Wrapped[T]).show(self: Wrapped[T]) -> String for T: Show = "[" + self.x.show() + "]"
+def wrap(x: given dyn Show, n: i32) -> dyn Show = if n == 0: x else: wrap(dyn Wrapped(x = x.give), n - 1)
+def (ToString & dyn Show).toString(self: dyn Show) -> String = self.show()
+# The compiler makes these.
+def known: Vec[dyn Show] = [dyn Circle(size = 3), dyn Group(name = "k", parts = [dyn Circle(size = 4)])]
+def numbers: dyn Iterate[i32] = dyn range(0, 3)
+def describe(f: (dyn Show) -> String, x: dyn Show) -> String = f(x)
+
+def main() -> () =
+    let shapes: Vec[dyn Show] = [dyn Circle(size = 1), dyn Group(name = "g", parts = [dyn Circle(size = 2)])]
+    for shape in shapes: print(shape.show(), draw(shape))
+    print(first(shapes).show())
+    let one: dyn Show = dyn Circle(size = 7)
+    shapes.mut.push(one.give)
+    print(shapes.len(), shapes[2].show())
+    let it = count(0)
+    print(it.mut.next())
+    let other = it.share
+    print(other.mut.next(), other.mut.next(), other.mut.next())
+    print(it.mut.next(), it.mut.next())
+    for x in count(1).give: print(x)
+    print(collect(count(0).map(fn(x) => x * 10)))
+    print(wrap(dyn Circle(size = 5), 3).show())
+    print(known, known[1].show())
+    let changed = numbers.share
+    print(changed.mut.next(), changed.mut.next(), collect(numbers.share))
+    print(describe(draw, known[0]), describe(fn(x) => x.show() + "!", known[0]))
+    let sorted: Vec[dyn Show] = [dyn Circle(size = 9), dyn Circle(size = 8)]
+    sorted.mut.sortBy(fn(x) => x.show())
+    print(sorted, sorted[1..])

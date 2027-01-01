@@ -156,7 +156,7 @@ impl<'a> Resolver<'a> {
             None => {
                 self.error(
                     format!(
-                        "`{0}` is a trait, and only the type of a parameter can be one. Use a type parameter here: `T` with `for T: {0}`",
+                        "`{0}` is a trait, and only the type of a parameter can be one. Use a type parameter here: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap",
                         ty.0
                     ),
                     &ty.1,
@@ -403,6 +403,35 @@ impl<'a> Resolver<'a> {
             Type::Permission(..) => {
                 self.value(&(ty.clone(), span.clone()));
                 parts.failed = true;
+            }
+            Type::Dyn(inner) => {
+                let mut found = Parts::default();
+                self.parts(inner, &mut found);
+                let traits = std::mem::take(&mut found.traits);
+                let is_failed = found.failed;
+                match (&traits[..], self.combine(found)) {
+                    _ if is_failed => parts.failed = true,
+                    ([(trait_, _)], None) => {
+                        // Such as the other side of `Add`, if nobody says what it is.
+                        let trait_ = for_self(trait_.clone(), &Ty::Error);
+                        if trait_.args.iter().any(Ty::has_error) {
+                            self.error(format!("there is no `dyn {0}`, because it needs two values of the same type, and nobody knows if they are. Write all arguments of the trait, as in `dyn Add[i32, i32]`", inner.0), span);
+                            parts.failed = true;
+                            return;
+                        }
+                        let ty = Ty::Dyn(Box::new(trait_));
+                        self.claims.types.push((ty.clone(), span.clone()));
+                        self.set_base(parts, ty, span);
+                    }
+                    ([], _) => {
+                        self.error(format!("`{0}` is no trait, and a `dyn` is for any type with a trait. Write only `{0}`", inner.0), &inner.1);
+                        parts.failed = true;
+                    }
+                    _ => {
+                        self.error("a `dyn` is for a single trait. Define one that asks for the others, as in `def trait Both for T: A & B = {}`", &inner.1);
+                        parts.failed = true;
+                    }
+                }
             }
             Type::Literal(literal) => {
                 let prim = match literal {
@@ -1539,10 +1568,14 @@ fn add_owner(
     }
     let home = match &target {
         Ty::Named(id, _) => Some(id.module),
+        Ty::Dyn(trait_) => Some(trait_.id.module),
         Ty::Error => return None,
         _ => None,
     };
     let Some(trait_) = trait_ else {
+        if let Ty::Dyn(_) = target {
+            return error(resolver, "a `dyn` has the methods of its trait. Others can be a function that takes one, or belong to another trait");
+        }
         if module != PRELUDE && home != Some(module) {
             return error(resolver, "methods without a trait can only be added to a type defined in this module");
         }
@@ -1724,7 +1757,8 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
             edges.insert(TypeId { module, index }, mentioned);
         }
     }
-    cycles(&edges).into_iter().collect()
+    // What is behind a `dyn` has to be on the heap too.
+    cycles(&edges).into_iter().chain(env.prelude_type(DYN_BOX)).collect()
 }
 
 /// Types with something borrowed in them, or with another such type.
@@ -1760,7 +1794,7 @@ fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTre
 fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
         // A function does not contain values of its types, and these keep them elsewhere.
-        Ty::Func(..) => {}
+        Ty::Func(..) | Ty::Dyn(_) => {}
         Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
         Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),

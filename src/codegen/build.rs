@@ -3,7 +3,7 @@
 //! Everything that happens to memory is a statement of its own there: conversions between types become new records, a shared `Vec` or box is
 //! copied before something in it changes, and temporary values are released.
 
-use super::emit::{passed_on, size, ClosureId, Instance, ModuleWriter, Signature, MAX_TYPE_SIZE};
+use super::emit::{passed_on, size, ClosureId, DynPart, Instance, ModuleWriter, Signature, MAX_TYPE_SIZE};
 use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
@@ -225,6 +225,49 @@ pub fn borrowing(signature: &Signature, owning: &Signature, id: FuncId, args: &[
     let call = ir::Statement::Assign { target: ir::Place::local(params), value, span: 0..0 };
     let block = ir::Block { statements: vec![call], end: ir::End::Return };
     ir::Function { locals, params, blocks: vec![block], ..ir::Function::default() }
+}
+
+/// The graph of the function that puts a value into a box for a `dyn`.
+pub fn boxing(signature: &Signature, dyn_: &Ty, ty: &Ty) -> ir::Function {
+    let mut locals = passed_on(signature);
+    // The result comes last.
+    locals.insert(1, ir::LocalDef::new(Ty::Prim(Prim::Int(64, false)), ir::LocalKind::Owned));
+    let assign = |target: usize, value: ir::Value| ir::Statement::Assign { target: ir::Place::local(target), value, span: 0..0 };
+    let own = |local: usize, mode: ir::Mode| ir::Operand::Place(ir::Place::local(local), mode);
+    let statements = vec![
+        assign(1, ir::Value::Call(ir::Callee::DynTable(dyn_.clone(), ty.clone()), Vec::new())),
+        assign(2, ir::Value::Record(vec![("methods".to_string(), own(1, ir::Mode::Copy)), ("value".to_string(), own(0, ir::Mode::Move))])),
+    ];
+    ir::Function { locals, params: 1, blocks: vec![ir::Block { statements, end: ir::End::Return }], ..ir::Function::default() }
+}
+
+/// The graph of a method in such a table, which gets the box and calls the one for the value in it.
+pub fn unboxing(signature: &Signature, trait_: TraitRef, member: usize, ty: &Ty) -> ir::Function {
+    let params = signature.params.len();
+    let mut locals = passed_on(signature);
+    let value = ir::Place::local(0).then(ir::Step::Field("value".to_string()));
+    let assign = |target: usize, value: ir::Value| ir::Statement::Assign { target: ir::Place::local(target), value, span: 0..0 };
+    let mut statements = Vec::new();
+    let mut args = Vec::new();
+    for (local, (_, passing)) in signature.params.iter().enumerate() {
+        let place = if local == 0 { value.clone() } else { ir::Place::local(local) };
+        args.push(match passing {
+            Passing::Mut => ir::Argument::Mut(place),
+            Passing::Borrow => ir::Argument::Value(ir::Operand::Place(place, ir::Mode::Borrow)),
+            // The box goes before the call, so that the function can be the only owner of what was in it.
+            Passing::Own if local == 0 => {
+                let taken = params;
+                locals.insert(taken, ir::LocalDef::new(ty.clone(), ir::LocalKind::Owned));
+                statements.push(assign(taken, ir::Value::Use(ir::Operand::Place(place, ir::Mode::Copy))));
+                statements.push(ir::Statement::Release(ir::Place::local(0)));
+                ir::Argument::Value(ir::Operand::Place(ir::Place::local(taken), ir::Mode::Move))
+            }
+            Passing::Own => ir::Argument::Value(ir::Operand::Place(place, ir::Mode::Move)),
+        });
+    }
+    // The result comes last.
+    statements.push(assign(locals.len() - 1, ir::Value::Call(ir::Callee::Member { trait_, member, ty: ty.clone() }, args)));
+    ir::Function { locals, params, blocks: vec![ir::Block { statements, end: ir::End::Return }], ..ir::Function::default() }
 }
 
 /// The graph of a function for an `A | B`, which calls the one for the type that the value has.
@@ -740,12 +783,22 @@ impl Builder<'_, '_> {
         let instance = match callee {
             ir::Callee::Value(_) => unreachable!("{:?} has no name", callee),
             ir::Callee::Func(id, args) => Instance::Func(*id, args.iter().map(|ty| self.known(ty)).collect()),
+            ir::Callee::Dyn(dyn_, ty) => Instance::Dyn(DynPart::Make, vec![self.known(dyn_), self.known(ty)]),
+            ir::Callee::DynTable(dyn_, ty) => Instance::Dyn(DynPart::Table, vec![self.known(dyn_), self.known(ty)]),
             ir::Callee::Member { trait_, member, ty } => {
                 let env = self.module.program.env;
                 let ty = self.known(ty);
                 let args = trait_.args.iter().map(|ty| self.known(ty)).collect();
                 let trait_ = TraitRef { id: trait_.id, args };
                 match Infer::erased(env).implementation(&ty, &trait_) {
+                    Ok(Implementation::Bound(args)) => {
+                        let Ty::Dyn(own) = &ty else { unreachable!("{:?} is known", ty) };
+                        let wanted = (TraitRef { id: trait_.id, args }, *member);
+                        let methods = env.dyn_methods(own);
+                        let same = |(other, member): &(TraitRef, usize)| (TraitRef { id: other.id, args: other.args.iter().map(Ty::erased).collect() }, *member) == wanted;
+                        let index = methods.iter().position(same).expect("the trait has it");
+                        Instance::Dyn(DynPart::Call(index), vec![ty])
+                    }
                     Ok(Implementation::Impl { id, args, .. }) => {
                         let name = &env.trait_(trait_.id).members[*member].name;
                         Instance::Func(env.impl_(id).methods[name], args)

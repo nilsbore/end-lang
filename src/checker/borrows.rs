@@ -586,7 +586,8 @@ impl<'a> Builder<'a> {
                 self.value(inner);
                 Vec::new()
             }
-            ExprKind::OneOf(_)
+            ExprKind::Dyn(_)
+            | ExprKind::OneOf(_)
             | ExprKind::Tuple(_)
             | ExprKind::List(_)
             | ExprKind::Variant(..) => {

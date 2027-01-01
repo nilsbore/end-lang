@@ -1255,6 +1255,9 @@ def (Hash & Slice[T]).hash(x: Slice[T]) -> u64 for T: Hash =
     for item in x: result = combinedHash(result, item.hash())
     result
 
+# What a `dyn` has the address of. The compiler makes them, and puts each of them on the heap. `methods` is the address of a table with the functions for `T`.
+def type DynBox for T: type without copy = {methods: u64, value: T}
+
 # Array: so many elements that the type says how many. It is as large as they are, and needs no space on
 # the heap. A literal like `[1, 2, 3]` is an `Array[i32, 3]` where one is expected.
 

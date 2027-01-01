@@ -5,7 +5,7 @@
 //!
 //! A function is translated when it is called first, so that names and types are looked up only once.
 
-use super::emit::{Definition, Instance, ModuleWriter};
+use super::emit::{Definition, DynPart, Instance, ModuleWriter};
 use super::layout::NOT_KNOWN;
 use super::natives::{self, Native};
 use super::numbers::{self, Wrong};
@@ -201,6 +201,10 @@ enum Entry {
     Constant(ConstId),
     /// `FuncDef::is_lazy`, only in a whole program
     Lazy(Rc<Code>),
+    /// The methods of a `dyn`, whose address is the position of this among the functions here.
+    DynTable,
+    /// Calls one of them.
+    DynCall(usize),
     /// Only in a whole program: `taskResult`. A task is its function here, which runs when somebody waits for it. It changes nothing outside, so
     /// nobody can tell.
     Task,
@@ -858,6 +862,27 @@ impl<'w, 'a> Machine<'w, 'a> {
                 return Ok(());
             }
             Entry::Constant(id) => return self.enter_constant(*id, new, target),
+            Entry::DynTable => {
+                self.stack[target] = Value::Int(entry as i64);
+                self.frames.last_mut().expect("somebody has called it").statement += 1;
+                return Ok(());
+            }
+            Entry::DynCall(index) => {
+                let index = *index;
+                let object = match self.stack[new].clone() {
+                    Value::Pointer(address) => self.at_mut(&address).clone(),
+                    value => value,
+                };
+                let Value::Object(id) = object else { unreachable!("{:?} is no `dyn`", object) };
+                let Data::Box(Value::Parts(parts)) = &self.objects[id as usize].data else { unreachable!("it is a box") };
+                let Value::Int(table) = parts[0] else { unreachable!("{:?} is no table", parts[0]) };
+                let Instance::Dyn(DynPart::Table, types) = self.functions[table as usize].0.clone() else { unreachable!("{:?} is no table", table) };
+                let method = Instance::Dyn(DynPart::Method(index), types);
+                let symbol = self.writer.symbol(&method);
+                self.writer.reference(method).map_err(|message| Failure::Stops(message, None))?;
+                let entry = self.entry(&symbol);
+                return self.enter(entry, new, target);
+            }
             Entry::Task => {
                 let task = self.stack.pop().expect("it has an argument");
                 return self.apply(&task, new, target);
@@ -1184,7 +1209,13 @@ impl<'w, 'a> Machine<'w, 'a> {
                 return native.map(Entry::Native).ok_or_else(|| Failure::Impossible("this only works in a running program".to_string()));
             }
         }
-        Ok(Entry::Code(self.translated(instance)?))
+        match instance {
+            // Nothing is between a `dyn` and its box here.
+            Instance::Dyn(DynPart::Make, types) => Ok(Entry::Code(self.translated(&Instance::Dyn(DynPart::Box, types.clone()))?)),
+            Instance::Dyn(DynPart::Table, _) => Ok(Entry::DynTable),
+            Instance::Dyn(DynPart::Call(index), _) => Ok(Entry::DynCall(*index)),
+            _ => Ok(Entry::Code(self.translated(instance)?)),
+        }
     }
 
     fn translated(&mut self, instance: &Instance) -> Done<Rc<Code>> {

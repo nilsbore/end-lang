@@ -59,7 +59,7 @@ fn lean_agrees() {
     let programs = [
         "tests/mir/example.end", "tests/run/borrows.end", "tests/run/trees.end", "tests/run/unions.end", "tests/run/mut.end",
         "tests/run/changing_closures.end", "tests/run/cleanup.end", "tests/run/map_values.end", "tests/run/threads.end", "tests/run/weak.end",
-        "tests/run/generic_unions.end", "tests/run/sizes.end", "examples/shop.end", "examples/backup", "examples/runner",
+        "tests/run/generic_unions.end", "tests/run/sizes.end", "tests/run/dyn.end", "tests/run/dyn_owners.end", "examples/shop.end", "examples/backup", "examples/runner",
     ];
     let paths = forms(directory.path(), &programs);
     // All modules of a program together also have to believe the right things about each other.
@@ -68,7 +68,7 @@ fn lean_agrees() {
     assert!(errors.is_empty(), "{}", errors);
     println!("{}", printed);
 
-    // What a `dyn` would be, which `src/mir/tests.rs` writes.
+    // What a `dyn` is, which `src/mir/tests.rs` writes.
     let (printed, errors) = check(&[root().join("tests/mir/dyn.mir")]);
     assert!(errors.is_empty(), "{}", errors);
     println!("{}", printed);

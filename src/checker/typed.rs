@@ -212,6 +212,8 @@ pub enum ExprKind {
     Record(Vec<(String, Expr)>),
     /// Position of the variant in the enum.
     Variant(usize, Vec<Expr>),
+    /// `dyn x`, whose type says for which trait.
+    Dyn(Box<Expr>),
     /// An `A` as an `A | B`. The type of the value is exactly one of those.
     OneOf(Box<Expr>),
     /// Gives the value a name. The representation stays the same.
@@ -378,7 +380,7 @@ impl Expr {
     pub fn parts(&self) -> &[Expr] {
         match &self.kind {
             ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Variant(_, items) => items,
-            ExprKind::OneOf(inner) => std::slice::from_ref(inner),
+            ExprKind::Dyn(inner) | ExprKind::OneOf(inner) => std::slice::from_ref(inner),
             _ => &[],
         }
     }
@@ -411,6 +413,7 @@ impl Expr {
             ExprKind::Fixed(_, variants) => variants.iter().for_each(each),
             ExprKind::Record(fields) => fields.iter().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
+            | ExprKind::Dyn(inner)
             | ExprKind::OneOf(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Convert(inner)
@@ -483,6 +486,7 @@ impl Expr {
             ExprKind::Fixed(_, variants) => variants.iter_mut().for_each(each),
             ExprKind::Record(fields) => fields.iter_mut().for_each(|(_, expr)| each(expr)),
             ExprKind::Name(inner)
+            | ExprKind::Dyn(inner)
             | ExprKind::OneOf(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Convert(inner)

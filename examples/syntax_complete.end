@@ -76,6 +76,10 @@ close Printable & Person
 # A trait as the type of a parameter is for every type that has it
 def describe(thing: Printable) -> String = "This is " + thing.toString()
 
+# `dyn` puts a value on the heap, where only its trait is known. So a list can have several types
+def introduce(guests: Vec[dyn Printable]) -> Vec[String] = guests.map(fn(guest) => guest.toString())
+def guestsOf(host: Person) -> Vec[dyn Printable] = [dyn host]
+
 # Functions can require intersection types
 def printAndReturn(x: given T) -> T for T: Printable =
     print(x.toString())

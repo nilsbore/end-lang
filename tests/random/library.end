@@ -148,3 +148,16 @@ def cutAt(at: i32, all: Slice[T]) -> i32 for T: type = max(min(at, all.len() - 1
 def flip(part: mut Slice[T]) -> () for T: type =
     let half = part.len() / 2
     for i in range(0, half): part.mut.swap(i, part.len() - 1 - i)
+def trait Hidden for T: type = {total: (T) -> i32, more: (mut T) -> (), back: (given T) -> Tree}
+open Hidden & Tree
+def total(self: Tree) -> i32 = sumT(self)
+def more(self: mut Tree) -> () = growT(self.mut)
+def back(self: given Tree) -> Tree = self
+close Hidden & Tree
+def behindDyn(t: given Tree, kept: mut Vec[Tree]) -> Tree =
+    let all: Vec[dyn Hidden] = [dyn t.give]
+    let old = all[0].share
+    all[0].mut.more()
+    let _ = cap(old.total() + all[0].total())
+    kept.mut.push(old.give.back())
+    all.mut.pop().orPanic("it was just added").back()

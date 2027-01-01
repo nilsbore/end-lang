@@ -329,7 +329,7 @@ fn different_members_are_lent_together() {
     assert!(swap([member(1), Place::local(0)]).is_err());
 }
 
-/// The plan for `dyn Bag`: to whoever uses one, it is a handle, which nobody else can look into. Behind that is a box with the address of the methods and the
+/// What `dyn Bag` is, with names that are easier to read: to whoever uses one, it is a handle, which nobody else can look into. Behind that is a box with the address of the methods and the
 /// value. Functions for each type make it, and call the methods of the value. They see the box, and so they are checked like all others. Only that the
 /// methods in a box are for the type of its value has to be believed. `tests/proof.rs` gives the same file to the checker that is proven.
 #[test]

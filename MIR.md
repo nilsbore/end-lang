@@ -145,6 +145,7 @@ stands still. It also has a program for each kind of mistake, which the checker 
 
 - Functions of the runtime, and those in C, have to keep a promise, which `Promise` in `Program.lean` writes down: they count owners correctly, leave alone what others need, and only keep what they
   were given or could see. That is tested, as the next part says
+- The functions that make a `dyn` and call its methods (`DynPart::Make` and `DynPart::Call` in `emit.rs`) turn a handle into a box, or the other way around. The table in it has to be the one for its value. Everything behind them is checked
 - `check.rs` has to do the same as the checker in Lean, which tests compare
 - `emit.rs` has to write LLVM code that does what the machine says. A few things are simpler in the machine: arguments that are given away are taken before others are looked at, and a function that is lent
   is passed as a value, while programs pass where it is

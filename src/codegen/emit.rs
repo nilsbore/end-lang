@@ -64,9 +64,24 @@ pub enum Instance {
     /// For what is in a box.
     RetainContents(Ty),
     ReleaseContents(Ty),
+    /// What is needed for a type `dyn Show`, which comes first, and in most cases also the type of a value that becomes one.
+    Dyn(DynPart, Vec<Ty>),
     /// Tells the runtime about every owner in a value, to check its functions.
     Visit(Ty),
     VisitContents(Ty),
+}
+
+/// The functions behind a `dyn`. To whoever uses one, it is a handle that only the runtime looks into. In fact, it is the address of a `DynBox`. `Box` and
+/// `Method` know that type, so they are checked like all other functions. `Make` and `Call` are the border between the two, and have to be believed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DynPart {
+    Make,
+    Box,
+    /// Gives the address of a table, with a function that releases what is in the box, and the methods in the order of `Env::dyn_methods`.
+    Table,
+    Method(usize),
+    /// Calls the method in the table at this position.
+    Call(usize),
 }
 
 /// A definition with a graph.
@@ -196,6 +211,7 @@ impl ModuleWriter<'_> {
                         Definition::Func(id) => (id.module, env.func(id).span.clone()),
                         Definition::Const(id) => (id.module, env.const_(id).span.clone()),
                     },
+                    Instance::Dyn(..) => (writer.module, 0..0),
                     Instance::Choose(id, ..) => (id.module, 0..0),
                     Instance::Retain(ty)
                     | Instance::Release(ty)
@@ -310,6 +326,16 @@ impl<'a> ModuleWriter<'a> {
                 let path = &env.modules[id.module].path;
                 format!("choose:{}.{}.{} for {}", path, trait_.name, trait_.members[*member].name, self.type_symbol(ty))
             }
+            Instance::Dyn(part, types) => {
+                let what = match part {
+                    DynPart::Make => "make".to_string(),
+                    DynPart::Box => "box".to_string(),
+                    DynPart::Table => "table".to_string(),
+                    DynPart::Method(index) => format!("method {}", index),
+                    DynPart::Call(index) => format!("call {}", index),
+                };
+                format!("dyn {}:{}", what, types.iter().map(|ty| self.type_symbol(ty)).collect::<Vec<_>>().join(" for "))
+            }
             Instance::Retain(ty) => format!("retain:{}", self.type_symbol(ty)),
             Instance::Release(ty) => format!("release:{}", self.type_symbol(ty)),
             Instance::RetainContents(ty) => format!("retain contents:{}", self.type_symbol(ty)),
@@ -383,6 +409,26 @@ impl<'a> ModuleWriter<'a> {
                     is_placed: false,
                 }
             }
+            Instance::Dyn(part, types) => {
+                let boxed = || Ty::Named(env.prelude_type(DYN_BOX).expect("the prelude has it"), vec![types[1].clone()]);
+                let plain = |params: Vec<(Ty, Passing)>, result: Ty| Signature { lent: vec![false; params.len()], params, result, gives_mut: false, is_value: false, is_placed: false };
+                match part {
+                    DynPart::Make => plain(vec![(types[1].clone(), Passing::Own)], types[0].clone()),
+                    DynPart::Box => plain(vec![(types[1].clone(), Passing::Own)], boxed()),
+                    DynPart::Table => plain(Vec::new(), Ty::Prim(Prim::Int(64, false))),
+                    DynPart::Method(index) | DynPart::Call(index) => {
+                        let Ty::Dyn(own) = &types[0] else { unreachable!("{:?}", types) };
+                        let (trait_, member) = env.dyn_methods(own).swap_remove(*index);
+                        let member = &env.trait_(trait_.id).members[member];
+                        let args = trait_.with(&types[0]);
+                        let mut params: Vec<_> = member.params.iter().map(|param| (param.ty.subst(&args).erased(), passing(param))).collect();
+                        if let DynPart::Method(_) = part {
+                            params[0].0 = boxed();
+                        }
+                        Signature { lent: member.params.iter().map(|param| param.ty.is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
+                    }
+                }
+            }
             _ => unreachable!("only of functions and constants"),
         }
     }
@@ -424,6 +470,7 @@ impl<'a> ModuleWriter<'a> {
             Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
             Instance::Const(id) => (&[], if self.program.is_inlined(*id) { self.module } else { CONSTANTS }),
             Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
+            Instance::Dyn(_, types) => (types, self.module),
             Instance::Choose(_, _, ty)
             | Instance::Retain(ty)
             | Instance::Release(ty)
@@ -650,6 +697,17 @@ impl<'a> ModuleWriter<'a> {
                 let code = self.compile(instance, &symbol, &signature)?;
                 self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
             }
+            Instance::Dyn(part, types) => {
+                let signature = self.signature(instance);
+                let code = match part {
+                    DynPart::Box | DynPart::Method(_) => self.compile(instance, &symbol, &signature)?,
+                    _ => {
+                        self.show_declaration(&symbol, &signature)?;
+                        self.dyn_border(*part, types, &symbol, &signature)?
+                    }
+                };
+                self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
+            }
             Instance::Retain(ty) => self.counting_function(&symbol, ty, Count::Retain, false),
             Instance::Release(ty) => self.counting_function(&symbol, ty, Count::Release, false),
             Instance::RetainContents(ty) => self.counting_function(&symbol, ty, Count::Retain, true),
@@ -688,9 +746,69 @@ impl<'a> ModuleWriter<'a> {
                 made = build::borrowing(signature, &owning, *id, args);
                 (&made, None, &[])
             }
+            Instance::Dyn(DynPart::Box, types) => {
+                made = build::boxing(signature, &types[0], &types[1]);
+                (&made, None, &[])
+            }
+            Instance::Dyn(DynPart::Method(index), types) => {
+                let Ty::Dyn(own) = &types[0] else { unreachable!("{:?}", types) };
+                let (trait_, member) = program.env.dyn_methods(own).swap_remove(*index);
+                made = build::unboxing(signature, trait_, member, &types[1]);
+                (&made, None, &[])
+            }
             _ => unreachable!("only the compiler knows what these do"),
         };
         build::build(self, graph, definition.as_ref(), args, symbol.to_string(), signature)
+    }
+
+    /// The name of the table that a `DynPart::Table` gives.
+    pub fn dyn_table(&self, instance: &Instance) -> String {
+        quote(&format!("{}.methods", self.symbol(instance)))
+    }
+
+    /// The parts of a `dyn` where a handle becomes a box, or the other way around.
+    fn dyn_border(&mut self, part: DynPart, types: &[Ty], symbol: &str, signature: &Signature) -> Result<Code, String> {
+        let (result, params) = self.llvm_signature(signature)?;
+        let args = params.iter().enumerate().map(|(index, ty)| format!("{} %p{}", ty, index)).collect::<Vec<_>>().join(", ");
+        let mut called = Vec::new();
+        let text = match part {
+            DynPart::Make => {
+                let instance = Instance::Dyn(DynPart::Box, types.to_vec());
+                called.push(self.symbol(&instance));
+                format!("  %made = call ptr {}({})\n  ret ptr %made\n", self.reference(instance)?, args)
+            }
+            DynPart::Table => {
+                let Ty::Dyn(own) = &types[0] else { unreachable!("{:?}", types) };
+                let boxed = Ty::Named(self.program.env.prelude_type(DYN_BOX).expect("the prelude has it"), vec![types[1].clone()]);
+                let methods = (0..self.program.env.dyn_methods(own).len()).map(|index| Instance::Dyn(DynPart::Method(index), types.to_vec()));
+                let mut all = Vec::new();
+                for instance in std::iter::once(Instance::ReleaseContents(boxed)).chain(methods) {
+                    called.push(self.symbol(&instance));
+                    all.push(format!("ptr {}", self.reference(instance)?));
+                }
+                let table = quote(&format!("{}.methods", symbol));
+                debug_assert_eq!(table, self.dyn_table(&Instance::Dyn(part, types.to_vec())));
+                let _ = writeln!(self.text, "{} = linkonce_odr constant [{} x ptr] [{}], align 8", table, all.len(), all.join(", "));
+                format!("  ret i64 ptrtoint (ptr {} to i64)\n", table)
+            }
+            DynPart::Call(index) => {
+                // The address for a result in the memory comes first.
+                let own = (result == "void" && params.len() > 0 && self.layouts.of(&signature.result)?.size > 0) as usize;
+                let object = match signature.params[0].1 {
+                    Passing::Mut => format!("  %object = load ptr, ptr %p{}, align 8\n", own),
+                    _ => format!("  %object = getelementptr i8, ptr %p{}, i64 0\n", own),
+                };
+                let call = format!("call {} %method({})", result, args);
+                let end = if result == "void" { format!("  {}\n  ret void\n", call) } else { format!("  %result = {}\n  ret {} %result\n", call, result) };
+                format!(
+                    "{}  %inside = getelementptr i8, ptr %object, i64 {}\n  %methods = load ptr, ptr %inside, align 8\n  \
+                     %place = getelementptr ptr, ptr %methods, i64 {}\n  %method = load ptr, ptr %place, align 8\n{}",
+                    object, BOX_HEADER, index + 1, end
+                )
+            }
+            _ => unreachable!("these have a graph"),
+        };
+        Ok(Code { text, calls: called })
     }
 
     /// The module of the source code of a function.
@@ -1479,7 +1597,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let label = self.fresh()[1..].to_string();
         self.line(format!("br i1 {}, label %{}.free, label %{1}.next", last, label));
         let _ = writeln!(self.body, "{}.free:", label);
-        if let LayoutKind::Handle = layout.kind {
+        if let Ty::Dyn(_) = ty {
+            // The first function in the table.
+            let inside = self.offset(&object, BOX_HEADER);
+            let methods = self.value(format!("load ptr, ptr {}, align 8", inside));
+            let release = self.value(format!("load ptr, ptr {}, align 8", methods));
+            self.module.runtime("void @end_free_box(ptr, ptr)");
+            self.line(format!("call void @end_free_box(ptr {}, ptr {})", object, release));
+        } else if let LayoutKind::Handle = layout.kind {
             self.module.runtime("void @end_release_handle(ptr)");
             self.line(format!("call void @end_release_handle(ptr {})", object));
         } else if let LayoutKind::Func = layout.kind {

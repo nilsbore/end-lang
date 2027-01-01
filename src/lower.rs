@@ -568,6 +568,11 @@ impl<'a> Lowering<'a> {
                 let values = self.parts(values.iter());
                 self.assign(target, Value::Variant(*index, values), span);
             }
+            ExprKind::Dyn(inner) => {
+                let value = self.operand(inner, Mode::Copy, &[]);
+                let callee = Callee::Dyn(expr.ty.clone(), inner.ty.clone());
+                self.assign(target, Value::Call(callee, vec![Argument::Value(value)]), span);
+            }
             ExprKind::OneOf(inner) => {
                 let value = self.operand(inner, Mode::Copy, &[]);
                 self.assign(target, Value::OneOf(inner.ty.clone(), value), span);

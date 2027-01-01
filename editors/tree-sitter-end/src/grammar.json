@@ -2659,6 +2659,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "dyn_expression"
+        },
+        {
+          "type": "SYMBOL",
           "name": "not_expression"
         },
         {
@@ -3817,6 +3821,27 @@
         ]
       }
     },
+    "dyn_expression": {
+      "type": "PREC",
+      "value": 8,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "dyn"
+          },
+          {
+            "type": "FIELD",
+            "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          }
+        ]
+      }
+    },
     "not_expression": {
       "type": "PREC",
       "value": 3,
@@ -4138,6 +4163,27 @@
           },
           "named": true,
           "value": "size"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "dyn_type"
+        }
+      ]
+    },
+    "dyn_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "dyn"
+        },
+        {
+          "type": "FIELD",
+          "name": "trait",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_simple_type"
+          }
         }
       ]
     },

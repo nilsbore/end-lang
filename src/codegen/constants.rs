@@ -4,7 +4,7 @@
 //! the program, or computes it when it is first used, if it is `lazy`. Other modules only call that. They must not depend on the value, since that depends on the
 //! bodies of functions in any module. A constant that is only made of numbers is different: everybody sees that (`Program::plain`).
 
-use super::emit::{const_symbol, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
+use super::emit::{const_symbol, DynPart, Instance, ModuleWriter, Signature, BOX_HEADER, CLOSURE_CAPTURES, CLOSURE_CODE, CONSTANTS, VEC_ELEMENTS};
 use super::run::{Copies, CopiesAt, Data, Failure, Finished, Machine, Mistake, ObjectId, Problem, Shown, Spot, State, Value};
 use super::{const_ids, main_function, numbers, test_ending, Ending, File, Generated, ModuleGraphs, Program};
 use crate::ast::{is_default, shown_constant};
@@ -368,6 +368,18 @@ impl ModuleWriter<'_> {
         self.intern(&Ty::Tuple(types.to_vec())).expect("it was made before")
     }
 
+    /// The table of a `dyn`, and the type of what is in its box: the address of that, and the value.
+    fn dyn_contents(&mut self, functions: &[(Instance, Vec<Ty>)], parts: &[Value]) -> (Instance, TypeId) {
+        let Value::Int(table) = parts[0] else { unreachable!("{:?} is no table", parts[0]) };
+        let table = functions[table as usize].0.clone();
+        let Instance::Dyn(DynPart::Table, types) = &table else { unreachable!("this is no table") };
+        let boxed = Ty::Named(self.program.env.prelude_type(DYN_BOX).expect("the prelude has it"), vec![types[1].clone()]);
+        let boxed = self.intern(&boxed).expect("it was made before");
+        let Shape::Box(contents) = self.interned.types.shape(boxed) else { unreachable!("it is a box") };
+        let contents = *contents;
+        (table, contents)
+    }
+
     /// Add the size of everything that a value has on the heap.
     fn measure(&mut self, value: &Value, ty: TypeId, seen: &mut HashSet<ObjectId>, size: &mut usize) {
         let shape = self.interned.types.shape(ty).clone();
@@ -389,6 +401,11 @@ impl ModuleWriter<'_> {
             (Data::Box(value), Shape::Box(contents)) => {
                 *size += BOX_HEADER as usize + size_of(self, *contents);
                 self.measure(value, *contents, seen, size);
+            }
+            (Data::Box(value @ Value::Parts(parts)), Shape::Handle) => {
+                let (_, contents) = self.dyn_contents(&computed.functions, parts);
+                *size += BOX_HEADER as usize + size_of(self, contents);
+                self.measure(value, contents, seen, size);
             }
             (Data::Function(entry, captured), _) => {
                 let ty = self.captured(&computed.functions[*entry].1);
@@ -423,6 +440,16 @@ impl ModuleWriter<'_> {
                 let start = BOX_HEADER as usize;
                 let mut image = Image::new(start + self.interned.types.get(*contents).size as usize);
                 self.put(value, *contents, start, &mut image);
+                self.image(&image)
+            }
+            // A `dyn`, whose methods are where the table of its type is.
+            (Data::Box(value @ Value::Parts(parts)), Shape::Handle) => {
+                let (table, contents) = self.dyn_contents(&computed.functions, parts);
+                let start = BOX_HEADER as usize;
+                let mut image = Image::new(start + self.interned.types.get(contents).size as usize);
+                self.put(value, contents, start, &mut image);
+                self.reference(table.clone()).expect("it was made before");
+                image.addresses.insert(start, self.dyn_table(&table));
                 self.image(&image)
             }
             (Data::Function(entry, captured), _) => {

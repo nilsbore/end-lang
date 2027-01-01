@@ -74,6 +74,10 @@
         "named": true
       },
       {
+        "type": "dyn_expression",
+        "named": true
+      },
+      {
         "type": "float",
         "named": true
       },
@@ -243,6 +247,10 @@
     "type": "_type",
     "named": true,
     "subtypes": [
+      {
+        "type": "dyn_type",
+        "named": true
+      },
       {
         "type": "function_type",
         "named": true
@@ -681,6 +689,10 @@
         "required": true,
         "types": [
           {
+            "type": "dyn_type",
+            "named": true
+          },
+          {
             "type": "generic_type",
             "named": true
           },
@@ -944,6 +956,70 @@
     "type": "continue_statement",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "dyn_expression",
+    "named": true,
+    "fields": {
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "dyn_type",
+    "named": true,
+    "fields": {
+      "trait": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "dyn_type",
+            "named": true
+          },
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "scoped_type",
+            "named": true
+          },
+          {
+            "type": "size",
+            "named": true
+          },
+          {
+            "type": "tuple_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unit_type",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "each_argument",
@@ -1234,6 +1310,10 @@
       "required": true,
       "types": [
         {
+          "type": "dyn_type",
+          "named": true
+        },
+        {
           "type": "fields",
           "named": true
         },
@@ -1391,6 +1471,10 @@
           {
             "type": ")",
             "named": false
+          },
+          {
+            "type": "dyn_type",
+            "named": true
           },
           {
             "type": "generic_type",
@@ -1724,6 +1808,10 @@
       "required": true,
       "types": [
         {
+          "type": "dyn_type",
+          "named": true
+        },
+        {
           "type": "fields_bound",
           "named": true
         },
@@ -2007,6 +2095,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "dyn_type",
+            "named": true
+          },
           {
             "type": "generic_type",
             "named": true
@@ -2878,6 +2970,10 @@
       "required": true,
       "types": [
         {
+          "type": "dyn_type",
+          "named": true
+        },
+        {
           "type": "generic_type",
           "named": true
         },
@@ -3244,6 +3340,10 @@
   },
   {
     "type": "def",
+    "named": false
+  },
+  {
+    "type": "dyn",
     "named": false
   },
   {

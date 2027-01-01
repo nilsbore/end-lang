@@ -10,6 +10,11 @@ open Show & Shape
 def show(shape: Shape) -> String = "a shape of " + area(shape).toString()
 close Show & Shape
 
+def type Hidden = {size: i32}
+def (Show & Hidden).show(self: Hidden) -> String = "hidden " + self.size.toString()
+export def hidden(size: i32) -> dyn Show = dyn Hidden(size = size)
+export def several: Vec[dyn Show] = [hidden(1), dyn Point(x = 2)]
+
 export def area(shape: Shape) -> i32 = match shape:
     | Circle(r) => 3 * r * r
     | Square(a, b) => a * b

@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(91) {
+        Some(match self.random.below(94) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -911,6 +911,17 @@ impl Maker {
                     if way == 0 {
                         list.parts.extend(first);
                     }
+                })
+            }
+            // A `dyn` that changes, while another one keeps what it was
+            91..=93 => {
+                let (tree, kids) = (self.place(&[T])?, self.place(&[K])?);
+                let (code, value) = self.value(T);
+                plain(format!("{} = behindDyn({}, {}.mut)", tree.text, code, kids.text), move |world| {
+                    let mut value = value(world);
+                    world.change(&kids).parts.push(value.clone());
+                    value.grow();
+                    *world.change(&tree) = value;
                 })
             }
             // Each value in a text is finished before the next one changes something.

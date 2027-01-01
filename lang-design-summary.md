@@ -267,6 +267,8 @@ def main() -> () = print((Money.new(3).euros(), Money.new(1) < Money.new(2)))
 ## Generic Programming
 
 - `x: Show` is for any type that has the trait, and short for `x: T` with `for T: Show`. So `a: Show, b: Show` can be two types. Also `x: {id: i32} & Show` and `it: given Iterate[i32]`. Only the type of a parameter can be a trait
+- `dyn Show` is a value of any type with the trait, on the heap, which `dyn x` makes: `let all: Vec[dyn Show] = [dyn 1, dyn "a"]`. So a list can have different types, and a function can give an iterator as `-> dyn Iterate[i32]`. It has the methods of the trait, and nobody finds out which type is in there.
+  There is none for traits such as `Equal`, which need two values of the same type
 - `for T: type` is any type, `for T: Order` one with this trait, and `for T: {name: String}` one with this field
 - `for N: size` is a number that is known when the program is compiled
 - A generic function is checked once, with what its bounds say. The compiler then makes a version for each type that it is used with

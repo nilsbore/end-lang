@@ -361,6 +361,7 @@ module.exports = grammar({
       $.access,
       $.try,
       $.unary_expression,
+      $.dyn_expression,
       $.not_expression,
       $.binary_expression,
       alias($._primitive_type, $.primitive_type),
@@ -463,6 +464,9 @@ module.exports = grammar({
 
     unary_expression: $ => prec(PREC.unary, seq(field('operator', '-'), field('operand', $._expression))),
 
+    // `dyn Circle(2)`
+    dyn_expression: $ => prec(PREC.unary, seq('dyn', field('value', $._expression))),
+
     not_expression: $ => prec(PREC.not, seq('not', field('operand', $._expression))),
 
     binary_expression: $ => {
@@ -498,7 +502,11 @@ module.exports = grammar({
       $.unit_type,
       $.record_type,
       alias($.integer, $.size),
+      $.dyn_type,
     ),
+
+    // `dyn Show`
+    dyn_type: $ => seq('dyn', field('trait', $._simple_type)),
 
     _primitive_type: _ => choice('bool', 'int', 'nat', 'real', 'char', 'str'),
 

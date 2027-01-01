@@ -1407,6 +1407,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
             ast::Expr::Member(object, name) => self.field(object, name, &span),
             ast::Expr::Range(..) => unreachable!("only an index"),
+            ast::Expr::Dyn(value) => self.dyn_(value, &span, hint),
             ast::Expr::Index(object, index) => {
                 if let Some((_, shown)) = self.type_receiver(object) {
                     return self.failed(format!("`{}` is a type, not a value", shown), &object.1);
@@ -1780,6 +1781,38 @@ impl<'a> BodyChecker<'a> {
         let vec = self.env.vec.expect("the prelude has a `Vec`");
         let kind = ExprKind::List(items);
         self.name_literal(Expr { kind, ty: Ty::Named(vec, vec![element]), span: span.clone() }, hint)
+    }
+
+    /// `dyn x`, where something says which trait.
+    fn dyn_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
+        let wanted = hint.map(|ty| self.infer.resolve(ty).unheld().clone());
+        let value = self.expr(value, None);
+        let value = self.stored(value);
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        let Some(ty @ Ty::Dyn(_)) = wanted else {
+            let message = match wanted {
+                Some(ty) if !matches!(ty, Ty::Meta(_)) => format!("expected {}, and not a `dyn`. Leave out the `dyn`", self.described(&ty)),
+                _ => "nothing says which trait this `dyn` is for. Give the variable a type, as in `let x: dyn Show = dyn ...`".to_string(),
+            };
+            return self.failed(message, span);
+        };
+        let Ty::Dyn(trait_) = &ty else { unreachable!("it was just looked at") };
+        if let Ty::Dyn(_) = self.infer.shallow(&value.ty).unheld() {
+            return self.failed(format!("this is a `{}` already. Leave out the `dyn`", self.show(&value.ty)), span);
+        }
+        if let Some(message) = self.env.no_dyn(trait_) {
+            return self.failed(message, span);
+        }
+        let bound = Bound { ty: None, traits: vec![(**trait_).clone()] };
+        let written = Written { module: self.module, span: span.clone() };
+        if !trait_.args.is_empty() {
+            self.deciding.push(self.obligations.len());
+        }
+        let name = self.show(&ty);
+        self.obligations.push(Obligation { ty: value.ty.clone(), bound, span: value.span.clone(), asked_by: (name, written), of_parts: None });
+        Expr { kind: ExprKind::Dyn(Box::new(value)), ty, span: span.clone() }
     }
 
     /// `v[a..b]` borrows `v`. If that is a new value, the slice owns it.

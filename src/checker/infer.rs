@@ -284,6 +284,7 @@ impl<'a> Infer<'a> {
             (Ty::Size(a), Ty::Size(b)) => a == b,
             (Ty::Sum(..), Ty::Size(_) | Ty::Param(_) | Ty::Sum(..)) | (Ty::Size(_) | Ty::Param(_), Ty::Sum(..)) => self.unify_sizes(&a, &b),
             (Ty::Param(a), Ty::Param(b)) => a == b,
+            (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && self.unify_all(&a.args, &b.args),
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
             (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
@@ -819,6 +820,18 @@ impl<'a> Infer<'a> {
             }
             if found.is_empty() {
                 found = self.for_tuples(&ty, param.index, trait_, depth);
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        // It has its trait, and what that asks for.
+        if let Ty::Dyn(own) = &ty {
+            let mut found = Vec::new();
+            for args in self.included(&ty, vec![(**own).clone()], trait_.id) {
+                if self.attempt(|infer| infer.unify_all(&args, &trait_.args)) {
+                    found.push(Implementation::Bound(args));
+                }
             }
             if !found.is_empty() {
                 return found;
@@ -1399,6 +1412,13 @@ impl<'a> Infer<'a> {
                 return ". Each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Show`".to_string();
             }
         }
+        if let Ty::Dyn(trait_) = &to {
+            return match &from {
+                Ty::Dyn(_) => String::new(),
+                _ if self.implementation(&from, trait_).is_ok() => ". Write `dyn` in front of the value, which puts it on the heap".to_string(),
+                _ => String::new(),
+            };
+        }
         if self.as_slice(&from).is_some() && self.as_vec(&to).is_some() {
             return ". Write `.toVec()` after it to make a list of its own, or let the function take a `Slice`".to_string();
         }
@@ -1621,6 +1641,9 @@ impl<'a> Infer<'a> {
 
     /// Only looks at the outermost type. The types inside it have claims of their own.
     pub fn ill_formed(&mut self, ty: &Ty) -> Option<String> {
+        if let Ty::Dyn(trait_) = ty {
+            return self.env.no_dyn(trait_);
+        }
         let named: Vec<(TypeId, Vec<Ty>)> = match ty {
             Ty::Named(id, args) => vec![(*id, args.clone())],
             Ty::Meet(meet) => meet.named.iter().map(|(id, args)| (*id, args.clone())).collect(),
@@ -1679,6 +1702,7 @@ pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
             all(patterns, types, args) && matches(result, ty, args)
         }
         (Ty::Named(a, patterns), Ty::Named(b, types)) => a == b && all(patterns, types, args),
+        (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && all(&a.args, &b.args, args),
         (Ty::Meet(a), Ty::Meet(b)) => {
             a.named.len() == b.named.len()
                 && a.fields.len() == b.fields.len()

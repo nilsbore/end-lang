@@ -63,6 +63,7 @@ pub enum Token {
     Given,
     Give,
     Share,
+    Dyn,
     Ref,
     Mut,
 
@@ -153,6 +154,7 @@ fn keyword(word: &str) -> Option<Token> {
         "given" => Token::Given,
         "give" => Token::Give,
         "share" => Token::Share,
+        "dyn" => Token::Dyn,
         "ref" => Token::Ref,
         "mut" => Token::Mut,
         "bool" => Token::BoolType,
@@ -208,6 +210,7 @@ impl fmt::Display for Token {
             Token::Given => "given",
             Token::Give => "give",
             Token::Share => "share",
+            Token::Dyn => "dyn",
             Token::Ref => "ref",
             Token::Mut => "mut",
             Token::BoolType => "bool",
