@@ -161,3 +161,14 @@ def behindDyn(t: given Tree, kept: mut Vec[Tree]) -> Tree =
     let _ = cap(old.total() + all[0].total())
     kept.mut.push(old.give.back())
     all.mut.pop().orPanic("it was just added").back()
+def someHidden(t: given Tree) -> Hidden = t
+def shareHidden(t: Tree) -> Hidden = t.share
+def behindTrait(t: given Tree, kept: mut Vec[Tree]) -> Tree =
+    let now = someHidden(t.give)
+    let old = now.share
+    now.mut.more()
+    let all = [shareHidden(copied(old.share.back())), shareHidden(now.share.back())]
+    all[0].mut.more()
+    let _ = cap(all.fold(0, fn(sum, x) => cap(sum + x.total())))
+    kept.mut.push(old.give.back())
+    now.give.back()

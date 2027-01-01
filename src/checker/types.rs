@@ -119,6 +119,9 @@ pub enum Ty {
     Held(Hold, Box<Ty>),
     /// `dyn Show`: any type that has the trait, on the heap. Nobody knows which one it is.
     Dyn(Box<TraitRef>),
+    /// What a function with a result such as `-> Show` gives, with these type arguments. Nobody else knows more than `FuncDef::hides` says. Only code
+    /// generation looks up which type it is (`Program::known`).
+    Hidden(FuncId, Vec<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
     /// The type of `return`, which never produces a value.
@@ -428,6 +431,7 @@ impl Ty {
             ),
             Ty::Named(id, args) => Ty::Named(*id, args.iter().map(|ty| ty.map(replace)).collect()),
             Ty::Dyn(trait_) => Ty::Dyn(Box::new(TraitRef { id: trait_.id, args: trait_.args.iter().map(|ty| ty.map(replace)).collect() })),
+            Ty::Hidden(id, args) => Ty::Hidden(*id, args.iter().map(|ty| ty.map(replace)).collect()),
             Ty::Meet(meet) => {
                 let mut result = Meet::default();
                 for (id, args) in &meet.named {
@@ -462,7 +466,7 @@ impl Ty {
             return true;
         }
         match self {
-            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
+            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) | Ty::Hidden(_, items) => items.iter().any(|ty| ty.any(test)),
             Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
             Ty::Dyn(trait_) => trait_.args.iter().any(|ty| ty.any(test)),
             Ty::Meet(meet) => {
@@ -758,6 +762,8 @@ pub struct FuncDef {
     pub params: Vec<ParamDef>,
     pub result: Ty,
     pub result_permission: Option<Permission>,
+    /// For a result such as `-> Show`, which is a `Ty::Hidden`: what others know about it.
+    pub hides: Option<Bound>,
     /// The parameters that a borrowed result, or a `ref` in it, comes from. `None` if it can be
     /// any of them.
     pub origins: Option<Vec<Place>>,
@@ -909,7 +915,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Dyn(_) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -971,7 +977,7 @@ impl Env {
             Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, or_mutex, seen)),
             Ty::Held(_, ty) => self.finds_cleanup(ty, or_mutex, seen),
             // Nobody knows what is in there, so it is kept until the end to be sure.
-            Ty::Dyn(_) => or_mutex,
+            Ty::Dyn(_) | Ty::Hidden(..) => or_mutex,
             _ => false,
         }
     }
@@ -1189,6 +1195,7 @@ impl Env {
             Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
             Ty::Named(id, args) => named(id, args),
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
+            Ty::Hidden(..) => unreachable!("it was looked up: {:?}", ty),
             Ty::Dyn(trait_) => {
                 let name = format!("dyn {}.{}", self.modules[trait_.id.module].path, self.trait_(trait_.id).name);
                 if trait_.args.is_empty() { name } else { format!("{}[{}]", name, list(&trait_.args)) }
@@ -1256,6 +1263,13 @@ impl Env {
             }
             Ty::Named(id, args) => named(*id, args),
             Ty::Dyn(trait_) => format!("dyn {}", self.show_trait_of(ty, trait_)),
+            Ty::Hidden(id, args) => {
+                let def = self.func(*id);
+                let Some(bound) = def.hides.as_ref().map(|bound| bound.subst(args)) else { return def.name.clone() };
+                let parts = bound.ty.iter().map(|ty| self.show(ty)).chain(bound.traits.iter().map(|trait_| self.show_trait_of(ty, trait_)));
+                // As for the second `a: Show` of two parameters
+                format!("{} of {}", parts.collect::<Vec<_>>().join(" & "), def.name)
+            }
             Ty::Meet(meet) => {
                 let mut parts: Vec<_> =
                     meet.named.iter().map(|(id, args)| named(*id, args)).collect();

@@ -349,17 +349,17 @@ impl<'a> ModuleWriter<'a> {
         let env = self.program.env;
         match instance {
             Instance::Const(id) => {
-                let result = env.const_(*id).ty.erased();
+                let result = self.program.known(&env.const_(*id).ty, &[]);
                 Signature { params: Vec::new(), lent: Vec::new(), result, gives_mut: false, is_value: false, is_placed: false }
             }
             Instance::Func(id, args) => {
                 let def = env.func(*id);
                 let params = def.params.iter();
-                let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
+                let params = params.map(|param| (self.program.known(&param.ty, args), passing(param)));
                 Signature {
                     params: params.collect(),
                     lent: def.params.iter().map(|param| param.ty.is_changing()).collect(),
-                    result: def.result.subst(args).erased(),
+                    result: self.program.known(&def.result, args),
                     gives_mut: is_mut(&def.result_permission),
                     is_value: false,
                     is_placed: self.program.placed.contains(id),
@@ -394,7 +394,7 @@ impl<'a> ModuleWriter<'a> {
             Instance::Closure(id, args) => {
                 let whole = id.whole(self.program);
                 let graph = id.inside(&whole);
-                let ty = |local: &LocalDef| local.ty.subst(args).erased();
+                let ty = |local: &LocalDef| self.program.known(&local.ty, args);
                 let passing = |local: &LocalDef| match local.kind {
                     LocalKind::Pointer => Passing::Mut,
                     _ => Passing::Borrow,

@@ -270,8 +270,8 @@ fn bad_definitions() {
     rejects("def f(a: int) -> i32 = 1", "`int` does not say how large it is");
     rejects("def f(a: i32[i32]) -> i32 = 1", "takes 0 type arguments, but 1 was given");
     rejects_with_common("def f(a: Option) -> i32 = 1", "`Option` takes 1 type argument, but 0 were given");
-    rejects_with_common("def f() -> Show = 1", "`Show` is a trait, and only the type of a parameter can be one");
-    rejects_with_common("def f(a: Option[Show]) -> i32 = 1", "`Show` is a trait, and only the type of a parameter can be one");
+    rejects_with_common("def f() -> Show = 1", "`i32` does not implement `Show`");
+    rejects_with_common("def f(a: Option[Show]) -> i32 = 1", "`Show` is a trait, and only the whole type of a parameter, or of what a function gives, can be one");
     rejects("def f(a: i32) -> ref[b] String = \"\"", "`b` is not a parameter");
     rejects("def type A = {x: mut String}", "`mut` cannot be used inside another type yet");
 }
@@ -1888,7 +1888,7 @@ def j(c: Countdown) -> i32 =
     ));
     rejects(&with("def f(x: T) -> () for T: Iterate = ()"), "`Iterate` takes 1 type argument, but 0 were given");
     rejects(&with("def f(x: T) -> () for T: Equal[i32] = ()"), "`Equal` takes 0 type arguments, but 1 was given");
-    rejects(&with("def f(x: Vec[Iterate[i32]]) -> () = ()"), "`Iterate[i32]` is a trait, and only the type of a parameter can be one");
+    rejects(&with("def f(x: Vec[Iterate[i32]]) -> () = ()"), "`Iterate[i32]` is a trait, and only the whole type of a parameter, or of what a function gives, can be one");
     rejects(
         &with("def f(x: T) -> () for T: Iterate[String] = ()\ndef g(c: Countdown) -> () = f(c)"),
         "`Countdown` does not implement `Iterate[String]`, only `Iterate[i32] & Countdown`",
@@ -2955,7 +2955,7 @@ fn what_is_taken_out_is_not_borrowed() {
     // The rule for that is checked where the function is written.
     rejects(
         "def f(x: mut Vec[i32]) -> () -> i32 = fn() => x.len()",
-        "`f` cannot give a function that borrows from `x`, which it can change",
+        "`f` cannot give something that borrows from `x`, which it can change",
     );
     accepts("def f(x: mut Vec[i32]) -> () -> i32 =\n    let own = x.share\n    fn() => own.len()");
     // What a function in the list uses is still borrowed.
@@ -4521,11 +4521,11 @@ fn a_trait_can_be_the_type_of_a_parameter() {
         ("def f(x: Show) -> () = x.grow()", "write `Show & Grow` as the type of the parameter"),
         ("def f(x: Show) -> i32 = g(x)\ndef g(x: Grow) -> i32 = 1", "Write `Show & Grow` as the type of the parameter"),
         ("def f(a: Add, b: Add) -> () =\n    let c = a + b", "Each of these parameters can have another type. For the same one, write `a: T, b: T`"),
-        ("def f(x: Show) -> Show = x", "only the type of a parameter can be one"),
-        ("def f(x: Vec[Show]) -> i32 = 1", "only the type of a parameter can be one"),
-        ("def f(x: A | Show) -> i32 = 1", "only the type of a parameter can be one"),
-        ("def f(x: (Show) -> i32) -> i32 = 1", "only the type of a parameter can be one"),
-        ("def type C = {x: Show}", "only the type of a parameter can be one"),
+        ("def f(x: Show) -> Show = x", "`x` is only borrowed here"),
+        ("def f(x: Vec[Show]) -> i32 = 1", "only the whole type of a parameter, or of what a function gives, can be one"),
+        ("def f(x: A | Show) -> i32 = 1", "only the whole type of a parameter, or of what a function gives, can be one"),
+        ("def f(x: (Show) -> i32) -> i32 = 1", "only the whole type of a parameter, or of what a function gives, can be one"),
+        ("def type C = {x: Show}", "only the whole type of a parameter, or of what a function gives, can be one"),
         ("def f(x: Iterate) -> i32 = 1", "`Iterate` takes 1 type argument"),
         ("def f(x: B & Grow) -> i32 = 1", "`B` does not implement `Grow`"),
         ("def (ToString & A).toString(self: Show) -> String = \"\"", "must have the type `(A) -> String`"),
@@ -4577,6 +4577,60 @@ fn a_dyn_is_any_type_with_a_trait() {
         ("def f() -> dyn Iterate[i32] =\n    let v = [1]\n    dyn v.items().map(fn(x) => 1)", "borrows from `v`"),
         ("def f(v: mut Vec[A]) -> () =\n    let it: dyn Iterate[ref A] = dyn v.items()\n    v.mut.push(A(n = 1))\n    for x in it.give: print(x.n)", "`v` cannot be changed while it is borrowed"),
         ("def f(v: mut Vec[i32]) -> () =\n    let it: dyn Iterate[i32] = dyn v.items().map(fn(x) => 1)\n    v.mut.push(1)\n    for x in it.give: print(x)", "`v` cannot be changed while it is borrowed"),
+    ] {
+        rejects(&with(source), message);
+    }
+}
+
+#[test]
+fn a_result_can_hide_its_type() {
+    let with = |code: &str| format!("def trait Show for T: type = {{show: (T) -> String}}\ndef trait Grow for T: Show = {{grow: (mut T) -> ()}}\ndef type A = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef (Show & A).show(self: A) -> String = \"\"\ndef (Show & B).show(self: B) -> String = \"\"\ndef (Grow & A).grow(self: mut A) -> () = self.n += 1\n{}", code);
+    for source in [
+        "def f() -> Show = A(n = 1)\ndef g() -> String = f().show()",
+        // All of these have the same type.
+        "def f(n: i32) -> Show =\n    if n > 1: return A(n = 1)\n    A(n = n)\ndef g() -> Vec[String] = [f(1), f(2)].map(fn(x) => x.show())",
+        "def f(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x > 1)\ndef g() -> i32 =\n    let sum = 0\n    for x in f(3).give: sum += x\n    sum + f(4).map(fn(x) => x + 1).count()",
+        // It also has what the trait asks for, and can be passed to everything that only asks for these.
+        "def f() -> Grow = A(n = 1)\ndef g(x: Show) -> String = x.show()\ndef h() -> String = g(f()) + f().show()",
+        "def f() -> Grow = A(n = 1)\ndef g() -> String =\n    let x = f()\n    x.mut.grow()\n    x.show()",
+        "def f() -> Show = A(n = 1)\ndef g() -> Vec[dyn Show] = [dyn f(), dyn B(v = [])]",
+        "def f() -> Show & {n: i32} = A(n = 1)\ndef g() -> i32 = f().n",
+        "def f(x: given T) -> Show for T: Show = x\ndef g() -> String = f(f(B(v = []))).show()",
+        "def f(a: given Show, b: Show) -> Show = a",
+        "def f(v: Vec[A]) -> Iterate[ref A] = v.items()",
+        "def A.more(self: A) -> Iterate[i32] = range(0, self.n)",
+        // A type for the next round that is always as large
+        "def type L without copy = {next: Option[dyn Show]}\ndef (Show & L).show(self: L) -> String = \"\"\ndef f(n: i32) -> Show = L(next = if n == 0: None else: Some(dyn f(n - 1)))",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def f(b: bool) -> Show = if b: A(n = 1) else: B(v = [])", "All values that this function gives need the same type"),
+        ("def f(b: bool) -> Show =\n    if b: return A(n = 1)\n    B(v = [])", "Use `dyn Show` for several"),
+        ("def f() -> Show = 1", "`i32` does not implement `Show`"),
+        ("def f() -> Show = panic(\"\")", "nothing here says which type with `Show` this is"),
+        // Nobody else knows more.
+        ("def f() -> Show = A(n = 1)\ndef g() -> i32 = f().n", "`Show of f` has no field `n`"),
+        ("def f() -> Show = A(n = 1)\ndef g() -> A = f()", "Nothing else is known about what `f` gives"),
+        ("def f() -> Show = A(n = 1)\ndef g() -> () = f().mut.grow()", "grow"),
+        ("def f() -> Show = A(n = 1)\ndef g() -> Show = A(n = 1)\ndef h() -> i32 = [f(), g()].len()", "Each function gives a type of its own"),
+        // It moves, also if it could be copied.
+        ("def f() -> Show = A(n = 1)\ndef g() -> () =\n    let a = f()\n    let b = Some(a.give)\n    print(a.show())", "`a` is used after it was moved"),
+        ("def f(x: B) -> Show = x", "`x` is only borrowed here"),
+        // What it borrows is not forgotten.
+        ("def f(v: Vec[i32]) -> Iterate[i32] = v.items().map(fn(x) => x + v[0])\ndef g(v: mut Vec[i32]) -> () =\n    let it = f(v)\n    v.mut.push(1)\n    for x in it.give: print(x)", "`v` cannot be changed while it is borrowed"),
+        ("def f() -> Iterate[i32] =\n    let v = [1]\n    v.items().map(fn(x) => x + v[0])", "borrows from `v`"),
+        ("def f(v: mut Vec[A]) -> Iterate[ref A] = v.items()", "`f` cannot give something that borrows from `v`"),
+        // Types without an end
+        ("def f() -> Show = f()", "would contain itself"),
+        ("def type W for T: type = {x: T}\ndef (Show & W[T]).show(self: W[T]) -> String for T: Show = self.x.show()\ndef f() -> Show = W(x = g())\ndef g() -> Show = W(x = f())", "the type that `f` gives would contain itself"),
+        // Only the whole result, and not where somebody else says the type
+        ("def f() -> Option[Show] = None", "only the whole type of a parameter, or of what a function gives"),
+        ("def f(x: A) -> ref[x] Show = x", "always a value of its own"),
+        ("def trait Make for T: type = {make: (T) -> A}\ndef (Make & B).make(self: B) -> Show = A(n = 1)", "has the type that its trait says"),
+        ("def trait Make for T: type = {make: (T) -> Show}", "`Show` is a trait"),
+        ("def f(*values: T) -> Show for T: tuple Show = A(n = 1)", "any number of arguments"),
+        ("def test \"a\" -> Show = A(n = 1)", "a test gives nothing, or a `Result`"),
     ] {
         rejects(&with(source), message);
     }

@@ -156,7 +156,7 @@ impl<'a> Resolver<'a> {
             None => {
                 self.error(
                     format!(
-                        "`{0}` is a trait, and only the type of a parameter can be one. Use a type parameter here: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap",
+                        "`{0}` is a trait, and only the whole type of a parameter, or of what a function gives, can be one. Use a type parameter here: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap",
                         ty.0
                     ),
                     &ty.1,
@@ -1082,7 +1082,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// `generics` are those of the surrounding `open` block.
-    fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
+    fn func_def(&mut self, id: FuncId, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
         self.params = generics.iter().map(TypeParam::of).collect();
         generics.extend(self.generics(&func.generics));
         let mut params: Vec<ParamDef> = Vec::new();
@@ -1110,7 +1110,12 @@ impl<'a> Resolver<'a> {
         }
         let (rtn, must_use) = self.without_must_use(&func.rtn);
         let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
-        let (result, result_permission, origins) = self.result(&rtn, &names);
+        // `-> Show` is some type with that, which nobody else knows.
+        let hidden = self.any_type_with(&rtn).map(|(written, permission)| (written.clone(), permission));
+        let (mut result, result_permission, origins) = match &hidden {
+            Some(_) => (Ty::Error, None, None),
+            None => self.result(&rtn, &names),
+        };
         if must_use && result.is_unit() {
             self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
         }
@@ -1120,7 +1125,26 @@ impl<'a> Resolver<'a> {
             let written = Written { module: self.module, span: ty.1.clone() };
             generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
         }
+        let mut hides = None;
+        if let Some((written, permission)) = hidden {
+            let problem = if permission.is_some() {
+                Some(format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written.0))
+            } else if func.rest.is_some() {
+                Some(format!("a function with any number of arguments cannot hide the type of its result yet. Write the type, or `dyn {}`", written.0))
+            } else if func.is_test {
+                Some("a test gives nothing, or a `Result`".to_string())
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                self.error(problem, &func.rtn.1);
+            } else {
+                result = Ty::Hidden(id, generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect());
+                hides = Some(self.bound_of(result.clone(), &written));
+            }
+        }
         FuncDef {
+            hides,
             name: func.ident.clone(),
             span: func.ident_span.clone(),
             exported: func.exported,
@@ -1420,7 +1444,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             None => (Some(Owner::Module), Vec::new(), false),
         };
         let known = ast::is_default(&item.func.ident).then(|| (std::mem::take(&mut resolver.index), resolver.errors.len()));
-        let mut func = resolver.func_def(item.func, generics);
+        let mut func = resolver.func_def(id, item.func, generics);
         func.claims = std::mem::take(&mut resolver.claims);
         if let Some((index, errors)) = known {
             resolver.index = index;
@@ -1447,6 +1471,10 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             let message = "a method of a trait cannot have a default, since code that only knows the trait would not see it. Write another function that calls this one";
             resolver.error(message, default);
         }
+        if let (Owner::Impl(_), Some(_)) = (&func.owner, &func.hides) {
+            resolver.error("the result of this method has the type that its trait says, and nobody else would know this one. Write the type", &item.func.rtn.1);
+            (func.result, func.hides) = (Ty::Error, None);
+        }
         if let Owner::Impl(id_) = func.owner {
             let methods = &mut impls[id_.index].methods;
             if methods.insert(func.name.clone(), id).is_some() {
@@ -1458,6 +1486,10 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         if !matches!(func.owner, Owner::Impl(_)) {
             add_implicit_generics(module, &mut func, &types);
+        }
+        // Those without a name came last.
+        if let Ty::Hidden(_, args) = &mut func.result {
+            *args = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
         }
         funcs.push(func);
     }
@@ -1793,8 +1825,8 @@ fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTre
 
 fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
-        // A function does not contain values of its types, and these keep them elsewhere.
-        Ty::Func(..) | Ty::Dyn(_) => {}
+        // A function does not contain values of its types, and these keep them elsewhere. A hidden type is never written.
+        Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => {}
         Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
         Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),

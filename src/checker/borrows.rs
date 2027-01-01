@@ -207,6 +207,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         },
     };
     FuncDef {
+        hides: None,
         is_test: false,
         must_use: false,
         name: String::new(),
@@ -1770,7 +1771,7 @@ impl<'a> Solver<'a> {
                     inside.member, path, trait_
                 ),
                 None => format!(
-                    "`{}` cannot give a function that borrows from `{}`, which it can change. Let the function use a `.share` of it",
+                    "`{}` cannot give something that borrows from `{}`, which it can change, as the type of the result does not say so. Use a `.share` of it",
                     inside.member, path
                 ),
             },

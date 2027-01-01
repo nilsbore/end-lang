@@ -85,7 +85,7 @@ impl Computed {
         for (id, state) in &constants {
             let State::Known(value, is_hidden) = state else { continue };
             let mut size = 0;
-            let ty = writer.intern(&env.const_(*id).ty.erased());
+            let ty = writer.intern(&writer.program.known(&env.const_(*id).ty, &[]));
             // Whatever is wrong with the type is an error of whoever uses it.
             let Ok(ty) = ty else { continue };
             size += writer.interned.types.get(ty).size as usize;

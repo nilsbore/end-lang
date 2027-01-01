@@ -256,7 +256,7 @@ impl<'a> Layouts<'a> {
                 }
             }
             Ty::Error => Err(NOT_KNOWN.to_string()),
-            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never => {
+            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Hidden(..) | Ty::Meta(_) | Ty::Never => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

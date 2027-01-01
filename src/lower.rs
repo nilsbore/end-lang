@@ -200,7 +200,7 @@ fn disturbs(env: &Env, changed: &Expr, place: &Expr) -> bool {
 fn can_be_borrowed(place: &Expr) -> bool {
     let is_direct = match &place.kind {
         ExprKind::Field(object, _) | ExprKind::Index(object, _) => {
-            !matches!(object.ty, Ty::Param(_) | Ty::Held(..)) && can_be_borrowed(object)
+            !matches!(object.ty, Ty::Param(_) | Ty::Hidden(..) | Ty::Held(..)) && can_be_borrowed(object)
         }
         _ => true,
     };

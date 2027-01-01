@@ -1615,8 +1615,8 @@ In all three, whoever gets the value only knows what is written there.
 - **Only code generation replaces it** by the real type, as it does with type parameters. For that, it needs the body, like that of every generic function that a module uses. So such a function counts as generic in `changes.rs` (`Hidden::generic`): after a change of its body, modules are compiled again.
   That is the price of having it on the stack, and only such functions pay it
 - All values that the body gives need the same type. Otherwise, the error suggests `dyn Show`, or `A | B`
-- A result always moves, also if its type could be copied. Otherwise, a change of the body could break callers. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. To find out: if it then has to be kept until the end of the block
-- What it borrows has to be written, as in `-> ref[self] Iterate[i32]`, or the caller could not know
+- A result always moves, also if its type could be copied. Otherwise, a change of the body could break callers. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. It is kept until the end of the block, as for a `dyn`
+- It can borrow from all arguments, like a `dyn` or a function. The first plan was to write what it borrows, as in `-> ref[self] Iterate[i32]`, but for functions, that already means a reference to one that was there before
 - Errors: a function whose hidden type would contain itself, traits that have a member with such a result, and fields or constants with a trait as their type
 
 **3. `dyn`**
@@ -1636,7 +1636,9 @@ In all three, whoever gets the value only knows what is written there.
 
 - [x] 1. Parameters. In errors, the type of the second `x: Show` is called `Show of x`, as it is another one
 - [x] 2. `dyn`, also in constants
-- [ ] 3. Results. `Ty::Hidden` has to be known in `infer.rs`, `permissions.rs`, `borrows.rs`, `build.rs` and `changes.rs`. Then shorter signatures in the library and the examples
+- [x] 3. Results. Only code generation changed a little, since it replaces the type where it replaces type parameters. The library stays as it is: its long types, such as `Filtered`, are results of methods of a trait, where nobody could look them up
+- Open: `temp("a").name()` is an error if the type of `temp` says that it has a `Cleanup`, which would run before the name is used. For `-> Named` and `dyn Named`, nobody knows that, so it is none, as in generic code. An error for all of them would also be about most types, which have none
+- Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, hidden types inside of others, as in `Option[Show]`, and functions with any number of arguments
 - Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes
 
 #### Functions that change what they capture

@@ -285,6 +285,7 @@ impl<'a> Infer<'a> {
             (Ty::Sum(..), Ty::Size(_) | Ty::Param(_) | Ty::Sum(..)) | (Ty::Size(_) | Ty::Param(_), Ty::Sum(..)) => self.unify_sizes(&a, &b),
             (Ty::Param(a), Ty::Param(b)) => a == b,
             (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && self.unify_all(&a.args, &b.args),
+            (Ty::Hidden(a, left), Ty::Hidden(b, right)) => a == b && self.unify_all(left, right),
             (Ty::Tuple(a), Ty::Tuple(b)) => self.unify_all(a, b),
             (Ty::Union(_), _) | (_, Ty::Union(_)) => self.unify_unions(&a, &b),
             (Ty::Held(a, a_type), Ty::Held(b, b_type)) => a == b && self.unify(a_type, b_type),
@@ -448,10 +449,15 @@ impl<'a> Infer<'a> {
                         // Keep the parameter itself, not what its bound is based on.
                         facts.base.get_or_insert(Ty::Param(param));
                     }
+                    Ty::Hidden(id, args) => {
+                        let bound = self.hidden_bound(id, &args);
+                        next.extend(bound.ty.map(|ty| self.shallow(&ty)));
+                        facts.base.get_or_insert(Ty::Hidden(id, args));
+                    }
                     Ty::Held(_, ty) => next.push(self.shallow(&ty)),
                     Ty::Meta(_) | Ty::Error | Ty::Never => {}
                     base => match &facts.base {
-                        Some(Ty::Param(_)) | None => {
+                        Some(Ty::Param(_) | Ty::Hidden(..)) | None => {
                             facts.base.get_or_insert(base);
                         }
                         Some(other) if *other != base => {
@@ -471,7 +477,7 @@ impl<'a> Infer<'a> {
         if facts.conflict.is_none() && !facts.fields.is_empty() {
             let has_values = |id: &TypeId| self.env.variants(*id).is_some();
             let enum_ = facts.named.iter().find(|(id, ..)| has_values(id));
-            let base = facts.base.as_ref().filter(|base| !matches!(base, Ty::Param(_)));
+            let base = facts.base.as_ref().filter(|base| !matches!(base, Ty::Param(_) | Ty::Hidden(..)));
             let other = enum_.map(|(id, args, _)| Ty::Named(*id, args.clone()));
             if let Some(other) = other.as_ref().or(base) {
                 facts.conflict = Some(format!("`{}` cannot have fields", self.env.show(other)));
@@ -763,8 +769,18 @@ impl<'a> Infer<'a> {
                     None => false,
                 }
             }
+            (Ty::Hidden(a, left), Ty::Hidden(b, right)) if a == b => self.unify_all(left, right),
+            (Ty::Hidden(id, args), _) => match self.hidden_bound(*id, args).ty {
+                Some(bound) => self.coerce(&bound, &to),
+                None => self.unify(&from, &to),
+            },
             _ => self.unify(&from, &to),
         }
+    }
+
+    /// What is known about the result of a function that is only `-> Show`.
+    pub fn hidden_bound(&self, id: FuncId, args: &[Ty]) -> Bound {
+        self.env.func(id).hides.as_ref().map(|bound| bound.subst(args)).unwrap_or_default()
     }
 
     /// Parameters are borrowed anyway. So an `(A) -> B` can be called with a `ref A`, which is the same when a program runs.
@@ -826,10 +842,16 @@ impl<'a> Infer<'a> {
             }
         }
         // It has its trait, and what that asks for.
-        if let Ty::Dyn(own) = &ty {
+        let own = match &ty {
+            Ty::Dyn(own) => vec![(**own).clone()],
+            Ty::Hidden(id, args) => self.hidden_bound(*id, args).traits,
+            _ => Vec::new(),
+        };
+        if !own.is_empty() {
             let mut found = Vec::new();
-            for args in self.included(&ty, vec![(**own).clone()], trait_.id) {
-                if self.attempt(|infer| infer.unify_all(&args, &trait_.args)) {
+            for args in self.included(&ty, own, trait_.id) {
+                let fits = self.attempt(|infer| infer.unify_all(&args, &trait_.args));
+                if fits && !found.contains(&Implementation::Bound(args.clone())) {
                     found.push(Implementation::Bound(args));
                 }
             }
@@ -1412,6 +1434,14 @@ impl<'a> Infer<'a> {
                 return ". Each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Show`".to_string();
             }
         }
+        if let Ty::Hidden(id, _) = &from {
+            let name = &self.env.func(*id).name;
+            return match &to {
+                Ty::Dyn(trait_) if self.implementation(&from, trait_).is_ok() => ". Write `dyn` in front of the value, which puts it on the heap".to_string(),
+                Ty::Hidden(..) => ". Each function gives a type of its own. For values of several, use `dyn`".to_string(),
+                _ => format!(". Nothing else is known about what `{}` gives. If others have to know the type, write it there", name),
+            };
+        }
         if let Ty::Dyn(trait_) = &to {
             return match &from {
                 Ty::Dyn(_) => String::new(),
@@ -1703,6 +1733,7 @@ pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
         }
         (Ty::Named(a, patterns), Ty::Named(b, types)) => a == b && all(patterns, types, args),
         (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && all(&a.args, &b.args, args),
+        (Ty::Hidden(a, patterns), Ty::Hidden(b, types)) => a == b && all(patterns, types, args),
         (Ty::Meet(a), Ty::Meet(b)) => {
             a.named.len() == b.named.len()
                 && a.fields.len() == b.fields.len()

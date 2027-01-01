@@ -222,7 +222,10 @@ pub fn signature(env: &Env, func: &FuncDef, is_method: bool) -> String {
         let ty = ty.strip_suffix(&format!(" of {}", name)).unwrap_or(&ty);
         format!("{}: {}{}{}", name, permission, ty, default)
     });
-    format!("({}) -> {}", params.collect::<Vec<_>>().join(", "), env.show(&func.result))
+    // `-> Show` is `Show of f` there.
+    let result = env.show(&func.result);
+    let result = if func.hides.is_some() { result.strip_suffix(&format!(" of {}", func.name)).unwrap_or(&result) } else { &result };
+    format!("({}) -> {}", params.collect::<Vec<_>>().join(", "), result)
 }
 
 /// Everything that can be used by its name in a module, and `is_type` says for what.

@@ -182,14 +182,14 @@ pub fn build(
         calls: Vec::new(),
     };
     for local in &graph.locals {
-        let ty = local.ty.subst(args);
+        let ty = builder.known(&local.ty);
         let kind = match local.kind {
             ir::LocalKind::Owned => Kind::Owned,
             ir::LocalKind::Borrowed => Kind::Borrowed,
             ir::LocalKind::Pointer => Kind::Pointer,
         };
-        let is_lent = ty.is_changing() && kind != Kind::Owned;
-        let ty = builder.module.intern(&ty.erased())?;
+        let is_lent = local.ty.subst(args).is_changing() && kind != Kind::Owned;
+        let ty = builder.module.intern(&ty)?;
         builder.locals.push(Local { ty, kind, is_lent });
     }
     // The others are added after them.
@@ -357,7 +357,7 @@ impl Builder<'_, '_> {
 
     /// With what the type parameters stand for.
     fn known(&self, ty: &Ty) -> Ty {
-        ty.subst(self.args).erased()
+        self.module.program.known(ty, self.args)
     }
 
     fn intern(&mut self, ty: &Ty) -> Result<TypeId, String> {

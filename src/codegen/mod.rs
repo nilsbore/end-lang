@@ -74,6 +74,8 @@ struct ModuleGraphs {
     /// Nothing for those that `Bodies::Early` cannot check.
     funcs: Vec<OnceLock<Option<Function>>>,
     consts: Vec<OnceLock<Option<Function>>>,
+    /// The types of results that are only known as `FuncDef::hides`.
+    hidden: Vec<OnceLock<Option<Ty>>>,
     /// See `Program::plain`.
     plain: Vec<OnceLock<Option<Constant>>>,
 }
@@ -137,6 +139,7 @@ impl<'a> Program<'a> {
         let empty = |module: &Interface| ModuleGraphs {
             funcs: module.funcs.iter().map(|_| OnceLock::new()).collect(),
             consts: module.consts.iter().map(|_| OnceLock::new()).collect(),
+            hidden: module.funcs.iter().map(|_| OnceLock::new()).collect(),
             plain: module.consts.iter().map(|_| OnceLock::new()).collect(),
         };
         Program {
@@ -152,6 +155,28 @@ impl<'a> Program<'a> {
             inlined: None,
             is_for_windows: cfg!(windows),
         }
+    }
+
+    /// A type as the program has it, with these type arguments. This is the only place that looks up what is behind a result such as `-> Show`.
+    fn known(&self, ty: &Ty, args: &[Ty]) -> Ty {
+        let ty = ty.subst(args);
+        if ty.any(&mut |ty| matches!(ty, Ty::Hidden(..))) { self.shown(&ty, 0).erased() } else { ty.erased() }
+    }
+
+    fn shown(&self, ty: &Ty, depth: usize) -> Ty {
+        ty.map(&mut |ty| {
+            let Ty::Hidden(id, args) = ty else { return None };
+            // That it contains itself is an error, but sizes are computed before somebody has looked for that.
+            if depth > 100 {
+                return Some(Ty::Error);
+            }
+            let args: Vec<Ty> = args.iter().map(|ty| self.shown(ty, depth + 1)).collect();
+            let found = self.modules[id.module].hidden[id.index].get_or_init(|| match self.bodies {
+                Bodies::Checked(checked) => checked.modules[id.module].funcs[id.index].hidden.clone(),
+                Bodies::Early(definitions) => definitions.early_body(self.env, *id)?.hidden,
+            });
+            Some(found.as_ref().map_or(Ty::Error, |found| self.shown(&found.subst(&args), depth + 1)))
+        })
     }
 
     /// For something that is written once for all tuples or records: the shape of the one in these arguments, and the arguments of the function for that shape.

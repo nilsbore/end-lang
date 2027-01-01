@@ -78,6 +78,8 @@ pub struct Body {
     /// The parameters, then the variables in the order they appear.
     pub locals: Vec<Local>,
     pub value: Expr,
+    /// The type that others only know as `FuncDef::hides`, with the type parameters of the function.
+    pub hidden: Option<Ty>,
     /// Each `const` in it, like a function without parameters that is only called once, by the compiler. Of what is around it, it only captures variables for
     /// variants, in the order of `ExprKind::Fixed`. It can use those before it.
     pub fixed: Vec<Closure>,

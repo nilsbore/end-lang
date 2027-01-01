@@ -37,7 +37,7 @@ use crate::parallel;
 use index::Analysis;
 use names::Names;
 use sizes::Sizes;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 use typed::{Checked, CheckedModule, Definitions};
 use types::*;
@@ -75,7 +75,7 @@ enum Done {
 pub struct Hidden {
     /// The bodies of functions that are compiled once, in their own module.
     pub bodies: Vec<Span>,
-    /// The other functions. Whoever uses one compiles it.
+    /// The other functions. Whoever uses one compiles it, or has to know the type of its result.
     pub generic: Vec<Span>,
     /// The constants that others can have in their types, as sizes, and whose value is not in the text.
     pub sizes: Vec<(String, i128)>,
@@ -184,7 +184,7 @@ fn check_all<'a>(
         let func = names[written.module].funcs.get(written.index).map(|found| found.func);
         let has_const = func.map_or(false, |func| func.has_const);
         let is_foreign = func.map_or(false, |func| env.func(id).made.is_none() && foreign::is_foreign(&env, id, &func.body));
-        is_known && !has_const && env.func(id).generics.is_empty() && !is_foreign
+        is_known && !has_const && env.func(id).generics.is_empty() && env.func(id).hides.is_none() && !is_foreign
     };
 
     let mut work = Vec::new();
@@ -226,6 +226,9 @@ fn check_all<'a>(
         errors.append(&mut wrong_sizes);
     }
     if errors.is_empty() {
+        errors = endless_results(&env, &checked);
+    }
+    if errors.is_empty() {
         // A type with the size decides which implementation computes it.
         let changed = known.iter().filter(|(id, value)| others.get(id) != Some(value)).map(|(id, _)| *id);
         errors.extend(changed.chain(missing).map(|id| {
@@ -262,6 +265,27 @@ fn check_all<'a>(
     (Checked { env, modules: checked, imports, skipped, sources: definitions }, errors, analysis)
 }
 
+/// Functions with a result such as `-> Show` whose real type would contain itself. Nobody looks into the body of another function before this.
+fn endless_results(env: &Env, checked: &[CheckedModule]) -> Vec<ModuleError> {
+    let mut edges = HashMap::new();
+    for (module, checked) in checked.iter().enumerate() {
+        for (index, body) in checked.funcs.iter().enumerate() {
+            let Some(ty) = &body.hidden else { continue };
+            let mut needed = Vec::new();
+            ty.any(&mut |ty| {
+                if let Ty::Hidden(id, _) = ty {
+                    needed.push(*id);
+                }
+                false
+            });
+            edges.insert(FuncId { module, index }, needed);
+        }
+    }
+    let wrong = crate::graph::cycles(&edges).into_iter();
+    let message = |id: FuncId| format!("the type that `{}` gives would contain itself, without an end. Use a `dyn`, which is always a single address", env.func(id).name);
+    wrong.map(|id| (id.module, Diagnostic::new(message(id), env.func(id).span.clone()))).collect()
+}
+
 /// Constants that are used as sizes, or look like that, and whose value is not in the text.
 fn computed_sizes(names: &[Names], env: &Env) -> Vec<ConstId> {
     let used = names.iter().enumerate().flat_map(|(module, names)| names.maybe_sizes.iter().map(move |name| (module, name)));
@@ -281,7 +305,8 @@ fn hidden(names: &Names, interface: &Interface) -> Hidden {
             AssignExpr::Expr(body) => body.1.clone(),
             AssignExpr::BlockExpr(_, span) => span.clone(),
         };
-        if !def.generics.is_empty() {
+        // What its result is depends on the body.
+        if !def.generics.is_empty() || def.hides.is_some() {
             hidden.generic.push(ast.func.ident_span.start..body.end);
         } else if !foreign::is_body(&ast.func.body) {
             // What is written in C looks different from outside.
