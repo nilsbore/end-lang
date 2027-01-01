@@ -51,3 +51,5 @@ void main_divide(int32_t a, int32_t b, main_divide_result *result) {
 }
 
 void main_nothing(void) {}
+
+int64_t main_untilZero(const end_text *text) { return strlen(end_c_text(text)); }

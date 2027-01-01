@@ -1,0 +1,57 @@
+# Parts of a text with more than 64 bytes only point into it
+
+def line: String = "the quick brown fox jumps over the lazy dog, and then it runs away from all the others"
+def start: String = line[..70]
+def type Entry = {key: String, text: String}
+
+def made(n: i32) -> String =
+    let all = (n.toString() + " " + line + "\n").repeat(3)
+    all[1..all.len() - 1]
+def fields(text: String) -> Vec[Entry] = text.lines().map(fn(one) =>
+    let (key, rest) = one.splitOnce(" ").or(("", one))
+    Entry(key = key, text = rest))
+
+def main() -> () =
+    # The whole text is gone, but not what it had.
+    let part = made(7)
+    print(part.len(), part[..5], part[part.len() - 6..])
+    let inner = part[10..][10..][10..90]
+    part = ""
+    print(inner.len(), inner)
+    for entry in fields((line + "\n" + line.toUpper()).repeat(2)): print(entry.key, entry.text.len(), entry.text[..9])
+
+    # Parts are texts like all others.
+    let (a, b) = ((line + "!")[1..], ("?" + line)[2..] + "!")
+    print(a == b, a < b, a.hash() == b.hash(), a.find("fox"), a.startsWith("he q"), a.endsWith("others!"), a.chars().count())
+    let counts: Map[String, i32] = Map.new()
+    for text in [a, b, a[..80], b[..80]]: counts.mut.at(text, 0) += 1
+    print(counts.len(), counts[a], counts[line[1..81]])
+    print(a.toUpper()[60..], a.replace("the", "a")[60..], a.split(" ").len(), a.trim() == a, start.len())
+
+    # One that grows gets memory of its own, and the whole text stays as it is.
+    let whole = line + line
+    let grown = whole[..70]
+    grown += "1"
+    grown += grown
+    whole += "2"
+    print(grown.len(), grown[66..75], whole.len(), whole[168..], line.len())
+    let same = whole[..]
+    same += "3"
+    print(whole.endsWith("2"), same.endsWith("23"), whole.trim().len(), whole.copied() == whole)
+    let constant = line[5..]
+    constant += "4"
+    print(constant[76..], line[81..], start[60..])
+
+    # Other threads
+    let tasks = collect(range(0, 20)).map(fn(i) => spawn(fn() =>
+        let own = whole[i..i + 100]
+        let words = (own + " ").repeat(10).split(" ")
+        words[i].len() + own.len()))
+    print(tasks.items().map(fn(task) => task.wait()).fold(0, fn(a, b) => a + b))
+    let long = "  " + "x".repeat(100) + "\n"
+    print(long.trim().len(), long.trimStart().len(), long.stripPrefix("  ").or("").len(), long.lines()[0].len())
+    let chars = long.chars()
+    for _ in range(0, 5):
+        let _ = chars.mut.next()
+    print(chars.rest().len(), fromUtf8(long.trim().bytes()).ok().or("").len())
+    print(path("a" + long.trim()[..70]).name().len(), ("1" + "0".repeat(80) + "x")[1..80].toInt(), (" 12" + " ".repeat(90))[..80].trim().toInt())

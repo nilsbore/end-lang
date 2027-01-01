@@ -644,7 +644,9 @@ def main() -> () =
     print(sum(list), kept, list[1..3].toVec())  # `toVec` makes a list of its own
 ```
 
-A `Slice` has all methods that only read a list. It cannot grow, and its elements cannot be changed in the list yet. A part that is not there stops the program. `text[a..b]` is a `String`, with positions in bytes.
+A `Slice` has all methods that only read a list. It cannot grow, but `list[a..b].mut` changes that part of the list: as in `list[2..].mut.sort()`, for a parameter that is a `mut Slice[T]`, and in `for x in list[..2].mut: x = 0`. A part that is not there stops the program.
+
+`text[a..b]` is a `String`, with positions in bytes. Parts with more than 64 bytes are no copies either, which keeps the whole text in the memory. `part.copied()` does not.
 
 
 ### Texts With Values in Them

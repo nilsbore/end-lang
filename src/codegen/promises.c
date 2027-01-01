@@ -17,6 +17,8 @@ extern char end_threads;
 enum { TEXT, BOX, VEC, OPAQUE };
 // The header of a `Vec` has its length and capacity after the count.
 enum { VEC_HEADER = 24 };
+// That of a text has its length and the address of its bytes.
+enum { TEXT_HEADER = 24 };
 // A program that works with a lot of data at once would take too long otherwise.
 enum { MOST_OBJECTS = 1000, ALWAYS = 40, SOMETIMES = 997 };
 // Of all objects together.
@@ -91,6 +93,10 @@ static Object *find(const Graph *graph, const void *object) {
 }
 
 // Programs call this for each owner in a value.
+void end_visit(void *object, int32_t kind, int64_t size, Visit *contents);
+static bool is_part(const char *text) { return ((char **)text)[2] != text + TEXT_HEADER; }
+static void visit_whole(void *contents) { end_visit(*(void **)((char *)contents - sizeof(int64_t) + TEXT_HEADER), TEXT, 0, NULL); }
+
 void end_visit(void *object, int32_t kind, int64_t size, Visit *contents) {
     Graph *graph = visiting;
     if (!graph || graph->is_too_much) return;
@@ -112,7 +118,15 @@ void end_visit(void *object, int32_t kind, int64_t size, Visit *contents) {
         Object new = {.object = object, .kind = kind, .contents = contents, .count = *(int64_t *)object};
         int64_t length = kind == TEXT || kind == VEC ? ((int64_t *)object)[1] : 0;
         switch (kind) {
-            case TEXT: new.size = 2 * sizeof(int64_t) + (size_t)length + 1; break;
+            case TEXT:
+                // A part of another text has an owner of that one, and no bytes of its own.
+                if (is_part(object)) {
+                    new.size = TEXT_HEADER + sizeof(char *);
+                    new.contents = visit_whole;
+                } else {
+                    new.size = TEXT_HEADER + (size_t)length + 1;
+                }
+                break;
             case BOX: new.size = sizeof(int64_t) + (size_t)size; break;
             case VEC: new.size = VEC_HEADER + (size_t)(length * size); break;
             // Nobody but the runtime knows what is in there.
@@ -286,9 +300,9 @@ static void compare(const Check *check) {
         const Object *new = &after->objects[i];
         const Object *old = find(before, new->object);
         if (new->kind == TEXT) {
-            size_t length = new->size - 2 * sizeof(int64_t) - 1;
-            const char *bytes = new->object + 2 * sizeof(int64_t);
-            if (bytes[length]) broken(check->name, "there is no zero after a text");
+            size_t length = ((int64_t *)new->object)[1];
+            const char *bytes = ((char **)new->object)[2];
+            if (!is_part(new->object) && bytes[length]) broken(check->name, "there is no zero after a text");
             if (!is_utf8((const unsigned char *)bytes, length)) broken(check->name, "a text is not valid UTF-8");
         }
         if (new->kind == VEC && ((int64_t *)new->object)[1] < 0) broken(check->name, "a `Vec` has a negative length");

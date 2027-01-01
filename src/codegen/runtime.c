@@ -60,11 +60,13 @@ void end_stack_overflow(void) {
     stop(101);
 }
 
-// Values of type `String` point to one of these. Strings are never changed. After the bytes comes a zero, for C.
+// Values of type `String` point to one of these. Strings are never changed. Most have their bytes in `own`, with a zero after them for C. A part of another
+// text only points into that one, and has the address of it in `own`. So it has no zero at the end.
 typedef struct {
     int64_t count;
     int64_t length;
-    char bytes[];
+    char *bytes;
+    char own[];
 } String;
 
 // A test can be about a program that has to stop. Then it stops with zero, if the message has this in it.
@@ -172,14 +174,44 @@ static String *allocate(size_t length) {
     if (!string) end_panic("out of memory");
     string->count = 1;
     string->length = length;
+    string->bytes = string->own;
     string->bytes[length] = 0;
     return string;
+}
+
+// The text that this is a part of, which is never a part itself. NULL for all others.
+static String *whole_of(const String *text) { return text->bytes == text->own ? NULL : *(String **)text->own; }
+
+// Nobody has this text any more.
+void end_free_text(String *text) {
+    String *whole = whole_of(text);
+    if (whole && owners(&whole->count) && drop_owner(&whole->count)) free(whole);
+    free(text);
 }
 
 static const String *from_bytes(const char *bytes, size_t length) {
     String *string = allocate(length);
     memcpy(string->bytes, bytes, length);
     return string;
+}
+
+// Shorter parts are copied, since that takes no longer, and a few letters should not keep a large text in the memory.
+enum { SHORTEST_PART = 65 };
+
+static const String *part_of(const String *text, const char *bytes, size_t length) {
+    if (length == (size_t)text->length) {
+        if (owners(&text->count)) add_owner((int64_t *)&text->count);
+        return text;
+    }
+    if (length < SHORTEST_PART) return from_bytes(bytes, length);
+    String *whole = whole_of(text);
+    if (!whole) whole = (String *)text;
+    if (owners(&whole->count)) add_owner(&whole->count);
+    String *part = malloc(sizeof(String) + sizeof whole);
+    if (!part) end_panic("out of memory");
+    *part = (String){1, length, (char *)bytes};
+    memcpy(part->own, &whole, sizeof whole);
+    return part;
 }
 
 const String *end_string_add(const String *a, const String *b) {
@@ -193,16 +225,17 @@ const String *end_string_add(const String *a, const String *b) {
 void end_addInPlace(const String **variable, const String *other) {
     String *text = (String *)*variable;
     size_t length = text->length, more = other->length;
-    if (owners(&text->count) != 1) {
+    if (owners(&text->count) != 1 || whole_of(text)) {
         *variable = end_string_add(text, other);
         // The other owners can be threads that gave it up in the meantime.
-        if (owners(&text->count) && drop_owner(&text->count)) free(text);
+        if (owners(&text->count) && drop_owner(&text->count)) end_free_text(text);
         return;
     }
     bool is_same = text == other;
     if (text_size(length + more) != text_size(length)) {
         text = realloc(text, text_size(length + more));
         if (!text) end_panic("out of memory");
+        text->bytes = text->own;
         *variable = text;
     }
     memcpy(text->bytes + length, is_same ? text->bytes : other->bytes, more);
@@ -519,7 +552,7 @@ bool end_isCharBoundary(const String *text, int32_t at) {
 
 // Only for positions that were checked.
 const String *end_sliceText(const String *text, int32_t start, int32_t end) {
-    return from_bytes(text->bytes + start, end - start);
+    return part_of(text, text->bytes + start, end - start);
 }
 
 uint32_t end_charAt(const String *text, int32_t at) {
@@ -626,10 +659,10 @@ const Vec *end_splitAt(const String *text, const String *separator) {
     Vec *parts = &no_elements;
     const char *start = text->bytes, *end = text->bytes + text->length, *next;
     while ((next = find(start, end - start, separator))) {
-        push_string(&parts, from_bytes(start, next - start));
+        push_string(&parts, part_of(text, start, next - start));
         start = next + separator->length;
     }
-    push_string(&parts, from_bytes(start, end - start));
+    push_string(&parts, part_of(text, start, end - start));
     return parts;
 }
 
@@ -872,7 +905,7 @@ const String *end_trimmed(const String *text, bool at_start, bool at_end) {
         if (!end_isWhitespace(decode(&at))) break;
         end = last;
     }
-    return from_bytes(start, end - start);
+    return part_of(text, start, end - start);
 }
 
 const String *end_joined(const Vec *parts, const String *separator) {
@@ -958,7 +991,7 @@ void end_tryToFloat(MaybeFloat *result, const String *text) {
     free(copy);
 }
 
-static const String no_text = {0, 0, {0}};
+static const String no_text = {0, 0, (char *)no_text.own, {0}};
 
 // Reads until a line ends or, if `whole`, until the file does. NULL at the end of the file.
 static String *read_locked(FILE *file, bool whole) {
@@ -970,6 +1003,7 @@ static String *read_locked(FILE *file, bool whole) {
             capacity *= 2;
             text = realloc(text, text_size(capacity));
             if (!text) end_panic("out of memory");
+            text->bytes = text->own;
         }
         text->bytes[length++] = c;
         if (c == '\n' && !whole) break;
@@ -1603,10 +1637,11 @@ static Vec *run_part(void *function) {
 
 // Calls a function for the address of each element, on several threads. The `Vec` has a single owner, who waits until this is done. So
 // nobody else can get to any element.
-void end_change_parts(Vec *vec, int64_t size, int32_t most, const Function *change) {
-    int64_t parts = (vec->length + most - 1) / most;
+void end_change_parts(Vec *vec, int64_t size, int32_t first, int32_t count, int32_t most, const Function *change) {
+    char *elements = (char *)vec->elements + first * size;
+    int64_t parts = ((int64_t)count + most - 1) / most;
     if (parts <= 1) {
-        change_part(&(Part){vec->elements, vec->length, size, change});
+        change_part(&(Part){elements, count, size, change});
         return;
     }
     Task **tasks = malloc(parts * sizeof *tasks);
@@ -1617,8 +1652,8 @@ void end_change_parts(Vec *vec, int64_t size, int32_t most, const Function *chan
         work->count = 1;
         work->closure.code = (void *)run_part;
         work->closure.release = NULL;
-        int64_t start = i * most, left = vec->length - start;
-        *(Part *)work->closure.captures = (Part){vec->elements + start * size, left < most ? left : most, size, change};
+        int64_t start = i * most, left = count - start;
+        *(Part *)work->closure.captures = (Part){elements + start * size, left < most ? left : most, size, change};
         tasks[i] = end_start_task(work, NULL);
     }
     for (int64_t i = 0; i < parts; i++) {
@@ -1868,6 +1903,12 @@ typedef struct {
     const char *bytes;
     int64_t length;
 } TextView;
+
+// C gets a text with a zero at the end. That of a part is only there until the call is done.
+const String *end_text_for_c(const String *text) { return text->bytes[text->length] ? from_bytes(text->bytes, text->length) : text; }
+void end_text_after_c(const String *text, const String *used) {
+    if (used != text) free((String *)used);
+}
 
 const char *end_c_text(const TextView *text) {
     if (memchr(text->bytes, 0, text->length)) stop_with("a text with `\\0` in it cannot be passed on to C, which would only see the start of it");

@@ -1016,7 +1016,11 @@ impl<'a> BodyChecker<'a> {
     /// Require a value to fit a type, converting it if needed.
     fn fit(&mut self, value: Expr, expected: &Ty) -> Expr {
         if let (Some(element), Some(found)) = (self.infer.as_slice(expected), self.infer.as_vec(&value.ty)) {
-            if !matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut, _)) && !expected.is_changing() && self.infer.unify(&found, &element) {
+            if self.infer.unify(&found, &element) {
+                if matches!(value.kind, ExprKind::Access(ast::AccessOp::Mut, _)) || self.gives_mut(&value) {
+                    let span = value.span.clone();
+                    return self.mut_slice(value, "mut", None, None, Vec::new(), &span);
+                }
                 let slice = self.as_slice(value);
                 return self.fit(slice, expected);
             }
@@ -1421,13 +1425,14 @@ impl<'a> BodyChecker<'a> {
                         return self.failed(format!("only the compiler has `{0}`, so the program cannot change it. Give it another value with `const {0} = ...`, or take a copy with `let {0} = {0}.share`", text), &object.1);
                     }
                 }
+                if *op == ast::AccessOp::Mut && is_in_part(object) {
+                    let place = self.place_in_part(object);
+                    return self.changed_place(place, &span);
+                }
                 if let ast::Expr::Index(list, index) = &object.0 {
-                    if let (ast::Expr::Range(start, end), ast::AccessOp::Give | ast::AccessOp::Mut) = (&index.0, op) {
+                    if let (ast::Expr::Range(start, end), ast::AccessOp::Give) = (&index.0, op) {
                         let list = self.expr(list, None);
                         let is_list = self.infer.as_vec(&list.ty).is_some() || self.infer.as_slice(&list.ty).is_some();
-                        if *op == ast::AccessOp::Mut && is_list {
-                            return self.failed(NO_CHANGE, &span);
-                        }
                         // The list moves, and the slice owns it.
                         let (ty, place) = (list.ty.clone(), list.span.clone());
                         let list = match is_list {
@@ -1436,11 +1441,6 @@ impl<'a> BodyChecker<'a> {
                         };
                         return self.slice(list, start.as_deref(), end.as_deref(), &span);
                     }
-                }
-                if *op == ast::AccessOp::Mut && is_in_part(object) {
-                    let known = self.errors.len();
-                    self.expr(object, None);
-                    return if self.errors.len() > known { error_expr(&span) } else { self.failed(NO_CHANGE, &object.1) };
                 }
                 let inner = self.expr(object, hint);
                 let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
@@ -1823,6 +1823,75 @@ impl<'a> BodyChecker<'a> {
         self.call_func(method, type_args, Some(object), args, span, None)
     }
 
+    /// `place.mut`, unless this already is what a call gives as a `mut`.
+    fn changed_place(&mut self, place: Expr, span: &Span) -> Expr {
+        match place.ty.has_error() || self.gives_mut(&place) {
+            true => place,
+            false => Expr { ty: place.ty.clone(), span: span.clone(), kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(place)) },
+        }
+    }
+
+    /// A place such as `list[a..b][i].name`, that something is assigned to, or that is passed as a `mut`. For `list[a..b]` itself, it is a call that is only
+    /// possible as an argument: `lower.rs` moves the list into a slice, and back afterwards.
+    fn place_in_part(&mut self, place: &Spanned<ast::Expr>) -> Expr {
+        let span = &place.1;
+        match &place.0 {
+            ast::Expr::Member(object, name) if is_in_part(object) => {
+                let stand_in = (ast::Expr::Tuple(Vec::new()), object.1.clone());
+                let object = self.place_in_part(object);
+                self.checked.insert(&stand_in, object);
+                self.field(&stand_in, name, span)
+            }
+            ast::Expr::Index(list, index) => {
+                if let ast::Expr::Range(start, end) = &index.0 {
+                    let list = self.place_in_part(list);
+                    let list = self.changed_place(list, span);
+                    return self.mut_slice(list, "mut", start.as_deref(), end.as_deref(), Vec::new(), span);
+                }
+                let ast::Expr::Index(inner, range) = &list.0 else {
+                    let list = self.place_in_part(list);
+                    return self.index(list, index, span);
+                };
+                let ast::Expr::Range(start, end) = &range.0 else {
+                    let list = self.place_in_part(list);
+                    return self.index(list, index, span);
+                };
+                if matches!(&inner.0, ast::Expr::Index(_, index) if matches!(index.0, ast::Expr::Range(..))) {
+                    return self.failed("only one part can come before an element that changes. Write a single `a..b`", &inner.1);
+                }
+                let list = self.place_in_part(inner);
+                let list = self.changed_place(list, &inner.1);
+                self.mut_slice(list, "element", start.as_deref(), end.as_deref(), vec![(None, (**index).clone())], span)
+            }
+            _ => self.expr(place, None),
+        }
+    }
+
+    /// Calls `mutPartOf`, `elementOfPart` or one of the others, for a list that is a `x.mut`.
+    fn mut_slice(&mut self, list: Expr, what: &str, start: Option<&Spanned<ast::Expr>>, end: Option<&Spanned<ast::Expr>>, more: Vec<(Option<Spanned<String>>, Spanned<ast::Expr>)>, span: &Span) -> Expr {
+        let zero = (ast::Expr::Literal(Literal::Nat(0)), span.start..span.start);
+        let first = start.cloned().unwrap_or(zero);
+        let args: Vec<_> = std::iter::once(first).chain(end.cloned()).map(|value| (None, value)).chain(more).collect();
+        if list.ty.has_error() {
+            self.infer_args(&args);
+            return error_expr(span);
+        }
+        let Some((id, type_args)) = self.prelude_type(&list.ty, "Vec").or_else(|| self.prelude_type(&list.ty, "Slice")) else {
+            self.infer_args(&args);
+            return self.failed(format!("this is {}, and only parts of a `Vec` can be changed", self.described(&list.ty)), &list.span);
+        };
+        let name = match (what, end.is_some()) {
+            ("mut", true) => "mutPartOf",
+            ("mut", false) => "mutRestOf",
+            ("places", true) => "placesOfPart",
+            ("places", false) => "placesOfRest",
+            (_, true) => "elementOfPart",
+            (_, false) => "elementOfRest",
+        };
+        let method = self.env.methods[&(Head::Named(id), name.to_string())];
+        self.call_func(method, type_args, Some(list), &args, span, None)
+    }
+
     /// A `Vec` where a `Slice` is expected
     fn as_slice(&mut self, list: Expr) -> Expr {
         let span = list.span.clone();
@@ -2033,6 +2102,22 @@ impl<'a> BodyChecker<'a> {
 
     /// The same for the places of a slice.
     fn for_slice(&mut self, for_: &ast::ForExpr, values: Expr, element: Ty, span: &Span) -> Expr {
+        self.for_part(for_, values, element, None, false, span)
+    }
+
+    /// Goes through a part of `list`, which is a `x.mut`, and can change the elements.
+    fn for_mut_slice(&mut self, for_: &ast::ForExpr, list: Expr, part: Option<Bounds>, span: &Span) -> Expr {
+        let Some(element) = self.infer.as_vec(&list.ty).or_else(|| self.infer.as_slice(&list.ty)) else {
+            return match list.ty.has_error() {
+                true => error_expr(span),
+                false => self.failed(format!("this is {}, and only parts of a `Vec` can be changed", self.described(&list.ty)), &list.span),
+            };
+        };
+        self.item = String::new();
+        self.for_part(for_, list, element, part, true, span)
+    }
+
+    fn for_part(&mut self, for_: &ast::ForExpr, values: Expr, element: Ty, part: Option<Bounds>, is_mut: bool, span: &Span) -> Expr {
         let start = values.span.clone();
         self.scoped(|checker| {
             let ty = values.ty.clone();
@@ -2041,15 +2126,24 @@ impl<'a> BodyChecker<'a> {
             let i32_ = Ty::Prim(Prim::Int(32, true));
             let index = checker.declare(String::new(), i32_.clone());
             let slice = Expr { kind: ExprKind::Local(whole), ty, span: start.clone() };
-            let (id, type_args) = checker.prelude_type(&slice.ty, "Slice").expect("it is a slice");
-            let method = checker.env.methods[&(Head::Named(id), "places".to_string())];
-            let places = checker.call_func(method, type_args, Some(slice.clone()), &[], &start, None);
+            let is_slice = checker.infer.as_slice(&slice.ty).is_some();
+            let places = match part {
+                Some((from, to)) => checker.mut_slice(slice.clone(), "places", from, to, Vec::new(), &start),
+                None => {
+                    let (id, type_args) = checker.prelude_type(&slice.ty, "Slice").expect("it is a slice");
+                    let method = checker.env.methods[&(Head::Named(id), "places".to_string())];
+                    checker.call_func(method, type_args, Some(slice.clone()), &[], &start, None)
+                }
+            };
             checker.frame.scopes.push(HashMap::new());
             let first = checker.frame.locals.len();
-            let all = Box::new(checker.part(slice, "whole"));
+            let all = Box::new(if is_slice { checker.part(slice, "whole") } else { slice });
             let at = Expr { kind: ExprKind::Local(index), ty: i32_, span: start.clone() };
             let place = for_.pattern.span().clone();
-            let value = Expr { kind: ExprKind::Index(all, Box::new(at)), ty: element.clone(), span: place.clone() };
+            let mut value = Expr { kind: ExprKind::Index(all, Box::new(at)), ty: element.clone(), span: place.clone() };
+            if is_mut {
+                value = Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(value)), ty: element.clone(), span: place.clone() };
+            }
             let item = match &for_.pattern {
                 ast::Pattern::Name((name, _), None) => {
                     let id = checker.declare(name.clone(), element);
@@ -5095,7 +5189,14 @@ impl<'a> BodyChecker<'a> {
             Ok(Some(method)) => {
                 // A method of all slices, for a `Vec`.
                 let is_of_slices = matches!(&method, Method::Own(_, ty) if self.infer.as_slice(ty).is_some()) && self.infer.as_vec(&object.ty).is_some();
+                let is_mut = matches!(object.kind, ExprKind::Access(ast::AccessOp::Mut, _)) || self.gives_mut(&object);
+                let changes = matches!(&method, Method::Own(id, _) if self.env.func(*id).params.first().map_or(false, |param| permissions::passing(param) == permissions::Passing::Mut));
                 let object = match is_of_slices {
+                    true if is_mut && changes => {
+                        let place = object.span.clone();
+                        self.mut_slice(object, "mut", None, None, Vec::new(), &place)
+                    }
+                    true if changes => object,
                     true if matches!(object.kind, ExprKind::Access(ast::AccessOp::Mut, _)) => {
                         self.infer_args(args);
                         return self.failed("the function does not change this, so it is passed without `.mut`", &object.span);
@@ -5797,9 +5898,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn assign(&mut self, assign: &ast::Assign, span: &Span) -> Expr {
-        if is_in_part(&assign.target) {
+        if matches!(&assign.target.0, ast::Expr::Index(_, index) if matches!(index.0, ast::Expr::Range(..))) {
             self.assigned(&assign.value, Want::Value);
-            return self.failed(NO_CHANGE, &assign.target.1);
+            return self.failed("a part of a list cannot be replaced, since the list has the same length afterwards. Change its elements, as in `for x in list[a..b].mut: x = ...`", &assign.target.1);
         }
         let mut root = &assign.target.0;
         while let ast::Expr::Member(object, _) | ast::Expr::Index(object, _) = root {
@@ -5827,10 +5928,13 @@ impl<'a> BodyChecker<'a> {
         if let Some(op) = assign.op {
             return self.assign_with(assign, op, span);
         }
-        if let Some(value) = self.map_assign(assign, span) {
+        let target = if is_in_part(&assign.target) {
+            self.place_in_part(&assign.target)
+        } else if let Some(value) = self.map_assign(assign, span) {
             return value;
-        }
-        let target = self.expr(&assign.target, None);
+        } else {
+            self.expr(&assign.target, None)
+        };
         if target.ty.is_changing() {
             let message = "this function can change something, so the variable cannot get another one";
             self.error(message, &assign.target.1);
@@ -5856,7 +5960,10 @@ impl<'a> BodyChecker<'a> {
 
     /// `target += value`. For numbers that is an instruction, and for everything else a method that changes the target.
     fn assign_with(&mut self, assign: &ast::Assign, op: BinaryOp, span: &Span) -> Expr {
-        let mut target = self.expr(&assign.target, None);
+        let mut target = match is_in_part(&assign.target) {
+            true => self.place_in_part(&assign.target),
+            false => self.expr(&assign.target, None),
+        };
         if target.ty.has_error() {
             self.assigned(&assign.value, Want::Value);
             return error_expr(span);
@@ -6102,6 +6209,19 @@ let method = &self.env.trait_(trait_).members[0].name;
         if for_.is_const {
             return self.const_for(for_, span);
         }
+        // `for x in list[a..b].mut`
+        if let ast::Expr::Access(part, ast::AccessOp::Mut) = &for_.expr.0 {
+            if let ast::Expr::Index(list, index) = &part.0 {
+                if let ast::Expr::Range(start, end) = &index.0 {
+                    if matches!(&list.0, ast::Expr::Index(_, index) if matches!(index.0, ast::Expr::Range(..))) {
+                        return self.failed("only one part can come before a loop that changes its elements. Write a single `a..b`", &list.1);
+                    }
+                    let list = self.place_in_part(list);
+                    let list = self.changed_place(list, &part.1);
+                    return self.at_runtime(|checker| checker.for_mut_slice(for_, list, Some((start.as_deref(), end.as_deref())), span));
+                }
+            }
+        }
         let values = self.expr(&for_.expr, None);
         self.at_runtime(|checker| checker.for_over(for_, values, span))
     }
@@ -6116,7 +6236,10 @@ let method = &self.env.trait_(trait_).members[0].name;
         if self.prelude_type(&values.ty, "Map").is_some() || self.prelude_type(&values.ty, "Set").is_some() {
             return self.for_map(for_, values, span);
         }
-        if let (Some(element), false) = (self.infer.as_slice(&values.ty), matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut | ast::AccessOp::Give, _))) {
+        if self.infer.as_slice(&values.ty).is_some() && (matches!(values.kind, ExprKind::Access(ast::AccessOp::Mut, _)) || self.gives_mut(&values)) {
+            return self.for_mut_slice(for_, values, None, span);
+        }
+        if let (Some(element), false) = (self.infer.as_slice(&values.ty), matches!(values.kind, ExprKind::Access(ast::AccessOp::Give, _))) {
             return self.for_slice(for_, values, element, span);
         }
         if let Some((trait_, way)) = self.loops_with("Iterate", &values.ty) {
@@ -8204,7 +8327,8 @@ fn replace_bind(pattern: &mut Pattern, id: LocalId, by: &mut dyn FnMut(Pattern) 
     }
 }
 
-const NO_CHANGE: &str = "a part of a list cannot be changed yet. Change the elements of the list by their positions, or make a list of its own with `.toVec()`";
+/// Where a part of a list starts and ends, if that is written.
+type Bounds<'a> = (Option<&'a Spanned<ast::Expr>>, Option<&'a Spanned<ast::Expr>>);
 
 /// Whether this can be a variable that is not moved, such as in a branch.
 fn may_borrow(value: &Expr) -> bool {

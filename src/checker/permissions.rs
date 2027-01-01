@@ -535,6 +535,12 @@ impl<'a> Checker<'a> {
                 Mode::Owned
             }
             ExprKind::Call(callee, args) => {
+                if expr.is_lent_part(self.env) {
+                    let message = "a part of a list that can be changed is only possible as an argument, as in `sort(list[a..b].mut)` and `list[a..b].mut.sort()`, or in a loop, as in `for x in list[a..b].mut`";
+                    self.fail(message, &expr.span);
+                    self.call(callee, args, &expr.ty, Need::Read);
+                    return Mode::Owned;
+                }
                 let mode = self.call(callee, args, &expr.ty, need);
                 if need == Need::Change && mode != Mode::Mut {
                     self.fail("the result of this call cannot be changed through", &expr.span);
@@ -995,6 +1001,10 @@ impl<'a> Checker<'a> {
 
     /// Whoever calls a function value only lends the arguments. Nobody would see that a function which owns them gets shares.
     fn owning_function(&mut self, func: &FuncDef, args: &[Ty], span: &Span) {
+        let can_replace = |param: &ParamDef| passing(param) == Passing::Mut && !self.env.is_slice(&param.ty) && self.env.is_slice(&param.ty.subst(args));
+        if func.params.iter().any(can_replace) {
+            self.fail("this function could put another list in the place of a part, which has a fixed length. So its parameter has to be a `mut Slice[...]`, and not any type", span);
+        }
         let is_shared = |param: &&ParamDef| passing(param) == Passing::Own && !copyable(self.env, &param.ty.subst(args));
         let Some(first) = func.params.iter().find(is_shared) else { return };
         let name = |param: &ParamDef| param.name.clone().unwrap_or_else(|| "x".to_string());
@@ -1096,6 +1106,18 @@ impl<'a> Checker<'a> {
         Path::of(&args[0].1).map_or(false, |path| !path.is_element() && self.mode_of(&path, &args[0].1) == Mode::Owned)
     }
 
+    /// Whether this is a part of a list that belongs to somebody else, who still needs the rest of it.
+    fn is_others_part(&self, arg: &Expr) -> bool {
+        if !self.env.is_slice(arg.ty.unheld()) {
+            return false;
+        }
+        let place = if let ExprKind::Access(AccessOp::Mut, place) = &arg.kind { place } else { arg };
+        match Path::of(place) {
+            Some(path) => path.fields.is_empty() && self.modes[path.root] == Mode::Mut,
+            None => true,
+        }
+    }
+
     /// Whether this is what `list[a..b]` calls
     fn is_slice_of(&self, callee: &Callee) -> bool {
         let Callee::Func(id, _) = callee else { return false };
@@ -1125,7 +1147,7 @@ impl<'a> Checker<'a> {
         for (index, arg) in others.into_iter().chain(lent) {
             let known = self.errors.len();
             match passed[*index] {
-                Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) => {
+                Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) || arg.is_lent_part(env) => {
                     self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
                 }
                 // `return list[1..]` moves the whole list, like `return list` does.
@@ -1147,6 +1169,22 @@ impl<'a> Checker<'a> {
                 }
                 Passing::Own => self.own(arg),
                 Passing::Mut => {
+                    if self.is_others_part(arg) {
+                        let is_slice = match callee {
+                            Callee::Func(id, _) => env.is_slice(&env.func(*id).params[*index].ty),
+                            Callee::TraitMember { .. } => false,
+                            Callee::Value(_) => true,
+                        };
+                        if !is_slice {
+                            let message = "this function could put another list in the place of this part, which has a fixed length. So its parameter has to be a `mut Slice[...]`, and not any type";
+                            self.fail(message, &arg.span);
+                        }
+                    }
+                    // A part of a part is only there during the same call.
+                    let is_part_of_it = matches!(callee, Callee::Func(id, _) if id.module == PRELUDE && matches!(&env.func(*id).name[..], "mutPartOf" | "mutRestOf"));
+                    if arg.is_lent_part(env) && !is_part_of_it && matches!(written(result), Some(PermissionKind::Mut)) {
+                        self.fail("what this call gives would be in a part that is only there during the call. Change the elements by their positions in the list", &arg.span);
+                    }
                     if let Some(path) = self.mut_argument(arg) {
                         if changed.iter().any(|(other, _)| other.overlaps(&path)) {
                             let message = format!("`{}` is passed as `mut` twice in one call", self.show(&path));
@@ -1228,15 +1266,27 @@ impl<'a> Checker<'a> {
                 self.fail(message, &arg.span);
                 None
             }
+            ExprKind::Call(callee, args) if arg.is_lent_part(self.env) => {
+                self.call(callee, args, &arg.ty, Need::Read);
+                None
+            }
             // Passing on what another call gives access to.
-            ExprKind::Call(..) => {
+            ExprKind::Call(callee, _) if !self.is_slice_of(callee) => {
                 if self.expr(arg, Need::Read) != Mode::Mut {
                     self.fail("only a variable or its fields can be changed", &arg.span);
                 }
                 None
             }
             _ => {
-                let name = Path::of(arg).map_or("x".to_string(), |path| self.show(&path));
+                // A list that became a slice
+                let list = match &unconverted(arg).kind {
+                    ExprKind::Call(callee, args) if self.is_slice_of(callee) => Some((Path::of(&args[0].1), args.len() > 1)),
+                    _ => None,
+                };
+                let name = match list {
+                    Some((Some(path), is_part)) => self.show(&path) + if is_part { "[a..b]" } else { "" },
+                    _ => Path::of(arg).map_or("x".to_string(), |path| self.show(&path)),
+                };
                 self.fail(format!("this can be changed by the call, so it must be passed as `{}.mut`", name), &arg.span);
                 self.expr(arg, Need::Read);
                 None
@@ -1245,6 +1295,9 @@ impl<'a> Checker<'a> {
     }
 
     fn assign(&mut self, target: &Expr) {
+        if self.is_others_part(target) {
+            self.fail("this can be a part of a longer list, so it cannot become another list. Change its elements, as in `for x in part.mut: x = ...`", &target.span);
+        }
         self.indices(target);
         let Some(path) = Path::of(target) else {
             self.changeable(target);

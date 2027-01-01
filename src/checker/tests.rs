@@ -4442,10 +4442,6 @@ fn a_list_has_parts() {
         ("def f(v: given Vec[Vec[i32]]) -> () = keep(v[0][1..].give)", "cannot be moved out"),
         ("def f() -> ref Slice[i32] =\n    let v = made()\n    v[1..]", "`v`"),
         ("def f(v: Vec[i32]) -> () = vec(v[1..])", "expected `Vec[i32]`, found `ref Slice[i32]`. Write `.toVec()`"),
-        ("def f(v: mut Vec[i32]) -> () = v[1..].mut.push(1)", "a part of a list cannot be changed yet"),
-        ("def f(v: mut Vec[i32]) -> () = v[1..][0] = 1", "a part of a list cannot be changed yet"),
-        ("def f(v: mut Vec[i32]) -> () = v[1..][0] += 1", "a part of a list cannot be changed yet"),
-        ("def f(v: mut Vec[i32]) -> () =\n    for x in v[1..].mut: x = 1", "a part of a list cannot be changed yet"),
         ("def f(v: Vec[i32]) -> () = v[1..].push(1)", "as it is only a part of a list. With `.toVec()`"),
         ("def f(v: Vec[i32]) -> i32 = v.slice(1, 2).len()", "Write `list[start..end]`"),
         ("def f(v: Vec[i32]) -> i32 = v.mut.map(fn(x) => x).len()", "it is passed without `.mut`"),
@@ -4457,4 +4453,44 @@ fn a_list_has_parts() {
     }
     // Nothing else can look inside.
     rejects("def f(s: Slice[i32]) -> i32 = s.start", "`start`");
+}
+
+#[test]
+fn a_part_of_a_list_can_change() {
+    let with = |code: &str| format!("def type P without copy = {{tags: Vec[i32]}}\ndef change(s: mut Slice[i32]) -> () = s.mut.sort()\ndef read(s: Slice[i32]) -> i32 = s.len()\ndef two(a: mut Slice[i32], b: Slice[i32]) -> () = ()\n{}", code);
+    for source in [
+        "def f(v: mut Vec[i32]) -> () =\n    change(v.mut)\n    change(v[1..].mut)\n    v[..2].mut.reverse()\n    v[1..][..2].mut.sort()",
+        "def f(v: mut Vec[i32]) -> () =\n    v[1..][0] = 1\n    v[1..3][0] += 1\n    for x in v[1..].mut: x = 2",
+        "def f(p: mut Vec[P]) -> () =\n    p[1..][0].tags[1..].mut.sort()\n    p[1..][0].tags.mut.push(1)\n    p[0].tags[1..][0] = 1",
+        "def f(s: mut Slice[i32]) -> () =\n    s[0] = 1\n    s[1..].mut.reverse()\n    change(s.mut)\n    for x in s.mut: x += 1",
+        "def f(v: mut Vec[i32]) -> () = two(v.mut, [1])",
+        "def f(v: Vec[i32]) -> () =\n    let s = v[1..].share\n    change(s.mut)\n    s = [1]\n    let _ = replace(s.mut, [2])",
+        "def f(m: mut Map[String, Vec[i32]]) -> () = m[\"a\"][1..].mut.sort()",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def f(v: Vec[i32]) -> () = v[1..].mut.sort()", "`v` can only be read here"),
+        ("def f(v: Vec[i32]) -> () = v[1..][0] = 1", "`v` can only be read here"),
+        ("def f(v: mut Vec[i32]) -> () = v.sort()", "it must be passed as `v.mut`"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..].sort()", "it must be passed as `v[a..b].mut`"),
+        ("def f(v: mut Vec[i32]) -> i32 = read(v[1..].mut)", "it is passed without `.mut`"),
+        ("def f(v: mut Vec[i32]) -> () = two(v[..1].mut, v[1..])", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[i32]) -> i32 =\n    let s = v[1..]\n    v[..1].mut.sort()\n    s[0]", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[i32]) -> () =\n    for x in v[1..].mut: v.mut.push(x)", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..] = [1]", "a part of a list cannot be replaced"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let s = v[1..].mut\n    change(s.mut)", "is only possible as an argument"),
+        ("def f(v: mut Vec[i32]) -> mut[v] Slice[i32] = v[1..].mut", "is only possible as an argument"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..].mut.push(1)", "as it is only a part of a list"),
+        // Nothing else can take the place of a part.
+        ("def f(s: mut Slice[i32]) -> () = s = [1]", "it cannot become another list"),
+        ("def f(s: mut Slice[i32]) -> () =\n    let _ = replace(s.mut, [1])", "its parameter has to be a `mut Slice[...]`"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let _ = replace(v[1..].mut, [1])", "its parameter has to be a `mut Slice[...]`"),
+        ("def set(x: mut T) -> () for T: type = ()\ndef f(v: mut Vec[i32]) -> () =\n    let g = set\n    g(v[1..].mut)", "its parameter has to be a `mut Slice[...]`"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let g = fn(s: mut Slice[i32]) => s = [1]\n    g(v[1..].mut)", "it cannot become another list"),
+        ("def at(s: mut Slice[i32]) -> mut[s] i32 = s[0].mut\ndef f(v: mut Vec[i32]) -> () = at(v[1..].mut) = 1", "only there during the call"),
+        ("def made() -> Vec[i32] = [1]\ndef f() -> () = made()[1..].mut.sort()", "nobody would see the change"),
+    ] {
+        rejects(&with(source), message);
+    }
 }

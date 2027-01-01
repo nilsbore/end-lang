@@ -974,43 +974,11 @@ export def Vec[T].append(self: mut Vec[T], other: given Vec[T]) -> () for T: typ
     other.mut.reverse()
     while not other.isEmpty(): self.mut.push(other.mut.takeLast())
 
-export def Vec[T].reverse(self: mut Vec[T]) -> () for T: type =
-    for i in range(0, self.len() / 2): self.mut.swap(i, self.len() - 1 - i)
-
 # The elements of all elements, one after the other.
 export def Vec[Vec[T]].flatten(self: Vec[Vec[T]]) -> Vec[T] & MustUse for T: type =
     let result: Vec[T] = []
     for part in self: result.mut.extend(part)
     result
-
-# Smallest first. Equal elements can change their order.
-export def Vec[T].sort(self: mut Vec[T]) -> () for T: Order = self.mut.sortWith(fn(a, b) => a.compare(b))
-
-# By a key, as in `people.mut.sortBy(fn(p) => p.age)`.
-export def Vec[T].sortBy(self: mut Vec[T], key: mut (T) -> K) -> () for T: type, K: Order =
-    self.mut.sortWith(fn(a, b) => key(a).compare(key(b)))
-
-# `compare` gives a negative number if the first comes before the second, and a positive one if after.
-export def Vec[T].sortWith(self: mut Vec[T], compare: mut (T, T) -> i32) -> () for T: type =
-    let start = self.len() / 2
-    while start > 0:
-        start -= 1
-        siftDown(self.mut, start, self.len(), compare)
-    let end = self.len()
-    while end > 1:
-        end -= 1
-        self.mut.swap(0, end)
-        siftDown(self.mut, 0, end, compare)
-
-# Part of sorting: move an element down until it is larger than the ones below it.
-def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32) -> () for T: type =
-    let root = start
-    while 2 * root + 1 < end:
-        let child = 2 * root + 1
-        if child + 1 < end and compare(heap[child], heap[child + 1]) < 0: child += 1
-        if compare(heap[root], heap[child]) >= 0: return
-        heap.mut.swap(root, child)
-        root = child
 
 def (ToString & Vec[T]).toString(self: Vec[T]) -> String for T: ToString = self.wholeOf().toString()
 
@@ -1075,6 +1043,58 @@ def Slice[T].givenRestOf(self: given Slice[T], start: i32) -> Slice[T] for T: ty
     self.length -= start
     self
 def Slice[T].givenWholeOf(self: given Slice[T]) -> Slice[T] for T: type = self
+
+# What the compiler uses for `list[start..end].mut`. The list moves into a slice, and back after the call that changes it. So it has no other owner then, and
+# nothing is copied. The first two only say what can be done with it, and are never called.
+def Vec[T].mutPartOf(self: mut Vec[T], start: i32, end: i32) -> mut[self] Slice[T] for T: type =
+    while true: ()
+def Vec[T].mutRestOf(self: mut Vec[T], start: i32) -> mut[self] Slice[T] for T: type =
+    while true: ()
+def Slice[T].mutPartOf(self: mut Slice[T], start: i32, end: i32) -> mut[self] Slice[T] for T: type =
+    while true: ()
+def Slice[T].mutRestOf(self: mut Slice[T], start: i32) -> mut[self] Slice[T] for T: type =
+    while true: ()
+def Vec[T].takePart(self: mut Vec[T], start: i32, end: i32) -> Slice[T] for T: type =
+    checkRange(start, end, self.len())
+    Slice(whole = replace(self.mut, []), start = start, length = end - start)
+def Vec[T].takeRest(self: mut Vec[T], start: i32) -> Slice[T] for T: type =
+    let length = self.len()
+    checkRange(start, length, length)
+    Slice(whole = replace(self.mut, []), start = start, length = length - start)
+def Slice[T].takePart(self: mut Slice[T], start: i32, end: i32) -> Slice[T] for T: type =
+    checkRange(start, end, self.length)
+    Slice(whole = replace(self.whole.mut, []), start = self.start + start, length = end - start)
+def Slice[T].takeRest(self: mut Slice[T], start: i32) -> Slice[T] for T: type =
+    checkRange(start, self.length, self.length)
+    Slice(whole = replace(self.whole.mut, []), start = self.start + start, length = self.length - start)
+def Vec[T].giveBack(self: mut Vec[T], part: given Slice[T]) -> () for T: type = self = part.whole.give
+def Slice[T].giveBack(self: mut Slice[T], part: given Slice[T]) -> () for T: type = self.whole = part.whole.give
+
+# For `list[start..end][index] = x`.
+def Vec[T].elementOfPart(self: mut Vec[T], start: i32, end: i32, index: i32) -> mut[self] T for T: type = self[placeIn(start, end, self.len(), index)].mut
+def Vec[T].elementOfRest(self: mut Vec[T], start: i32, index: i32) -> mut[self] T for T: type = self[placeIn(start, self.len(), self.len(), index)].mut
+def Slice[T].elementOfPart(self: mut Slice[T], start: i32, end: i32, index: i32) -> mut[self] T for T: type =
+    self.whole[self.start + placeIn(start, end, self.length, index)].mut
+def Slice[T].elementOfRest(self: mut Slice[T], start: i32, index: i32) -> mut[self] T for T: type =
+    self.whole[self.start + placeIn(start, self.length, self.length, index)].mut
+def placeIn(start: i32, end: i32, length: i32, index: i32) -> i32 =
+    checkRange(start, end, length)
+    if index < 0 or index >= end - start: panic("index " + index.toString() + " is outside of the " + (end - start).toString() + " elements")
+    start + index
+
+# For `for x in list[start..end].mut`.
+def Vec[T].placesOfPart(self: Vec[T], start: i32, end: i32) -> Range for T: type =
+    checkRange(start, end, self.len())
+    range(start, end)
+def Vec[T].placesOfRest(self: Vec[T], start: i32) -> Range for T: type =
+    checkRange(start, self.len(), self.len())
+    range(start, self.len())
+def Slice[T].placesOfPart(self: Slice[T], start: i32, end: i32) -> Range for T: type =
+    checkRange(start, end, self.length)
+    range(self.start + start, self.start + end)
+def Slice[T].placesOfRest(self: Slice[T], start: i32) -> Range for T: type =
+    checkRange(start, self.length, self.length)
+    range(self.start + start, self.start + self.length)
 
 def checkRange(start: i32, end: i32, length: i32) -> () =
     if start < 0 or end > length or start > end: panic(start.toString() + ".." + end.toString() + " is not a part of the " + length.toString() + " elements")
@@ -1177,6 +1197,47 @@ export def Slice[T].parallelMap(self: Slice[T], f: (T) -> U) -> Vec[U] for T: ty
     let result: Vec[U] = []
     for part in parts.give: result.mut.append(part.wait())
     result
+
+export def Slice[T].swap(self: mut Slice[T], i: i32, j: i32) -> () for T: type = self.whole.mut.swap(self.placeOf(i), self.placeOf(j))
+
+export def Slice[T].reverse(self: mut Slice[T]) -> () for T: type =
+    for i in range(0, self.len() / 2): self.mut.swap(i, self.len() - 1 - i)
+
+# Smallest first. Equal elements can change their order.
+export def Slice[T].sort(self: mut Slice[T]) -> () for T: Order = self.mut.sortWith(fn(a, b) => a.compare(b))
+
+# By a key, as in `people.mut.sortBy(fn(p) => p.age)`.
+export def Slice[T].sortBy(self: mut Slice[T], key: mut (T) -> K) -> () for T: type, K: Order =
+    self.mut.sortWith(fn(a, b) => key(a).compare(key(b)))
+
+# `compare` gives a negative number if the first comes before the second, and a positive one if after.
+export def Slice[T].sortWith(self: mut Slice[T], compare: mut (T, T) -> i32) -> () for T: type =
+    let (first, start) = (self.start, self.length / 2)
+    while start > 0:
+        start -= 1
+        siftDown(self.whole.mut, first, start, self.length, compare)
+    let end = self.length
+    while end > 1:
+        end -= 1
+        self.whole.mut.swap(first, first + end)
+        siftDown(self.whole.mut, first, 0, end, compare)
+
+# Part of sorting: move an element down until it is larger than the ones below it. Positions count from `first`.
+def siftDown(heap: mut Vec[T], first: i32, start: i32, end: i32, compare: mut (T, T) -> i32) -> () for T: type =
+    let root = start
+    while 2 * root + 1 < end:
+        let child = 2 * root + 1
+        if child + 1 < end and compare(heap[first + child], heap[first + child + 1]) < 0: child += 1
+        if compare(heap[first + root], heap[first + child]) >= 0: return
+        heap.mut.swap(first + root, first + child)
+        root = child
+
+# Changes every element, on several threads.
+export def Slice[T].parallelEach(self: mut Slice[T], f: (mut T) -> ()) -> () for T: type =
+    # Several parts for each thread, as above. No two of them have the same elements.
+    changeParts(self.whole.mut, self.start, self.length, self.length / (threads() * 8) + 1, f)
+
+def changeParts(vec: mut Vec[T], start: i32, count: i32, size: i32, f: (mut T) -> ()) -> () for T: type = builtin
 
 def (ToString & Slice[T]).toString(self: Slice[T]) -> String for T: ToString =
     let parts: Vec[String] = []
@@ -1598,13 +1659,6 @@ export def both(f: given () -> A, g: given () -> B) -> (A, B) for A: type, B: ty
     let first = f()
     (first.give, second.wait())
 
-# Changes every element, on several threads.
-export def Vec[T].parallelEach(self: mut Vec[T], f: (mut T) -> ()) -> () for T: type =
-    # Several parts for each thread, as above. No two of them have the same elements.
-    changeParts(self.mut, self.len() / (threads() * 8) + 1, f)
-
-def changeParts(vec: mut Vec[T], size: i32, f: (mut T) -> ()) -> () for T: type = builtin
-
 # How many threads work at the same time. That is the number of cores, or `END_THREADS`.
 export def threads() -> i32 = threadCount()
 def threadCount() -> i32 = builtin
@@ -1717,6 +1771,10 @@ export def String.slice(self: String, start: i32, end: i32) -> String = match se
         let positions = start.toString() + " to " + end.toString()
         panic(positions + " is not a part of this text with " + self.len().toString() + " bytes, or cuts a character")
         ""
+
+# The same text with memory of its own. A part such as `text[5..]` or `text.trim()` is no copy if it has more than 64 bytes, so the whole text stays in the memory
+# as long as the part does. That matters for something that stays for long, and is a small part of a large text.
+export def String.copied(self: String) -> String & MustUse = joined([self], "")
 
 # What the compiler uses for `text[start..end]` and `text[start..]`.
 def String.partOf(self: String, start: i32, end: i32) -> String = self.slice(start, end)
