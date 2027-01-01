@@ -688,6 +688,7 @@ impl<'a> Lowering<'a> {
                 }
                 self.assign(variable, Value::Use(Operand::Place(new, Mode::Copy)), span);
             }
+            ExprKind::Yield(_) => unreachable!("nobody asks for the code of a generator yet"),
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     self.store(value, Place::local(self.result));

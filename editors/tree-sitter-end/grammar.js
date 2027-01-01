@@ -217,7 +217,7 @@ module.exports = grammar({
     // `fields ToString`, `variants ToString` or `tuple ToString`, which are only special words in front of something else
     fields_bound: $ => seq(alias($.identifier, $.fields), $._simple_type),
 
-    _function_body: $ => choice($._value_body, $.assignment),
+    _function_body: $ => choice($._value_body, $.assignment, $.yield_statement),
 
     // Statements
 
@@ -233,6 +233,7 @@ module.exports = grammar({
       $.return_statement,
       $.break_statement,
       $.continue_statement,
+      $.yield_statement,
       $.assignment,
       $.expression_statement,
       $._control,
@@ -254,6 +255,9 @@ module.exports = grammar({
     break_statement: $ => prec.right(seq('break', optional($._value_body))),
 
     continue_statement: _ => 'continue',
+
+    // The next value of a generator
+    yield_statement: $ => prec.right(seq('yield', $._value_body)),
 
     assignment: $ => prec.right(1, seq(field('target', $._expression), choice('=', '+=', '-=', '*=', '/=', '%='), field('value', $._value_body))),
 

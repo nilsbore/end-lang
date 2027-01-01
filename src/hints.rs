@@ -58,7 +58,7 @@ pub fn definition(word: &str) -> Option<&'static str> {
         "mod" | "module" | "namespace" | "package" => "Every file is a module, named like the file",
         "async" => "Every function can wait, and `spawn(fn() => ...)` runs one at the same time",
         "test" => "Write `def test \"what it is about\" = ...`",
-        "if" | "for" | "while" | "match" | "return" | "break" | "continue" => "Statements belong into a function, such as `def main() -> () = ...`",
+        "if" | "for" | "while" | "match" | "return" | "break" | "continue" | "yield" => "Statements belong into a function, such as `def main() -> () = ...`",
         _ => return None,
     })
 }

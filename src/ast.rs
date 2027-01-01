@@ -604,6 +604,8 @@ pub enum Statement {
     Return(Option<Box<AssignExpr>>),
     Break(Option<Box<AssignExpr>>),
     Continue,
+    /// The next value of a generator.
+    Yield(Box<AssignExpr>),
 }
 
 #[derive(Clone, Debug)]
@@ -648,6 +650,8 @@ pub struct Func {
     pub exported: bool,
     /// There is a `const` in its body.
     pub has_const: bool,
+    /// There is a `yield` in its body, but not only in a function without a name or a `const`. So it is a generator.
+    pub has_yield: bool,
     /// `def test "name" = ...`. The name includes the quotes, so it is none that a program can use.
     pub is_test: bool,
 }

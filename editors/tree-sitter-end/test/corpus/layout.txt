@@ -305,3 +305,73 @@ def f(a: i32) -> i32 = match a:
           (wildcard)
           (expression_statement
             (integer)))))))
+
+================================================================================
+Generators
+================================================================================
+
+def one() -> Iterate[i32] = yield 1
+
+def count(n: i32) -> Iterate[i32] =
+    if n > 2: yield n
+    yield (if n == 0: 1 else: 2)
+    yield match n:
+        | 1 => 2
+        | _ => 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (yield_statement
+      (integer)))
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (block
+      (if
+        (conditions
+          (binary_expression
+            (identifier)
+            (integer)))
+        (yield_statement
+          (identifier)))
+      (yield_statement
+        (parenthesized
+          (if
+            (conditions
+              (binary_expression
+                (identifier)
+                (integer)))
+            (expression_statement
+              (integer))
+            (else
+              (expression_statement
+                (integer))))))
+      (yield_statement
+        (match
+          (identifier)
+          (arms
+            (arm
+              (integer)
+              (expression_statement
+                (integer)))
+            (arm
+              (wildcard)
+              (expression_statement
+                (integer)))))))))

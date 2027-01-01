@@ -1340,6 +1340,8 @@ Rules that are easy to miss:
 - `a += b` is in `assign_with`. For numbers, the other side goes into a variable first, and then every computed index (`same_place`), so that the place is only found once. All others call a method with a `mut`, which is looked up after the other side too. `const n += 1` is already `const n = n + 1` after the parser
 - Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
+- A function with a `yield` (`Func::has_yield`) is a generator. Its `typed::Body` has the type of its values in `yields`, and no `hidden`, and the body itself gives nothing. `BodyChecker::yielded` says if a `yield` or `?` belongs to it. In `borrows.rs`, a value leaves
+  like a result, and at the `Event::Pause` after that, nobody may still need a `mut`. There is no code for them yet: `Program::known_func` gives nothing, and `Checked::generators` the errors
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
@@ -1588,7 +1590,7 @@ Errors are printed with the `ariadne` crate, or as `path:line:column: error: mes
 `PLAN.md` has the milestones. M0 (tests and tooling), M1 (lexer and parser), M2 (type checker),
 M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library) are done. M7 is a list of separate designs.
 
-**Not supported yet**, and reported as errors: returning functions that change what they captured, and `mut` inside other types.
+**Not supported yet**, and reported as errors: returning functions that change what they captured, `mut` inside other types, and compiling functions with a `yield`. `check` already knows those, see Generators in `PLAN.md`.
 
 ## Contributor Guidelines
 

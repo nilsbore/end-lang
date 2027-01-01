@@ -1622,6 +1622,10 @@
         {
           "type": "SYMBOL",
           "name": "assignment"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "yield_statement"
         }
       ]
     },
@@ -1706,6 +1710,10 @@
         {
           "type": "SYMBOL",
           "name": "continue_statement"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "yield_statement"
         },
         {
           "type": "SYMBOL",
@@ -1873,6 +1881,23 @@
     "continue_statement": {
       "type": "STRING",
       "value": "continue"
+    },
+    "yield_statement": {
+      "type": "PREC_RIGHT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "yield"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "_value_body"
+          }
+        ]
+      }
     },
     "assignment": {
       "type": "PREC_RIGHT",

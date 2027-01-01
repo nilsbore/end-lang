@@ -938,6 +938,12 @@ impl Env {
         self.finds_cleanup(ty, false, &mut BTreeSet::new())
     }
 
+    /// If all that is known about the result of a function is that it is an iterator. Nobody would call one for anything else.
+    pub fn gives_iterator(&self, id: FuncId) -> bool {
+        let iterate = self.prelude_trait("Iterate");
+        self.func(id).hides.iter().flat_map(|bound| &bound.traits).any(|trait_| Some(trait_.id) == iterate)
+    }
+
     /// Whether variables of this type keep their values until the end of their block. Besides those with a `Cleanup`, these are the ones
     /// with a `Mutex`, because a `Weak` tells when that is gone. Nothing is lost if such a value is released early, so there are no
     /// errors about it as for a `Cleanup`.

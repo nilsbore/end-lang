@@ -233,6 +233,10 @@ impl<'a> Program<'a> {
                 Bodies::Checked(checked) => checked.body(id),
                 Bodies::Early(definitions) => Cow::Owned(definitions.early_body(self.env, id)?),
             };
+            // Only the checker knows generators so far (`Checked::generators`).
+            if body.yields.is_some() {
+                return None;
+            }
             Some(lower(self.env, Some(def), &def.result, &body))
         });
         found.as_ref()
