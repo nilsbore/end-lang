@@ -186,6 +186,7 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
         // For whoever calls this, it comes from the line that asks for it.
         let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(args), span: span.clone(), ..param.clone() }).collect();
         let new = FuncDef {
+            hides: None,
             name: name.clone(),
             span: span.clone(),
             exported: written.exported,
@@ -414,7 +415,7 @@ pub fn write_out(env: &Env, generics: &[GenericParam], whole: usize, body: &Body
     writer.expr(&mut value, &scope);
     let locals = writer.locals;
     let fixed = constants.written.into_inner().found;
-    let mut body = Body { locals, value, fixed, gives: Gives::new(), spreads: body.spreads.clone(), index: None };
+    let mut body = Body { locals, value, fixed, gives: Gives::new(), spreads: body.spreads.clone(), hidden: body.hidden.clone(), index: None };
     if !generics.is_empty() {
         body.fixed.iter_mut().for_each(|closure| without_params(env, closure, generics.len()));
     }

@@ -113,6 +113,7 @@
 
 [
   "given"
+  "dyn"
   "ref"
   "mut"
   (private)

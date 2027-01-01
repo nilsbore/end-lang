@@ -1,0 +1,58 @@
+# A `dyn` owns what is in it, and releases that
+def trait Show for T: type = {show: (T) -> String}
+def trait Loud for T: Show = {loud: (T, i32) -> (String, String, Vec[String]), finish: (given T) -> Vec[String], name: (t: T) -> ref[t] String}
+def trait Node for T: type = {depth: (T) -> i32, grow: (mut T, dyn Node) -> ()}
+def type Leaf = {n: i32}
+def type Inner without copy = {left: dyn Node, others: Vec[dyn Node]}
+def (Node & Leaf).depth(self: Leaf) -> i32 = self.n
+def (Node & Leaf).grow(self: mut Leaf, other: dyn Node) -> () = self.n += other.depth()
+def (Node & Inner).depth(self: Inner) -> i32 = 1 + self.left.depth()
+def (Node & Inner).grow(self: mut Inner, other: dyn Node) -> () =
+    self.left.mut.grow(other)
+    self.others.mut.push(other.share)
+def type Words without copy = {words: Vec[String], title: String}
+open Show & Words
+def show(self: Words) -> String = join(self.words, " ")
+close Show & Words
+open Loud & Words
+def loud(self: Words, n: i32) -> (String, String, Vec[String]) = (self.show().toUpper().repeat(n), "!", self.words.share)
+def finish(self: given Words) -> Vec[String] =
+    self.words.mut.push("end")
+    self.words.give
+def name(self: Words) -> ref[self] String = self.title
+close Loud & Words
+def type Temp without copy = {name: String, cleanup: Cleanup}
+def (Show & Temp).show(self: Temp) -> String = self.name
+def temp(name: String) -> dyn Show = Temp(name = name, cleanup = onRelease(fn() => print("cleaned", name))).dyn
+def shown(x: Show) -> String = "<" + x.show() + ">"
+def each(all: Vec[dyn Show]) -> () = for x in all: print(shown(x))
+def main() -> () =
+    let loud: dyn Loud = Words(words = ["a", "b"], title = "T").dyn
+    print(loud.show(), loud.loud(2), loud.name(), shown(loud))
+    let same = loud.share
+    print(loud.give.finish(), same.show())
+    let deep: dyn Node = Leaf(n = 1).dyn
+    for _ in range(0, 100000): deep = Inner(left = deep.give, others = []).dyn
+    print("made")
+    let small: dyn Node = Inner(left = Leaf(n = 1).dyn, others = []).dyn
+    let before = small.share
+    let leaf: dyn Node = Leaf(n = 5).dyn
+    small.mut.grow(leaf)
+    print(small.depth(), before.depth())
+    if true:
+        let t = temp("one")
+        print("in the block", t.show())
+    print("after")
+    let list = [temp("two"), temp("three")]
+    each(list)
+    let _ = list.mut.remove(0)
+    print("removed")
+    let prefix = ["x", "y"]
+    let mapped: dyn Iterate[String] = ["p", "q"].items().map(fn(s) => s + prefix[0]).dyn
+    for s in mapped.give: print(s)
+    let task = spawn(fn() => small.depth() + before.depth())
+    print(task.wait())
+    let maybe: Option[dyn Show] = Some(Words(words = ["z"], title = "").dyn)
+    print(maybe.map(fn(x) => x.show()), match maybe:
+        | Some(x) => shown(x)
+        | None => "")

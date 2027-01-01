@@ -54,7 +54,7 @@ fn fields(expr: &Expr) -> Option<(LocalId, Vec<(&str, &Expr)>)> {
             let is_whole = path.last().map_or(matches!(object.kind, ExprKind::Local(_)), |(_, last)| {
                 std::ptr::eq(*last, &**object)
             });
-            if is_whole && !matches!(object.ty, Ty::Held(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Error) {
+            if is_whole && !matches!(object.ty, Ty::Held(..) | Ty::Param(_) | Ty::Hidden(..) | Ty::Meta(_) | Ty::Error) {
                 path.push((name, expr));
             }
             Some((id, path))

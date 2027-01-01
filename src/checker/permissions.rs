@@ -55,7 +55,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
         Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
-        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) => false,
+        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Dyn(_) | Ty::Hidden(..) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
@@ -467,7 +467,7 @@ impl<'a> Checker<'a> {
                 self.captured.insert(&**closure, captured);
                 Mode::Owned
             }
-            ExprKind::OneOf(_) | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::Variant(..) => {
+            ExprKind::Dyn(_) | ExprKind::OneOf(_) | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::Variant(..) => {
                 self.parts(&expr.parts().iter().collect::<Vec<_>>(), need);
                 Mode::Owned
             }
@@ -1324,12 +1324,12 @@ impl<'a> Checker<'a> {
         let mut root = place;
         while let Some(object) = root.whole() {
             // The type argument can have a more specific type for the field than its bound says.
-            if let (ExprKind::Field(_, name), Ty::Param(param), Ty::Named(..) | Ty::Meet(_)) =
+            if let (ExprKind::Field(_, name), Ty::Param(_) | Ty::Hidden(..), Ty::Named(..) | Ty::Meet(_)) =
                 (&root.kind, &object.ty, &root.ty)
             {
                 let message = format!(
                     "field `{}` of a `{}` cannot be changed, because its exact type is not known",
-                    name, param.name
+                    name, self.env.show(&object.ty)
                 );
                 self.fail(message, &place.span);
                 return false;

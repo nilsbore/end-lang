@@ -147,7 +147,8 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             }
         }
     }
-    if let Some(index) = known.iter().position(|known| !known) {
+    // The method has another type than that of the trait then, which is an error already.
+    if let Some(index) = known.iter().enumerate().position(|(index, known)| !known && !def.generics[index].is_implicit) {
         let message = format!("nothing decides what `{}` is in this implementation", def.generics[index].name);
         error(message, &def.span, Vec::new());
     }

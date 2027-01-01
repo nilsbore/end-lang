@@ -6,7 +6,7 @@ def (Iterate[i32] & Countdown).next(self: mut Countdown) -> Option[i32] =
     self.n -= 1
     Some(self.n + 1)
 
-def largest(values: given I) -> Option[T] for I: Iterate[T], T: Order =
+def largest(values: given Iterate[T]) -> Option[T] for T: Order =
     let result: Option[T] = None
     for x in values.give:
         result = match result.give:

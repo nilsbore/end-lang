@@ -124,7 +124,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Type definitions**: `def type Person = { name: String, age: u8 }`
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
-- **Traits**: `def trait Print for T: type = { print: (T) -> String }`
+- **Traits**: `def trait Print for T: type = { print: (T) -> String }`, and then `def f(x: Print) -> ()` for any type that has it, or `for T: Print`
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32] & Countdown`
 - **Defaults of type parameters**: `def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}`, and then `Add & Vec2` and `for T: Add`, or `Add[Duration] & Instant`. Also for types, as in `def type Pair for A: type, B: type = A = ...`. They only count where a type is written, and not where the values say what it is
 - **Trait implementation**: Open/close blocks for retroactive implementation, or one method at a time as `def (Show & Box).show(self: Box) -> String`, with parentheses around an intersection
@@ -135,6 +135,25 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Tuples**: `(1, "a")` has the type `(i32, String)`, and `let (n, s) = pair` takes it apart
 - **Module system**: Export-at-definition with `export def`, Python-style imports with `from module import item`
 - **Cross-module type checking**: Full intersection type system works across module boundaries
+
+### Traits as Types
+
+```python
+def draw(shape: Show) -> String = shape.show()                  # any type with `Show`, which is known where it is called
+def odds(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 1)      # one type, which only this function knows
+
+let shapes: Vec[dyn Show] = [Circle(2).dyn, Square(3).dyn]      # different types that nobody knows here, each on the heap
+for shape in shapes: print(draw(shape))
+```
+
+- `x: Show` is for every type with the trait, and as fast as `x: T` with `for T: Show`. `a: Show, b: Show` can be two types
+- `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
+- What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it can be `dyn Show`
+- `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or one of several iterators. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
+  An `A | B` has no trait whose methods change the value, such as `Iterate`
+- `x.dyn` makes the value, and then puts it on the heap. Something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
+- A `dyn Show` is a type like all others. It has the trait, and those that it asks for, but nobody finds out which type is inside. It moves, and a `.share` is independent
+- There is none for a trait whose methods do not have the type only as their first parameter, such as `Equal` and `Add`, or that give a `mut` of something in it
 
 ### Tuples
 
@@ -764,7 +783,7 @@ def main() -> () =
   but `text.chars().map(...)` is an iterator
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop without a `break`
   always uses up an iterator. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
-  belongs to the caller, who can go on with it if the function returns early, and for a loop with a `break`. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+  belongs to the caller, who can go on with it if the function returns early, and for a loop with a `break`. Functions take an `it: given Iterate[T]` with `for T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
 - `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
   those with `.give`. Nobody can see that, except for `for (key, value) in map.mut`, which can change values. In generic code, a pair with a
@@ -1112,7 +1131,7 @@ before they appear. The output does not depend on the number of threads.
 **Parser Features**:
 - **Postfix chains**: `r.end.value`, `a.inc().inc()`, `v.mut.push(x.give)`
 - **Definition words**: `open`, `close`, `from` and `import` can be names after a dot, as in `File.open(path)`
-- **Permission words**: `mut`, `give`, `given`, `share` and `ref` are reserved, so they cannot be names
+- **Permission words**: `mut`, `give`, `given`, `share` and `ref` are reserved, so they cannot be names. So is `dyn`
 - **Import statement parsing**: Full AST support for `from module import item` syntax
 
 **Testing**:
@@ -1373,6 +1392,10 @@ Rules that are easy to miss:
   they are only written once, except for `len`, `isEmpty`, `get`, `first` and `last`, where counting an owner would cost too much. Where a function returns `v[a..]`, `is_slice_of` in `permissions.rs` makes the list move. `s[i]` is `s.whole[s.placeOf(i)]`
 - `v[a..b].mut` is a call of `mutPartOf` or `mutRestOf` (`Expr::is_lent_part`), which is never there in a compiled program. `take_part` in `lower.rs` moves the list into a slice before the call, and back after it. So the list has one owner, and is not copied. Nobody
   can look at it in between, since it is borrowed. That only works for arguments, which `permissions.rs` makes sure of. Nothing else may take the place of such a slice, or the rest of the list would be gone (`is_others_part`). `v[a..b][i]` as a place is a call of `elementOfPart`
+- `dyn Show` is a `Ty::Dyn`, and `x.dyn` an `ExprKind::Dyn`. To the checker of the last form, it is a handle that only the runtime looks into. In fact, it is the address of a `DynBox` of the prelude, with the address of a table and the value. `DynPart` in `emit.rs` has the functions behind it.
+  Only `Make` and `Call` turn a handle into a box or the other way around, so they are all that has to be believed. `Env::dyn_methods` is the order of the table, and `Env::no_dyn` says which traits have none. In `borrows.rs` it is like a function value, which can hold what it borrowed
+- The result of `def f() -> Show` is a `Ty::Hidden` with `f` and its type arguments, and `FuncDef::hides` has what is known about it. The checker treats it like a type parameter with this bound, but as something that can have a `Cleanup`, and can borrow. The body is checked against an unknown type, which is `typed::Body::hidden` then.
+  Only `Program::known` of the code generation looks at that, and everything there has to get its types from it, instead of from `subst`. So other modules depend on the body, and for `changes.rs` such a function is a generic one. `endless_results` finds types that would contain themselves, once all bodies are checked
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
@@ -1463,7 +1486,8 @@ Rules that are easy to miss:
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
   Only `mut` and `given` parameters can be changed.
   `x: mut {name: String}` accepts every type with that field
-- A trait is not a type: write `x: T` with `for T: Show`
+- `x: Show` is short for `x: T` with `for T: Show`, also as `x: mut Show`, `x: given Iterate[T]` and `x: {id: i32} & Show`. Two of them can have different types, so `a: T, b: T` is for the same one. Everywhere else, a trait is not a type. In the
+  compiler, it is a type parameter at the end that `any_type_with` in `interface.rs` adds (`is_implicit`), which nobody can write in `f[...]`
 
 ### How Compiled Programs Work
 
@@ -1501,7 +1525,7 @@ Rules that are easy to miss:
   in their type (`Env::is_cleaning`) keep it until the end, which `Statement::Keep` marks, the last one first. That is not so
   inside generic functions, which do not know the type. On paths where they are given away, the new owner decides. Where such a
   path meets one that still has the value, it is released there. `settle` in `release.rs` finds that out from `Statement::Give`
-- Variables with a `Mutex` in their type keep their value until the end in the same way (`Env::is_kept`), because a `Weak` tells when it is gone. But they have
+- Variables with a `Mutex` or a `dyn` in their type keep their value until the end in the same way (`Env::is_kept`), because a `Weak` tells when it is gone, and a `dyn` can have a `Cleanup` in it. But they have
   none of the errors for a `Cleanup`, which `Env::is_cleaning` is for
 - A `Mutex` is a channel, and a `Weak` in the runtime points at that. `end_strongOf` only adds owners to both of its ends if they still have some, and the memory stays until
   the last `Weak` is gone. Ordinary values never have a `Weak`, so one that sees a count of one is still the only owner. In modules of the library

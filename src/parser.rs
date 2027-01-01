@@ -1133,6 +1133,10 @@ impl Parser {
                 Type::Parts(kind, Box::new(self.simple_type()?))
             }
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
+            Token::Dyn => {
+                self.advance();
+                Type::Dyn(Box::new(self.nested(Self::simple_type)?))
+            }
             Token::LParen => {
                 self.advance();
                 let mut items = self.list(Token::RParen, Self::type_argument)?;
@@ -1816,6 +1820,7 @@ impl Parser {
         let op = match self.peek() {
             Token::Minus => UnaryOp::Neg,
             Token::Not => return self.not(u8::MAX),
+            Token::Dyn => return self.error("`dyn` comes after a value, like `.share`. Write `value.dyn`, and `dyn` in front of a type"),
             _ => return self.postfix(),
         };
         self.advance();
@@ -1884,6 +1889,11 @@ impl Parser {
                     let index = self.index()?;
                     self.expect(Token::RBracket)?;
                     Expr::Index(inner, Box::new(index))
+                }
+                Token::Dot if *self.peek_at(1) == Token::Dyn => {
+                    self.advance();
+                    self.advance();
+                    Expr::Dyn(inner)
                 }
                 Token::Dot => {
                     self.advance();
@@ -2594,6 +2604,7 @@ def localHelper() -> i32 = 42
             Expr::Text(parts) => format!("f({})", parts.iter().map(|(part, format)| show(&part.0) + &format.as_ref().map_or(String::new(), |(format, _)| format!(" {:?}", format))).collect::<Vec<_>>().join(", ")),
             Expr::List(items) => format!("[{}]", list(items)),
             Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
+            Expr::Dyn(e) => format!("{}.Dyn", show(&e.0)),
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),
             Expr::Member(e, name) => format!("{}.{}", show(&e.0), name.0),
             Expr::Access(e, op) => format!("{}.{:?}", show(&e.0), op),
@@ -3199,6 +3210,27 @@ def localHelper() -> i32 = 42
         }
         let source = format!("def x: {}i32{} = 1", "(".repeat(20_000), ")".repeat(20_000));
         assert!(error(&source).starts_with("code is nested too deeply"));
+        let source = format!("def x: {}i32 = 1", "dyn ".repeat(20_000));
+        assert!(error(&source).starts_with("code is nested too deeply"));
+    }
+
+    #[test]
+    fn dyn_comes_after_a_value() {
+        let value = |source: &str| match &parse_program(&format!("def x: Vec[dyn Show[i32]] = {}", source)).unwrap().defs[0] {
+            Def::Const(def) => {
+                assert_eq!(def.ty.0.to_string(), "Vec[dyn Show[i32]]");
+                show(&def.value.0)
+            }
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(value("Circle(2).dyn"), "Circle(2).Dyn");
+        assert_eq!(value("x.give.dyn.show()"), "x.Give.Dyn.show()");
+        assert_eq!(value("a + b.map(c).dyn"), "(a Add b.map(c).Dyn)");
+        assert_eq!(value("[a.dyn, 1.dyn]"), "[a.Dyn, 1.Dyn]");
+        assert!(error("def x: dyn A = dyn a").contains("`dyn` comes after a value"));
+        // It is part of a type after a permission, and takes only what comes right after it.
+        parse_program("def f(a: mut dyn A, b: given dyn A, c: dyn A | dyn B) -> ref[a] dyn A = a").unwrap();
+        assert!(error("def dyn(x: i32) -> i32 = x").contains("`dyn` is a reserved word"));
     }
 
     #[test]

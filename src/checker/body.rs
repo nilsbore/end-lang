@@ -271,6 +271,8 @@ pub struct BodyChecker<'a> {
     spreads: Vec<(Span, String)>,
     /// Those of them whose type is a type parameter, until the call around them has looked. There can be more fields than the bound has.
     open_spreads: Vec<(Span, String, String)>,
+    /// The type of the result, if others only know its traits.
+    hidden: Option<Ty>,
     /// This is the default of a field or parameter.
     in_default: bool,
     /// Each `const` so far.
@@ -315,7 +317,7 @@ impl Places {
 
 /// Stands for a body that nobody looks at.
 pub fn nothing() -> typed::Body {
-    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None }
+    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None }
 }
 
 pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Diagnostic>) {
@@ -395,10 +397,15 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
     }
     let body = &func.body;
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
+    // The first value decides, and all others have to be the same.
+    if def.hides.is_some() {
+        checker.frame.result = checker.infer.fresh_any();
+        checker.hidden = Some(checker.frame.result.clone());
+    }
     checker.in_default = ast::is_default(&def.name);
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
@@ -410,10 +417,13 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
     if let Owner::Impl(owner) = def.owner {
         checker.offered_to = env.impl_(owner).offered_to.map(|_| env.impl_(owner).target.clone());
     }
-    let want = Want::Type(def.given());
+    let want = Want::Type(checker.frame.result.clone());
     checker.result_span = Some(func.rtn.1.clone());
     let value = checker.assigned(body, want);
     checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
+    if let (Some(ty), Some(bound)) = (checker.hidden.clone(), &def.hides) {
+        checker.hides(ty, bound, &func.rtn, &value, &results(body));
+    }
     let extra = checker.infer.generics.len() - def.generics.len();
     let (mut body, mut errors) = checker.finish(value);
     if let (Some((part, span)), true) = (offers::escaping(&body.value, def.generics.len()), errors.is_empty()) {
@@ -535,6 +545,7 @@ impl<'a> BodyChecker<'a> {
         result: Ty,
     ) -> Self {
         BodyChecker {
+            hidden: None,
             env,
             names,
             module,
@@ -761,7 +772,8 @@ impl<'a> BodyChecker<'a> {
                 is_first
             });
         }
-        (typed::Body { locals: self.frame.locals, value, fixed, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
+        let hidden = self.hidden.as_ref().map(|ty| self.infer.resolve(ty));
+        (typed::Body { locals: self.frame.locals, value, hidden, fixed, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -906,7 +918,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            for name in ["mut", "share", "give", "ref"] {
+            for name in ["mut", "share", "give", "ref", "dyn"] {
                 found.push(Suggestion { name: name.to_string(), kind: Suggested::Keyword, detail: String::new() });
             }
         }
@@ -1407,6 +1419,7 @@ impl<'a> BodyChecker<'a> {
             ast::Expr::Call(callee, args) => self.call(callee, args, &span, hint),
             ast::Expr::Member(object, name) => self.field(object, name, &span),
             ast::Expr::Range(..) => unreachable!("only an index"),
+            ast::Expr::Dyn(value) => self.dyn_(value, &span, hint),
             ast::Expr::Index(object, index) => {
                 if let Some((_, shown)) = self.type_receiver(object) {
                     return self.failed(format!("`{}` is a type, not a value", shown), &object.1);
@@ -1780,6 +1793,63 @@ impl<'a> BodyChecker<'a> {
         let vec = self.env.vec.expect("the prelude has a `Vec`");
         let kind = ExprKind::List(items);
         self.name_literal(Expr { kind, ty: Ty::Named(vec, vec![element]), span: span.clone() }, hint)
+    }
+
+    /// What a function gives of which others only know this.
+    fn hides(&mut self, ty: Ty, bound: &Bound, written: &Spanned<ast::Type>, value: &Expr, results: &[Span]) {
+        // Something like a `return` in the middle has the same problem, with a note that leads to the result.
+        let several = match bound.traits.iter().all(|trait_| self.infer.can_choose(trait_.id)) {
+            true => format!("The result can be an `A | B`, or `dyn {}` if others can add more", written.0),
+            false => format!("Use `dyn {}`, since a method of the trait changes the value, and an `A | B` cannot have it then", written.0),
+        };
+        for error in self.errors.iter_mut().filter(|error| error.message.starts_with("expected ") && error.notes.iter().any(|note| note.span == written.1)) {
+            let headline = error.message.split(". ").next().unwrap_or_default().to_string();
+            error.message = format!("{}. All values that this function gives need the same type, since others cannot know which one it is. {}", headline, several);
+        }
+        if self.infer.open_kind(&ty) == Some(Kind::Any) {
+            if self.errors.is_empty() {
+                self.error(format!("nothing here says which type with `{}` this is, as it never gives one", written.0), &written.1);
+            }
+            return;
+        }
+        if bound.traits.iter().any(|trait_| !trait_.args.is_empty()) {
+            self.deciding.push(self.obligations.len());
+        }
+        let span = results.first().unwrap_or(&value.span).clone();
+        let asked_by = (written.0.to_string(), Written { module: self.module, span: written.1.clone() });
+        self.obligations.push(Obligation { ty, bound: bound.clone(), span, asked_by, of_parts: None });
+    }
+
+    /// `x.dyn`, where something says which trait.
+    fn dyn_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
+        let wanted = hint.map(|ty| self.infer.resolve(ty).unheld().clone());
+        let value = self.expr(value, None);
+        let value = self.stored(value);
+        if value.ty.has_error() {
+            return error_expr(span);
+        }
+        let Some(ty @ Ty::Dyn(_)) = wanted else {
+            let message = match wanted {
+                Some(ty) if !matches!(ty, Ty::Meta(_)) => format!("expected {}, and not a `dyn`. Leave out the `.dyn`", self.described(&ty)),
+                _ => "nothing says which trait this `.dyn` is for. Give the variable a type, as in `let x: dyn Show = value.dyn`".to_string(),
+            };
+            return self.failed(message, span);
+        };
+        let Ty::Dyn(trait_) = &ty else { unreachable!("it was just looked at") };
+        if let Ty::Dyn(_) = self.infer.shallow(&value.ty).unheld() {
+            return self.failed(format!("this is a `{}` already. Leave out the `.dyn`", self.show(&value.ty)), span);
+        }
+        if let Some(message) = self.env.no_dyn(trait_) {
+            return self.failed(message, span);
+        }
+        let bound = Bound { ty: None, traits: vec![(**trait_).clone()] };
+        let written = Written { module: self.module, span: span.clone() };
+        if !trait_.args.is_empty() {
+            self.deciding.push(self.obligations.len());
+        }
+        let name = self.show(&ty);
+        self.obligations.push(Obligation { ty: value.ty.clone(), bound, span: value.span.clone(), asked_by: (name, written), of_parts: None });
+        Expr { kind: ExprKind::Dyn(Box::new(value)), ty, span: span.clone() }
     }
 
     /// `v[a..b]` borrows `v`. If that is a new value, the slice owns it.
@@ -2328,7 +2398,7 @@ impl<'a> BodyChecker<'a> {
             captures: frame.captures.into_iter().filter(is_there).map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None },
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -2489,7 +2559,7 @@ impl<'a> BodyChecker<'a> {
         }
         // One that always stops has no value, which is fine if that is what somebody wants to say.
         let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
         Some((typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known))
     }
 
@@ -4010,7 +4080,7 @@ impl<'a> BodyChecker<'a> {
             return message + advice;
         } else if let Some(trait_) = self.trait_with(name) {
             message += &match self.infer.shallow(ty).unheld() {
-                Ty::Param(param) => format!(". `{}` has it, so write `for {}`", trait_, self.infer.with_bound(param, &trait_)),
+                Ty::Param(param) => format!(". `{}` has it, so {}", trait_, self.infer.with_bound(param, &trait_)),
                 _ if trait_ == "HasShared" => ". That is only for iterators whose items are borrowed".to_string(),
                 own => {
                     let found = self.env.lookup(self.module, &trait_).and_then(|symbol| match symbol {
@@ -6333,7 +6403,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             return self.failed("the type must be known before a loop. Add a type annotation", &place);
         };
         let ty = value.ty.clone();
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), fixed: Vec::new(), spreads: Vec::new(), index: None };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
         let list = typed::Closure { captures: Vec::new(), params: 0, result: ty, body };
         let mut needed = Items::new();
         known.iter().for_each(|(_, known)| needed_items(known, &mut needed));

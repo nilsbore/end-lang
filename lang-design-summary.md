@@ -208,7 +208,7 @@ def (Show & i32).show(self: i32) -> String = self.toString()
 def (Loud & i32).loud(self: i32) -> String = self.show() + "!"
 def (Into[f64] & i32).into(self: i32) -> f64 = f64(self)
 
-def twice(x: T) -> String for T: Loud = x.show() + x.loud()
+def twice(x: Loud) -> String = x.show() + x.loud()  # any type with `Loud`
 
 def main() -> () = print(twice(1))
 ```
@@ -266,6 +266,10 @@ def main() -> () = print((Money.new(3).euros(), Money.new(1) < Money.new(2)))
 
 ## Generic Programming
 
+- `x: Show` is for any type that has the trait, and short for `x: T` with `for T: Show`. So `a: Show, b: Show` can be two types. Also `x: {id: i32} & Show` and `it: given Iterate[i32]`. Only the type of a parameter can be a trait
+- `def evens(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 0)` gives a type that only the function knows. Others know the trait, and nothing else. It is on the stack, and as fast as if the type was written. All values that a function gives need the same type
+- `dyn Show` is a value of any type with the trait, on the heap, which `x.dyn` makes: `let all: Vec[dyn Show] = [1.dyn, "a".dyn]`. It is for types that nobody knows there, such as those that others add. If all of them are known, an `A | B` is faster, and for a parameter or result, `Show` is enough. It has the methods of the trait, and nobody finds out which type is in there.
+  There is none for traits such as `Equal`, which need two values of the same type
 - `for T: type` is any type, `for T: Order` one with this trait, and `for T: {name: String}` one with this field
 - `for N: size` is a number that is known when the program is compiled
 - A generic function is checked once, with what its bounds say. The compiler then makes a version for each type that it is used with

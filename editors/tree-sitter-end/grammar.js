@@ -457,7 +457,7 @@ module.exports = grammar({
 
     access: $ => prec(PREC.postfix, seq(field('value', $._expression), '.', field('permission', $.permission))),
 
-    permission: _ => choice('give', 'share', 'ref', 'mut'),
+    permission: _ => choice('give', 'share', 'ref', 'mut', 'dyn'),
 
     try: $ => prec(PREC.postfix, seq($._expression, '?')),
 
@@ -498,7 +498,11 @@ module.exports = grammar({
       $.unit_type,
       $.record_type,
       alias($.integer, $.size),
+      $.dyn_type,
     ),
+
+    // `dyn Show`
+    dyn_type: $ => seq('dyn', field('trait', $._simple_type)),
 
     _primitive_type: _ => choice('bool', 'int', 'nat', 'real', 'char', 'str'),
 

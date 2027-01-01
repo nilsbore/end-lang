@@ -1590,6 +1590,63 @@ About the third step:
 
 - [ ] A borrowed slice counts as an owner while it is used. That is around 4 ns, and 20 ns once there are threads, for each `any` or `find` of a `Vec` too. Such a slice does not need it, but the last form of a program can only borrow places, and not build something around them
 
+#### Traits as types
+
+Decided on 2027-01-01, with the user: a trait can be written as the type of a parameter or result, which is on the stack and has its real type in the program. Only `dyn` puts something on the heap.
+
+```python
+def draw(shape: Show) -> String = shape.show()                                # any type with `Show`
+def evens(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 0)   # one type, which only the function knows
+let shapes: Vec[dyn Show] = [Circle(2).dyn, Square(3).dyn]                    # different types, each on the heap
+```
+
+In all three, whoever gets the value only knows what is written there.
+
+**1. Parameters**
+
+- `x: Show` is `x: T` with `for T: Show`, for a parameter without a name (`is_implicit`, as for `x: mut {name: String}` already). Also with `mut`, `given` and `ref`, and for `{id: i32} & Show`
+- `a: Show, b: Show` can be two types. For the same one, or to give back a `T`, the parameter needs a name
+- `Person & Show` stays a `Person`. Inside of other types, as in `Vec[Show]`, a trait stays an error. So does the signature of a method for a trait, which has to be that of the trait
+
+**2. Results**
+
+- `-> Show` is a type of its own, which only belongs to this function and its type arguments: `Ty::Hidden`. All results of `evens` have the same type, and that of another function is a different one, also if it is the same inside
+- **Checking does not look into bodies.** The caller is checked with the traits alone, like generic code with a `T`. So modules are still checked in parallel, and nobody waits
+- **Only code generation replaces it** by the real type, as it does with type parameters. For that, it needs the body, like that of every generic function that a module uses. So such a function counts as generic in `changes.rs` (`Hidden::generic`): after a change of its body, modules are compiled again.
+  That is the price of having it on the stack, and only such functions pay it
+- All values that the body gives need the same type. Otherwise, the error suggests an `A | B`, and then `dyn Show`
+- A result always moves, also if its type could be copied. Otherwise, a change of the body could break callers. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. It is kept until the end of the block, as for a `dyn`
+- It can borrow from all arguments, like a `dyn` or a function. The first plan was to write what it borrows, as in `-> ref[self] Iterate[i32]`, but for functions, that already means a reference to one that was there before
+- Errors: a function whose hidden type would contain itself, traits that have a member with such a result, and fields or constants with a trait as their type
+
+**3. `dyn`**
+
+- `dyn Show` is a type like all others, for fields, lists, results and parameters. It has `Show` itself, so it can be passed to `draw`
+- `x.dyn` makes one, where a `dyn Show` is expected. It was `dyn x` first. But all other words like it come in front of a type, and after a value, as in `ref T` and `x.ref`, and `tree.give.dyn` says things in the order in which they happen. Without the word, it is an error that says to write it. So everybody sees each value that goes on the heap. An `A` becomes an `A | B` by itself, but that costs nothing
+- It has one address, like a `Vec`. There, the value comes after its count of owners and a table with the methods, and how to copy and release it
+- It moves, and `.share` is another owner. A method that changes the value copies it first if there are others, like everything else
+- Possible for a trait if each member takes the type as its first parameter, and mentions it nowhere else. So for `Iterate`, `ToString` and `ToJson`, and not for `Add`, `Equal`, `Order` and `FromJson`. The error names the member
+- Also for several, `dyn (Show & Order2)`, later if somebody needs it. There is no way back to the type inside. `A | B` is for that
+- **The proof:** to the rules, a `dyn` is a `Shape::Handle`, which only the runtime looks into. Behind it is an ordinary box of the library (`DynBox`), so the functions in the table are checked like all others. Only the two small functions that turn one into the other have to be believed.
+  `tests/mir/dyn.mir` is what it looks like, and the checker in Lean accepts it
+- What a method gives can be a `ref`, but not a `mut`, since the rules for that ask where in the value it is
+- Measured with a list of a million small values of two types, in ms to make it and to call a method of each: 23 and 4 for a `dyn`, 14 and 2 for an `A | B`. For function values it is 17 and 24
+
+**Order**
+
+- [x] 1. Parameters. In errors, the type of the second `x: Show` is called `Show of x`, as it is another one
+- [x] 2. `dyn`, also in constants
+- [x] 3. Results. Only code generation changed a little, since it replaces the type where it replaces type parameters. The library stays as it is: its long types, such as `Filtered`, are results of methods of a trait, where nobody could look them up
+- Open: `temp("a").name()` is an error if the type of `temp` says that it has a `Cleanup`, which would run before the name is used. For `-> Named` and `dyn Named`, nobody knows that, so it is none, as in generic code. An error for all of them would also be about most types, which have none
+- **To need `dyn` less often**, which is wanted. Not decided yet, but these are the next steps to think about:
+  - An `A | B` with traits whose methods change the value, such as `Iterate`. Now, `can_choose` only allows methods that read it. The function that chooses would pass on a part of the value to change, which the rules of the last form have to allow
+  - With that, `-> Iterate[i32]` could have several types, for which the compiler makes the `A | B`. Then `if up: range(0, 9).filter(f) else: range(0, 3).map(g)` needs no heap. But another type in a branch is no mistake any more, and the value is as large as the largest one
+- **Why not like in Rust,** where `dyn Show` has no size, and is behind a `&`, `Box` or `Arc`: the address of the methods is next to that of the value there, so everything can be a `&dyn Show` without being moved. But there are no such pointers here, and everything on the heap is one address with a count of its owners. `x.ref.dyn` only borrows, but makes a small box for the reference.
+  A `ref dyn Show` with two addresses would need new rules and proofs, and no program needs it yet. Measured like above, `Box<dyn>` takes 16 to 37 ms and 4 to 6 ms
+- A value is made first, and then moved into its box, like all others on the heap. With `--release`, LLVM writes the fields of a small one right into the box. One with a large `Array` is copied, which could be avoided if functions could write their result there
+- Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, hidden types inside of others, as in `Option[Show]`, and functions with any number of arguments
+- Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes
+
 #### Functions that change what they capture
 
 **Decided (2026-12-23): a second function type, `mut (A) -> B`,** and calls are written `f(x)`.

@@ -696,7 +696,7 @@ def (Iterate[(T, U)] & Zipped[I, J]).next(self: mut Zipped[I, J]) -> Option[(T, 
         | None => None
 
 # Everything that an iterator still gives, as a `Vec`.
-export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
+export def collect(values: given Iterate[T]) -> Vec[T] for T: type =
     let result: Vec[T] = []
     for value in values.give: result.mut.push(value.give)
     result
@@ -1254,6 +1254,9 @@ def (Hash & Slice[T]).hash(x: Slice[T]) -> u64 for T: Hash =
     let result = x.length.hash()
     for item in x: result = combinedHash(result, item.hash())
     result
+
+# What a `dyn` has the address of. The compiler makes them, and puts each of them on the heap. `methods` is the address of a table with the functions for `T`.
+def type DynBox for T: type without copy = {methods: u64, value: T}
 
 # Array: so many elements that the type says how many. It is as large as they are, and needs no space on
 # the heap. A literal like `[1, 2, 3]` is an `Array[i32, 3]` where one is expected.

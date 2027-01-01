@@ -117,6 +117,11 @@ pub enum Ty {
     Union(Vec<Ty>),
     /// `ref T` inside another type, which can be copied freely. Or `mut (A) -> B`.
     Held(Hold, Box<Ty>),
+    /// `dyn Show`: any type that has the trait, on the heap. Nobody knows which one it is.
+    Dyn(Box<TraitRef>),
+    /// What a function with a result such as `-> Show` gives, with these type arguments. Nobody else knows more than `FuncDef::hides` says. Only code
+    /// generation looks up which type it is (`Program::known`).
+    Hidden(FuncId, Vec<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
     /// The type of `return`, which never produces a value.
@@ -136,6 +141,9 @@ pub enum Hold {
     /// pointer to a variable of the caller, which makes a difference also when a program runs.
     MutParam,
 }
+
+/// The type of the library for what a `dyn` has the address of: its methods, and a value.
+pub const DYN_BOX: &str = "DynBox";
 
 /// How to call a module in messages: `toml/mod` is what others import as `toml`.
 pub fn shown_module(path: &str) -> String {
@@ -422,6 +430,8 @@ impl Ty {
                 Box::new(result.map(replace)),
             ),
             Ty::Named(id, args) => Ty::Named(*id, args.iter().map(|ty| ty.map(replace)).collect()),
+            Ty::Dyn(trait_) => Ty::Dyn(Box::new(TraitRef { id: trait_.id, args: trait_.args.iter().map(|ty| ty.map(replace)).collect() })),
+            Ty::Hidden(id, args) => Ty::Hidden(*id, args.iter().map(|ty| ty.map(replace)).collect()),
             Ty::Meet(meet) => {
                 let mut result = Meet::default();
                 for (id, args) in &meet.named {
@@ -456,8 +466,9 @@ impl Ty {
             return true;
         }
         match self {
-            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) => items.iter().any(|ty| ty.any(test)),
+            Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) | Ty::Hidden(_, items) => items.iter().any(|ty| ty.any(test)),
             Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
+            Ty::Dyn(trait_) => trait_.args.iter().any(|ty| ty.any(test)),
             Ty::Meet(meet) => {
                 meet.named.values().flatten().any(|ty| ty.any(test))
                     || meet.fields.values().any(|ty| ty.any(test))
@@ -492,7 +503,7 @@ impl Ty {
 }
 
 /// A trait with its arguments, as in `Iterate[i32]`. The type that implements it is not one of them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TraitRef {
     pub id: TraitId,
     pub args: Vec<Ty>,
@@ -751,6 +762,8 @@ pub struct FuncDef {
     pub params: Vec<ParamDef>,
     pub result: Ty,
     pub result_permission: Option<Permission>,
+    /// For a result such as `-> Show`, which is a `Ty::Hidden`: what others know about it.
+    pub hides: Option<Bound>,
     /// The parameters that a borrowed result, or a `ref` in it, comes from. `None` if it can be
     /// any of them.
     pub origins: Option<Vec<Place>>,
@@ -902,7 +915,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -963,6 +976,8 @@ impl Env {
             }
             Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, or_mutex, seen)),
             Ty::Held(_, ty) => self.finds_cleanup(ty, or_mutex, seen),
+            // Nobody knows what is in there, so it is kept until the end to be sure.
+            Ty::Dyn(_) | Ty::Hidden(..) => or_mutex,
             _ => false,
         }
     }
@@ -1094,6 +1109,45 @@ impl Env {
         }
     }
 
+    /// The methods of a `dyn`, in the order of its table: those of the trait, and of the ones that it asks for.
+    pub fn dyn_methods(&self, trait_: &TraitRef) -> Vec<(TraitRef, usize)> {
+        let own = Ty::Dyn(Box::new(trait_.clone()));
+        let (mut found, mut seen, mut open): (Vec<_>, Vec<TraitRef>, Vec<_>) = (Vec::new(), Vec::new(), vec![trait_.clone()]);
+        while let Some(trait_) = open.pop() {
+            if seen.contains(&trait_) || seen.len() > 32 {
+                continue;
+            }
+            let def = self.trait_(trait_.id);
+            found.extend((0..def.members.len()).map(|member| (trait_.clone(), member)));
+            open.extend(def.generics[0].bound.subst(&trait_.with(&own)).traits);
+            seen.push(trait_);
+        }
+        found
+    }
+
+    /// Why there cannot be a `dyn` of this trait. Its methods have to be possible without knowing the type.
+    pub fn no_dyn(&self, trait_: &TraitRef) -> Option<String> {
+        let is_self = &mut |ty: &Ty| matches!(ty, Ty::Param(param) if param.index == 0);
+        for (owner, member) in self.dyn_methods(trait_) {
+            let def = self.trait_(owner.id);
+            let member = &def.members[member];
+            let first = member.params.first().map_or(false, |param| is_self(param.ty.unheld()));
+            let problem = if !first {
+                "has no value of the type as its first parameter, so nobody could say which one is meant"
+            } else if member.params[1..].iter().any(|param| param.ty.any(is_self)) {
+                "needs two values of the same type, and nobody knows if they are"
+            } else if member.result.any(is_self) {
+                "gives a value of the type, and nobody knows which one that is"
+            } else if matches!(&member.result_permission, Some(found) if found.kind == PermissionKind::Mut) {
+                "gives something that can be changed in the value, which is only possible where the type is known"
+            } else {
+                continue;
+            };
+            return Some(format!("there is no `dyn {}`, because `{}` {}", self.trait_(trait_.id).name, member.name, problem));
+        }
+        None
+    }
+
     pub fn is_slice(&self, ty: &Ty) -> bool {
         matches!(ty.unheld(), Ty::Named(id, _) if Some(*id) == self.prelude_type("Slice"))
     }
@@ -1141,6 +1195,11 @@ impl Env {
             Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
             Ty::Named(id, args) => named(id, args),
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
+            Ty::Hidden(..) => unreachable!("it was looked up: {:?}", ty),
+            Ty::Dyn(trait_) => {
+                let name = format!("dyn {}.{}", self.modules[trait_.id.module].path, self.trait_(trait_.id).name);
+                if trait_.args.is_empty() { name } else { format!("{}[{}]", name, list(&trait_.args)) }
+            }
             Ty::Meet(meet) => {
                 let names = meet.named.iter().map(|(id, args)| named(id, args));
                 let fields = meet.fields.iter().map(|(name, ty)| format!("{}:{}", name, self.symbol(ty)));
@@ -1203,6 +1262,14 @@ impl Env {
                 products.iter().map(product).chain(rest).collect::<Vec<_>>().join(" + ")
             }
             Ty::Named(id, args) => named(*id, args),
+            Ty::Dyn(trait_) => format!("dyn {}", self.show_trait_of(ty, trait_)),
+            Ty::Hidden(id, args) => {
+                let def = self.func(*id);
+                let Some(bound) = def.hides.as_ref().map(|bound| bound.subst(args)) else { return def.name.clone() };
+                let parts = bound.ty.iter().map(|ty| self.show(ty)).chain(bound.traits.iter().map(|trait_| self.show_trait_of(ty, trait_)));
+                // As for the second `a: Show` of two parameters
+                format!("{} of {}", parts.collect::<Vec<_>>().join(" & "), def.name)
+            }
             Ty::Meet(meet) => {
                 let mut parts: Vec<_> =
                     meet.named.iter().map(|(id, args)| named(*id, args)).collect();

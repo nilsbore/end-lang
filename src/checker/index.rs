@@ -217,9 +217,15 @@ pub fn signature(env: &Env, func: &FuncDef, is_method: bool) -> String {
         let permission = param.permission.as_ref().map_or(String::new(), |permission| format!("{} ", permission));
         let name = param.name.as_deref().unwrap_or("_");
         let default = if func.defaults.contains_key(name) { " = ..." } else { "" };
-        format!("{}: {}{}{}", name, permission, env.show(&param.ty), default)
+        // The second `Show` in `(a: Show, b: Show)` is called `Show of b` in errors.
+        let ty = env.show(&param.ty);
+        let ty = ty.strip_suffix(&format!(" of {}", name)).unwrap_or(&ty);
+        format!("{}: {}{}{}", name, permission, ty, default)
     });
-    format!("({}) -> {}", params.collect::<Vec<_>>().join(", "), env.show(&func.result))
+    // `-> Show` is `Show of f` there.
+    let result = env.show(&func.result);
+    let result = if func.hides.is_some() { result.strip_suffix(&format!(" of {}", func.name)).unwrap_or(&result) } else { &result };
+    format!("({}) -> {}", params.collect::<Vec<_>>().join(", "), result)
 }
 
 /// Everything that can be used by its name in a module, and `is_type` says for what.

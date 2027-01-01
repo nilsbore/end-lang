@@ -200,7 +200,7 @@ fn disturbs(env: &Env, changed: &Expr, place: &Expr) -> bool {
 fn can_be_borrowed(place: &Expr) -> bool {
     let is_direct = match &place.kind {
         ExprKind::Field(object, _) | ExprKind::Index(object, _) => {
-            !matches!(object.ty, Ty::Param(_) | Ty::Held(..)) && can_be_borrowed(object)
+            !matches!(object.ty, Ty::Param(_) | Ty::Hidden(..) | Ty::Held(..)) && can_be_borrowed(object)
         }
         _ => true,
     };
@@ -567,6 +567,11 @@ impl<'a> Lowering<'a> {
             ExprKind::Variant(index, values) => {
                 let values = self.parts(values.iter());
                 self.assign(target, Value::Variant(*index, values), span);
+            }
+            ExprKind::Dyn(inner) => {
+                let value = self.operand(inner, Mode::Copy, &[]);
+                let callee = Callee::Dyn(expr.ty.clone(), inner.ty.clone());
+                self.assign(target, Value::Call(callee, vec![Argument::Value(value)]), span);
             }
             ExprKind::OneOf(inner) => {
                 let value = self.operand(inner, Mode::Copy, &[]);

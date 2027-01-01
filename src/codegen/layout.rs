@@ -182,6 +182,7 @@ impl<'a> Layouts<'a> {
                 }
                 Ok(largest.finish(Kind::Enum { tag: "i64", numbers, variants }))
             }
+            Ty::Dyn(_) => Ok(Layout { size: 8, align: 8, kind: Kind::Handle, counted: true }),
             Ty::Named(..) | Ty::Meet(_) => {
                 let infer = Infer::new(self.env, &[]);
                 if let Some(element) = infer.as_vec(ty) {
@@ -255,7 +256,7 @@ impl<'a> Layouts<'a> {
                 }
             }
             Ty::Error => Err(NOT_KNOWN.to_string()),
-            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never => {
+            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Hidden(..) | Ty::Meta(_) | Ty::Never => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

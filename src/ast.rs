@@ -172,6 +172,8 @@ pub enum Type {
     /// Parameters and result.
     Func(Vec<Spanned<Self>>, Box<Spanned<Self>>),
     Permission(Permission, Box<Spanned<Self>>),
+    /// `dyn Show`
+    Dyn(Box<Spanned<Self>>),
 }
 
 fn write_list<T>(
@@ -280,6 +282,7 @@ impl fmt::Display for Type {
                 write!(f, ") -> {}", result.0)
             }
             Type::Permission(permission, ty) => write!(f, "{} {}", permission, ty.0),
+            Type::Dyn(trait_) => write!(f, "dyn {}", trait_.0),
         }
     }
 }
@@ -407,6 +410,8 @@ pub enum Expr {
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    /// `x.dyn`, which goes on the heap, and of which only its methods for a trait are known then
+    Dyn(Box<Spanned<Self>>),
     /// `a..b`, `a..` or `..b`, which is only possible as an index
     Range(Option<Box<Spanned<Self>>>, Option<Box<Spanned<Self>>>),
     Access(Box<Spanned<Self>>, AccessOp),

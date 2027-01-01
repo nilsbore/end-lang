@@ -1,0 +1,65 @@
+type i32 plain 4 bits i32
+type () record 0 bits
+type Vec[i32] vec 8 counted i32
+type dyn-Bag handle 8 counted
+type Bag-of-Vec[i32] box 8 counted Bag-of-Vec[i32]'
+type Bag-of-Vec[i32]' record 16 counted methods 0 i64 , value 8 Vec[i32]
+type i64 plain 8 bits i64
+type Vec[dyn-Bag] vec 8 counted dyn-Bag
+
+declare "add" ( pointer Vec[i32] , borrowed i32 ) -> ()
+declare "dyn add" ( pointer dyn-Bag , borrowed i32 ) -> ()
+declare "dyn size" ( borrowed dyn-Bag ) -> i32
+declare "len" ( borrowed Vec[i32] ) -> i32
+declare "make" ( owned Vec[i32] ) -> dyn-Bag
+declare "push" ( pointer Vec[dyn-Bag] , owned dyn-Bag ) -> ()
+
+function "use" ( owned Vec[i32] , owned Vec[dyn-Bag] ) -> i32
+  var %0 owned Vec[i32]
+  var %1 owned Vec[dyn-Bag]
+  var %2 owned dyn-Bag
+  var %3 owned dyn-Bag
+  var %4 owned ()
+  var %5 borrowed dyn-Bag
+  var %6 owned i32 result
+block 0
+  holds %0 %1
+  %2 = call "make" own move %0
+  %3 = copy %2
+  %4 = call "dyn add" mut %2 , borrow const 5 i32
+  release %2
+  %4 = call "push" mut %1 , own move %3
+  unique %1
+  %4 = call "dyn add" mut %1[0] , borrow const 5 i32
+  %5 = borrow %1[0]
+  %6 = call "dyn size" borrow read %5
+  release %1
+  return
+
+function "make for Vec[i32]" ( owned Vec[i32] ) -> Bag-of-Vec[i32]
+  var %0 owned Vec[i32]
+  var %1 owned Bag-of-Vec[i32]'
+  var %2 owned Bag-of-Vec[i32] result
+block 0
+  holds %0
+  %1 = record const 0 i64 , move %0
+  %2 = boxed move %1
+  return
+
+function "size for Vec[i32]" ( borrowed Bag-of-Vec[i32] ) -> i32
+  var %0 borrowed Bag-of-Vec[i32]
+  var %1 owned i32 result
+block 0
+  holds %0
+  %1 = call "len" borrow read %0.*.1_value
+  return
+
+function "add for Vec[i32]" ( pointer Bag-of-Vec[i32] , borrowed i32 ) -> ()
+  var %0 pointer Bag-of-Vec[i32]
+  var %1 borrowed i32
+  var %2 owned () result
+block 0
+  holds %0 %1
+  unique %0
+  %2 = call "add" mut %0.*.1_value , borrow read %1
+  return

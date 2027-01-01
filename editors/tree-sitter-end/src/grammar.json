@@ -3772,6 +3772,10 @@
         {
           "type": "STRING",
           "value": "mut"
+        },
+        {
+          "type": "STRING",
+          "value": "dyn"
         }
       ]
     },
@@ -4138,6 +4142,27 @@
           },
           "named": true,
           "value": "size"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "dyn_type"
+        }
+      ]
+    },
+    "dyn_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "dyn"
+        },
+        {
+          "type": "FIELD",
+          "name": "trait",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_simple_type"
+          }
         }
       ]
     },

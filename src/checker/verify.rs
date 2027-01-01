@@ -21,7 +21,7 @@ pub fn verify(checked: &Checked) {
             let params = body.locals.iter().zip(&def.params);
             assert!(body.locals.len() >= def.params.len());
             params.for_each(|(local, param)| assert_eq!(local.ty, param.ty));
-            Verifier::run(env, &def.generics, &def.given(), body);
+            Verifier::run(env, &def.generics, &body.hidden.clone().unwrap_or_else(|| def.given()), body);
         }
         for (def, body) in env.modules[module].consts.iter().zip(&bodies.consts) {
             Verifier::run(env, &[], &def.ty, body);
@@ -151,6 +151,10 @@ impl<'a> Verifier<'a> {
                 }
                 _ => panic!("{:?}", expr),
             },
+            ExprKind::Dyn(inner) => {
+                self.expr(inner);
+                assert!(matches!(ty, Ty::Dyn(_)), "{:?}", expr);
+            }
             ExprKind::OneOf(inner) => {
                 self.expr(inner);
                 assert!(matches!(ty, Ty::Union(types) if types.contains(&inner.ty)), "{:?}", expr);

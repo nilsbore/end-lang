@@ -125,6 +125,10 @@ pub enum Callee {
     /// A trait member. The function is known once the type is.
     Member { trait_: TraitRef, member: usize, ty: Ty },
     Value(Operand),
+    /// Makes a `dyn` from a value of this type, which comes second.
+    Dyn(Ty, Ty),
+    /// The address of the methods for that.
+    DynTable(Ty, Ty),
 }
 
 #[derive(Debug)]

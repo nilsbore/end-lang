@@ -1,0 +1,70 @@
+# Results of which only a trait is known, and which are on the stack all the same
+def trait Show for T: type = {show: (T) -> String}
+def type A = {n: i32}
+def type Pair for T: type, U: type = {a: T, b: U}
+def (Show & A).show(self: A) -> String = f"A{self.n}"
+def (Show & Pair[T, U]).show(self: Pair[T, U]) -> String for T: Show, U: Show = "(" + self.a.show() + " " + self.b.show() + ")"
+
+def evens(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 0)
+def squares(n: i32) -> Iterate[i32] = evens(n).map(fn(x) => x * x)
+def both(a: given Show, b: given Show) -> Show = Pair(a = a.give, b = b.give)
+def one(n: i32) -> Show = A(n = n)
+def three() -> Show = both(one(1), both(one(2), one(3)))
+def longer(words: Vec[String], least: i32) -> Iterate[String] = words.items().filter(fn(w) => w.len() >= least).map(fn(w) => w + "!")
+def type Shop without copy = {items: Vec[String]}
+def Shop.names(self: Shop) -> Iterate[String] =
+    let up = self.items.items().map(fn(x) => x.toUpper())
+    up
+def pick(n: i32) -> Show =
+    if n > 3: return A(n = 100)
+    A(n = n)
+def temp(name: String) -> Show =
+    let c = onRelease(fn() => print("cleaned " + name))
+    Temp(name = name, cleanup = c.give)
+def type Temp without copy = {name: String, cleanup: Cleanup}
+def (Show & Temp).show(self: Temp) -> String = self.name
+def draw(x: Show) -> String = "<" + x.show() + ">"
+def number() -> Show & {n: i32} = A(n = 8)
+
+def walk(n: i32) -> Show = Link(next = if n == 0: None else: Some(walk(n - 1).dyn))
+def type Link without copy = {next: Option[dyn Show]}
+def (Show & Link).show(self: Link) -> String = match self.next:
+    | Some(next) => "-" + next.show()
+    | None => "."
+def taken(all: mut Vec[String]) -> Show = Word(text = all.mut.pop().or("nothing"))
+def type Word = {text: String}
+def (Show & Word).show(self: Word) -> String = self.text
+# The compiler looks up the type for this too.
+def count: i32 = evens(10).count()
+def zeros: Array[i32, count] = Array.filled(0)
+
+def main() -> () =
+    for x in evens(7).give: print(x)
+    print(collect(squares(7)), evens(10).count(), squares(5).fold(0, fn(a, b) => a + b))
+    print(three().show(), draw(three()), draw(one(5)))
+    let words = ["a", "bcd", "efgh"]
+    print(collect(longer(words, 2)), longer(words, 4).first())
+    print(collect(Shop(items = words.share).names()))
+    print(pick(1).show(), pick(5).show())
+    let all = [one(1), one(2)]
+    for x in all: print(x.show())
+    let boxed: Vec[dyn Show] = [one(3).dyn, three().dyn]
+    for x in boxed: print(x.show())
+    let it = evens(9)
+    print(it.mut.next(), it.mut.next())
+    let other = it.share
+    print(other.mut.next(), it.mut.next(), it.mut.next())
+    if true:
+        let t = temp("t")
+        print("in", t.show())
+    print("out")
+    let f = one
+    print(f(4).show(), [1, 2].map(one).map(fn(x) => x.show()))
+    print(number().n, number().show())
+    print(const collect(squares(5)))
+    let task = spawn(fn() => one(6).show())
+    print(task.wait(), words.len())
+    print(walk(3).show(), zeros.len())
+    let last = taken(words.mut)
+    words.mut.push("new")
+    print(last.show(), words)

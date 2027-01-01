@@ -156,7 +156,7 @@ impl<'a> Resolver<'a> {
             None => {
                 self.error(
                     format!(
-                        "`{0}` is a trait, not a type. Use a type parameter: `x: T` with `for T: {0}`",
+                        "`{0}` is a trait, and only the whole type of a parameter, or of what a function gives, can be one. Use a type parameter here: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap",
                         ty.0
                     ),
                     &ty.1,
@@ -403,6 +403,35 @@ impl<'a> Resolver<'a> {
             Type::Permission(..) => {
                 self.value(&(ty.clone(), span.clone()));
                 parts.failed = true;
+            }
+            Type::Dyn(inner) => {
+                let mut found = Parts::default();
+                self.parts(inner, &mut found);
+                let traits = std::mem::take(&mut found.traits);
+                let is_failed = found.failed;
+                match (&traits[..], self.combine(found)) {
+                    _ if is_failed => parts.failed = true,
+                    ([(trait_, _)], None) => {
+                        // Such as the other side of `Add`, if nobody says what it is.
+                        let trait_ = for_self(trait_.clone(), &Ty::Error);
+                        if trait_.args.iter().any(Ty::has_error) {
+                            self.error(format!("there is no `dyn {0}`, because it needs two values of the same type, and nobody knows if they are. Write all arguments of the trait, as in `dyn Add[i32, i32]`", inner.0), span);
+                            parts.failed = true;
+                            return;
+                        }
+                        let ty = Ty::Dyn(Box::new(trait_));
+                        self.claims.types.push((ty.clone(), span.clone()));
+                        self.set_base(parts, ty, span);
+                    }
+                    ([], _) => {
+                        self.error(format!("`{0}` is no trait, and a `dyn` is for any type with a trait. Write only `{0}`", inner.0), &inner.1);
+                        parts.failed = true;
+                    }
+                    _ => {
+                        self.error("a `dyn` is for a single trait. Define one that asks for the others, as in `def trait Both for T: A & B = {}`", &inner.1);
+                        parts.failed = true;
+                    }
+                }
             }
             Type::Literal(literal) => {
                 let prim = match literal {
@@ -668,6 +697,36 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// For the type of a parameter that only says what a type has to have, and contains a trait: that, and the permission in front of it. `Person & Show` is a
+    /// `Person`, and so it is none.
+    fn any_type_with<'t>(&self, ty: &'t Spanned<Type>) -> Option<(&'t Spanned<Type>, Option<Permission>)> {
+        let (ty, permission) = match &ty.0 {
+            Type::Permission(permission, inner) => (&**inner, Some(permission.clone())),
+            _ => (ty, None),
+        };
+        // If there is a trait, and if all others are only fields.
+        fn all<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
+            match ty {
+                Type::Intersection(left, right) => {
+                    all(&left.0, found);
+                    all(&right.0, found);
+                }
+                _ => found.push(ty),
+            }
+        }
+        let mut parts = Vec::new();
+        all(&ty.0, &mut parts);
+        let is_trait = |ty: &&Type| match ty {
+            Type::Ident(name) if name.path.len() == 1 => {
+                let name = &name.path[0].0;
+                !self.params.iter().any(|param| *param.name == **name) && matches!(self.lookup(name), Some(Symbol::Trait(_)))
+            }
+            _ => false,
+        };
+        let is_fine = parts.iter().any(is_trait) && parts.iter().all(|ty| is_trait(ty) || matches!(ty, Type::Struct(_)));
+        is_fine.then_some((ty, permission))
+    }
+
     fn permitted_result(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
         match self.permitted(ty) {
             (ty_, _) if ty_.is_changing() => {
@@ -696,6 +755,10 @@ impl<'a> Resolver<'a> {
 
     /// The bound of the type parameter at this position.
     fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
+        self.bound_of(Ty::Param(Param { index, name: self.params[index].name.clone() }), ty)
+    }
+
+    fn bound_of(&mut self, param: Ty, ty: &Spanned<Type>) -> Bound {
         if let Type::AnySize = ty.0 {
             return Bound::default();
         }
@@ -707,7 +770,6 @@ impl<'a> Resolver<'a> {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
         self.of_parts = parts.of_parts.take();
-        let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
         let mut traits = Vec::new();
         for (trait_, span) in std::mem::take(&mut parts.traits) {
             let trait_ = for_self(trait_, &param);
@@ -1020,25 +1082,69 @@ impl<'a> Resolver<'a> {
     }
 
     /// `generics` are those of the surrounding `open` block.
-    fn func_def(&mut self, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
+    fn func_def(&mut self, id: FuncId, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
         self.params = generics.iter().map(TypeParam::of).collect();
         generics.extend(self.generics(&func.generics));
         let mut params: Vec<ParamDef> = Vec::new();
+        // For `x: Show`. The function can be for any type with that, as with `x: T` and `for T: Show`.
+        let mut unnamed: Vec<(Arc<str>, &Spanned<Type>)> = Vec::new();
         for item in &func.args {
             if params.iter().any(|param| param.name.as_ref() == Some(&item.name)) {
                 self.error(format!("parameter `{}` is repeated", item.name), &item.name_span);
             }
-            let (ty, permission) = self.permitted(&item.ty);
+            let (ty, permission) = match self.any_type_with(&item.ty) {
+                Some((written, permission)) => {
+                    let same = |(other, _): &&(Arc<str>, _)| **other == *written.0.to_string();
+                    let name: Arc<str> = match unnamed.iter().find(same) {
+                        Some(_) => format!("{} of {}", written.0, item.name).into(),
+                        None => written.0.to_string().into(),
+                    };
+                    let ty = Ty::Param(Param { index: self.params.len() + unnamed.len(), name: name.clone() });
+                    unnamed.push((name, written));
+                    (ty, permission)
+                }
+                None => self.permitted(&item.ty),
+            };
             self.origins(&permission, &func.args);
             params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
         }
         let (rtn, must_use) = self.without_must_use(&func.rtn);
         let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
-        let (result, result_permission, origins) = self.result(&rtn, &names);
+        // `-> Show` is some type with that, which nobody else knows.
+        let hidden = self.any_type_with(&rtn).map(|(written, permission)| (written.clone(), permission));
+        let (mut result, result_permission, origins) = match &hidden {
+            Some(_) => (Ty::Error, None, None),
+            None => self.result(&rtn, &names),
+        };
         if must_use && result.is_unit() {
             self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
         }
+        // They are never in the scope, where these names mean the traits.
+        for (name, ty) in unnamed {
+            let bound = self.bound_of(Ty::Param(Param { index: generics.len(), name: name.clone() }), ty);
+            let written = Written { module: self.module, span: ty.1.clone() };
+            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
+        }
+        let mut hides = None;
+        if let Some((written, permission)) = hidden {
+            let problem = if permission.is_some() {
+                Some(format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written.0))
+            } else if func.rest.is_some() {
+                Some(format!("a function with any number of arguments cannot hide the type of its result yet. Write the type, or `dyn {}`", written.0))
+            } else if func.is_test {
+                Some("a test gives nothing, or a `Result`".to_string())
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                self.error(problem, &func.rtn.1);
+            } else {
+                result = Ty::Hidden(id, generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect());
+                hides = Some(self.bound_of(result.clone(), &written));
+            }
+        }
         FuncDef {
+            hides,
             name: func.ident.clone(),
             span: func.ident_span.clone(),
             exported: func.exported,
@@ -1338,7 +1444,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             None => (Some(Owner::Module), Vec::new(), false),
         };
         let known = ast::is_default(&item.func.ident).then(|| (std::mem::take(&mut resolver.index), resolver.errors.len()));
-        let mut func = resolver.func_def(item.func, generics);
+        let mut func = resolver.func_def(id, item.func, generics);
         func.claims = std::mem::take(&mut resolver.claims);
         if let Some((index, errors)) = known {
             resolver.index = index;
@@ -1365,6 +1471,10 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             let message = "a method of a trait cannot have a default, since code that only knows the trait would not see it. Write another function that calls this one";
             resolver.error(message, default);
         }
+        if let (Owner::Impl(_), Some(_)) = (&func.owner, &func.hides) {
+            resolver.error("the result of this method has the type that its trait says, and nobody else would know this one. Write the type", &item.func.rtn.1);
+            (func.result, func.hides) = (Ty::Error, None);
+        }
         if let Owner::Impl(id_) = func.owner {
             let methods = &mut impls[id_.index].methods;
             if methods.insert(func.name.clone(), id).is_some() {
@@ -1376,6 +1486,10 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         if !matches!(func.owner, Owner::Impl(_)) {
             add_implicit_generics(module, &mut func, &types);
+        }
+        // Those without a name came last.
+        if let Ty::Hidden(_, args) = &mut func.result {
+            *args = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
         }
         funcs.push(func);
     }
@@ -1486,10 +1600,14 @@ fn add_owner(
     }
     let home = match &target {
         Ty::Named(id, _) => Some(id.module),
+        Ty::Dyn(trait_) => Some(trait_.id.module),
         Ty::Error => return None,
         _ => None,
     };
     let Some(trait_) = trait_ else {
+        if let Ty::Dyn(_) = target {
+            return error(resolver, "a `dyn` has the methods of its trait. Others can be a function that takes one, or belong to another trait");
+        }
         if module != PRELUDE && home != Some(module) {
             return error(resolver, "methods without a trait can only be added to a type defined in this module");
         }
@@ -1671,7 +1789,8 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
             edges.insert(TypeId { module, index }, mentioned);
         }
     }
-    cycles(&edges).into_iter().collect()
+    // What is behind a `dyn` has to be on the heap too.
+    cycles(&edges).into_iter().chain(env.prelude_type(DYN_BOX)).collect()
 }
 
 /// Types with something borrowed in them, or with another such type.
@@ -1706,8 +1825,8 @@ fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTre
 
 fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
-        // A function does not contain values of its types, and these keep them elsewhere.
-        Ty::Func(..) => {}
+        // A function does not contain values of its types, and these keep them elsewhere. A hidden type is never written.
+        Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => {}
         Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
         Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),
