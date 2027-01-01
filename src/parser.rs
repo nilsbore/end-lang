@@ -1835,6 +1835,18 @@ impl Parser {
         })
     }
 
+    /// What is in the brackets of `v[i]` or `v[a..b]`
+    fn index(&mut self) -> Parse<Spanned<Expr>> {
+        let start = self.span().start;
+        let from = if self.at(&Token::DotDot) { None } else { Some(Box::new(self.expression()?)) };
+        if !self.eat(&Token::DotDot) {
+            return Ok(*from.expect("only `..` comes without one"));
+        }
+        let to = if self.at(&Token::RBracket) { None } else { Some(Box::new(self.expression()?)) };
+        let end = self.tokens[self.pos - 1].1.end;
+        Ok((Expr::Range(from, to), start..end))
+    }
+
     fn is_line_start(&self) -> bool {
         self.pos > 0 && matches!(self.tokens[self.pos - 1].0, Token::Newline | Token::Indent | Token::Dedent)
     }
@@ -1869,7 +1881,7 @@ impl Parser {
                 }
                 Token::LBracket => {
                     self.advance();
-                    let index = self.expression()?;
+                    let index = self.index()?;
                     self.expect(Token::RBracket)?;
                     Expr::Index(inner, Box::new(index))
                 }

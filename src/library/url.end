@@ -80,12 +80,12 @@ export def parseUrl(text: String) -> Result[Url, BadUrl] =
     let (rest, fragment) = cut(rest, "#")
     let (rest, query) = cut(rest, "?")
     let at = rest.find("/").or(rest.len())
-    let (authority, path) = (rest.slice(0, at), rest.slice(at, rest.len()))
+    let (authority, path) = (rest[..at], rest[at..])
     # `https://bank.example@evil.example` is a favorite trick, and passwords do not belong into something that is shown.
     if authority.contains("@"): return Err(bad("a name or password in front of the host is not supported"))
     let (host, digits) =
         if authority.startsWith("["):
-            match authority.slice(1, authority.len()).splitOnce("]"):
+            match authority[1..].splitOnce("]"):
             | None => return Err(bad("a `]` is missing"))
             | Some((host, "")) => (host, "")
             | Some((host, after)) => (host, after.stripPrefix(":").okOr(bad("after the `]` comes only a port"))?)
@@ -138,5 +138,5 @@ export def Url.resolve(self: Url, link: String) -> Result[Url, BadUrl] =
     if before.isEmpty(): return parseUrl(self.origin() + self.target() + end)
     if before.startsWith("?"): return parseUrl(self.origin() + self.path + link)
     if before.startsWith("/"): return parseUrl(self.origin() + link)
-    let directory = self.path.slice(0, self.path.findLast("/").or(0) + 1)
+    let directory = self.path[..self.path.findLast("/").or(0) + 1]
     parseUrl(self.origin() + directory + link)

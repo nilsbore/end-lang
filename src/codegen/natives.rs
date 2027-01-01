@@ -325,7 +325,7 @@ fn find_call(name: &str) -> Option<Call> {
             let text = text.to_string();
             machine.new_text(text)
         },
-        "fromChars" => |machine, args, _| {
+        "textOfChars" => |machine, args, _| {
             let text: String = machine.list(&args[0]).iter().map(character).collect();
             machine.work(text.len())?;
             machine.new_text(text)
@@ -340,7 +340,7 @@ fn find_call(name: &str) -> Option<Call> {
             machine.work(bytes.len())?;
             machine.new_text(String::from_utf8(bytes).expect("only for bytes that were checked"))
         },
-        "fromUtf8Lossy" => |machine, args, _| {
+        "lossyText" => |machine, args, _| {
             let bytes = bytes(machine, &args[0]);
             machine.work(bytes.len())?;
             machine.new_text(String::from_utf8_lossy(&bytes))

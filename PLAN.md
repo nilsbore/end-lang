@@ -718,7 +718,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 
 - A length in characters would take time for each call, and a position in characters for each use. So bytes are the honest unit.
 - `chars()` walks through the text instead of making a list, which took four bytes for each character.
-- `text.slice(start, end)` gives a new text, and does not borrow. `text[start..end]` would need ranges as values in an index.
+- `text[start..end]` gives a new text, and does not borrow. See Parts of lists for what is planned.
 - `graphemes()` goes through what people see as characters (extended grapheme clusters). Rust leaves that to a package, but there
   are none here, and every text field needs it. Tests compare it with the cases of Unicode, and with `unicode-segmentation`.
 - Normal forms are not in the library. `"é"` can be written in two ways, which are not equal. Neither is the width of characters
@@ -1551,6 +1551,31 @@ About the defaults:
 - The one that implements a trait has none, and neither have functions, since their arguments say what the type parameters are
 - The name of a type in a default means what it does in the module with the definition, also if that is private there
 - Errors leave out what is the default: "`V` does not implement `Add`", and not `Add[V, V]`
+
+#### Parts of lists
+
+Decided on 2027-01-01, with the user. Until then, `list.slice(a, b)` copied, and 40 % of all calls had to write `x.slice(a, x.len())`.
+
+| | |
+|---|---|
+| `list[2..5]` | borrows `list`, like `list[2]` |
+| `list[2..5].share` | another owner of `list`, without a copy |
+| `list[2..5].give` | moves `list` into the slice. `return list[2..5]` does that by itself |
+| `list[2..5].mut` | changes that part of `list` where it is (step 2) |
+| `list[2..5].toVec()` | the only one that copies |
+
+- **The word comes last,** as in `list[2].mut`, and not `list.mut[2..5]`. So `[2]` can become `[2..5]` without moving the word, and `rows[1..][0].tags.mut` needs no rules of its own. `list[a..b].word` is a slice of `list.word`, so `.give` is possible wherever `list.give` is.
+  `list[0].give` is not, since it would leave a hole
+- **`Slice[T]` is a type of its own.** If a `Vec` were a slice, it would not be clear what `list[2..5].mut.push(x)` does to the rest. So: take a `Slice` to read a list, and a `Vec` to keep it or change its length. Rust has the same two
+- **Every method is written once,** for `Slice`, and a `Vec` has them too. `map` and `filter` still give a `Vec`
+- A slice keeps the whole list in the memory. That is what a `.share` costs, and why `.toVec()` is there
+- `a..b` is no value, only an index, and loops keep `range(a, b)`. A part that is not there stops the program, and so does an `a` that is larger than `b`. `slice` gave an empty list then, which hid mistakes
+
+- [x] 1. `list[a..b]` with borrowing, `.share` and `.give`, and the methods that read
+- [ ] 2. `list[a..b].mut`, with `sort`, `swap`, `reverse` and `parallelEach`. The last form of a program has no value that points into a variable. An idea: for a call, move the list into a slice that is changed, and back afterwards, as nobody can look at the list in between
+- [ ] 3. Texts: a `String` that is a part of another one, with `trim`, `split`, `lines` and `stripPrefix` without copies. It has 16 bytes instead of 8 then, C needs a copy if it stops before the end, and short parts should be copied, or a few letters could keep a large file in the memory.
+  `inlines` in `examples/site` copies the rest of a paragraph for every character: 100 KB take 109 ms, and 10 KB 1 ms
+- [ ] A borrowed slice counts as an owner while it is used. That is around 4 ns, and 20 ns once there are threads, for each `any` or `find` of a `Vec` too. Such a slice does not need it, but the last form of a program can only borrow places, and not build something around them
 
 #### Functions that change what they capture
 

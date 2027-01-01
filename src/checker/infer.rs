@@ -601,6 +601,14 @@ impl<'a> Infer<'a> {
         self.as_vec(ty).or_else(|| Some(self.as_array(ty)?.0))
     }
 
+    /// The type of the elements, if this is a `Slice` and nothing else.
+    pub fn as_slice(&self, ty: &Ty) -> Option<Ty> {
+        match self.shallow(ty).unheld() {
+            Ty::Named(id, args) if Some(*id) == self.env.prelude_type("Slice") => args.first().cloned(),
+            _ => None,
+        }
+    }
+
     /// For `def type Names = Vec[String]`, the type that a value is made from. Types with fields
     /// are made from those instead.
     pub fn underlying(&self, ty: &Ty) -> Option<Ty> {
@@ -1373,6 +1381,9 @@ impl<'a> Infer<'a> {
         let (from, to) = (self.resolve(from).unheld().clone(), self.resolve(to).unheld().clone());
         if from.has_error() || to.has_error() || self.open_kind(&to) == Some(Kind::Any) {
             return String::new();
+        }
+        if self.as_slice(&from).is_some() && self.as_vec(&to).is_some() {
+            return ". Write `.toVec()` after it to make a list of its own, or let the function take a `Slice`".to_string();
         }
         if let (Ty::Named(a, from), Ty::Named(b, to)) = (&from, &to) {
             // An `Array[T, N]` where `N + 1` is needed

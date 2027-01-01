@@ -57,10 +57,10 @@ def test "a text is UTF-8" =
     assertEqual(text.bytes(), [71, 114, 195, 188, 195, 159, 101])
     assertEqual(collect(text.charIndices()), [(0, 'G'), (1, 'r'), (2, 'ü'), (4, 'ß'), (6, 'e')])
     assertEqual(('r'.utf8Len(), 'ü'.utf8Len()), (1, 2))
-    assertEqual((text.slice(4, 6), text.slice(0, 2)), ("ß", "Gr"))
+    assertEqual((text[4..6], text[..2]), ("ß", "Gr"))
     assertEqual(text.get(3, 4), None)
     assertEqual(collect(text.chars().filter(fn(c) => not c.isAscii())), ['ü', 'ß'])
-    assertEqual("éaéé".slice(0, 2) + "é".slice(0, 2) + "übrig".slice(0, 2).toUpper(), "ééÜ")
+    assertEqual("éaéé"[..2] + "é"[..2] + "übrig"[..2].toUpper(), "ééÜ")
 
 def test "bytes from outside are checked" =
     assertEqual(fromUtf8([72, 195, 169]).ok(), Some("Hé"))
@@ -80,7 +80,7 @@ def words(text: String) -> Vec[String] =
             if c.isAlphabetic():
                 let start = chars.offset()
                 while chars.peek().map(fn(c) => c.isAlphanumeric()).or(false): chars.mut.next()
-                found.mut.push(text.slice(start, chars.offset()))
+                found.mut.push(text[start..chars.offset()])
             else: chars.mut.next()
 
 def test "a cursor makes scanners" =

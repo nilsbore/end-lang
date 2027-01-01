@@ -207,7 +207,7 @@ export def Request.trusting(self: given Request, trust: Trust) -> Request =
 export def Request.send(self: Request) -> Result[Response, HttpError] =
     let response = self.sendAny()?
     if response.status < 200 or response.status > 299:
-        return Err(badStatus(response.status, response.url, response.body.slice(0, min(response.body.len(), 1000))))
+        return Err(badStatus(response.status, response.url, response.body[..min(response.body.len(), 1000)].toVec()))
     Ok(response.give)
 
 def badStatus(status: i32, url: Url, start: Vec[u8]) -> BadStatus =
@@ -243,7 +243,7 @@ export def Request.receive(self: Request, take: mut (Vec[u8]) -> bool) -> Result
         else: Ok(()))
     if is_enough: return Ok(())
     let (status, _, url) = result.give?
-    if status < 200 or status > 299: Err(badStatus(status, url, problem.slice(0, min(problem.len(), 1000))))
+    if status < 200 or status > 299: Err(badStatus(status, url, problem[..min(problem.len(), 1000)].toVec()))
     else: Ok(())
 
 def endless: i64 = 9000000000000000
@@ -256,12 +256,12 @@ export def Request.receiveLines(self: Request, take: mut (String) -> bool) -> Re
         let start = 0
         for (at, byte) in bytes.items().enumerate():
             if byte == 10 and goes_on:
-                rest.mut.extend(bytes.slice(start, at))
+                rest.mut.extend(bytes[start..at])
                 if not rest.isEmpty() and rest[rest.len() - 1] == 13: rest.mut.pop()
                 goes_on = take(fromUtf8Lossy(rest))
                 rest.mut.clear()
                 start = at + 1
-        rest.mut.extend(bytes.slice(start, bytes.len()))
+        rest.mut.extend(bytes[start..])
         goes_on)?
     if goes_on and not rest.isEmpty(): take(fromUtf8Lossy(rest))
     Ok(())
@@ -284,7 +284,7 @@ export def Request.download(self: Request, target: Path) -> Result[(), HttpError
     | Ok((status, _, url)) =>
         if status < 200 or status > 299:
             removeFile(part).or(())
-            return Err(badStatus(status, url, problem.slice(0, min(problem.len(), 1000))))
+            return Err(badStatus(status, url, problem[..min(problem.len(), 1000)].toVec()))
         closed?
         rename(part, target)
 
@@ -595,7 +595,7 @@ def Link.answer(self: mut Link) -> Result[(i32, Headers, bool), ConnectionLost |
         let (line, headers) = self.source.mut.head()?.okOr(BadMessage(status = 502, message = noAnswer))?.give
         let words = line.split(" ")
         let status = if words.len() > 1 and words[1].len() == 3 and line.startsWith("HTTP/1."): words[1].toInt().or(0) else: i64(0)
-        if status < 100: return Err(BadMessage(status = 502, message = f"this is not an answer of HTTP: `{fromUtf8Lossy(line.bytes().slice(0, min(line.len(), 80)))}`"))
+        if status < 100: return Err(BadMessage(status = 502, message = f"this is not an answer of HTTP: `{fromUtf8Lossy(line.bytes()[..min(line.len(), 80)])}`"))
         # Such as `100 Continue`, after which comes the real one
         if status >= 200 or status == 101: return Ok((i32(status), headers.give, line.startsWith("HTTP/1.0")))
 
@@ -618,6 +618,6 @@ def proxyFor(url: Url) -> Result[Option[Proxy], BadUrl] =
     let whole = if text.contains("://"): text else: "http://" + text
     let (scheme, rest) = whole.splitOnce("://").or(("http", whole))
     let (login, rest) = match rest.findLast("@"):
-        | Some(at) => (fromUrlPart(rest.slice(0, at)).ok().or(""), rest.slice(at + 1, rest.len()))
+        | Some(at) => (fromUrlPart(rest[..at]).ok().or(""), rest[at + 1..])
         | None => ("", rest)
     Ok(Some({url = parseUrl(f"{scheme}://{rest}")?, login}))

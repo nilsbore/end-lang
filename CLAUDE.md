@@ -184,6 +184,24 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
 
+### Parts of a List
+
+```python
+def sum(all: Slice[i32]) -> i32 = all.fold(0, fn(a, b) => a + b)
+
+sum(list)                    # a `Vec` fits too
+sum(list[2..5])              # also `list[2..]`, `list[..5]` and `list[..]`. Nothing is copied
+let kept = list[2..].share   # another owner of the whole list. Changes to `list` are not seen by `kept`
+let tail = list[2..].give    # moves the whole list. `return list[2..]` does that by itself
+let own = list[2..].toVec()  # the only one that copies
+```
+
+- `list[a..b]` is a `Slice[T]`, and has the rules of `list[i]`: it borrows `list`. `.share` and `.give` are about the whole list, whose elements all stay as long as the slice does
+- Functions that only read a list take a `Slice`. Those that keep it or change its length take a `Vec`. A slice only becomes a `Vec` with `.toVec()`
+- A part that is not there stops the program, also if `a` is larger than `b`. For at most ten, write `list[..min(10, list.len())]`
+- A part cannot be changed in its list yet, as with `list[2..5].mut` or `list[2..5][0] = 1`. That needs a design, see `PLAN.md`
+- `text[a..b]` is a `String`, which is copied for now. Positions are in bytes
+
 ### Changing Variables
 
 ```python
@@ -696,8 +714,9 @@ def main() -> () =
 `src/checker/prelude.end` is short and readable, and lists everything. The main parts:
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
-- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, `zip`, `flatten`, ...
+- `Slice[T]` is a part of a list, such as `list[2..5]`, and has everything that only reads one. See Parts of a List
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
@@ -877,7 +896,7 @@ let text = "Grüße"
 text.len()                                    # 7, since it is in bytes, as in Rust
 text.chars().count()                          # 5
 for (at, c) in text.charIndices(): ...        # `at` is a position in bytes
-text.slice(4, 6)                              # "ß". `text.slice(0, 3)` stops the program, since it cuts the `ü`
+text[4..6]                                    # "ß". `text[..3]` stops the program, since it cuts the `ü`
 text.get(0, 3)                                # None
 fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{fffd}` for what is wrong
 ```
@@ -1347,6 +1366,9 @@ Rules that are easy to miss:
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
+- `v[a..b]` is an `ast::Expr::Index` with a `Range`, which is only possible there. It becomes a call of `partOf`, `restOf` or `wholeOf` of the prelude, which give a `ref[self] Slice[T]`. In a compiled program, that is another owner of the list.
+  For a new value and with `.give`, it is `givenPartOf` and so on, which own it (`slice_with` in `body.rs`). `fit` does the same with a `Vec` where a `Slice` is expected, and `find_method` finds the methods of a `Slice` for a `Vec`. So
+  they are only written once, except for `len`, `isEmpty`, `get`, `first` and `last`, where counting an owner would cost too much. Where a function returns `v[a..]`, `is_slice_of` in `permissions.rs` makes the list move. `s[i]` is `s.whole[s.placeOf(i)]`
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does

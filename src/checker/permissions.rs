@@ -393,7 +393,10 @@ impl<'a> Checker<'a> {
             let is_wrapped = matches!(&unconverted(expr).kind, ExprKind::Call(_, args) if args.iter().any(|(_, arg)| {
                 matches!(unconverted(arg).kind, ExprKind::Local(id) if self.locals[id].name.starts_with(|c: char| c.is_ascii_digit()))
             }));
+            let is_slice = matches!(&unconverted(expr).kind, ExprKind::Call(callee, _) if self.is_slice_of(callee));
             let message = match is_wrapped {
+                _ if is_slice && !self.is_own_list(expr) => "this slice only borrows the list. Use `.share` for another owner of it",
+                _ if is_slice => "this slice only borrows the list. Use `.share` to keep both, or `.give` to move the whole list into the slice",
                 true => "this function gives a `ref`, but one that gives a value of its own is needed. Write `fn(x) => f(x).share`, where `f` is this function",
                 false => "this is only borrowed, use `.share` for another owner",
             };
@@ -485,8 +488,14 @@ impl<'a> Checker<'a> {
                         return Mode::Owned;
                     }
                     (Ty::Held(..), _) if !self.copyable(expr.ty.unheld()) => {
-                        self.expr(inner, Need::Read);
-                        return Mode::Borrowed;
+                        let is_slice = matches!(&inner.kind, ExprKind::Call(callee, _) if self.is_slice_of(callee));
+                        return match is_slice && need == Need::Result {
+                            true => self.expr(inner, need),
+                            false => {
+                                self.expr(inner, Need::Read);
+                                Mode::Borrowed
+                            }
+                        };
                     }
                     _ => {}
                 }
@@ -526,7 +535,7 @@ impl<'a> Checker<'a> {
                 Mode::Owned
             }
             ExprKind::Call(callee, args) => {
-                let mode = self.call(callee, args, &expr.ty);
+                let mode = self.call(callee, args, &expr.ty, need);
                 if need == Need::Change && mode != Mode::Mut {
                     self.fail("the result of this call cannot be changed through", &expr.span);
                 }
@@ -699,6 +708,8 @@ impl<'a> Checker<'a> {
             let mut used = Vec::new();
             if need == Need::Result {
                 mentioned(item, &mut used);
+                // Numbers and the like never move.
+                used.retain(|path| !self.copyable(&self.locals[path.root].ty));
             }
             let mut later = Vec::new();
             if !used.is_empty() {
@@ -1079,7 +1090,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn call(&mut self, callee: &Callee, args: &[(usize, Expr)], ty: &Ty) -> Mode {
+    /// Whether the list of this slice could move.
+    fn is_own_list(&self, slice: &Expr) -> bool {
+        let ExprKind::Call(_, args) = &unconverted(slice).kind else { return false };
+        Path::of(&args[0].1).map_or(false, |path| !path.is_element() && self.mode_of(&path, &args[0].1) == Mode::Owned)
+    }
+
+    /// Whether this is what `list[a..b]` calls
+    fn is_slice_of(&self, callee: &Callee) -> bool {
+        let Callee::Func(id, _) = callee else { return false };
+        id.module == PRELUDE && matches!(&self.env.func(*id).name[..], "partOf" | "restOf" | "wholeOf")
+    }
+
+    fn call(&mut self, callee: &Callee, args: &[(usize, Expr)], ty: &Ty, need: Need) -> Mode {
         let env = self.env;
         let (passed, result): (Vec<Passing>, &Option<Permission>) = match callee {
             Callee::Func(id, _) => {
@@ -1104,6 +1127,11 @@ impl<'a> Checker<'a> {
             match passed[*index] {
                 Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) => {
                     self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
+                }
+                // `return list[1..]` moves the whole list, like `return list` does.
+                Passing::Borrow if need == Need::Result && self.is_slice_of(callee) && Path::of(arg).map_or(false, |path| !path.is_element() && self.mode_of(&path, arg) == Mode::Owned) => {
+                    self.expr(arg, Need::Result);
+                    return Mode::Owned;
                 }
                 Passing::Borrow => {
                     let mode = self.expr(arg, Need::Read);

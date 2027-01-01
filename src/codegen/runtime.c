@@ -559,9 +559,9 @@ static const String *lossy(const char *from, size_t length) {
     return text;
 }
 
-const String *end_fromUtf8Lossy(const Vec *bytes) { return lossy(bytes->elements, bytes->length); }
+const String *end_lossyText(const Vec *bytes) { return lossy(bytes->elements, bytes->length); }
 
-const String *end_fromChars(const Vec *chars) {
+const String *end_textOfChars(const Vec *chars) {
     const uint32_t *codes = (const uint32_t *)chars->elements;
     size_t length = 0;
     for (int64_t i = 0; i < chars->length; i++) length += utf8_length(codes[i]);

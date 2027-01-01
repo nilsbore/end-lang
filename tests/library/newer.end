@@ -87,7 +87,7 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
             let part = position.change(fn(at) =>
                 let start = at
                 at = min(at + size, all.len())
-                all.slice(start, at))
+                all[start..at].toVec())
             if not part.isEmpty(): return Ok(part)
             # As if the client waits for the answers
             sleep(milliseconds(10))
@@ -116,7 +116,7 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
         let size = i32(found[at + 1]) * 256 + i32(found[at + 2])
         let (kind, flags) = (i32(found[at + 3]), i32(found[at + 4]))
         let stream = (i32(found[at + 7]) * 256 + i32(found[at + 8])).toString()
-        let body = found.slice(at + 9, at + 9 + size)
+        let body = found[at + 9..at + 9 + size]
         let end = if kind < 2 and flags % 2 == 1: "." else: ""
         let last = fn() => i32(body[body.len() - 1]).toString()
         if kind == 0: shown.mut.push("D" + stream + ":" + fromUtf8Lossy(body) + end)
@@ -141,7 +141,7 @@ def test "requests in frames" =
     let ask = asked("GET", "/", [])
     assertEqual(said([frame(1, 5, 1, ask)]), "H1 D1:home. G:0")
     # In parts, with how important it is, with something to hide its length, and with more headers at the end
-    assertEqual(said([frame(1, 1, 1, ask.slice(0, 2)), frame(9, 0, 1, ask.slice(2, 4)), frame(9, 4, 1, ask.slice(4, ask.len()))]), "H1 D1:home. G:0")
+    assertEqual(said([frame(1, 1, 1, ask[..2].toVec()), frame(9, 0, 1, ask[2..4].toVec()), frame(9, 4, 1, ask[4..].toVec())]), "H1 D1:home. G:0")
     let padded: Vec[u8] = [2, 0, 0, 0, 0, 9]
     padded.mut.extend(ask)
     padded.mut.extend([0, 0])
@@ -206,7 +206,7 @@ def test "requests that break the rules" =
     for (code, frames) in wrong: assertEqual(said(frames), "G:" + code.toString())
 
 def test "work for nothing" =
-    let rest = fn(text: String) => text.slice(max(text.len() - 4, 0), text.len())
+    let rest = fn(text: String) => text[max(text.len() - 4, 0)..]
     let many = fn(frame: Vec[u8], count: i32) =>
         let all: Vec[u8] = []
         for _ in range(0, count): all.mut.extend(frame)

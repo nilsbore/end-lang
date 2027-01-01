@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(87) {
+        Some(match self.random.below(91) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -872,6 +872,30 @@ impl Maker {
                     let tree = world.change(&place);
                     tree.n = cap(tree.n + value.n);
                     tree.parts[0].parts.push(Value::number(cap(value.sum())));
+                })
+            }
+            // Parts of a list, while it changes, or after it was moved
+            87..=90 => {
+                let kind = self.random.pick(&[V, W, K]);
+                let (place, at, way) = (self.place(&[kind])?, self.random.below(4), self.random.below(4));
+                let (code, value) = self.value(kind);
+                let line = match way {
+                    0 => format!("turn({}.mut, {})", place.text, at),
+                    1 => format!("{} = tail({}, {}).toVec()", place.text, code, at),
+                    2 => format!("{} = {0}[cutAt({}, {0})..].toVec()", place.text, at),
+                    _ => format!("{} = {0}[cutAt({}, {0})..].share.toVec()", place.text, at),
+                };
+                plain(line, move |world| {
+                    let value = if way == 1 { Some(value(world)) } else { None };
+                    let list = world.change(&place);
+                    if let Some(value) = value {
+                        *list = value;
+                    }
+                    let at = at.min(list.parts.len().max(1) - 1);
+                    let first: Vec<_> = list.parts.drain(..at).collect();
+                    if way == 0 {
+                        list.parts.extend(first);
+                    }
                 })
             }
             // Each value in a text is finished before the next one changes something.

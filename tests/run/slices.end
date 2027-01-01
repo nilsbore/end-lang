@@ -1,0 +1,75 @@
+# Parts of lists, which are not copied
+
+def type Person without copy = {name: String, tags: Vec[String]}
+def type Page without copy = {lines: Vec[String], size: i32}
+def type Kept without copy = {part: Slice[String]}
+
+def sum(all: Slice[i32]) -> i32 =
+    if all.len() < 3: return all.fold(0, fn(a, b) => a + b)
+    let half = all.len() / 2
+    sum(all[..half]) + sum(all[half..])
+def rest(all: Vec[T]) -> ref[all] Slice[T] for T: type = all[1..]
+# The list moves by itself, as with `return list`.
+def made(n: i32) -> Slice[i32] =
+    let list = collect(range(0, n))
+    list[n / 2..]
+def both(n: i32) -> Result[(Slice[i32], i32), String] =
+    let list = collect(range(0, n))
+    if n == 0: return Err("empty")
+    Ok((list[1..], n))
+def keep(all: given Slice[T]) -> Slice[T] for T: type = all
+def adder(all: Vec[i32]) -> (i32) -> i32 =
+    let part = all[1..].share
+    fn(i) => part[i] + part.len()
+def half: Slice[i32] = made(6)
+
+def main() -> () =
+    let list = [1, 2, 3, 4, 5]
+    print(list[1..3], list[2..], list[..2], list[..], list[5..], list[2..2].len())
+    print(sum(list), sum(list[3..]), sum([7, 8]), sum(made(10)), sum(list.map(fn(x) => x * 2)[3..]))
+    print(list[1..][1..][0], list[1..4][..2], rest(list)[1], made(4), half, both(3), both(0))
+
+    # Everything that reads a list
+    let part = list[1..4]
+    print(part.first(), part.last(), part.get(2), part.get(3), part.find(4), part.contains(5), part.isEmpty())
+    print(part.map(fn(x) => x * x), part.filter(fn(x) => x != 3), part.any(fn(x) => x > 4), part.all(fn(x) => x > 1))
+    print(part.zip(list), part.toVec(), part.items().map(fn(x) => x.toString()).join(" "), part.parallelMap(fn(x) => -x))
+    for x in part: print(x)
+    for (i, x) in part.items().enumerate():
+        if i == 1: break
+        print(i, x)
+    print(part == [2, 3, 4], list == part, [2, 3, 4] == part, part != list[1..4], part.hash() == [2, 3, 4].hash())
+    let three: Option[Array[i32, 3]] = part.toArray()
+    print(three, join(["a", "b", "c"][1..], "-"), fromChars(['a', 'b', 'c'][..2]), fromUtf8([97, 98][1..]))
+
+    # Others can change the list after a `.share`, and the slice too.
+    let shared = list[1..3].share
+    let again = list.share[3..]
+    list[1] = 20
+    list.mut.push(6)
+    print(shared, again, list)
+    shared[0] = 7
+    shared[1] += 1
+    print(shared, list, again)
+    list.mut.extend(shared)
+    print(list)
+
+    let page = Page(lines = ["a", "b", "c"], size = 1)
+    let lines = page.lines[1..].give
+    print(lines, page.size)
+    let kept = Kept(part = keep(lines[1..].give))
+    print(kept.part, keep(["x", "y"])[1])
+    let people = [Person(name = "Ada", tags = ["x"]), Person(name = "Bob", tags = ["y", "z"])]
+    for person in people[1..]: print(person.name, person.tags[1..])
+    let last = people[1..].last()
+    print(last.map(fn(person) => person.name))
+    let taken = people[..1].share
+    people[0].name = "Eve"
+    people.mut.clear()
+    print(taken[0].name, people.len(), taken.items().map(fn(person) => person.tags.len().toString()).join(","))
+    for name in ["u", "v", "w"][1..].give: print(name)
+    print(adder([1, 2, 3])(1), spawn(fn() => sum(list[1..3])).wait())
+    print([[1, 2], [3]].map(fn(inner) => inner[1..].len()), (const [1, 2, 3][1..]).len())
+
+    let text = "häuser"
+    print(text[..3], text[3..], text[1..3], text[..], "abc"[1..][1..], f"{text[3..5]}!")

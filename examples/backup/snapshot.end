@@ -59,12 +59,12 @@ def (ToJson & Snapshot).toJson(self: Snapshot) -> Json = object([
 export def sortable(moment: Moment) -> String =
     let text = moment.text(Utc).stripSuffix("Z").or("").replace("-", "").replace(":", "")
     let (second, fraction) = text.splitOnce(".").or((text, ""))
-    f"{second}{(fraction + "000").slice(0, 3)}Z"
+    f"{second}{(fraction + "000")[..3]}Z"
 
 # Gives its name.
 export def writeSnapshot(store: Store, snapshot: Snapshot) -> Result[String, StoreError] =
     let bytes = snapshot.toJson().toString().bytes()
-    let name = f"{snapshots}{sortable(snapshot.made)}-{sumOf(bytes).slice(0, 16)}"
+    let name = f"{snapshots}{sortable(snapshot.made)}-{sumOf(bytes)[..16]}"
     store.write(name, gzip(bytes))?
     Ok(name)
 

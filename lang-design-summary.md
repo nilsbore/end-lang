@@ -606,7 +606,7 @@ def size(n: i32) -> String = match n:
 def total(lines: Vec[String]) -> Result[i64, String] =
     let Some(title) = lines.first() else: return Err("there are no lines")
     let sum: i64 = 0
-    for line in lines.slice(1, lines.len()):
+    for line in lines[1..]:
         if let Some((_, amount)) = line.splitOnce(": ") and let Some(n) = amount.toInt(): sum = sum + n
         else: return Err(title + " has a line without a number")
     Ok(sum)
@@ -626,6 +626,26 @@ def main() -> () =
     if let Some(e) = total(["Costs", "tea"]).err(): print(e)
     while let Some(line) = readLine() and line != "end": print(line)
 ```
+
+`list[a..b]` is a part of a list, without a copy. `list[a..]` goes up to the end, and `list[..b]` starts at the first element. Its type is `Slice[T]`. It borrows the list, like `list[i]`:
+
+```python
+def sum(all: Slice[i32]) -> i32 =  # takes a whole `Vec` too
+    if all.len() < 2: return all.first().or(0)
+    let half = all.len() / 2
+    sum(all[..half]) + sum(all[half..])
+
+def latest(names: given Vec[String]) -> Slice[String] = names[1..]  # moves the whole list, like `return names`
+
+def main() -> () =
+    let list = [1, 2, 3, 4]
+    let kept = list[2..].share  # another owner of the list, independent from then on
+    list.mut.push(5)
+    print(sum(list), kept, list[1..3].toVec())  # `toVec` makes a list of its own
+```
+
+A `Slice` has all methods that only read a list. It cannot grow, and its elements cannot be changed in the list yet. A part that is not there stops the program. `text[a..b]` is a `String`, with positions in bytes.
+
 
 ### Texts With Values in Them
 
@@ -694,8 +714,8 @@ something that several tasks change.
 ```python
 def main() -> () =
     let numbers = collect(range(0, 1000))
-    let half = spawn(fn() => numbers.slice(0, 500).fold(0, fn(a, b) => a + b))
-    print(numbers.slice(500, 1000).fold(half.wait(), fn(a, b) => a + b))
+    let half = spawn(fn() => numbers[..500].fold(0, fn(a, b) => a + b))
+    print(numbers[500..].fold(half.wait(), fn(a, b) => a + b))
 ```
 
 ## Key Design Principles

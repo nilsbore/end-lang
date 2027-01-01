@@ -29,7 +29,7 @@ def test "options and arguments in any order" =
         ("- -5 -1.5", "4 text [] none - [-5, -1.5]"),
         ("--out= a", "4 text [] none a []"),
     ]
-    for (words, expected) in cases.slice(0, 7): assertEqual((words, shown(words)), (words, expected))
+    for (words, expected) in cases[..7]: assertEqual((words, shown(words)), (words, expected))
 
 def test "all mistakes at once" =
     assertEqual(shown(""), "FILE is missing, what to read")

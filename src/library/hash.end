@@ -12,7 +12,7 @@ export def type Digest without copy = {private bytes: Vec[u8]}
 # With 64 characters of `0` to `9` and `a` to `f`, as other programs show it.
 def (ToString & Digest).toString(self: Digest) -> String =
     let digits = "0123456789abcdef"
-    self.bytes.items().map(fn(byte) => digits.slice(i32(byte / 16), i32(byte / 16) + 1) + digits.slice(i32(byte % 16), i32(byte % 16) + 1)).join("")
+    self.bytes.items().map(fn(byte) => digits[i32(byte / 16)..i32(byte / 16) + 1] + digits[i32(byte % 16)..i32(byte % 16) + 1]).join("")
 
 export def Digest.bytes(self: Digest) -> Vec[u8] = self.bytes.share
 
@@ -28,7 +28,7 @@ export def parseDigest(text: String) -> Result[Digest, BadDigest] =
     if bytes.len() == 32: Ok({bytes.give})
     else: Err(BadDigest(message = f"`{text}` is not a SHA-256 checksum, which has 64 hexadecimal digits"))
 
-export def sha256(data: Vec[u8]) -> Digest = {bytes = hashOf(data)}
+export def sha256(data: Slice[u8]) -> Digest = {bytes = hashOf(data.toVec())}
 
 # Of the bytes of the text in UTF-8.
 export def sha256Text(text: String) -> Digest = sha256(text.bytes())
@@ -45,14 +45,14 @@ export def sha256File(path: Path) -> Result[Digest, NotFound | NoPermission | Io
 # For data that comes bit by bit: `hasher.mut.add(bytes)`, and `hasher.digest()` at the end. A `.share` of it goes on by itself.
 export def type Sha256 without copy = {private state: Vec[u8]}
 export def Sha256.new() -> Sha256 = {state = newState()}
-export def Sha256.add(self: mut Sha256, data: Vec[u8]) -> () = self.state = addTo(self.state, data)
+export def Sha256.add(self: mut Sha256, data: Slice[u8]) -> () = self.state = addTo(self.state, data.toVec())
 
 # Of everything so far.
 export def Sha256.digest(self: Sha256) -> Digest = {bytes = finished(self.state)}
 
 # Proves that a message comes from somebody who knows the key, and was not changed on its way (HMAC). Whoever gets the message computes it
 # again and compares with `==`.
-export def signature(message: Vec[u8], key: Vec[u8]) -> Digest = {bytes = hmac(message, key)}
+export def signature(message: Slice[u8], key: Slice[u8]) -> Digest = {bytes = hmac(message.toVec(), key.toVec())}
 
 # What a program stores to recognize a password. It has another random part each time, and is slow on purpose, so that a thief of many of
 # these cannot simply try all likely passwords. `sha256` is much too fast for that.

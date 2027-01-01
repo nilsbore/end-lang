@@ -135,3 +135,13 @@ def turned(t: given Tree, rest: i32) -> Tree =
         | Left(t) | Right(_, t) =>
             t.v.mut.push(7)
             t.give
+# What slices keep does not change with the list.
+def turn(all: mut Vec[T], at: i32) -> () for T: type =
+    let at = cutAt(at, all)
+    let (first, rest) = (all[..at].share, all[at..].share)
+    all.mut.clear()
+    all.mut.extend(rest)
+    all.mut.extend(first[..])
+def tail(all: given Vec[T], at: i32) -> Slice[T] for T: type = all[cutAt(at, all)..]
+# Something always stays, since the programs look at the first element.
+def cutAt(at: i32, all: Slice[T]) -> i32 for T: type = max(min(at, all.len() - 1), 0)

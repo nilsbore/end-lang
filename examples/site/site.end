@@ -90,7 +90,7 @@ def readTemplate(file: Path) -> Result[(String, Template), Mistake] =
 def readCopied(file: Path, start: Path) -> Result[File, Mistake] =
     let name = nameIn(file, start)
     let sum = sha256File(file).mapErr(fn({message}) => Mistake(path = file, line = 0, message = message))?
-    Ok({source = file, name, address = f"/{urlPath(name)}?v={sum.toString().slice(0, 12)}"})
+    Ok({source = file, name, address = f"/{urlPath(name)}?v={sum.toString()[..12]}"})
 
 # Links
 
@@ -101,7 +101,7 @@ export def Site.address(self: Site, page: {name: String}, link: String) -> Resul
     let found = place.resolve(link)?
     if found.origin() == self.settings.url.origin() and found.path.endsWith(".md"):
         let name = fromUrlPart(found.path).or(found.path)
-        found.path = urlPath(urlOf(name.slice(1, name.len())))
+        found.path = urlPath(urlOf(name[1..]))
     Ok(found)
 
 # Writing

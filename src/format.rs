@@ -364,7 +364,7 @@ impl Formatter {
             (_, Token::HoleEnd | Token::Format(_)) => false,
             (Token::LParen | Token::LBracket | Token::LBrace, _) => false,
             (_, Token::RParen | Token::RBracket | Token::RBrace | Token::Comma | Token::Colon | Token::Question) => false,
-            (Token::Dot | Token::DoubleColon, _) | (_, Token::Dot | Token::DoubleColon) => false,
+            (Token::Dot | Token::DotDot | Token::DoubleColon, _) | (_, Token::Dot | Token::DotDot | Token::DoubleColon) => false,
             (Token::Minus | Token::Star, _) if is_unary(left) => false,
             (Token::Ident(word), Token::LParen) if PartsKind::from_word(word).is_some() && self.is_bound(left) => true,
             (Token::Fn, Token::LParen) => false,

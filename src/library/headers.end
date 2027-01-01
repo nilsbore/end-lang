@@ -65,7 +65,7 @@ export def Source.new(wire: given Wire) -> Source = {wire.give, bytes = [], at =
 
 # For something else than messages that comes next. It starts with what was read and not used yet.
 export def Source.toWire(self: given Source) -> Wire =
-    let left = Mutex.new(self.bytes.slice(self.at, self.bytes.len()))
+    let left = Mutex.new(self.bytes[self.at..].toVec())
     let {read, write} = self.wire
     let read = fn() -> Result[Vec[u8], Lost] =>
         let start = left.change(fn(left) => replace(left.mut, []))
@@ -106,7 +106,7 @@ def Source.line(self: mut Source, left: mut i32, status: i32) -> Result[String, 
         if not self.mut.fill()?: return Err(bad("the message ends too early"))
         let start = self.at
         while self.at < self.bytes.len() and self.bytes[self.at] != 10: self.at += 1
-        found.mut.extend(self.bytes.slice(start, self.at))
+        found.mut.extend(self.bytes[start..self.at])
         let is_done = self.at < self.bytes.len()
         left = left - (self.at - start) - (if is_done: 1 else: 0)
         if left < 0: return Err({status, message = if status == 431: "the headers are too long" else: "a part does not end where it should"})
@@ -146,7 +146,7 @@ export def Source.body(self: mut Source, framing: Framing, most: i64, take: mut 
     | UntilTheEnd =>
         let left = most
         while self.mut.fill()?:
-            let bytes = self.bytes.slice(self.at, self.bytes.len())
+            let bytes = self.bytes[self.at..].toVec()
             self.at = self.bytes.len()
             left -= i64(bytes.len())
             if left < 0: return Err(too_much())
@@ -174,7 +174,7 @@ def Source.part(self: mut Source, count: i64, take: mut (Vec[u8]) -> Result[(), 
     while left > 0:
         if not self.mut.fill()?: return Err(bad("the message ends too early"))
         let end = i32(min(i64(self.bytes.len()), i64(self.at) + left))
-        let bytes = self.bytes.slice(self.at, end)
+        let bytes = self.bytes[self.at..end].toVec()
         self.at = end
         left -= i64(bytes.len())
         take(bytes)?

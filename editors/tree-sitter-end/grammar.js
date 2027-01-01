@@ -439,7 +439,10 @@ module.exports = grammar({
     // In a `const for`, a name for the type of the variable
     _type_name: $ => seq(':', field('type', alias($.identifier, $.type_identifier))),
 
-    index: $ => prec(PREC.postfix, seq(field('value', $._expression), '[', commas($._type_argument_or_value), ']')),
+    index: $ => prec(PREC.postfix, seq(field('value', $._expression), '[', choice(commas($._type_argument_or_value), $.range), ']')),
+
+    // `v[a..b]`, `v[a..]`, `v[..b]`
+    range: $ => seq(optional(field('start', $._value)), '..', optional(field('end', $._value))),
 
     // `v[i]` and `Vec[i32]` look the same.
     _type_argument_or_value: $ => $._value,

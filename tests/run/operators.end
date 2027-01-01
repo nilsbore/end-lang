@@ -17,7 +17,7 @@ def (Add & Bag).add(self: Bag, other: Bag) -> Bag =
     items.mut.extend(other.items)
     {items}
 def (Divide[i32, Vec[Bag]] & Bag).divide(self: Bag, size: i32) -> Vec[Bag] =
-    collect(range(0, (self.items.len() + size - 1) / size)).map(fn(i) => Bag(items = self.items.slice(i * size, min((i + 1) * size, self.items.len()))))
+    collect(range(0, (self.items.len() + size - 1) / size)).map(fn(i) => Bag(items = self.items[i * size..min((i + 1) * size, self.items.len())].toVec()))
 def (Remainder & Bag).remainder(self: Bag, other: Bag) -> Bag = {items = self.items.filter(fn(item) => not other.items.contains(item))}
 
 def sum(all: Vec[T], zero: T) -> T for T: Add =

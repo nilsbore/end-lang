@@ -449,7 +449,7 @@ def requestOf(method: String, target: String, headers: given Headers, peer: Addr
     let bad = fn(message: String) => BadMessage(status = 400, message = message)
     # A proxy would get a whole URL. Servers have to understand that too.
     let target = match target.splitOnce("://"):
-        | Some((_, rest)) => if target.startsWith("/"): target else: rest.slice(rest.find("/").or(rest.len()), rest.len())
+        | Some((_, rest)) => if target.startsWith("/"): target else: rest[rest.find("/").or(rest.len())..]
         | None => target
     let (path, query) = target.splitOnce("?").or((target, ""))
     let segments: Vec[String] = gatherOk((if path.isEmpty(): "/" else: path).split("/").items().map(fn(part) => fromUrlPart(part).ok().okOr(bad("the path is not a text"))))?
@@ -585,7 +585,7 @@ def hexText(number: i32) -> String =
     let text = ""
     let left = number
     while left > 0:
-        text = digits.slice(left % 16, left % 16 + 1) + text
+        text = digits[left % 16..left % 16 + 1] + text
         left /= 16
     text
 
@@ -594,6 +594,6 @@ export def httpDate(moment: Moment) -> String =
     let time = moment.dateTime(Utc)
     let (year, month, day) = time.date.parts()
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    let weekday = time.date.weekday().toString().slice(0, 3)
+    let weekday = time.date.weekday().toString()[..3]
     let clock = [time.hour(), time.minute(), time.second()].map(fn(n) => n.toDigits(2)).items().join(":")
     f"{weekday}, {day:02} {months[month - 1]} {year} {clock} GMT"

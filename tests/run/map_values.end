@@ -34,7 +34,7 @@ def main() -> () =
 
     # Values that move, with the key of others around them
     let groups: Map[String, Vec[String]] = Map.new()
-    for word in ["ant", "bee", "ape"]: groups.mut.at(word.slice(0, 1), []).push(word.repeat(1))
+    for word in ["ant", "bee", "ape"]: groups.mut.at(word[..1], []).push(word.repeat(1))
     let kept = groups.share
     every(groups.mut.valuesMut(), fn(group) => group.mut.push("more".repeat(1)))
     for group in groups.mut.valuesMut(): if group.len() > 2: group = ["new".repeat(1)]

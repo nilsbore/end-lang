@@ -92,7 +92,7 @@ def Cursor.text(self: mut Cursor) -> Result[String, BadHeaders] =
     let is_short = i32(self.bytes.get(self.at).or(0)) >= 128
     let length = self.mut.number(128)?
     if length > self.bytes.len() - self.at: return Err(bad("the headers end too early"))
-    let bytes = self.bytes.slice(self.at, self.at + length)
+    let bytes = self.bytes[self.at..self.at + length].toVec()
     self.at += length
     Ok(fromUtf8Lossy(if is_short: unpacked(bytes)? else: bytes))
 

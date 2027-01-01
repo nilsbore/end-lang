@@ -124,7 +124,7 @@ def list(store: Store) -> Result[(), StoreError] =
         | Ok(snapshot) =>
             let bytes = snapshot.files.fold(0, fn(sum, file) => sum + file.size)
             let missing = if snapshot.skipped.isEmpty(): "" else: f", without {snapshot.skipped.len()} that could not be read"
-            print(name.replace(snapshots, "") + "  " + snapshot.made.text(Local).slice(0, 16).replace("T", " ") + "  " + snapshot.source
+            print(name.replace(snapshots, "") + "  " + snapshot.made.text(Local)[..16].replace("T", " ") + "  " + snapshot.source
                 + "  " + snapshot.files.len().toString() + " files, " + megabytes(bytes) + missing)
         | Err(StoreError(e)) => return Err(e)
         | Err({message}) => printError(message)

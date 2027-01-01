@@ -168,7 +168,7 @@ def main() -> () =
     let other = long
     long += "!"
     other += "?"
-    print(long.len(), long.endsWith("299!"), other.endsWith("299?"), long.slice(0, 15))
+    print(long.len(), long.endsWith("299!"), other.endsWith("299?"), long[..15])
     let twice = "ab"
     for _ in range(0, 6): twice += twice
     let texts = ["a", "b"]
@@ -176,7 +176,7 @@ def main() -> () =
     for text in texts.mut: text += "."
     let constant = greeting
     constant += "!"
-    print(twice.len(), twice.slice(124, 128), texts, constant, greeting)
+    print(twice.len(), twice[124..128], texts, constant, greeting)
     let time = seconds(1)
     time += seconds(2)
     time *= 2.0

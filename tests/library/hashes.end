@@ -18,9 +18,9 @@ def test "bit by bit" =
         let hasher = Sha256.new()
         let at = 0
         while at < data.len():
-            hasher.mut.add(data.slice(at, min(at + size, data.len())))
+            hasher.mut.add(data[at..min(at + size, data.len())])
             at = at + size
-            assert(hasher.digest() == sha256(data.slice(0, min(at, data.len()))))
+            assert(hasher.digest() == sha256(data[..min(at, data.len())]))
     # A share goes on by itself
     let one = Sha256.new()
     one.mut.add("ab".bytes())
@@ -55,4 +55,4 @@ def test "passwords" =
     assert(checkPassword("secret", "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$4efb2bbb6d2eb58ea8deaed54417ae2fd87fd50a8a8568709363da60d4560606"))
     let stored = stored.replace("$600000$", "$2$")
     for wrong in ["Grüße", "Grüsse", ""]: assert(not checkPassword(wrong, stored))
-    for wrong in ["", "secret", stored + "0", stored.slice(0, stored.len() - 1), "pbkdf2-sha256$0$00$00"]: assert(not checkPassword("Grüße", wrong))
+    for wrong in ["", "secret", stored + "0", stored[..stored.len() - 1], "pbkdf2-sha256$0$00$00"]: assert(not checkPassword("Grüße", wrong))

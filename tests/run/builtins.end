@@ -57,7 +57,7 @@ def all() -> () =
         let bytes = text.bytes()
         print(shown(bytes) + " " + fromUtf8(bytes).isOk().toString())
         if bytes.len() > 2:
-            let part = bytes.slice(1, bytes.len() - 1)
+            let part = bytes[1..bytes.len() - 1]
             print(fromUtf8(part).isOk().toString() + " " + fromUtf8Lossy(part))
         print(shown(text.graphemes().toVec()) + " " + shown(collect(text.graphemes().map(fn(part) => part.len()))))
         let backwards = text.graphemes()
@@ -68,7 +68,7 @@ def all() -> () =
 def lists() -> () =
     let list = collect(range(0, 20))
     list.mut.swap(3, 17)
-    list.mut.extend(list.slice(2, 5))
+    list.mut.extend(list[2..5].toVec())
     print(list.mut.pop())
     list.mut.insert(4, 100)
     print(list.mut.remove(0))

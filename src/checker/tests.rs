@@ -4409,3 +4409,52 @@ fn a_variable_can_be_changed_with_an_operator() {
         rejects(&with(source), message);
     }
 }
+
+#[test]
+fn a_list_has_parts() {
+    let with = |code: &str| format!("def type S without copy = {{part: Slice[i32]}}\ndef type P without copy = {{tags: Vec[i32]}}\ndef read(s: Slice[i32]) -> i32 = s.len()\ndef keep(s: given Slice[i32]) -> () = ()\ndef vec(v: Vec[i32]) -> () = ()\ndef made() -> Vec[i32] = [1]\n{}", code);
+    for source in [
+        "def f(v: Vec[i32]) -> i32 = read(v) + read(v[1..]) + read(v[..2][1..]) + read(made()[1..]) + read([1, 2]) + v[1..][0]",
+        "def f(v: Vec[i32]) -> ref[v] Slice[i32] = v[1..]",
+        "def f(v: Vec[i32]) -> Slice[i32] = v[1..].share",
+        "def f(v: given Vec[i32]) -> Slice[i32] = v[1..]",
+        "def f(v: given Vec[i32]) -> Slice[i32] = v",
+        "def f(n: i32) -> (Slice[i32], i32) =\n    let v = made()\n    (v[n..], n)",
+        "def f(p: given P) -> Slice[i32] = p.tags[1..].give",
+        "def f(v: mut Vec[i32]) -> S =\n    let s = v[1..].share\n    v.mut.push(1)\n    {part = s.give}",
+        "def f(v: Vec[i32]) -> bool = v == v[1..] and v[1..] == v and v[1..] == [1]",
+        "def f(t: String) -> String = t[1..] + t[..2]",
+        "def f(v: Vec[T]) -> Option[ref[v] T] for T: type = v[1..].first()",
+        "def f(v: Vec[i32]) -> Vec[i32] = v[1..].map(fn(x) => x)",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def f(v: mut Vec[i32]) -> i32 =\n    let s = v[1..]\n    v.mut.push(1)\n    s[0]", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[Vec[i32]]) -> () =\n    let s = v[1..].first()\n    v.mut.push([1])\n    print(s)", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: given Vec[i32]) -> i32 =\n    let s = v[1..].give\n    v.len()", "`v` is used after it was moved"),
+        ("def f(v: given Vec[i32]) -> i32 =\n    keep(v[1..])\n    1", "Use `.share` to keep both, or `.give` to move the whole list into the slice"),
+        ("def f(v: given Vec[i32]) -> i32 =\n    keep(v)\n    1", "this slice only borrows the list"),
+        ("def f(v: Vec[i32]) -> Slice[i32] = v[1..]", "Use `.share` for another owner of it"),
+        ("def f(v: Vec[i32]) -> Slice[i32] = v", "Use `.share` for another owner of it"),
+        ("def f(v: Vec[i32]) -> Slice[i32] = v[1..].give", "`v`"),
+        ("def f(v: given Vec[i32]) -> (Slice[i32], i32) = (v[1..], v.len())", "this slice only borrows the list"),
+        ("def f(v: given Vec[Vec[i32]]) -> () = keep(v[0][1..].give)", "cannot be moved out"),
+        ("def f() -> ref Slice[i32] =\n    let v = made()\n    v[1..]", "`v`"),
+        ("def f(v: Vec[i32]) -> () = vec(v[1..])", "expected `Vec[i32]`, found `ref Slice[i32]`. Write `.toVec()`"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..].mut.push(1)", "a part of a list cannot be changed yet"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..][0] = 1", "a part of a list cannot be changed yet"),
+        ("def f(v: mut Vec[i32]) -> () = v[1..][0] += 1", "a part of a list cannot be changed yet"),
+        ("def f(v: mut Vec[i32]) -> () =\n    for x in v[1..].mut: x = 1", "a part of a list cannot be changed yet"),
+        ("def f(v: Vec[i32]) -> () = v[1..].push(1)", "as it is only a part of a list. With `.toVec()`"),
+        ("def f(v: Vec[i32]) -> i32 = v.slice(1, 2).len()", "Write `list[start..end]`"),
+        ("def f(v: Vec[i32]) -> i32 = v.mut.map(fn(x) => x).len()", "it is passed without `.mut`"),
+        ("def f(v: Vec[i32]) -> i32 = v[\"a\"..].len()", "expected `i32`, found `String`"),
+        ("def f(v: Array[i32, 3]) -> i32 = v[1..].len()", "Write `.toVec()[a..b]`"),
+        ("def f(v: i64) -> i32 = v[1..].len()", "only a `Vec` or `String` has parts"),
+    ] {
+        rejects(&with(source), message);
+    }
+    // Nothing else can look inside.
+    rejects("def f(s: Slice[i32]) -> i32 = s.start", "`start`");
+}
