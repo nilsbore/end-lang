@@ -40,6 +40,8 @@ module.exports = grammar({
   supertypes: $ => [$._definition, $._statement, $._expression, $._type, $._pattern],
 
   conflicts: $ => [
+    // Only what comes after the next type tells if it was a default.
+    [$._plain_parameter, $._parameter_with_default],
   ],
 
   rules: {
@@ -78,7 +80,7 @@ module.exports = grammar({
       'def',
       'type',
       field('name', alias($.identifier, $.type_identifier)),
-      optional($.type_parameters),
+      optional(alias($._type_definition_parameters, $.type_parameters)),
       optional($.without_copy),
       '=',
       choice(
@@ -110,7 +112,7 @@ module.exports = grammar({
       'def',
       'trait',
       field('name', alias($.identifier, $.type_identifier)),
-      $.type_parameters,
+      alias($._trait_definition_parameters, $.type_parameters),
       '=',
       choice(
         $.trait_members,
@@ -188,6 +190,23 @@ module.exports = grammar({
       field('bound', $._bound),
       optional($.without_copy),
     )),
+
+    // Those of a type can have a default, as in `for T: type, U: type = T`. The one that implements a trait cannot.
+    _type_definition_parameters: $ => seq('for', sep1($._definition_parameter, ',')),
+
+    _trait_definition_parameters: $ => seq('for', $.type_parameter, repeat(seq(',', $._definition_parameter))),
+
+    _definition_parameter: $ => choice(alias($._plain_parameter, $.type_parameter), alias($._parameter_with_default, $.type_parameter)),
+
+    _plain_parameter: $ => seq(field('name', alias($.identifier, $.type_identifier)), ':', field('bound', $._bound)),
+
+    _parameter_with_default: $ => seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      ':',
+      field('bound', $._bound),
+      '=',
+      field('default', $._type),
+    ),
 
     _bound: $ => choice($._type, $.fields_bound, alias($.bounds, $.intersection_type)),
 

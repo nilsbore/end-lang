@@ -994,14 +994,14 @@ impl<'a> Infer<'a> {
                 if trait_.args.is_empty() {
                     return format!("`{}`", self.env.show(target));
                 }
-                format!("`{} & {}`", self.env.show_trait(&trait_.subst(args)), self.env.show(target))
+                format!("`{} & {}`", self.env.show_trait_of(target, &trait_.subst(args)), self.env.show(target))
             }
         }
     }
 
     /// The error for a type with competing implementations.
     pub fn several_ways(&self, ty: &Ty, trait_: &TraitRef, ways: &[Implementation]) -> String {
-        let name = self.env.show_trait(&self.resolve_trait(trait_));
+        let name = self.env.show_trait_of(&self.resolve(ty), &self.resolve_trait(trait_));
         let ways: Vec<_> = ways.iter().map(|way| self.describe(way, trait_.id)).collect();
         let for_ = if trait_.args.is_empty() { "for " } else { "" };
         let ty = self.env.show(&self.resolve(ty));
@@ -1135,7 +1135,7 @@ impl<'a> Infer<'a> {
         for trait_ in &bound.traits {
             let def = self.env.trait_(trait_.id);
             let found = self.implementation(ty, trait_);
-            let name = self.env.show_trait(&self.resolve_trait(trait_));
+            let name = self.env.show_trait_of(&self.resolve(ty), &self.resolve_trait(trait_));
             match found {
                 Ok(Implementation::Each) => {}
                 Ok(Implementation::Bound(_)) if def.inheritable => {}
@@ -1277,12 +1277,12 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// What to write for a trait without arguments.
+    /// What to write for a trait without arguments, or with only the defaults.
     pub fn how_to_implement(&self, ty: &Ty, trait_: &TraitRef) -> String {
         let def = self.env.trait_(trait_.id);
         let ty = self.resolve(ty).unheld().clone();
         let name = match &ty {
-            _ if !trait_.args.is_empty() => return String::new(),
+            _ if self.env.show_trait_of(&ty, &self.resolve_trait(trait_)) != def.name => return String::new(),
             Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &def.name)),
             Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
             _ => return String::new(),
@@ -1299,7 +1299,7 @@ impl<'a> Infer<'a> {
             [member] => member,
             _ => return String::new(),
         };
-        let own = std::slice::from_ref(&ty);
+        let own = &self.resolve_trait(trait_).with(&ty)[..];
         let param = |(index, param): (usize, &ParamDef)| {
             let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
             let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });

@@ -4325,3 +4325,44 @@ fn numbers_have_bits() {
     // Somebody else can have a method with the same name.
     accepts("def type Set8 = {bits: u8}\ndef Set8.bitAnd(self: Set8, other: Set8) -> Set8 = {bits = self.bits.bitAnd(other.bits)}");
 }
+
+#[test]
+fn type_parameters_have_defaults() {
+    let with = |rest: &str| format!("def trait Plus for T: type, Other: type = T, Sum: type = T = {{plus: (T, Other) -> Sum}}\ndef type V = {{x: i32}}\ndef type P for A: type, B: type = A = {{a: A, b: B}}\n{}", rest);
+    for source in [
+        "def (Plus & V).plus(self: V, other: V) -> V = self\ndef f(a: V) -> V = a.plus(a)",
+        "def (Plus[i32] & V).plus(self: V, other: i32) -> V = self\ndef (Plus[bool, i32] & V).plus(self: V, other: bool) -> i32 = 1",
+        "def f(a: T, b: T) -> T for T: Plus = a.plus(b)",
+        "def f(a: P[i32]) -> P[i32, i32] = a",
+        "def f() -> P[i32, bool] = P(a = 1, b = true)",
+        "def f() -> P[i32] = P[i32](a = 1, b = 2)",
+        "def type S for N: size = 3 = {a: Array[i32, N]}\ndef f(a: S) -> S[3] = a",
+        "def type L for T: type = i32 = {a: T, b: i32 = 3}\ndef f(a: L) -> i32 = a.a",
+        "def type E for T: type, U: type = Vec[T] = T | U\ndef f(a: given E[i32]) -> E[i32] = a",
+        // No default: these are the whole definition.
+        "def type L for T: type = (i32, T)\ndef f(a: L[i32]) -> i32 = 1",
+        "def type L for T: type = {\n    a: T,\n    b: i32 = 3,\n}",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def type A for T: type = T = {a: T}", "the default of `T` cannot be `T` itself"),
+        ("def type A for T: type = U, U: type = i32 = {a: T, b: U}", "`U` comes after `T`"),
+        ("def type A for T: type = B = {a: T}\ndef type B for T: type = A = {b: T}", "the default of `T` needs itself"),
+        ("def type A for T: type = Nope = {a: T}", "type `Nope` is not defined"),
+        ("def type A for T: Plus = V = {a: T}", "`V` does not implement `Plus`"),
+        ("def type A for T: type, U: Plus = T = {a: T, b: U}", "`T` does not implement `Plus`"),
+        ("def type A for N: size = i32 = {a: Array[i32, N]}", "expected a size"),
+        ("def f(a: P) -> () = ()", "`P` takes 1 to 2 type arguments, but 0 were given"),
+        ("def f(a: P[i32, i32, i32]) -> () = ()", "`P` takes 1 to 2 type arguments, but 3 were given"),
+        ("def f(a: P[i32, bool]) -> P[i32] = a", "expected `P[i32]`, found `P[i32, bool]`"),
+        ("def f() -> P[i32] = P[i32](a = 1, b = true)", "expected `i32`, found `bool`"),
+        ("def (Plus & V).plus(self: V, other: i32) -> V = self", "`(V, V) -> V` to implement `Plus`"),
+        ("def f(a: T) -> i32 for T: Plus = 1\ndef g(v: V) -> i32 = f(v)", "`V` does not implement `Plus`. Write `def (Plus & V).plus(a: V, b: V) -> V = ...`"),
+        ("def f(a: T) -> i32 for T: Plus[i32] = 1\ndef g(v: V) -> i32 = f(v)", "`V` does not implement `Plus[i32]`"),
+    ] {
+        rejects(&with(source), message);
+    }
+    // A private type of another module
+    accepts_modules(&[("", "from a import Box, one\ndef f() -> Box[i32] = one()"), ("a", "def type Secret = {n: i32}\nexport def type Box for T: type, U: type = Secret = {a: T, b: U}\nexport def one() -> Box[i32] = {a = 1, b = {n = 2}}")]);
+}

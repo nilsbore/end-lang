@@ -57,11 +57,14 @@ pub struct Item {
     pub is_lazy: bool,
     /// For a field or parameter: where the value after the `=` is, which is in `defaults` of the definition.
     pub default: Option<Span>,
+    /// For a type parameter of a type or trait: what it is if nobody says it, as in `for T: type, Other: type = T`.
+    pub default_type: Option<Spanned<Type>>,
 }
 
 impl Item {
     pub fn end(&self) -> usize {
-        self.default.as_ref().map_or(self.ty.1.end, |value| value.end)
+        let of_type = self.default_type.as_ref().map(|ty| &ty.1);
+        self.default.as_ref().or(of_type).map_or(self.ty.1.end, |value| value.end)
     }
 }
 

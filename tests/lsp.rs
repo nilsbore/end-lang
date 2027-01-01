@@ -677,6 +677,20 @@ fn a_variable_of_the_compiler_can_be_renamed() {
 }
 
 #[test]
+fn defaults_of_type_parameters_can_be_renamed() {
+    let source = "def type Meters = {value: f64}\ndef type Box for T: type, Unit: type = Vec[Meters] = {item: T, unit: Unit}\ndef f(a: Box[i32], m: Meters) -> i32 = a.item\ndef main() -> () = ()\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for place in ["type Met|ers", "Vec[Met|ers]", "m: Met|ers"] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "Feet"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), 3, "{}", place);
+    }
+}
+
+#[test]
 fn defaults_can_be_renamed() {
     let source = "def usual: i32 = 80\ndef type Port = {number: i32 = usual}\ndef type Server = {port: Port = Port(number = usual), name: String = \"a\"}\ndef f(n: i32 = usual, p: Port = Port()) -> i32 = n\ndef main() -> () = print(Server(port = Port()).port.number)\n";
     let directory = world(&[("a.end", source)]);

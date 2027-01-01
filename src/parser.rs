@@ -476,7 +476,18 @@ impl Parser {
         self.advance();
         self.advance();
         let name = self.name("a type name")?;
-        let generics = self.optional_generics()?;
+        let generics = match self.eat(&Token::For) {
+            true => {
+                let mut args = vec![self.type_parameter()?];
+                self.default_type(&mut args)?;
+                while self.eat(&Token::Comma) {
+                    args.push(self.type_parameter()?);
+                    self.default_type(&mut args)?;
+                }
+                Some(Generics { args })
+            }
+            false => None,
+        };
         let without_copy = self.words("without", "copy")?;
         self.expect(Token::Assign)?;
         self.defaults = Some((name.0.clone(), generics.clone(), Vec::new()));
@@ -551,9 +562,13 @@ impl Parser {
         }
         // The first one is the type that implements it.
         let mut args = vec![self.type_parameter()?];
+        if self.has_default_type() {
+            return self.error("this is the type that implements the trait, so it has no default. Those after it can have one");
+        }
         let without_copy = self.words("without", "copy")?;
         while self.eat(&Token::Comma) {
             args.push(self.type_parameter()?);
+            self.default_type(&mut args)?;
         }
         let generics = Generics { args };
         self.expect(Token::Assign)?;
@@ -591,7 +606,7 @@ impl Parser {
         let result = Box::new(self.type_()?);
         let (names, types) = params.into_iter().map(|param| ((param.name, param.name_span), param.ty)).unzip();
         let ty = (Type::Func(types, result), self.span_from(start));
-        Ok((Item { name, name_span, ty, private: false, is_lazy: false, default: None }, names))
+        Ok((Item { name, name_span, ty, private: false, is_lazy: false, default: None, default_type: None }, names))
     }
 
     fn function_or_constant(&mut self) -> Parse<Def> {
@@ -817,6 +832,35 @@ impl Parser {
         Ok(Some(Generics { args }))
     }
 
+    /// Whether the `=` here is for the type parameter before it, and not for the whole definition. Then there is a `,` or another `=` in the line.
+    fn has_default_type(&self) -> bool {
+        let mut depth = 0;
+        let rest = self.tokens[self.pos..].iter().map(|(token, _)| token);
+        self.at(&Token::Assign) && rest.skip(1).take_while(|token| !matches!(token, Token::Newline | Token::Indent | Token::Dedent | Token::Eof)).any(|token| {
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Comma | Token::Assign => return depth == 0,
+                _ => {}
+            }
+            false
+        })
+    }
+
+    /// `= T` after the last of these type parameters of a type or trait
+    fn default_type(&mut self, params: &mut [Item]) -> Parse<()> {
+        let has_default = self.has_default_type();
+        let (param, others) = params.split_last_mut().expect("there is one");
+        if has_default {
+            self.advance();
+            param.default_type = Some(self.type_or_size()?);
+        } else if let Some(other) = others.last().filter(|other| other.default_type.is_some()) {
+            let message = format!("`{0}` comes after `{1}`, which has a default, so it needs one too. Or write `{0}` before `{1}`", param.name, other.name);
+            return Err(Diagnostic::new(message, param.name_span.clone()));
+        }
+        Ok(())
+    }
+
     fn type_parameter(&mut self) -> Parse<Item> {
         let mut item = self.typed_name("a type parameter")?;
         // Only a special word here, because it is a good name for a variable.
@@ -831,7 +875,7 @@ impl Parser {
         let (name, name_span) = self.name(what)?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
-        Ok(Item { name, name_span, ty, private: false, is_lazy: false, default: None })
+        Ok(Item { name, name_span, ty, private: false, is_lazy: false, default: None, default_type: None })
     }
 
     /// `name: Type`, `private name: Type` or `name: Type = value`. The `{` is at `start`.
@@ -2708,6 +2752,25 @@ def localHelper() -> i32 = 42
         assert!(error("def f() -> () = a + b = 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
         assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
+    }
+
+    #[test]
+    fn type_parameters_with_defaults() {
+        let defaults = |source: &str| match &parse_program(source).unwrap().defs[0] {
+            Def::Type(DefType { generics: Some(generics), .. }) | Def::Trait(Trait { generics, .. }) => {
+                generics.args.iter().map(|param| param.default_type.as_ref().map_or("-".to_string(), |ty| ty.0.to_string())).collect::<Vec<_>>().join(" ")
+            }
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(defaults("def trait A for T: type, U: type = T, N: size = 3 = {a: (T) -> U}"), "- T 3");
+        assert_eq!(defaults("def type A for T: type = {a: i32, b: (T)}, U: type = Vec[T] without copy = {a: T, b: U}"), "{a: i32, b: T} Vec[T]");
+        assert_eq!(defaults("def type A for T: type = i32 =\n    | B(T)"), "i32");
+        // The whole definition
+        for source in ["def type A for T: type = (T, i32)", "def type A for T: type = {a: T, b: i32 = 3}", "def type A for T: type =\n    | B(T, T)", "def type A for T: type = | B(T, T) | C"] {
+            assert_eq!(defaults(source), "-", "{}", source);
+        }
+        assert!(error("def type A for T: type = i32, U: type = {a: T, b: U}").starts_with("`U` comes after `T`, which has a default"));
+        assert!(error("def trait A for T: type = i32 = {a: (T) -> T}").contains("so it has no default"));
     }
 
     #[test]

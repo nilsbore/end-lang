@@ -186,7 +186,7 @@ def main() -> () =
 
 ### Trait Definition
 - A trait lists functions. The first type parameter is the type that has the trait
-- A trait can ask for another one, and can have more type parameters
+- A trait can ask for another one, and can have more type parameters. These can have defaults, as in `def trait Scale for T: type, By: type = f64 = {scale: (T, By) -> T}`, so `Scale & Vec2` means `Scale[f64] & Vec2`. The same goes for types
 - It has no functions with a body
 
 ```python

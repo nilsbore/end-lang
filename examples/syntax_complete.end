@@ -308,6 +308,20 @@ def wider(a: Array[i32, N]) -> Array[i32, N + width] for N: size = a + Array.fil
 def changes(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1] - a[i])
 
 # ============================================================================
+# DEFAULTS OF TYPE PARAMETERS
+# ============================================================================
+
+# `Scale & Distance` is short for `Scale[f64] & Distance`, and `Range2[i32]` for `Range2[i32, i32]`
+def trait Scale for T: type, By: type = f64 = {
+    scale: (T, By) -> T,
+}
+def type Distance = {meters: f64}
+def (Scale & Distance).scale(self: Distance, by: f64) -> Distance = {meters = self.meters * by}
+
+def type Range2 for A: type, B: type = A = {from_: A, to: B}
+def width2(range: Range2[i32]) -> i32 = range.to - range.from_
+
+# ============================================================================
 # FIELDS BY THEIR NAMES
 # ============================================================================
 

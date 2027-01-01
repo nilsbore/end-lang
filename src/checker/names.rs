@@ -191,16 +191,16 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// For each type parameter, whether it is a size.
-    pub fn trait_params(&self, id: TraitId) -> Vec<bool> {
-        self.traits[id.index].generics.args.iter().map(is_size).collect()
-    }
-
-    pub fn type_params(&self, id: TypeId) -> Vec<bool> {
-        self.types[id.index].generics.iter().flat_map(|generics| &generics.args).map(is_size).collect()
+    /// The type parameters of a type or trait. The first one of a trait is the type that implements it.
+    pub fn type_params(&self, symbol: Symbol) -> &'a [Item] {
+        match symbol {
+            Symbol::Type(id) => self.types[id.index].generics.as_ref().map_or(&[], |generics| &generics.args),
+            Symbol::Trait(id) => &self.traits[id.index].generics.args,
+            _ => &[],
+        }
     }
 }
 
-fn is_size(param: &Item) -> bool {
+pub fn is_size(param: &Item) -> bool {
     matches!(param.ty.0, Type::AnySize)
 }

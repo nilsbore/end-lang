@@ -9,7 +9,7 @@ use super::constants;
 use super::foreign;
 use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
-use super::interface::{count, was, Resolver, TypeParam};
+use super::interface::{count, how_many, was, Resolver, TypeParam};
 use super::names::Names;
 use super::offers;
 use super::patterns;
@@ -1217,11 +1217,12 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
     ) -> Vec<Ty> {
         let explicit = generics.iter().filter(|param| !param.is_implicit).count();
-        if !written.is_empty() && written.len() != explicit {
+        let needed = generics.iter().take(explicit).take_while(|param| param.default.is_none()).count();
+        if !written.is_empty() && !(needed..=explicit).contains(&written.len()) {
             let message = format!(
                 "`{}` takes {}, but {} given",
                 name,
-                count(explicit, "type argument"),
+                how_many(needed, explicit),
                 was(written.len())
             );
             self.error(message, span);
@@ -1231,6 +1232,12 @@ impl<'a> BodyChecker<'a> {
         let mut args = Vec::new();
         for (ty, param) in written.iter().zip(generics) {
             args.push(if param.is_size { self.resolved(ty, true).0 } else { self.annotation(ty) });
+        }
+        if !written.is_empty() {
+            for param in &generics[args.len()..explicit] {
+                let default = param.default.as_ref().map_or(Ty::Error, |ty| ty.subst(&args));
+                args.push(default);
+            }
         }
         args.resize_with(generics.len(), || self.infer.fresh_any());
         self.require(name, generics, &args, span);
@@ -3537,7 +3544,7 @@ impl<'a> BodyChecker<'a> {
         let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
         let part = Param { index: self.infer.generics.len(), name: name.clone() };
         let written = self.infer.generics[whole].written.clone();
-        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written });
+        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written, default: None });
         self.frame.locals[field].part = Some(part.clone());
         part
     }

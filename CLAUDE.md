@@ -126,6 +126,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
 - **Traits**: `def trait Print for T: type = { print: (T) -> String }`
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32] & Countdown`
+- **Defaults of type parameters**: `def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}`, and then `Add & Vec2` and `for T: Add`, or `Add[Duration] & Instant`. Also for types, as in `def type Pair for A: type, B: type = A = ...`. They only count where a type is written, and not where the values say what it is
 - **Trait implementation**: Open/close blocks for retroactive implementation, or one method at a time as `def (Show & Box).show(self: Box) -> String`, with parentheses around an intersection
 - **Intersection types**: `i32 & Add` creates a subtype of both i32 and Add. `A | B & C` is an `A`, or both a `B` and a `C`
 - **One of several types**: `NotFound | BadNumber`, taken apart with `match`
@@ -1321,6 +1322,7 @@ Rules that are easy to miss:
   a tuple costs something for texts
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
+- The default of a type parameter is added where a type is resolved (`Resolver::fill`), so nothing after that knows if it was written. `default_types` looks it up in the module of the definition, as each module is resolved on its own. In `Add & Vec2`, the type that implements the trait is only known after all parts, so `SELF` stands for it until `for_self`. `GenericParam::default` is for errors, which leave such arguments out (`show_trait_of`), and for types that are written in expressions
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not
   known yet. Otherwise the arguments of the call choose, then the expected type

@@ -513,6 +513,15 @@ impl TraitRef {
     }
 }
 
+/// How many arguments have to be written, as the others are the defaults.
+fn needed_args(generics: &[GenericParam], args: &[Ty]) -> usize {
+    let is_default = |index: &usize| {
+        let default = generics.get(*index).and_then(|param| param.default.as_ref());
+        default.map_or(false, |default| default.subst(&args[..*index]) == args[*index])
+    };
+    args.len() - (0..args.len()).rev().take_while(is_default).count()
+}
+
 /// What a type parameter's argument must provide.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bound {
@@ -558,6 +567,8 @@ pub struct GenericParam {
     /// the function needs to know the exact type.
     pub is_implicit: bool,
     pub written: Written,
+    /// What it is if nobody says it. This can mention the parameters before it.
+    pub default: Option<Ty>,
 }
 
 impl GenericParam {
@@ -1123,6 +1134,13 @@ impl Env {
     }
 
     /// A trait with its arguments. Leaves them out when none is known.
+    /// The same for a trait of this type, where arguments that are the default are left out.
+    pub fn show_trait_of(&self, ty: &Ty, trait_: &TraitRef) -> String {
+        let generics = &self.trait_(trait_.id).generics;
+        let needed = needed_args(generics, &trait_.with(ty)).max(1) - 1;
+        self.show_trait(&TraitRef { id: trait_.id, args: trait_.args[..needed].to_vec() })
+    }
+
     pub fn show_trait(&self, trait_: &TraitRef) -> String {
         let name = &self.trait_(trait_.id).name;
         if trait_.args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
@@ -1137,7 +1155,7 @@ impl Env {
         let list = |items: &[Ty]| {
             items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(", ")
         };
-        let named = |id: TypeId, args: &[Ty]| match args {
+        let named = |id: TypeId, args: &[Ty]| match &args[..needed_args(&self.type_(id).generics, args)] {
             [] => self.type_(id).name.clone(),
             args => format!("{}[{}]", self.type_(id).name, list(args)),
         };

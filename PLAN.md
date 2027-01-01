@@ -1513,6 +1513,35 @@ grow(better(a.mut, b.mut).scores[0].mut)
 - [x] `=` and `.mut`
 - [ ] `lent(map.mut)[key].n = 1`. Looking for a key needs the map twice, so it has to be in a variable. `lent(map.mut)[key] = value` works
 
+#### Operators as traits
+
+Decided on 2027-01-01. Until then, `a + b` calls whatever method is called `add`.
+
+```python
+def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}
+def trait AddInPlace for T: type, Other: type = T = {addInPlace: (mut T, Other) -> ()}
+```
+
+- **`Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`** say that a type has the operator, and only these do. A method with that name is not enough any more, as with `Set.add`. The same goes for `Equal` and `==`, and `Order` and `<`
+- **Numbers and texts have them too,** so that generic code can use them. What is known stays a single instruction
+- **`a += b` calls `addInPlace(a.mut, b)`** of a trait of its own. A first version made `a = a + b` of it, which is not what it looks like: `text += x` would copy the whole text each time
+- **A type with only a `+` has no `+=`,** or nobody would see that it copies. `def AddInPlace & Vec2` takes what the trait offers to types with `Add`, which is `self = self + other`
+- **Defaults for type parameters** keep the usual case short: `Add & Vec2`, and `for T: Add`. With a single type parameter, there would be no `instant + duration`, whose result and other side are of other types
+
+Steps:
+
+- [x] 1. Defaults for type parameters of types and traits
+- [ ] 2. The five traits, and `==` and `<` only through theirs
+- [ ] 3. `+=` and the others
+
+About the defaults:
+
+- They can only use the type parameters before them, as for values of parameters, and those after one with a default need one too
+- They only count where a type is written. `Pair(a = 1, b = "x")` is a `Pair[i32, String]`, since the values say it
+- The one that implements a trait has none, and neither have functions, since their arguments say what the type parameters are
+- The name of a type in a default means what it does in the module with the definition, also if that is private there
+- Errors leave out what is the default: "`V` does not implement `Add`", and not `Add[V, V]`
+
 #### Functions that change what they capture
 
 **Decided (2026-12-23): a second function type, `mut (A) -> B`,** and calls are written `f(x)`.

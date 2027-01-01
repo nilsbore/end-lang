@@ -32,6 +32,14 @@ impl TypeParam {
 /// Sizes are used as an `i32`.
 const LARGEST_SIZE: u64 = i32::MAX as u64;
 
+/// Stands for the type that implements a trait, as long as nobody knows that. In `Add & Vec2`, the default of an argument can be `Vec2`.
+const SELF: usize = usize::MAX;
+
+fn for_self(trait_: TraitRef, ty: &Ty) -> TraitRef {
+    let fill = |arg: &Ty| arg.map(&mut |arg| matches!(arg, Ty::Param(Param { index: SELF, .. })).then(|| ty.clone()));
+    TraitRef { args: trait_.args.iter().map(fill).collect(), ..trait_ }
+}
+
 /// Resolves the types written in one module.
 pub struct Resolver<'a> {
     /// All modules, as `names[module]`.
@@ -44,6 +52,9 @@ pub struct Resolver<'a> {
     expanded: HashMap<TypeId, Ty>,
     /// One of them led back to itself.
     is_cyclic: bool,
+    /// The types and traits whose defaults are being looked up, and the defaults of those that were.
+    filling: Vec<Symbol>,
+    filled: HashMap<Symbol, Vec<Option<Ty>>>,
     /// The type parameters that can be used at this point.
     pub params: Vec<TypeParam>,
     /// Other names for types, from a `const for field: F in ...`.
@@ -83,6 +94,8 @@ impl<'a> Resolver<'a> {
             expanding: Vec::new(),
             expanded: HashMap::new(),
             is_cyclic: false,
+            filling: Vec::new(),
+            filled: HashMap::new(),
             params: Vec::new(),
             aliases: Vec::new(),
             is_bound: false,
@@ -137,6 +150,7 @@ impl<'a> Resolver<'a> {
         match self.combine(parts) {
             Some(result) => {
                 self.claims.types.push((result.clone(), ty.1.clone()));
+                let traits = traits.into_iter().map(|(trait_, span)| (for_self(trait_, &result), span)).collect();
                 (result, traits)
             }
             None => {
@@ -208,6 +222,79 @@ impl<'a> Resolver<'a> {
             self.expanded.insert(id, ty);
         }
         Some(self.expanded[&id].subst(args))
+    }
+
+    /// Adds the defaults of type parameters that are left out.
+    fn fill(&mut self, symbol: Symbol, args: &mut Vec<Ty>) {
+        let defaults = self.default_types(symbol);
+        let is_trait = matches!(symbol, Symbol::Trait(_));
+        let mut all: Vec<Ty> = is_trait.then(|| Ty::Param(Param { index: SELF, name: "Self".into() })).into_iter().collect();
+        all.append(args);
+        for default in &defaults[all.len()..] {
+            let next = default.as_ref().map_or(Ty::Error, |ty| ty.subst(&all));
+            all.push(next);
+        }
+        *args = all.split_off(is_trait as usize);
+    }
+
+    /// What the type parameters of a type or trait are if nobody says it.
+    fn default_types(&mut self, symbol: Symbol) -> Vec<Option<Ty>> {
+        let (Symbol::Type(TypeId { module, .. }) | Symbol::Trait(TraitId { module, .. })) = symbol else { return Vec::new() };
+        if let Some(known) = self.filled.get(&symbol) {
+            return known.clone();
+        }
+        let names = self.names;
+        let params = names[module].type_params(symbol);
+        if self.filling.contains(&symbol) {
+            self.is_cyclic = true;
+            return params.iter().map(|_| Some(Ty::Error)).collect();
+        }
+        let name_of = |param: &Item| match &param.default_type.as_ref()?.0 {
+            Type::Ident(name) if name.path.len() == 1 && name.type_args.is_empty() => params.iter().position(|param| param.name == name.path[0].0),
+            _ => None,
+        };
+        // Most of them only name another parameter, and need nothing from that module.
+        let is_plain = params.iter().all(|param| param.default_type.is_none() || name_of(param).is_some());
+        let scope = match is_plain {
+            true => BTreeMap::new(),
+            false if module == self.module => self.scope.clone(),
+            false => scope(module, names, &mut Vec::new()),
+        };
+        // Mistakes are reported where it is defined.
+        let mut resolver = Resolver::new(names, module, &scope);
+        resolver.filling = [&self.filling[..], &[symbol]].concat();
+        resolver.params = params.iter().map(|param| TypeParam { name: param.name.as_str().into(), is_size: names::is_size(param) }).collect();
+        let found: Vec<_> = params.iter().map(|param| param.default_type.as_ref().map(|ty| resolver.arg(ty, names::is_size(param)))).collect();
+        self.is_cyclic |= resolver.is_cyclic;
+        self.filled.insert(symbol, found.clone());
+        found
+    }
+
+    /// The same for the definition itself, which has to be right.
+    fn own_default(&mut self, arg: &Item, index: usize, first: usize) -> Option<Ty> {
+        let ty = arg.default_type.as_ref()?;
+        let before = self.errors.len();
+        let around = std::mem::take(&mut self.is_cyclic);
+        let found = self.arg(ty, names::is_size(arg));
+        let is_cyclic = std::mem::replace(&mut self.is_cyclic, around);
+        if self.errors.len() > before {
+            return Some(Ty::Error);
+        }
+        let mut later = None;
+        found.any(&mut |ty| {
+            if let Ty::Param(param) = ty {
+                later = later.take().or(Some(param.clone()).filter(|param| param.index >= first + index));
+            }
+            false
+        });
+        let message = match later {
+            Some(param) if param.index == first + index => format!("the default of `{}` cannot be `{0}` itself", arg.name),
+            Some(param) => format!("a default can only use the type parameters before it, and `{}` comes after `{}`", param.name, arg.name),
+            None if is_cyclic => format!("the default of `{}` needs itself", arg.name),
+            None => return Some(found),
+        };
+        self.error(message, &ty.1);
+        Some(Ty::Error)
     }
 
     /// A parameter of a function type, which can be `mut`.
@@ -449,14 +536,20 @@ impl<'a> Resolver<'a> {
     }
 
     fn name(&mut self, name: &QualifiedType, span: &Span, parts: &mut Parts) {
-        let sizes = match name.path.first().and_then(|(text, _)| self.lookup(text)) {
-            Some(Symbol::Type(id)) => self.names[id.module].type_params(id),
-            Some(Symbol::Trait(id)) => self.names[id.module].trait_params(id).split_off(1),
-            _ => Vec::new(),
+        let symbol = name.path.first().and_then(|(text, _)| self.lookup(text));
+        // The type that implements a trait is written before or after the `&`.
+        let params: &[Item] = match symbol {
+            Some(symbol @ Symbol::Type(id)) => self.names[id.module].type_params(symbol),
+            Some(symbol @ Symbol::Trait(id)) => &self.names[id.module].type_params(symbol)[1..],
+            _ => &[],
         };
-        let is_size = |index: usize| sizes.get(index).copied().unwrap_or(false);
         let args = name.type_args.iter().enumerate();
-        let args: Vec<Ty> = args.map(|(index, ty)| self.arg(ty, is_size(index))).collect();
+        let mut args: Vec<Ty> = args.map(|(index, ty)| self.arg(ty, params.get(index).map_or(false, names::is_size))).collect();
+        let needed = params.iter().take_while(|param| param.default_type.is_none()).count();
+        let is_param = name.path.len() == 1 && self.params.iter().any(|param| *param.name == *name.path[0].0);
+        if let (Some(symbol), true, false) = (symbol, (needed..params.len()).contains(&args.len()), is_param) {
+            self.fill(symbol, &mut args);
+        }
         if name.path.len() > 1 {
             self.error(format!("`{}` is not a type", name), span);
             parts.failed = true;
@@ -483,7 +576,7 @@ impl<'a> Resolver<'a> {
             }
             match found {
                 Some(Symbol::Type(id)) => {
-                    let expected = sizes.len();
+                    let expected = params.len();
                     if expected == args.len() {
                         if self.expanding.contains(&id) {
                             self.is_cyclic = true;
@@ -508,8 +601,7 @@ impl<'a> Resolver<'a> {
                     expected
                 }
                 Some(Symbol::Trait(id)) => {
-                    // The type that implements it is written before or after the `&`.
-                    let expected = sizes.len();
+                    let expected = params.len();
                     if expected == args.len() {
                         parts.traits.push((TraitRef { id, args }, span.clone()));
                         return;
@@ -541,7 +633,7 @@ impl<'a> Resolver<'a> {
             let message = format!(
                 "`{}` takes {}, but {} given",
                 text,
-                count(expected, "type argument"),
+                how_many(needed.min(expected), expected),
                 was(args.len())
             );
             self.error(message, span);
@@ -618,6 +710,7 @@ impl<'a> Resolver<'a> {
         let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
         let mut traits = Vec::new();
         for (trait_, span) in std::mem::take(&mut parts.traits) {
+            let trait_ = for_self(trait_, &param);
             self.claims.trait_args.push((param.clone(), trait_.clone(), span));
             traits.push(trait_);
         }
@@ -657,6 +750,7 @@ impl<'a> Resolver<'a> {
                     parts,
                     bound,
                     is_implicit: false,
+                    default: self.own_default(arg, index, first),
                     written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
                 }
             })
@@ -706,6 +800,9 @@ impl<'a> Resolver<'a> {
 
     fn type_def(&mut self, def: &ast::DefType) -> TypeDef {
         let generics = self.generics(&def.generics);
+        if let (Some(id), Some(args), Some(span)) = (self.own_id(def), with_defaults(&generics), def.generics.as_ref().and_then(default_span)) {
+            self.claims.types.push((Ty::Named(id, args), span));
+        }
         let mut required_traits = Vec::new();
         let mut private = BTreeSet::new();
         let is_foreign = self.names[self.module].has_c && foreign::is_type(&def.ty.0) && self.is_unknown(&def.ty);
@@ -798,6 +895,11 @@ impl<'a> Resolver<'a> {
         let generics = self.generics(&Some(def.generics.clone()));
         if generics.first().map_or(false, |param| param.is_size) {
             self.error("a trait is implemented for a type, not for a size", &def.generics.args[0].ty.1);
+        }
+        let own = self.names[self.module].traits.iter().position(|other| std::ptr::eq(*other, def));
+        if let (Some(index), Some(mut args), Some(span)) = (own, with_defaults(&generics), default_span(&def.generics)) {
+            let ty = args.remove(0);
+            self.claims.trait_args.push((ty, TraitRef { id: TraitId { module: self.module, index }, args }, span));
         }
         let mut members: Vec<TraitMember> = Vec::new();
         for (item, names) in def.members.iter().zip(&def.params) {
@@ -972,8 +1074,9 @@ impl<'a> Resolver<'a> {
             }
             ([], Some(target)) => Some((None, Some(target))),
             ([(trait_, span)], Some(target)) => {
+                let trait_ = for_self(trait_.clone(), &target);
                 self.claims.trait_args.push((target.clone(), trait_.clone(), span.clone()));
-                Some((Some(trait_.clone()), Some(target)))
+                Some((Some(trait_), Some(target)))
             }
             (_, Some(_)) => {
                 self.error("implement one trait at a time", &ty.1);
@@ -990,11 +1093,33 @@ pub fn count(number: usize, what: &str) -> String {
     }
 }
 
+/// `1 to 3 type arguments`, if some have a default
+pub fn how_many(needed: usize, all: usize) -> String {
+    if needed == all { count(all, "type argument") } else { format!("{} to {}", needed, count(all, "type argument")) }
+}
+
 pub fn was(number: usize) -> String {
     match number {
         1 => "1 was".to_string(),
         _ => format!("{} were", number),
     }
+}
+
+/// The type parameters of a definition, where those with a default are that, to find out if it is possible.
+fn with_defaults(generics: &[GenericParam]) -> Option<Vec<Ty>> {
+    let mut all = Vec::new();
+    for (index, param) in generics.iter().enumerate() {
+        let next = param.default.as_ref().map(|ty| ty.subst(&all));
+        all.push(next.unwrap_or_else(|| Ty::Param(Param { index, name: param.name.clone() })));
+    }
+    (!all.iter().any(Ty::has_error)).then_some(all)
+}
+
+/// Where the defaults of type parameters are
+fn default_span(generics: &Generics) -> Option<Span> {
+    let mut all = generics.args.iter().filter_map(|param| param.default_type.as_ref().map(|ty| &ty.1));
+    let first = all.next()?;
+    Some(first.start..all.last().unwrap_or(first).end)
 }
 
 /// `Iterate & List` for `Iterate[T] & List[T]`.
@@ -1333,7 +1458,7 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
         let written = Written { module, span: param.span.clone() };
-        func.generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written });
+        func.generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
     }
 }
 
@@ -1419,6 +1544,7 @@ fn add_offer(
         return None;
     };
     let target = Ty::Param(Param { index, name: generics[index].name.clone() });
+    let trait_ = for_self(trait_, &target);
     // Whoever takes it has the trait.
     if !generics[index].bound.traits.contains(&trait_) {
         generics[index].bound.traits.push(trait_.clone());
