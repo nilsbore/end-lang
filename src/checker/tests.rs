@@ -4531,7 +4531,7 @@ fn a_trait_can_be_the_type_of_a_parameter() {
         ("def (ToString & A).toString(self: Show) -> String = \"\"", "must have the type `(A) -> String`"),
         ("def f(x: Show) -> String = x.show()\ndef g(b: B) -> B =\n    let h = f[B]\n    b", "takes 0 type arguments"),
         ("def f(*xs: Show) -> i32 = 1", "`for T: tuple ToString`"),
-        ("def f(x: given Show) -> i32 = 1\ndef g(b: B) -> i32 = f(b)", "belongs to the caller"),
+        ("def f(x: given Show) -> i32 = 1\ndef g(b: B) -> i32 = f(b)", "`b` is only borrowed here"),
     ] {
         rejects(&with(source), message);
     }
